@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use slang_compiler::{GlobalSession, Session, Toggle};
 use slang_compiler_sys::ISession;
-use slang_rhi_sys::{IAdapter, IDevice, IRHI};
+use slang_rhi_sys::{Feature, IAdapter, IDevice, IRHI};
 
 use crate::callback::{self, Callback, DebugMessage};
 use crate::error::{self, Error, Operation, Result};
@@ -504,6 +504,9 @@ pub struct DeviceInfo {
     max_texture_dimension_2d: u32,
     max_vertex_streams: u32,
     max_vertex_input_elements: u32,
+    acceleration_structures: bool,
+    ray_tracing: bool,
+    ray_queries: bool,
 }
 
 impl DeviceInfo {
@@ -641,6 +644,69 @@ impl DeviceInfo {
     #[must_use]
     pub fn max_vertex_input_elements(&self) -> u32 {
         self.max_vertex_input_elements
+    }
+
+    /// Returns whether the device offers acceleration structures, which
+    /// every call on an acceleration structure, an instance buffer, or a
+    /// query of a compacted size needs, and a buffer with the use
+    /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`](crate::BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT).
+    ///
+    /// On Vulkan, the device offers them with the extension
+    /// `VK_KHR_acceleration_structure`, and on Direct3D 12 with the
+    /// raytracing tier 1.0 or higher.
+    ///
+    /// # Examples
+    ///
+    /// This example tells whether a device can run the ray queries of a
+    /// compute kernel. It needs a GPU driver at run time, so it is compiled
+    /// but not run:
+    ///
+    /// ```no_run
+    /// use slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceOptions};
+    ///
+    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let info = device.info();
+    /// if info.acceleration_structures() && info.ray_queries() {
+    ///     println!("{} runs ray queries", info.adapter_name());
+    /// }
+    /// println!("ray tracing pipelines: {}", info.ray_tracing());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn acceleration_structures(&self) -> bool {
+        self.acceleration_structures
+    }
+
+    /// Returns whether the device offers ray tracing pipelines.
+    ///
+    /// On Vulkan, the device offers them with the extension
+    /// `VK_KHR_ray_tracing_pipeline`, and on Direct3D 12 with the raytracing
+    /// tier 1.0 or higher.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`DeviceInfo::acceleration_structures`].
+    #[must_use]
+    pub fn ray_tracing(&self) -> bool {
+        self.ray_tracing
+    }
+
+    /// Returns whether the device offers ray queries in compute kernels,
+    /// which
+    /// [`ShaderObject::set_acceleration_structure`](crate::ShaderObject::set_acceleration_structure)
+    /// needs in a compute pass.
+    ///
+    /// On Vulkan, the device offers them with the extension
+    /// `VK_KHR_ray_query`, and on Direct3D 12 with the raytracing tier 1.1 or
+    /// higher.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`DeviceInfo::acceleration_structures`].
+    #[must_use]
+    pub fn ray_queries(&self) -> bool {
+        self.ray_queries
     }
 }
 
@@ -804,6 +870,12 @@ impl Device {
         // strings that live as long as the device.
         let info = unsafe { info.as_ref() }.ok_or_else(|| Error::null(Operation::CreateDevice))?;
         let limits = &info.limits;
+        let has_feature = |feature: Feature| {
+            guard::call("IDevice::hasFeature", || {
+                // SAFETY: `device` is live while `raw` lives.
+                unsafe { IDevice::hasFeature(device, feature) }
+            })
+        };
         let info = DeviceInfo {
             device_type: DeviceType::from_raw(info.deviceType, Operation::CreateDevice)?,
             // SAFETY: as stated above for the names.
@@ -817,6 +889,9 @@ impl Device {
             max_texture_dimension_2d: limits.maxTextureDimension2D,
             max_vertex_streams: limits.maxVertexStreams,
             max_vertex_input_elements: limits.maxVertexInputElements,
+            acceleration_structures: has_feature(Feature::AccelerationStructure),
+            ray_tracing: has_feature(Feature::RayTracing),
+            ray_queries: has_feature(Feature::RayQuery),
         };
         let mut session: *mut ISession = ptr::null_mut();
         let result = guard::call("IDevice::getSlangSession", || {

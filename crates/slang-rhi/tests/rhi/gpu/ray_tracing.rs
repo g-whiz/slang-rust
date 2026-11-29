@@ -1,0 +1,1277 @@
+//! The tests of acceleration structures and of the ray queries of a compute
+//! kernel, which take their device through `ray_tracing_device` and skip,
+//! with one line, on a device without the feature that they need.
+//!
+//! The scene of most tests has two bottom-level structures: one triangle with
+//! the corners (0, 0, 0), (1, 0, 0), and (0, 1, 0), and one box from
+//! (0, 0, 0.5) to (1, 1, 1.5). The kernel traces one ray along +z from each
+//! origin and writes six values for each ray: the kind of the hit, 1 for a
+//! triangle, 2 for a box, and 0 for none, the distance, the instance
+//! identifier, the two barycentrics of a triangle, and the offset of the hit
+//! group of the instance. A box hit is committed at the distance 2.
+
+use slang_rhi::{
+    AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
+    Buffer, BufferDesc, BufferUsage, Build, BuildFlags, BuildInputs, BuildMode, ComputePipeline,
+    CopyMode, Device, ErrorKind, GeometryFlags, Instance, InstanceBuffer, InstanceFlags,
+    MemoryType, Operation, Queue, TriangleGeometry,
+};
+
+use crate::common::{
+    Messages, RayTracingFeature, bytes, float_buffer, pipeline, ray_tracing_device, read,
+};
+
+const TRACE: &str = r#"
+StructuredBuffer<float> origins;
+RWStructuredBuffer<float> results;
+RaytracingAccelerationStructure scene;
+uniform uint mask;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 thread : SV_DispatchThreadID)
+{
+    uint index = thread.x;
+    RayDesc ray;
+    ray.Origin = float3(origins[index * 3], origins[index * 3 + 1], origins[index * 3 + 2]);
+    ray.Direction = float3(0.0, 0.0, 1.0);
+    ray.TMin = 0.0;
+    ray.TMax = 100.0;
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(scene, RAY_FLAG_NONE, mask, ray);
+    while (query.Proceed())
+    {
+        if (query.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+        {
+            query.CommitProceduralPrimitiveHit(2.0);
+        }
+    }
+    float kind = 0.0;
+    float distance = -1.0;
+    float id = -1.0;
+    float2 barycentrics = float2(0.0, 0.0);
+    float offset = -1.0;
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    {
+        kind = 1.0;
+        distance = query.CommittedRayT();
+        id = float(query.CommittedInstanceID());
+        barycentrics = query.CommittedTriangleBarycentrics();
+        offset = float(query.CommittedInstanceContributionToHitGroupIndex());
+    }
+    else if (query.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT)
+    {
+        kind = 2.0;
+        distance = query.CommittedRayT();
+        id = float(query.CommittedInstanceID());
+        offset = float(query.CommittedInstanceContributionToHitGroupIndex());
+    }
+    results[index * 6] = kind;
+    results[index * 6 + 1] = distance;
+    results[index * 6 + 2] = id;
+    results[index * 6 + 3] = barycentrics.x;
+    results[index * 6 + 4] = barycentrics.y;
+    results[index * 6 + 5] = offset;
+}
+"#;
+
+const TRIANGLE: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+const BOX: [f32; 6] = [0.0, 0.0, 0.5, 1.0, 1.0, 1.5];
+const IDENTITY: [[f32; 4]; 3] = translation(0.0);
+
+/// The hit of a ray that missed every instance.
+const MISS: [f32; 6] = [0.0, -1.0, -1.0, 0.0, 0.0, -1.0];
+
+/// The features of every test of this module.
+const NEEDS: &[RayTracingFeature] = &[
+    RayTracingFeature::AccelerationStructure,
+    RayTracingFeature::RayQuery,
+];
+
+const fn translation(x: f32) -> [[f32; 4]; 3] {
+    [
+        [1.0, 0.0, 0.0, x],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ]
+}
+
+/// The hit of a ray on a triangle at the distance 1 at the barycentrics
+/// `(u, v)`.
+fn triangle_hit(id: u32, u: f32, v: f32, offset: u32) -> [f32; 6] {
+    [1.0, 1.0, float(id), u, v, float(offset)]
+}
+
+/// The hit of a ray on a box, which the kernel commits at the distance 2.
+fn box_hit(id: u32, offset: u32) -> [f32; 6] {
+    [2.0, 2.0, float(id), 0.0, 0.0, float(offset)]
+}
+
+fn float(value: u32) -> f32 {
+    f32::from(u16::try_from(value).expect("a small value"))
+}
+
+/// A buffer that a build reads, holding `values`.
+fn input_buffer(device: &Device, values: &[f32]) -> Buffer {
+    let data = bytes(values);
+    let size = u64::try_from(data.len()).expect("the size fits");
+    device
+        .create_buffer(
+            &BufferDesc::new(size, BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT),
+            Some(&data),
+        )
+        .expect("slang-rhi creates the input buffer")
+}
+
+/// A scratch buffer of `size` bytes, or 1 byte for a size of 0.
+fn scratch(device: &Device, size: u64) -> Buffer {
+    device
+        .create_buffer(
+            &BufferDesc::new(size.max(1), BufferUsage::UNORDERED_ACCESS),
+            None,
+        )
+        .expect("slang-rhi creates the scratch buffer")
+}
+
+/// Submits the command buffer that `record` records and waits for it.
+fn submit(queue: &Queue, record: impl FnOnce(&mut slang_rhi::CommandEncoder)) {
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    record(&mut encoder);
+    queue
+        .submit([encoder.finish().expect("the encoder finishes")])
+        .expect("the queue receives the work");
+    queue.wait_on_host().expect("the queue finishes the work");
+}
+
+/// Creates a structure of the kind `kind` for `inputs` with `flags`, builds
+/// it, waits, and returns it with its sizes.
+fn build(
+    device: &Device,
+    queue: &Queue,
+    inputs: BuildInputs<'_>,
+    kind: AccelerationStructureKind,
+    flags: BuildFlags,
+) -> (AccelerationStructure, AccelerationStructureSizes) {
+    let sizes = device
+        .acceleration_structure_sizes(&inputs, flags)
+        .expect("slang-rhi reports the sizes");
+    let structure = device
+        .create_acceleration_structure(kind, sizes.structure_size(), flags)
+        .expect("slang-rhi creates the structure");
+    let scratch = scratch(device, sizes.build_scratch_size());
+    submit(queue, |encoder| {
+        encoder
+            .build_acceleration_structure(
+                &Build::new(&structure, inputs, &scratch).with_flags(flags),
+            )
+            .expect("the build records");
+    });
+    (structure, sizes)
+}
+
+/// Builds the bottom-level structure of the triangle of `vertices`.
+fn triangle(
+    device: &Device,
+    queue: &Queue,
+    vertices: &Buffer,
+    flags: BuildFlags,
+) -> AccelerationStructure {
+    let geometry = [TriangleGeometry::new(vertices, 3).with_flags(GeometryFlags::OPAQUE)];
+    build(
+        device,
+        queue,
+        BuildInputs::Triangles(&geometry),
+        AccelerationStructureKind::BottomLevel,
+        flags,
+    )
+    .0
+}
+
+/// Builds the bottom-level structure of the box.
+fn boxes(device: &Device, queue: &Queue) -> AccelerationStructure {
+    let aabbs = input_buffer(device, &BOX);
+    let geometry = [AabbGeometry::new(&aabbs, 1)];
+    build(
+        device,
+        queue,
+        BuildInputs::Aabbs(&geometry),
+        AccelerationStructureKind::BottomLevel,
+        BuildFlags::empty(),
+    )
+    .0
+}
+
+/// Builds a top-level structure of all the instances of `instances`.
+fn top_level(
+    device: &Device,
+    queue: &Queue,
+    instances: &InstanceBuffer,
+    flags: BuildFlags,
+) -> AccelerationStructure {
+    build(
+        device,
+        queue,
+        BuildInputs::Instances {
+            buffer: instances,
+            count: instances.count(),
+        },
+        AccelerationStructureKind::TopLevel,
+        flags,
+    )
+    .0
+}
+
+/// The scene: the triangle at the origin with the identifier 3, the mask
+/// 0x01, and the offset of the hit group 5, and the box at x = 4 with the
+/// identifier 9, the mask 0x02, and the offset 2.
+fn scene(device: &Device, queue: &Queue, flags: BuildFlags) -> AccelerationStructure {
+    let vertices = input_buffer(device, &TRIANGLE);
+    let triangle = triangle(device, queue, &vertices, BuildFlags::empty());
+    let boxes = boxes(device, queue);
+    let instances = device
+        .create_instance_buffer(&[
+            Instance::new(&triangle, IDENTITY)
+                .with_id(3)
+                .with_mask(0x01)
+                .with_hit_group_offset(5),
+            Instance::new(&boxes, translation(4.0))
+                .with_id(9)
+                .with_mask(0x02)
+                .with_hit_group_offset(2)
+                .with_flags(InstanceFlags::FORCE_OPAQUE),
+        ])
+        .expect("slang-rhi creates the instance buffer");
+    top_level(device, queue, &instances, flags)
+}
+
+/// The origins of three rays: one at the triangle, one at the box, and one
+/// past both.
+const RAYS: [[f32; 3]; 3] = [[0.25, 0.25, -1.0], [4.5, 0.5, -1.0], [10.0, 10.0, -1.0]];
+
+/// Traces one ray along +z from each of `origins` against `structure` with
+/// the mask `mask` and returns the six values of each ray.
+fn trace(
+    device: &Device,
+    kernel: &ComputePipeline,
+    structure: &AccelerationStructure,
+    origins: &[[f32; 3]],
+    mask: u32,
+) -> Vec<[f32; 6]> {
+    let flat: Vec<f32> = origins.iter().flatten().copied().collect();
+    let data = bytes(&flat);
+    let origin_buffer = device
+        .create_buffer(
+            &BufferDesc::new(
+                u64::try_from(data.len()).expect("the size fits"),
+                BufferUsage::SHADER_RESOURCE,
+            )
+            .with_element_size(4),
+            Some(&data),
+        )
+        .expect("slang-rhi creates the buffer of origins");
+    let results = float_buffer(device, &vec![7.0; origins.len() * 6]);
+    let count = u32::try_from(origins.len()).expect("a few rays");
+    let queue = device.queue().expect("the device has a queue");
+    submit(&queue, |encoder| {
+        encoder
+            .compute_pass(|pass| {
+                let mut root = pass.bind_pipeline(kernel)?;
+                let offset = root.offset_of("origins")?.expect("origins");
+                root.set_buffer(offset, &origin_buffer)?;
+                let offset = root.offset_of("results")?.expect("results");
+                root.set_buffer(offset, &results)?;
+                let offset = root.offset_of("scene")?.expect("scene");
+                root.set_acceleration_structure(offset, structure)?;
+                let offset = root.offset_of("mask")?.expect("mask");
+                root.set_data(offset, &mask.to_le_bytes())?;
+                drop(root);
+                pass.dispatch([count, 1, 1])
+            })
+            .expect("the pass records");
+    });
+    read(device, &results).as_chunks::<6>().0.to_vec()
+}
+
+/// Asserts that each hit of `actual` equals that of `expected` within a small
+/// tolerance for the distance and the barycentrics.
+fn assert_hits(actual: &[[f32; 6]], expected: &[[f32; 6]]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for (ray, (hit, wanted)) in actual.iter().zip(expected).enumerate() {
+        for (value, target) in hit.iter().zip(wanted) {
+            assert!(
+                (value - target).abs() < 1e-4,
+                "ray {ray}: {hit:?}, expected {wanted:?}"
+            );
+        }
+    }
+}
+
+/// The device, its queue, the messages of its debug callback, and the
+/// tracing kernel of a test, or `None` to skip it.
+fn setup(test: &str) -> Option<(Device, Queue, Messages, ComputePipeline)> {
+    let (device, messages) = ray_tracing_device(test, NEEDS)?;
+    let queue = device.queue().expect("the device has a queue");
+    let kernel = pipeline(&device, "trace", TRACE);
+    Some((device, queue, messages, kernel))
+}
+
+#[test]
+fn a_ray_query_reports_the_closest_hit_the_barycentrics_and_the_instance_of_each_ray() {
+    let Some((device, queue, messages, kernel)) =
+        setup("a_ray_query_reports_the_closest_hit_the_barycentrics_and_the_instance_of_each_ray")
+    else {
+        return;
+    };
+    let top = scene(&device, &queue, BuildFlags::empty());
+    assert_eq!(top.kind(), AccelerationStructureKind::TopLevel);
+    assert!(top.size() > 0);
+    assert_eq!(top.flags(), BuildFlags::empty());
+    assert_hits(
+        &trace(&device, &kernel, &top, &RAYS, 0xFF),
+        &[triangle_hit(3, 0.25, 0.25, 5), box_hit(9, 2), MISS],
+    );
+    assert_hits(
+        &trace(&device, &kernel, &top, &RAYS, 0x01),
+        &[triangle_hit(3, 0.25, 0.25, 5), MISS, MISS],
+    );
+    assert_hits(
+        &trace(&device, &kernel, &top, &RAYS, 0x02),
+        &[MISS, box_hit(9, 2), MISS],
+    );
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn the_record_of_an_instance_carries_the_largest_identifier_and_offset() {
+    let Some((device, queue, messages, kernel)) =
+        setup("the_record_of_an_instance_carries_the_largest_identifier_and_offset")
+    else {
+        return;
+    };
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let triangle = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let largest = (1 << 24) - 1;
+    let instances = device
+        .create_instance_buffer(&[Instance::new(&triangle, translation(2.0))
+            .with_id(largest)
+            .with_mask(0x80)
+            .with_hit_group_offset(largest)])
+        .expect("slang-rhi creates the instance buffer");
+    let top = top_level(&device, &queue, &instances, BuildFlags::empty());
+    let hits = trace(&device, &kernel, &top, &[[2.25, 0.5, -1.0]], 0x80);
+    let expected = 16_777_215.0;
+    assert_eq!(hits[0][0], 1.0, "{hits:?}");
+    assert_eq!((hits[0][2], hits[0][5]), (expected, expected), "{hits:?}");
+    assert_hits(
+        &trace(&device, &kernel, &top, &[[2.25, 0.5, -1.0]], 0x7F),
+        &[MISS],
+    );
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the test builds, updates, and traces the same structures in the order that a program follows"
+)]
+fn an_update_moves_the_vertices_and_the_instances_that_a_ray_query_hits() {
+    let Some((device, queue, messages, kernel)) =
+        setup("an_update_moves_the_vertices_and_the_instances_that_a_ray_query_hits")
+    else {
+        return;
+    };
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let geometry = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
+    let (bottom, sizes) = build(
+        &device,
+        &queue,
+        BuildInputs::Triangles(&geometry),
+        AccelerationStructureKind::BottomLevel,
+        BuildFlags::ALLOW_UPDATE,
+    );
+    let instances = device
+        .create_instance_buffer(&[Instance::new(&bottom, IDENTITY).with_id(1)])
+        .expect("slang-rhi creates the instance buffer");
+    let (top, top_sizes) = build(
+        &device,
+        &queue,
+        BuildInputs::Instances {
+            buffer: &instances,
+            count: 1,
+        },
+        AccelerationStructureKind::TopLevel,
+        BuildFlags::ALLOW_UPDATE,
+    );
+    let origins = [[0.25, 0.25, -1.0], [2.25, 0.25, -1.0], [2.25, 3.25, -1.0]];
+    assert_hits(
+        &trace(&device, &kernel, &top, &origins, 0xFF),
+        &[triangle_hit(1, 0.25, 0.25, 0), MISS, MISS],
+    );
+
+    let moved: Vec<f32> = TRIANGLE
+        .chunks(3)
+        .flat_map(|vertex| [vertex[0] + 2.0, vertex[1], vertex[2]])
+        .collect();
+    let moved = input_buffer(&device, &moved);
+    let geometry = [TriangleGeometry::new(&moved, 3).with_flags(GeometryFlags::OPAQUE)];
+    let update_scratch = scratch(&device, sizes.update_scratch_size());
+    submit(&queue, |encoder| {
+        encoder
+            .build_acceleration_structure(
+                &Build::new(&bottom, BuildInputs::Triangles(&geometry), &update_scratch)
+                    .with_flags(BuildFlags::ALLOW_UPDATE)
+                    .with_mode(BuildMode::Update { source: &bottom }),
+            )
+            .expect("the update of the vertices records");
+    });
+    let shifted = device
+        .create_instance_buffer(&[Instance::new(&bottom, IDENTITY).with_id(1)])
+        .expect("slang-rhi creates the instance buffer");
+    let top_scratch = scratch(&device, top_sizes.update_scratch_size());
+    submit(&queue, |encoder| {
+        encoder
+            .build_acceleration_structure(
+                &Build::new(
+                    &top,
+                    BuildInputs::Instances {
+                        buffer: &shifted,
+                        count: 1,
+                    },
+                    &top_scratch,
+                )
+                .with_flags(BuildFlags::ALLOW_UPDATE)
+                .with_mode(BuildMode::Update { source: &top }),
+            )
+            .expect("the update of the instances records");
+    });
+    assert_hits(
+        &trace(&device, &kernel, &top, &origins, 0xFF),
+        &[MISS, triangle_hit(1, 0.25, 0.25, 0), MISS],
+    );
+
+    let raised = device
+        .create_instance_buffer(&[Instance::new(
+            &bottom,
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 3.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        )
+        .with_id(2)])
+        .expect("slang-rhi creates the instance buffer");
+    submit(&queue, |encoder| {
+        encoder
+            .build_acceleration_structure(
+                &Build::new(
+                    &top,
+                    BuildInputs::Instances {
+                        buffer: &raised,
+                        count: 1,
+                    },
+                    &top_scratch,
+                )
+                .with_flags(BuildFlags::ALLOW_UPDATE)
+                .with_mode(BuildMode::Update { source: &top }),
+            )
+            .expect("the second update of the instances records");
+    });
+    assert_hits(
+        &trace(&device, &kernel, &top, &origins, 0xFF),
+        &[MISS, MISS, triangle_hit(2, 0.25, 0.25, 0)],
+    );
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_update_of_another_shape_or_flags_or_of_a_structure_without_allow_update_is_refused() {
+    let Some((device, queue, messages, _kernel)) = setup(
+        "an_update_of_another_shape_or_flags_or_of_a_structure_without_allow_update_is_refused",
+    ) else {
+        return;
+    };
+    let vertices = input_buffer(&device, &[TRIANGLE, TRIANGLE].concat());
+    let one = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
+    let (updatable, sizes) = build(
+        &device,
+        &queue,
+        BuildInputs::Triangles(&one),
+        AccelerationStructureKind::BottomLevel,
+        BuildFlags::ALLOW_UPDATE,
+    );
+    let fixed = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let update_scratch = scratch(
+        &device,
+        sizes.build_scratch_size().max(sizes.update_scratch_size()),
+    );
+    let six = [TriangleGeometry::new(&vertices, 6).with_flags(GeometryFlags::OPAQUE)];
+    let not_opaque = [TriangleGeometry::new(&vertices, 3)];
+    let two = [one[0], one[0]];
+    let cases = [
+        (
+            &updatable,
+            BuildInputs::Triangles(&six),
+            BuildFlags::ALLOW_UPDATE,
+        ),
+        (
+            &updatable,
+            BuildInputs::Triangles(&not_opaque),
+            BuildFlags::ALLOW_UPDATE,
+        ),
+        (
+            &updatable,
+            BuildInputs::Triangles(&two),
+            BuildFlags::ALLOW_UPDATE,
+        ),
+        (
+            &updatable,
+            BuildInputs::Triangles(&one),
+            BuildFlags::ALLOW_UPDATE | BuildFlags::PREFER_FAST_TRACE,
+        ),
+        (&fixed, BuildInputs::Triangles(&one), BuildFlags::empty()),
+    ];
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    for (source, inputs, flags) in cases {
+        let error = encoder
+            .build_acceleration_structure(
+                &Build::new(source, inputs, &update_scratch)
+                    .with_flags(flags)
+                    .with_mode(BuildMode::Update { source }),
+            )
+            .expect_err("the update is refused");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+        assert_eq!(error.operation(), Operation::BuildAccelerationStructure);
+    }
+    queue
+        .submit([encoder.finish().expect("the encoder finishes")])
+        .expect("the queue receives the empty work");
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_compacted_copy_is_at_most_the_size_of_its_build_and_a_ray_query_hits_it() {
+    let Some((device, queue, messages, kernel)) =
+        setup("a_compacted_copy_is_at_most_the_size_of_its_build_and_a_ray_query_hits_it")
+    else {
+        return;
+    };
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let geometry = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
+    let inputs = BuildInputs::Triangles(&geometry);
+    let flags = BuildFlags::ALLOW_COMPACTION;
+    let sizes = device
+        .acceleration_structure_sizes(&inputs, flags)
+        .expect("slang-rhi reports the sizes");
+    let bottom = device
+        .create_acceleration_structure(
+            AccelerationStructureKind::BottomLevel,
+            sizes.structure_size(),
+            flags,
+        )
+        .expect("slang-rhi creates the structure");
+    let query = device
+        .create_compacted_size_query()
+        .expect("slang-rhi creates the query");
+    assert_eq!(query.read().expect("the query reads"), None);
+    let build_scratch = scratch(&device, sizes.build_scratch_size());
+    submit(&queue, |encoder| {
+        encoder
+            .build_acceleration_structure(
+                &Build::new(&bottom, inputs, &build_scratch)
+                    .with_flags(flags)
+                    .with_compacted_size_query(&query),
+            )
+            .expect("the build records");
+    });
+    let size = query
+        .read()
+        .expect("the query reads")
+        .expect("the device has run the build");
+    assert!(
+        size > 0 && size <= sizes.structure_size(),
+        "{size} {sizes:?}"
+    );
+
+    let too_small = device
+        .create_acceleration_structure(AccelerationStructureKind::BottomLevel, size - 1, flags)
+        .expect("slang-rhi creates the structure");
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let error = encoder
+        .copy_acceleration_structure(&too_small, &bottom, CopyMode::Compact)
+        .expect_err("the destination is too small");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(error.operation(), Operation::CopyAccelerationStructure);
+    drop(encoder);
+
+    let compact = device
+        .create_acceleration_structure(AccelerationStructureKind::BottomLevel, size, flags)
+        .expect("slang-rhi creates the structure");
+    submit(&queue, |encoder| {
+        encoder
+            .copy_acceleration_structure(&compact, &bottom, CopyMode::Compact)
+            .expect("the copy records");
+    });
+    drop(bottom);
+    let instances = device
+        .create_instance_buffer(&[Instance::new(&compact, IDENTITY).with_id(4)])
+        .expect("an instance of the copy, which counts as built");
+    let top = top_level(&device, &queue, &instances, BuildFlags::empty());
+    assert_hits(
+        &trace(&device, &kernel, &top, &RAYS, 0xFF),
+        &[triangle_hit(4, 0.25, 0.25, 0), MISS, MISS],
+    );
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_clone_copy_of_a_top_level_structure_traces_like_its_source() {
+    let Some((device, queue, messages, kernel)) =
+        setup("a_clone_copy_of_a_top_level_structure_traces_like_its_source")
+    else {
+        return;
+    };
+    let top = scene(&device, &queue, BuildFlags::empty());
+    let copy = device
+        .create_acceleration_structure(
+            AccelerationStructureKind::TopLevel,
+            top.size(),
+            BuildFlags::empty(),
+        )
+        .expect("slang-rhi creates the structure");
+    submit(&queue, |encoder| {
+        encoder
+            .copy_acceleration_structure(&copy, &top, CopyMode::Clone)
+            .expect("the copy records");
+    });
+    assert_hits(
+        &trace(&device, &kernel, &copy, &RAYS, 0xFF),
+        &[triangle_hit(3, 0.25, 0.25, 5), box_hit(9, 2), MISS],
+    );
+    assert_eq!(messages.errors(), []);
+}
+
+/// How a test makes the top-level structure that it traces after it drops
+/// every other handle.
+#[derive(Clone, Copy, Debug)]
+enum Made {
+    Built,
+    CloneCopy,
+    CompactedCopy,
+    Updated,
+}
+
+/// Makes a top-level structure as `made` says, drops the instance buffers and
+/// every handle of the bottom-level structures and of the other top-level
+/// structures, waits, and checks that rays still hit every instance.
+fn check_kept(test: &str, made: Made) {
+    let Some((device, queue, messages, kernel)) = setup(test) else {
+        return;
+    };
+    let flags = match made {
+        Made::Built | Made::CloneCopy => BuildFlags::empty(),
+        Made::CompactedCopy => BuildFlags::ALLOW_COMPACTION,
+        Made::Updated => BuildFlags::ALLOW_UPDATE,
+    };
+    let top = match made {
+        Made::Built => scene(&device, &queue, flags),
+        Made::CloneCopy => {
+            let source = scene(&device, &queue, flags);
+            let copy = device
+                .create_acceleration_structure(
+                    AccelerationStructureKind::TopLevel,
+                    source.size(),
+                    flags,
+                )
+                .expect("slang-rhi creates the structure");
+            submit(&queue, |encoder| {
+                encoder
+                    .copy_acceleration_structure(&copy, &source, CopyMode::Clone)
+                    .expect("the copy records");
+            });
+            copy
+        }
+        Made::CompactedCopy => compacted_scene(&device, &queue),
+        Made::Updated => {
+            let vertices = input_buffer(&device, &TRIANGLE);
+            let first = triangle(&device, &queue, &vertices, BuildFlags::empty());
+            let instances = device
+                .create_instance_buffer(&[
+                    Instance::new(&first, IDENTITY)
+                        .with_id(3)
+                        .with_hit_group_offset(5),
+                    Instance::new(&first, translation(4.0))
+                        .with_id(9)
+                        .with_hit_group_offset(2),
+                ])
+                .expect("slang-rhi creates the instance buffer");
+            let (top, sizes) = build(
+                &device,
+                &queue,
+                BuildInputs::Instances {
+                    buffer: &instances,
+                    count: 2,
+                },
+                AccelerationStructureKind::TopLevel,
+                flags,
+            );
+            let triangle = triangle(&device, &queue, &vertices, BuildFlags::empty());
+            let boxes = boxes(&device, &queue);
+            let others = device
+                .create_instance_buffer(&[
+                    Instance::new(&triangle, IDENTITY)
+                        .with_id(3)
+                        .with_hit_group_offset(5),
+                    Instance::new(&boxes, translation(4.0))
+                        .with_id(9)
+                        .with_hit_group_offset(2)
+                        .with_flags(InstanceFlags::FORCE_OPAQUE),
+                ])
+                .expect("slang-rhi creates the instance buffer");
+            let update_scratch = scratch(&device, sizes.update_scratch_size());
+            submit(&queue, |encoder| {
+                encoder
+                    .build_acceleration_structure(
+                        &Build::new(
+                            &top,
+                            BuildInputs::Instances {
+                                buffer: &others,
+                                count: 2,
+                            },
+                            &update_scratch,
+                        )
+                        .with_flags(flags)
+                        .with_mode(BuildMode::Update { source: &top }),
+                    )
+                    .expect("the update records");
+            });
+            top
+        }
+    };
+    queue.wait_on_host().expect("the queue finishes the work");
+    assert_hits(
+        &trace(&device, &kernel, &top, &RAYS, 0xFF),
+        &[triangle_hit(3, 0.25, 0.25, 5), box_hit(9, 2), MISS],
+    );
+    assert_eq!(messages.errors(), [], "{made:?}");
+}
+
+/// The scene built with a query and compacted into a new structure, of which
+/// only the compacted structure is returned.
+fn compacted_scene(device: &Device, queue: &Queue) -> AccelerationStructure {
+    let flags = BuildFlags::ALLOW_COMPACTION;
+    let vertices = input_buffer(device, &TRIANGLE);
+    let bottom = triangle(device, queue, &vertices, BuildFlags::empty());
+    let boxes = boxes(device, queue);
+    let instances = device
+        .create_instance_buffer(&[
+            Instance::new(&bottom, IDENTITY)
+                .with_id(3)
+                .with_hit_group_offset(5),
+            Instance::new(&boxes, translation(4.0))
+                .with_id(9)
+                .with_hit_group_offset(2)
+                .with_flags(InstanceFlags::FORCE_OPAQUE),
+        ])
+        .expect("slang-rhi creates the instance buffer");
+    let inputs = BuildInputs::Instances {
+        buffer: &instances,
+        count: 2,
+    };
+    let sizes = device
+        .acceleration_structure_sizes(&inputs, flags)
+        .expect("slang-rhi reports the sizes");
+    let source = device
+        .create_acceleration_structure(
+            AccelerationStructureKind::TopLevel,
+            sizes.structure_size(),
+            flags,
+        )
+        .expect("slang-rhi creates the structure");
+    let query = device
+        .create_compacted_size_query()
+        .expect("slang-rhi creates the query");
+    let build_scratch = scratch(device, sizes.build_scratch_size());
+    submit(queue, |encoder| {
+        encoder
+            .build_acceleration_structure(
+                &Build::new(&source, inputs, &build_scratch)
+                    .with_flags(flags)
+                    .with_compacted_size_query(&query),
+            )
+            .expect("the build with the query records");
+    });
+    let size = query
+        .read()
+        .expect("the query reads")
+        .expect("the device has run the build");
+    let compact = device
+        .create_acceleration_structure(AccelerationStructureKind::TopLevel, size, flags)
+        .expect("slang-rhi creates the structure");
+    submit(queue, |encoder| {
+        encoder
+            .copy_acceleration_structure(&compact, &source, CopyMode::Compact)
+            .expect("the copy records");
+    });
+    compact
+}
+
+#[test]
+fn a_built_top_level_structure_keeps_its_bottom_level_structures_after_every_handle_is_dropped() {
+    check_kept(
+        "a_built_top_level_structure_keeps_its_bottom_level_structures_after_every_handle_is_dropped",
+        Made::Built,
+    );
+}
+
+#[test]
+fn a_clone_copy_keeps_the_bottom_level_structures_of_its_source_after_every_handle_is_dropped() {
+    check_kept(
+        "a_clone_copy_keeps_the_bottom_level_structures_of_its_source_after_every_handle_is_dropped",
+        Made::CloneCopy,
+    );
+}
+
+#[test]
+fn a_compacted_copy_keeps_the_bottom_level_structures_of_its_source_after_every_handle_is_dropped()
+{
+    check_kept(
+        "a_compacted_copy_keeps_the_bottom_level_structures_of_its_source_after_every_handle_is_dropped",
+        Made::CompactedCopy,
+    );
+}
+
+#[test]
+fn an_update_keeps_the_bottom_level_structures_that_it_names_after_every_handle_is_dropped() {
+    check_kept(
+        "an_update_keeps_the_bottom_level_structures_that_it_names_after_every_handle_is_dropped",
+        Made::Updated,
+    );
+}
+
+#[test]
+fn objects_dropped_after_the_submission_and_before_the_wait_stay_alive_for_the_device() {
+    let Some((device, queue, messages, kernel)) =
+        setup("objects_dropped_after_the_submission_and_before_the_wait_stay_alive_for_the_device")
+    else {
+        return;
+    };
+    let results = float_buffer(&device, &[7.0; 18]);
+    let origins: Vec<f32> = RAYS.iter().flatten().copied().collect();
+    let data = bytes(&origins);
+    {
+        let origin_buffer = device
+            .create_buffer(
+                &BufferDesc::new(
+                    u64::try_from(data.len()).expect("the size fits"),
+                    BufferUsage::SHADER_RESOURCE,
+                )
+                .with_element_size(4),
+                Some(&data),
+            )
+            .expect("slang-rhi creates the buffer of origins");
+        let top = scene(&device, &queue, BuildFlags::empty());
+        let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+        encoder
+            .compute_pass(|pass| {
+                let mut root = pass.bind_pipeline(&kernel)?;
+                let offset = root.offset_of("origins")?.expect("origins");
+                root.set_buffer(offset, &origin_buffer)?;
+                let offset = root.offset_of("results")?.expect("results");
+                root.set_buffer(offset, &results)?;
+                let offset = root.offset_of("scene")?.expect("scene");
+                root.set_acceleration_structure(offset, &top)?;
+                let offset = root.offset_of("mask")?.expect("mask");
+                root.set_data(offset, &0xFF_u32.to_le_bytes())?;
+                drop(root);
+                pass.dispatch([3, 1, 1])
+            })
+            .expect("the pass records");
+        let commands = encoder.finish().expect("the encoder finishes");
+        drop(top);
+        drop(origin_buffer);
+        drop(kernel);
+        queue
+            .submit([commands])
+            .expect("the queue receives the work");
+    }
+    queue.wait_on_host().expect("the queue finishes the work");
+    let hits = read(&device, &results);
+    assert_hits(
+        hits.as_chunks::<6>().0,
+        &[triangle_hit(3, 0.25, 0.25, 5), box_hit(9, 2), MISS],
+    );
+    assert_eq!(messages.errors(), []);
+}
+
+/// Asserts that `result` failed with the kind `kind` and the operation
+/// `operation`.
+fn assert_refused<T: std::fmt::Debug>(
+    result: slang_rhi::Result<T>,
+    kind: ErrorKind,
+    operation: Operation,
+    what: &str,
+) {
+    let error = result.expect_err(what);
+    assert_eq!(error.kind(), kind, "{what}: {error}");
+    assert_eq!(error.operation(), operation, "{what}: {error}");
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the test asserts every refusal against the same structures and buffers of one device"
+)]
+fn each_refusal_of_a_structure_an_instance_a_build_and_a_copy_has_its_kind_and_operation() {
+    let Some((device, queue, messages, _kernel)) = setup(
+        "each_refusal_of_a_structure_an_instance_a_build_and_a_copy_has_its_kind_and_operation",
+    ) else {
+        return;
+    };
+    let invalid = ErrorKind::InvalidArgument;
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let bottom = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let create = Operation::CreateAccelerationStructure;
+    assert_refused(
+        device.create_acceleration_structure(
+            AccelerationStructureKind::BottomLevel,
+            0,
+            BuildFlags::empty(),
+        ),
+        invalid,
+        create,
+        "a size of 0",
+    );
+    assert_refused(
+        device.create_acceleration_structure(
+            AccelerationStructureKind::BottomLevel,
+            1024,
+            BuildFlags::PREFER_FAST_TRACE | BuildFlags::PREFER_FAST_BUILD,
+        ),
+        invalid,
+        create,
+        "both preferences",
+    );
+    let unbuilt = device
+        .create_acceleration_structure(
+            AccelerationStructureKind::BottomLevel,
+            bottom.size(),
+            BuildFlags::empty(),
+        )
+        .expect("slang-rhi creates the structure");
+    let instances = Operation::CreateInstanceBuffer;
+    assert_refused(
+        device.create_instance_buffer(&[]),
+        invalid,
+        instances,
+        "no instance",
+    );
+    assert_refused(
+        device.create_instance_buffer(&[Instance::new(&unbuilt, IDENTITY)]),
+        invalid,
+        instances,
+        "an unbuilt structure",
+    );
+    assert_refused(
+        device.create_instance_buffer(&[Instance::new(&bottom, IDENTITY).with_id(1 << 24)]),
+        invalid,
+        instances,
+        "an identifier of 2^24",
+    );
+    assert_refused(
+        device.create_instance_buffer(&[Instance::new(&bottom, translation(f32::NAN))]),
+        invalid,
+        instances,
+        "a transform that is not finite",
+    );
+    let instance_buffer = device
+        .create_instance_buffer(&[Instance::new(&bottom, IDENTITY)])
+        .expect("slang-rhi creates the instance buffer");
+    let top = top_level(&device, &queue, &instance_buffer, BuildFlags::empty());
+    assert_refused(
+        device.create_instance_buffer(&[Instance::new(&top, IDENTITY)]),
+        invalid,
+        instances,
+        "a top-level structure",
+    );
+
+    let sizes = Operation::GetAccelerationStructureSizes;
+    let plain = device
+        .create_buffer(
+            &BufferDesc::new(36, BufferUsage::SHADER_RESOURCE),
+            Some(&bytes(&TRIANGLE)),
+        )
+        .expect("slang-rhi creates the buffer");
+    let geometry = [TriangleGeometry::new(&plain, 3)];
+    assert_refused(
+        device
+            .acceleration_structure_sizes(&BuildInputs::Triangles(&geometry), BuildFlags::empty()),
+        invalid,
+        sizes,
+        "vertices without the use of a build input",
+    );
+    let four = [TriangleGeometry::new(&vertices, 4)];
+    assert_refused(
+        device.acceleration_structure_sizes(&BuildInputs::Triangles(&four), BuildFlags::empty()),
+        invalid,
+        sizes,
+        "vertices past the end of the buffer",
+    );
+    let unindexed = [TriangleGeometry::new(&vertices, 3).with_indices(&vertices, 4)];
+    assert_refused(
+        device
+            .acceleration_structure_sizes(&BuildInputs::Triangles(&unindexed), BuildFlags::empty()),
+        invalid,
+        sizes,
+        "an index count that is not a multiple of 3",
+    );
+    assert_refused(
+        device.acceleration_structure_sizes(&BuildInputs::Triangles(&[]), BuildFlags::empty()),
+        invalid,
+        sizes,
+        "no geometry",
+    );
+    assert_refused(
+        device.acceleration_structure_sizes(
+            &BuildInputs::Instances {
+                buffer: &instance_buffer,
+                count: 2,
+            },
+            BuildFlags::empty(),
+        ),
+        invalid,
+        sizes,
+        "more instances than the buffer holds",
+    );
+
+    let build = Operation::BuildAccelerationStructure;
+    let geometry = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
+    let inputs = BuildInputs::Triangles(&geometry);
+    let needed = device
+        .acceleration_structure_sizes(&inputs, BuildFlags::empty())
+        .expect("slang-rhi reports the sizes");
+    let fits = scratch(&device, needed.build_scratch_size());
+    let small_scratch = device
+        .create_buffer(&BufferDesc::new(1, BufferUsage::UNORDERED_ACCESS), None)
+        .expect("slang-rhi creates the buffer");
+    let read_only_scratch = device
+        .create_buffer(
+            &BufferDesc::new(
+                needed.build_scratch_size().max(1),
+                BufferUsage::SHADER_RESOURCE,
+            ),
+            None,
+        )
+        .expect("slang-rhi creates the buffer");
+    let upload_scratch = device
+        .create_buffer(
+            &BufferDesc::new(
+                needed.build_scratch_size().max(1),
+                BufferUsage::SHADER_RESOURCE,
+            )
+            .with_memory(MemoryType::Upload),
+            None,
+        )
+        .expect("slang-rhi creates the buffer");
+    let small = device
+        .create_acceleration_structure(
+            AccelerationStructureKind::BottomLevel,
+            1,
+            BuildFlags::empty(),
+        )
+        .expect("slang-rhi creates the structure");
+    let top_kind = device
+        .create_acceleration_structure(
+            AccelerationStructureKind::TopLevel,
+            needed.structure_size(),
+            BuildFlags::empty(),
+        )
+        .expect("slang-rhi creates the structure");
+    let query = device
+        .create_compacted_size_query()
+        .expect("slang-rhi creates the query");
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    for (case, what) in [
+        (
+            Build::new(&small, inputs, &fits),
+            "a destination that is too small",
+        ),
+        (
+            Build::new(&unbuilt, inputs, &small_scratch),
+            "a scratch buffer that is too small",
+        ),
+        (
+            Build::new(&unbuilt, inputs, &read_only_scratch),
+            "a scratch buffer without UNORDERED_ACCESS",
+        ),
+        (
+            Build::new(&unbuilt, inputs, &upload_scratch),
+            "a scratch buffer in Upload memory",
+        ),
+        (
+            Build::new(&top_kind, inputs, &fits),
+            "a top-level destination of triangles",
+        ),
+        (
+            Build::new(&unbuilt, inputs, &fits).with_compacted_size_query(&query),
+            "a query without ALLOW_COMPACTION",
+        ),
+        (
+            Build::new(&unbuilt, inputs, &fits).with_mode(BuildMode::Update { source: &unbuilt }),
+            "an update of an unbuilt source",
+        ),
+    ] {
+        assert_refused(
+            encoder.build_acceleration_structure(&case),
+            invalid,
+            build,
+            what,
+        );
+    }
+    encoder
+        .build_acceleration_structure(&Build::new(&unbuilt, inputs, &fits))
+        .expect("a valid build records");
+    let copy_target = device
+        .create_acceleration_structure(
+            AccelerationStructureKind::BottomLevel,
+            unbuilt.size(),
+            BuildFlags::empty(),
+        )
+        .expect("slang-rhi creates the structure");
+    let copy = Operation::CopyAccelerationStructure;
+    assert_refused(
+        encoder.copy_acceleration_structure(&copy_target, &bottom, CopyMode::Compact),
+        invalid,
+        copy,
+        "a compacted copy without ALLOW_COMPACTION",
+    );
+    assert_refused(
+        encoder.copy_acceleration_structure(&top_kind, &bottom, CopyMode::Clone),
+        invalid,
+        copy,
+        "a copy into another kind",
+    );
+    assert_refused(
+        encoder.copy_acceleration_structure(&bottom, &bottom, CopyMode::Clone),
+        invalid,
+        copy,
+        "a copy into the source",
+    );
+    encoder
+        .copy_acceleration_structure(&copy_target, &bottom, CopyMode::Clone)
+        .expect("a valid copy records");
+    encoder
+        .build_acceleration_structure(&Build::new(&bottom, inputs, &fits))
+        .expect("a rebuild of a built structure records");
+    let second_target = device
+        .create_acceleration_structure(
+            AccelerationStructureKind::BottomLevel,
+            bottom.size(),
+            BuildFlags::empty(),
+        )
+        .expect("slang-rhi creates the structure");
+    let error = encoder
+        .copy_acceleration_structure(&second_target, &bottom, CopyMode::Clone)
+        .expect_err("the encoder writes the built source");
+    assert_eq!(error.kind(), invalid, "{error}");
+    assert_eq!(error.operation(), copy, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("written by a build or a copy of the same command encoder"),
+        "{error}"
+    );
+    queue
+        .submit([encoder.finish().expect("the encoder finishes")])
+        .expect("the queue receives the work");
+    queue.wait_on_host().expect("the queue finishes the work");
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_structure_that_the_encoder_writes_is_refused_as_an_instance_and_as_a_binding() {
+    let Some((device, queue, messages, kernel)) =
+        setup("a_structure_that_the_encoder_writes_is_refused_as_an_instance_and_as_a_binding")
+    else {
+        return;
+    };
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let bottom = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let instances = device
+        .create_instance_buffer(&[Instance::new(&bottom, IDENTITY)])
+        .expect("slang-rhi creates the instance buffer");
+    let top = top_level(&device, &queue, &instances, BuildFlags::empty());
+    let geometry = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
+    let inputs = BuildInputs::Triangles(&geometry);
+    let sizes = device
+        .acceleration_structure_sizes(&inputs, BuildFlags::empty())
+        .expect("slang-rhi reports the sizes");
+    let scratch_buffer = scratch(&device, sizes.build_scratch_size());
+    let instance_sizes = device
+        .acceleration_structure_sizes(
+            &BuildInputs::Instances {
+                buffer: &instances,
+                count: 1,
+            },
+            BuildFlags::empty(),
+        )
+        .expect("slang-rhi reports the sizes");
+    let top_scratch = scratch(&device, instance_sizes.build_scratch_size());
+    let results = float_buffer(&device, &[0.0; 6]);
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    encoder
+        .build_acceleration_structure(&Build::new(&bottom, inputs, &scratch_buffer))
+        .expect("a rebuild of the bottom-level structure records");
+    assert_refused(
+        encoder.build_acceleration_structure(&Build::new(
+            &top,
+            BuildInputs::Instances {
+                buffer: &instances,
+                count: 1,
+            },
+            &top_scratch,
+        )),
+        ErrorKind::InvalidArgument,
+        Operation::BuildAccelerationStructure,
+        "instances of a structure that the encoder writes",
+    );
+    let outcome = encoder.compute_pass(|pass| {
+        let mut root = pass.bind_pipeline(&kernel)?;
+        let offset = root.offset_of("results")?.expect("results");
+        root.set_buffer(offset, &results)?;
+        let offset = root.offset_of("scene")?.expect("scene");
+        let error = root
+            .set_acceleration_structure(offset, &top)
+            .expect_err("the scene names a structure that the encoder writes");
+        let unbuilt = device
+            .create_acceleration_structure(
+                AccelerationStructureKind::TopLevel,
+                top.size(),
+                BuildFlags::empty(),
+            )
+            .expect("slang-rhi creates the structure");
+        let unbuilt_error = root
+            .set_acceleration_structure(offset, &unbuilt)
+            .expect_err("the structure is not built");
+        let bottom_error = root
+            .set_acceleration_structure(offset, &bottom)
+            .expect_err("the structure is bottom-level");
+        let mask = root.offset_of("mask")?.expect("mask");
+        let range_error = root
+            .set_acceleration_structure(mask, &top)
+            .expect_err("the parameter is not an acceleration structure");
+        Ok([error, unbuilt_error, bottom_error, range_error])
+    });
+    for error in outcome.expect("the pass records") {
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+        assert_eq!(
+            error.operation(),
+            Operation::SetAccelerationStructure,
+            "{error}"
+        );
+    }
+    queue
+        .submit([encoder.finish().expect("the encoder finishes")])
+        .expect("the queue receives the work");
+    queue.wait_on_host().expect("the queue finishes the work");
+    assert_eq!(messages.errors(), []);
+}

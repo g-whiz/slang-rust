@@ -239,7 +239,7 @@ Rules: API-13. Section 17 of the standards document records the resolution.
 | [IR-85] | 3 | Cloning in non-hot application code. |
 | [IR-91] | 3 | Borrow checker errors as design feedback. |
 
-Rules: OWN-1, OWN-2, OWN-4, OWN-5, OWN-6.
+Rules: OWN-1, OWN-2, OWN-4, OWN-5, OWN-6, OWN-8.
 
 ### 2.12. Lifetimes
 
@@ -281,7 +281,7 @@ Rules: API-2, OWN-7.
 | [IR-6] | 3 | `Borrow` for using a set as a map. |
 | [IR-24] | 3 | Recipes for data structures. |
 
-Rules: OWN-5.
+Rules: OWN-5, OWN-8.
 
 ### 2.15. Traits and Generics
 
@@ -389,7 +389,7 @@ Rules: UNS-1 to UNS-7.
 | [IR-9] | 1 | A minimal safe wrapper over an extern block, with outdated syntax. |
 | [IR-26] | 3 | Chapter 23, Foreign Functions, not read. |
 
-Rules: FFI-1 to FFI-12, API-14.
+Rules: FFI-1 to FFI-13, API-14.
 
 ### 2.21. Bindings, Sys Crates, Build Scripts, and Linking
 
@@ -1460,7 +1460,7 @@ The catalogue holds 108 entries: one for each of the 95 entries of the curated l
 - Current: mostly. Its arena never frees or reuses slots, and a plain `usize` index has no protection against stale identifiers. The notes add generational index crates from outside the source, to be confirmed before use.
 - Relevance: high. Scene graphs, reflection trees, module graphs, and resource dependency graphs all need a plan that avoids `Rc<RefCell<..>>` and lifetimes.
 - Consult when: modelling a tree or graph with parent, sibling, or cyclic links, or choosing between `Rc<RefCell<..>>`, indexes, and an arena crate.
-- Cited by: OWN-5. Section 17.
+- Cited by: OWN-5, OWN-8. Section 17.
 
 **[IR-55] Rust traits for developer friendly libraries**
 
@@ -1798,7 +1798,7 @@ The catalogue holds 108 entries: one for each of the 95 entries of the curated l
 - Current: yes.
 - Relevance: high. It is the best short statement of when not to add lifetimes to public types.
 - Consult when: about to add a lifetime parameter to a public struct, or when the compiler suggests lifetime annotations that spread through the API.
-- Cited by: OWN-3, OWN-5. Section 17.
+- Cited by: OWN-3, OWN-5, OWN-8. Section 17.
 
 **[IR-81] How to Build Abstractions in Rust Applications**
 
@@ -1996,7 +1996,7 @@ The catalogue holds 108 entries: one for each of the 95 entries of the curated l
 - Relevance: high. It explains why the rules on opaque types, `Send` and `Sync`, `PhantomData`, variance, and panics at the boundary exist.
 - Consult when: designing an owning handle over a foreign object, deciding `Send` and `Sync`, writing a callback trampoline, or using `PhantomData` for a child object tied to a lifetime.
 - Chapters: `ffi.html`, `phantom-data.html`, `send-and-sync.html`, `leaking.html`, `working-with-unsafe.html`, `unwinding.html`, `subtyping.html`, `dropck.html`, and `obrm.html`.
-- Cited by: CONC-8, CONC-9, FFI-3, FFI-4, FFI-6, FFI-7, FFI-8, FFI-9, OWN-4, UNS-2, UNS-3, UNS-4, UNS-7. Sections 1.3, 17, and 18.
+- Cited by: CONC-8, CONC-9, FFI-3, FFI-4, FFI-6, FFI-7, FFI-8, FFI-9, OWN-4, OWN-8, UNS-2, UNS-3, UNS-4, UNS-7. Sections 1.3, 17, and 18.
 
 **[S-2] The bindgen User Guide**
 
@@ -2005,12 +2005,12 @@ The catalogue holds 108 entries: one for each of the 95 entries of the curated l
 - URL: <https://rust-lang.github.io/rust-bindgen/>. The notes also use the `Builder` reference at <https://docs.rs/bindgen/latest/bindgen/struct.Builder.html>.
 - Kind: book.
 - Tier: 1, assigned here as a Rust project publication for `bindgen`.
-- Read status: partial. The pages below were read. The pages on the command line, replacing types, unions, bitfields, flexible array members, `pkg-config`, and most tutorial steps were not.
+- Read status: partial. The pages below were read, `using-bitfields.html` on 2026-11-29. The pages on the command line, replacing types, unions, flexible array members, `pkg-config`, and most tutorial steps were not.
 - Current: yes. The guide has no page on vtables, virtual methods, enum styles, or the `links` key. Only the `Builder` reference covers `vtable_generation`, which it calls experimental, `default_enum_style`, and `layout_tests`.
 - Relevance: high. The raw bindings are generated from the Slang headers.
 - Consult when: configuring `bindgen`, deciding what to allowlist or make opaque, or meeting a C++ construct that `bindgen` cannot translate.
-- Chapters: `library-usage.html`, `tutorial-3.html`, `tutorial-5.html`, `non-system-libraries.html`, `requirements.html`, `allowlisting.html`, `blocklisting.html`, `opaque.html`, `nocopy.html`, `must-use-types.html`, `visibility.html`, `cpp.html`, and `faq.html`.
-- Cited by: FFI-10, FFI-12. Sections 17 and 18.
+- Chapters: `library-usage.html`, `tutorial-3.html`, `tutorial-5.html`, `non-system-libraries.html`, `requirements.html`, `allowlisting.html`, `blocklisting.html`, `opaque.html`, `nocopy.html`, `must-use-types.html`, `visibility.html`, `cpp.html`, `faq.html`, and `using-bitfields.html`, which states that `bindgen` packs each run of contiguous bit-fields into one opaque physical field with a getter, a setter, and a constructor for each bit-field, and that a value too large for its bit-field wraps as in C instead of being refused.
+- Cited by: FFI-10, FFI-12, FFI-13. Sections 17 and 18.
 
 **[S-3] The Cargo Book: Build Scripts**
 
@@ -2045,12 +2045,12 @@ The catalogue holds 108 entries: one for each of the 95 entries of the curated l
 - URL: <https://doc.rust-lang.org/reference/>.
 - Kind: book.
 - Tier: 1, named in Section 1.3 of the standards document.
-- Read status: partial. The four pages below other than `panic.html` and `macros-by-example.html` were read in full, and the three rules named below were consulted again. Of `panic.html`, the rule `panic.unwind.ffi.undefined` was read, and of `macros-by-example.html`, the rules on scope and hygiene.
+- Read status: partial. The four pages below other than `panic.html`, `macros-by-example.html`, and `type-layout.html` were read in full, and the three rules named below were consulted again. Of `panic.html`, the rule `panic.unwind.ffi.undefined` was read, of `macros-by-example.html`, the rules on scope and hygiene, and of `type-layout.html`, the rules on the `C` representation of a struct.
 - Current: yes.
 - Relevance: high. It states exactly which invalid values, aliasing, and ABI mismatches are undefined behaviour, the edition 2024 form of extern blocks, and what happens when a panic or a foreign exception reaches the boundary of an `extern` function under each ABI.
-- Consult when: deciding whether a foreign pointer may become a reference, whether a result-code enum is valid, what `unsafe extern` and `safe fn` mean, what happens when a panic or C++ exception crosses a boundary, or which ABI string, with or without `-unwind`, a declaration needs.
-- Chapters: `behavior-considered-undefined.html`, `unsafety.html`, `panic.html` for the rule `panic.unwind.ffi.undefined` on unwinding across an FFI boundary, `items/external-blocks.html`, which holds the unwinding ABI strings under the rule `items.extern.abi.unwind`, `items/functions.html`, which holds the unwinding table under the rule `items.fn.extern.unwind.behavior`, and `macros-by-example.html`, of which the rules on scope, `macro.decl.scope.*`, and on hygiene, `macro.decl.hygiene.*`, were read on 2026-11-19.
-- Cited by: FFI-3, FFI-5, FFI-7, SIMP-5, UNS-7. Sections 1.3, 17, and 18.
+- Consult when: deciding whether a foreign pointer may become a reference, what layout a `#[repr(C)]` struct has, whether a result-code enum is valid, what `unsafe extern` and `safe fn` mean, what happens when a panic or C++ exception crosses a boundary, or which ABI string, with or without `-unwind`, a declaration needs.
+- Chapters: `behavior-considered-undefined.html`, `unsafety.html`, `panic.html` for the rule `panic.unwind.ffi.undefined` on unwinding across an FFI boundary, `items/external-blocks.html`, which holds the unwinding ABI strings under the rule `items.extern.abi.unwind`, `items/functions.html`, which holds the unwinding table under the rule `items.fn.extern.unwind.behavior`, `macros-by-example.html`, of which the rules on scope, `macro.decl.scope.*`, and on hygiene, `macro.decl.hygiene.*`, were read on 2026-11-19, and `type-layout.html`, of which the rules on the `C` representation of a struct, `layout.repr.c.struct.*`, were read on 2026-11-29.
+- Cited by: FFI-3, FFI-5, FFI-7, FFI-13, SIMP-5, UNS-7. Sections 1.3, 17, and 18.
 
 **[S-6] Standard library documentation: keyword unsafe, `catch_unwind`, the primitive type `fn`, and the Unsafe Code Guidelines glossary**
 

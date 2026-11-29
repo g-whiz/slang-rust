@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-28 |
+| Date | 2026-11-29 |
 | Applies to | `crates/slango`, the compute kernel example, the windowed renderer example, and the path tracer example |
 
 ## Abstract
@@ -1439,7 +1439,7 @@ SLO-50. `Blas::update(&self, geometries: &[BlasGeometry<'_>]) -> Result<()>` and
 
 An update keeps the handle of a structure, so a `Tlas` that names a `Blas` sees the refitted geometry after it updates or builds again. Both graphics APIs allow an update only with the shape of the build, so the check of the shape keeps the native call valid, and `slango` keeps the shape of each build for it. A compaction returns a new value and leaves the original as it is, because a `Tlas` built from the original still names it, so a program rebuilds the top-level structure from the compacted `Blas` values to save their memory.
 
-A refit is valid only while no dispatch that reads the structure runs on the GPU, which the queue order of `slango` ensures, because every call submits to the one queue of the device and an update follows every earlier dispatch there (RHA-12 of `docs/design/slang-rhi.md`).
+A refit is valid only while no dispatch that reads the structure runs on the GPU, which the queue order of `slango` ensures, because every call submits to the one queue of the device and an update follows every earlier dispatch there (Section 3 of `docs/design/slang-rhi.md`).
 
 ## 9. The Call
 

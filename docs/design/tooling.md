@@ -423,6 +423,14 @@ filter = "package(slang-rhi-sys) & test(/^gpu::ray_query::/)"
 success-output = "final"
 ```
 
+A third override keeps the output of the tests of ray tracing of `slang-rhi`, which sit in the module `gpu::ray_tracing` of its test binary:
+
+```toml
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::ray_tracing::/)"
+success-output = "final"
+```
+
 Each later crate whose tests of ray tracing can skip gets an override of the same form in the change that adds those tests.
 
 nextest does not run doctests, so `check-doctest` runs them, as Section 4.8 of the coding standard states.

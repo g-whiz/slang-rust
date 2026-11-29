@@ -17,8 +17,10 @@ bitflags::bitflags! {
     /// [`BufferUsage::UNORDERED_ACCESS`], a buffer that a kernel only reads
     /// needs [`BufferUsage::SHADER_RESOURCE`] or
     /// [`BufferUsage::UNORDERED_ACCESS`], and a buffer that
-    /// [`Device::read_buffer`] reads needs [`BufferUsage::COPY_SOURCE`].
-    /// Initial data needs no use of its own. A buffer in
+    /// [`Device::read_buffer`] reads needs [`BufferUsage::COPY_SOURCE`], and
+    /// a buffer that a build of an acceleration structure reads needs
+    /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`]. Initial data needs
+    /// no use of its own. A buffer in
     /// [`MemoryType::Upload`] or [`MemoryType::ReadBack`] memory cannot have
     /// [`BufferUsage::UNORDERED_ACCESS`].
     ///
@@ -51,6 +53,12 @@ bitflags::bitflags! {
         const COPY_SOURCE = 1 << 6;
         /// The buffer is the destination of a copy.
         const COPY_DESTINATION = 1 << 7;
+        /// A build of an acceleration structure reads the buffer, as the
+        /// vertices, indices, or boxes of its geometry. Only a device that
+        /// offers acceleration structures, as
+        /// [`DeviceInfo::acceleration_structures`](crate::DeviceInfo::acceleration_structures)
+        /// reports, creates a buffer with this use.
+        const ACCELERATION_STRUCTURE_BUILD_INPUT = 1 << 9;
     }
 }
 
@@ -210,6 +218,21 @@ fn check_desc(desc: &BufferDesc) -> Result<()> {
     Ok(())
 }
 
+/// Checks that a buffer with the uses `usage` needs no feature that the
+/// device lacks, where `acceleration_structures` says whether it offers
+/// acceleration structures, because the use of a build input maps to a usage
+/// bit of an extension of Vulkan.
+fn check_build_input(usage: BufferUsage, acceleration_structures: bool) -> Result<()> {
+    if usage.contains(BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT) && !acceleration_structures {
+        Err(Error::unsupported(
+            Operation::CreateBuffer,
+            "the use ACCELERATION_STRUCTURE_BUILD_INPUT needs acceleration structures, which the device does not offer",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Checks that a buffer in `memory` can take initial data.
 fn check_initial_memory(memory: MemoryType) -> Result<()> {
     if memory == MemoryType::ReadBack {
@@ -299,6 +322,7 @@ pub struct Buffer {
     device: Device,
     size: u64,
     usage: BufferUsage,
+    memory: MemoryType,
 }
 
 impl Buffer {
@@ -324,6 +348,10 @@ impl Buffer {
 
     pub(crate) fn as_non_null(&self) -> NonNull<IBuffer> {
         self.raw.as_non_null()
+    }
+
+    pub(crate) fn memory(&self) -> MemoryType {
+        self.memory
     }
 
     pub(crate) fn owned(&self) -> Owned<IBuffer> {
@@ -374,10 +402,15 @@ impl Device {
     /// [`MemoryType::ReadBack`] and its uses hold
     /// [`BufferUsage::UNORDERED_ACCESS`], or when `initial` is given and the
     /// memory is [`MemoryType::ReadBack`] or its length differs from the size
-    /// of the description. Returns the error that slang-rhi reports for
-    /// the creation.
+    /// of the description. Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
+    /// call into slang-rhi, when the uses hold
+    /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`] and the device
+    /// offers no acceleration structures. Returns the error that slang-rhi
+    /// reports for the creation.
     pub fn create_buffer(&self, desc: &BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
         check_desc(desc)?;
+        check_build_input(desc.usage, self.info().acceleration_structures())?;
         if let Some(initial) = initial {
             check_initial_memory(desc.memory)?;
             check_initial(initial.len(), desc.size)?;
@@ -403,6 +436,7 @@ impl Device {
             device: self.clone(),
             size: desc.size,
             usage: desc.usage,
+            memory: desc.memory,
         })
     }
 
@@ -451,8 +485,8 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::{
-        BufferDesc, BufferUsage, MemoryType, check_desc, check_initial, check_initial_memory,
-        check_read, check_readable,
+        BufferDesc, BufferUsage, MemoryType, check_build_input, check_desc, check_initial,
+        check_initial_memory, check_read, check_readable,
     };
     use crate::error::Operation;
     use crate::{ErrorKind, ShaderOffset};
@@ -517,6 +551,24 @@ mod tests {
             )
             .expect("the description is valid");
         }
+    }
+
+    #[test]
+    fn check_build_input_refuses_the_use_of_a_build_input_only_without_acceleration_structures() {
+        check_build_input(BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT, true)
+            .expect("the device offers acceleration structures");
+        check_build_input(
+            BufferUsage::all() - BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
+            false,
+        )
+        .expect("no use needs acceleration structures");
+        let error = check_build_input(
+            BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT | BufferUsage::SHADER_RESOURCE,
+            false,
+        )
+        .expect_err("the device offers no acceleration structures");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(error.operation(), Operation::CreateBuffer);
     }
 
     #[test]
@@ -619,10 +671,14 @@ mod tests {
                 BufferUsage::COPY_DESTINATION,
                 slang_rhi_sys::BufferUsage::CopyDestination,
             ),
+            (
+                BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
+                slang_rhi_sys::BufferUsage::AccelerationStructureBuildInput,
+            ),
         ];
         for (flag, raw) in pairs {
             assert_eq!(i32::try_from(flag.bits()).ok(), Some(raw.0), "{flag:?}");
         }
-        assert_eq!(BufferUsage::all().bits().count_ones(), 8);
+        assert_eq!(BufferUsage::all().bits().count_ones(), 9);
     }
 }

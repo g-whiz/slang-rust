@@ -1,6 +1,7 @@
-//! A fake of the interfaces `IBuffer`, `ICommandBuffer`, `ICommandQueue`,
-//! `IComputePassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, and
-//! `IShaderObject` of slang-rhi for the tests under Miri.
+//! A fake of the interfaces `IAccelerationStructure`, `IBuffer`,
+//! `ICommandBuffer`, `ICommandQueue`, `IComputePassEncoder`,
+//! `IRenderPassEncoder`, `IRenderPipeline`, and `IShaderObject` of slang-rhi
+//! for the tests under Miri.
 //!
 //! Each fake object is a `#[repr(C)]` struct whose first field points to a
 //! static instance of the generated vtable struct of its interface, so a
@@ -19,11 +20,12 @@ use std::slice;
 
 use slang_compiler_sys::{ISlangUnknown, ISlangUnknownVtbl, SlangResult, SlangUUID};
 use slang_rhi_sys::{
-    Binding, DrawArguments, IBuffer, IBufferVtbl, ICommandBuffer, ICommandBufferVtbl,
-    ICommandQueue, ICommandQueueVtbl, IComputePassEncoder, IComputePassEncoderVtbl,
-    IComputePipeline, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl, IRenderPassEncoder,
-    IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl,
-    IShaderObject, IShaderObjectVtbl, RenderState, ShaderOffset, SubmitDesc,
+    Binding, DrawArguments, IAccelerationStructure, IAccelerationStructureVtbl, IBuffer,
+    IBufferVtbl, ICommandBuffer, ICommandBufferVtbl, ICommandQueue, ICommandQueueVtbl,
+    IComputePassEncoder, IComputePassEncoderVtbl, IComputePipeline, IPassEncoder, IPassEncoderVtbl,
+    IPipelineVtbl, IRenderPassEncoder, IRenderPassEncoderVtbl, IRenderPipeline,
+    IRenderPipelineVtbl, IResource, IResourceVtbl, IShaderObject, IShaderObjectVtbl, RenderState,
+    ShaderOffset, SubmitDesc,
 };
 
 /// One call that the crate made on a fake object.
@@ -392,6 +394,34 @@ impl FakeBuffer {
     }
 }
 
+/// A fake `IAccelerationStructure`, which holds nothing.
+pub(crate) struct FakeAccelerationStructure;
+
+static ACCELERATION_STRUCTURE_VTABLE: Shared<IAccelerationStructureVtbl> =
+    Shared(IAccelerationStructureVtbl {
+        base: IResourceVtbl {
+            base: unknown_vtable::<()>(),
+            getNativeHandle: unwinding2(unexpected2),
+        },
+        getDesc: unwinding1(unexpected1),
+        getHandle: ptr::null(),
+        getDeviceAddress: unwinding1(unexpected1),
+        getDescriptorHandle: unwinding2(unexpected2),
+    });
+
+impl FakeAccelerationStructure {
+    /// Creates a fake acceleration structure with one reference, which the
+    /// caller owns.
+    pub(crate) fn create(log: &Log, name: &'static str) -> NonNull<IAccelerationStructure> {
+        FakeObject::create(
+            (&raw const ACCELERATION_STRUCTURE_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            (),
+        )
+    }
+}
+
 /// The object of a parameter of a fake shader object, at its binding range
 /// index and array index.
 type SubObject = ((u32, u32), NonNull<IShaderObject>);
@@ -754,6 +784,7 @@ impl FakeCommandBuffer {
 #[derive(Default)]
 struct QueueState {
     in_flight: RefCell<Vec<NonNull<ICommandBuffer>>>,
+    fail_submits: Cell<bool>,
 }
 
 impl Drop for QueueState {
@@ -787,6 +818,13 @@ unsafe extern "system" fn queue_submit(
 ) -> SlangResult {
     // SAFETY: `QUEUE_VTABLE` belongs to a live fake queue only.
     let object = unsafe { QueueObject::from_this(this) };
+    if object.state.fail_submits.get() {
+        object
+            .header
+            .log
+            .push(Event::call(object.header.name, "submit"));
+        return SlangResult::SLANG_FAIL;
+    }
     // SAFETY: the crate passes a live descriptor.
     let desc = unsafe { &*desc };
     let count = usize::try_from(desc.commandBufferCount).unwrap_or(usize::MAX);
@@ -827,6 +865,14 @@ impl FakeQueue {
             name,
             QueueState::default(),
         )
+    }
+
+    /// Makes every later submission to the fake queue `raw` fail with
+    /// `SLANG_FAIL` before the queue takes any command buffer.
+    pub(crate) fn answer_submits_with_failure(raw: NonNull<ICommandQueue>) {
+        // SAFETY: the test passes a live fake queue.
+        let object = unsafe { QueueObject::from_this(raw.as_ptr()) };
+        object.state.fail_submits.set(true);
     }
 
     /// Releases one reference of a fake queue.

@@ -4,10 +4,11 @@ use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{
-    Binding, Binding_anon0, BindingType, BufferRange, IBuffer, IDevice, IResource, ISampler,
-    IShaderObject, ITexture, ITextureView,
+    Binding, Binding_anon0, BindingType, BufferRange, IAccelerationStructure, IBuffer, IDevice,
+    IResource, ISampler, IShaderObject, ITexture, ITextureView,
 };
 
+use crate::acceleration::{AccelerationStructure, Recording, Retained};
 use crate::buffer::{Buffer, BufferUsage};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
@@ -20,6 +21,22 @@ use crate::texture::{Texture, TextureUsage};
 /// of one render pass, which the pass compares with its targets before each
 /// draw.
 pub(crate) type TextureRecord = RefCell<Vec<NonNull<ITexture>>>;
+
+/// The pass that a shader object belongs to, with what the pass records of
+/// the bindings of its shader objects.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pass<'p> {
+    /// A compute pass, with the recording of its command encoder, which keeps
+    /// the acceleration structures that its shader objects bind, and whether
+    /// the device offers ray queries.
+    Compute {
+        recording: &'p RefCell<Recording>,
+        ray_queries: bool,
+    },
+    /// A render pass, with the record of the textures that its shader objects
+    /// bound.
+    Render(&'p TextureRecord),
+}
 
 /// The position of a parameter in a shader object.
 ///
@@ -203,6 +220,9 @@ pub(crate) enum RangeKind {
     },
     /// A texture combined with a sampler, such as a `Sampler2D`.
     CombinedTextureSampler,
+    /// A top-level acceleration structure, such as a
+    /// `RaytracingAccelerationStructure`.
+    AccelerationStructure,
     /// Anything else, such as a push-constant buffer.
     Other,
 }
@@ -334,6 +354,7 @@ fn check_buffer_binding(
         | RangeKind::MutableTexture
         | RangeKind::Sampler { .. }
         | RangeKind::CombinedTextureSampler
+        | RangeKind::AccelerationStructure
         | RangeKind::Other => invalid(format!(
             "the binding range {} does not take a buffer",
             offset.binding_range_index
@@ -356,6 +377,7 @@ fn check_object(offset: ShaderOffset, range: Option<BindingRange>) -> Result<()>
         | RangeKind::MutableTexture
         | RangeKind::Sampler { .. }
         | RangeKind::CombinedTextureSampler
+        | RangeKind::AccelerationStructure
         | RangeKind::Other => Err(Error::invalid(
             Operation::GetObject,
             format!(
@@ -419,6 +441,7 @@ fn check_texture_binding(
         | RangeKind::TypedBuffer
         | RangeKind::SubObject
         | RangeKind::Sampler { .. }
+        | RangeKind::AccelerationStructure
         | RangeKind::Other => invalid(format!(
             "the binding range {} does not take a texture",
             offset.binding_range_index
@@ -453,6 +476,7 @@ fn check_sampler_binding(offset: ShaderOffset, range: Option<BindingRange>) -> R
         | RangeKind::SubObject
         | RangeKind::ReadOnlyTexture(_)
         | RangeKind::MutableTexture
+        | RangeKind::AccelerationStructure
         | RangeKind::Other => Err(Error::invalid(
             Operation::SetSampler,
             format!(
@@ -460,6 +484,67 @@ fn check_sampler_binding(offset: ShaderOffset, range: Option<BindingRange>) -> R
                 offset.binding_range_index
             ),
         )),
+    }
+}
+
+/// Checks that `offset` names an existing binding of a range that takes an
+/// acceleration structure, where `range` is the range at its binding range
+/// index, or `None` when the object has no range there.
+fn check_structure_binding(offset: ShaderOffset, range: Option<BindingRange>) -> Result<()> {
+    let range = existing_range(offset, range, Operation::SetAccelerationStructure)?;
+    match range.kind {
+        RangeKind::AccelerationStructure => Ok(()),
+        RangeKind::ReadOnlyBuffer
+        | RangeKind::MutableBuffer
+        | RangeKind::TypedBuffer
+        | RangeKind::SubObject
+        | RangeKind::ReadOnlyTexture(_)
+        | RangeKind::MutableTexture
+        | RangeKind::Sampler { .. }
+        | RangeKind::CombinedTextureSampler
+        | RangeKind::Other => Err(Error::invalid(
+            Operation::SetAccelerationStructure,
+            format!(
+                "the binding range {} does not take an acceleration structure",
+                offset.binding_range_index
+            ),
+        )),
+    }
+}
+
+/// Returns the recording of the command encoder of a compute pass `pass` on a
+/// device with ray queries, the one pass in which the crate binds an
+/// acceleration structure.
+fn ray_query_recording(pass: Pass<'_>) -> Result<&RefCell<Recording>> {
+    let operation = Operation::SetAccelerationStructure;
+    match pass {
+        Pass::Compute {
+            recording,
+            ray_queries: true,
+        } => Ok(recording),
+        Pass::Compute {
+            ray_queries: false, ..
+        } => Err(Error::unsupported(
+            operation,
+            "ray queries in a compute kernel need the feature RayQuery, which the device does not offer",
+        )),
+        Pass::Render(_) => Err(Error::invalid(
+            operation,
+            "a shader object of a render pass binds no acceleration structure, because this crate offers ray queries in compute kernels only",
+        )),
+    }
+}
+
+/// Returns the binding of the acceleration structure `structure`, which names
+/// the structure as its one resource.
+fn structure_binding(structure: NonNull<IAccelerationStructure>) -> Binding {
+    Binding {
+        r#type: BindingType::AccelerationStructure,
+        resource: structure.as_ptr().cast::<IResource>(),
+        resource2: ptr::null_mut(),
+        anon0: Binding_anon0 {
+            bufferRange: BufferRange { offset: 0, size: 0 },
+        },
     }
 }
 
@@ -529,9 +614,8 @@ pub struct ShaderObject<'p> {
     raw: NonNull<IShaderObject>,
     _owned: Option<Owned<IShaderObject>>,
     device: NonNull<IDevice>,
-    /// The record of the textures bound in the render pass of the object, or
-    /// `None` for an object of a compute pass.
-    textures: Option<&'p TextureRecord>,
+    /// The pass of the object, with what it records of the bindings.
+    pass: Pass<'p>,
     borrow: PhantomData<&'p mut ()>,
 }
 
@@ -543,18 +627,18 @@ impl ShaderObject<'_> {
     /// `raw` points to a live shader object that stays alive and is not used
     /// in any other way for the lifetime of the returned value, which the
     /// caller ties to a mutable borrow of the owner. `device` is the device
-    /// of the object, and `textures` the record of the render pass of the
-    /// object, if it has one. Breaking either is undefined behaviour.
+    /// of the object, and `pass` the pass of the object with its records.
+    /// Breaking either is undefined behaviour.
     pub(crate) unsafe fn borrowed(
         raw: NonNull<IShaderObject>,
         device: NonNull<IDevice>,
-        textures: Option<&TextureRecord>,
+        pass: Pass<'_>,
     ) -> ShaderObject<'_> {
         ShaderObject {
             raw,
             _owned: None,
             device,
-            textures,
+            pass,
             borrow: PhantomData,
         }
     }
@@ -778,6 +862,67 @@ impl ShaderObject<'_> {
         self.bind_sampler(offset, range, sampler.as_non_null(), sampler.device_ptr())
     }
 
+    /// Binds the top-level acceleration structure `structure` at `offset`,
+    /// for the ray queries of a compute kernel.
+    ///
+    /// The parameter is an acceleration structure, such as a
+    /// `RaytracingAccelerationStructure`. The structure is top-level, and a
+    /// submitted command buffer has built it, so a build in the same command
+    /// buffer does not count. A structure that a build or a copy of the same
+    /// command encoder writes is refused, and so is one that names a
+    /// bottom-level structure that such a build or copy writes, because
+    /// slang-rhi orders no read of them after that write within one command
+    /// buffer.
+    ///
+    /// The shader object keeps its own reference to the structure, and the
+    /// command encoder keeps the structure and the bottom-level structures
+    /// that it names until the queue has received its command buffer, so
+    /// they stay alive while the device may read them.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`CommandEncoder::build_acceleration_structure`](crate::CommandEncoder::build_acceleration_structure).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, when the object belongs to a render
+    /// pass, because the crate offers ray queries in compute kernels only,
+    /// when the structure belongs to another device, is bottom-level, is not
+    /// built, or is written by this command encoder or names a structure that
+    /// it writes, when the parameter has no binding range or is a structure of
+    /// several resources, when the object has no binding range at the binding
+    /// range index of `offset` or that range has no binding at its array
+    /// index, or when the range does not take an acceleration structure.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
+    /// call into slang-rhi, when the device of a compute pass offers no ray
+    /// queries. Returns an error of kind
+    /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
+    /// no layout for the object, and the error that slang-rhi reports for the
+    /// binding.
+    pub fn set_acceleration_structure(
+        &mut self,
+        offset: ShaderOffset,
+        structure: &AccelerationStructure,
+    ) -> Result<()> {
+        let operation = Operation::SetAccelerationStructure;
+        let recording = ray_query_recording(self.pass)?;
+        structure.check_bindable(self.device, &recording.borrow())?;
+        let range = self
+            .element_layout(operation)?
+            .binding_range(offset.binding_range_index);
+        self.bind_structure(
+            offset,
+            range,
+            structure.as_non_null(),
+            recording,
+            structure.retained(),
+        )
+    }
+
     /// Returns the shader object of the entry point at `index` of the
     /// program of the bound pipeline, which holds the `uniform` parameters of
     /// that entry point.
@@ -837,7 +982,7 @@ impl ShaderObject<'_> {
             raw: owned.as_non_null(),
             _owned: Some(owned),
             device: self.device,
-            textures: self.textures,
+            pass: self.pass,
             borrow: PhantomData,
         })
     }
@@ -946,7 +1091,7 @@ impl ShaderObject<'_> {
             raw: owned.as_non_null(),
             _owned: Some(owned),
             device: self.device,
-            textures: self.textures,
+            pass: self.pass,
             borrow: PhantomData,
         })
     }
@@ -1056,7 +1201,7 @@ impl ShaderObject<'_> {
             unsafe { IShaderObject::setBinding(raw, &raw const offset, &raw const binding) }
         });
         error::check(Operation::SetTexture, result, None)?;
-        if let Some(textures) = self.textures {
+        if let Pass::Render(textures) = self.pass {
             textures.borrow_mut().push(texture.texture);
         }
         Ok(())
@@ -1097,6 +1242,40 @@ impl ShaderObject<'_> {
     }
 }
 
+impl ShaderObject<'_> {
+    /// Binds the acceleration structure `structure` after the checks against
+    /// `range`, the binding range that the layout of the object reports at
+    /// the binding range index of `offset`, and adds `retained`, which keeps
+    /// the structure and the structures that it names, to `recording`. The
+    /// caller keeps its own reference to the structure through the call.
+    fn bind_structure(
+        &mut self,
+        offset: ShaderOffset,
+        range: Option<BindingRange>,
+        structure: NonNull<IAccelerationStructure>,
+        recording: &RefCell<Recording>,
+        retained: Retained,
+    ) -> Result<()> {
+        check_structure_binding(offset, range)?;
+        let raw = self.raw.as_ptr();
+        let offset = offset.to_raw();
+        let binding = structure_binding(structure);
+        let result = guard::call("IShaderObject::setBinding", || {
+            // SAFETY: `raw` is live, `offset` names an existing binding of a
+            // range that takes an acceleration structure by the checks above,
+            // and `binding` names the live structure, whose interface derives
+            // from the resource interface as its first and only base, so the
+            // cast pointer is a valid resource pointer. The caller keeps its
+            // own reference to the structure through the call, and slang-rhi
+            // adds its own.
+            unsafe { IShaderObject::setBinding(raw, &raw const offset, &raw const binding) }
+        });
+        error::check(Operation::SetAccelerationStructure, result, None)?;
+        recording.borrow_mut().retain(retained);
+        Ok(())
+    }
+}
+
 /// A texture that `set_texture` binds: its interface, its default view, its
 /// device, and its uses.
 #[derive(Clone, Copy, Debug)]
@@ -1109,20 +1288,33 @@ pub(crate) struct BoundTexture {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::ptr::NonNull;
 
     use slang_rhi_sys::{BindingType, IDevice};
 
     use super::{
-        BindingRange, BoundTexture, RangeKind, ShaderObject, ShaderOffset, TextureRecord,
+        BindingRange, BoundTexture, Pass, RangeKind, ShaderObject, ShaderOffset, TextureRecord,
         TextureType, buffer_binding, check_buffer_binding, check_data, check_object,
-        check_sampler_binding, check_texture_binding, sampler_binding, texture_binding,
+        check_sampler_binding, check_structure_binding, check_texture_binding, ray_query_recording,
+        sampler_binding, structure_binding, texture_binding,
     };
     use crate::ErrorKind;
+    use crate::acceleration::{Recording, Retained};
     use crate::buffer::BufferUsage;
     use crate::error::Operation;
-    use crate::fake::{Event, FakeBuffer, FakeShaderObject, Log};
+    use crate::fake::{Event, FakeAccelerationStructure, FakeBuffer, FakeShaderObject, Log};
+    use crate::owned::Owned;
     use crate::texture::TextureUsage;
+
+    /// The pass of an object of a compute pass whose encoder holds
+    /// `recording`, on a device with ray queries.
+    fn compute(recording: &RefCell<Recording>) -> Pass<'_> {
+        Pass::Compute {
+            recording,
+            ray_queries: true,
+        }
+    }
 
     /// The offset of a parameter with 4 bytes of uniform data at `uniform`.
     fn uniform(uniform: u32) -> ShaderOffset {
@@ -1281,9 +1473,10 @@ mod tests {
     fn write_data_passes_the_offset_and_bytes_and_refuses_before_the_call() {
         let log = Log::new();
         let raw = FakeShaderObject::create(&log, "root");
+        let recording = RefCell::default();
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(raw, device(8), None) };
+        let mut object = unsafe { ShaderObject::borrowed(raw, device(8), compute(&recording)) };
         object
             .write_data(uniform(4), &[1, 2, 3, 4], 8)
             .expect("the data fits");
@@ -1305,9 +1498,10 @@ mod tests {
         let log = Log::new();
         let root = FakeShaderObject::create(&log, "root");
         let buffer = FakeBuffer::create(&log, "buffer");
+        let recording = RefCell::default();
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), None) };
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
         object
             .bind_buffer(
                 binding(1, 2),
@@ -1348,9 +1542,10 @@ mod tests {
         let log = Log::new();
         let root = FakeShaderObject::create(&log, "root");
         let buffer = FakeBuffer::create(&log, "buffer");
+        let recording = RefCell::default();
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), None) };
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
         let other = object
             .bind_buffer(
                 binding(0, 0),
@@ -1424,9 +1619,10 @@ mod tests {
         let constants = FakeShaderObject::create(&log, "constants");
         let root = FakeShaderObject::create(&log, "root");
         FakeShaderObject::add_object(root, (1, 2), constants);
+        let recording = RefCell::default();
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), None) };
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
         let mut found = object
             .sub_object(binding(1, 2), Some(object_range(3)))
             .expect("the object exists");
@@ -1466,9 +1662,10 @@ mod tests {
     fn sub_object_turns_a_null_object_into_an_error_and_refuses_a_bad_offset_before_the_call() {
         let log = Log::new();
         let root = FakeShaderObject::create(&log, "root");
+        let recording = RefCell::default();
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), None) };
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
         let null = object
             .sub_object(binding(0, 0), Some(object_range(1)))
             .map(drop)
@@ -1497,9 +1694,10 @@ mod tests {
         let entry = FakeShaderObject::create(&log, "entry");
         let root = FakeShaderObject::create(&log, "root");
         FakeShaderObject::add_entry_point(root, entry);
+        let recording = RefCell::default();
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), None) };
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
         let missing = object.entry_point(1).expect_err("one entry point only");
         assert_eq!(missing.kind(), ErrorKind::InvalidArgument);
         assert_eq!(missing.operation(), Operation::GetEntryPoint);
@@ -1676,6 +1874,130 @@ mod tests {
     }
 
     #[test]
+    fn check_structure_binding_accepts_only_an_existing_binding_of_an_acceleration_structure_range()
+    {
+        check_structure_binding(
+            binding(1, 1),
+            Some(kind_range(RangeKind::AccelerationStructure)),
+        )
+        .expect("it exists");
+        for (offset, range) in [
+            (
+                binding(1, 2),
+                Some(kind_range(RangeKind::AccelerationStructure)),
+            ),
+            (binding(1, 0), None),
+            (binding(1, 0), Some(kind_range(RangeKind::ReadOnlyBuffer))),
+            (binding(1, 0), Some(kind_range(RangeKind::SubObject))),
+            (binding(1, 0), Some(kind_range(RangeKind::Other))),
+            (
+                uniform(0),
+                Some(kind_range(RangeKind::AccelerationStructure)),
+            ),
+        ] {
+            let error = check_structure_binding(offset, range).expect_err("it is refused");
+            assert_eq!(
+                error.kind(),
+                ErrorKind::InvalidArgument,
+                "{offset:?} {range:?}"
+            );
+            assert_eq!(error.operation(), Operation::SetAccelerationStructure);
+        }
+    }
+
+    #[test]
+    fn only_a_compute_pass_on_a_device_with_ray_queries_binds_an_acceleration_structure() {
+        let recording = RefCell::default();
+        let found = ray_query_recording(compute(&recording)).expect("ray queries");
+        assert!(std::ptr::eq(found, &raw const recording));
+        let error = ray_query_recording(Pass::Compute {
+            recording: &recording,
+            ray_queries: false,
+        })
+        .expect_err("no ray queries");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(error.operation(), Operation::SetAccelerationStructure);
+        let record = TextureRecord::default();
+        let error = ray_query_recording(Pass::Render(&record)).expect_err("a render pass");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.operation(), Operation::SetAccelerationStructure);
+    }
+
+    #[test]
+    fn bind_structure_passes_the_structure_and_keeps_it_in_the_recording_until_it_is_applied() {
+        let log = Log::new();
+        let root = FakeShaderObject::create(&log, "root");
+        let raw = FakeAccelerationStructure::create(&log, "structure");
+        // SAFETY: the new fake structure carries one reference, which `adopt`
+        // takes.
+        let structure = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        let recording = RefCell::default();
+        // SAFETY: the fake object lives until the test releases it below,
+        // and nothing else uses it while the wrapper lives.
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        object
+            .bind_structure(
+                binding(1, 0),
+                Some(kind_range(RangeKind::AccelerationStructure)),
+                raw,
+                &recording,
+                Retained::of(structure.clone()),
+            )
+            .expect("the binding exists");
+        object
+            .bind_structure(
+                binding(1, 0),
+                Some(kind_range(RangeKind::ReadOnlyBuffer)),
+                raw,
+                &recording,
+                Retained::of(structure.clone()),
+            )
+            .map(drop)
+            .expect_err("the range takes a buffer");
+        drop(object);
+        drop(structure);
+        assert_eq!(
+            log.events(),
+            [
+                Event::add_ref("structure", 2),
+                Event::add_ref("structure", 3),
+                Event::set_binding("root", (0, 1, 0), "structure", 3),
+                Event::add_ref("structure", 4),
+                Event::release("structure", 3),
+                Event::release("structure", 2),
+            ]
+        );
+        recording.into_inner().apply();
+        // SAFETY: the test owns the reference of `create` of the fake object
+        // and releases it once. The object releases the reference that it
+        // added to the structure when it is freed.
+        unsafe { FakeShaderObject::release_raw(root) };
+        assert_eq!(
+            log.events()[6..],
+            [
+                Event::release("structure", 1),
+                Event::release("root", 0),
+                Event::freed("root"),
+                Event::release("structure", 0),
+                Event::freed("structure"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_structure_binding_names_the_structure_as_its_one_resource() {
+        let log = Log::new();
+        let raw = FakeAccelerationStructure::create(&log, "structure");
+        let binding = structure_binding(raw);
+        assert_eq!(binding.r#type, BindingType::AccelerationStructure);
+        assert_eq!(binding.resource, raw.as_ptr().cast());
+        assert!(binding.resource2.is_null());
+        // SAFETY: the new fake structure carries one reference, which the
+        // owning pointer takes and releases.
+        drop(unsafe { Owned::adopt(raw.as_ptr()) });
+    }
+
+    #[test]
     fn texture_and_sampler_bindings_name_their_one_resource() {
         let log = Log::new();
         let raw = FakeBuffer::create(&log, "resource");
@@ -1705,7 +2027,7 @@ mod tests {
         };
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), Some(&record)) };
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), Pass::Render(&record)) };
         object
             .bind_texture(
                 binding(2, 0),
@@ -1766,9 +2088,10 @@ mod tests {
         let log = Log::new();
         let root = FakeShaderObject::create(&log, "root");
         let view = FakeBuffer::create(&log, "view");
+        let recording = RefCell::default();
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), None) };
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
         object
             .bind_texture(
                 binding(0, 0),

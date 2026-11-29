@@ -96,8 +96,8 @@ impl Error {
         error
     }
 
-    /// Returns the error of a device whose kind of Slang session the crate
-    /// cannot create.
+    /// Returns the error of a call that the device or slang-rhi does not
+    /// support, which the crate found before any call into slang-rhi.
     pub(crate) fn unsupported(operation: Operation, detail: impl Into<String>) -> Self {
         let mut error = Self::new(ErrorKind::Unsupported, operation);
         error.detail = Some(detail.into());
@@ -342,6 +342,30 @@ pub enum Operation {
     /// A draw, by [`RenderPass::draw`](crate::RenderPass::draw) or
     /// [`RenderPass::draw_indexed`](crate::RenderPass::draw_indexed).
     Draw,
+    /// The query of the sizes of an acceleration structure, by
+    /// [`Device::acceleration_structure_sizes`](crate::Device::acceleration_structure_sizes).
+    GetAccelerationStructureSizes,
+    /// The creation of an acceleration structure, by
+    /// [`Device::create_acceleration_structure`](crate::Device::create_acceleration_structure).
+    CreateAccelerationStructure,
+    /// The creation of an instance buffer, by
+    /// [`Device::create_instance_buffer`](crate::Device::create_instance_buffer).
+    CreateInstanceBuffer,
+    /// The creation of a query of a compacted size, by
+    /// [`Device::create_compacted_size_query`](crate::Device::create_compacted_size_query).
+    CreateCompactedSizeQuery,
+    /// The reading of a compacted size, by
+    /// [`CompactedSizeQuery::read`](crate::CompactedSizeQuery::read).
+    ReadCompactedSize,
+    /// The build or update of an acceleration structure, by
+    /// [`CommandEncoder::build_acceleration_structure`](crate::CommandEncoder::build_acceleration_structure).
+    BuildAccelerationStructure,
+    /// The copy of an acceleration structure, by
+    /// [`CommandEncoder::copy_acceleration_structure`](crate::CommandEncoder::copy_acceleration_structure).
+    CopyAccelerationStructure,
+    /// The binding of an acceleration structure, by
+    /// [`ShaderObject::set_acceleration_structure`](crate::ShaderObject::set_acceleration_structure).
+    SetAccelerationStructure,
 }
 
 impl Operation {
@@ -378,6 +402,14 @@ impl Operation {
             Self::SetVertexBuffers => "set the vertex buffers of a render pass",
             Self::SetIndexBuffer => "set the index buffer of a render pass",
             Self::Draw => "draw",
+            Self::GetAccelerationStructureSizes => "get the sizes of an acceleration structure",
+            Self::CreateAccelerationStructure => "create an acceleration structure",
+            Self::CreateInstanceBuffer => "create an instance buffer",
+            Self::CreateCompactedSizeQuery => "create a query of a compacted size",
+            Self::ReadCompactedSize => "read a compacted size",
+            Self::BuildAccelerationStructure => "build an acceleration structure",
+            Self::CopyAccelerationStructure => "copy an acceleration structure",
+            Self::SetAccelerationStructure => "bind an acceleration structure",
         }
     }
 }

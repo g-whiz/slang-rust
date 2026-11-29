@@ -2,8 +2,9 @@ use std::fmt;
 use std::ptr::NonNull;
 
 use slang_rhi_sys::{
-    IBuffer, ICommandBuffer, ICommandEncoder, ICommandQueue, IComputePipeline, IDevice,
-    IInputLayout, IRenderPipeline, ISampler, IShaderObject, IShaderProgram, ITexture, ITextureView,
+    IAccelerationStructure, IBuffer, ICommandBuffer, ICommandEncoder, ICommandQueue,
+    IComputePipeline, IDevice, IInputLayout, IQueryPool, IRenderPipeline, ISampler, IShaderObject,
+    IShaderProgram, ITexture, ITextureView,
 };
 
 use crate::guard;
@@ -76,6 +77,8 @@ rhi_interfaces!(
     ISampler,
     IInputLayout,
     IRenderPipeline,
+    IAccelerationStructure,
+    IQueryPool,
 );
 
 /// An owning interface pointer, which holds exactly one reference to an
@@ -141,10 +144,15 @@ impl<T: RhiInterface> fmt::Debug for Owned<T> {
 mod tests {
     use std::ptr::NonNull;
 
-    use slang_rhi_sys::{IBuffer, ICommandQueue, IRenderPipeline, IShaderObject};
+    use slang_rhi_sys::{
+        IAccelerationStructure, IBuffer, ICommandQueue, IRenderPipeline, IShaderObject,
+    };
 
     use super::{Owned, RhiInterface};
-    use crate::fake::{Event, FakeBuffer, FakeQueue, FakeRenderPipeline, FakeShaderObject, Log};
+    use crate::fake::{
+        Event, FakeAccelerationStructure, FakeBuffer, FakeQueue, FakeRenderPipeline,
+        FakeShaderObject, Log,
+    };
 
     #[test]
     fn adopt_of_null_is_none_and_counts_nothing() {
@@ -220,7 +228,8 @@ mod tests {
     }
 
     #[test]
-    fn a_clone_of_a_buffer_queue_or_render_pipeline_keeps_the_object_after_the_original() {
+    fn a_clone_of_a_buffer_queue_render_pipeline_or_acceleration_structure_keeps_the_object_after_the_original()
+     {
         let log = Log::new();
         check_clone_outlives_the_original::<IBuffer>(
             &log,
@@ -238,6 +247,12 @@ mod tests {
             &log,
             "pipeline",
             FakeRenderPipeline::create(&log, "pipeline"),
+        );
+        let log = Log::new();
+        check_clone_outlives_the_original::<IAccelerationStructure>(
+            &log,
+            "structure",
+            FakeAccelerationStructure::create(&log, "structure"),
         );
     }
 }

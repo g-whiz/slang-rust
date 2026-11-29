@@ -1,7 +1,8 @@
 //! Helpers of the tests on an adapter of the graphics API of the platform,
 //! Vulkan on Linux and Direct3D 12 on Windows: devices whose debug callback
-//! records every message, the linking of a kernel, buffers of `float`
-//! values, and the kernel that doubles four values.
+//! records every message, the device of a test of ray tracing, the linking of
+//! a kernel, buffers of `float` values, and the kernel that doubles four
+//! values.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -91,6 +92,67 @@ pub(crate) fn open(options: &DeviceOptions) -> Device {
         device.info().adapter_name()
     );
     device
+}
+
+/// The environment variable that turns the skip of a test of ray tracing on
+/// a device without its feature into a failure, which CI sets.
+const REQUIRE_RAY_TRACING: &str = "SLANG_RUST_REQUIRE_RAY_TRACING";
+
+/// A feature of ray tracing that a device may lack.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RayTracingFeature {
+    AccelerationStructure,
+    RayQuery,
+}
+
+impl RayTracingFeature {
+    fn name(self) -> &'static str {
+        match self {
+            Self::AccelerationStructure => "acceleration-structure",
+            Self::RayQuery => "ray-query",
+        }
+    }
+
+    fn offered_by(self, device: &Device) -> bool {
+        let info = device.info();
+        match self {
+            Self::AccelerationStructure => info.acceleration_structures(),
+            Self::RayQuery => info.ray_queries(),
+        }
+    }
+}
+
+/// Opens the device of the test `test`, which needs the features `needs`, and
+/// returns it with the messages of its debug callback, or prints one line
+/// and returns `None` to skip the test when the device lacks a feature.
+///
+/// The test fails instead of skipping when `SLANG_RUST_REQUIRE_RAY_TRACING`
+/// is `1`, and it fails when no adapter is found or no device opens, as every
+/// test of an adapter does.
+pub(crate) fn ray_tracing_device(
+    test: &str,
+    needs: &[RayTracingFeature],
+) -> Option<(Device, Messages)> {
+    let (options, messages) = options(Toggle::Off);
+    let device = Device::new(&options).expect("slang-rhi opens a device");
+    let adapter = device.info().adapter_name().to_owned();
+    let Some(missing) = needs.iter().find(|feature| !feature.offered_by(&device)) else {
+        let _ignored = writeln!(
+            std::io::stderr(),
+            "{test} runs on the {API} adapter {adapter}"
+        );
+        return Some((device, messages));
+    };
+    let line = format!(
+        "slang-rhi ray tracing test skipped: {test} needs {}, which {adapter} lacks",
+        missing.name()
+    );
+    assert!(
+        std::env::var_os(REQUIRE_RAY_TRACING).is_none_or(|value| value != "1"),
+        "{line}, and {REQUIRE_RAY_TRACING} is 1"
+    );
+    let _ignored = writeln!(std::io::stderr(), "{line}");
+    None
 }
 
 /// Loads `source` into `session` and links its entry point `main`.

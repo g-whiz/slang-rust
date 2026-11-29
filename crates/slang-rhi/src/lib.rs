@@ -21,6 +21,12 @@
 //! with [`Device::read_texture`]. The example of
 //! [`CommandEncoder::render_pass`] draws a triangle.
 //!
+//! For the ray queries of a compute kernel, a program builds acceleration
+//! structures with [`CommandEncoder::build_acceleration_structure`] on a
+//! device whose [`DeviceInfo`] reports them, and binds a top-level structure
+//! to a kernel with [`ShaderObject::set_acceleration_structure`]. The example
+//! of [`CommandEncoder::build_acceleration_structure`] builds one triangle.
+//!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
 //! higher-level API that sets parameters by name and checks them. It runs on
@@ -162,9 +168,12 @@
 //!
 //! # What the crate does not cover
 //!
-//! The crate wraps the compute path and the path of a draw only. It has no
-//! surfaces or windows, fences, mapped buffers, copy or clear commands,
-//! indirect dispatches or draws, or queries. A program that needs one of
+//! The crate wraps the compute path, the path of a draw, and the
+//! acceleration structures of ray queries only. It has no ray tracing
+//! pipelines, surfaces or windows, fences, mapped buffers, copy or clear
+//! commands other than the copy of an acceleration structure, indirect
+//! dispatches or draws, or queries other than that of the compacted size of
+//! an acceleration structure. A program that needs one of
 //! them calls the raw bindings of `slang-rhi-sys` under their safety
 //! contract. These limits also apply:
 //!
@@ -225,6 +234,13 @@
 //!   point, and both no specialization parameter left.
 //! - On Vulkan, a parameter that is left without a buffer works only on a
 //!   driver with the feature `nullDescriptor`, which the crate does not check.
+//! - A build of an acceleration structure does not read its indices, so an
+//!   index past the vertex count of its geometry reaches the device, which is
+//!   not valid use of the graphics API.
+//! - On Vulkan, slang-rhi builds an indexed geometry of triangles as if it
+//!   had as many indices as the larger of its vertex count and its index
+//!   count, so a geometry with more vertices than indices makes the device
+//!   read past its indices. The crate does not refuse such a geometry.
 //!
 //! # How the crate gets slang-rhi
 //!
@@ -268,6 +284,7 @@
     reason = "the crate calls the generated bindings of slang-rhi and the reflection functions of Slang, which only unsafe code can do"
 )]
 
+mod acceleration;
 mod buffer;
 mod callback;
 mod command;
@@ -287,6 +304,11 @@ mod sampler;
 mod shader_object;
 mod texture;
 
+pub use acceleration::{
+    AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
+    Build, BuildFlags, BuildInputs, BuildMode, CompactedSizeQuery, CopyMode, GeometryFlags,
+    Instance, InstanceBuffer, InstanceFlags, TriangleGeometry,
+};
 pub use buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
 pub use callback::{DebugMessage, DebugMessageSource, DebugMessageType};
 pub use command::{CommandBuffer, CommandEncoder, ComputePass, Queue};

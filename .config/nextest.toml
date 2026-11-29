@@ -30,3 +30,10 @@ success-output = "final"
 [[profile.default.overrides]]
 filter = "package(slang-rhi-sys) & test(/^gpu::ray_query::/)"
 success-output = "final"
+
+# A test of ray tracing of slang-rhi that finds no ray tracing on its device
+# passes as a skip, and this keeps the line that says so in the log, together
+# with the adapter of a test that ran.
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::ray_tracing::/)"
+success-output = "final"

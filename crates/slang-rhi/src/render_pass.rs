@@ -13,7 +13,7 @@ use crate::error::{Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
 use crate::render_pipeline::{RenderPipeline, StepMode, StreamLayout};
-use crate::shader_object::{ShaderObject, TextureRecord};
+use crate::shader_object::{Pass, ShaderObject, TextureRecord};
 use crate::texture::{Format, Texture, TextureUsage};
 
 /// What a render pass does with the contents of its colour target when it
@@ -749,7 +749,7 @@ impl RenderPass<'_> {
         // SAFETY: the pass holds the root object until its next
         // `bindPipeline` or until the encoder is freed, and the returned value
         // borrows `self` mutably, so neither happens while it lives.
-        Ok(unsafe { ShaderObject::borrowed(root, self.device, Some(&self.textures)) })
+        Ok(unsafe { ShaderObject::borrowed(root, self.device, Pass::Render(&self.textures)) })
     }
 
     /// Sets the vertex buffers of the draws that follow, one for each vertex

@@ -903,6 +903,10 @@ Reason: the clone costs an allocation and the copies diverge silently, and the c
 
 Reason: adapters avoid off-by-one errors, but readability is the goal, and a rewrite from one form to the other for speed needs a measurement first. [IR-23] [IR-43] [IR-83]
 
+**OWN-8.** When the clones of a handle that is neither `Send` nor `Sync` share state that changes, such as whether a native object is built, hold that state in one `Rc<RefCell<...>>` that every clone holds, borrow it only inside one method, and never hold the borrow across a call into foreign code. Let the state hold only owned references down the hierarchy of native objects, never a reference to the state of its owner, so that no cycle forms. When a native object names another only by an address on the device, so that the library keeps no reference to it, keep a counted reference to the named object in the state of the naming object, and release it only after the native work that may read it has been submitted.
+
+Reason: the clones must agree on the state, and `Rc<RefCell>` is the cheap form for a type that never leaves its thread, while a borrow held across foreign code could be taken again by a callback and panic. A graph of `Rc<RefCell>` links leaks through a cycle, which OWN-5 avoids with an arena, so the state keeps only references downwards. A native object that the library does not keep alive for its user is freed when its last handle drops, and a later read of it by the device is a use after free that no type of the safe crate shows. [IR-80] [IR-54] [S-1]
+
 ## 9. Unsafe Code
 
 **UNS-1.** Write `unsafe` code only to call foreign code, to build a new abstraction that safe code cannot express, or for a performance gain that a benchmark shows, and use a safe standard-library alternative everywhere else. Reason: unsafe code moves the proof of memory safety from the compiler to a reviewer for as long as the code exists. [IR-2] [IR-10] [S-10]
@@ -1031,6 +1035,10 @@ Reason: two allocators that free each other's memory cause double frees and heap
 **FFI-12.** Never declare a foreign function, a vtable entry, or a thunk that passes or returns a C++ class or struct by value. Keep the slot of such a virtual method as an untyped field, and where a caller needs the method, call it through an `extern "C"` wrapper function that the binding generator writes in C++ and that the compiler of the library compiles. The wrapper takes each such aggregate by pointer, returns one through a final pointer parameter, and is `noexcept`. Write no such wrapper and no such call by hand.
 
 Reason: the Itanium and Microsoft C++ ABIs pass and return some classes by a hidden pointer where a C function passes them in registers, such as a returned struct of 8 bytes on Windows, and a declaration that follows the C ABI of the target then passes the wrong arguments without any compiler error. Inside the wrapper, the compiler of the library decides the calling convention of the method, and the wrapper itself has the C ABI of pointers and integers on every target. [S-2]
+
+**FFI-13.** Write a native record with bit-fields, for which the binding generator emits no type, as a crate-private `#[repr(C)]` struct whose fields are whole integers that hold the packed bit-fields in the order of the record. Construct it only after a check that each packed value fits its bit-field, write its bytes field by field with `to_ne_bytes`, never through a pointer cast or `transmute`, and test its size, its alignment, the offset of each field with `offset_of!`, and the bytes of a record with a distinct value in each field.
+
+Reason: a Rust struct cannot express a bit-field, and the layout of a `#[repr(C)]` struct follows the declaration order with the padding of the C rules, so whole integers reproduce the record exactly when the platform's compilers give it that layout. A value that does not fit its bit-field would spill into the next one, and writing the bytes field by field needs no unsafe code and copies no padding. The layout test fails when the struct and the record diverge. [S-5] [S-2]
 
 ## 11. Build Scripts
 
@@ -1576,6 +1584,7 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | OWN-5 | `Arc` for shared heavyweight objects, arenas with index identifiers for graphs. |
 | OWN-6 | No `.clone()` to satisfy the borrow checker. |
 | OWN-7 | Iterator adapters where they read well, loops where they read better, `Result` collected into `Result`. |
+| OWN-8 | The shared state of the clones of a thread-bound handle is one `Rc<RefCell<...>>` borrowed inside one method, holds only references downwards, and keeps alive what a native object names only by address until its use is submitted. |
 | UNS-1 | `unsafe` only for FFI, new abstractions, or measured performance. |
 | UNS-2 | Unsafe code sits in the smallest module, with each invariant in one private helper. |
 | UNS-3 | Safe functions are sound for every input, and `unsafe` marks only the risk of undefined behaviour. |
@@ -1595,6 +1604,7 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | FFI-10 | Open-ended C values are integer newtypes with constants, never Rust enums. |
 | FFI-11 | Memory is freed by the library that allocated it. |
 | FFI-12 | No declaration passes or returns a C++ aggregate by value, and a method that does is called through a generated, `noexcept` C++ wrapper that takes and returns each aggregate through a pointer. |
+| FFI-13 | A native record with bit-fields is a crate-private `#[repr(C)]` struct of whole integers, built after range checks, written with `to_ne_bytes`, and tested for its size, alignment, offsets, and bytes. |
 | SYS-1 | A rerun instruction for every input, or only for the `HEAD` and `index` files of a large git work tree whose commit the script reads on every run, or only for the stamp file of an entry that is never changed, the `cargo::` form, and declared custom `cfg` names. |
 | SYS-2 | Build scripts read environment variables when they run, never with `env!` or `option_env!`. |
 | SYS-3 | The target platform comes from `CARGO_CFG_TARGET_*`, never `cfg!`. |

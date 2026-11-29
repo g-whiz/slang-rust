@@ -20,6 +20,8 @@ mod compile_session;
 #[cfg(test)]
 mod objects;
 #[cfg(test)]
+mod ray_tracing;
+#[cfg(test)]
 mod render;
 
 #[test]

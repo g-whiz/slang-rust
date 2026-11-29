@@ -363,6 +363,9 @@ fn range_kind(binding_type: SlangBindingType, texture: TextureType, comparison: 
         SlangBindingType::SLANG_BINDING_TYPE_COMBINED_TEXTURE_SAMPLER => {
             RangeKind::CombinedTextureSampler
         }
+        SlangBindingType::SLANG_BINDING_TYPE_RAY_TRACING_ACCELERATION_STRUCTURE => {
+            RangeKind::AccelerationStructure
+        }
         _ => RangeKind::Other,
     }
 }
@@ -423,6 +426,10 @@ mod tests {
             (
                 SlangBindingType::SLANG_BINDING_TYPE_COMBINED_TEXTURE_SAMPLER,
                 RangeKind::CombinedTextureSampler,
+            ),
+            (
+                SlangBindingType::SLANG_BINDING_TYPE_RAY_TRACING_ACCELERATION_STRUCTURE,
+                RangeKind::AccelerationStructure,
             ),
         ];
         for (binding_type, kind) in cases {

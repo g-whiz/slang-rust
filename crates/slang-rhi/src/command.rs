@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
@@ -6,12 +7,13 @@ use slang_rhi_sys::{
     ICommandBuffer, ICommandEncoder, ICommandQueue, IComputePassEncoder, IComputePipeline, IDevice,
 };
 
+use crate::acceleration::Recording;
 use crate::device::Device;
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
 use crate::program::ComputePipeline;
-use crate::shader_object::ShaderObject;
+use crate::shader_object::{Pass, ShaderObject};
 
 /// The queue of a device, which runs the command buffers that it receives.
 ///
@@ -83,6 +85,7 @@ pub struct Queue {
 pub struct CommandEncoder {
     raw: Owned<ICommandEncoder>,
     device: Device,
+    recording: RefCell<Recording>,
 }
 
 /// A command buffer, a recorded list of commands that a queue runs.
@@ -118,6 +121,7 @@ pub struct CommandEncoder {
 pub struct CommandBuffer {
     raw: Owned<ICommandBuffer>,
     device: Device,
+    recording: Recording,
 }
 
 /// A compute pass of a command encoder, in which compute pipelines are bound
@@ -170,6 +174,8 @@ pub struct ComputePass<'e> {
     raw: NonNull<IComputePassEncoder>,
     device: NonNull<IDevice>,
     max_thread_groups: [u32; 3],
+    recording: &'e RefCell<Recording>,
+    ray_queries: bool,
     bound: bool,
     encoder: PhantomData<&'e mut ()>,
 }
@@ -231,6 +237,7 @@ impl Queue {
         Ok(CommandEncoder {
             raw,
             device: self.device.clone(),
+            recording: RefCell::default(),
         })
     }
 
@@ -241,6 +248,11 @@ impl Queue {
     /// run. Wait for them with [`Queue::wait_on_host`]. Each command buffer
     /// runs once, because slang-rhi reuses the native command buffer after it
     /// has run, so the call takes the command buffers, even when it fails.
+    ///
+    /// Once the queue has received them, each acceleration structure that a
+    /// build or a copy of a command buffer writes counts as built, in the
+    /// order of the command buffers and of their commands. After a failed
+    /// submission, none does.
     ///
     /// # Examples
     ///
@@ -276,13 +288,13 @@ impl Queue {
                 "a command buffer belongs to another device",
             ));
         }
-        let raw_buffers = command_buffers
+        let (raw_buffers, recordings) = command_buffers
             .into_iter()
-            .map(|buffer| buffer.raw)
-            .collect();
+            .map(|buffer| (buffer.raw, buffer.recording))
+            .unzip();
         // SAFETY: the queue is live while `self` lives, and every command
         // buffer belongs to the device of the queue by the check above.
-        unsafe { submit_owned(self.raw.as_non_null(), raw_buffers) }
+        unsafe { submit_recorded(self.raw.as_non_null(), raw_buffers, recordings) }
     }
 
     /// Waits until the queue has run every command buffer that it received.
@@ -311,6 +323,10 @@ impl CommandEncoder {
 
     pub(crate) fn device(&self) -> &Device {
         &self.device
+    }
+
+    pub(crate) fn recording(&self) -> &RefCell<Recording> {
+        &self.recording
     }
 
     /// Records a compute pass, in which `f` binds compute pipelines, sets
@@ -349,6 +365,7 @@ impl CommandEncoder {
                 pass,
                 self.device.as_non_null(),
                 self.device.max_thread_groups(),
+                (&self.recording, self.device.info().ray_queries()),
                 f,
             )
         }
@@ -382,6 +399,7 @@ impl CommandEncoder {
         Ok(CommandBuffer {
             raw,
             device: self.device,
+            recording: self.recording.into_inner(),
         })
     }
 }
@@ -422,6 +440,27 @@ unsafe fn submit_owned(
     error::check(Operation::Submit, result, None)
 }
 
+/// Submits the command buffers `command_buffers` to the queue `queue` with
+/// [`submit_owned`], and applies `recordings`, the recordings of the command
+/// buffers in their order, after the queue has received them, so that every
+/// structure that a recording releases is released after the submission.
+///
+/// # Safety
+///
+/// As for [`submit_owned`].
+unsafe fn submit_recorded(
+    queue: NonNull<ICommandQueue>,
+    command_buffers: Vec<Owned<ICommandBuffer>>,
+    recordings: Vec<Recording>,
+) -> Result<()> {
+    // SAFETY: the caller guarantees the conditions of `submit_owned`.
+    unsafe { submit_owned(queue, command_buffers) }?;
+    for recording in recordings {
+        recording.apply();
+    }
+    Ok(())
+}
+
 /// Runs `f` with the pass `raw`, and ends the pass after `f` returns or
 /// panics.
 ///
@@ -431,17 +470,22 @@ unsafe fn submit_owned(
 /// ended, whose command encoder stays alive and is not used in any other way
 /// until this function returns. `device` is the device of the encoder, and
 /// `max_thread_groups` the largest number of thread groups along each axis of
-/// a dispatch that it allows. Breaking any of these is undefined behaviour.
+/// a dispatch that it allows. `recording` is the recording of the encoder,
+/// with whether the device offers ray queries. Breaking any of these is
+/// undefined behaviour.
 unsafe fn run_pass<R>(
     raw: NonNull<IComputePassEncoder>,
     device: NonNull<IDevice>,
     max_thread_groups: [u32; 3],
+    (recording, ray_queries): (&RefCell<Recording>, bool),
     f: impl FnOnce(&mut ComputePass<'_>) -> Result<R>,
 ) -> Result<R> {
     let mut pass = ComputePass {
         raw,
         device,
         max_thread_groups,
+        recording,
+        ray_queries,
         bound: false,
         encoder: PhantomData,
     };
@@ -505,7 +549,16 @@ impl ComputePass<'_> {
         // SAFETY: the pass holds the root object until its next
         // `bindPipeline` or until the encoder is freed, and the returned value
         // borrows `self` mutably, so neither happens while it lives.
-        Ok(unsafe { ShaderObject::borrowed(root, self.device, None) })
+        Ok(unsafe {
+            ShaderObject::borrowed(
+                root,
+                self.device,
+                Pass::Compute {
+                    recording: self.recording,
+                    ray_queries: self.ray_queries,
+                },
+            )
+        })
     }
 
     /// Dispatches the bound pipeline with `thread_groups` groups of threads
@@ -573,15 +626,19 @@ fn check_thread_groups(thread_groups: [u32; 3], max_thread_groups: [u32; 3]) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr::NonNull;
 
     use slang_rhi_sys::IDevice;
 
-    use super::{check_thread_groups, run_pass, submit_owned};
+    use super::{check_thread_groups, run_pass, submit_owned, submit_recorded};
     use crate::ErrorKind;
+    use crate::acceleration::{Recording, Retained, StateProbe};
     use crate::error::{Error, Operation};
-    use crate::fake::{Event, FakeCommandBuffer, FakePass, FakeQueue, Log};
+    use crate::fake::{
+        Event, FakeAccelerationStructure, FakeCommandBuffer, FakePass, FakeQueue, Log,
+    };
     use crate::owned::Owned;
 
     const LIMITS: [u32; 3] = [65535, 65535, 64];
@@ -596,8 +653,12 @@ mod tests {
         let pass = FakePass::create(&log, "pass");
         // SAFETY: the fake pass lives until the test releases it below, and
         // nothing else uses it during the call.
-        let value =
-            unsafe { run_pass(pass, device(), LIMITS, |_| Ok(5)) }.expect("the closure succeeds");
+        let value = unsafe {
+            run_pass(pass, device(), LIMITS, (&RefCell::default(), true), |_| {
+                Ok(5)
+            })
+        }
+        .expect("the closure succeeds");
         assert_eq!(value, 5);
         assert_eq!(log.events(), [Event::call("pass", "end")]);
         // SAFETY: the test owns the reference of `create` and releases it once.
@@ -610,7 +671,7 @@ mod tests {
         let pass = FakePass::create(&log, "pass");
         // SAFETY: as in the test above.
         let error = unsafe {
-            run_pass::<()>(pass, device(), LIMITS, |_| {
+            run_pass::<()>(pass, device(), LIMITS, (&RefCell::default(), true), |_| {
                 Err(Error::invalid(
                     Operation::Dispatch,
                     "a failure of the closure",
@@ -631,7 +692,7 @@ mod tests {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: as in the tests above.
             unsafe {
-                run_pass::<()>(pass, device(), LIMITS, |_| {
+                run_pass::<()>(pass, device(), LIMITS, (&RefCell::default(), true), |_| {
                     std::panic::resume_unwind(Box::new("a panic of the closure"))
                 })
             }
@@ -647,8 +708,16 @@ mod tests {
         let log = Log::new();
         let pass = FakePass::create(&log, "pass");
         // SAFETY: as in the tests above.
-        let error = unsafe { run_pass(pass, device(), LIMITS, |pass| pass.dispatch([1, 1, 1])) }
-            .expect_err("nothing is bound");
+        let error = unsafe {
+            run_pass(
+                pass,
+                device(),
+                LIMITS,
+                (&RefCell::default(), true),
+                |pass| pass.dispatch([1, 1, 1]),
+            )
+        }
+        .expect_err("nothing is bound");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(error.operation(), Operation::Dispatch);
         assert_eq!(log.events(), [Event::call("pass", "end")]);
@@ -664,14 +733,20 @@ mod tests {
         // SAFETY: as in the tests above. The fake pass never reads the
         // pipeline pointer.
         unsafe {
-            run_pass(pass, device(), LIMITS, |pass| {
-                let mut root = pass.bind(pipeline)?;
-                root.entry_point(0)
-                    .map(drop)
-                    .expect_err("the fake root has no entry point");
-                drop(root);
-                pass.dispatch([2, 3, 4])
-            })
+            run_pass(
+                pass,
+                device(),
+                LIMITS,
+                (&RefCell::default(), true),
+                |pass| {
+                    let mut root = pass.bind(pipeline)?;
+                    root.entry_point(0)
+                        .map(drop)
+                        .expect_err("the fake root has no entry point");
+                    drop(root);
+                    pass.dispatch([2, 3, 4])
+                },
+            )
         }
         .expect("the dispatch is recorded");
         assert_eq!(
@@ -693,14 +768,20 @@ mod tests {
         FakePass::answer_binds_with_null(pass);
         // SAFETY: as in the tests above.
         let errors = unsafe {
-            run_pass(pass, device(), LIMITS, |pass| {
-                let bind = pass
-                    .bind(std::ptr::without_provenance_mut(64))
-                    .map(drop)
-                    .expect_err("the fake returns no root object");
-                let dispatch = pass.dispatch([1, 1, 1]).expect_err("nothing is bound");
-                Ok((bind.kind(), dispatch.kind()))
-            })
+            run_pass(
+                pass,
+                device(),
+                LIMITS,
+                (&RefCell::default(), true),
+                |pass| {
+                    let bind = pass
+                        .bind(std::ptr::without_provenance_mut(64))
+                        .map(drop)
+                        .expect_err("the fake returns no root object");
+                    let dispatch = pass.dispatch([1, 1, 1]).expect_err("nothing is bound");
+                    Ok((bind.kind(), dispatch.kind()))
+                },
+            )
         }
         .expect("the closure returns both errors");
         assert_eq!(errors, (ErrorKind::Failed, ErrorKind::InvalidArgument));
@@ -730,10 +811,16 @@ mod tests {
         // SAFETY: as in the tests above. The fake pass never reads the
         // pipeline pointer.
         let error = unsafe {
-            run_pass(pass, device(), LIMITS, |pass| {
-                drop(pass.bind(std::ptr::without_provenance_mut(64))?);
-                pass.dispatch([1, 1, 65])
-            })
+            run_pass(
+                pass,
+                device(),
+                LIMITS,
+                (&RefCell::default(), true),
+                |pass| {
+                    drop(pass.bind(std::ptr::without_provenance_mut(64))?);
+                    pass.dispatch([1, 1, 65])
+                },
+            )
         }
         .expect_err("past the limit");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
@@ -752,14 +839,20 @@ mod tests {
         // SAFETY: as in the tests above. The fake pass never reads the
         // pipeline pointer.
         let error = unsafe {
-            run_pass(pass, device(), LIMITS, |pass| {
-                drop(pass.bind(std::ptr::without_provenance_mut(64))?);
-                FakePass::answer_binds_with_null(pass.raw);
-                pass.bind(std::ptr::without_provenance_mut(128))
-                    .map(drop)
-                    .expect_err("the fake returns no root object");
-                pass.dispatch([1, 1, 1])
-            })
+            run_pass(
+                pass,
+                device(),
+                LIMITS,
+                (&RefCell::default(), true),
+                |pass| {
+                    drop(pass.bind(std::ptr::without_provenance_mut(64))?);
+                    FakePass::answer_binds_with_null(pass.raw);
+                    pass.bind(std::ptr::without_provenance_mut(128))
+                        .map(drop)
+                        .expect_err("the fake returns no root object");
+                    pass.dispatch([1, 1, 1])
+                },
+            )
         }
         .expect_err("the last bind failed");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
@@ -816,6 +909,80 @@ mod tests {
                 Event::freed("second"),
             ]
         );
+    }
+
+    #[test]
+    fn submit_recorded_releases_what_a_recording_keeps_only_after_the_submission() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let raw = FakeCommandBuffer::create(&log, "commands");
+        // SAFETY: the fake command buffer is live, and its one reference
+        // passes to the owning pointer.
+        let commands = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        let structure = FakeAccelerationStructure::create(&log, "structure");
+        // SAFETY: the new fake structure carries one reference, which the
+        // owning pointer takes.
+        let structure = unsafe { Owned::adopt(structure.as_ptr()) }.expect("non-null");
+        let mut recording = Recording::default();
+        recording.retain(Retained::of(structure));
+        // SAFETY: the fake queue is live, and the fake command buffer has no
+        // device that the queue checks.
+        unsafe { submit_recorded(queue, vec![commands], vec![recording]) }
+            .expect("the queue receives it");
+        assert_eq!(
+            log.events(),
+            [
+                Event::add_ref("commands", 2),
+                Event::submit("queue", &["commands"]),
+                Event::release("commands", 1),
+                Event::release("structure", 0),
+                Event::freed("structure"),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn submit_recorded_applies_each_recording_in_order_after_a_submission_and_none_after_a_failure()
+    {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let probe = StateProbe::default();
+        // SAFETY: the fake queue is live, and no command buffer is passed.
+        unsafe {
+            submit_recorded(
+                queue,
+                Vec::new(),
+                vec![probe.recording(), probe.recording()],
+            )
+        }
+        .expect("the queue receives the empty work");
+        assert_eq!(probe.generation(), Some(2));
+
+        let failing = StateProbe::default();
+        let raw = FakeCommandBuffer::create(&log, "commands");
+        // SAFETY: the fake command buffer is live, and its one reference
+        // passes to the owning pointer.
+        let commands = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        FakeQueue::answer_submits_with_failure(queue);
+        // SAFETY: the fake queue is live, and the fake command buffer has no
+        // device that the queue checks.
+        let error = unsafe { submit_recorded(queue, vec![commands], vec![failing.recording()]) }
+            .expect_err("the queue refuses the work");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_eq!(error.operation(), Operation::Submit);
+        assert_eq!(failing.generation(), None);
+        assert_eq!(
+            log.events()[1..],
+            [
+                Event::call("queue", "submit"),
+                Event::release("commands", 0),
+                Event::freed("commands"),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
     }
 
     #[test]
