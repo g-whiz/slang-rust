@@ -78,6 +78,7 @@ struct IRoot
             overloads: &[],
             placeholders: &[],
             called_callbacks: &[],
+            wrapped: &[],
             without_default: &[],
             abi_probe: false,
             initializers_in_place: false,
@@ -146,10 +147,11 @@ struct IRoot
     }
 
     #[test]
-    fn generate_returns_no_abi_probe_for_the_slang_headers() {
+    fn generate_returns_no_abi_probe_and_no_wrappers_for_the_slang_headers() {
         let (generated, _) = run_in("no_probe", "", &DEFAULT_RULES, TARGET);
         let generated = generated.unwrap_or_else(|error| panic!("generation failed: {error}"));
         assert_eq!(generated.abi_probe, None);
+        assert_eq!(generated.wrappers, None);
     }
 
     fn generate_rules(test: &str, header: &str, rules: &RuleSet) -> String {

@@ -23,3 +23,10 @@ default-filter = "not test(/(^|::)(ffi|gpu|hw_gpu)::/)"
 [[profile.default.overrides]]
 filter = "package(slango) & test(/^gpu::/)"
 success-output = "final"
+
+# A test of ray tracing of slang-rhi-sys that finds no ray tracing on its
+# device passes as a skip, and this keeps the line that says so in the log,
+# together with the adapter of a test that ran.
+[[profile.default.overrides]]
+filter = "package(slang-rhi-sys) & test(/^gpu::ray_query::/)"
+success-output = "final"

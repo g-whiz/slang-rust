@@ -114,6 +114,20 @@ pub struct Generated {
     /// against the compiler that builds slang-rhi, which only
     /// [`generate_slang_rhi`] returns. [`generate`] returns `None`.
     pub abi_probe: Option<String>,
+    /// The C++ translation unit of the wrapper functions, which only
+    /// [`generate_slang_rhi`] returns. [`generate`] returns `None`.
+    ///
+    /// A wrapper function is an `extern "C"` function that calls one virtual
+    /// method that takes or returns an aggregate by value, with each such
+    /// aggregate passed by pointer and a returned aggregate written through a
+    /// last pointer parameter `out`. The compiler that builds slang-rhi
+    /// compiles the unit, so that it decides how the method receives the
+    /// aggregate on its target. Each function is `noexcept`, so a C++
+    /// exception inside it terminates the process. The bindings declare each
+    /// wrapper and give the interface of its method a thunk of the same name
+    /// as the method that calls it, while the vtable keeps the slot of the
+    /// method as an untyped field.
+    pub wrappers: Option<String>,
 }
 
 /// Generates the raw bindings and the list of their C functions from the
@@ -202,6 +216,14 @@ pub fn generate(header_dir: impl AsRef<Path>, target: &str) -> Result<Generated>
 /// the constant `VTABLE_SLOTS`, which pairs each method with the offset of
 /// its field in the generated vtable struct, in the same order.
 ///
+/// [`Generated::wrappers`] holds a second C++ translation unit for the same
+/// compiler, with one wrapper function for each method that the rule set
+/// wraps among those that take or return an aggregate by value. The bindings
+/// declare each wrapper, give the method a thunk that calls it, and keep the
+/// vtable slot of the method as an untyped field, so the ABI probe is the same
+/// with and without the wrappers. [`Generated::symbols`] lists the wrappers
+/// among the C functions.
+///
 /// # Examples
 ///
 /// This example generates the bindings of slang-rhi for `x86_64` Linux. It
@@ -237,6 +259,10 @@ pub fn generate(header_dir: impl AsRef<Path>, target: &str) -> Result<Generated>
 ///   not virtual or a nested type. The bindings follow that order only when
 ///   the virtual methods of one name are declared next to each other and no
 ///   other member of that name declared before them changes their place.
+/// - [`ErrorKind::Unsupported`] when a wrapped method takes an array, which a
+///   wrapper function cannot pass.
+/// - [`ErrorKind::StaleRule`] when the rule set wraps a method that it does
+///   not keep as an untyped vtable slot.
 pub fn generate_slang_rhi(
     rhi_header_dir: impl AsRef<Path>,
     config_dir: impl AsRef<Path>,
@@ -277,6 +303,7 @@ fn generate_with_external(
         bindings: emitted.bindings,
         symbols: emitted.symbols,
         abi_probe: emitted.abi_probe,
+        wrappers: emitted.wrappers,
     })
 }
 
@@ -288,6 +315,7 @@ fn generate_with(rules: &rules::RuleSet, header_dir: &Path, target: &str) -> Res
         bindings: emitted.bindings,
         symbols: emitted.symbols,
         abi_probe: emitted.abi_probe,
+        wrappers: emitted.wrappers,
     })
 }
 

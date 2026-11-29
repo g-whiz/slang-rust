@@ -15,6 +15,7 @@ const COMPILER_VERSION: &str = "c++ (GCC) 15.2.1 20260101";
 const LINUX_LINKS: &[&str] = &["stdc++", "dl", "pthread"];
 const CONFIG_TEXT: &str = "#pragma once\n#define SLANG_RHI_ENABLE_VULKAN 1\n";
 const PROBE_TEXT: &str = "static_assert(true);";
+const WRAPPERS_TEXT: &str = "#include \"slang-rhi.h\"\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileOp {
@@ -200,6 +201,7 @@ fn fake_generated() -> Generated {
         bindings: "pub struct Bindings;".to_owned(),
         symbols: "pub(super) const C_FUNCTIONS: &[(&str, *const ())] = &[];".to_owned(),
         abi_probe: Some(PROBE_TEXT.to_owned()),
+        wrappers: Some(WRAPPERS_TEXT.to_owned()),
     }
 }
 
@@ -387,6 +389,7 @@ fn expected_inputs(triple: &str, variables: &[(&str, &str)], compiler: &str) -> 
     lines.push(format!("compiler={compiler}"));
     lines.push(format!("config={}", fnv1a(CONFIG_TEXT.as_bytes())));
     lines.push(format!("probe={}", fnv1a(PROBE_TEXT.as_bytes())));
+    lines.push(format!("wrappers={}", fnv1a(WRAPPERS_TEXT.as_bytes())));
     lines.join("\n") + "\n"
 }
 
@@ -509,7 +512,7 @@ fn the_files_input_hashes_the_wrapper_project_and_its_name() {
 }
 
 #[test]
-fn configure_builds_stores_and_links_the_three_libraries_and_the_probe_on_linux() {
+fn configure_builds_stores_and_links_the_four_libraries_and_the_probe_on_linux() {
     let host = linux_host();
     let (directives, result) = run(&host);
     result.expect("the build succeeds");
@@ -525,6 +528,10 @@ fn configure_builds_stores_and_links_the_three_libraries_and_the_probe_on_linux(
             (
                 out_dir().join("build").join("abi-probe.cpp"),
                 "static_assert(true);".to_owned()
+            ),
+            (
+                out_dir().join("build").join("wrappers.cpp"),
+                WRAPPERS_TEXT.to_owned()
             ),
             (temporary.join("inputs"), inputs.clone()),
             (temporary.join("stamp"), String::new()),
@@ -585,7 +592,7 @@ fn configure_builds_stores_and_links_the_three_libraries_and_the_probe_on_linux(
 }
 
 #[test]
-fn configure_links_slang_rhi_before_the_libraries_that_it_uses() {
+fn configure_links_the_wrappers_and_slang_rhi_before_the_libraries_that_they_use() {
     let (directives, result) = run(&linux_host());
     result.expect("the build succeeds");
     let links: Vec<&str> = directives
@@ -595,6 +602,7 @@ fn configure_links_slang_rhi_before_the_libraries_that_it_uses() {
     assert_eq!(
         links,
         [
+            "static=slang-rhi-sys-wrappers",
             "static=slang-rhi",
             "static=slang-rhi-vma",
             "static=slang-rhi-resources",
@@ -631,7 +639,7 @@ fn configure_runs_ninja_the_compiler_and_cmake_with_the_tree_and_the_slang_heade
             "cmake --version".to_owned(),
             format!("cmake {}", configure_args().join(" ")),
             format!(
-                "cmake --build {build_dir} --target slang-rhi slang-rhi-sys-abi-probe --parallel 12"
+                "cmake --build {build_dir} --target slang-rhi slang-rhi-sys-abi-probe slang-rhi-sys-wrappers --parallel 12"
             ),
         ]
     );
@@ -668,6 +676,7 @@ fn configure_builds_without_parallel_jobs_when_num_jobs_is_not_a_number() {
                 "--target".to_owned(),
                 "slang-rhi".to_owned(),
                 "slang-rhi-sys-abi-probe".to_owned(),
+                "slang-rhi-sys-wrappers".to_owned(),
             ]),
             "{value:?}"
         );
@@ -800,6 +809,7 @@ fn configure_builds_and_links_the_direct3d_12_libraries_with_the_microsoft_toolc
         ));
         expected.extend([
             format!("cargo::rustc-link-search=native={}", lib.display()),
+            "cargo::rustc-link-lib=static=slang-rhi-sys-wrappers".to_owned(),
             "cargo::rustc-link-lib=static=slang-rhi".to_owned(),
             "cargo::rustc-link-lib=static=slang-rhi-d3d12ma".to_owned(),
             "cargo::rustc-link-lib=static=slang-rhi-resources".to_owned(),
@@ -823,7 +833,9 @@ fn configure_builds_and_links_the_direct3d_12_libraries_with_the_microsoft_toolc
                 "ninja --version".to_owned(),
                 "cmake --version".to_owned(),
                 format!("cmake {}", configure.join(" ")),
-                format!("cmake --build {build_dir} --target slang-rhi slang-rhi-sys-abi-probe"),
+                format!(
+                    "cmake --build {build_dir} --target slang-rhi slang-rhi-sys-abi-probe slang-rhi-sys-wrappers"
+                ),
             ],
             "{feature}"
         );
@@ -856,6 +868,7 @@ fn configure_builds_and_links_the_direct3d_12_libraries_with_the_microsoft_toolc
         assert_eq!(
             copied,
             [
+                out_dir().join("lib").join("slang-rhi-sys-wrappers.lib"),
                 out_dir().join("lib").join("slang-rhi.lib"),
                 out_dir().join("lib").join("slang-rhi-d3d12ma.lib"),
                 out_dir().join("lib").join("slang-rhi-resources.lib"),
@@ -1322,9 +1335,9 @@ fn configure_uses_a_complete_entry_without_building() {
 }
 
 #[test]
-fn configure_keys_the_entry_by_the_generated_probe_and_the_configured_header() {
+fn configure_keys_the_entry_by_the_generated_probe_the_wrappers_and_the_configured_header() {
     let stale = complete_entry(&mut linux_host(), &linux_inputs());
-    for case in ["probe", "config"] {
+    for case in ["probe", "wrappers", "config"] {
         let mut host = linux_host();
         complete_entry(&mut host, &linux_inputs());
         let mut inputs = linux_inputs();
@@ -1337,6 +1350,16 @@ fn configure_keys_the_entry_by_the_generated_probe_and_the_configured_header() {
             inputs = inputs.replace(
                 &format!("probe={}", fnv1a(PROBE_TEXT.as_bytes())),
                 &format!("probe={}", fnv1a(probe.as_bytes())),
+            );
+        } else if case == "wrappers" {
+            let wrappers = "#include \"slang-rhi.h\"\nextern \"C\" void f() noexcept {}\n";
+            host.generated = Ok(Generated {
+                wrappers: Some(wrappers.to_owned()),
+                ..fake_generated()
+            });
+            inputs = inputs.replace(
+                &format!("wrappers={}", fnv1a(WRAPPERS_TEXT.as_bytes())),
+                &format!("wrappers={}", fnv1a(wrappers.as_bytes())),
             );
         } else {
             let config = "#pragma once\n#define SLANG_RHI_ENABLE_CUDA 1\n";
@@ -1387,7 +1410,8 @@ fn configure_keys_the_entry_by_the_generated_probe_and_the_configured_header() {
 }
 
 #[test]
-fn configure_generates_after_the_configure_step_and_writes_the_probe_before_the_build_step() {
+fn configure_generates_after_the_configure_step_and_writes_the_probe_and_the_wrappers_before_the_build_step()
+ {
     let host = linux_host();
     run(&host).1.expect("the build succeeds");
     assert_eq!(
@@ -1415,6 +1439,10 @@ fn configure_generates_after_the_configure_step_and_writes_the_probe_before_the_
         "Write {}",
         out_dir().join("build").join("abi-probe.cpp").display()
     ));
+    let wrappers = position(&format!(
+        "Write {}",
+        out_dir().join("build").join("wrappers.cpp").display()
+    ));
     let build = position("Run cmake --build");
     let bindings = position(&format!(
         "Write {}",
@@ -1423,6 +1451,8 @@ fn configure_generates_after_the_configure_step_and_writes_the_probe_before_the_
     assert!(configure < generate, "{events:?}");
     assert!(generate < probe, "{events:?}");
     assert!(probe < build, "{events:?}");
+    assert!(generate < wrappers, "{events:?}");
+    assert!(wrappers < build, "{events:?}");
     assert!(build < bindings, "{events:?}");
 }
 
@@ -1517,6 +1547,40 @@ fn configure_stops_when_the_generator_returns_no_abi_probe() {
             .iter()
             .all(|(invocation, _)| invocation.args.first().map(String::as_str) != Some("--build"))
     );
+}
+
+#[test]
+fn configure_stops_when_the_generator_returns_no_wrapper_functions() {
+    for complete in [false, true] {
+        let mut host = linux_host();
+        if complete {
+            complete_entry(&mut host, &linux_inputs());
+        }
+        host.generated = Ok(Generated {
+            wrappers: None,
+            ..fake_generated()
+        });
+        failure(
+            &host,
+            &[
+                "the binding generator returned no wrapper functions for the target x86_64-unknown-linux-gnu",
+            ],
+        );
+        assert!(
+            host.events
+                .borrow()
+                .iter()
+                .all(|event| !event.starts_with("Lock")),
+            "{complete}"
+        );
+        assert!(
+            cmake_runs(&host).iter().all(|(invocation, _)| invocation
+                .args
+                .first()
+                .map(String::as_str)
+                != Some("--build"))
+        );
+    }
 }
 
 #[test]

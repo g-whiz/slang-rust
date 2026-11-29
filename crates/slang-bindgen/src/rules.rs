@@ -20,6 +20,7 @@ pub(crate) struct RuleSet {
     pub(crate) overloads: &'static [OverloadRule],
     pub(crate) placeholders: &'static [NameRule],
     pub(crate) called_callbacks: &'static [NameRule],
+    pub(crate) wrapped: &'static [NameRule],
     pub(crate) without_default: &'static [NameRule],
     pub(crate) abi_probe: bool,
     pub(crate) initializers_in_place: bool,
@@ -396,6 +397,7 @@ pub(crate) const SLANG: RuleSet = RuleSet {
     overloads: &[],
     placeholders: &[],
     called_callbacks: &[],
+    wrapped: &[],
     without_default: &[],
     abi_probe: false,
     initializers_in_place: false,
@@ -469,6 +471,15 @@ const fn called_callback(pattern: &'static str) -> NameRule {
     NameRule {
         pattern,
         reason: CALLED_CALLBACK,
+    }
+}
+
+const WRAPPED: &str = "a placeholder slot that a C++ wrapper function calls, which takes each aggregate by pointer and returns an aggregate through a pointer, so that the compiler that builds slang-rhi decides the calling convention of the method";
+
+const fn wrapped(pattern: &'static str) -> NameRule {
+    NameRule {
+        pattern,
+        reason: WRAPPED,
     }
 }
 
@@ -857,6 +868,10 @@ pub(crate) const SLANG_RHI: RuleSet = RuleSet {
     called_callbacks: &[
         called_callback("rhi::ITaskPool::submitTask::func"),
         called_callback("rhi::ITaskPool::submitTask::payloadDeleter"),
+    ],
+    wrapped: &[
+        wrapped("rhi::ICommandEncoder::buildAccelerationStructure"),
+        wrapped("rhi::IAccelerationStructure::getHandle"),
     ],
     without_default: &[
         without_default("rhi::ClearValue", NESTED_INITIALIZER),

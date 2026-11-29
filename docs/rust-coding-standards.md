@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-11-22 |
+| Date | 2026-11-29 |
 | Applies to | All Rust code in this repository, and the agents that write or review it |
 
 ## Abstract
@@ -1028,6 +1028,10 @@ Reason: the compiler cannot check an `unsafe impl Send`, a native object that is
 
 Reason: two allocators that free each other's memory cause double frees and heap corruption. [IR-10] [IR-13] [IR-5]
 
+**FFI-12.** Never declare a foreign function, a vtable entry, or a thunk that passes or returns a C++ class or struct by value. Keep the slot of such a virtual method as an untyped field, and where a caller needs the method, call it through an `extern "C"` wrapper function that the binding generator writes in C++ and that the compiler of the library compiles. The wrapper takes each such aggregate by pointer, returns one through a final pointer parameter, and is `noexcept`. Write no such wrapper and no such call by hand.
+
+Reason: the Itanium and Microsoft C++ ABIs pass and return some classes by a hidden pointer where a C function passes them in registers, such as a returned struct of 8 bytes on Windows, and a declaration that follows the C ABI of the target then passes the wrong arguments without any compiler error. Inside the wrapper, the compiler of the library decides the calling convention of the method, and the wrapper itself has the C ABI of pointers and integers on every target. [S-2]
+
 ## 11. Build Scripts
 
 **SYS-1.** Emit `cargo::rerun-if-changed` for every file that the build script reads and `cargo::rerun-if-env-changed` for every environment variable that it reads, using the `cargo::` form of the instructions. Declare every custom `cfg` with `cargo::rustc-check-cfg` next to the instruction that sets it.
@@ -1590,6 +1594,7 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | FFI-9 | Foreign handles are neither `Send` nor `Sync` until the Slang documentation proves otherwise. |
 | FFI-10 | Open-ended C values are integer newtypes with constants, never Rust enums. |
 | FFI-11 | Memory is freed by the library that allocated it. |
+| FFI-12 | No declaration passes or returns a C++ aggregate by value, and a method that does is called through a generated, `noexcept` C++ wrapper that takes and returns each aggregate through a pointer. |
 | SYS-1 | A rerun instruction for every input, or only for the `HEAD` and `index` files of a large git work tree whose commit the script reads on every run, or only for the stamp file of an entry that is never changed, the `cargo::` form, and declared custom `cfg` names. |
 | SYS-2 | Build scripts read environment variables when they run, never with `env!` or `option_env!`. |
 | SYS-3 | The target platform comes from `CARGO_CFG_TARGET_*`, never `cfg!`. |

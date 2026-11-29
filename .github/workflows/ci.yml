@@ -314,6 +314,8 @@ jobs:
           cygpath --windows "$(dirname "${found}")" >>"${GITHUB_PATH}"
       - name: Run the tests of slang-rhi-sys, slang-rhi, slango with its feature rhi, and the examples package with rhi, and show how long it took
         if: matrix.os != 'macos-latest'
+        env:
+          SLANG_RUST_REQUIRE_RAY_TRACING: "1"
         run: time just test-rhi
       - name: Check where the vendored build kept its Slang clone
         run: just check-vendored-shared-folder

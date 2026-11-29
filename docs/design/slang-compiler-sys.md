@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-28 |
+| Date | 2026-11-29 |
 | Applies to | `crates/slang-compiler-sys` and `crates/slang-bindgen` |
 
 ## Abstract
@@ -982,9 +982,11 @@ The vtable field of the method MUST stay the untyped placeholder of SCS-75, so e
 
 The rule set `SLANG_RHI` names `rhi::ICommandEncoder::buildAccelerationStructure` and `rhi::IAccelerationStructure::getHandle`, so the wrappers are `slang_rhi_sys_ICommandEncoder_buildAccelerationStructure`, which takes `const BufferOffsetPair* scratchBuffer` and keeps `desc` as the C++ reference `const AccelerationStructureBuildDesc&` of the method, which has the ABI of a pointer and which the Rust declaration writes as a pointer to `const`, and `slang_rhi_sys_IAccelerationStructure_getHandle`, which writes into `AccelerationStructureHandle* out`. Every other placeholder stays without a call until a later milestone names it.
 
+The generator writes each C++ type of a wrapper from the canonical spelling that libclang reports for the parameters and the result of the method, such as `unsigned int` for `uint32_t` and `const rhi::AccelerationStructureBuildDesc &` for the reference, so the wrapper names no typedef of the headers. The parameter `self` is a pointer to `const` for a `const` method. A parameter keeps its name in the header, or `arg<n>` when it has none, with a trailing underscore when the name would be `self` or `out`. In the Rust declaration and the thunk, the interface pointer is `this`, and the out-parameter is `out` with a trailing underscore when the method has a parameter of that name. The thunk of a derived interface calls the wrapper of its base with the interface pointer cast to the base, as an inherited thunk calls the vtable of its base. The translation unit starts with an `#include` of the main header of the rule set, and `generate_slang_rhi` returns this translation unit even for a rule set that wraps no method.
+
 The wrapper is `noexcept`, so a C++ exception that escapes slang-rhi inside it calls `std::terminate`, which aborts the process with the outcome that the abort guard of the safe crates gives to every other call (FFI-7 of the coding standard). The declaration in Rust stays `"C-unwind"`, as SCS-11 states for every C function, although no exception leaves the wrapper. The wrapper adds no reference to any object and releases none, so the rules of Section 6.4 of `docs/design/slang-rhi-sys.md` apply to its arguments as to those of the method.
 
-Every type in a wrapper is a pointer, an integer, or an enumeration whose size the ABI probe asserts, so its C ABI is the same on every tested target, and the generator writes the C++ and the Rust declaration from one model of the method. A type in the C++ declaration that differed from the method would fail to compile at the call. No compiler would catch a type of the Rust declaration that differed from the C++ wrapper, which is the same exposure as every other C function of the bindings, and the `gpu` tests of `slang-rhi` call both wrappers on Vulkan and D3D12 (Section 11.5 of `docs/design/slang-rhi.md`).
+Every type in a wrapper is a pointer, an integer, or an enumeration whose size the ABI probe asserts, so its C ABI is the same on every tested target, and the generator writes the C++ and the Rust declaration from one model of the method. A type in the C++ declaration that differed from the method would fail to compile at the call. No compiler would catch a type of the Rust declaration that differed from the C++ wrapper, the same exposure as every other C function of the bindings. Tests on a device check it instead: the `gpu` test `gpu::ray_query` of `slang-rhi-sys` calls both wrappers through their thunks on Vulkan and D3D12 (Section 9 of `docs/design/slang-rhi-sys.md`), and the `gpu` tests of ray tracing of `slang-rhi` call them through the safe crate (Section 11.5.2 of `docs/design/slang-rhi.md`).
 
 `Generated` is `#[non_exhaustive]`, so the field `wrappers` is an addition that breaks no caller, and it takes the shape of `abi_probe`, an `Option<String>`. SQ-9 asks whether the result of `generate_slang_rhi` gets a type of its own, and its answer applies to both fields.
 

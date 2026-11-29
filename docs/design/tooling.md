@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-11-28 |
+| Date | 2026-11-29 |
 | Applies to | The repository's configuration, recipes, hooks, and continuous integration |
 
 ## Abstract
@@ -414,6 +414,16 @@ Each `gpu` test of `slango` prints the adapter that it ran on. This override in 
 filter = "package(slango) & test(/^gpu::/)"
 success-output = "final"
 ```
+
+nextest counts a test of ray tracing that skips under ARCH-38 of the architecture design as passed, and it hides the output of a passed test unless an override keeps it, so the line that ARCH-38 requires would stay hidden. A second override in the `default` profile keeps the output of the tests of ray tracing of `slang-rhi-sys`, which print their adapter when they run and the line of ARCH-38 when they skip. The overrides of the `default` profile apply to every profile, so `test-rhi` shows that output with the profile `gpu`:
+
+```toml
+[[profile.default.overrides]]
+filter = "package(slang-rhi-sys) & test(/^gpu::ray_query::/)"
+success-output = "final"
+```
+
+Each later crate whose tests of ray tracing can skip gets an override of the same form in the change that adds those tests.
 
 nextest does not run doctests, so `check-doctest` runs them, as Section 4.8 of the coding standard states.
 

@@ -72,6 +72,7 @@ struct ClassRulesUsed {
     overloads: Vec<bool>,
     placeholders: Vec<bool>,
     called_callbacks: Vec<bool>,
+    wrapped: Vec<bool>,
 }
 
 fn apply_class_rules(selection: &mut Selection, rules: &RuleSet, target: &str) -> Result<()> {
@@ -82,7 +83,9 @@ fn apply_class_rules(selection: &mut Selection, rules: &RuleSet, target: &str) -
         overloads: vec![false; rules.overloads.len()],
         placeholders: vec![false; rules.placeholders.len()],
         called_callbacks: vec![false; rules.called_callbacks.len()],
+        wrapped: vec![false; rules.wrapped.len()],
     };
+    let mut wrapped_without_placeholder = Vec::new();
     let mut unmatched_members = Vec::new();
     let mut scattered_overloads = Vec::new();
     let mut moved_methods = Vec::new();
@@ -109,13 +112,11 @@ fn apply_class_rules(selection: &mut Selection, rules: &RuleSet, target: &str) -
                     &mut used,
                     order.as_mut(),
                 );
+                let owner = item.name.rust.as_deref().unwrap_or(&name);
                 for method in &mut interface.methods {
-                    let qualified = format!("{name}::{}", method.rust_name());
-                    if let Some(position) = position(rules.placeholders, &qualified) {
-                        used.placeholders[position] = true;
-                        method.placeholder = true;
+                    if let Err(stale) = mark_method(&name, owner, method, rules, &mut used) {
+                        wrapped_without_placeholder.push(stale);
                     }
-                    mark_called_callbacks(&qualified, method, rules, &mut used);
                 }
             }
             ItemKind::Record(record) => {
@@ -155,6 +156,7 @@ fn apply_class_rules(selection: &mut Selection, rules: &RuleSet, target: &str) -
             ),
         ));
     }
+    wrapped_rules_name_placeholders(&wrapped_without_placeholder)?;
     if let Some(first) = unmatched_members.first() {
         let location = first.location.clone();
         let descriptions: Vec<String> = unmatched_members
@@ -172,6 +174,52 @@ fn apply_class_rules(selection: &mut Selection, rules: &RuleSet, target: &str) -
         ));
     }
     stale_class_rules(rules, &used)
+}
+
+fn mark_method(
+    owner: &str,
+    owner_rust: &str,
+    method: &mut Method,
+    rules: &RuleSet,
+    used: &mut ClassRulesUsed,
+) -> std::result::Result<(), String> {
+    let qualified = format!("{owner}::{}", method.rust_name());
+    if let Some(position) = position(rules.placeholders, &qualified) {
+        used.placeholders[position] = true;
+        method.placeholder = true;
+    }
+    mark_called_callbacks(&qualified, method, rules, used);
+    let Some(position) = position(rules.wrapped, &qualified) else {
+        return Ok(());
+    };
+    used.wrapped[position] = true;
+    let rule = &rules.wrapped[position];
+    if !method.placeholder {
+        return Err(format!(
+            "the wrapped rule {} ({})",
+            rule.pattern, rule.reason
+        ));
+    }
+    method.wrapper = Some(format!(
+        "{}_{owner_rust}_{}",
+        rules.own_crate,
+        method.rust_name()
+    ));
+    Ok(())
+}
+
+fn wrapped_rules_name_placeholders(stale: &[String]) -> Result<()> {
+    if stale.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorKind::StaleRule,
+        format!(
+            "{} wrapped rules name a method that no placeholder rule keeps as a placeholder slot, and a wrapper function serves only a placeholder slot, so remove or correct them: {}",
+            stale.len(),
+            stale.join(", ")
+        ),
+    ))
 }
 
 fn match_members(
@@ -358,6 +406,7 @@ fn stale_class_rules(rules: &RuleSet, used: &ClassRulesUsed) -> Result<()> {
         rules.called_callbacks,
         &used.called_callbacks,
     );
+    name_rules("wrapped", rules.wrapped, &used.wrapped);
     for (rule, used) in rules.overloads.iter().zip(&used.overloads) {
         if !used {
             stale.push(format!(
@@ -1286,6 +1335,9 @@ impl<'a> Validator<'a> {
             }
             if method.placeholder {
                 self.placeholder(&method.signature, &method.location, &what)?;
+                if method.wrapper.is_some() {
+                    Self::wrapped(&method.signature, &method.location, &what)?;
+                }
             } else {
                 self.signature(&method.signature, &method.location, &what, false)?;
             }
@@ -1293,7 +1345,7 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
-    fn by_value_aggregate(&self, ty: &'a Ty) -> bool {
+    pub(crate) fn by_value_aggregate(&self, ty: &'a Ty) -> bool {
         let Ty::Named(name) = self.resolve(ty) else {
             return false;
         };
@@ -1343,6 +1395,21 @@ impl<'a> Validator<'a> {
                     "a rule keeps {what} as a placeholder slot, but it passes no aggregate by value, so the bindings can declare it"
                 ),
             ));
+        }
+        Ok(())
+    }
+
+    fn wrapped(signature: &Signature, location: &Location, what: &str) -> Result<()> {
+        for (position, param) in signature.params.iter().enumerate() {
+            if matches!(param.ty, Ty::Array { .. }) {
+                let param_name = param.name.clone().unwrap_or_else(|| format!("#{position}"));
+                return Err(Self::unsupported(
+                    location,
+                    format!(
+                        "a rule wraps {what}, but its parameter {param_name} is an array, which a wrapper function cannot pass"
+                    ),
+                ));
+            }
         }
         Ok(())
     }
@@ -1948,6 +2015,7 @@ mod tests {
             },
             pure: true,
             placeholder: false,
+            wrapper: None,
             spelled_params: params.iter().map(|param| (*param).to_owned()).collect(),
             canonical: crate::model::CanonicalSignature::default(),
         }

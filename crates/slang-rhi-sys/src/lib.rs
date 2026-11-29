@@ -61,6 +61,15 @@
 //!   convention of a struct passed by value differs between platforms. Such
 //!   methods include [`IRHI`]'s `setDebugLayerOptions` and
 //!   `getDebugLayerOptions` and [`ICommandEncoder`]'s `clearBuffer`.
+//! - Two such methods keep that field and also have an associated function,
+//!   which calls a C++ wrapper function that the build compiles with the
+//!   compiler of slang-rhi, so that this compiler decides how the struct is
+//!   passed. [`ICommandEncoder::buildAccelerationStructure`] takes the scratch
+//!   buffer as a pointer to a [`BufferOffsetPair`], and
+//!   [`IAccelerationStructure::getHandle`] writes the handle through a last
+//!   parameter `out` and returns nothing. The wrapper functions are the
+//!   foreign functions `slang_rhi_sys_ICommandEncoder_buildAccelerationStructure`
+//!   and `slang_rhi_sys_IAccelerationStructure_getHandle`.
 //! - A field of type `Slang::ComPtr<T>`, which [`Binding`] has, is a field of
 //!   type `*mut T`.
 //! - Each struct with default member initializers implements [`Default`]
@@ -86,7 +95,8 @@
 //!   binding that a binding uses through a pointer is an opaque type.
 //!
 //! The functions [`rhiGetInstance`] and [`rhiDestroyInstance`] are the only C
-//! functions of slang-rhi.
+//! functions of slang-rhi. The two wrapper functions are the only other
+//! foreign functions of the bindings.
 //!
 //! # What the build does
 //!
@@ -100,7 +110,9 @@
 //!   `slang-rhi-d3d12ma`, the Direct3D 12 Memory Allocator.
 //! - `slang-rhi-resources`, the files that slang-rhi embeds.
 //!
-//! It also builds the library `slang-rhi-sys-abi-probe` from a C++ file that
+//! It also builds the library `slang-rhi-sys-wrappers` from the C++ wrapper
+//! functions that the generator writes, with the compiler and the settings of
+//! slang-rhi, and the library `slang-rhi-sys-abi-probe` from a C++ file that
 //! the generator writes. The compiler that builds slang-rhi checks in it the
 //! size, the alignment, and every field offset of each struct of the bindings
 //! and the size of each enumeration, and the file records the offset of every
@@ -108,7 +120,9 @@
 //! disagreement of a struct stops the build. Only the tests link this
 //! library.
 //!
-//! The build links the first three libraries in that order. On Linux, it
+//! The build links `slang-rhi-sys-wrappers` and then the first three
+//! libraries in that order, because the wrapper functions call slang-rhi. On
+//! Linux, it
 //! follows them with the C++ standard library `stdc++` and the system
 //! libraries `dl` and `pthread`. On Windows, the runtime library that the
 //! target feature `crt-static` selects provides the C++ standard library, and
@@ -146,16 +160,17 @@
 //!
 //! # The shared folder
 //!
-//! The build keeps the four libraries and the header `slang-rhi-config.h`
+//! The build keeps the five libraries and the header `slang-rhi-config.h`
 //! that the configure step writes in the directory `slang-rhi-sys` of the
 //! shared folder, which is the directory `slang-src` in the Cargo target
 //! directory that the
 //! [documentation of slang-src](https://g-whiz.github.io/slang-rust/slang_src/#the-shared-folder)
 //! describes. A later build with the same Slang commit, target, compiler,
-//! version of `cmake`, compiler settings, configured header, and ABI probe
-//! uses them without building again. Every build runs the configure step and
-//! the binding generator before it looks for them, because the ABI probe that
-//! the generator writes is one of these inputs. Removing the folder, or any
+//! version of `cmake`, compiler settings, configured header, ABI probe, and
+//! wrapper functions uses them without building again. Every build runs the
+//! configure step and the binding generator before it looks for them, because
+//! the ABI probe and the wrapper functions that the generator writes are
+//! inputs. Removing the folder, or any
 //! directory in it, is safe whenever no build runs.
 //!
 //! # Failures
@@ -237,6 +252,14 @@
 //!   that the object allows it, which it does only for an [`IDebugCallback`]
 //!   and an [`ITaskPool`].
 //!
+//! The associated functions [`ICommandEncoder::buildAccelerationStructure`]
+//! and [`IAccelerationStructure::getHandle`] call a C++ wrapper function
+//! instead of the vtable. They take the scratch buffer through a pointer to a
+//! [`BufferOffsetPair`] and return the handle through a pointer to an
+//! [`AccelerationStructureHandle`], and every condition of this contract
+//! applies to them and to the wrapper functions as to every other function.
+//! A wrapper function adds no reference to any object and releases none.
+//!
 //! slang-rhi is written in C++ and calls Slang and the C++ standard library,
 //! through which a C++ exception can escape. Every foreign function of this
 //! crate is therefore declared with the ABI `"C-unwind"`, and every vtable
@@ -249,7 +272,10 @@
 //! unwinding into slang-rhi. The two function pointers that
 //! [`ITaskPool::submitTask`] receives, `func` and `payloadDeleter`, are the
 //! other way round: they are functions of slang-rhi that the task pool calls,
-//! so their type has the ABI `"C-unwind"`.
+//! so their type has the ABI `"C-unwind"`. Each wrapper function is
+//! `noexcept`, so a C++ exception that escapes slang-rhi inside it ends the
+//! process through `std::terminate` instead of reaching Rust, although its
+//! declaration keeps the ABI `"C-unwind"` of every foreign function.
 //!
 //! A program that implements [`IDebugCallback`] in Rust fills an
 //! [`IDebugCallbackVtbl`] with its own `handleMessage` and follows these

@@ -42,10 +42,23 @@ const MSVC_VARIABLES: [&str; 2] = [MSVC_DEVELOPER_PROMPT, MSVC_TOOLS_VERSION];
 
 const NATIVE_FILES: [(&str, &str); 1] = [("CMakeLists.txt", include_str!("native/CMakeLists.txt"))];
 
-const LINUX_STATIC_LIBRARIES: [&str; 3] = ["slang-rhi", "slang-rhi-vma", "slang-rhi-resources"];
+const WRAPPERS_LIBRARY: &str = "slang-rhi-sys-wrappers";
 
-const WINDOWS_STATIC_LIBRARIES: [&str; 3] =
-    ["slang-rhi", "slang-rhi-d3d12ma", "slang-rhi-resources"];
+const WRAPPERS_SOURCE: &str = "wrappers.cpp";
+
+const LINUX_STATIC_LIBRARIES: [&str; 4] = [
+    WRAPPERS_LIBRARY,
+    "slang-rhi",
+    "slang-rhi-vma",
+    "slang-rhi-resources",
+];
+
+const WINDOWS_STATIC_LIBRARIES: [&str; 4] = [
+    WRAPPERS_LIBRARY,
+    "slang-rhi",
+    "slang-rhi-d3d12ma",
+    "slang-rhi-resources",
+];
 
 const PROBE_LIBRARY: &str = "slang-rhi-sys-abi-probe";
 
@@ -61,7 +74,7 @@ const LINUX_DYNAMIC_LIBRARIES: [&str; 3] = ["stdc++", "dl", "pthread"];
 
 const CONFIG_HEADER: &str = "slang-rhi-config.h";
 
-const BUILD_TARGETS: [&str; 2] = ["slang-rhi", PROBE_LIBRARY];
+const BUILD_TARGETS: [&str; 3] = ["slang-rhi", PROBE_LIBRARY, WRAPPERS_LIBRARY];
 
 const SUBPROJECT_DIR: &str = "slang-rhi";
 
@@ -115,6 +128,7 @@ struct Generated {
     bindings: String,
     symbols: String,
     abi_probe: Option<String>,
+    wrappers: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,6 +257,7 @@ struct Layout {
     config_dir: PathBuf,
     config_header: PathBuf,
     probe: PathBuf,
+    wrappers: PathBuf,
     log: PathBuf,
     winpix: PathBuf,
 }
@@ -256,6 +271,7 @@ impl Layout {
             config_header: config_dir.join(CONFIG_HEADER),
             config_dir,
             probe: build.join(PROBE_SOURCE),
+            wrappers: build.join(WRAPPERS_SOURCE),
             build,
             lib: out.join("lib"),
             log: out.join("build.log"),
@@ -305,6 +321,11 @@ fn configure(host: &impl Host, directives: &mut Vec<String>) -> Result<(), Build
             "the binding generator returned no ABI probe for the target {target}, so the build cannot check the layout of the bindings against the compiler that builds slang-rhi"
         )));
     };
+    let Some(wrappers) = &generated.wrappers else {
+        return Err(BuildError(format!(
+            "the binding generator returned no wrapper functions for the target {target}, so the build cannot make the methods that take or return an aggregate by value callable"
+        )));
+    };
     let config = host
         .read(&layout.config_header)
         .map_err(|error| file_error("read", &layout.config_header, &error))?;
@@ -317,6 +338,7 @@ fn configure(host: &impl Host, directives: &mut Vec<String>) -> Result<(), Build
             compiler: &toolchain.identity,
             cmake_version: &cmake_version,
             probe,
+            wrappers,
             config: &config,
         },
     );
@@ -332,7 +354,7 @@ fn configure(host: &impl Host, directives: &mut Vec<String>) -> Result<(), Build
     ));
     let state = entry_state(host, &entry, &inputs, &platform)?;
     if state != EntryState::Complete {
-        build_libraries(host, &build, probe)?;
+        build_libraries(host, &build, probe, wrappers)?;
         store_entry(
             host,
             &entries,
@@ -651,6 +673,7 @@ struct EntryInputs<'a> {
     compiler: &'a str,
     cmake_version: &'a str,
     probe: &'a str,
+    wrappers: &'a str,
     config: &'a str,
 }
 
@@ -677,6 +700,7 @@ fn entry_inputs(host: &impl Host, inputs: &EntryInputs<'_>) -> String {
     lines.push(format!("compiler={}", inputs.compiler));
     lines.push(format!("config={}", fnv1a(inputs.config.as_bytes())));
     lines.push(format!("probe={}", fnv1a(inputs.probe.as_bytes())));
+    lines.push(format!("wrappers={}", fnv1a(inputs.wrappers.as_bytes())));
     lines.join("\n") + "\n"
 }
 
@@ -793,13 +817,19 @@ fn run_configure_step(
     )
 }
 
-fn build_libraries(host: &impl Host, build: &Build<'_>, probe: &str) -> Result<(), BuildError> {
+fn build_libraries(
+    host: &impl Host,
+    build: &Build<'_>,
+    probe: &str,
+    wrappers: &str,
+) -> Result<(), BuildError> {
     let Build {
         layout,
         platform,
         toolchain,
     } = build;
     write_file(host, &layout.probe, probe)?;
+    write_file(host, &layout.wrappers, wrappers)?;
     let mut build_args = vec![
         "--build".to_owned(),
         layout.build.display().to_string(),

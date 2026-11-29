@@ -134,6 +134,7 @@ impl Host for System {
             bindings: generated.bindings,
             symbols: generated.symbols,
             abi_probe: generated.abi_probe,
+            wrappers: generated.wrappers,
         })
     }
 }

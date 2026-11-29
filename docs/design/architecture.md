@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-28 |
+| Date | 2026-11-29 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -923,8 +923,8 @@ Several milestones replace requirements of this document that the code satisfies
   - Later on 2026-11-28, after a review of the design, the owner decided five further points, which are decisions 6 to 10 of Section 4.8 of `docs/design/slango.md`. Among them, example 6 does not refit, and the maximum recursion of a ray tracing pipeline passes unchecked, a departure from the default of Hard Rule 7 of `AGENTS.md` that RHI-38 of `docs/design/slang-rhi.md` states.
 - Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
   1. The probe of WARP on the hosted Windows runner, on an experiment branch that is never merged, as the platform test of M9 was (Section 7.6 of `docs/design/tooling.md`). By its result, which that section records, step 3 adds no download of WARP (TOOL-57).
-  2. The C++ wrapper functions of the generator for the two placeholder methods that ray tracing needs, `ICommandEncoder::buildAccelerationStructure` and `IAccelerationStructure::getHandle`, with the output for the Slang headers unchanged byte for byte (SCS-83 and SCS-84 of `docs/design/slang-compiler-sys.md`, RSYS-19 of `docs/design/slang-rhi-sys.md`).
-  3. The acceleration structures of `slang-rhi`: the features of a device, the usages of a build input, the creation, build, update, copy, and compaction of acceleration structures, the record of an instance, the binding of a top-level structure in a compute pass for ray queries, and the clones of its bottom-level structures that a top-level structure keeps (RHI-31 to RHI-37 of `docs/design/slang-rhi.md`), with the helper of the skips of ARCH-38 (RHI-41), and the variable of TOOL-58 in CI.
+  2. The C++ wrapper functions of the generator for the two placeholder methods that ray tracing needs, `ICommandEncoder::buildAccelerationStructure` and `IAccelerationStructure::getHandle`, with the output for the Slang headers unchanged byte for byte (SCS-83 and SCS-84 of `docs/design/slang-compiler-sys.md`, RSYS-19 of `docs/design/slang-rhi-sys.md`), and the variable of TOOL-58 in CI. The step sets the variable because its call test of the wrappers is the first test that can skip under ARCH-38, which requires the variable in every CI job that runs such a test.
+  3. The acceleration structures of `slang-rhi`: the features of a device, the usages of a build input, the creation, build, update, copy, and compaction of acceleration structures, the record of an instance, the binding of a top-level structure in a compute pass for ray queries, and the clones of its bottom-level structures that a top-level structure keeps (RHI-31 to RHI-37 of `docs/design/slang-rhi.md`), with the helper of the test binary of `slang-rhi` for the skips of ARCH-38 (RHI-41), because step 2 adds that of `slang-rhi-sys`.
   4. The ray tracing pipelines of `slang-rhi`: pipelines with hit groups, shader tables, and the ray tracing pass (RHI-38 to RHI-40 of that design).
   5. The acceleration structures of `slango` and the ray queries of a kernel, with `ErrorKind::Unsupported` on the backend `wgpu` (SLO-47 to SLO-51 of `docs/design/slango.md`).
   6. The ray tracing pipelines of `slango`: the builder with its hit groups, the shader table of a pipeline, and the dispatch of rays with parameters set by name (SLO-52 to SLO-55 of that design).

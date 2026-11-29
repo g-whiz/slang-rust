@@ -394,6 +394,7 @@ impl Extractor<'_> {
                         signature: self.signature(*child),
                         pure: child.is_pure_virtual_method(),
                         placeholder: false,
+                        wrapper: None,
                         spelled_params: spelled_params(*child),
                         canonical: canonical_signature(*child),
                     });

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-11-19 |
+| Date | 2026-11-29 |
 | Applies to | Agents that write, review, or extend Rust code in this repository, and the standards document `docs/rust-coding-standards.md` |
 
 ## Abstract
@@ -389,7 +389,7 @@ Rules: UNS-1 to UNS-7.
 | [IR-9] | 1 | A minimal safe wrapper over an extern block, with outdated syntax. |
 | [IR-26] | 3 | Chapter 23, Foreign Functions, not read. |
 
-Rules: FFI-1 to FFI-11, API-14.
+Rules: FFI-1 to FFI-12, API-14.
 
 ### 2.21. Bindings, Sys Crates, Build Scripts, and Linking
 
@@ -452,7 +452,7 @@ Rules: COM-1 to COM-13, OWN-4, FFI-9.
 | [S-2] | 1 | What `bindgen` cannot translate from C++: templates, inline functions, inheritance, and exceptions. |
 | [IR-0] | 3 | An index that lists essays on C++ integration, not evaluated. |
 
-No rule cites a source on C++ interoperability. The safe crate reaches C++ only through the COM-style interface of Section 12 of the standards document.
+FFI-12 cites [S-2] for the calling conventions of C++ classes passed or returned by value, which its page `cpp.html` lists as unsupported because the generated interfaces would be invalid. The safe crate otherwise reaches C++ only through the COM-style interface of Section 12 of the standards document.
 
 ### 2.25. Drop, RAII, and Resource Cleanup
 
@@ -2010,7 +2010,7 @@ The catalogue holds 108 entries: one for each of the 95 entries of the curated l
 - Relevance: high. The raw bindings are generated from the Slang headers.
 - Consult when: configuring `bindgen`, deciding what to allowlist or make opaque, or meeting a C++ construct that `bindgen` cannot translate.
 - Chapters: `library-usage.html`, `tutorial-3.html`, `tutorial-5.html`, `non-system-libraries.html`, `requirements.html`, `allowlisting.html`, `blocklisting.html`, `opaque.html`, `nocopy.html`, `must-use-types.html`, `visibility.html`, `cpp.html`, and `faq.html`.
-- Cited by: FFI-10. Sections 17 and 18.
+- Cited by: FFI-10, FFI-12. Sections 17 and 18.
 
 **[S-3] The Cargo Book: Build Scripts**
 

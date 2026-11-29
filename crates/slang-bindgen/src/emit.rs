@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::check::{Selection, Validator, WithoutDefault, unfixed_prim};
 use crate::error::{Error, ErrorKind, Location, Result};
 use crate::model::{
-    CType, Enum, Field, Init, Interface, Item, ItemKind, Param, Record, Signature, Ty, Underlying,
-    Value,
+    CType, Enum, Field, Init, Interface, Item, ItemKind, Method, Param, Record, Signature, Ty,
+    Underlying, Value,
 };
 use crate::rules::{MacroAction, RuleSet};
 
@@ -26,6 +26,7 @@ pub(crate) struct Emitted {
     pub(crate) bindings: String,
     pub(crate) symbols: String,
     pub(crate) abi_probe: Option<String>,
+    pub(crate) wrappers: Option<String>,
     pub(crate) types: TypeNames,
 }
 
@@ -48,6 +49,7 @@ pub(crate) fn emit(selection: &Selection, rules: &RuleSet, target: &str) -> Resu
         externs: String::new(),
         functions: Vec::new(),
         slots: Vec::new(),
+        wrappers: String::new(),
         trait_emitted: false,
     };
     emitter.run()?;
@@ -67,6 +69,9 @@ pub(crate) fn emit(selection: &Selection, rules: &RuleSet, target: &str) -> Resu
     } else {
         None
     };
+    let wrappers = rules
+        .abi_probe
+        .then(|| format!("#include \"{}\"\n\n{}", rules.main_header, emitter.wrappers));
     let opaque = emitter.opaque_names;
     let included = emitter
         .types
@@ -77,6 +82,7 @@ pub(crate) fn emit(selection: &Selection, rules: &RuleSet, target: &str) -> Resu
         bindings,
         symbols,
         abi_probe,
+        wrappers,
         types: TypeNames { included, opaque },
     })
 }
@@ -133,6 +139,7 @@ struct Emitter<'a> {
     externs: String,
     functions: Vec<String>,
     slots: Vec<Slot>,
+    wrappers: String,
     trait_emitted: bool,
 }
 
@@ -550,7 +557,107 @@ impl<'a> Emitter<'a> {
                 });
             }
         }
+        for method in &interface.methods {
+            self.wrapper(item, &name, method)?;
+        }
         self.interface_thunks(item, interface, &name)
+    }
+
+    fn wrapper(&mut self, item: &'a Item, interface: &str, method: &'a Method) -> Result<()> {
+        let Some(function) = &method.wrapper else {
+            return Ok(());
+        };
+        self.register(
+            Namespace::Value,
+            function,
+            &format!("{}::{}", item.name.cxx, method.name),
+            &method.location,
+        )?;
+        let (params, result, _) = self.wrapper_signature(method, interface)?;
+        put(
+            &mut self.externs,
+            format_args!("    pub fn {function}({params}){result};\n"),
+        );
+        self.functions.push(function.clone());
+        let canonical = &method.canonical;
+        if canonical.params.len() != method.signature.params.len() {
+            return Err(internal(
+                &method.location,
+                "the canonical signature of a wrapped method has another number of parameters",
+            ));
+        }
+        let mut used = HashSet::from(["self".to_owned(), "out".to_owned()]);
+        let constness = if canonical.is_const { "const " } else { "" };
+        let mut params = vec![format!("{constness}{}* self", item.name.cxx)];
+        let mut arguments = Vec::new();
+        for (position, (param, spelled)) in method
+            .signature
+            .params
+            .iter()
+            .zip(&canonical.params)
+            .enumerate()
+        {
+            let name = unique(
+                param
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("arg{position}")),
+                &mut used,
+            );
+            if self.validator.by_value_aggregate(&param.ty) {
+                params.push(format!("const {spelled}* {name}"));
+                arguments.push(format!("*{name}"));
+            } else {
+                params.push(format!("{spelled} {name}"));
+                arguments.push(name);
+            }
+        }
+        let call = format!("self->{}({})", method.name, arguments.join(", "));
+        let (result, body) = if self.validator.by_value_aggregate(&method.signature.result) {
+            params.push(format!("{}* out", canonical.result));
+            ("void", format!("*out = {call};"))
+        } else if method.signature.result == Ty::Void {
+            ("void", format!("{call};"))
+        } else {
+            (canonical.result.as_str(), format!("return {call};"))
+        };
+        put(
+            &mut self.wrappers,
+            format_args!(
+                "extern \"C\" {result} {function}({}) noexcept\n{{\n    {body}\n}}\n\n",
+                params.join(", ")
+            ),
+        );
+        Ok(())
+    }
+
+    fn wrapper_signature(
+        &mut self,
+        method: &'a Method,
+        this: &str,
+    ) -> Result<(String, String, Vec<String>)> {
+        let signature = &method.signature;
+        let mut names = param_names(&signature.params);
+        let mut rendered = vec![format!("this: *mut {this}")];
+        for (param, name) in signature.params.iter().zip(&names) {
+            let ty = self.rust_ty(&param.ty)?;
+            if self.validator.by_value_aggregate(&param.ty) {
+                rendered.push(format!("{name}: *const {ty}"));
+            } else {
+                rendered.push(format!("{name}: {ty}"));
+            }
+        }
+        let result = if self.validator.by_value_aggregate(&signature.result) {
+            let mut used: HashSet<String> = names.iter().cloned().collect();
+            used.insert("this".to_owned());
+            let out = unique("out".to_owned(), &mut used);
+            rendered.push(format!("{out}: *mut {}", self.rust_ty(&signature.result)?));
+            names.push(out);
+            String::new()
+        } else {
+            self.result(&signature.result)?
+        };
+        Ok((rendered.join(", "), result, names))
     }
 
     fn interface_structs(
@@ -661,7 +768,11 @@ impl<'a> Emitter<'a> {
         let chain = self.validator.chain(item, interface)?;
         put(&mut self.out, format_args!("impl {name} {{\n"));
         for (depth, owner) in chain.iter().enumerate().rev() {
-            for method in owner.methods.iter().filter(|method| !method.placeholder) {
+            for method in owner
+                .methods
+                .iter()
+                .filter(|method| !method.placeholder || method.wrapper.is_some())
+            {
                 self.thunk(method, depth)?;
             }
         }
@@ -669,7 +780,10 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn thunk(&mut self, method: &'a crate::model::Method, depth: usize) -> Result<()> {
+    fn thunk(&mut self, method: &'a Method, depth: usize) -> Result<()> {
+        if let Some(function) = &method.wrapper {
+            return self.wrapper_thunk(method, function, depth);
+        }
         let params = self.params(&method.signature.params, Some("Self"))?;
         let result = self.result(&method.signature.result)?;
         let names = param_names(&method.signature.params);
@@ -687,6 +801,23 @@ impl<'a> Emitter<'a> {
             &mut self.out,
             format_args!(
                 "    pub unsafe fn {method_name}({params}){result} {{\n        unsafe {{ ((*(*this).vtable){path}.{method_name})({}){terminator} }}\n    }}\n\n",
+                arguments.join(", ")
+            ),
+        );
+        Ok(())
+    }
+
+    fn wrapper_thunk(&mut self, method: &'a Method, function: &str, depth: usize) -> Result<()> {
+        let (params, result, names) = self.wrapper_signature(method, "Self")?;
+        let this = if depth == 0 { "this" } else { "this.cast()" };
+        let mut arguments = vec![this.to_owned()];
+        arguments.extend(names);
+        let terminator = if result.is_empty() { ";" } else { "" };
+        put(
+            &mut self.out,
+            format_args!(
+                "    pub unsafe fn {}({params}){result} {{\n        unsafe {{ {function}({}){terminator} }}\n    }}\n\n",
+                ident(method.rust_name()),
                 arguments.join(", ")
             ),
         );

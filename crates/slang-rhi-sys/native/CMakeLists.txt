@@ -59,3 +59,9 @@ set_source_files_properties("${SLANG_RHI_SYS_ABI_PROBE}" PROPERTIES GENERATED TR
 add_library(slang-rhi-sys-abi-probe STATIC EXCLUDE_FROM_ALL "${SLANG_RHI_SYS_ABI_PROBE}")
 set_target_properties(slang-rhi-sys-abi-probe PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(slang-rhi-sys-abi-probe PRIVATE slang-rhi)
+
+set(SLANG_RHI_SYS_WRAPPERS "${CMAKE_BINARY_DIR}/wrappers.cpp")
+set_source_files_properties("${SLANG_RHI_SYS_WRAPPERS}" PROPERTIES GENERATED TRUE)
+add_library(slang-rhi-sys-wrappers STATIC EXCLUDE_FROM_ALL "${SLANG_RHI_SYS_WRAPPERS}")
+set_target_properties(slang-rhi-sys-wrappers PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(slang-rhi-sys-wrappers PRIVATE slang-rhi)

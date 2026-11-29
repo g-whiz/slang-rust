@@ -81,6 +81,7 @@ struct Extra {
     overloads: &'static [OverloadRule],
     placeholders: &'static [NameRule],
     called_callbacks: &'static [NameRule],
+    wrapped: &'static [NameRule],
     without_default: &'static [NameRule],
 }
 
@@ -91,6 +92,7 @@ const NO_EXTRA: Extra = Extra {
     overloads: &[],
     placeholders: &[],
     called_callbacks: &[],
+    wrapped: &[],
     without_default: &[],
 };
 
@@ -114,6 +116,7 @@ const fn rhi_rules(extra: Extra) -> RuleSet {
         overloads: extra.overloads,
         placeholders: extra.placeholders,
         called_callbacks: extra.called_callbacks,
+        wrapped: extra.wrapped,
         without_default: extra.without_default,
         abi_probe: true,
         initializers_in_place: true,
@@ -975,6 +978,142 @@ fn generate_slang_rhi_refuses_an_aggregate_by_value_without_a_placeholder_rule_a
     );
 }
 
+const WRAPPED_HEADER: &str = r"
+namespace rhi
+{
+struct Range
+{
+    int64_t offset;
+    int64_t size;
+};
+struct Handle
+{
+    uint64_t value;
+};
+struct IEncoder : public IRoot
+{
+    TEST_UUID
+    virtual void build(const Range& desc, Range scratch, uint32_t count) = 0;
+    virtual Handle handle() const = 0;
+    virtual void clear(Range range, float values[4]) = 0;
+    virtual void finish() = 0;
+};
+}
+";
+
+const WRAPPED_PLACEHOLDERS: &[NameRule] = &[
+    name_rule("rhi::IEncoder::build"),
+    name_rule("rhi::IEncoder::handle"),
+    name_rule("rhi::IEncoder::clear"),
+];
+
+#[test]
+fn generate_slang_rhi_writes_a_wrapper_function_with_a_thunk_for_each_wrapped_placeholder() {
+    const RULES: RuleSet = rhi_rules(Extra {
+        placeholders: WRAPPED_PLACEHOLDERS,
+        wrapped: &[
+            name_rule("rhi::IEncoder::build"),
+            name_rule("rhi::IEncoder::handle"),
+        ],
+        ..NO_EXTRA
+    });
+    const UNWRAPPED: RuleSet = rhi_rules(Extra {
+        placeholders: WRAPPED_PLACEHOLDERS,
+        ..NO_EXTRA
+    });
+    let generated = generate("wrapped", WRAPPED_HEADER, &RULES);
+    assert_contains(
+        &generated.bindings,
+        "pub struct IEncoderVtbl {
+    pub base: ::slang_compiler_sys::IRootVtbl,
+    pub build: *const ::core::ffi::c_void,
+    pub handle: *const ::core::ffi::c_void,
+    pub clear: *const ::core::ffi::c_void,
+    pub finish: unsafe extern \"system-unwind\" fn(this: *mut IEncoder),
+}",
+    );
+    assert_contains(
+        &generated.bindings,
+        "    pub unsafe fn build(this: *mut Self, desc: *const Range, scratch: *const Range, count: u32) {
+        unsafe { slang_rhi_sys_IEncoder_build(this, desc, scratch, count); }
+    }",
+    );
+    assert_contains(
+        &generated.bindings,
+        "    pub unsafe fn handle(this: *mut Self, out: *mut Handle) {
+        unsafe { slang_rhi_sys_IEncoder_handle(this, out); }
+    }",
+    );
+    assert_contains(
+        &generated.bindings,
+        "unsafe extern \"C-unwind\" {
+    pub fn slang_rhi_sys_IEncoder_build(this: *mut IEncoder, desc: *const Range, scratch: *const Range, count: u32);
+    pub fn slang_rhi_sys_IEncoder_handle(this: *mut IEncoder, out: *mut Handle);
+}",
+    );
+    assert!(!generated.bindings.contains("fn clear("));
+    assert_contains(
+        &generated.symbols,
+        "    (\"slang_rhi_sys_IEncoder_build\", slang_rhi_sys::slang_rhi_sys_IEncoder_build as *const ()),
+    (\"slang_rhi_sys_IEncoder_handle\", slang_rhi_sys::slang_rhi_sys_IEncoder_handle as *const ()),",
+    );
+    assert_eq!(
+        generated.wrappers.as_deref(),
+        Some(
+            "#include \"rhi.h\"
+
+extern \"C\" void slang_rhi_sys_IEncoder_build(rhi::IEncoder* self, const rhi::Range & desc, const rhi::Range* scratch, unsigned int count) noexcept
+{
+    self->build(desc, *scratch, count);
+}
+
+extern \"C\" void slang_rhi_sys_IEncoder_handle(const rhi::IEncoder* self, rhi::Handle* out) noexcept
+{
+    *out = self->handle();
+}
+
+"
+        )
+    );
+    let unwrapped = generate("unwrapped", WRAPPED_HEADER, &UNWRAPPED);
+    assert_eq!(generated.abi_probe, unwrapped.abi_probe);
+    assert_eq!(
+        unwrapped.wrappers.as_deref(),
+        Some("#include \"rhi.h\"\n\n")
+    );
+}
+
+#[test]
+fn generate_slang_rhi_refuses_a_wrapped_rule_without_a_placeholder_and_a_wrapped_array() {
+    const NOT_PLACEHOLDER: RuleSet = rhi_rules(Extra {
+        placeholders: WRAPPED_PLACEHOLDERS,
+        wrapped: &[name_rule("rhi::IEncoder::finish")],
+        ..NO_EXTRA
+    });
+    const ARRAY: RuleSet = rhi_rules(Extra {
+        placeholders: WRAPPED_PLACEHOLDERS,
+        wrapped: &[name_rule("rhi::IEncoder::clear")],
+        ..NO_EXTRA
+    });
+    let error = fail("wrapped_not_placeholder", WRAPPED_HEADER, &NOT_PLACEHOLDER);
+    assert_failure(
+        &error,
+        ErrorKind::StaleRule,
+        &[
+            "1 wrapped rules name a method that no placeholder rule keeps as a placeholder slot",
+            "the wrapped rule rhi::IEncoder::finish",
+        ],
+    );
+    let error = fail("wrapped_array", WRAPPED_HEADER, &ARRAY);
+    assert_failure(
+        &error,
+        ErrorKind::Unsupported,
+        &[
+            "a rule wraps method rhi::IEncoder::clear, but its parameter values is an array, which a wrapper function cannot pass",
+        ],
+    );
+}
+
 #[test]
 fn generate_slang_rhi_reproduces_scoped_enumerations_expressions_and_empty_braces() {
     let generated = generate(
@@ -1405,6 +1544,7 @@ fn generate_slang_rhi_fails_on_rules_of_the_new_kinds_that_decide_nothing() {
         }],
         placeholders: &[name_rule("rhi::INothing::clear")],
         called_callbacks: &[name_rule("rhi::IThing::count::func")],
+        wrapped: &[name_rule("rhi::INothing::build")],
         without_default: &[],
     });
     let error = fail("stale", RHI_INTERFACE, &RULES);
@@ -1412,7 +1552,8 @@ fn generate_slang_rhi_fails_on_rules_of_the_new_kinds_that_decide_nothing() {
         &error,
         ErrorKind::StaleRule,
         &[
-            "6 rules of the rule set decide no declaration",
+            "7 rules of the rule set decide no declaration",
+            "the wrapped rule rhi::INothing::build",
             "the called callback rule rhi::IThing::count::func",
             "the member rule rhi::Nothing::member",
             "the template rule Nothing::Template",

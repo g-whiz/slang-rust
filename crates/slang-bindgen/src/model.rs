@@ -89,6 +89,7 @@ pub(crate) struct Method {
     pub(crate) signature: Signature,
     pub(crate) pure: bool,
     pub(crate) placeholder: bool,
+    pub(crate) wrapper: Option<String>,
     pub(crate) spelled_params: Vec<String>,
     pub(crate) canonical: CanonicalSignature,
 }
