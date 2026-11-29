@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-22 |
+| Date | 2026-11-28 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -463,9 +463,9 @@ The examples are complete programs that also serve as the integration testbed, a
 | 3 | `windowed-renderer`, a windowed renderer with winit and shader hot reload | Slang, a display, and an adapter | M4 | Built in CI on the three platforms and run locally, with its scene drawn offscreen by tests in CI (Section 13.5 of `docs/design/slango.md`), on the backend `rhi` too from M10, while its window stays on wgpu |
 | 4 | `shader-playground`, a Slint application with a `slang-slint` view and sliders bound to shader parameters | Slang, a display, and an adapter | M5 | Built in CI and run locally, with its scene drawn offscreen by tests (Section 10 of `docs/design/slang-slint.md`), on the backend `rhi` too from M10, while its window stays on wgpu |
 | 5 | `typed-kernel`, a headless compute kernel called through the typed bindings of `slango-macros`, with a generated struct for a Slang structure | Slang at build time and any adapter | M6 | Runs headless in the GPU tier on a software adapter (Section 10 of `docs/design/slango-macros.md`), on the backend `rhi` too from M10 |
-| 6 | A path-tracing renderer demo, which shows the ray tracing of `slango` | Not designed | M14 | Not designed |
+| 6 | `path-tracer`, a headless path-tracing demo, which shows the ray tracing of `slango`, renders a fixed scene with progressive accumulation, and writes the image to a PNG file (Section 15.17) | Slang and an adapter whose device of slang-rhi offers acceleration structures, ray tracing pipelines, and ray queries, on the backend `rhi` only, and no window | M14 | A `gpu` test runs it on the backend `rhi` on lavapipe and on WARP in CI, at a small size and sample count, in both of its modes, and checks probe pixels of the PNG file (Section 13.9 of `docs/design/slango.md`) |
 | 7 | A renderer with hull, domain, and geometry stages | Not designed | M12, deferred (Section 15.15) | Not designed |
-| 8 | A renderer with a mesh shading pipeline | Not designed | M13 | Not designed |
+| 8 | A renderer with a mesh shading pipeline | Not designed | M13, deferred (Section 15.16) | Not designed |
 | 9 | A training example built on the neural primitives of `slango` | Not designed | M17 | Not designed |
 
 The shader hot reload of example 3 loads the module again through `slango` for each change of a source file, because a session never reloads a module (Section 7). Each load creates a new global session, and Section 7.2 of `docs/design/slango.md` states why that cost is acceptable.
@@ -484,7 +484,11 @@ Tests belong to one of three tiers, selected by the name of the module that hold
 
 ARCH-22. An agent MUST put every test that needs an adapter in a module named `gpu`, or in a module named `hw_gpu` when the test needs a hardware GPU, because the default tier runs everywhere, and a test that needs an adapter fails there. This is the tagging mechanism that TEST-3 of the coding standard asks the design document to define.
 
-ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test.
+ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The one exception is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. The exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test.
+
+Ray tracing is optional on both graphics APIs, so a device without it is a valid device on which the rest of the `gpu` tier must still pass. A call of `slango` that needs ray tracing on such a device returns `ErrorKind::Unsupported` (Section 10 of `docs/design/slango.md`).
+
+ARCH-38. A test that skips under the exception of ARCH-23 MUST print one line that names the test, the missing feature, and the adapter, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`. Every CI job that runs tests that can skip under this exception MUST set that variable (TOOL-58 of `docs/design/tooling.md`), because its adapters support ray tracing, so a runner that loses ray tracing fails every such test instead of passing it. Without this rule, a change of a runner image that dropped ray tracing would turn every test of M14 into a skip that reports success.
 
 Each crate has one integration-test binary, as TEST-10 of the coding standard requires. This illustration shows where the tiers sit in that layout. The suite name is a placeholder:
 
@@ -659,7 +663,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M10 | The opt-in `rhi` backend of `slango`, with wgpu kept as the default backend | M9 | `docs/design/slango.md`, `docs/design/slango-macros.md`, `docs/design/slang-slint.md`, `docs/design/slang-rhi.md`, `docs/design/slang-rhi-sys.md`, and `docs/design/tooling.md`, revised |
 | M11 | The second release | M10 | The release procedure in `docs/design/tooling.md` |
 | M12 | Render pipelines with hull, domain, and geometry stages, and example 7, deferred on 2026-11-22 (Section 15.15) | M10, and slang-rhi with tessellation on Vulkan and D3D12 | A design in `docs/design/slango.md` |
-| M13 | Mesh shading pipelines and example 8 | M10 | A design in `docs/design/slango.md` |
+| M13 | Mesh shading pipelines and example 8, deferred on 2026-11-28 (Section 15.16) | M10 | A design in `docs/design/slango.md` |
 | M14 | Ray tracing and example 6 | M9, M10 | A design in `docs/design/slango.md` |
 | M15 | The opt-in slang-rhi backends CUDA with OptiX, and CPU | M14 | Designs in `docs/design/slang-rhi-sys.md` and `docs/design/slango.md` |
 | M16 | Generated kernels with broadcasting, automatic differentiation, and tensors, and the new cases of example 2 | M9, M10 | A design in `docs/design/slango.md` |
@@ -895,19 +899,41 @@ Several milestones replace requirements of this document that the code satisfies
 
 - Deliverables: mesh shading pipelines on the slang-rhi backend, and example 8.
 - Owner decisions that bind it: mesh shading exists on the slang-rhi backend only, and the wgpu backend reports it as unsupported. A Slint view does not show it.
-- Depends on: M10. The roadmap places M13 after M11, while M12 is deferred (Section 15.15).
+- Deferral: on 2026-11-28, the owner deferred M13 because it has a lower priority, and chose M14 as the next milestone. No defect of Slang or slang-rhi blocks M13.
+- Depends on: M10. The roadmap placed M13 after M11 until the deferral.
 - Design document, which exists before any code of the milestone: a design in `docs/design/slango.md`.
 - Exit criteria: every check passes, including the tests of mesh shading on the adapters that the design names and the automated check of example 8 (ARCH-21). `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.17. M14: Ray Tracing
 
-- Deliverables: acceleration structures, ray tracing pipelines with shader tables and hit groups, and ray queries on the slang-rhi backend, with any support for hardware ray tracing that `slang-compiler-sys` and `slang-compiler` still lack. Example 6, the path-tracing demo, shows them.
+- Deliverables: these parts on the slang-rhi backend, with any support for hardware ray tracing that `slang-compiler-sys` and `slang-compiler` still lack:
+  - Acceleration structures: bottom-level structures of triangle geometry, top-level structures of instances, and their update, refit, and compaction.
+  - Procedural geometry: bottom-level structures of axis-aligned bounding boxes, with intersection shaders.
+  - Ray tracing pipelines with shader tables, hit groups, and callable shaders.
+  - Ray queries from compute kernels.
 
-  Slang is reported to offer no reflection of hit groups, so the design decides how a user describes them (Section 16, A-23).
-- Owner decisions that bind it: ray tracing exists on the slang-rhi backend only, and the wgpu backend reports it as unsupported. A Slint view does not show it.
-- Depends on: M9 and M10. The roadmap places M14 after M13.
-- Design document, which exists before any code of the milestone: a design in `docs/design/slango.md`, which also designs example 6 and answers Q-29.
-- Exit criteria: every check passes, including the tests of ray tracing on the adapters that the design names and the automated check of example 6 (ARCH-21). `AGENTS.md`, `README.md`, and this document are updated.
+  Example 6, the path-tracing demo, shows them.
+- Owner decisions that bind it:
+  - On 2026-11-28, the owner decided five points. This section is their one place, and other documents cite them by number:
+    1. A program names each hit group, with its closest-hit, any-hit, and intersection entry points, in Rust through a builder of the ray tracing pipeline, which mirrors the hit group descriptor of slang-rhi, because Slang offers no reflection of hit groups (Section 3.12 of `docs/design/slango.md`). This confirms A-23.
+    2. Example 6 is a headless path tracer of a fixed scene with progressive accumulation. It writes the image to a PNG file and has an automated check (ARCH-21). It needs no window on the slang-rhi backend.
+    3. M14 covers bottom-level structures of triangles and of axis-aligned bounding boxes with intersection shaders, top-level structures of instances, their update, refit, and compaction, ray tracing pipelines with shader tables, hit groups, and callable shaders, and ray queries from compute kernels. Ray tracing exists on the slang-rhi backend only. The wgpu backend returns `ErrorKind::Unsupported` for it, and `slang-slint` does not show it.
+    4. The tests of ray tracing sit in the `gpu` tier and run on lavapipe in CI on Linux, on WARP in CI on Windows, and locally on the NVIDIA RTX 4070 and on lavapipe. A probe on the hosted Windows runner decides whether its built-in WARP offers ray tracing. Otherwise the Windows job downloads the NuGet package `Microsoft.Direct3D.WARP`, verifies its checksum, and puts its `d3d10warp.dll` beside the test binaries, never in the repository or a package. The probe found that the built-in WARP offers ray tracing, so the Windows job downloads nothing (TOOL-57 of `docs/design/tooling.md`).
+    5. A test of ray tracing skips when its device lacks the feature of slang-rhi that it needs, which is the narrow exception to ARCH-23 that ARCH-38 makes visible. A call of `slango` that needs ray tracing on such a device returns `ErrorKind::Unsupported`.
+  - Later on 2026-11-28, after a review of the design, the owner decided five further points, which are decisions 6 to 10 of Section 4.8 of `docs/design/slango.md`. Among them, example 6 does not refit, and the maximum recursion of a ray tracing pipeline passes unchecked, a departure from the default of Hard Rule 7 of `AGENTS.md` that RHI-38 of `docs/design/slang-rhi.md` states.
+- Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
+  1. The probe of WARP on the hosted Windows runner, on an experiment branch that is never merged, as the platform test of M9 was (Section 7.6 of `docs/design/tooling.md`). By its result, which that section records, step 3 adds no download of WARP (TOOL-57).
+  2. The C++ wrapper functions of the generator for the two placeholder methods that ray tracing needs, `ICommandEncoder::buildAccelerationStructure` and `IAccelerationStructure::getHandle`, with the output for the Slang headers unchanged byte for byte (SCS-83 and SCS-84 of `docs/design/slang-compiler-sys.md`, RSYS-19 of `docs/design/slang-rhi-sys.md`).
+  3. The acceleration structures of `slang-rhi`: the features of a device, the usages of a build input, the creation, build, update, copy, and compaction of acceleration structures, the record of an instance, the binding of a top-level structure in a compute pass for ray queries, and the clones of its bottom-level structures that a top-level structure keeps (RHI-31 to RHI-37 of `docs/design/slang-rhi.md`), with the helper of the skips of ARCH-38 (RHI-41), and the variable of TOOL-58 in CI.
+  4. The ray tracing pipelines of `slang-rhi`: pipelines with hit groups, shader tables, and the ray tracing pass (RHI-38 to RHI-40 of that design).
+  5. The acceleration structures of `slango` and the ray queries of a kernel, with `ErrorKind::Unsupported` on the backend `wgpu` (SLO-47 to SLO-51 of `docs/design/slango.md`).
+  6. The ray tracing pipelines of `slango`: the builder with its hit groups, the shader table of a pipeline, and the dispatch of rays with parameters set by name (SLO-52 to SLO-55 of that design).
+  7. Example 6 with its `gpu` test, the crate documentation of `slango`, `slang-rhi`, and `slang-rhi-sys`, the crate READMEs, and the documents that the exit criteria name, which close the milestone (SLO-57 of that design).
+
+  The tests of ray tracing follow RHI-41 of `docs/design/slang-rhi.md` in steps 2 to 4, for `slang-rhi-sys` and `slang-rhi`, and SLO-56 of `docs/design/slango.md` in steps 5 to 7, for `slango` and the examples. Hard Rules 13 and 14 of `AGENTS.md` bind every step. Where a step needs a design pattern that `docs/rust-coding-standards.md` does not cover, such as the hand-written record of an instance with packed fields, the clones that a top-level structure keeps of its bottom-level structures, or the C++ wrapper functions, the step consults `docs/rust-references.md` and extends the standard in the same change. A defect of slang-rhi that a step meets is recorded in Section 3.1 of `docs/design/slang-rhi.md` and not guarded against.
+- Depends on: M9 and M10. The roadmap places M14 after M11, while M12 and M13 are deferred (Sections 15.15 and 15.16).
+- Design document, which exists before any code of the milestone: Sections 3.12, 4.8, 5.6, 6.6, 7.8, 8.4, 9.8, 9.9, 13.8, and 13.9 of `docs/design/slango.md`, which also design example 6, Section 11.5 of `docs/design/slang-rhi.md`, Section 6.5 of `docs/design/slang-rhi-sys.md`, Section 7.9 of `docs/design/slang-compiler-sys.md`, and Section 7.6 with TOOL-57 to TOOL-59 of `docs/design/tooling.md`, within ARCH-23 and ARCH-38 of this document.
+- Exit criteria: every check passes, including the tests of ray tracing on the adapters that the design names and the automated check of example 6 (ARCH-21). No test of ray tracing skips in CI (ARCH-38). `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.18. M15: The CUDA and CPU Backends
 
@@ -939,7 +965,7 @@ Several milestones replace requirements of this document that the code satisfies
 
 - Deliverables: typed bindings of `slango-macros` for render pipelines with hull, domain, and geometry stages, for mesh shading pipelines, and for ray tracing pipelines.
 - Owner decisions that bind it: the new pipeline kinds exist on the slang-rhi backend only, so their typed bindings do too.
-- Depends on: M12, M13, and M14. While M12 is deferred (Section 15.15), whether M18 waits for it is Q-40 (Section 17).
+- Depends on: M12, M13, and M14. While M12 and M13 are deferred (Sections 15.15 and 15.16), whether M18 waits for them is Q-40 (Section 17).
 - Design document, which exists before any code of the milestone: `docs/design/slango-macros.md`, revised.
 - Exit criteria: every check passes, including the tests that the design names for each pipeline kind. `AGENTS.md`, `README.md`, and this document are updated.
 
@@ -969,7 +995,7 @@ M9 and M10 add slang-rhi and the feature `rhi` of `slango` and its macro crates,
 
 M12 to M18 add pipeline kinds, backends, and features without breaking the released API. M15 follows M14 because OptiX runs the ray tracing interface of M14, and comes before M16 because training workloads commonly run on CUDA. M18 comes last, because its typed bindings wrap the pipeline kinds of M12 to M14.
 
-On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation, so M13 follows M11 (Section 15.15).
+On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
 
 ## 16. Assumptions to Confirm
 
@@ -983,14 +1009,15 @@ The design document or milestone in the last column confirms or corrects it, and
 | A-9 | SlangPy's portable core is kernels generated from reflection and cached per call signature, broadcasting with an explicit `map()`, a unified tensor type, automatic differentiation through `bwds`, and a device layer | Sections 8.1 and 14.8 | The design of M16, which adds generated kernels. Section 3.7 of `docs/design/slango.md` finds it consistent with SlangPy's documentation |
 | A-11 | wgpu offers a shader passthrough path for targets other than SPIR-V | Section 8.5 | The design of the configurable shader target. Section 3.2 of `docs/design/slango.md` confirms the path for SPIR-V |
 | A-14 | Slint has no public Vulkan hook, and its wgpu API can change in minor releases | Section 9 | The design of a change that widens the Slint range of SLS-1 of `docs/design/slang-slint.md` or needs a Vulkan hook |
-| A-22 | wgpu 30 offers no tessellation, geometry stage, or cooperative vectors, and offers ray tracing pipelines and mesh shaders only as experimental features | Sections 14.4 and 15.20 | The designs of M12, M13, M14, and M17, each for the pipeline kind or feature that it adds. The design of M10 adds only compute and vertex plus fragment pipelines, which wgpu 30 offers, so it does not need the assumption |
-| A-23 | Slang offers no reflection of hit groups | Section 15.17 | The design of M14 |
+| A-22 | wgpu 30 offers no tessellation, geometry stage, or cooperative vectors, and offers ray tracing pipelines and mesh shaders only as experimental features | Sections 14.4 and 15.20 | The designs of M12, M13, and M17, each for the pipeline kind or feature that it adds. The design of M10 adds only compute and vertex plus fragment pipelines, which wgpu 30 offers, and the design of M14 adds ray tracing on the backend `rhi` only, so neither needs the assumption |
 | A-24 | Slang offers no API that returns a derivative, so a derivative comes from compiling `bwd_diff(f)` or `fwd_diff(f)` in Slang source | Section 15.19 | The design of M16 |
 | A-26 | The recorded Slang holds the module `slang.neural` under `source/standard-modules/neural`, marks it experimental, and needs the experimental feature flag to use it | Section 15.20 | The design of M17 |
 | A-28 | On Windows and macOS, the build script of `slang-src` also finds the shared folder under `--target` and with a separate build directory, and every host and target unit of a project share one native build | Section 4.3 | A vendored build on Windows and macOS with `--target` and with a native build (SRCA-9 of `docs/design/slang-src.md`) |
 | A-29 | slang-rhi offers a geometry stage on D3D12, although its headers name no such stage or feature, and its cooperative vectors on D3D12 need no NVAPI, which the tree does not settle. A probe of 2026-11-22 found the geometry stage working on Vulkan and the hull and domain stages broken on Vulkan and, by a reading, on D3D12 (Section 15.15) | Section 14.4 | The designs of M12 and M17 |
 
 A-25, that docs.rs builds crates without network access, is confirmed by the documentation of docs.rs (Section 9.4 of `docs/design/tooling.md`).
+
+A-23, that Slang offers no reflection of hit groups, is confirmed (Section 15.17).
 
 Section 3 of `docs/design/slang-rhi-sys.md` confirms A-15, A-16, A-19, and A-20, extends A-20 by the downloads of a prebuilt Slang, WinPixEventRuntime, the Vulkan headers, Aftermath, and GLFW, and corrects A-21: ray queries exist on D3D12, Metal, and Vulkan, not only on Metal, and the rest of A-21 that the tree does not settle is A-29.
 
@@ -1004,13 +1031,14 @@ Each row is a question that this document leaves open. The design document in th
 | Q-19 | Which unsafe code would `slango` need for shader passthrough or another later feature, and why? | The design of the configurable shader target | The milestone of that target |
 | Q-23 | How is the shader target configured per backend? | The design of the configurable shader target | Deferred with no milestone assigned (Section 15.22) |
 | Q-24 | Can the windows of examples 3 and 4 be checked headless, and how? | A design document, written when a CI runner can show a window | Not scheduled |
-| Q-29 | What is the design of the path-tracing demo? | The design of M14 | M14 |
 | Q-37 | Which backends of `slango` offer generated kernels, automatic differentiation, tensors, and the neural primitives? | `docs/design/slango.md` | M16 and M17 |
-| Q-40 | While M12 is deferred (Section 15.15), does M18 wait for it, or does M18 deliver the typed bindings of mesh shading and ray tracing first and those of hull, domain, and geometry stages after M12? The owner decides | This document | M18 |
+| Q-40 | While M12 and M13 are deferred (Sections 15.15 and 15.16), does M18 wait for them, or does it deliver the typed bindings of ray tracing first and those of the deferred pipeline kinds after M12 and M13? The owner decides | This document | M18 |
 
 SLO-37 of `docs/design/slango.md` answers Q-36: the slang-rhi backend of `slango` compiles to the target that slang-rhi chooses for each device backend, SPIR-V on Vulkan and DXIL on D3D12, because each load compiles in a session that reproduces the device's own session (RHI-30 of `docs/design/slang-rhi.md`). The answer does not settle Q-23, which concerns the backend `wgpu`.
 
 Q-39 is answered by the owner's decision of 2026-11-17: `slang-rhi-sys` always uses the vendored Slang, so the feature `rhi` of `slango` implies `vendored` (Section 4.1 of `docs/design/slang-rhi-sys.md`). Q-35 is answered for Linux with the Vulkan backend, which builds without any download (Section 5.2 of that design), and by the owner's decisions of 2026-11-18 for Windows and macOS: Windows is to build the D3D12 backend offline, and macOS stays without slang-rhi until Slang's tree holds a newer metal-cpp (Sections 4.1, 7.3, and 7.4 of that design).
+
+Q-29, the design of the path-tracing demo, is answered by the owner's decision of 2026-11-28 that example 6 is headless, which Section 15.17 states. The design of M14 designs the rest of the demo.
 
 Q-32, whether the in-process loader of `slang-glslang-sys` gives a vendored build optimized SPIR-V on Linux, Windows, and macOS, is answered yes for the hosted runners of the three platforms by the vendored tests of `slang-compiler` and `slang-glslang-sys` (Section 9 of `docs/design/slang-glslang-sys.md`).
 
@@ -1134,7 +1162,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-20 | 9 | `slang-slint` supports wgpu only and pins a narrow range of Slint versions. |
 | ARCH-21 | 10 | Each example has at least one automated check. |
 | ARCH-22 | 11 | Tests that need an adapter sit in a `gpu` or `hw_gpu` module. |
-| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter. |
+| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs. |
 | ARCH-24 | 13 | No crate is published without the owner's explicit go-ahead. |
 | ARCH-25 | 15.1 | Work on a milestone's code starts only once its design document exists, and the milestone ends only when its exit criteria hold. |
 | ARCH-26 | 3.2 | No library crate depends on an example, and only a `-sys` crate depends on `slang-bindgen`, as a build or development dependency. |
@@ -1149,3 +1177,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-35 | 4.3 | Only `slang-src` reaches the network during a build, only to clone the recorded commit by its hash, and no build script writes outside `OUT_DIR` except into the shared folder in the Cargo target directory. |
 | ARCH-36 | 13 | Every crate carries the licence of its kind from its creation. |
 | ARCH-37 | 12 | An untested target never stops a build and gets a statement that it is untested and unsupported, and a build stops for its target only where a correct build is impossible. |
+| ARCH-38 | 11 | A skipped test of ray tracing prints what it lacks and on which adapter, fails when `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`, and every CI job that runs such tests sets it. |

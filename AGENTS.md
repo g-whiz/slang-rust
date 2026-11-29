@@ -88,7 +88,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-11-22, the repository is at a very early stage. The agent updates this section, and its date, in the same change that alters what exists. Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria.
+As of 2026-11-28, the repository is at a very early stage. The agent updates this section, and its date, in the same change that alters what exists. Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria.
 
 - M0, tooling and skeleton, is complete.
 - M1, the binding generator and `slang-compiler-sys`, is complete. It delivered the pin file, the binding generator, the checked-in bindings, the build script with its dynamic and static routes, the installation of the pinned Vulkan SDK in every CI job, and the CI job `coverage`. What stays open after M1 is in the rows of Sections 15 and 16 of `docs/design/slang-compiler-sys.md`.
@@ -102,7 +102,8 @@ As of 2026-11-22, the repository is at a very early stage. The agent updates thi
 - M9, `slang-rhi-sys`, `slang-rhi`, and additive reflection, is complete on 2026-11-18. A program on Linux with the GNU C library or on x86_64 Windows can run a compute kernel through slang-rhi with the safe crate `slang-rhi`, reach the rest of slang-rhi through the raw bindings of `slang-rhi-sys`, and reflect functions, attributes, modifiers, and generics with `slang-compiler`. Both new crates belong to the second release.
 - M10, the opt-in backend `rhi` of `slango`, is complete on 2026-11-19. A program can turn off the default features of `slango` and enable `rhi` to run compute kernels, call `shader!`, and draw with render pipelines through slang-rhi on Vulkan on Linux and on D3D12 on x86_64 Windows, with the public API of the backend `wgpu` apart from `slango::wgpu`, and the crate-level documentation of `slango` tells a user how to choose a backend and how to move from the published release `0.1.0-alpha.1`.
 - M11, the second release, is complete on 2026-11-22. A program can depend on all eleven crates from crates.io at `0.2.0-alpha.1`, among them `slang-rhi-sys`, `slang-rhi`, and `slang-slint`, and the versions of `slango` and its macro crates that have the backend `rhi`. `check-semver` checks `slang-slint` against that release.
-- M12, render pipelines with hull, domain, and geometry stages, is deferred on 2026-11-22 until slang-rhi supports tessellation on Vulkan and D3D12 (Section 15.15 of `docs/design/architecture.md`). M13 has not started.
+- M12, render pipelines with hull, domain, and geometry stages, is deferred on 2026-11-22 until slang-rhi supports tessellation on Vulkan and D3D12 (Section 15.15 of `docs/design/architecture.md`).
+- M13, mesh shading, is deferred on 2026-11-28 because it has a lower priority (Section 15.16 of `docs/design/architecture.md`). M14, ray tracing, is the next milestone.
 
 On 2026-11-15, the owner replaced the roadmap after M6 with milestones M7 to M18, which Section 15 of `docs/design/architecture.md` defines. The design of M7 is in `docs/design/slang-compiler-sys.md`, `docs/design/slang-src.md`, `docs/design/slang-glslang-sys.md`, and the documents that they changed. Five steps delivered M7, all on 2026-11-15, and What exists and works describes what they delivered:
 
@@ -838,7 +839,19 @@ These open questions, unverified assumptions, and recorded upstream defects stay
 
 On 2026-11-22, before any design of M12, a probe in the development container tested the hull, domain, and geometry stages through the raw bindings of `slang-rhi-sys`, and changed nothing in the repository. A pipeline with a geometry stage drew correctly on the NVIDIA adapter and on lavapipe, and a pipeline with a hull and a domain stage failed on both, through the defects RKB-10 and RKB-11 of `docs/design/slang-rhi.md`. A reading found a third defect on D3D12, RKB-12, and each of the three has its entry in `docs/upstream-reports.md`.
 
-The owner then deferred all of M12 until slang-rhi supports tessellation, and Section 15.15 of `docs/design/architecture.md` records the decision, the options put to the owner, and the facts that a later design round needs. The owner also asked to pause before M13, so M13 waits for the owner's word. The deferral raised Q-40 of the architecture design, on whether M18 waits for M12.
+The owner then deferred all of M12 until slang-rhi supports tessellation, and Section 15.15 of `docs/design/architecture.md` records the decision, the options put to the owner, and the facts that a later design round needs. The owner also asked to pause before M13. On 2026-11-28, the owner deferred M13 and chose M14 as the next milestone, with the decisions that Section 15.17 of the architecture design records. The deferrals raised Q-40 of that design, on whether M18 waits for M12 and M13.
+
+The design of M14, ray tracing (Section 15.17 of `docs/design/architecture.md`), exists since 2026-11-28, and its first code step is done. Section 15.17 orders its seven code steps, Section 11 of that design adds ARCH-38 and the exception of ARCH-23, and the owner's decisions of 2026-11-28 are in that section and in Section 4.8 of `docs/design/slango.md`. The design consists of these parts:
+
+- `docs/design/slango.md`, Sections 3.12, 4.8, 5.6, 6.6, 7.8, 8.4, 9.8, 9.9, 13.8, and 13.9, with SLO-47 to SLO-57.
+- `docs/design/slang-rhi.md`, Section 11.5 with RHI-31 to RHI-41.
+- `docs/design/slang-rhi-sys.md`, Section 6.5 with RSYS-19.
+- `docs/design/slang-compiler-sys.md`, Section 7.9 with SCS-83 and SCS-84.
+- `docs/design/tooling.md`, Section 7.6 with TOOL-57 to TOOL-59.
+
+The design raises SOQ-13, SOQ-14, and the assumptions SOA-14 to SOA-16 of `docs/design/slango.md`, and RHQ-21, RHQ-23, and the assumptions RHA-9 and RHA-11 to RHA-13 of `docs/design/slang-rhi.md`, which stay open. It also adds the request REQ-2 of `docs/upstream-reports.md`, which asks slang-rhi to report the limits of ray tracing and is not reported upstream.
+
+The first code step of M14, the probe of WARP, was done on 2026-11-28 on the experiment branch `feature/m14-warp-probe`, which is never merged. In its run 46203387633, the built-in WARP of the hosted Windows runner reported the raytracing tier 1.1, so CI needs no NuGet WARP (Section 7.6 of `docs/design/tooling.md`). The probe closed the assumptions TA-33 to TA-35 of that design.
 
 On 2026-11-17, the advisory database gained RUSTSEC-2026-0543, which reports `chrono` as unmaintained, with no upgrade available. In CI run 44090478850, on a branch that changed no dependency, `check-deny` failed with it in the job "Run every check on Linux", and `check-deny` failed the same way on `main`. The owner decided that day to ignore the advisory in `deny.toml`, and Section 8 of `docs/design/tooling.md` records the reason.
 

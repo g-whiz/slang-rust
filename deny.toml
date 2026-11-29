@@ -11,6 +11,7 @@ ignore = [
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4 is unmaintained in every version with no upgrade available, and only i-slint-core 1.18 of Slint needs it, which slint 1.18 requires in slang-slint and the unpublished examples package, with no vulnerability reported" },
 ]
 unused-ignored-advisory = "deny"
+unmaintained = "all"
 
 [licenses]
 allow = [

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-11-22 |
+| Date | 2026-11-28 |
 | Applies to | Every defect of an upstream project that this repository records and that should be reported to that project, and every request to an upstream project that the owner decided to make |
 
 ## 1. Introduction
@@ -52,6 +52,7 @@ Each identifier is a row of the list that Section 2 names for the entry's upstre
 | RKB-11 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, a render pipeline never gets `pTessellationState`, and `RenderPipelineDesc` has no field for the number of control points of a patch | Draft not written. The defect is reproduced on Vulkan, and the row records the message of the Khronos validation layer |
 | RKB-12 | slang-rhi, `shader-slang/slang-rhi` | On D3D12, `translatePrimitiveTopology` has no case for `PatchList` and returns `D3D_PRIMITIVE_TOPOLOGY_UNDEFINED` | Draft not written. The defect was read in the source and is not reproduced yet |
 | REQ-1 | Slang, `shader-slang/slang` | Update the submodule `external/metal-cpp` to the metal-cpp for macOS 15.2 that slang-rhi pins, so that slang-rhi builds its Metal backend from the Slang tree | Draft not written. Its record is Section 7.4 of `docs/design/slang-rhi-sys.md` |
+| REQ-2 | slang-rhi, `shader-slang/slang-rhi` | Report the limits of ray tracing in `DeviceLimits`: the maximum recursion depth, the maximum count of rays in one dispatch, the alignment of a scratch buffer, and the maximum sizes of a ray payload and of hit attributes | Draft not written. Its record is Section 3 of `docs/design/slang-rhi.md`, and RHI-38 and RHI-40 of that design state what the crate does without the limits |
 
 The status of an entry is one of these values:
 

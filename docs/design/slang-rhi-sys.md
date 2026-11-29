@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-22 |
+| Date | 2026-11-28 |
 | Applies to | `crates/slang-rhi-sys` |
 
 ## Abstract
@@ -329,10 +329,11 @@ In the build tree of a build on Linux, `build.ninja` holds no `-Werror`, and eve
 
 ### 5.4. Libraries and Link Order
 
-RSYS-6. After the build, the build script MUST check that each library of this table for its platform and the library `slang-rhi-sys-abi-probe` exist in `OUT_DIR/lib`, as `lib<name>.a` on Linux and as `<name>.lib` on Windows, and MUST emit a search path for the directory `lib` of its entry (RSYS-7) and the link instructions of the three libraries of its platform, in this order. On Linux, they MUST be followed by `stdc++` and then by the system libraries `dl` and `pthread`, each as a `dylib` link instruction. On Windows, the build script MUST emit no `dylib` link instruction:
+RSYS-6. After the build, the build script MUST check that each library of this table for its platform and the library `slang-rhi-sys-abi-probe` exist in `OUT_DIR/lib`, as `lib<name>.a` on Linux and as `<name>.lib` on Windows, and MUST emit a search path for the directory `lib` of its entry (RSYS-7) and the link instructions of the libraries of its platform, in this order. On Linux, they MUST be followed by `stdc++` and then by the system libraries `dl` and `pthread`, each as a `dylib` link instruction. On Windows, the build script MUST emit no `dylib` link instruction:
 
 | Library on Linux | Library on Windows | Content |
 | --- | --- | --- |
+| `slang-rhi-sys-wrappers` | `slang-rhi-sys-wrappers` | The C++ wrapper functions of RSYS-19, from M14 |
 | `slang-rhi` | `slang-rhi` | slang-rhi with the Vulkan backend on Linux and the D3D12 backend on Windows |
 | `slang-rhi-vma` | `slang-rhi-d3d12ma` | VMA on Linux, and the D3D12 Memory Allocator on Windows |
 | `slang-rhi-resources` | `slang-rhi-resources` | The resources that CMakeRC embeds |
@@ -347,7 +348,7 @@ The library `slang-rhi-sys-abi-probe`, which the wrapper project builds from the
 
 ### 5.5. The Entry of the Shared Folder
 
-RSYS-7. The build script MUST keep the four libraries of RSYS-6 and RSYS-9, under `lib`, and the configured header `slang-rhi-config.h`, under `include`, in an entry of the directory `slang-rhi-sys` of the shared folder that `DEP_SLANG_SRC_SHARED_DIR` names, with the entry protocol of SRC-16 and the entry key of SRC-17 of the `slang-src` design, and MUST use a complete entry whose inputs equal those of the current build instead of building.
+RSYS-7. The build script MUST keep the libraries of RSYS-6, RSYS-9, and RSYS-19, under `lib`, and the configured header `slang-rhi-config.h`, under `include`, in an entry of the directory `slang-rhi-sys` of the shared folder that `DEP_SLANG_SRC_SHARED_DIR` names, with the entry protocol of SRC-16 and the entry key of SRC-17 of the `slang-src` design, and MUST use a complete entry whose inputs equal those of the current build instead of building.
 
 The inputs of the key follow SRC-17, with these values, and end with two lines of their own:
 
@@ -406,7 +407,7 @@ RSYS-10. The rule set `SLANG_RHI` MUST decide each kind of declaration of the sl
 | The non-virtual methods of interfaces and records, the inline free functions `getRHI`, `destroyRHI`, `getTextureDimension`, and `getFormatInfo`, the operators and helpers of `SLANG_RHI_ENUM_CLASS_OPERATORS`, which are `operator*`, `is_set`, and `flip_bit`, the using declarations of `ComPtr` and `Guid`, and the `static_assert`s of the headers | Excluded (SCS-3, SCS-74) | Inline C++ or declarations of no type, not part of the ABI | The safe crate writes the logic of an inline helper that it needs |
 | `Binding`, `NativeHandle`, `WindowHandle`, `AdapterLUID`, `ShaderOffset`, `BufferOffsetPair`, and the other records with members that are not data | Included with those members ignored, and the `Slang::ComPtr<T>` fields of `Binding` as `*mut T` (SCS-74) | Their data layout is plain, and the layout assertions and the ABI probe check it. `BufferOffsetPair` holds a plain pointer (Section 3.2), and the inputs of acceleration structures, `RenderState`, and `ClusterOperationDesc` hold it | The caller keeps its own reference to each object that a field of `Binding` names during the call (Section 6.4) |
 | `AdapterList` and `DeviceScope` | Excluded | `AdapterList` holds a `Slang::ComPtr<ISlangBlob>` by value, and `DeviceScope` is an inline helper with a constructor and a destructor that call the device | None in M9 |
-| The virtual methods that take or return an aggregate by value, which are 24 methods of `IRHI`, `IDevice`, `IHeap`, `ICommandEncoder`, `IComputePassEncoder`, `IRenderPassEncoder`, `IAccelerationStructure`, and `IBuffer` | Placeholder slots (SCS-75), also where the method takes an array, as `clearTextureFloat`, `clearTextureUint`, and `clearTextureSint` of `ICommandEncoder` do | The ABI of such a call differs between targets | The safe crate cannot call them. None is on the compute path or on the render path of M10 (Section 3.2, Section 11.2 of `docs/design/slang-rhi.md`) |
+| The virtual methods that take or return an aggregate by value, which are 24 methods of `IRHI`, `IDevice`, `IHeap`, `ICommandEncoder`, `IComputePassEncoder`, `IRenderPassEncoder`, `IAccelerationStructure`, and `IBuffer` | Placeholder slots (SCS-75), also where the method takes an array, as `clearTextureFloat`, `clearTextureUint`, and `clearTextureSint` of `ICommandEncoder` do. From M14, `ICommandEncoder::buildAccelerationStructure` and `IAccelerationStructure::getHandle` also get a C++ wrapper function and a thunk that calls it (Section 6.5) | The ABI of such a call differs between targets | The safe crate calls the two wrapped methods through their thunks and cannot call the others. None of the others is on the compute path, on the render path of M10, or on the ray tracing path of M14 (Section 3.2, Sections 11.2 and 11.5 of `docs/design/slang-rhi.md`) |
 | `FormatInfo`, `AccelerationStructureInstanceDescGeneric`, the instance descriptions of `slang-rhi-device.h:51-82`, and `TriangleClusterArgs` | Excluded, and `FormatInfo` opaque, because a pointer names it (SCS-4) | Bit-fields, which a Rust struct cannot express | The safe crate cannot read the information of a format |
 | The motion instances of Vulkan that hold one of those descriptions by value | Excluded | They hold a record with bit-fields | None in M9 |
 | `ClearValue`, `TextureDesc`, `TextureViewDesc`, `SamplerDesc`, and `RenderPassColorAttachment` | Included without `Default`, by a rule of SCS-79 for each, with the C++ default of each field in its documentation | libclang does not evaluate a list in braces or the struct constant `kEntireTexture` to one value | A caller states every field. None of them is on the compute path, and the render path of `slang-rhi` in M10 writes every field of `TextureDesc`, `SamplerDesc`, and `RenderPassColorAttachment` (Section 11.2 of `docs/design/slang-rhi.md`) |
@@ -419,7 +420,7 @@ RSYS-10. The rule set `SLANG_RHI` MUST decide each kind of declaration of the sl
 
 The design of M10 answers two questions about this table, and the generator does not change in M10:
 
-- The generator does not support aggregates passed by value, which answers RSQ-2. The render path of `slang-rhi` in M10 calls only methods that take their descriptors by pointer or reference, which are `createTexture` with its initial data, `createSampler`, `createInputLayout`, `createRenderPipeline`, `beginRenderPass`, `bindPipeline` of the render pass, `setRenderState`, `draw`, `drawIndexed`, `getSubresourceLayout`, and `readTexture`, so no placeholder slot is on it. `drawIndirect`, which the question named, is not on it either. Support for the placeholder slots needs the ABI probe extended to calls on two ABIs, which waits for the first user that needs one, such as the copy commands or the acceleration structures of M14.
+- The generator does not support aggregates passed by value, which answers RSQ-2. The render path of `slang-rhi` in M10 calls only methods that take their descriptors by pointer or reference, which are `createTexture` with its initial data, `createSampler`, `createInputLayout`, `createRenderPipeline`, `beginRenderPass`, `bindPipeline` of the render pass, `setRenderState`, `draw`, `drawIndexed`, `getSubresourceLayout`, and `readTexture`, so no placeholder slot is on it. `drawIndirect`, which the question named, is not on it either. For the acceleration structures of M14, the design chose C++ wrapper functions over an extension of the ABI probe, because a compiler then decides the calling convention on both ABIs (Section 6.5). Every other placeholder slot, such as those of the copy commands, waits for a user that needs it.
 - The generator does not evaluate default member initializers that are lists in braces or constants of struct types, which answers RSQ-3. `slang-rhi` writes every field of the three of the five structs that it uses, and a unit test of that crate compares the values with the C++ defaults in the documentation of each generated field. `ClearValue` and `TextureViewDesc` are not on the render path, because a texture keeps its default view and no texture is created with an optimal clear value.
 
 The rules name every overload, every member that is not data or a virtual method, every placeholder slot, every struct without `Default`, every called callback, and every excluded record, so a new slang-rhi that adds one fails the generator and becomes a reviewed decision, as SCS-2 intends. On x86_64 Linux, the bindings hold 31 interfaces, of which 28 have a UUID, 24 placeholder slots, 72 enumerations, and 22 constants, and 5 structs have no `Default`.
@@ -447,6 +448,23 @@ The generated vtable entries use `"system-unwind"` and the C functions `"C-unwin
 The two function pointers of `ITaskPool::submitTask` are the reverse direction of FFI-7: they run code of slang-rhi when a task pool in Rust calls them, so their type is `"C-unwind"` (SCS-81 of the sys design). An exception from them unwinds into the frames of the task pool, and one that reaches a function of its vtable aborts the process at that non-unwinding boundary. Every other function pointer of the headers, such as those of `ExecuteCallbackDesc`, is one that a program supplies and slang-rhi calls, so its type stays `"C"`.
 
 The generated code carries no `Send` or `Sync` implementation, and its raw pointer fields make every interface struct neither (FFI-9).
+
+### 6.5. The Wrapper Functions of M14
+
+The acceleration structures of M14 need `ICommandEncoder::buildAccelerationStructure` and `IAccelerationStructure::getHandle`, two placeholder slots. Section 7.9 of the sys design weighs five options and chooses C++ wrapper functions that the compiler of slang-rhi compiles. This section specifies how the crate builds and links them.
+
+RSYS-19. On every run that builds, the build script MUST write the translation unit of `Generated::wrappers` (SCS-83 of the sys design) into `OUT_DIR/build/wrappers.cpp` before the build step, next to the ABI probe of RSYS-9, and the wrapper project MUST compile it with the compiler and the flags of slang-rhi, against the slang-rhi headers and the configured header, into the static library `slang-rhi-sys-wrappers`. The build script MUST check that the library exists, keep it in the entry of RSYS-7, and link it into every target before the libraries of slang-rhi, as the table of RSYS-6 orders, because the wrappers call slang-rhi. A result of the generator without wrappers MUST stop the build with an error, before any lock and any link instruction, as RSYS-9 requires for the probe. The inputs of the entry key of RSYS-7 MUST gain a line `wrappers` with the FNV-1a hash of the translation unit, as the line `probe` holds that of the probe.
+
+The library is linked into the crate and not only into the tests, unlike the probe, because the safe crate calls the wrappers in a program. It holds two functions of a few instructions each and no data, so it adds no third-party code to the statement of RSYS-16.
+
+The wrappers are `noexcept`, so a C++ exception that escapes slang-rhi inside one aborts the process through `std::terminate` (Section 7.9 of the sys design). The crate-level section `# Safety` of RSYS-12 MUST state that the thunks of the two wrapped methods call a C++ wrapper function, that they take the scratch buffer by pointer and return the handle through a pointer, and that every condition of the contract applies to them as to every other thunk.
+
+The tests gain these cases, which Section 9 lists:
+
+- The native-symbol test references both wrappers through `symbols.rs`, so a missing or misnamed wrapper fails the link of the test binary.
+- A `gpu` test builds a bottom-level acceleration structure of one triangle and a top-level structure of one instance through the raw bindings, with the handle of the first from `getHandle`, and traces one ray query against it in a compute kernel. It runs on a device that offers `AccelerationStructure` and `RayQuery`, and skips otherwise under ARCH-38 of the architecture design. It is the call test of both wrappers.
+
+No layout of the bindings changes, because both vtable fields stay placeholders and the ABI probe does not change (SCS-83 of the sys design).
 
 ## 7. Platforms
 
@@ -569,9 +587,9 @@ The crate has one integration-test binary, `tests/rhi_sys/`, which carries the `
 
 No recipe runs Miri on the crate. Its unsafe code is the generated bindings, which only the tests in `ffi` and `gpu` execute, so the pure tests of `build_script` and `defaults` give Miri no unsafe code to check (TEST-12 of the coding standard). The tests of the safe crate exercise the rest of the compute path (`docs/design/slang-rhi.md`).
 
-The binary holds 51 tests, of which 34 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 2 in `gpu`, and the same 51 run on Linux and on Windows.
+The binary holds 51 tests, of which 34 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 2 in `gpu`, and the same 51 run on Linux and on Windows. M14 adds a third `gpu` test, the call test of the wrappers of Section 6.5, which traces a ray query against structures built through the raw bindings, and the tests of the build script of RSYS-19 in `build_script`.
 
-The recipe `test-rhi` runs these tests with the nextest profile `gpu`, and the CI job `vendored` runs it on Linux, where lavapipe provides the adapter, and on Windows, where WARP provides a D3D12 adapter (TOOL-52 and Section 7.4 of `docs/design/tooling.md`). The `gpu` tests fail, and never skip, without an adapter (ARCH-23 of the architecture design).
+The recipe `test-rhi` runs these tests with the nextest profile `gpu`, and the CI job `vendored` runs it on Linux, where lavapipe provides the adapter, and on Windows, where WARP provides a D3D12 adapter (TOOL-52 and Section 7.4 of `docs/design/tooling.md`). The `gpu` tests fail, and never skip, without an adapter (ARCH-23 of the architecture design). The call test of the wrappers skips on a device without `AccelerationStructure` or `RayQuery` under ARCH-38 of that design, and CI sets the variable that turns that skip into a failure (TOOL-58 of `docs/design/tooling.md`).
 
 The device of the second `gpu` test creates its own global session, because the test passes none, so on Vulkan its debug callback receives the warning `failed to load downstream compiler 'spirv-opt'` and the SPIR-V is not optimized (Section 3 of `docs/design/slang-rhi.md`). The test counts only messages of type `Error`.
 
@@ -701,8 +719,8 @@ This table lists every labelled requirement of this document with a one-line sum
 | RSYS-3 | 5.1 | A wrapper project builds slang-rhi out of tree from the tree in place, with an INTERFACE `slang` target over the headers of the vendored Slang and `SLANG_STATIC`. |
 | RSYS-4 | 5.2 | The options of the table, FetchContent disconnected, and the Vulkan headers taken from the tree, so the configure step reaches no network. |
 | RSYS-5 | 5.3 | The wrapper removes the warnings as errors of slang-rhi. |
-| RSYS-6 | 5.4 | The three archives of the platform and the probe archive checked, the three linked in order, then `stdc++`, `dl`, and `pthread` on Linux and no system library on Windows, and the probe archive only for the tests. |
-| RSYS-7 | 5.5 | The archives and the configured header live in an entry of the shared folder with the protocol and key of `slang-src`, whose inputs also hold the hashes of the configured header and of the probe. |
+| RSYS-6 | 5.4 | The archives of the platform, with the wrappers from M14, and the probe archive checked, those of the platform linked in order, then `stdc++`, `dl`, and `pthread` on Linux and no system library on Windows, and the probe archive only for the tests. |
+| RSYS-7 | 5.5 | The archives and the configured header live in an entry of the shared folder with the protocol and key of `slang-src`, whose inputs also hold the hashes of the configured header, of the probe, and of the wrappers. |
 | RSYS-8 | 5.6 | Rerun instructions for the variables of CMake and the lookup of `cl.exe`, for `LIBCLANG_PATH`, and for the stamp file of the used entry. |
 | RSYS-9 | 6.1 | Every run generates the bindings from the headers and the configured header of its configure step, before the lock, and a build writes the ABI probe before the build step. |
 | RSYS-10 | 6.2 | The rule set decides each kind of declaration as the table states. |
@@ -714,3 +732,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | RSYS-16 | 10 | The crate documentation states the build, the requirements, the platforms with `dxcompiler.dll` on Windows, the contract, the features, and the third-party code in a program, VMA or the D3D12 Memory Allocator, CMakeRC, and OffsetAllocator, with its licences and the notices that a distributor of a binary carries. |
 | RSYS-17 | 5.2 | Outside Windows, the wrapper project checks that the compiler finds `X11/Xlib.h` before it adds slang-rhi, stops the configure step with a message that names the header and `libx11-dev` otherwise, and bundles no stub. |
 | RSYS-18 | 7.3 | On Windows, the configure step redirects WinPixEventRuntime to an empty directory and downloads nothing. |
+| RSYS-19 | 6.5 | The build writes the C++ wrappers, compiles them with the compiler of slang-rhi into `slang-rhi-sys-wrappers`, keeps them in the entry under the hash of their source, and links them into every target before slang-rhi. |

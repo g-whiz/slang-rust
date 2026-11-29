@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-11-22 |
+| Date | 2026-11-28 |
 | Applies to | The repository's configuration, recipes, hooks, and continuous integration |
 
 ## Abstract
@@ -1040,6 +1040,8 @@ In CI run 44474920321 of 2026-11-19, with the scenes of both windowed examples o
 
 The steps that run the vendored recipes start them under the shell keyword `time`, so the log records how long the clone and the native builds take on each runner.
 
+From M14, step 13 runs with the variable of TOOL-58 on Linux and Windows. The job adds no step for WARP, because the built-in WARP of the Windows image offers ray tracing (TOOL-57 in Section 7.6).
+
 No step sets up the developer environment of the Microsoft toolchain or sets `CC` or `CXX`, and no step changes how rustc links. A developer environment exported to the later steps sets `VCINSTALLDIR`, which makes rustc take `link.exe` from `PATH`, and in the Bash of the Windows runner the `link` of Git's tools comes first there. The build script gives the environment of the Microsoft toolchain only to the `cmake` runs (SCS-68).
 
 Steps 4 to 7 serve only the builds of `slang-compiler-sys` and `slang-glslang-sys` and, for fontconfig, the Clippy run on `slang-slint`, so the job has them only while `vendored_packages` or `rhi_packages` holds a crate that builds Slang (Section 3.1). Steps 8 and 12 serve only the crates of `rhi_packages`. Without these steps, the job needs only git, `just`, cargo-nextest, and the toolchain.
@@ -1094,6 +1096,43 @@ To deploy the site of a tag again, such as after a failed deployment, the owner 
 
 The environment `github-pages` is expected to allow deployments only from the default branch until the owner adds a rule for the tags, which step 6 of Section 9.6 does (TA-21). With that rule, the environment allows the deployment of the tag of a release, as the first run of the workflow confirmed, so the workflow needs no other trigger.
 
+### 7.6. Adapters for Ray Tracing
+
+The tests of ray tracing of M14 run in the `gpu` tier through `test-rhi`, on lavapipe in the job `vendored` on Linux and on WARP in that job on Windows, and locally on the NVIDIA RTX 4070 and on lavapipe, by the owner's decision 4 of Section 15.17 of the architecture design. They need a device whose features of slang-rhi offer acceleration structures, ray tracing pipelines, and ray queries (RHI-31 of `docs/design/slang-rhi.md`), and they skip on a device without them under ARCH-38 of the architecture design. This section specifies how CI provides such a device on both platforms and keeps the skips out of CI.
+
+`test-rhi` gains no command and no filter for ray tracing. The tests of `slang-rhi-sys`, `slang-rhi`, `slango`, and the examples package that need ray tracing sit in the `gpu` modules that its commands of TOOL-52 and TOOL-53 already run, and the binary `path-tracer` of the examples package builds there, because those commands enable `rhi` (SLO-57 of `docs/design/slango.md`). The tests of `slango` that assert `ErrorKind::Unsupported` on the backend `wgpu` run in `test-gpu`.
+
+The workflow runs on the floating labels `ubuntu-latest` and `windows-latest` (Section 7.1). An adapter of CI therefore follows the image: lavapipe comes from the Mesa of the image, and the built-in WARP from its Windows. On 2026-11-28, `ubuntu-latest` is Ubuntu 26.04 with Mesa 26.0 (Section 3.12 of `docs/design/slango.md`), whose lavapipe offers ray tracing on x86_64, and the built-in WARP of `windows-latest` offers it (TOOL-59). A later migration of a label can remove ray tracing from an adapter without a change of the repository, which TOOL-58 turns into a failing run instead of passing skips.
+
+TOOL-59. Before any code of ray tracing reaches `main`, a probe MUST establish, on the hosted Windows runner of `windows-latest`, whether the built-in WARP gives a D3D12 device with the raytracing tier from which slang-rhi sets the features `AccelerationStructure`, `RayTracing`, and `RayQuery`, and whether the `d3d10warp.dll` of the NuGet package `Microsoft.Direct3D.WARP` 1.0.22, put beside the executable, gives them. The probe MUST run on an experiment branch that replaces the CI workflow with one job for it and is never merged, as the platform test of Section 7.2 of `docs/design/slang-rhi-sys.md` was, and the branch MUST be deleted on `origin` once its result is recorded here. The support of lavapipe rests on the Vulkan extensions that Section 3.12 of `docs/design/slango.md` lists and on TOOL-58, under which a test of ray tracing that skips on lavapipe in CI fails the run. The change that records the result states the run, the adapter name and the version of each WARP, and its raytracing tier.
+
+The probe was a C++ program, built with `cl.exe`, that creates a D3D12 device on the WARP adapter through `IDXGIFactory4::EnumWarpAdapter` and reads the feature level, the highest shader model, and the raytracing tier from D3D12 itself. It did not call slang-rhi, so it did not read `IDevice::hasFeature`. The raytracing tier stands in for the three features, because the D3D12 backend of slang-rhi sets `AccelerationStructure` and `RayTracing` from tier 1.0 or higher and `RayQuery` from tier 1.1 or higher (`src/d3d12/d3d12-device.cpp:975-989` of the slang-rhi tree, Section 3 of `docs/design/slang-rhi.md`). The first CI run under TOOL-58 shows whether slang-rhi itself reports the three features on that WARP, because a test of ray tracing that skips there fails the run.
+
+Run 46203387633 of 2026-11-28, on the experiment branch `feature/m14-warp-probe` at the commit `50cbe1ce`, concluded `success` with both jobs succeeded, one on `windows-latest` and one on `windows-2025`. Both labels gave the same image: ImageOS `win25-vs2026`, ImageVersion `20261123.321.1`, Windows Server 2025 Datacenter 10.0.26100, and Visual Studio 2026 v18.12.1. This confirms TA-34. The probe reported the two WARPs as this table shows:
+
+| WARP | File | Version | Feature level | Highest shader model | Raytracing tier |
+| --- | --- | --- | --- | --- | --- |
+| Built-in | `C:\Windows\System32\d3d10warp.dll` | File version 10.0.26100.33648 | 12_1 | 6.8 | `D3D12_RAYTRACING_TIER_1_1` |
+| NuGet `Microsoft.Direct3D.WARP` 1.0.22 | `d3d10warp.dll` in the build directory of the probe | Driver version 1.0.22.0 | 12_2 | 6.8 | `D3D12_RAYTRACING_TIER_1_2` |
+
+The built-in WARP is the adapter "Microsoft Basic Render Driver", with the vendor identifier 0x1414 and the device identifier 0x008c. Its tier 1.1 gives all three features of slang-rhi. The probe asked for the shader model through the D3D12Core of the system, without the Agility SDK, so 6.8 is a lower bound for each WARP.
+
+The `.nupkg` that the probe downloaded matched the SHA-256 that this section records. The module of `d3d10warp.dll` that the process loaded was the copy in the build directory, which confirms TA-33.
+
+TOOL-57. The job `vendored` on Windows MUST run the tests of ray tracing on the built-in WARP of the image and MUST NOT download the NuGet package `Microsoft.Direct3D.WARP`, because the probe of TOOL-59 found that the built-in WARP offers the three features. When a later image loses one of them, which TOOL-58 turns into a failing run, a change MAY add the download as a fallback. The fallback step runs before `test-rhi`, downloads the package of the version that the workflow records from `https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/<version>/microsoft.direct3d.warp.<version>.nupkg`, verifies its SHA-256 checksum against the value that the workflow records, extracts the x64 `d3d10warp.dll` from its path `build/native/bin/x64/d3d10warp.dll`, and copies that file into `target/vendored/debug` and `target/vendored/debug/deps`. Cargo places the binaries of the examples and the test binaries there, and `check-rhi` of step 10 of Section 7.4 has created both by then. The step MUST fail with an `::error::` annotation when the checksum differs or the file is missing from the package.
+
+D3D12 loads `d3d10warp.dll` from the directory of the executable before the system directory, so a copy beside each binary that a test runs replaces the built-in WARP for that binary alone. The doctests of ray tracing are `no_run`, as the other doctests of the `gpu` tier are, so no doctest binary needs the file. The file `LICENSE.TXT` of the package forbids its distribution, so the file MUST NOT enter the repository, a package of a crate, a cache, or an artifact of a run, and the fallback downloads it in every run of the job. Whether the licence permits that download and the use of the file for testing in CI was not checked, so the change that adds the fallback MUST first settle it by a reading of `LICENSE.TXT` or by a decision of the owner.
+
+nuget.org publishes a hash of each package as SHA-512 in base64, which its catalogue names with `packageHashAlgorithm` `SHA512`, and no SHA-256. Hard Rule 7 of `AGENTS.md` requires a checksum, so the change that adds the fallback downloads the package once, computes its SHA-512 and compares it with the hash that nuget.org states for the version, and then records the SHA-256 of the same `.nupkg` in the workflow, which every run checks. This is how the fallback meets TOOL-21 for an upstream that publishes no SHA-256. For version 1.0.22, published on 2026-10-27, that SHA-256 is `afc058f4d1066edc4231a38f3ab3592b1930f7287d4ac700e6a056e0874bb0be`.
+
+With the fallback, the version, its checksum, and the path of the file inside the package stay in the workflow beside the version and the checksums of the Vulkan SDK (Section 7.3) and change together, and the WARP of the Windows tests follows the recorded version. Without the fallback, that WARP follows the image, as lavapipe does on Linux.
+
+TOOL-58. The job `vendored` MUST set the environment variable `SLANG_RUST_REQUIRE_RAY_TRACING` to `1` for the step of `test-rhi` on Linux and on Windows, after the fallback step of TOOL-57 when a change adds it, so that every test of ray tracing fails instead of skipping (ARCH-38 of the architecture design). No other job and no recipe sets it.
+
+The adapters of both platforms offer ray tracing, as the probe of TOOL-59 established for Windows, so a skip in CI means that an image or a driver lost a feature, and the variable makes that a failure of the run. By the owner's decision 10 of Section 4.8 of `docs/design/slango.md`, only CI sets the variable. A developer runs `test-rhi` without it, so a test on a device without ray tracing skips with the line of ARCH-38. A developer MAY set it by hand to make such a skip fail, for example in the development container, whose NVIDIA RTX 4070 and lavapipe offer ray tracing (Section 3.12 of `docs/design/slango.md`). The help comment of `test-rhi` names the variable and what it does. The variable passes through `vendored_environment`, which removes only the variables that it names (TOOL-7).
+
+The examples package takes the crate `png` for example 6 from `[workspace.dependencies]`, under the licence policy of Section 8, which `check-deny` checks in the code step that adds it. On 2026-11-28, `png` 0.18.1 and its dependencies were within `deny.toml`, and `png` was already in `Cargo.lock` through Slint (Section 8).
+
 ## 8. Dependency Policy
 
 The file `deny.toml` configures cargo-deny, which Section 4.8 of the coding standard lists with what it owns. Section 4.8 also requires `deny.toml` to accept the licences of the workspace's own crates, which ARCH-36 of the architecture design assigns. cargo-deny checks every crate of the graph against the licence policy, the workspace's own included, whether or not the crate is published.
@@ -1120,6 +1159,7 @@ all-features = true
 [advisories]
 ignore = [] # The advisories of the advisory table, each with its reason.
 unused-ignored-advisory = "deny"
+unmaintained = "all"
 
 [licenses]
 allow = [
@@ -1243,6 +1283,8 @@ The `ignore` list of the `[advisories]` table holds six advisories by the owner'
 | RUSTSEC-2026-0372 | `zvariant_derive` 5.15 | As for RUSTSEC-2026-0370 | `Cargo.lock` no longer holds `zvariant_derive` 5.15, as for RUSTSEC-2026-0370 |
 | RUSTSEC-2026-0192 | `ttf-parser` 0.25 | Slint's winit backend, through `sctk-adwaita` 0.10, in the unpublished examples package only | `Cargo.lock` no longer holds `ttf-parser` 0.25, such as after a release of winit or Slint without `sctk-adwaita` 0.10 |
 | RUSTSEC-2026-0543 | `chrono` 0.4.45. The advisory affects every version of `chrono` | `i-slint-core` 1.18.1, which `slint` 1.18.1 requires in `slang-slint` and the unpublished examples package. No published crate depends on it | A release of Slint no longer depends on `chrono` |
+
+The `[advisories]` table sets `unmaintained = "all"`, so cargo-deny reports every unmaintained crate in the graph, transitive dependencies included. The scope is explicit because its default differs between versions. CI installs the latest cargo-deny, which was 0.20.2 in run 46203225513 on 2026-11-28, and the development container has 0.22.0, whose default `workspace` reports only the direct dependencies of a workspace crate. All six crates above are transitive, so under that default none of the six entries matched an advisory, and TOOL-31 turned each into an error. With the explicit scope, both versions report the same advisories, and the check stays as strict as under 0.20.2.
 
 A Linux build of Slint links fontconfig, so the Linux jobs install its development files (Section 7.1). `check-deny` fetches the advisory database on every run, so it needs network access (Section 14.6).
 
@@ -1940,7 +1982,7 @@ The gap does not affect the recipes, because each recipe that runs compiled code
 
 Each row is a fact that this document relies on and that has not been checked. A section that relies on one of them cites its identifier. The change that confirms or corrects an assumption states the result in the section that relies on it and removes the row.
 
-An identifier is never reused, so the next assumption takes TA-31.
+An identifier is never reused, so the next assumption takes TA-36.
 
 TA-24, that Cargo accepts `--features slango/rhi` for `slango-macros`, whose dependency on `slango` is a development dependency, is confirmed by a check of a scratch workspace with Cargo 1.99.1, in which `cargo tree -e features` showed the feature enabled. TOOL-53 no longer uses it, because such a build gives one copy of `slango` both backend features.
 
@@ -1967,6 +2009,10 @@ The parts of TA-21 that the settings of the repository and the first run of the 
 TA-10, that cargo-semver-checks accepts the options of TOOL-38 in their meaning, TA-11, that it builds with the environment of the recipe, and TA-12, that it treats `#[doc(hidden)]` items as outside the public API, are confirmed in Section 9.3.
 
 The part of TA-20 that the manifest of the installer action could show is confirmed in Section 7.1, and its row keeps the installation on a runner.
+
+TA-31, that nuget.org states a hash of each version of `Microsoft.Direct3D.WARP`, is confirmed: it states a SHA-512 in base64, and Section 7.6 states how the code step checks it and records a SHA-256. TA-32, the path of the x64 `d3d10warp.dll` in the package and its licence, is confirmed: the file is at `build/native/bin/x64/d3d10warp.dll`, and `LICENSE.TXT` forbids distribution, which Section 7.6 states.
+
+TA-33, that D3D12 loads `d3d10warp.dll` from the directory of the executable before the system directory, and TA-34, that `windows-latest` is the image `windows-2025`, are confirmed by the probe of TOOL-59 in Section 7.6. TA-35, that the licence of the NuGet package `Microsoft.Direct3D.WARP` permits its download and use in CI, is no longer relied on, because no step downloads the package, and TOOL-57 requires the change that adds the fallback to settle the licence first.
 
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
@@ -2080,6 +2126,7 @@ This table lists every environment variable that the recipes, the hooks, or the 
 | `DYLD_LIBRARY_PATH` | The dynamic loader on macOS, when a test binary starts, and the `justfile`, which reads its earlier value | The recipes that run compiled code which loads Slang set it on their own command line to `$VULKAN_SDK/lib` followed by any earlier value (Section 3.2). Outside a recipe, it is unset unless the developer sets it. On a macOS CI runner, `install-vulkan-sdk` sets it to `$VULKAN_SDK/lib` followed by any earlier value (Section 7.3), so the directory appears twice in a recipe there. Whether the assignment on the command line reaches a test binary on a Mac with System Integrity Protection enabled is SA-7 of `docs/design/slang-compiler-sys.md`. |
 | `PATH` | The dynamic loader on Windows, when a test binary starts, and every shell | On a Windows CI runner, `install-vulkan-sdk` adds `$VULKAN_SDK\Bin`, which holds `slang-compiler.dll`, and on Linux and macOS runners it adds `$VULKAN_SDK/bin` (Section 7.3). |
 | `CLAUDE_PROJECT_DIR` | The hook in `.claude/settings.json` | Set by Claude Code. The hook does not run outside it. |
+| `SLANG_RUST_REQUIRE_RAY_TRACING` | The helpers of the `gpu` tests of ray tracing of `slang-rhi-sys`, `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-38 of the architecture design) | Unset, so a test of ray tracing on a device without its feature skips with one line. With `1`, which the job `vendored` sets for `test-rhi` (TOOL-58), the test fails instead. No recipe sets it. |
 | `CARGO_REGISTRY_TOKEN` | Cargo, in `publish` and `yank` | Unset everywhere except on the command line of the owner's one run of `publish` or `yank` (TOOL-46). When it is unset or empty, both recipes refuse to run. It stays set while `publish` waits for the rate limits of crates.io (Section 9.7). |
 | `GITHUB_ACTIONS` | `publish` and `yank` | Set to `true` by GitHub Actions on every runner. When it is set, even to an empty value, both recipes refuse to run, because no workflow publishes (TOOL-22). `release-scripts-self-test` unsets it, so it runs in CI. |
 
@@ -2290,3 +2337,6 @@ This table lists every labelled requirement of this document with a one-line sum
 | TOOL-53 | 3.1 | `check-rhi` and `test-rhi` also lint and test `slango` and the examples with the feature `rhi` and without `wgpu`, one package in each command, each command arriving in the code step that makes it pass, with no filter, and `test-rhi` runs every command and every test after a failure. |
 | TOOL-55 | 3.1 | `miri_packages` holds the members of `default-members` with unsafe code that Miri can execute, and `check-miri` runs them alone, with `--no-tests=fail`. |
 | TOOL-56 | 7.5 | The job `build` of the documentation workflow installs the packages of step 8 of Section 7.4, and a change to the job that a release needs runs on a branch that does not reach `main` before the tag. |
+| TOOL-57 | 7.6 | The Windows job tests ray tracing on the built-in WARP and downloads no NuGet WARP. Once the licence is settled, a change may add a fallback download that verifies its SHA-256 and copies `d3d10warp.dll` beside the binaries, never into the repository, a package, a cache, or an artifact. |
+| TOOL-58 | 7.6 | The job `vendored` sets `SLANG_RUST_REQUIRE_RAY_TRACING=1` for `test-rhi` on Linux and Windows, and nothing else sets it. |
+| TOOL-59 | 7.6 | A probe on an experiment branch that is never merged establishes the raytracing tier of the built-in and the NuGet WARP before any code of ray tracing reaches `main`, and its result is recorded here. The support of lavapipe rests on Section 3.12 of `docs/design/slango.md` and on TOOL-58. |

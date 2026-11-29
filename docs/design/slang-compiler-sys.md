@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-22 |
+| Date | 2026-11-28 |
 | Applies to | `crates/slang-compiler-sys` and `crates/slang-bindgen` |
 
 ## Abstract
@@ -949,6 +949,49 @@ In CI run 44291885863, the comparison of slots passed with the probe compiled by
 
 `Generated` is `#[non_exhaustive]`, so the new field changes nothing for a caller of `generate`. The binary of SCS-60 and the recipe `check-slang-call-guard` stay on the Slang headers. Whether the checker also covers calls into slang-rhi is RHQ-1 of `docs/design/slang-rhi.md`.
 
+### 7.9. Methods With Aggregates by Value for M14
+
+The ray tracing of M14 needs two methods that SCS-75 keeps as placeholder slots (Section 15.17 of the architecture design):
+
+- `ICommandEncoder::buildAccelerationStructure` takes `BufferOffsetPair scratchBuffer` by value (`include/slang-rhi.h:2714-2721` of the slang-rhi tree). `BufferOffsetPair` holds a pointer and an offset of 8 bytes each, and declares constructors and operators (`:1203-1226`).
+- `IAccelerationStructure::getHandle` returns `AccelerationStructureHandle` by value (`:1482`), a struct of one `uint64_t` (`:1229-1232`).
+
+The rule set names both as placeholders (`crates/slang-bindgen/src/rules.rs:841` and `:854`). The other calls of M14, such as `copyAccelerationStructure`, `queryAccelerationStructureProperties`, `getAccelerationStructureSizes`, `createAccelerationStructure`, `createRayTracingPipeline`, `createShaderTable`, `beginRayTracingPass`, and `dispatchRays`, take their descriptors by pointer or reference and already have thunks (Section 6.2 of `docs/design/slang-rhi-sys.md`).
+
+The design considered five ways to make the two methods callable:
+
+| Option | How it works | Soundness on the Itanium C++ ABI | Soundness on the Microsoft ABI | Checked by a compiler |
+| --- | --- | --- | --- | --- |
+| A. A thunk with the aggregate by value | The vtable field gets a `"system-unwind"` type with the `#[repr(C)]` struct by value, and Rust lowers it as the C ABI of the target lowers a free function | Holds for both methods, by a reading of the System V and AArch64 rules: a struct with trivial copy and destructor travels as a free function's would | Wrong for `getHandle`: an instance method returns every user-defined aggregate through a hidden pointer that follows `this`, while a free function returns an aggregate of 8 bytes in a register | No. The ABI probe checks slots and layouts, not calling conventions |
+| B. Lowering for each ABI in the generator | The generator writes the hidden pointer of the Microsoft ABI and the register form of the Itanium C++ ABI itself, from rules for each shape of aggregate | Holds as far as the rules are right, which includes the rule of a struct with user-provided constructors such as `BufferOffsetPair` | The same | No |
+| C. C++ wrapper functions | The generator writes a C++ function for each method that takes every aggregate by pointer, and the compiler that builds slang-rhi compiles the call of the method | The compiler of slang-rhi decides | The compiler of slang-rhi decides | Yes, the compiler that builds slang-rhi compiles each call |
+| D. Calls written by hand in `slang-rhi` | The safe crate reads the slot and calls it with a signature of its own | As A or B | As A or B | No, and Hard Rule 7 of `AGENTS.md` forbids thunks written by hand |
+| E. `getDeviceAddress` in place of `getHandle`, and option A for the build | The safe crate reads the handle of a structure through `IAccelerationStructure::getDeviceAddress`, which returns a `uint64_t` and already has a thunk, and `buildAccelerationStructure` gets the thunk of option A | Holds: on Vulkan and D3D12, `getHandle` returns exactly the device address (`src/vulkan/vk-acceleration-structure.cpp:38-46`, `src/d3d12/d3d12-acceleration-structure.cpp:40-48`), and the build is sound as a plain thunk | Holds: on Win64, `BufferOffsetPair` travels as a pointer to a copy that the caller makes, which is what Rust does for `"system"` | No |
+
+The design chooses option C, because it is the only option in which a compiler decides the calling convention on both ABIs, and that compiler is the one that built slang-rhi, which SCS-78 already treats as the authority on the ABI of slang-rhi. It needs no rule of any ABI in the generator, and a wrong declaration fails to compile instead of passing the wrong registers. Its cost is a small native library that every program links (RSYS-19 of `docs/design/slang-rhi-sys.md`), which the build script already compiles beside slang-rhi with the same compiler and flags, as it compiles the ABI probe. Option A would be simpler, but it is unsound on Windows for `getHandle`, so Hard Rule 7 of `AGENTS.md` rules it out.
+
+Option E is sound on every tested target and needs no wrapper. The design rejects it because it relies on an implementation detail of slang-rhi, that the handle of a structure equals its device address, and not on the API of slang-rhi, which declares the handle as a type of its own. A backend that changed the handle would make every instance record name the wrong structure, and no compiler or test of the bindings would see it.
+
+SCS-83. The rule set MUST be able to name, in its rules `wrapped`, a method that it also names as a placeholder (SCS-75), with its Rust name. For each such method, the generator MUST emit these parts:
+
+- In the C++ translation unit of the new field `Generated::wrappers`, one function `extern "C" <R> slang_rhi_sys_<Interface>_<method>(<Interface>* self, <parameters>) noexcept`. Each parameter that the method takes by value as an aggregate MUST become a pointer to `const` of that type, and the body MUST pass it dereferenced. A method that returns an aggregate MUST get the return type `void` and a last parameter `<T>* out`, and the body MUST write the result there. Every other parameter and return type MUST stay as the method declares it, and the body MUST call `self-><method>(...)` once with the arguments in order.
+- In `bindings.rs`, the declaration of each wrapper in one `unsafe extern "C-unwind"` block, with the Rust types of the parameters as the rest of the bindings write them, and a thunk on the interface struct with the Rust name of the method that calls the wrapper, with the same safety contract as every other thunk.
+- In `symbols.rs`, each wrapper among the C functions that the native-symbol test references.
+
+The vtable field of the method MUST stay the untyped placeholder of SCS-75, so every slot keeps its position and the ABI probe of SCS-78 does not change. A rule that names a method that is not a placeholder, or that names no method, MUST fail with an error of kind `StaleRule`. A wrapped method with an array parameter MUST fail with an error of kind `Unsupported`, because the clear methods of SCS-75 stay placeholders. `generate_slang_rhi` MUST return `Some` of the translation unit, and `generate` MUST return `None`.
+
+The rule set `SLANG_RHI` names `rhi::ICommandEncoder::buildAccelerationStructure` and `rhi::IAccelerationStructure::getHandle`, so the wrappers are `slang_rhi_sys_ICommandEncoder_buildAccelerationStructure`, which takes `const BufferOffsetPair* scratchBuffer` and keeps `desc` as the C++ reference `const AccelerationStructureBuildDesc&` of the method, which has the ABI of a pointer and which the Rust declaration writes as a pointer to `const`, and `slang_rhi_sys_IAccelerationStructure_getHandle`, which writes into `AccelerationStructureHandle* out`. Every other placeholder stays without a call until a later milestone names it.
+
+The wrapper is `noexcept`, so a C++ exception that escapes slang-rhi inside it calls `std::terminate`, which aborts the process with the outcome that the abort guard of the safe crates gives to every other call (FFI-7 of the coding standard). The declaration in Rust stays `"C-unwind"`, as SCS-11 states for every C function, although no exception leaves the wrapper. The wrapper adds no reference to any object and releases none, so the rules of Section 6.4 of `docs/design/slang-rhi-sys.md` apply to its arguments as to those of the method.
+
+Every type in a wrapper is a pointer, an integer, or an enumeration whose size the ABI probe asserts, so its C ABI is the same on every tested target, and the generator writes the C++ and the Rust declaration from one model of the method. A type in the C++ declaration that differed from the method would fail to compile at the call. No compiler would catch a type of the Rust declaration that differed from the C++ wrapper, which is the same exposure as every other C function of the bindings, and the `gpu` tests of `slang-rhi` call both wrappers on Vulkan and D3D12 (Section 11.5 of `docs/design/slang-rhi.md`).
+
+`Generated` is `#[non_exhaustive]`, so the field `wrappers` is an addition that breaks no caller, and it takes the shape of `abi_probe`, an `Option<String>`. SQ-9 asks whether the result of `generate_slang_rhi` gets a type of its own, and its answer applies to both fields.
+
+SCS-84. The rule set `SLANG` MUST have no rule `wrapped`, and the output of the binary of SCS-60 for the Slang headers MUST stay byte for byte the same. The change that adds the wrappers MUST compare that output before and after, for the four tested targets of Section 6, for `aarch64-unknown-linux-gnu`, and for spellings of Windows targets that libclang normalizes to the `msvc` environment and to others, such as those that SCS-73 names, and a unit test MUST check that `generate` returns no wrappers.
+
+The wrappers come only from rules, and `SLANG` has none, so the code that emits them never runs for the Slang headers. The comparison shows that no other change of the generator leaks into the bindings of `slang-compiler-sys`, which would otherwise be a breaking change of a published crate.
+
 ## 8. Build Information
 
 ### 8.1. Build Information Constant
@@ -1885,3 +1928,5 @@ This table lists every labelled requirement of this document with a one-line sum
 | SCS-80 | 7.8 | A pointer constant is read only from a cast of an unsigned integer of pointer size, and a pointer field that names it defaults to its path. |
 | SCS-81 | 7.8 | A function pointer parameter that a rule `called_callbacks` names, which Rust calls, is `"C-unwind"`, and every other callback stays `"C"`. |
 | SCS-82 | 9.3 | `SLANG_OPTIONS` turns DXIL off, the Microsoft toolchain replaces that argument in place with DXIL on, and a program there provides `dxcompiler.dll`. |
+| SCS-83 | 7.9 | A placeholder that a rule `wrapped` names gets a `noexcept` C++ wrapper function in `Generated::wrappers`, which takes each aggregate by pointer, and a Rust declaration and thunk that call it, while its vtable slot stays a placeholder. |
+| SCS-84 | 7.9 | `SLANG` has no rule `wrapped`, `generate` returns no wrappers, and the output for the Slang headers stays byte for byte the same, which the change compares for every target of the comparison of M9. |
