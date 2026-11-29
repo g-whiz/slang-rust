@@ -16,7 +16,8 @@
 //! under the contract of the section [Safety](#safety).
 //!
 //! Most programs use the crate `slang-rhi` instead, which wraps the bindings in
-//! a safe interface for compute dispatches, and call these bindings only for
+//! a safe interface for compute dispatches, draws, and ray tracing, and call
+//! these bindings only for
 //! what it does not cover. The documentation of slang-rhi, at
 //! <https://github.com/shader-slang/slang-rhi>, gives the meaning of each
 //! item.

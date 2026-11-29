@@ -8,8 +8,8 @@
 //! compiler, and runs the result on the GPU through one of two backends:
 //! [wgpu](https://wgpu.rs), a graphics library for Vulkan, Direct3D 12, and
 //! Metal, by default, or slang-rhi, the render hardware interface of Slang,
-//! with the feature `rhi`. Use this crate
-//! to run compute kernels and to draw triangles into a texture, and
+//! with the feature `rhi`. Use this crate to run compute kernels, to draw
+//! triangles into a texture, and, with the feature `rhi`, to trace rays. Use
 //! `slang-compiler` alone to compile or inspect shaders without a GPU.
 //!
 //! [`Device::new`] creates a [`Device`], the connection to one adapter, a
@@ -153,7 +153,7 @@
 //! ```
 //!
 //! The package `slang-rust-examples` in the repository of this crate holds
-//! five complete programs:
+//! six complete programs:
 //!
 //! - `compile-and-reflect` compiles a Slang file and prints its entry points
 //!   and parameters with `slang-compiler` alone.
@@ -167,6 +167,10 @@
 //! - `typed-kernel` runs a kernel through the typed bindings that the macro
 //!   `shader!` of the crate `slango-macros` generates, and checks its
 //!   results.
+//! - `path-tracer`, which builds with the feature `rhi` only, renders a room
+//!   with a light and a sphere by path tracing, either through a ray tracing
+//!   pipeline or with the ray queries of a kernel, and writes the image to a
+//!   PNG file.
 //!
 //! # Parameters
 //!
@@ -226,8 +230,8 @@
 //!
 //! The crate has these limits:
 //!
-//! - It runs the compute, vertex, and fragment entry points that a module
-//!   declares, and generates no shader of its own.
+//! - It runs the compute, vertex, fragment, and ray tracing entry points that
+//!   a module declares, and generates no shader of its own.
 //! - With the feature `wgpu`, it compiles every entry point to SPIR-V and
 //!   loads it through wgpu's validated path, so it rejects what naga, the
 //!   shader translator inside wgpu, rejects, with
@@ -261,6 +265,29 @@
 //! matrix is set as its rows, so a transform written in Rust as rows works
 //! with `mul(transform, position)` in Slang. A math library that stores a
 //! matrix as its columns needs `mul(position, transform)` or a transpose.
+//!
+//! # Ray tracing
+//!
+//! Ray tracing runs on the backend `rhi`, on a device that offers what
+//! [`Device::ray_tracing_support`] reports. A program builds each
+//! bottom-level acceleration structure, a [`Blas`], from triangles or from
+//! axis-aligned boxes in host memory with [`Device::build_blas`], and a
+//! top-level one, a [`Tlas`], from [`Instance`] values of them with
+//! [`Device::build_tlas`]. It can update and compact both. It then traces
+//! the [`Tlas`] in one of two ways:
+//!
+//! - A kernel with ray queries, whose `RaytracingAccelerationStructure`
+//!   parameter [`Call::tlas`] binds.
+//! - A [`RayTracingPipeline`], which [`Module::ray_tracing_pipeline`] builds
+//!   from ray generation, miss, and callable entry points and [`HitGroup`]
+//!   values, and whose [`Trace`] sets the parameters by name and dispatches
+//!   rays.
+//!
+//! Slang reports neither the size of a ray payload nor that of hit
+//! attributes, so a pipeline states both. On Direct3D 12, a payload
+//! structure carries the attribute `[raypayload]`, as
+//! [`RayTracingPipelineBuilder::max_payload_size`] describes. The example
+//! `path-tracer` traces one scene in both ways.
 //!
 #![cfg_attr(
     all(feature = "wgpu", not(feature = "rhi")),

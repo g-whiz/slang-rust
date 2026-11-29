@@ -19,6 +19,8 @@ mod frames;
 #[cfg(test)]
 mod gpu;
 #[cfg(test)]
+mod path_tracer_pixels;
+#[cfg(test)]
 mod redraw_retry;
 #[cfg(test)]
 mod unattended;

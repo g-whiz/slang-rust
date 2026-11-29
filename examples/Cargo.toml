@@ -11,7 +11,7 @@ repository.workspace = true
 
 [features]
 default = ["wgpu"]
-rhi = ["slango/rhi"]
+rhi = ["dep:png", "slango/rhi"]
 vendored = [
     "slang-compiler/vendored",
     "slang-slint?/vendored",
@@ -28,6 +28,7 @@ wgpu = [
 ]
 
 [dependencies]
+png = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 slang-compiler.workspace = true
 slang-slint = { workspace = true, optional = true }
@@ -44,6 +45,10 @@ wgpu = { workspace = true, optional = true }
 winit = { workspace = true, optional = true }
 
 [[bin]]
+name = "path-tracer"
+required-features = ["rhi"]
+
+[[bin]]
 name = "shader-playground"
 path = "src/bin/shader-playground/main.rs"
 required-features = ["wgpu"]
@@ -55,6 +60,7 @@ required-features = ["wgpu"]
 
 [dev-dependencies]
 insta.workspace = true
+png.workspace = true
 
 [lints]
 workspace = true

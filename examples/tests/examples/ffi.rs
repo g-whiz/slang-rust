@@ -1,4 +1,6 @@
 mod compute_kernel;
+#[cfg(feature = "rhi")]
+mod path_tracer;
 #[cfg(feature = "wgpu")]
 mod shader_playground;
 mod typed_kernel;

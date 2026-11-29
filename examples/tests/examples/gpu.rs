@@ -1,4 +1,6 @@
 mod generated;
+#[cfg(feature = "rhi")]
+mod path_tracer;
 mod shader_playground;
 mod windowed_renderer;
 

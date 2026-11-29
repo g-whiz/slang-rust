@@ -37,3 +37,10 @@ success-output = "final"
 [[profile.default.overrides]]
 filter = "package(slang-rhi) & test(/^gpu::ray_tracing::/)"
 success-output = "final"
+
+# The test of the example path-tracer passes as a skip on a device without ray
+# tracing, and this keeps the line that says so in the log, together with the
+# adapter of a run.
+[[profile.default.overrides]]
+filter = "package(slang-rust-examples) & test(/^gpu::path_tracer::/)"
+success-output = "final"

@@ -1,5 +1,6 @@
 //! Safe Rust wrappers over slang-rhi, the render hardware interface of Slang,
-//! for compute dispatches and draws on a graphics processing unit (GPU).
+//! for compute dispatches, draws, and ray tracing on a graphics processing
+//! unit (GPU).
 //!
 //! slang-rhi is the C++ library of the Slang source tree that gives one API
 //! over several graphics APIs, such as Vulkan. This crate wraps its raw

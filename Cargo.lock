@@ -3722,6 +3722,7 @@ name = "slang-rust-examples"
 version = "0.2.0-alpha.2"
 dependencies = [
  "insta",
+ "png",
  "pollster",
  "slang-compiler",
  "slang-slint",
