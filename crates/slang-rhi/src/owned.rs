@@ -3,8 +3,8 @@ use std::ptr::NonNull;
 
 use slang_rhi_sys::{
     IAccelerationStructure, IBuffer, ICommandBuffer, ICommandEncoder, ICommandQueue,
-    IComputePipeline, IDevice, IInputLayout, IQueryPool, IRenderPipeline, ISampler, IShaderObject,
-    IShaderProgram, ITexture, ITextureView,
+    IComputePipeline, IDevice, IInputLayout, IQueryPool, IRayTracingPipeline, IRenderPipeline,
+    ISampler, IShaderObject, IShaderProgram, IShaderTable, ITexture, ITextureView,
 };
 
 use crate::guard;
@@ -79,6 +79,8 @@ rhi_interfaces!(
     IRenderPipeline,
     IAccelerationStructure,
     IQueryPool,
+    IRayTracingPipeline,
+    IShaderTable,
 );
 
 /// An owning interface pointer, which holds exactly one reference to an

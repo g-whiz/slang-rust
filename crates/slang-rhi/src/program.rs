@@ -58,6 +58,18 @@ pub struct ShaderProgram {
     /// The varying inputs of the vertex entry point of the program, which
     /// the creation of a render pipeline checks its vertex streams against.
     vertex_inputs: Vec<VertexInput>,
+    /// The name and stage of each entry point of the program, which the
+    /// creation of a ray tracing pipeline and of a shader table checks names
+    /// against.
+    entry_point_records: Vec<EntryPointRecord>,
+}
+
+/// The name under which an entry point appears in generated code, and its
+/// stage, or `None` when Slang reports none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EntryPointRecord {
+    pub(crate) name: String,
+    pub(crate) stage: Option<Stage>,
 }
 
 /// What the entry points of a linked program are.
@@ -87,6 +99,10 @@ impl ShaderProgram {
 
     pub(crate) fn vertex_inputs(&self) -> &[VertexInput] {
         &self.vertex_inputs
+    }
+
+    pub(crate) fn entry_point_records(&self) -> &[EntryPointRecord] {
+        &self.entry_point_records
     }
 }
 
@@ -150,21 +166,24 @@ pub(crate) fn diagnostics(messages: &[String]) -> Option<String> {
     }
 }
 
-/// Returns what the entry points of a linked program of `session` are, and
-/// the varying inputs of its vertex entry points.
-fn entry_points(
-    program: &LinkedProgram,
-    session: &Session,
-) -> Result<(EntryPoints, Vec<VertexInput>)> {
-    let count = program.entry_point_count();
-    if count != 1 && count != 2 {
-        return Ok((EntryPoints::Other, Vec::new()));
-    }
+/// What a linked program says of its entry points: their kind, the varying
+/// inputs of its vertex entry points, and the name and stage of each.
+struct EntryPointFacts {
+    kind: EntryPoints,
+    vertex_inputs: Vec<VertexInput>,
+    records: Vec<EntryPointRecord>,
+}
+
+/// Returns what the entry points of a linked program of `session` are, the
+/// varying inputs of its vertex entry points, and the name and stage of each
+/// entry point.
+fn entry_points(program: &LinkedProgram, session: &Session) -> Result<EntryPointFacts> {
     let slang = |error| Error::slang(Operation::CreateShaderProgram, error);
     let target = session.target_index(0).map_err(slang)?;
     let layout = program.layout(target).map_err(slang)?.into_value();
     let mut stages = Vec::new();
     let mut inputs = Vec::new();
+    let mut records = Vec::new();
     for entry_point in layout.entry_point_layouts() {
         let stage = entry_point.stage().map_err(slang)?;
         let size = if stage == Some(Stage::Compute) {
@@ -177,9 +196,21 @@ fn entry_points(
                 collect_inputs(parameter, None, 0, &mut inputs).map_err(slang)?;
             }
         }
+        let name = match entry_point.name_override().map_err(slang)? {
+            Some(name) => Some(name),
+            None => entry_point.name().map_err(slang)?,
+        };
+        records.push(EntryPointRecord {
+            name: name.unwrap_or_default().to_owned(),
+            stage,
+        });
         stages.push((stage, size));
     }
-    Ok((classify_entry_points(&stages), inputs))
+    Ok(EntryPointFacts {
+        kind: classify_entry_points(&stages),
+        vertex_inputs: inputs,
+        records,
+    })
 }
 
 /// Adds the varying inputs of the parameter or field `variable` to `inputs`,
@@ -392,7 +423,7 @@ impl Device {
         compile_session: Option<Session>,
     ) -> Result<ShaderProgram> {
         check_specialized(program)?;
-        let (entry_points, vertex_inputs) = entry_points(program, session)?;
+        let facts = entry_points(program, session)?;
         let desc = slang_rhi_sys::ShaderProgramDesc {
             linkingStyle: slang_rhi_sys::LinkingStyle::SingleProgram,
             slangGlobalScope: program.as_raw().as_ptr(),
@@ -435,8 +466,9 @@ impl Device {
             raw,
             _session: compile_session,
             device: self.clone(),
-            entry_points,
-            vertex_inputs,
+            entry_points: facts.kind,
+            vertex_inputs: facts.vertex_inputs,
+            entry_point_records: facts.records,
         })
     }
 

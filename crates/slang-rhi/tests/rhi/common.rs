@@ -102,6 +102,7 @@ const REQUIRE_RAY_TRACING: &str = "SLANG_RUST_REQUIRE_RAY_TRACING";
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RayTracingFeature {
     AccelerationStructure,
+    RayTracing,
     RayQuery,
 }
 
@@ -109,6 +110,7 @@ impl RayTracingFeature {
     fn name(self) -> &'static str {
         match self {
             Self::AccelerationStructure => "acceleration-structure",
+            Self::RayTracing => "ray-tracing",
             Self::RayQuery => "ray-query",
         }
     }
@@ -117,6 +119,7 @@ impl RayTracingFeature {
         let info = device.info();
         match self {
             Self::AccelerationStructure => info.acceleration_structures(),
+            Self::RayTracing => info.ray_tracing(),
             Self::RayQuery => info.ray_queries(),
         }
     }

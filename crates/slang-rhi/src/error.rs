@@ -1,7 +1,9 @@
 use std::error::Error as StdError;
 use std::fmt;
+use std::ptr::NonNull;
 
 use slang_compiler_sys::SlangResult;
+use slang_rhi_sys::IDevice;
 
 /// The result type of every fallible operation of this crate.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -366,6 +368,21 @@ pub enum Operation {
     /// The binding of an acceleration structure, by
     /// [`ShaderObject::set_acceleration_structure`](crate::ShaderObject::set_acceleration_structure).
     SetAccelerationStructure,
+    /// The creation of a ray tracing pipeline, by
+    /// [`Device::create_ray_tracing_pipeline`](crate::Device::create_ray_tracing_pipeline).
+    CreateRayTracingPipeline,
+    /// The creation of a shader table, by
+    /// [`Device::create_shader_table`](crate::Device::create_shader_table).
+    CreateShaderTable,
+    /// The beginning of a ray tracing pass, by
+    /// [`CommandEncoder::ray_tracing_pass`](crate::CommandEncoder::ray_tracing_pass).
+    BeginRayTracingPass,
+    /// The binding of a ray tracing pipeline and a shader table, by
+    /// [`RayTracingPass::bind_pipeline`](crate::RayTracingPass::bind_pipeline).
+    BindRayTracingPipeline,
+    /// A dispatch of rays, by
+    /// [`RayTracingPass::dispatch_rays`](crate::RayTracingPass::dispatch_rays).
+    DispatchRays,
 }
 
 impl Operation {
@@ -410,6 +427,11 @@ impl Operation {
             Self::BuildAccelerationStructure => "build an acceleration structure",
             Self::CopyAccelerationStructure => "copy an acceleration structure",
             Self::SetAccelerationStructure => "bind an acceleration structure",
+            Self::CreateRayTracingPipeline => "create a ray tracing pipeline",
+            Self::CreateShaderTable => "create a shader table",
+            Self::BeginRayTracingPass => "begin a ray tracing pass",
+            Self::BindRayTracingPipeline => "bind a ray tracing pipeline",
+            Self::DispatchRays => "dispatch rays",
         }
     }
 }
@@ -441,7 +463,8 @@ fn classify(operation: Operation, result: SlangResult) -> ErrorKind {
         (
             Operation::CreateShaderProgram
             | Operation::CreateComputePipeline
-            | Operation::CreateRenderPipeline,
+            | Operation::CreateRenderPipeline
+            | Operation::CreateRayTracingPipeline,
             _,
         ) => ErrorKind::Compile,
         (_, SlangResult::SLANG_E_INVALID_ARG) => ErrorKind::InvalidArgument,
@@ -467,13 +490,44 @@ fn classify(operation: Operation, result: SlangResult) -> ErrorKind {
     }
 }
 
+/// Checks that the device offers the feature `feature`, which `present`
+/// says.
+pub(crate) fn check_feature(present: bool, feature: &str, operation: Operation) -> Result<()> {
+    if present {
+        Ok(())
+    } else {
+        Err(Error::unsupported(
+            operation,
+            format!("the call needs the feature {feature}, which the device does not offer"),
+        ))
+    }
+}
+
+/// Checks that an object of the device `object` belongs to the device
+/// `device`.
+pub(crate) fn check_device(
+    object: NonNull<IDevice>,
+    device: NonNull<IDevice>,
+    what: &str,
+    operation: Operation,
+) -> Result<()> {
+    if object == device {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            operation,
+            format!("{what} belongs to another device"),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
 
     use slang_compiler_sys::SlangResult;
 
-    use super::{Error, ErrorKind, Operation, check};
+    use super::{Error, ErrorKind, Operation, check, check_feature};
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
 
@@ -539,6 +593,7 @@ mod tests {
             Operation::CreateShaderProgram,
             Operation::CreateComputePipeline,
             Operation::CreateRenderPipeline,
+            Operation::CreateRayTracingPipeline,
         ] {
             let error = check(
                 operation,
@@ -558,7 +613,8 @@ mod tests {
                     match operation {
                         Operation::CreateShaderProgram => "create a shader program",
                         Operation::CreateComputePipeline => "create a compute pipeline",
-                        _ => "create a render pipeline",
+                        Operation::CreateRenderPipeline => "create a render pipeline",
+                        _ => "create a ray tracing pipeline",
                     }
                 )
             );
@@ -581,5 +637,18 @@ mod tests {
             "cannot bind a compute pipeline: slang-rhi returned no object"
         );
         assert!(null.source().is_none());
+    }
+
+    #[test]
+    fn check_feature_refuses_a_missing_feature_as_unsupported() {
+        check_feature(true, "RayQuery", Operation::SetAccelerationStructure).expect("present");
+        let error = check_feature(
+            false,
+            "AccelerationStructure",
+            Operation::CreateInstanceBuffer,
+        )
+        .expect_err("missing");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(error.operation(), Operation::CreateInstanceBuffer);
     }
 }

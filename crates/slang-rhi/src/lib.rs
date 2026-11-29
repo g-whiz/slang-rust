@@ -4,8 +4,8 @@
 //! slang-rhi is the C++ library of the Slang source tree that gives one API
 //! over several graphics APIs, such as Vulkan. This crate wraps its raw
 //! bindings, which `slang-rhi-sys` holds, for the path of one compute
-//! dispatch, which runs a compute kernel on the GPU, and for the path of one
-//! draw, which draws triangles into a texture.
+//! dispatch, which runs a compute kernel on the GPU, for the path of one
+//! draw, which draws triangles into a texture, and for ray tracing.
 //!
 //! A program lists the adapters, opens a device, creates a shader program and
 //! a compute pipeline from a program that `slang-compiler` linked, and creates
@@ -26,6 +26,14 @@
 //! device whose [`DeviceInfo`] reports them, and binds a top-level structure
 //! to a kernel with [`ShaderObject::set_acceleration_structure`]. The example
 //! of [`CommandEncoder::build_acceleration_structure`] builds one triangle.
+//!
+//! To dispatch rays, a program creates a [`RayTracingPipeline`] with its hit
+//! groups and a [`ShaderTable`] from a shader program of ray tracing entry
+//! points, on a device whose [`DeviceInfo`] reports ray tracing pipelines. It
+//! then records a ray tracing pass with [`CommandEncoder::ray_tracing_pass`],
+//! in which it binds the pipeline with the table, binds the top-level
+//! structure and the other parameters by name, and dispatches rays. The
+//! example of [`Device::create_ray_tracing_pipeline`] traces a scene.
 //!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
@@ -123,8 +131,9 @@
 //! Every object that a device creates holds the device, so a device lives as
 //! long as any of its objects. A compute pass exists only inside the closure
 //! of [`CommandEncoder::compute_pass`], a render pass only inside the closure
-//! of [`CommandEncoder::render_pass`], and a shader object borrows its pass,
-//! so neither can be used after the pass ends.
+//! of [`CommandEncoder::render_pass`], a ray tracing pass only inside the
+//! closure of [`CommandEncoder::ray_tracing_pass`], and a shader object
+//! borrows its pass, so neither can be used after the pass ends.
 //!
 //! No type that holds an object of slang-rhi is [`Send`] or [`Sync`], because
 //! slang-rhi documents no rule for the use of its objects from several
@@ -168,14 +177,14 @@
 //!
 //! # What the crate does not cover
 //!
-//! The crate wraps the compute path, the path of a draw, and the
-//! acceleration structures of ray queries only. It has no ray tracing
-//! pipelines, surfaces or windows, fences, mapped buffers, copy or clear
-//! commands other than the copy of an acceleration structure, indirect
-//! dispatches or draws, or queries other than that of the compacted size of
-//! an acceleration structure. A program that needs one of
-//! them calls the raw bindings of `slang-rhi-sys` under their safety
-//! contract. These limits also apply:
+//! The crate wraps the compute path, the path of a draw, and ray tracing with
+//! acceleration structures, ray queries, and ray tracing pipelines only. It
+//! has no surfaces or windows, fences, mapped buffers, copy or clear commands
+//! other than the copy of an acceleration structure, indirect dispatches or
+//! draws, or queries other than that of the compacted size of an
+//! acceleration structure. A program that needs one of them calls the raw
+//! bindings of `slang-rhi-sys` under their safety contract. These limits
+//! also apply:
 //!
 //! - A device opens only with [`DeviceType::Vulkan`] on Linux and
 //!   [`DeviceType::D3d12`] on Windows, or with [`DeviceType::Default`], which
@@ -241,6 +250,22 @@
 //!   had as many indices as the larger of its vertex count and its index
 //!   count, so a geometry with more vertices than indices makes the device
 //!   read past its indices. The crate does not refuse such a geometry.
+//! - On Vulkan, slang-rhi orders no two builds of acceleration structures in
+//!   one command buffer that share a scratch buffer, so give each build of a
+//!   command encoder its own scratch buffer. The crate does not refuse a
+//!   shared one.
+//! - Slang reports no size of a ray payload or of hit attributes, and
+//!   slang-rhi reports no limit of the recursion of rays, so the crate checks
+//!   neither the payload and attribute structures of the entry points of a
+//!   ray tracing pipeline against the sizes of its
+//!   [`RayTracingPipelineDesc`] nor its largest depth of recursion against
+//!   the device. A size or a depth beyond the limit is not valid use of the
+//!   graphics API.
+//! - The records of a [`ShaderTable`] take no parameters of their own, and
+//!   the crate does not check the index of a miss, hit group, or callable
+//!   record that a shader names when it traces a ray or calls a callable
+//!   entry point. An index past the records of the table is not valid use
+//!   of the graphics API.
 //!
 //! # How the crate gets slang-rhi
 //!
@@ -298,6 +323,7 @@ mod instance;
 mod lookup;
 mod owned;
 mod program;
+mod ray_tracing;
 mod render_pass;
 mod render_pipeline;
 mod sampler;
@@ -316,6 +342,10 @@ pub use compile_session::CompileSession;
 pub use device::{Adapter, AdapterType, Device, DeviceInfo, DeviceOptions, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
 pub use program::{ComputePipeline, ShaderProgram};
+pub use ray_tracing::{
+    HitGroupDesc, RayTracingPass, RayTracingPipeline, RayTracingPipelineDesc, ShaderTable,
+    ShaderTableDesc,
+};
 pub use render_pass::{ColourLoad, DepthLoad, RenderPass, RenderPassDesc};
 pub use render_pipeline::{
     Blend, CullMode, MAX_VERTEX_STREAMS, RenderPipeline, RenderPipelineDesc, StepMode,

@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::marker::PhantomData;
-use std::panic::{self, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{
@@ -8,7 +7,7 @@ use slang_rhi_sys::{
 };
 
 use crate::buffer::{Buffer, BufferUsage};
-use crate::command::CommandEncoder;
+use crate::command::{CommandEncoder, run_then_end};
 use crate::error::{Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
@@ -673,7 +672,7 @@ unsafe fn run_render_pass<R>(
     depth: Option<Target>,
     f: impl FnOnce(&mut RenderPass<'_>) -> Result<R>,
 ) -> Result<R> {
-    let mut pass = RenderPass {
+    let pass = RenderPass {
         raw,
         device,
         colour,
@@ -684,18 +683,14 @@ unsafe fn run_render_pass<R>(
         textures: RefCell::new(Vec::new()),
         encoder: PhantomData,
     };
-    let outcome = panic::catch_unwind(AssertUnwindSafe(|| f(&mut pass)));
     let pass_encoder = raw.as_ptr();
-    guard::call("IRenderPassEncoder::end", || {
-        // SAFETY: the caller guarantees that the pass is live and open, and
-        // `f` has returned, so nothing borrows the pass any longer.
-        unsafe { IRenderPassEncoder::end(pass_encoder) }
-    });
-    drop(pass);
-    match outcome {
-        Ok(value) => value,
-        Err(payload) => panic::resume_unwind(payload),
-    }
+    run_then_end(pass, f, || {
+        guard::call("IRenderPassEncoder::end", || {
+            // SAFETY: the caller guarantees that the pass is live and open,
+            // and `f` has returned, so nothing borrows the pass any longer.
+            unsafe { IRenderPassEncoder::end(pass_encoder) }
+        });
+    })
 }
 
 impl RenderPass<'_> {
@@ -983,7 +978,6 @@ impl RenderPass<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr::NonNull;
 
     use slang_rhi_sys::{IBuffer, IDevice, ITexture};
@@ -1310,19 +1304,6 @@ mod tests {
             log.events(),
             [Event::call("pass", "end"), Event::call("pass", "end")]
         );
-        // SAFETY: the test owns the reference of `create` and releases it once.
-        unsafe { FakeRenderPass::release_raw(pass) };
-    }
-
-    #[test]
-    fn run_render_pass_ends_the_pass_before_a_panic_of_the_closure_continues() {
-        let log = Log::new();
-        let pass = FakeRenderPass::create(&log, "pass");
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            with_pass::<()>(pass, |_| std::panic::resume_unwind(Box::new("a panic")))
-        }));
-        assert!(outcome.is_err());
-        assert_eq!(log.events(), [Event::call("pass", "end")]);
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeRenderPass::release_raw(pass) };
     }

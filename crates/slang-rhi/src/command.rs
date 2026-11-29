@@ -480,7 +480,7 @@ unsafe fn run_pass<R>(
     (recording, ray_queries): (&RefCell<Recording>, bool),
     f: impl FnOnce(&mut ComputePass<'_>) -> Result<R>,
 ) -> Result<R> {
-    let mut pass = ComputePass {
+    let pass = ComputePass {
         raw,
         device,
         max_thread_groups,
@@ -489,13 +489,30 @@ unsafe fn run_pass<R>(
         bound: false,
         encoder: PhantomData,
     };
-    let outcome = panic::catch_unwind(AssertUnwindSafe(|| f(&mut pass)));
     let pass_encoder = raw.as_ptr();
-    guard::call("IComputePassEncoder::end", || {
-        // SAFETY: the caller guarantees that the pass is live and open, and
-        // `f` has returned, so nothing borrows the pass any longer.
-        unsafe { IComputePassEncoder::end(pass_encoder) }
-    });
+    run_then_end(pass, f, || {
+        guard::call("IComputePassEncoder::end", || {
+            // SAFETY: the caller guarantees that the pass is live and open,
+            // and `f` has returned, so nothing borrows the pass any longer.
+            unsafe { IComputePassEncoder::end(pass_encoder) }
+        });
+    })
+}
+
+/// Runs `f` with `pass`, then `end`, which ends the native pass, then drops
+/// `pass`, whether `f` returns a value or an error or panics, and continues a
+/// panic of `f` after both.
+///
+/// The native pass ends before the value of the pass drops, so that every
+/// object that the value keeps alive stays alive until the pass has ended.
+pub(crate) fn run_then_end<P, R>(
+    mut pass: P,
+    f: impl FnOnce(&mut P) -> Result<R>,
+    end: impl FnOnce(),
+) -> Result<R> {
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| f(&mut pass)));
+    end();
+    drop(pass);
     match outcome {
         Ok(value) => value,
         Err(payload) => panic::resume_unwind(payload),
@@ -632,7 +649,7 @@ mod tests {
 
     use slang_rhi_sys::IDevice;
 
-    use super::{check_thread_groups, run_pass, submit_owned, submit_recorded};
+    use super::{check_thread_groups, run_pass, run_then_end, submit_owned, submit_recorded};
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained, StateProbe};
     use crate::error::{Error, Operation};
@@ -665,42 +682,59 @@ mod tests {
         unsafe { FakePass::release_raw(pass) };
     }
 
+    /// A value that records its drop in a list of events.
+    struct DropRecorder<'l>(&'l RefCell<Vec<&'static str>>);
+
+    impl Drop for DropRecorder<'_> {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push("drop");
+        }
+    }
+
     #[test]
-    fn run_pass_ends_the_pass_after_the_closure_fails_and_returns_its_error() {
-        let log = Log::new();
-        let pass = FakePass::create(&log, "pass");
-        // SAFETY: as in the test above.
-        let error = unsafe {
-            run_pass::<()>(pass, device(), LIMITS, (&RefCell::default(), true), |_| {
+    fn run_then_end_ends_then_drops_the_pass_after_a_value_or_an_error() {
+        let events = RefCell::new(Vec::new());
+        let value = run_then_end(
+            DropRecorder(&events),
+            |_| Ok(5),
+            || {
+                events.borrow_mut().push("end");
+            },
+        )
+        .expect("the closure succeeds");
+        assert_eq!(value, 5);
+        let error = run_then_end::<_, ()>(
+            DropRecorder(&events),
+            |_| {
                 Err(Error::invalid(
                     Operation::Dispatch,
                     "a failure of the closure",
                 ))
-            })
-        }
+            },
+            || events.borrow_mut().push("end"),
+        )
         .expect_err("the closure fails");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-        assert_eq!(log.events(), [Event::call("pass", "end")]);
-        // SAFETY: the test owns the reference of `create` and releases it once.
-        unsafe { FakePass::release_raw(pass) };
+        assert_eq!(error.operation(), Operation::Dispatch);
+        assert_eq!(*events.borrow(), ["end", "drop", "end", "drop"]);
     }
 
     #[test]
-    fn run_pass_ends_the_pass_before_a_panic_of_the_closure_continues() {
-        let log = Log::new();
-        let pass = FakePass::create(&log, "pass");
+    fn run_then_end_ends_then_drops_the_pass_before_a_panic_of_the_closure_continues() {
+        let events = RefCell::new(Vec::new());
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: as in the tests above.
-            unsafe {
-                run_pass::<()>(pass, device(), LIMITS, (&RefCell::default(), true), |_| {
-                    std::panic::resume_unwind(Box::new("a panic of the closure"))
-                })
-            }
+            run_then_end::<_, ()>(
+                DropRecorder(&events),
+                |_| std::panic::resume_unwind(Box::new("a panic of the closure")),
+                || events.borrow_mut().push("end"),
+            )
         }));
-        assert!(outcome.is_err());
-        assert_eq!(log.events(), [Event::call("pass", "end")]);
-        // SAFETY: the test owns the reference of `create` and releases it once.
-        unsafe { FakePass::release_raw(pass) };
+        let payload = outcome.expect_err("the panic continues");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"a panic of the closure")
+        );
+        assert_eq!(*events.borrow(), ["end", "drop"]);
     }
 
     #[test]

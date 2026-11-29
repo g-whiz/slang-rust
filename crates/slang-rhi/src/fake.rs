@@ -1,7 +1,7 @@
 //! A fake of the interfaces `IAccelerationStructure`, `IBuffer`,
 //! `ICommandBuffer`, `ICommandQueue`, `IComputePassEncoder`,
-//! `IRenderPassEncoder`, `IRenderPipeline`, and `IShaderObject` of slang-rhi
-//! for the tests under Miri.
+//! `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, and
+//! `IShaderObject` of slang-rhi for the tests under Miri.
 //!
 //! Each fake object is a `#[repr(C)]` struct whose first field points to a
 //! static instance of the generated vtable struct of its interface, so a
@@ -23,9 +23,10 @@ use slang_rhi_sys::{
     Binding, DrawArguments, IAccelerationStructure, IAccelerationStructureVtbl, IBuffer,
     IBufferVtbl, ICommandBuffer, ICommandBufferVtbl, ICommandQueue, ICommandQueueVtbl,
     IComputePassEncoder, IComputePassEncoderVtbl, IComputePipeline, IPassEncoder, IPassEncoderVtbl,
-    IPipelineVtbl, IRenderPassEncoder, IRenderPassEncoderVtbl, IRenderPipeline,
-    IRenderPipelineVtbl, IResource, IResourceVtbl, IShaderObject, IShaderObjectVtbl, RenderState,
-    ShaderOffset, SubmitDesc,
+    IPipelineVtbl, IRayTracingPassEncoder, IRayTracingPassEncoderVtbl, IRayTracingPipeline,
+    IRenderPassEncoder, IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource,
+    IResourceVtbl, IShaderObject, IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset,
+    SubmitDesc,
 };
 
 /// One call that the crate made on a fake object.
@@ -84,6 +85,16 @@ pub(crate) enum Event {
         indexed: bool,
         count: u32,
         instances: u32,
+    },
+    BindRayTracingPipeline {
+        object: &'static str,
+        pipeline: usize,
+        table: usize,
+    },
+    DispatchRays {
+        object: &'static str,
+        ray_generation: u32,
+        size: [u32; 3],
     },
 }
 
@@ -167,6 +178,26 @@ impl Event {
             indexed,
             count,
             instances,
+        }
+    }
+
+    pub(crate) fn bind_ray_tracing_pipeline(
+        object: &'static str,
+        pipeline: usize,
+        table: usize,
+    ) -> Self {
+        Self::BindRayTracingPipeline {
+            object,
+            pipeline,
+            table,
+        }
+    }
+
+    pub(crate) fn dispatch_rays(object: &'static str, ray_generation: u32, size: [u32; 3]) -> Self {
+        Self::DispatchRays {
+            object,
+            ray_generation,
+            size,
         }
     }
 }
@@ -284,6 +315,7 @@ unwinding!(unwinding1, A);
 unwinding!(unwinding2, A, B);
 unwinding!(unwinding3, A, B, C);
 unwinding!(unwinding4, A, B, C, D);
+unwinding!(unwinding5, A, B, C, D, E);
 
 fn unexpected() -> ! {
     #[expect(
@@ -753,6 +785,96 @@ impl FakePass {
     pub(crate) unsafe fn release_raw(raw: NonNull<IComputePassEncoder>) {
         // SAFETY: the caller guarantees both conditions of `release`.
         unsafe { IComputePassEncoder::release(raw.as_ptr()) };
+    }
+}
+
+/// A fake `IRayTracingPassEncoder`, with the state of a fake compute pass.
+pub(crate) struct FakeRayTracingPass;
+
+static RAY_TRACING_PASS_VTABLE: Shared<IRayTracingPassEncoderVtbl> =
+    Shared(IRayTracingPassEncoderVtbl {
+        base: IPassEncoderVtbl {
+            base: unknown_vtable::<PassState>(),
+            pushDebugGroup: unwinding3(unexpected3),
+            popDebugGroup: unwinding1(unexpected1),
+            insertDebugMarker: unwinding3(unexpected3),
+            writeTimestamp: unwinding3(unexpected3),
+            end: unwinding1(pass_end),
+        },
+        bindPipeline: unwinding3(ray_tracing_pass_bind_pipeline),
+        bindPipeline_root: unwinding4(unexpected4),
+        dispatchRays: unwinding5(ray_tracing_pass_dispatch_rays),
+    });
+
+unsafe extern "system" fn ray_tracing_pass_bind_pipeline(
+    this: *mut IRayTracingPassEncoder,
+    pipeline: *mut IRayTracingPipeline,
+    table: *mut IShaderTable,
+) -> *mut IShaderObject {
+    // SAFETY: `RAY_TRACING_PASS_VTABLE` belongs to a live fake ray tracing
+    // pass only.
+    let object = unsafe { PassObject::from_this(this) };
+    object.header.log.push(Event::bind_ray_tracing_pipeline(
+        object.header.name,
+        pipeline.addr(),
+        table.addr(),
+    ));
+    if object.state.null_binds.get() {
+        ptr::null_mut()
+    } else {
+        object.state.root.get().as_ptr()
+    }
+}
+
+unsafe extern "system" fn ray_tracing_pass_dispatch_rays(
+    this: *mut IRayTracingPassEncoder,
+    ray_generation: u32,
+    width: u32,
+    height: u32,
+    depth: u32,
+) {
+    // SAFETY: `RAY_TRACING_PASS_VTABLE` belongs to a live fake ray tracing
+    // pass only.
+    let header = unsafe { header(this) };
+    header.log.push(Event::dispatch_rays(
+        header.name,
+        ray_generation,
+        [width, height, depth],
+    ));
+}
+
+impl FakeRayTracingPass {
+    /// Creates a fake ray tracing pass encoder with one reference, which the
+    /// caller owns, and a root shader object named `root`.
+    pub(crate) fn create(log: &Log, name: &'static str) -> NonNull<IRayTracingPassEncoder> {
+        let root = FakeShaderObject::create(&Log::new(), "root");
+        FakeObject::create(
+            (&raw const RAY_TRACING_PASS_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            PassState {
+                root: Cell::new(root),
+                null_binds: Cell::new(false),
+            },
+        )
+    }
+
+    /// Makes `bindPipeline` of the fake pass return null.
+    pub(crate) fn answer_binds_with_null(raw: NonNull<IRayTracingPassEncoder>) {
+        // SAFETY: the test passes a live fake ray tracing pass.
+        let object = unsafe { PassObject::from_this(raw.as_ptr()) };
+        object.state.null_binds.set(true);
+    }
+
+    /// Releases one reference of a fake ray tracing pass.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a live fake ray tracing pass, and the caller owns the
+    /// reference that this releases. Breaking either is undefined behaviour.
+    pub(crate) unsafe fn release_raw(raw: NonNull<IRayTracingPassEncoder>) {
+        // SAFETY: the caller guarantees both conditions of `release`.
+        unsafe { IRayTracingPassEncoder::release(raw.as_ptr()) };
     }
 }
 

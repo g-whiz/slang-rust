@@ -15,7 +15,7 @@ use slang_rhi_sys::{
 use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
 use crate::command::CommandEncoder;
 use crate::device::Device;
-use crate::error::{self, Error, Operation, Result};
+use crate::error::{self, Error, Operation, Result, check_device, check_feature};
 use crate::guard;
 use crate::owned::Owned;
 
@@ -1319,37 +1319,6 @@ impl InputFacts {
     }
 }
 
-/// Checks that the device offers the feature `feature`, which `present`
-/// says.
-fn check_feature(present: bool, feature: &str, operation: Operation) -> Result<()> {
-    if present {
-        Ok(())
-    } else {
-        Err(Error::unsupported(
-            operation,
-            format!("the call needs the feature {feature}, which the device does not offer"),
-        ))
-    }
-}
-
-/// Checks that an object of the device `object` belongs to the device
-/// `device`.
-fn check_device(
-    object: NonNull<IDevice>,
-    device: NonNull<IDevice>,
-    what: &str,
-    operation: Operation,
-) -> Result<()> {
-    if object == device {
-        Ok(())
-    } else {
-        Err(Error::invalid(
-            operation,
-            format!("{what} belongs to another device"),
-        ))
-    }
-}
-
 /// Checks that `flags` holds only defined flags, and not both preferences.
 fn check_flags(flags: BuildFlags, operation: Operation) -> Result<()> {
     let unknown = flags.bits() & !BuildFlags::all().bits();
@@ -2306,6 +2275,10 @@ impl CommandEncoder {
     /// replace those of an earlier build, so the instance buffer and every
     /// handle of those structures may be dropped afterwards.
     ///
+    /// On Vulkan, slang-rhi orders no two builds of one command buffer that
+    /// share a scratch buffer, so give each build of an encoder its own
+    /// scratch buffer. The crate does not refuse a shared one.
+    ///
     /// # Examples
     ///
     /// This example builds a bottom-level structure of one triangle and a
@@ -2601,7 +2574,7 @@ mod tests {
         BuildFlags, Built, CopyMode, GeometryFlags, InputFacts, InstanceFlags, InstanceRecord,
         QueryTarget, Recording, Region, Retained, Shape, SharedState, SharedTarget, StateUpdate,
         StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build, check_copy,
-        check_feature, check_flags, check_instance, check_sizes, check_span, record_compacted_size,
+        check_flags, check_instance, check_sizes, check_span, record_compacted_size,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType};
@@ -2701,19 +2674,6 @@ mod tests {
         let error = result.expect_err("the check refuses it");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
         assert_eq!(error.operation(), operation, "{error}");
-    }
-
-    #[test]
-    fn check_feature_refuses_a_missing_feature_as_unsupported() {
-        check_feature(true, "RayQuery", Operation::SetAccelerationStructure).expect("present");
-        let error = check_feature(
-            false,
-            "AccelerationStructure",
-            Operation::CreateInstanceBuffer,
-        )
-        .expect_err("missing");
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert_eq!(error.operation(), Operation::CreateInstanceBuffer);
     }
 
     #[test]

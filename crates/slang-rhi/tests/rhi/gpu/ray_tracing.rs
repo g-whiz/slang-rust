@@ -9,6 +9,11 @@
 //! triangle, 2 for a box, and 0 for none, the distance, the instance
 //! identifier, the two barycentrics of a triangle, and the offset of the hit
 //! group of the instance. A box hit is committed at the distance 2.
+//!
+//! The submodule `pipeline` holds the tests of ray tracing pipelines, shader
+//! tables, and the ray tracing pass.
+
+mod pipeline;
 
 use slang_rhi::{
     AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
@@ -294,7 +299,7 @@ fn trace(
 
 /// Asserts that each hit of `actual` equals that of `expected` within a small
 /// tolerance for the distance and the barycentrics.
-fn assert_hits(actual: &[[f32; 6]], expected: &[[f32; 6]]) {
+fn assert_hits<const N: usize>(actual: &[[f32; N]], expected: &[[f32; N]]) {
     assert_eq!(actual.len(), expected.len(), "{actual:?}");
     for (ray, (hit, wanted)) in actual.iter().zip(expected).enumerate() {
         for (value, target) in hit.iter().zip(wanted) {
@@ -904,16 +909,17 @@ fn objects_dropped_after_the_submission_and_before_the_wait_stay_alive_for_the_d
 }
 
 /// Asserts that `result` failed with the kind `kind` and the operation
-/// `operation`.
+/// `operation`, and returns the error.
 fn assert_refused<T: std::fmt::Debug>(
     result: slang_rhi::Result<T>,
     kind: ErrorKind,
     operation: Operation,
     what: &str,
-) {
+) -> slang_rhi::Error {
     let error = result.expect_err(what);
     assert_eq!(error.kind(), kind, "{what}: {error}");
     assert_eq!(error.operation(), operation, "{what}: {error}");
+    error
 }
 
 #[test]
@@ -1050,6 +1056,7 @@ fn each_refusal_of_a_structure_an_instance_a_build_and_a_copy_has_its_kind_and_o
         .acceleration_structure_sizes(&inputs, BuildFlags::empty())
         .expect("slang-rhi reports the sizes");
     let fits = scratch(&device, needed.build_scratch_size());
+    let second_fits = scratch(&device, needed.build_scratch_size());
     let small_scratch = device
         .create_buffer(&BufferDesc::new(1, BufferUsage::UNORDERED_ACCESS), None)
         .expect("slang-rhi creates the buffer");
@@ -1160,7 +1167,7 @@ fn each_refusal_of_a_structure_an_instance_a_build_and_a_copy_has_its_kind_and_o
         .copy_acceleration_structure(&copy_target, &bottom, CopyMode::Clone)
         .expect("a valid copy records");
     encoder
-        .build_acceleration_structure(&Build::new(&bottom, inputs, &fits))
+        .build_acceleration_structure(&Build::new(&bottom, inputs, &second_fits))
         .expect("a rebuild of a built structure records");
     let second_target = device
         .create_acceleration_structure(

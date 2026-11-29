@@ -36,6 +36,9 @@ pub(crate) enum Pass<'p> {
     /// A render pass, with the record of the textures that its shader objects
     /// bound.
     Render(&'p TextureRecord),
+    /// A ray tracing pass, with the recording of its command encoder, which
+    /// keeps the acceleration structures that its shader objects bind.
+    RayTracing(&'p RefCell<Recording>),
 }
 
 /// The position of a parameter in a shader object.
@@ -512,16 +515,17 @@ fn check_structure_binding(offset: ShaderOffset, range: Option<BindingRange>) ->
     }
 }
 
-/// Returns the recording of the command encoder of a compute pass `pass` on a
-/// device with ray queries, the one pass in which the crate binds an
-/// acceleration structure.
-fn ray_query_recording(pass: Pass<'_>) -> Result<&RefCell<Recording>> {
+/// Returns the recording of the command encoder of `pass` when it is a
+/// compute pass on a device with ray queries or a ray tracing pass, the
+/// passes in which the crate binds an acceleration structure.
+fn structure_recording(pass: Pass<'_>) -> Result<&RefCell<Recording>> {
     let operation = Operation::SetAccelerationStructure;
     match pass {
         Pass::Compute {
             recording,
             ray_queries: true,
-        } => Ok(recording),
+        }
+        | Pass::RayTracing(recording) => Ok(recording),
         Pass::Compute {
             ray_queries: false, ..
         } => Err(Error::unsupported(
@@ -530,7 +534,7 @@ fn ray_query_recording(pass: Pass<'_>) -> Result<&RefCell<Recording>> {
         )),
         Pass::Render(_) => Err(Error::invalid(
             operation,
-            "a shader object of a render pass binds no acceleration structure, because this crate offers ray queries in compute kernels only",
+            "a shader object of a render pass binds no acceleration structure, because this crate offers ray tracing in compute kernels and ray tracing passes only",
         )),
     }
 }
@@ -574,16 +578,17 @@ fn sampler_binding(sampler: NonNull<ISampler>) -> Binding {
     }
 }
 
-/// A shader object of a bound compute or render pipeline, which holds the
-/// values of the parameters of its program.
+/// A shader object of a bound compute, render, or ray tracing pipeline, which
+/// holds the values of the parameters of its program.
 ///
-/// [`ComputePass::bind_pipeline`](crate::ComputePass::bind_pipeline) and
-/// [`RenderPass::bind_pipeline`](crate::RenderPass::bind_pipeline) return
-/// the root shader object, which holds the global parameters of the program,
-/// [`ShaderObject::entry_point`] returns the shader object of one entry
-/// point, which holds its `uniform` parameters, and [`ShaderObject::object`]
-/// returns the shader object of a `ConstantBuffer`, a `cbuffer`, or a
-/// `ParameterBlock` parameter, which holds its fields. A shader object borrows
+/// [`ComputePass::bind_pipeline`](crate::ComputePass::bind_pipeline),
+/// [`RenderPass::bind_pipeline`](crate::RenderPass::bind_pipeline), and
+/// [`RayTracingPass::bind_pipeline`](crate::RayTracingPass::bind_pipeline)
+/// return the root shader object, which holds the global parameters of the
+/// program, [`ShaderObject::entry_point`] returns the shader object of one
+/// entry point, which holds its `uniform` parameters, and
+/// [`ShaderObject::object`] returns the shader object of a `ConstantBuffer`,
+/// a `cbuffer`, or a `ParameterBlock` parameter, which holds its fields. A shader object borrows
 /// the pass, or the object, that it came from, so it cannot outlive them, and
 /// a pass cannot dispatch or bind another pipeline while it lives.
 ///
@@ -863,7 +868,8 @@ impl ShaderObject<'_> {
     }
 
     /// Binds the top-level acceleration structure `structure` at `offset`,
-    /// for the ray queries of a compute kernel.
+    /// for the ray queries of a compute kernel or the rays of a ray tracing
+    /// pass.
     ///
     /// The parameter is an acceleration structure, such as a
     /// `RaytracingAccelerationStructure`. The structure is top-level, and a
@@ -889,10 +895,10 @@ impl ShaderObject<'_> {
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the object belongs to a render
-    /// pass, because the crate offers ray queries in compute kernels only,
-    /// when the structure belongs to another device, is bottom-level, is not
-    /// built, or is written by this command encoder or names a structure that
-    /// it writes, when the parameter has no binding range or is a structure of
+    /// pass, because the crate offers ray tracing in compute kernels and ray
+    /// tracing passes only, when the structure belongs to another device, is
+    /// bottom-level, is not built, or is written by this command encoder or
+    /// names a structure that it writes, when the parameter has no binding range or is a structure of
     /// several resources, when the object has no binding range at the binding
     /// range index of `offset` or that range has no binding at its array
     /// index, or when the range does not take an acceleration structure.
@@ -909,7 +915,7 @@ impl ShaderObject<'_> {
         structure: &AccelerationStructure,
     ) -> Result<()> {
         let operation = Operation::SetAccelerationStructure;
-        let recording = ray_query_recording(self.pass)?;
+        let recording = structure_recording(self.pass)?;
         structure.check_bindable(self.device, &recording.borrow())?;
         let range = self
             .element_layout(operation)?
@@ -1296,8 +1302,8 @@ mod tests {
     use super::{
         BindingRange, BoundTexture, Pass, RangeKind, ShaderObject, ShaderOffset, TextureRecord,
         TextureType, buffer_binding, check_buffer_binding, check_data, check_object,
-        check_sampler_binding, check_structure_binding, check_texture_binding, ray_query_recording,
-        sampler_binding, structure_binding, texture_binding,
+        check_sampler_binding, check_structure_binding, check_texture_binding, sampler_binding,
+        structure_binding, structure_recording, texture_binding,
     };
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained};
@@ -1906,11 +1912,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_compute_pass_on_a_device_with_ray_queries_binds_an_acceleration_structure() {
+    fn only_a_compute_pass_with_ray_queries_or_a_ray_tracing_pass_binds_an_acceleration_structure()
+    {
         let recording = RefCell::default();
-        let found = ray_query_recording(compute(&recording)).expect("ray queries");
+        let found = structure_recording(compute(&recording)).expect("ray queries");
         assert!(std::ptr::eq(found, &raw const recording));
-        let error = ray_query_recording(Pass::Compute {
+        let found = structure_recording(Pass::RayTracing(&recording)).expect("a ray tracing pass");
+        assert!(std::ptr::eq(found, &raw const recording));
+        let error = structure_recording(Pass::Compute {
             recording: &recording,
             ray_queries: false,
         })
@@ -1918,7 +1927,7 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Unsupported);
         assert_eq!(error.operation(), Operation::SetAccelerationStructure);
         let record = TextureRecord::default();
-        let error = ray_query_recording(Pass::Render(&record)).expect_err("a render pass");
+        let error = structure_recording(Pass::Render(&record)).expect_err("a render pass");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(error.operation(), Operation::SetAccelerationStructure);
     }
