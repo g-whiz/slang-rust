@@ -1,16 +1,15 @@
 use std::rc::Rc;
 
 use slang_compiler::{Component, EntryPoint};
-use slang_rhi::{CompileSession, ComputePipeline, ShaderObject, ShaderProgram};
+use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, ShaderProgram};
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use crate::call::{Argument, CallArgument, Plan, Source};
+use crate::call::{Argument, CallArgument, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Binding, KernelLayout, Place, Resource, UniformBlock, Usage};
 
 const LOAD: &str = "load a Slang module";
-const CALL: &str = "call a kernel";
 
 /// The shader program and compute pipeline of slang-rhi of a
 /// [`crate::Kernel`].
@@ -49,6 +48,48 @@ impl From<slang_rhi::Error> for Failure {
     fn from(error: slang_rhi::Error) -> Self {
         Self::Rhi(error)
     }
+}
+
+impl Failure {
+    /// Returns the error of the work of `subject` for this failure.
+    pub(super) fn into_error(self, subject: Subject<'_>) -> Error {
+        match self {
+            Self::Missing(path) => mismatch(
+                subject,
+                &format!("slang-rhi finds no parameter at the path `{path}`"),
+            ),
+            Self::Mismatch(text) => mismatch(subject, &text),
+            Self::Rhi(error) => rejected(subject, error),
+        }
+    }
+}
+
+/// Splits the outcome of [`write`] into an error of slang-rhi, which ends the
+/// pass with that error, and any other failure, which the work reports as
+/// its own error after the pass ends.
+pub(super) fn split(
+    written: std::result::Result<(), Failure>,
+) -> std::result::Result<Option<Failure>, slang_rhi::Error> {
+    match written {
+        Ok(()) => Ok(None),
+        Err(Failure::Rhi(error)) => Err(error),
+        Err(failure) => Ok(Some(failure)),
+    }
+}
+
+/// Returns the error of the work of `subject` for an error of slang-rhi.
+pub(super) fn rejected(subject: Subject<'_>, error: slang_rhi::Error) -> Error {
+    from_rhi(subject.operation(), Call::Other, error).with_detail(format!(
+        "slang-rhi rejected the {} of {subject}",
+        subject.request()
+    ))
+}
+
+/// Returns the error of kind [`ErrorKind::Backend`] of the work of `subject`
+/// for a difference, which `text` describes, between what the work holds
+/// and what slang-rhi holds.
+pub(super) fn mismatch(subject: Subject<'_>, text: &str) -> Error {
+    Error::new(ErrorKind::Backend, subject.operation()).with_detail(format!("{text}, of {subject}"))
 }
 
 impl Kernel {
@@ -111,15 +152,8 @@ impl Kernel {
         arguments: &[(&str, CallArgument<'_>)],
         groups: [u32; 3],
     ) -> Result<()> {
-        let name = layout.name.as_str();
-        let rejected = |error| {
-            from_rhi(CALL, Call::Other, error).with_detail(format!(
-                "slang-rhi rejected the dispatch of the kernel `{name}`"
-            ))
-        };
-        let mut encoder = device.queue().encoder().map_err(rejected)?;
-        let unwritten = encoder
-            .compute_pass(|pass| {
+        submit_work(device, Subject::Kernel(&layout.name), |encoder| {
+            encoder.compute_pass(|pass| {
                 let mut root = pass.bind_pipeline(&self.objects.pipeline)?;
                 let written = write(
                     &mut root,
@@ -129,29 +163,36 @@ impl Kernel {
                     arguments,
                     layout.immediates.as_ref(),
                 );
-                match written {
-                    Ok(()) => {}
-                    Err(Failure::Rhi(error)) => return Err(error),
-                    Err(failure) => return Ok(Some(failure)),
+                if let Some(failure) = split(written)? {
+                    return Ok(Some(failure));
                 }
                 drop(root);
                 pass.dispatch(groups)?;
                 Ok(None)
             })
-            .map_err(rejected)?;
-        if let Some(failure) = unwritten {
-            let detail = match failure {
-                Failure::Missing(path) => format!(
-                    "slang-rhi finds no parameter at the path `{path}` of the kernel `{name}`"
-                ),
-                Failure::Mismatch(text) => format!("{text}, of the kernel `{name}`"),
-                Failure::Rhi(error) => return Err(rejected(error)),
-            };
-            return Err(Error::new(ErrorKind::Backend, CALL).with_detail(detail));
-        }
-        let commands = encoder.finish().map_err(rejected)?;
-        device.queue().submit([commands]).map_err(rejected)
+        })
     }
+}
+
+/// Records the work of `subject` with `record` in a command encoder of the
+/// queue of `device` and submits it.
+///
+/// `record` records one pass and returns the failure of the writer of a call
+/// that the pass met, if any. Such a failure ends the work without a
+/// submission as an error of `subject`, and so does every error of
+/// slang-rhi.
+pub(super) fn submit_work(
+    device: &Device,
+    subject: Subject<'_>,
+    record: impl FnOnce(&mut CommandEncoder) -> std::result::Result<Option<Failure>, slang_rhi::Error>,
+) -> Result<()> {
+    let rejected = |error| rejected(subject, error);
+    let mut encoder = device.queue().encoder().map_err(rejected)?;
+    if let Some(failure) = record(&mut encoder).map_err(rejected)? {
+        return Err(failure.into_error(subject));
+    }
+    let commands = encoder.finish().map_err(rejected)?;
+    device.queue().submit([commands]).map_err(rejected)
 }
 
 /// Refuses a kernel of `layout`, whose bindings sit at `places`, that uses a

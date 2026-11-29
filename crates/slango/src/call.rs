@@ -18,6 +18,7 @@ use crate::texture::{Texture, TextureFormat};
 
 const CALL: &str = "call a kernel";
 const DRAW: &str = "draw with a render pipeline";
+const TRACE: &str = "trace rays with a ray tracing pipeline";
 
 /// One call of a [`Kernel`], which collects the arguments of the kernel and
 /// then runs it on the GPU.
@@ -531,11 +532,13 @@ pub(crate) fn check_workgroups(kernel: &str, groups: [u32; 3], limits: [u32; 3])
 }
 
 /// What a check of arguments belongs to, which every error of the check
-/// names: a kernel by its name, or a render pipeline by its two entry points.
+/// names: a kernel by its name, a render pipeline by its two entry points, or
+/// a ray tracing pipeline by the ray generation entry point of a trace.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Subject<'s> {
     Kernel(&'s str),
     Pipeline { vertex: &'s str, fragment: &'s str },
+    RayTracing(&'s str),
 }
 
 impl Subject<'_> {
@@ -543,6 +546,7 @@ impl Subject<'_> {
         match self {
             Self::Kernel(_) => CALL,
             Self::Pipeline { .. } => DRAW,
+            Self::RayTracing(_) => TRACE,
         }
     }
 
@@ -551,6 +555,7 @@ impl Subject<'_> {
         match self {
             Self::Kernel(_) => "call",
             Self::Pipeline { .. } => "draw",
+            Self::RayTracing(_) => "trace",
         }
     }
 
@@ -560,6 +565,7 @@ impl Subject<'_> {
         match self {
             Self::Kernel(_) => "a kernel",
             Self::Pipeline { .. } => "a render pipeline",
+            Self::RayTracing(_) => "a ray tracing pipeline",
         }
     }
 
@@ -575,6 +581,9 @@ impl fmt::Display for Subject<'_> {
             Self::Kernel(name) => write!(f, "the kernel `{name}`"),
             Self::Pipeline { vertex, fragment } => {
                 write!(f, "the render pipeline of `{vertex}` and `{fragment}`")
+            }
+            Self::RayTracing(ray_generation) => {
+                write!(f, "the ray tracing pipeline traced from `{ray_generation}`")
             }
         }
     }

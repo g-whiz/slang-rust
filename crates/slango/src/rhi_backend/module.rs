@@ -11,7 +11,10 @@ use super::render::no_semantic_problem;
 use super::varying::{self, LoadSource};
 use crate::__private::EmbeddedSource;
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, KernelLayout, Place, Rejection, RenderStage, Semantic, Source};
+use crate::layout::{
+    self, CompiledRayTracing, KernelLayout, Place, RayTracingEntry, RayTracingStage, Rejection,
+    RenderStage, Semantic, Source,
+};
 use crate::module::{Loaded, RejectedKernel};
 
 const LOAD: &str = "load a Slang module";
@@ -32,8 +35,9 @@ pub struct Embedded<'a> {
 
 /// The Slang objects of one load of a [`crate::Module`]: the compile
 /// session of the load, the modules that it loaded before the module, the
-/// module that it compiled, and its vertex and fragment entry points, from
-/// which a render pipeline is created after the load.
+/// module that it compiled, its vertex and fragment entry points, from
+/// which a render pipeline is created after the load, and its entry points
+/// of ray tracing stages, from which a ray tracing pipeline is created.
 #[derive(Clone)]
 pub(crate) struct Module {
     objects: Rc<Objects>,
@@ -43,7 +47,20 @@ struct Objects {
     module: slang_compiler::Module,
     _imports: Vec<slang_compiler::Module>,
     render: Vec<RenderEntryPoint>,
+    ray_tracing: Vec<RayTracingEntryPoint>,
     session: CompileSession,
+}
+
+/// An entry point of a ray tracing stage of a loaded module whose record is
+/// usable, with the facts that a ray tracing pipeline needs beside the
+/// record.
+pub(super) struct RayTracingEntryPoint {
+    pub(super) name: String,
+    pub(super) stage: RayTracingStage,
+    pub(super) entry_point: EntryPoint,
+    /// The place of each binding of the record, in the order of its
+    /// bindings.
+    pub(super) places: Vec<Place>,
 }
 
 /// A vertex or fragment entry point of a loaded module whose record is
@@ -145,6 +162,7 @@ impl Module {
             .map_err(Error::compile)?
             .into_value();
         let mut facts = Vec::new();
+        let mut walked = Vec::new();
         let (kernels, mut records) = layout::walk_program(
             &program,
             target,
@@ -159,6 +177,7 @@ impl Module {
                 }
                 record
             },
+            Some(&mut walked),
         )?;
         if device.info().device_type() == DeviceType::D3d12 {
             varying::use_spirv_usage(device.global_session(), "__D3D12__", load, &mut records);
@@ -166,20 +185,16 @@ impl Module {
         let render = facts
             .into_iter()
             .map(|(index, name, stage, places, semantics)| {
-                let entry_point = entry_points.get(index).cloned().ok_or_else(|| {
-                    Error::new(ErrorKind::Compile, LOAD).with_detail(format!(
-                        "Slang reports the entry point `{name}` at a position past the entry points of the module"
-                    ))
-                })?;
                 Ok(RenderEntryPoint {
+                    entry_point: entry_point_at(&entry_points, index, &name)?,
                     name,
                     stage,
-                    entry_point,
                     places,
                     semantics,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let (traced, ray_tracing) = ray_tracing_entry_points(&entry_points, walked)?;
         let mut created = Vec::new();
         let mut rejected = Vec::new();
         for (index, snapshot, places) in kernels {
@@ -206,12 +221,14 @@ impl Module {
                     module,
                     _imports: imports,
                     render,
+                    ray_tracing: traced,
                     session: compile,
                 }),
             },
             kernels: created,
             rejected,
             render: records,
+            ray_tracing,
         })
     }
 }
@@ -226,6 +243,19 @@ impl Module {
     ) -> Option<&RenderEntryPoint> {
         self.objects
             .render
+            .iter()
+            .find(|entry| entry.stage == stage && entry.name == name)
+    }
+
+    /// Returns the usable entry point of the ray tracing stage `stage` named
+    /// `name`.
+    pub(super) fn ray_tracing_entry_point(
+        &self,
+        name: &str,
+        stage: RayTracingStage,
+    ) -> Option<&RayTracingEntryPoint> {
+        self.objects
+            .ray_tracing
             .iter()
             .find(|entry| entry.stage == stage && entry.name == name)
     }
@@ -256,6 +286,39 @@ fn ray_query_rejection(device: &Device, layout: &KernelLayout) -> Option<Rejecti
         ),
         source: None,
     })
+}
+
+/// Returns the entry point at `index` of `entry_points`, the entry points of
+/// a module, whose name is `name`.
+fn entry_point_at(entry_points: &[EntryPoint], index: usize, name: &str) -> Result<EntryPoint> {
+    entry_points.get(index).cloned().ok_or_else(|| {
+        Error::new(ErrorKind::Compile, LOAD).with_detail(format!(
+            "Slang reports the entry point `{name}` at a position past the entry points of the module"
+        ))
+    })
+}
+
+/// Returns, from the walk of the entry points of ray tracing stages of a
+/// module whose entry points are `entry_points`, the entry point of each
+/// usable record, which a ray tracing pipeline composes, and every record.
+fn ray_tracing_entry_points(
+    entry_points: &[EntryPoint],
+    walked: Vec<RayTracingEntry>,
+) -> Result<(Vec<RayTracingEntryPoint>, Vec<CompiledRayTracing>)> {
+    let mut usable = Vec::new();
+    let mut records = Vec::with_capacity(walked.len());
+    for (index, record, places) in walked {
+        if record.usable.is_ok() {
+            usable.push(RayTracingEntryPoint {
+                entry_point: entry_point_at(entry_points, index, &record.name)?,
+                name: record.name.clone(),
+                stage: record.stage,
+                places,
+            });
+        }
+        records.push(record);
+    }
+    Ok((usable, records))
 }
 
 /// Creates a Slang session for one load on `device` with the search paths.

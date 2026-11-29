@@ -77,7 +77,7 @@ impl Device {
     }
 }
 
-fn unsupported(operation: &'static str) -> Error {
+pub(super) fn unsupported(operation: &'static str) -> Error {
     Error::new(ErrorKind::Unsupported, operation).with_detail(
         "ray tracing needs the feature `rhi` of slango, and this build has the feature `wgpu`"
             .to_owned(),

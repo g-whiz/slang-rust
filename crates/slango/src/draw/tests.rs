@@ -21,7 +21,7 @@ fn binding(path: &str, index: u32, visibility: Stages, resource: Resource) -> Pi
             path: path.to_owned(),
             set: 0,
             index,
-            usage: if visibility.is_empty() {
+            usage: if visibility == Stages::default() {
                 Usage::Unused
             } else {
                 Usage::Used
@@ -105,7 +105,7 @@ fn snapshot(depth_format: Option<TextureFormat>) -> PipelineSnapshot {
             binding(
                 "unused",
                 3,
-                Stages::NONE,
+                Stages::default(),
                 Resource::StorageBuffer {
                     access: Access::ReadOnly,
                     stride: 4,
@@ -934,7 +934,7 @@ fn case_with_storage() -> Case {
     for (path, index, visibility, access) in [
         ("samples", 4, Stages::FRAGMENT, Access::ReadOnly),
         ("results", 5, Stages::FRAGMENT, Access::ReadWrite),
-        ("spare", 6, Stages::NONE, Access::ReadWrite),
+        ("spare", 6, Stages::default(), Access::ReadWrite),
     ] {
         case.snapshot
             .bindings

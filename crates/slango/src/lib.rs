@@ -395,9 +395,11 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   beside it, avoids the failure.
 //! - Ray tracing needs the backend `rhi`, and there a device that offers it,
 //!   as [`Device::ray_tracing_support`] reports. On the backend `wgpu`, every
-//!   build of a [`Blas`] fails with [`ErrorKind::Unsupported`], and so does
-//!   [`Module::kernel`] for a kernel that uses an acceleration structure,
-//!   while the other kernels of its module load. A render pipeline whose
+//!   build of a [`Blas`] or of a [`RayTracingPipeline`] fails with
+//!   [`ErrorKind::Unsupported`], and so does [`Module::kernel`] for a kernel
+//!   that uses an acceleration structure, while the other kernels of its
+//!   module load. The load ignores the entry points of ray tracing stages
+//!   there. A render pipeline whose
 //!   entry points use an acceleration structure fails on both backends with
 //!   [`ErrorKind::UnsupportedParameter`].
 //! - A message about a texture that cannot be sampled, drawn into, or read
@@ -485,8 +487,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! needs no change of its code. A program that moves to the backend `rhi`
 //! also meets the differences of [Choosing a backend](#choosing-a-backend).
 //!
-//! Version 0.2 also adds ray tracing, through [`Blas`], [`Tlas`], and
-//! [`Call::tlas`]. One behaviour changes for a module with
+//! Version 0.2 also adds ray tracing, through [`Blas`], [`Tlas`],
+//! [`Call::tlas`], and [`Module::ray_tracing_pipeline`]. One behaviour
+//! changes for a module with
 //! a kernel that uses a `RaytracingAccelerationStructure`, whose load failed
 //! with [`ErrorKind::UnsupportedParameter`] before:
 //!
@@ -646,6 +649,11 @@ mod module;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod ray_tracing;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod render;
 #[cfg(all(feature = "rhi", not(feature = "wgpu")))]
 mod rhi_backend;
@@ -717,6 +725,11 @@ pub use marshal::{Element, Value, VertexElement};
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use module::Module;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use ray_tracing::{HitGroup, RayTracingPipeline, RayTracingPipelineBuilder, Trace};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

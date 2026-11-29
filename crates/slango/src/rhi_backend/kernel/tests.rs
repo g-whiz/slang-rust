@@ -1,4 +1,5 @@
-use super::{check_addressable, segments, top_level_fields};
+use super::{Failure, check_addressable, segments, split, top_level_fields};
+use crate::call::Subject;
 use crate::error::ErrorKind;
 use crate::layout::{
     Access, Binding, ElementType, KernelLayout, Place, PlainValue, Resource, Scalar, Shape,
@@ -155,4 +156,34 @@ fn an_unused_parameter_that_cannot_be_addressed_is_accepted() {
         ),
     ]);
     assert!(check_addressable(&layout, &[IN_STRUCTURE, GLOBAL]).is_ok());
+}
+
+#[test]
+fn a_failure_of_the_writer_other_than_slang_rhi_waits_for_the_end_of_the_pass() {
+    assert!(matches!(split(Ok(())), Ok(None)));
+    assert!(matches!(
+        split(Err(Failure::Missing("scene".to_owned()))),
+        Ok(Some(Failure::Missing(path))) if path == "scene"
+    ));
+    assert!(matches!(
+        split(Err(Failure::Mismatch("too short".to_owned()))),
+        Ok(Some(Failure::Mismatch(text))) if text == "too short"
+    ));
+}
+
+#[test]
+fn a_failure_of_the_writer_is_a_backend_error_of_its_subject() {
+    let subject = Subject::RayTracing("rayGen");
+    let missing = Failure::Missing("scene".to_owned()).into_error(subject);
+    assert_eq!(missing.kind(), ErrorKind::Backend);
+    assert_eq!(
+        missing.to_string(),
+        "cannot trace rays with a ray tracing pipeline: slang-rhi finds no parameter at the path `scene`, of the ray tracing pipeline traced from `rayGen`"
+    );
+    let mismatch = Failure::Mismatch("the bytes do not fit".to_owned()).into_error(subject);
+    assert_eq!(mismatch.kind(), ErrorKind::Backend);
+    assert_eq!(
+        mismatch.to_string(),
+        "cannot trace rays with a ray tracing pipeline: the bytes do not fit, of the ray tracing pipeline traced from `rayGen`"
+    );
 }

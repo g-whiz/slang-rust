@@ -236,10 +236,6 @@ pub(crate) struct Stages {
 }
 
 impl Stages {
-    pub(crate) const NONE: Self = Self {
-        vertex: false,
-        fragment: false,
-    };
     pub(crate) const VERTEX: Self = Self {
         vertex: true,
         fragment: false,
@@ -248,10 +244,6 @@ impl Stages {
         vertex: false,
         fragment: true,
     };
-
-    pub(crate) fn is_empty(self) -> bool {
-        self == Self::NONE
-    }
 }
 
 impl BitOr for Stages {
@@ -467,55 +459,79 @@ pub(crate) fn merge_bindings<K: Ord + fmt::Display>(
     keys: BindingKeys<K>,
     names: Names<'_>,
 ) -> Result<(Vec<PipelineBinding>, Vec<K>)> {
-    let mut merged: BTreeMap<K, PipelineBinding> = BTreeMap::new();
-    for (bindings, keys, stage) in [
-        (vertex, keys.vertex, Stages::VERTEX),
-        (fragment, keys.fragment, Stages::FRAGMENT),
-    ] {
+    let merged = merge_keyed(
+        [
+            (vertex, keys.vertex, Stages::VERTEX),
+            (fragment, keys.fragment, Stages::FRAGMENT),
+        ],
+        |problem| names.error(ErrorKind::UnsupportedParameter, &problem),
+    )?;
+    Ok(merged
+        .into_iter()
+        .map(|(binding, visibility, key)| {
+            (
+                PipelineBinding {
+                    binding,
+                    visibility,
+                },
+                key,
+            )
+        })
+        .unzip())
+}
+
+/// Merges the bindings of the entry points of a pipeline, each list with
+/// the key of each of its bindings and the visibility `V` of its entry
+/// point, into one binding for each key, visible to the entry points whose
+/// metadata reports it used, and returns the merged bindings in the order of
+/// their keys, each with its visibility and its key. A merged binding is
+/// used when an entry point uses it.
+///
+/// When two bindings of one key differ in path or resource, the merge fails
+/// with the error that `conflict` makes of the text of the problem.
+pub(crate) fn merge_keyed<'b, K, V>(
+    entries: impl IntoIterator<Item = (&'b [Binding], Vec<K>, V)>,
+    conflict: impl Fn(String) -> Error,
+) -> Result<Vec<(Binding, V, K)>>
+where
+    K: Ord + fmt::Display,
+    V: Copy + Default + PartialEq + BitOrAssign,
+{
+    let mut merged: BTreeMap<K, (Binding, V)> = BTreeMap::new();
+    for (bindings, keys, seen_by) in entries {
         for (binding, key) in bindings.iter().zip(keys) {
             let visibility = if binding.usage == Usage::Used {
-                stage
+                seen_by
             } else {
-                Stages::NONE
+                V::default()
             };
             match merged.get_mut(&key) {
-                Some(existing) => {
-                    if existing.binding.path != binding.path
-                        || existing.binding.resource != binding.resource
-                    {
-                        return Err(names.error(
-                            ErrorKind::UnsupportedParameter,
-                            &format!(
-                                "Slang reports the parameters `{}` and `{}` {key} with different layouts",
-                                existing.binding.path, binding.path
-                            ),
-                        ));
+                Some((existing, existing_visibility)) => {
+                    if existing.path != binding.path || existing.resource != binding.resource {
+                        return Err(conflict(format!(
+                            "Slang reports the parameters `{}` and `{}` {key} with different layouts",
+                            existing.path, binding.path
+                        )));
                     }
-                    existing.visibility |= visibility;
+                    *existing_visibility |= visibility;
                 }
                 None => {
-                    merged.insert(
-                        key,
-                        PipelineBinding {
-                            binding: binding.clone(),
-                            visibility,
-                        },
-                    );
+                    merged.insert(key, (binding.clone(), visibility));
                 }
             }
         }
     }
     Ok(merged
         .into_iter()
-        .map(|(key, mut merged)| {
-            merged.binding.usage = if merged.visibility.is_empty() {
+        .map(|(key, (mut binding, visibility))| {
+            binding.usage = if visibility == V::default() {
                 Usage::Unused
             } else {
                 Usage::Used
             };
-            (merged, key)
+            (binding, visibility, key)
         })
-        .unzip())
+        .collect())
 }
 
 /// Returns the vertex attributes ordered by location, each with its format,

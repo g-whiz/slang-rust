@@ -7,19 +7,23 @@ use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
 use crate::kernel::Kernel;
-use crate::layout::{CompiledRender, KernelLayout, Rejection, Source};
+use crate::layout::{CompiledRayTracing, CompiledRender, KernelLayout, Rejection, Source};
+use crate::ray_tracing::RayTracingPipelineBuilder;
 use crate::render::{RenderPipeline, RenderPipelineOptions};
 
 const READ: &str = "read a Slang file";
 const LOAD: &str = "load a Slang module";
 
 /// One loaded Slang module, with a [`Kernel`] for each of its compute entry
-/// points, and its vertex and fragment entry points.
+/// points, its vertex and fragment entry points, and, with the feature
+/// `rhi`, its entry points of ray tracing stages.
 ///
 /// Load a module with [`Device::load_module`] or
 /// [`Device::load_module_from_source`], then get its kernels by name with
-/// [`Module::kernel`], and create a [`RenderPipeline`] from a vertex and a
-/// fragment entry point with [`Module::render_pipeline`].
+/// [`Module::kernel`], create a [`RenderPipeline`] from a vertex and a
+/// fragment entry point with [`Module::render_pipeline`], and create a
+/// [`RayTracingPipeline`](crate::RayTracingPipeline) with
+/// [`Module::ray_tracing_pipeline`].
 ///
 /// Cloning a module is cheap and returns another handle to the same module.
 /// A module keeps its [`Device`] alive. With the feature `wgpu`, it holds no
@@ -54,6 +58,7 @@ pub struct Module {
     kernels: Arc<[Kernel]>,
     rejected: Arc<[RejectedKernel]>,
     render: Arc<[CompiledRender]>,
+    ray_tracing: Arc<[CompiledRayTracing]>,
     inner: backend::Module,
     thread_bound: PhantomData<*const ()>,
 }
@@ -61,12 +66,14 @@ pub struct Module {
 /// What the backend created on a device for one load of a module: its own
 /// objects of the module, each kernel with its layout snapshot, the kernels
 /// that the backend cannot run, and the records of the vertex and fragment
-/// entry points.
+/// entry points and of the entry points of ray tracing stages, which the
+/// backend wgpu does not record.
 pub(crate) struct Loaded {
     pub(crate) module: backend::Module,
     pub(crate) kernels: Vec<(KernelLayout, backend::Kernel)>,
     pub(crate) rejected: Vec<RejectedKernel>,
     pub(crate) render: Vec<CompiledRender>,
+    pub(crate) ray_tracing: Vec<CompiledRayTracing>,
 }
 
 /// A kernel of a loaded module that the backend or the device cannot run,
@@ -231,6 +238,23 @@ impl Module {
             options,
         )
     }
+
+    /// Starts a ray tracing pipeline of the entry points of ray tracing
+    /// stages of the module, which the returned builder names before it
+    /// creates the pipeline.
+    ///
+    /// With the feature `rhi`, the load records every entry point of the
+    /// stages ray generation, miss, closest-hit, any-hit, intersection, and
+    /// callable. With the feature `wgpu`, the load ignores them, and
+    /// [`RayTracingPipelineBuilder::build`] returns an error of kind
+    /// [`ErrorKind::Unsupported`].
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`RayTracingPipelineBuilder::build`].
+    pub fn ray_tracing_pipeline(&self) -> RayTracingPipelineBuilder<'_> {
+        RayTracingPipelineBuilder::new(&self.device, &self.inner, &self.ray_tracing)
+    }
 }
 
 impl fmt::Debug for Module {
@@ -370,6 +394,7 @@ impl Device {
             kernels,
             rejected,
             render,
+            ray_tracing,
         } = loaded;
         let kernels: Vec<Kernel> = kernels
             .into_iter()
@@ -380,6 +405,7 @@ impl Device {
             kernels: kernels.into(),
             rejected: rejected.into(),
             render: render.into(),
+            ray_tracing: ray_tracing.into(),
             inner: module,
             thread_bound: PhantomData,
         }

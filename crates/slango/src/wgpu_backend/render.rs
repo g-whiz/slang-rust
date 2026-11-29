@@ -9,7 +9,7 @@ use super::texture::to_wgpu;
 use crate::call::Subject;
 use crate::draw::Recording;
 use crate::error::{ErrorKind, Result};
-use crate::layout::{Binding, RenderStage, Scalar, UsableRender};
+use crate::layout::{Binding, RenderStage, Scalar, UsableRender, Usage};
 use crate::render::{
     BindingKeys, Blend, CullMode, Names, PipelineSnapshot, RenderPipelineOptions, SlotKey, Stages,
     StepMode, VertexInput, stage_word,
@@ -75,7 +75,7 @@ impl RenderPipeline {
             let used: Vec<(&Binding, ::wgpu::ShaderStages)> = snapshot
                 .bindings
                 .iter()
-                .filter(|binding| !binding.visibility.is_empty())
+                .filter(|binding| binding.binding.usage == Usage::Used)
                 .map(|binding| (&binding.binding, shader_stages(binding.visibility)))
                 .collect();
             let bind_group_layouts: Vec<::wgpu::BindGroupLayout> = layout_entries(&used)

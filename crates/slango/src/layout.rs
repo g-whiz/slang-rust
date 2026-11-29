@@ -226,6 +226,51 @@ pub(crate) enum RenderStage {
     Fragment,
 }
 
+/// The stage of an entry point of a ray tracing pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RayTracingStage {
+    RayGeneration,
+    Miss,
+    ClosestHit,
+    AnyHit,
+    Intersection,
+    Callable,
+}
+
+impl RayTracingStage {
+    /// Returns the noun of an entry point of the stage, such as "miss
+    /// entry point".
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Self::RayGeneration => "ray generation entry point",
+            Self::Miss => "miss entry point",
+            Self::ClosestHit => "closest-hit entry point",
+            Self::AnyHit => "any-hit entry point",
+            Self::Intersection => "intersection entry point",
+            Self::Callable => "callable entry point",
+        }
+    }
+}
+
+/// One entry point of a ray tracing stage as one compilation yields it: the
+/// bindings of the global parameters that it uses, or the rejection that
+/// makes it unusable.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CompiledRayTracing {
+    pub(crate) name: String,
+    pub(crate) stage: RayTracingStage,
+    pub(crate) usable: std::result::Result<RayTracingLayout, Rejection>,
+}
+
+/// The layout snapshot of an entry point of a ray tracing stage: the
+/// bindings of the global parameters, ordered by set and binding, each with
+/// the usage of this entry point. The entry point has no parameters of its
+/// own that a program sets, because the walk rejects them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RayTracingLayout {
+    pub(crate) bindings: Vec<Binding>,
+}
+
 /// The layout snapshot of one vertex or fragment entry point, the owned facts
 /// from which a render pipeline builds its layouts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -441,6 +486,7 @@ enum Role {
     Kernel,
     Vertex,
     Fragment,
+    RayTracing(RayTracingStage),
 }
 
 impl Role {
@@ -449,6 +495,7 @@ impl Role {
             Self::Kernel => "kernel",
             Self::Vertex => "vertex entry point",
             Self::Fragment => "fragment entry point",
+            Self::RayTracing(stage) => stage.noun(),
         }
     }
 }
@@ -476,6 +523,7 @@ pub(crate) fn compile(source: &Source<'_>) -> Result<Compilation> {
             Ok(CompiledKernel { layout, spirv })
         },
         |at, name, stage| render_entry(at, name, stage, None, entry_point_spirv).0,
+        None,
     )?;
     Ok(Compilation {
         compiled: Compiled { kernels, render },
@@ -635,6 +683,12 @@ fn role_of(entry_point: EntryPointLayout<'_>) -> Result<Option<Role>> {
         Some(Stage::Compute) => Some(Role::Kernel),
         Some(Stage::Vertex) => Some(Role::Vertex),
         Some(Stage::Fragment) => Some(Role::Fragment),
+        Some(Stage::RayGeneration) => Some(Role::RayTracing(RayTracingStage::RayGeneration)),
+        Some(Stage::Miss) => Some(Role::RayTracing(RayTracingStage::Miss)),
+        Some(Stage::ClosestHit) => Some(Role::RayTracing(RayTracingStage::ClosestHit)),
+        Some(Stage::AnyHit) => Some(Role::RayTracing(RayTracingStage::AnyHit)),
+        Some(Stage::Intersection) => Some(Role::RayTracing(RayTracingStage::Intersection)),
+        Some(Stage::Callable) => Some(Role::RayTracing(RayTracingStage::Callable)),
         _ => None,
     })
 }
@@ -697,6 +751,11 @@ fn kernel_layout(at: &LinkedEntryPoint<'_>, name: String) -> Result<(KernelLayou
 /// its name, and its stage, in the order of the module. `kernel` also gets
 /// the place of each binding of the snapshot, in the order of the bindings.
 ///
+/// With `ray_tracing`, the walk also pushes there the record of each entry
+/// point of a ray tracing stage that [`ray_tracing_entry`] returns, with its
+/// position among the entry points of the program, in the order of the
+/// module. Without it, the walk ignores those entry points.
+///
 /// Every offset, size, and stride of a snapshot is that of the target, and
 /// the usage of each binding is the one that the metadata of the target
 /// reports. The walk generates the code of each kernel for the target, which
@@ -706,6 +765,7 @@ pub(crate) fn walk_program<K, R>(
     target: TargetIndex,
     mut kernel: impl FnMut(&LinkedEntryPoint<'_>, KernelLayout, Vec<Place>) -> Result<K>,
     mut render: impl FnMut(&LinkedEntryPoint<'_>, String, RenderStage) -> R,
+    mut ray_tracing: Option<&mut Vec<RayTracingEntry>>,
 ) -> Result<(Vec<K>, Vec<R>)> {
     let layout = program.layout(target).map_err(Error::compile)?.into_value();
     let mut kernels = Vec::new();
@@ -731,9 +791,60 @@ pub(crate) fn walk_program<K, R>(
             }
             Role::Vertex => records.push(render(&at, name, RenderStage::Vertex)),
             Role::Fragment => records.push(render(&at, name, RenderStage::Fragment)),
+            Role::RayTracing(stage) => {
+                if let Some(traced) = ray_tracing.as_deref_mut() {
+                    traced.push(ray_tracing_entry(&at, name, stage));
+                }
+            }
         }
     }
     Ok((kernels, records))
+}
+
+/// What the walk of an entry point of a ray tracing stage yields: its
+/// position among the entry points of the program, its record, and the
+/// place of each binding of the record, in the order of the bindings, which
+/// is empty when the record holds a rejection.
+pub(crate) type RayTracingEntry = (usize, CompiledRayTracing, Vec<Place>);
+
+/// Returns the walk of the entry point `at` of the ray tracing stage
+/// `stage`, whose name is `name`, with the first failure of its metadata or
+/// its walk as the rejection of its record.
+///
+/// The parameters of the entry point are checked from reflection alone
+/// before the metadata, which generates the code of the entry point for the
+/// target and could fail on a refused parameter first.
+fn ray_tracing_entry(
+    at: &LinkedEntryPoint<'_>,
+    name: String,
+    stage: RayTracingStage,
+) -> RayTracingEntry {
+    let role = Role::RayTracing(stage);
+    let walked = walk(at.layout, at.entry_point, None, &name, role)
+        .and_then(|_| metadata(at))
+        .and_then(|metadata| {
+            walk(at.layout, at.entry_point, Some(&metadata), &name, role)
+                .map(|walk| (walk.bindings, walk.places))
+        });
+    match walked {
+        Ok((bindings, places)) => {
+            let record = CompiledRayTracing {
+                name,
+                stage,
+                usable: Ok(RayTracingLayout { bindings }),
+            };
+            (at.index, record, places)
+        }
+        Err(error) => {
+            let rejection = rejection(&error, role, &name);
+            let record = CompiledRayTracing {
+                name,
+                stage,
+                usable: Err(rejection),
+            };
+            (at.index, record, Vec::new())
+        }
+    }
 }
 
 /// The semantic name and index of a vertex attribute, such as `POSITION`
@@ -908,7 +1019,9 @@ fn walk<'a>(
     if let Some(globals) = layout.global_params_var_layout() {
         walk.variable(globals, "", Position::default(), None)?;
     }
-    if let Some(parameters) = entry_point.var_layout() {
+    if matches!(role, Role::RayTracing(_)) {
+        walk.ray_tracing_parameters(entry_point)?;
+    } else if let Some(parameters) = entry_point.var_layout() {
         walk.in_entry_point = true;
         walk.variable(parameters, "", Position::default(), None)?;
         walk.in_entry_point = false;
@@ -1074,6 +1187,12 @@ impl Walk<'_> {
         path: &str,
         here: Position,
     ) -> Result<()> {
+        if categories(layout)?.contains(&ParameterCategory::ShaderRecord) {
+            return Err(self.unsupported(
+                path,
+                "a buffer of the shader record of a ray tracing pipeline",
+            ));
+        }
         let (Some(container), Some(element)) =
             (layout.container_var_layout(), layout.element_var_layout())
         else {
@@ -1099,6 +1218,11 @@ impl Walk<'_> {
         let is_push_constant = categories(layout)?.contains(&ParameterCategory::PushConstantBuffer)
             || (self.in_entry_point && path.is_empty());
         if is_push_constant {
+            if matches!(self.role, Role::RayTracing(_)) {
+                return Err(
+                    self.unsupported(path, "a push-constant buffer of a ray tracing pipeline")
+                );
+            }
             if self.immediates.is_some() {
                 return Err(self.unsupported(path, "a second block of immediates"));
             }
@@ -1477,6 +1601,38 @@ impl Walk<'_> {
             return Err(self.unsupported(path, &format!("{what} of {value}, above 32 bits")));
         };
         Ok(narrow)
+    }
+
+    /// Checks the parameters of an entry point of a ray tracing stage, which
+    /// may only be the ray payload, the hit attributes, or the callable data
+    /// that the stages pass to each other and no program sets. Any other
+    /// parameter, a `uniform` parameter or one of the shader record, would
+    /// be a local argument of the shader record, which the shader table of
+    /// a pipeline does not write.
+    fn ray_tracing_parameters(&self, entry_point: EntryPointLayout<'_>) -> Result<()> {
+        const PASSED: [ParameterCategory; 3] = [
+            ParameterCategory::RayPayload,
+            ParameterCategory::HitAttributes,
+            ParameterCategory::CallablePayload,
+        ];
+        for parameter in entry_point.parameter_layouts() {
+            let Some(layout) = parameter.type_layout() else {
+                continue;
+            };
+            let categories = categories(layout)?;
+            if categories.iter().all(|category| PASSED.contains(category)) {
+                continue;
+            }
+            let path = name_of(parameter)?;
+            let entry_point = self.entry_point;
+            let noun = self.role.noun();
+            return Err(
+                Error::new(ErrorKind::UnsupportedParameter, LOAD).with_detail(format!(
+                    "the parameter `{path}` of the {noun} `{entry_point}` is a `uniform` parameter of its own, which a ray tracing pipeline of slango does not support, so declare it as a global parameter and set it on the trace"
+                )),
+            );
+        }
+        Ok(())
     }
 
     fn unsupported(&self, path: &str, what: &str) -> Error {

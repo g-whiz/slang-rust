@@ -1,10 +1,13 @@
+use std::fmt::Write as _;
+
 use slang_compiler::{
-    CompilerOptions, Component, EntryPoint, GlobalSession, MatrixLayout, Session, Target,
-    TargetFormat, Toggle,
+    CompilerOptions, Component, EntryPoint, GlobalSession, LinkedProgram, MatrixLayout, Session,
+    Target, TargetFormat, TargetIndex, Toggle,
 };
 
 use super::super::super::{Binding, KernelLayout, Resource, Usage, render_entry, walk_program};
-use super::{kernels, render};
+use super::{kernels, render, render_bindings};
+use crate::ErrorKind;
 
 /// A kernel with every kind of parameter that the walk supports, among them
 /// structures and matrices whose layouts differ between targets, and a
@@ -37,15 +40,20 @@ void run(uint3 id : SV_DispatchThreadID, uniform float bias, uniform float2x3 sh
 }
 "#;
 
-/// Compiles `source` for `target` in a session of the row-major matrix
-/// layout, as slang-rhi creates its sessions, and walks its kernels.
-fn walk_in(target: Target, source: &str) -> Vec<KernelLayout> {
+/// Compiles `source` for `target` in a session of its own, with the matrix
+/// layout `matrix_layout` when given, and links the module with all its
+/// entry points.
+fn link_in(
+    target: Target,
+    source: &str,
+    matrix_layout: Option<MatrixLayout>,
+) -> (LinkedProgram, TargetIndex) {
     let global = GlobalSession::new().expect("a global session");
-    let session = Session::builder(&global)
-        .target(target)
-        .matrix_layout(MatrixLayout::RowMajor)
-        .build()
-        .expect("a session");
+    let mut builder = Session::builder(&global).target(target);
+    if let Some(matrix_layout) = matrix_layout {
+        builder = builder.matrix_layout(matrix_layout);
+    }
+    let session = builder.build().expect("a session");
     let module = session
         .load_module_from_source("targets", "targets.slang", source)
         .expect("the module compiles")
@@ -64,9 +72,21 @@ fn walk_in(target: Target, source: &str) -> Vec<KernelLayout> {
         .link()
         .expect("the link")
         .into_value();
-    let target = session.target_index(0).expect("the target");
-    let (kernels, _) = walk_program(&program, target, |_, layout, _| Ok(layout), |_, _, _| ())
-        .expect("the walk of every kernel");
+    (program, session.target_index(0).expect("the target"))
+}
+
+/// Compiles `source` for `target` in a session of the row-major matrix
+/// layout, as slang-rhi creates its sessions, and walks its kernels.
+fn walk_in(target: Target, source: &str) -> Vec<KernelLayout> {
+    let (program, target) = link_in(target, source, Some(MatrixLayout::RowMajor));
+    let (kernels, _) = walk_program(
+        &program,
+        target,
+        |_, layout, _| Ok(layout),
+        |_, _, _| (),
+        None,
+    )
+    .expect("the walk of every kernel");
     kernels
 }
 
@@ -240,35 +260,13 @@ type Placed = (String, u32, u32, Usage, bool);
 /// sets, bindings, and usage, with whether each sits among the parameters
 /// of the entry point.
 fn render_bindings_in(target: Target, source: &str) -> Vec<(String, Vec<Placed>)> {
-    let global = GlobalSession::new().expect("a global session");
-    let session = Session::builder(&global)
-        .target(target)
-        .build()
-        .expect("a session");
-    let module = session
-        .load_module_from_source("stages", "stages.slang", source)
-        .expect("the module compiles")
-        .into_value();
-    let entry_points = module
-        .entry_points()
-        .expect("the entry points")
-        .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
-        .expect("each entry point");
-    let mut components = vec![Component::Module(&module)];
-    components.extend(entry_points.iter().map(Component::EntryPoint));
-    let program = session
-        .compose(&components)
-        .expect("the composition")
-        .into_value()
-        .link()
-        .expect("the link")
-        .into_value();
-    let target = session.target_index(0).expect("the target");
+    let (program, target) = link_in(target, source, None);
     let (_, records) = walk_program(
         &program,
         target,
         |_, layout, _| Ok(layout),
         |at, name, stage| render_entry(at, name, stage, None, |_, _| Ok(Vec::new())),
+        None,
     )
     .expect("the walk");
     records
@@ -350,6 +348,231 @@ fn dxil_reports_every_binding_of_both_render_stages_at_set_0_binding_0_with_its_
                     placed("shifts", 0, 0, Usage::Used, true),
                 ]
             ),
+        ]
+    );
+}
+
+/// A ray generation, a miss, a closest-hit, an any-hit, an intersection, and
+/// a callable entry point, which pass a ray payload, hit attributes, and
+/// callable data to each other, and use global parameters, among them an
+/// acceleration structure, beside a buffer that none of them uses and a ray
+/// generation entry point with a `uniform` parameter of its own.
+const RAY_TRACING: &str = r#"
+[raypayload]
+struct Payload { float4 value : read(caller) : write(closesthit, miss); };
+struct Attributes { float2 unused; };
+struct CallableData { float value; };
+
+RaytracingAccelerationStructure scene;
+RWStructuredBuffer<float4> results;
+RWStructuredBuffer<float> spare;
+uniform uint mask;
+uniform float bias;
+
+[shader("raygeneration")]
+void rayGen()
+{
+    RayDesc ray = { float3(0.0, 0.0, 0.0), 0.0, float3(0.0, 0.0, 1.0), 100.0 };
+    Payload payload;
+    TraceRay(scene, RAY_FLAG_NONE, mask, 0, 1, 0, ray, payload);
+    results[DispatchRaysIndex().x] = payload.value;
+}
+
+[shader("raygeneration")]
+void withUniform(uniform float scale)
+{
+    results[DispatchRaysIndex().x] = float4(scale, 0.0, 0.0, 0.0);
+}
+
+[shader("miss")]
+void miss(inout Payload payload)
+{
+    CallableData data;
+    data.value = bias;
+    CallShader(0, data);
+    payload.value = float4(data.value, 0.0, 0.0, 0.0);
+}
+
+[shader("callable")]
+void addFive(inout CallableData data) { data.value = data.value + 5.0; }
+
+[shader("closesthit")]
+void hit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    payload.value = float4(attributes.barycentrics, 1.0, 0.0);
+}
+
+[shader("anyhit")]
+void skip(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    IgnoreHit();
+}
+
+[shader("intersection")]
+void box()
+{
+    Attributes attributes;
+    attributes.unused = float2(0.0, 0.0);
+    ReportHit(1.0, 0, attributes);
+}
+"#;
+
+#[test]
+fn an_entry_point_of_a_ray_tracing_stage_records_its_global_bindings_and_skips_what_the_stages_pass()
+ {
+    let (program, target) = link_in(scalar_spirv(), RAY_TRACING, Some(MatrixLayout::RowMajor));
+    let mut walked = Vec::new();
+    let (kernels, records) = walk_program(
+        &program,
+        target,
+        |_, layout, _| Ok(layout),
+        |_, _, _| (),
+        Some(&mut walked),
+    )
+    .expect("the walk");
+    assert!(kernels.is_empty() && records.is_empty());
+    let mut out = String::new();
+    for (index, record, places) in walked {
+        writeln!(out, "{index} {:?} `{}`", record.stage, record.name).expect("writing to a string");
+        match record.usable {
+            Ok(layout) => {
+                assert_eq!(places.len(), layout.bindings.len());
+                assert!(places.iter().all(|place| !place.in_entry_point));
+                render_bindings(&mut out, &layout.bindings, None);
+            }
+            Err(rejection) => {
+                writeln!(out, "  rejected {:?}: {}", rejection.kind, rejection.detail)
+                    .expect("writing to a string");
+            }
+        }
+    }
+    insta::assert_snapshot!("ray_tracing_scalar_spirv", out);
+}
+
+/// Walks the one ray generation entry point `rayGen` of `source` and returns
+/// the rejection of its record, after it checks that the record holds one
+/// and no place.
+fn rejection_of_ray_generation(source: &str) -> (ErrorKind, String) {
+    let (program, target) = link_in(scalar_spirv(), source, Some(MatrixLayout::RowMajor));
+    let mut walked = Vec::new();
+    walk_program(
+        &program,
+        target,
+        |_, layout, _| Ok(layout),
+        |_, _, _| (),
+        Some(&mut walked),
+    )
+    .expect("the walk");
+    let [(_, record, places)] = walked.as_slice() else {
+        panic!("one entry point of a ray tracing stage in {walked:?}");
+    };
+    assert_eq!(places.len(), 0, "{places:?}");
+    let rejection = record
+        .usable
+        .as_ref()
+        .expect_err("the record is a rejection");
+    (rejection.kind, rejection.detail.clone())
+}
+
+#[test]
+fn a_buffer_of_the_shader_record_makes_the_record_of_its_entry_point_a_rejection() {
+    let rejection = rejection_of_ray_generation(
+        r#"
+[[vk::shader_record]]
+cbuffer Record { float gain; };
+RWStructuredBuffer<float> results;
+
+[shader("raygeneration")]
+void rayGen() { results[DispatchRaysIndex().x] = gain; }
+"#,
+    );
+    assert_eq!(
+        rejection,
+        (
+            ErrorKind::UnsupportedParameter,
+            "the parameter `Record` of the ray generation entry point `rayGen` is a buffer of the shader record of a ray tracing pipeline, which slango does not support".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_push_constant_buffer_makes_the_record_of_its_entry_point_a_rejection() {
+    let rejection = rejection_of_ray_generation(
+        r#"
+struct Push { float gain; };
+[[vk::push_constant]]
+ConstantBuffer<Push> push;
+RWStructuredBuffer<float> results;
+
+[shader("raygeneration")]
+void rayGen() { results[DispatchRaysIndex().x] = push.gain; }
+"#,
+    );
+    assert_eq!(
+        rejection,
+        (
+            ErrorKind::UnsupportedParameter,
+            "the parameter `push` of the ray generation entry point `rayGen` is a push-constant buffer of a ray tracing pipeline, which slango does not support".to_owned()
+        )
+    );
+}
+
+#[test]
+fn one_name_of_two_ray_tracing_stages_gives_a_record_for_each_stage() {
+    let (program, target) = link_in(
+        scalar_spirv(),
+        r#"
+[raypayload]
+struct Payload { float4 value : read(caller) : write(closesthit, miss); };
+RaytracingAccelerationStructure scene;
+RWStructuredBuffer<float4> results;
+
+[shader("raygeneration")]
+void rayGen()
+{
+    RayDesc ray = { float3(0.0, 0.0, 0.0), 0.0, float3(0.0, 0.0, 1.0), 100.0 };
+    Payload payload;
+    TraceRay(scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, payload);
+    results[DispatchRaysIndex().x] = payload.value;
+}
+
+[shader("miss")]
+void shade(inout Payload payload) { payload.value = float4(1.0, 0.0, 0.0, 0.0); }
+
+[shader("closesthit")]
+void shade(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    payload.value = float4(2.0, 0.0, 0.0, 0.0);
+}
+"#,
+        Some(MatrixLayout::RowMajor),
+    );
+    let mut walked = Vec::new();
+    walk_program(
+        &program,
+        target,
+        |_, layout, _| Ok(layout),
+        |_, _, _| (),
+        Some(&mut walked),
+    )
+    .expect("the walk");
+    let keys: Vec<String> = walked
+        .iter()
+        .map(|(_, record, _)| {
+            format!(
+                "{:?} {} {}",
+                record.stage,
+                record.name,
+                record.usable.is_ok()
+            )
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "RayGeneration rayGen true",
+            "Miss shade true",
+            "ClosestHit shade true"
         ]
     );
 }

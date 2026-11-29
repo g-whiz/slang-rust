@@ -47,6 +47,7 @@ const REQUIRE_RAY_TRACING: &str = "SLANG_RUST_REQUIRE_RAY_TRACING";
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum RayTracingFeature {
     AccelerationStructures,
+    Pipelines,
     RayQueries,
 }
 
@@ -55,6 +56,7 @@ impl RayTracingFeature {
     fn offered_by(self, support: slango::RayTracingSupport) -> bool {
         match self {
             Self::AccelerationStructures => support.acceleration_structures(),
+            Self::Pipelines => support.pipelines(),
             Self::RayQueries => support.ray_queries(),
         }
     }
@@ -62,6 +64,7 @@ impl RayTracingFeature {
     fn name(self) -> &'static str {
         match self {
             Self::AccelerationStructures => "acceleration structures",
+            Self::Pipelines => "ray tracing pipelines",
             Self::RayQueries => "ray queries",
         }
     }

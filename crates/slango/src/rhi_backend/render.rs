@@ -10,7 +10,7 @@ use slang_rhi::{
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use super::kernel::{Failure, Scope, unaddressable, write};
+use super::kernel::{Scope, mismatch, rejected, split, submit_work, unaddressable, write};
 use super::module::{Module, RenderEntryPoint};
 use super::texture::to_rhi;
 use crate::backend;
@@ -57,7 +57,9 @@ enum StreamBuffer {
 }
 
 /// The key by which the bindings of the two entry points of a render
-/// pipeline merge: the parameter path and whether the binding sits among the
+/// pipeline, or of the entry points of a ray tracing pipeline, whose
+/// bindings are all global, merge: the parameter path and whether the
+/// binding sits among the
 /// global parameters or among those of one entry point, which identify the
 /// binding on every target, also on DXIL, which reports the set 0 and the
 /// binding 0 for every binding. The shader objects of slang-rhi address each
@@ -81,6 +83,15 @@ impl BindingKey {
         Self {
             slot: SlotKey::of(binding),
             scope: place.in_entry_point.then_some(stage),
+            path: binding.path.clone(),
+        }
+    }
+
+    /// Returns the key of `binding`, a binding among the global parameters.
+    pub(super) fn global(binding: &Binding) -> Self {
+        Self {
+            slot: SlotKey::of(binding),
+            scope: None,
             path: binding.path.clone(),
         }
     }
@@ -194,16 +205,8 @@ impl RenderPipeline {
         subject: Subject<'_>,
         recording: &Recording<'_, '_>,
     ) -> Result<()> {
-        let rejected = |error| {
-            from_rhi(subject.operation(), Call::Other, error).with_detail(format!(
-                "slang-rhi rejected the {} of {subject}",
-                subject.request()
-            ))
-        };
-        let mismatch = |text: String| {
-            Error::new(ErrorKind::Backend, subject.operation())
-                .with_detail(format!("{text}, of {subject}"))
-        };
+        let rejected = |error| rejected(subject, error);
+        let mismatch = |text: String| mismatch(subject, &text);
         let Recording {
             label: _label,
             bindings,
@@ -246,9 +249,8 @@ impl RenderPipeline {
             })?),
             None => None,
         };
-        let mut encoder = device.queue().encoder().map_err(rejected)?;
-        let unwritten = encoder
-            .render_pass(&pass, |pass| {
+        submit_work(device, subject, |encoder| {
+            encoder.render_pass(&pass, |pass| {
                 let mut root = pass.bind_pipeline(&self.objects.pipeline)?;
                 let written = write(
                     &mut root,
@@ -258,10 +260,8 @@ impl RenderPipeline {
                     arguments,
                     None,
                 );
-                match written {
-                    Ok(()) => {}
-                    Err(Failure::Rhi(error)) => return Err(error),
-                    Err(failure) => return Ok(Some(failure)),
+                if let Some(failure) = split(written)? {
+                    return Ok(Some(failure));
                 }
                 drop(root);
                 if !buffers.is_empty() {
@@ -276,18 +276,7 @@ impl RenderPipeline {
                 }
                 Ok(None)
             })
-            .map_err(rejected)?;
-        if let Some(failure) = unwritten {
-            return Err(match failure {
-                Failure::Missing(path) => {
-                    mismatch(format!("slang-rhi finds no parameter at the path `{path}`"))
-                }
-                Failure::Mismatch(text) => mismatch(text),
-                Failure::Rhi(error) => rejected(error),
-            });
-        }
-        let commands = encoder.finish().map_err(rejected)?;
-        device.queue().submit([commands]).map_err(rejected)
+        })
     }
 }
 

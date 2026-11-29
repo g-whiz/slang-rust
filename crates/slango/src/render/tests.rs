@@ -435,7 +435,7 @@ fn a_binding_is_visible_to_exactly_the_stages_that_use_it() {
             ),
             merged(
                 binding(0, 3, Usage::Unused, Resource::Sampler),
-                Stages::NONE
+                Stages::default()
             ),
         ]
     );
@@ -459,7 +459,7 @@ fn bindings_of_one_stage_only_are_merged_in_the_order_of_sets_and_bindings() {
             merged(binding(1, 0, Usage::Used, uniform(16)), Stages::VERTEX),
             merged(
                 binding(2, 0, Usage::Unused, Resource::SampledTexture),
-                Stages::NONE
+                Stages::default()
             ),
         ]
     );

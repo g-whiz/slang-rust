@@ -8,6 +8,9 @@ use slango::{AdapterSelection, BlasGeometry, BlasOptions, ErrorKind, RenderPipel
 use crate::common::{RayTracingFeature, kernel, ray_tracing_device, rhi_device_info};
 use crate::common::{device_with, load};
 
+#[cfg(feature = "rhi")]
+mod pipeline;
+
 /// A kernel that traces one ray along the z axis from each origin of
 /// `origins` against `scene` with the mask `mask`, commits every box that a
 /// ray enters at the distance 1, and writes the distance of each hit, or -1
@@ -657,4 +660,41 @@ fn the_backend_wgpu_refuses_a_kernel_that_uses_an_acceleration_structure_and_kee
         .dispatch([1, 1, 1])
         .expect("the other kernel runs");
     assert_eq!(values.read().expect("the values"), [7.0]);
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn the_backend_wgpu_refuses_a_ray_tracing_pipeline_after_the_checks_of_its_lists() {
+    let module = load(
+        &device_with(AdapterSelection::Default),
+        r#"
+RWStructuredBuffer<float> values;
+
+[shader("raygeneration")]
+void rayGen() { values[DispatchRaysIndex().x] = 1.0; }
+"#,
+    );
+    assert_eq!(
+        refused(
+            module
+                .ray_tracing_pipeline()
+                .ray_generation("rayGen")
+                .max_payload_size(4)
+                .build(),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot create a ray tracing pipeline: the builder states no size of hit attributes, so call `max_attribute_size`"
+    );
+    assert_eq!(
+        refused(
+            module
+                .ray_tracing_pipeline()
+                .ray_generation("rayGen")
+                .max_payload_size(4)
+                .max_attribute_size(8)
+                .build(),
+            ErrorKind::Unsupported
+        ),
+        "cannot create a ray tracing pipeline: ray tracing needs the feature `rhi` of slango, and this build has the feature `wgpu`"
+    );
 }

@@ -111,6 +111,7 @@ pub(super) fn spirv_usage(
         target,
         |_, _, _| Ok(()),
         |at, name, stage| layout::render_entry(at, name, stage, None, |_, _| Ok(Vec::new())).0,
+        None,
     )?;
     Ok(records
         .into_iter()

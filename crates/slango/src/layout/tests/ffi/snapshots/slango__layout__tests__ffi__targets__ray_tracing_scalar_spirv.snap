@@ -1,0 +1,54 @@
+---
+source: crates/slango/src/layout/tests/ffi/targets.rs
+expression: out
+---
+0 RayGeneration `rayGen`
+  set 0 binding 0 `` Used: uniform buffer
+    size 8
+    +0 4 bytes `mask`: Uint32 scalar
+    +4 4 bytes `bias`: Float32 scalar
+  set 0 binding 1 `scene` Used: acceleration structure
+  set 0 binding 2 `results` Used: storage buffer ReadWrite, stride 16, element Float32 x4
+  set 0 binding 3 `spare` Unused: storage buffer ReadWrite, stride 4, element Float32 x1
+1 RayGeneration `withUniform`
+  rejected UnsupportedParameter: the parameter `scale` of the ray generation entry point `withUniform` is a `uniform` parameter of its own, which a ray tracing pipeline of slango does not support, so declare it as a global parameter and set it on the trace
+2 Miss `miss`
+  set 0 binding 0 `` Used: uniform buffer
+    size 8
+    +0 4 bytes `mask`: Uint32 scalar
+    +4 4 bytes `bias`: Float32 scalar
+  set 0 binding 1 `scene` Unused: acceleration structure
+  set 0 binding 2 `results` Unused: storage buffer ReadWrite, stride 16, element Float32 x4
+  set 0 binding 3 `spare` Unused: storage buffer ReadWrite, stride 4, element Float32 x1
+3 Callable `addFive`
+  set 0 binding 0 `` Unused: uniform buffer
+    size 8
+    +0 4 bytes `mask`: Uint32 scalar
+    +4 4 bytes `bias`: Float32 scalar
+  set 0 binding 1 `scene` Unused: acceleration structure
+  set 0 binding 2 `results` Unused: storage buffer ReadWrite, stride 16, element Float32 x4
+  set 0 binding 3 `spare` Unused: storage buffer ReadWrite, stride 4, element Float32 x1
+4 ClosestHit `hit`
+  set 0 binding 0 `` Unused: uniform buffer
+    size 8
+    +0 4 bytes `mask`: Uint32 scalar
+    +4 4 bytes `bias`: Float32 scalar
+  set 0 binding 1 `scene` Unused: acceleration structure
+  set 0 binding 2 `results` Unused: storage buffer ReadWrite, stride 16, element Float32 x4
+  set 0 binding 3 `spare` Unused: storage buffer ReadWrite, stride 4, element Float32 x1
+5 AnyHit `skip`
+  set 0 binding 0 `` Unused: uniform buffer
+    size 8
+    +0 4 bytes `mask`: Uint32 scalar
+    +4 4 bytes `bias`: Float32 scalar
+  set 0 binding 1 `scene` Unused: acceleration structure
+  set 0 binding 2 `results` Unused: storage buffer ReadWrite, stride 16, element Float32 x4
+  set 0 binding 3 `spare` Unused: storage buffer ReadWrite, stride 4, element Float32 x1
+6 Intersection `box`
+  set 0 binding 0 `` Unused: uniform buffer
+    size 8
+    +0 4 bytes `mask`: Uint32 scalar
+    +4 4 bytes `bias`: Float32 scalar
+  set 0 binding 1 `scene` Unused: acceleration structure
+  set 0 binding 2 `results` Unused: storage buffer ReadWrite, stride 16, element Float32 x4
+  set 0 binding 3 `spare` Unused: storage buffer ReadWrite, stride 4, element Float32 x1

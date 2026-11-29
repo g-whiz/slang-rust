@@ -67,6 +67,7 @@ impl Module {
             kernels,
             rejected,
             render: compiled.render,
+            ray_tracing: Vec::new(),
         })
     }
 }
