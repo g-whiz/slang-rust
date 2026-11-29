@@ -264,6 +264,49 @@ fn uniform_parameters_of_either_entry_point_are_unsupported() {
 }
 
 #[test]
+fn an_acceleration_structure_that_either_entry_point_uses_is_unsupported() {
+    let plain = usable(Vec::new(), Vec::new());
+    let tracing = usable(
+        vec![binding(0, 0, Usage::Used, Resource::AccelerationStructure)],
+        Vec::new(),
+    );
+    let options = RenderPipelineOptions::default();
+    for (vertex, fragment, stage, name) in [
+        (&tracing, &plain, "vertex", "vsMain"),
+        (&plain, &tracing, "fragment", "fsMain"),
+    ] {
+        assert_error(
+            &snapshot_error(vertex, fragment, &options),
+            ErrorKind::UnsupportedParameter,
+            &format!(
+                "cannot create a render pipeline: for `vsMain` and `fsMain`, the {stage} entry point `{name}` uses the acceleration structure `parameter_0_0`, and slango runs ray queries in compute kernels only"
+            ),
+        );
+    }
+}
+
+#[test]
+fn an_acceleration_structure_that_no_entry_point_uses_is_left_out() {
+    let unused = usable(
+        vec![binding(
+            0,
+            0,
+            Usage::Unused,
+            Resource::AccelerationStructure,
+        )],
+        Vec::new(),
+    );
+    let snapshot = snapshot_of(&unused, &unused, &RenderPipelineOptions::default())
+        .expect("an unused acceleration structure does not refuse the pipeline");
+    assert!(
+        snapshot
+            .bindings
+            .iter()
+            .all(|merged| merged.binding.usage == Usage::Unused)
+    );
+}
+
+#[test]
 fn a_depth_colour_format_or_a_colour_depth_format_is_an_invalid_argument() {
     let plain = usable(Vec::new(), Vec::new());
     let options = RenderPipelineOptions {

@@ -269,8 +269,9 @@ fn write_entry(
     }
 }
 
-/// Binds the buffer of `argument` to the parameter of `binding`, which sits
-/// in the object at the path of the binding without its last segment.
+/// Binds the buffer, texture, sampler, or acceleration structure of
+/// `argument` to the parameter of `binding`, which sits in the object at the
+/// path of the binding without its last segment.
 fn bind(
     root: &mut ShaderObject<'_>,
     binding: &Binding,
@@ -296,6 +297,9 @@ fn bind(
             }
             Argument::Texture(bound) => object.set_texture(offset, bound.handle.rhi_texture())?,
             Argument::Sampler(bound) => object.set_sampler(offset, bound.handle.rhi_sampler())?,
+            Argument::Tlas(bound) => {
+                object.set_acceleration_structure(offset, bound.handle.rhi_structure())?;
+            }
             Argument::Value(_) => {}
         }
         Ok(())

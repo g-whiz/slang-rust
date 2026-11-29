@@ -1,3 +1,4 @@
+mod acceleration;
 mod buffer;
 mod device;
 mod error;
@@ -8,6 +9,7 @@ mod sampler;
 mod texture;
 mod varying;
 
+pub(crate) use acceleration::{Blas, InstanceRecord, Tlas, instance_record};
 pub(crate) use buffer::Buffer;
 pub(crate) use device::Device;
 pub(crate) use kernel::Kernel;

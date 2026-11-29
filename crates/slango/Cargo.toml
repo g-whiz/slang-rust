@@ -19,6 +19,7 @@ vendored = ["slang-compiler/vendored"]
 wgpu = ["dep:wgpu", "dep:pollster"]
 
 [dependencies]
+bitflags.workspace = true
 pollster = { workspace = true, optional = true }
 slang-compiler.workspace = true
 slang-rhi = { workspace = true, optional = true }

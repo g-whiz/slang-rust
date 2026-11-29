@@ -13,7 +13,7 @@ use crate::render::{
 };
 use crate::texture::TextureFormat;
 
-type Arg = Argument<(), (), ()>;
+type Arg = Argument<(), (), (), ()>;
 
 fn binding(path: &str, index: u32, visibility: Stages, resource: Resource) -> PipelineBinding {
     PipelineBinding {

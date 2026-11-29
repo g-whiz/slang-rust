@@ -431,7 +431,7 @@ filter = "package(slang-rhi) & test(/^gpu::ray_tracing::/)"
 success-output = "final"
 ```
 
-Each later crate whose tests of ray tracing can skip gets an override of the same form in the change that adds those tests.
+The first override already keeps the output of the tests of ray tracing of `slango`, which sit in its module `gpu::ray_tracing`, so `slango` needs no override of its own. Each later crate whose tests of ray tracing can skip gets an override of the same form in the change that adds those tests, unless an override of its `gpu` tests already keeps their output.
 
 nextest does not run doctests, so `check-doctest` runs them, as Section 4.8 of the coding standard states.
 

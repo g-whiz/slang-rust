@@ -7,7 +7,9 @@ use std::sync::Arc;
 use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result, SourceText};
-use crate::layout::{Attribute, Binding, CompiledRender, RenderStage, Scalar, UsableRender, Usage};
+use crate::layout::{
+    self, Attribute, Binding, CompiledRender, RenderStage, Scalar, UsableRender, Usage,
+};
 use crate::texture::TextureFormat;
 
 const CREATE: &str = "create a render pipeline";
@@ -401,6 +403,15 @@ fn snapshot<K: Ord + fmt::Display>(
                 ErrorKind::UnsupportedParameter,
                 &format!(
                     "the {} entry point `{name}` has `uniform` parameters of its own, which a render pipeline does not support, so declare them as global `uniform` values or in a constant buffer or parameter block",
+                    stage_word(stage)
+                ),
+            ));
+        }
+        if let Some(path) = layout::used_acceleration_structure(&record.layout.bindings) {
+            return Err(names.error(
+                ErrorKind::UnsupportedParameter,
+                &format!(
+                    "the {} entry point `{name}` uses the acceleration structure `{path}`, and slango runs ray queries in compute kernels only",
                     stage_word(stage)
                 ),
             ));

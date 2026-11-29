@@ -27,7 +27,8 @@ fn stride_of(kernel: &layout::KernelLayout, path: &str) -> u64 {
             Resource::StorageBuffer { .. }
             | Resource::UniformBuffer(_)
             | Resource::SampledTexture
-            | Resource::Sampler => None,
+            | Resource::Sampler
+            | Resource::AccelerationStructure => None,
         })
         .unwrap_or_else(|| panic!("a storage buffer `{path}` in {kernel:#?}"))
 }

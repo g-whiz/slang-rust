@@ -49,7 +49,7 @@ fn every_test_shader_precompiles_to_the_snapshot_and_description_that_a_load_com
         assert_eq!(decoded, loaded.compiled, "{}", path.display());
         assert_eq!(
             precompiled.interface,
-            describe(&loaded, &packed),
+            describe(&loaded, &packed).expect("the description"),
             "{}",
             path.display()
         );

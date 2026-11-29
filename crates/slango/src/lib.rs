@@ -393,6 +393,13 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   and [`Module::render_pipeline`] fails with [`ErrorKind::Compile`]. A
 //!   `ParameterBlock` in place of the constant buffer, or no global `uniform`
 //!   beside it, avoids the failure.
+//! - Ray tracing needs the backend `rhi`, and there a device that offers it,
+//!   as [`Device::ray_tracing_support`] reports. On the backend `wgpu`, every
+//!   build of a [`Blas`] fails with [`ErrorKind::Unsupported`], and so does
+//!   [`Module::kernel`] for a kernel that uses an acceleration structure,
+//!   while the other kernels of its module load. A render pipeline whose
+//!   entry points use an acceleration structure fails on both backends with
+//!   [`ErrorKind::UnsupportedParameter`].
 //! - A message about a texture that cannot be sampled, drawn into, or read
 //!   names the usages of the backend. Only a texture that the function
 //!   `wgpu::texture_from_view` makes can lack one, so only the backend
@@ -451,11 +458,12 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   with [`ErrorKind::InvalidArgument`] before any work reaches the GPU,
 //!   where it failed with [`ErrorKind::Backend`] before. Separate buffers
 //!   avoid it.
-//! - [`ErrorKind`] has the new kind [`ErrorKind::Unsupported`], which only
-//!   a build with the feature `rhi` returns, when slang-rhi or the device
-//!   does not support what a call asked. A `match` with a wildcard arm,
-//!   which the non-exhaustive enumeration already requires, needs no
-//!   change.
+//! - [`ErrorKind`] has the new kind [`ErrorKind::Unsupported`], for a call
+//!   that the backend or the device does not support: on the backend `rhi`,
+//!   when slang-rhi or the device does not support what the call asked, and
+//!   on either backend, for ray tracing where the backend or the device
+//!   offers none. A `match` with a wildcard arm, which the non-exhaustive
+//!   enumeration already requires, needs no change.
 //! - The text of the error of a buffer read whose bytes do not fit its
 //!   elements begins with "the backend read" where it began with "wgpu
 //!   mapped". Code that matches on the kind needs no change.
@@ -476,6 +484,23 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! A program that uses the crate on one thread with its default features
 //! needs no change of its code. A program that moves to the backend `rhi`
 //! also meets the differences of [Choosing a backend](#choosing-a-backend).
+//!
+//! Version 0.2 also adds ray tracing, through [`Blas`], [`Tlas`], and
+//! [`Call::tlas`]. One behaviour changes for a module with
+//! a kernel that uses a `RaytracingAccelerationStructure`, whose load failed
+//! with [`ErrorKind::UnsupportedParameter`] before:
+//!
+//! - With the feature `wgpu`, the load succeeds, the other kernels of the
+//!   module load, and [`Module::kernel`] fails with
+//!   [`ErrorKind::Unsupported`] for that kernel.
+//! - With the feature `rhi`, the kernel loads on a device with ray queries.
+//!   On a device without them, the load succeeds and [`Module::kernel`]
+//!   fails with [`ErrorKind::Unsupported`] for that kernel, unless Slang
+//!   cannot generate the code of the ray queries for the device, in which
+//!   case the load fails with [`ErrorKind::Compile`].
+//!
+//! A program that matched `UnsupportedParameter` for such a kernel matches
+//! `Unsupported`, and with the feature `rhi` also `Compile`.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -555,6 +580,11 @@ macro_rules! rhi_only {
 ))]
 #[doc(hidden)]
 pub mod __private;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+mod acceleration;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
@@ -639,6 +669,14 @@ use rhi_backend as backend;
 #[cfg(all(feature = "wgpu", not(feature = "rhi")))]
 use wgpu_backend as backend;
 
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use acceleration::{
+    Aabb, Blas, BlasGeometry, BlasOptions, BuildPreference, Instance, InstanceFlags,
+    RayTracingSupport, Tlas, TlasOptions,
+};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

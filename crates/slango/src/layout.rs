@@ -91,6 +91,9 @@ pub(crate) enum Resource {
     SampledTexture,
     /// A `SamplerState`.
     Sampler,
+    /// A `RaytracingAccelerationStructure`, which a top-level acceleration
+    /// structure binds.
+    AccelerationStructure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +377,18 @@ pub(crate) struct Rejection {
     pub(crate) kind: ErrorKind,
     pub(crate) detail: String,
     pub(crate) source: Option<String>,
+}
+
+/// Returns the path of the first binding of `bindings` that its entry point
+/// uses and that is an acceleration structure, or `None` when it uses none.
+pub(crate) fn used_acceleration_structure<P: AsRef<Binding>>(bindings: &[P]) -> Option<&str> {
+    bindings
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|binding| {
+            binding.usage == Usage::Used && binding.resource == Resource::AccelerationStructure
+        })
+        .map(|binding| binding.path.as_str())
 }
 
 /// What one compilation of a module yields for its compute, vertex, and
@@ -1110,6 +1125,14 @@ impl Walk<'_> {
             (ResourceBaseShape::StructuredBuffer, ResourceAccess::ReadWrite) => Access::ReadWrite,
             (ResourceBaseShape::Texture2d, ResourceAccess::Read) => {
                 return self.texture(layout, ty, path, here);
+            }
+            (ResourceBaseShape::AccelerationStructure, _) => {
+                return self.push_binding(
+                    path,
+                    here,
+                    &categories(layout)?,
+                    Resource::AccelerationStructure,
+                );
             }
             (shape, access) => {
                 return Err(self.unsupported(

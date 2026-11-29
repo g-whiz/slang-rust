@@ -1,0 +1,428 @@
+use std::rc::Rc;
+
+use slang_rhi::{
+    AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
+    BufferDesc, BufferUsage, Build, BuildFlags, BuildInputs, BuildMode, CompactedSizeQuery,
+    CopyMode, GeometryFlags, InstanceBuffer, TriangleGeometry,
+};
+
+use super::device::Device;
+use super::error::{Call, from_rhi};
+use crate::acceleration::{
+    BUILD_BLAS, BUILD_TLAS, BuildOptions, BuildPreference, COMPACT, Geometries, InstanceFlags,
+    RayTracingSupport, UPDATE,
+};
+use crate::error::{Error, ErrorKind, Result};
+
+/// The acceleration structure of slang-rhi of a [`crate::Blas`] or a
+/// [`crate::Tlas`], with the query of its compacted size when its options
+/// allow a compaction.
+#[derive(Clone, Debug)]
+pub(crate) struct Structure {
+    structure: AccelerationStructure,
+    query: Option<Rc<CompactedSizeQuery>>,
+}
+
+pub(crate) type Blas = Structure;
+pub(crate) type Tlas = Structure;
+
+/// The record of one instance of a top-level structure, which the instance
+/// buffer of slang-rhi holds.
+pub(crate) type InstanceRecord<'a> = slang_rhi::Instance<'a>;
+
+/// Returns the record of an instance of `blas` with the checked fields.
+pub(crate) fn instance_record(
+    blas: &Structure,
+    transform: [[f32; 4]; 3],
+    id: u32,
+    mask: u8,
+    hit_group_offset: u32,
+    flags: InstanceFlags,
+) -> InstanceRecord<'_> {
+    slang_rhi::Instance::new(&blas.structure, transform)
+        .with_id(id)
+        .with_mask(mask)
+        .with_hit_group_offset(hit_group_offset)
+        .with_flags(instance_flags(flags))
+}
+
+impl Structure {
+    /// Copies the checked geometries to the device, builds a bottom-level
+    /// structure of them, and submits the build.
+    pub(crate) fn build_blas(
+        device: &Device,
+        geometries: &Geometries<'_>,
+        options: BuildOptions,
+    ) -> Result<Self> {
+        check_feature(device, BUILD_BLAS)?;
+        with_bottom_inputs(device, geometries, BUILD_BLAS, |inputs| {
+            Self::build(
+                device,
+                inputs,
+                options,
+                AccelerationStructureKind::BottomLevel,
+                BUILD_BLAS,
+            )
+        })
+    }
+
+    /// Writes the records of the checked instances to the device, builds a
+    /// top-level structure of them, and submits the build.
+    pub(crate) fn build_tlas(
+        device: &Device,
+        instances: &[InstanceRecord<'_>],
+        options: BuildOptions,
+    ) -> Result<Self> {
+        check_feature(device, BUILD_TLAS)?;
+        let buffer = instance_buffer(device, instances, BUILD_TLAS)?;
+        Self::build(
+            device,
+            top_inputs(&buffer),
+            options,
+            AccelerationStructureKind::TopLevel,
+            BUILD_TLAS,
+        )
+    }
+
+    /// Refits the bottom-level structure in place to the checked geometries,
+    /// whose shape the caller checked to be that of its build.
+    pub(crate) fn update_blas(&self, device: &Device, geometries: &Geometries<'_>) -> Result<()> {
+        check_feature(device, UPDATE)?;
+        with_bottom_inputs(device, geometries, UPDATE, |inputs| {
+            record(device, self, inputs, Some(&self.structure), None, UPDATE)
+        })
+    }
+
+    /// Refits the top-level structure in place to the checked instances, as
+    /// many as its build had.
+    pub(crate) fn update_tlas(
+        &self,
+        device: &Device,
+        instances: &[InstanceRecord<'_>],
+    ) -> Result<()> {
+        check_feature(device, UPDATE)?;
+        let buffer = instance_buffer(device, instances, UPDATE)?;
+        record(
+            device,
+            self,
+            top_inputs(&buffer),
+            Some(&self.structure),
+            None,
+            UPDATE,
+        )
+    }
+
+    /// Waits for the device, and copies the structure into a new one of the
+    /// compacted size of its last build or update.
+    ///
+    /// A structure that is itself a compacted copy, and that no build or
+    /// update has changed since, has no measured size, so it is copied in
+    /// its own size, which is already compact.
+    pub(crate) fn compact(&self, device: &Device) -> Result<Self> {
+        check_feature(device, COMPACT)?;
+        let rhi = device.rhi_device();
+        device
+            .queue()
+            .wait_on_host()
+            .map_err(|error| failed(COMPACT, error))?;
+        let measured = match &self.query {
+            Some(query) => query.read().map_err(|error| failed(COMPACT, error))?,
+            None => None,
+        };
+        let (size, mode) = match measured {
+            Some(size) => (size, CopyMode::Compact),
+            None => (self.structure.size(), CopyMode::Clone),
+        };
+        let structure = rhi
+            .create_acceleration_structure(self.structure.kind(), size, self.structure.flags())
+            .map_err(|error| failed(COMPACT, error))?;
+        let query = rhi
+            .create_compacted_size_query()
+            .map_err(|error| failed(COMPACT, error))?;
+        let mut encoder = device
+            .queue()
+            .encoder()
+            .map_err(|error| failed(COMPACT, error))?;
+        encoder
+            .copy_acceleration_structure(&structure, &self.structure, mode)
+            .map_err(|error| failed(COMPACT, error))?;
+        let commands = encoder.finish().map_err(|error| failed(COMPACT, error))?;
+        device
+            .queue()
+            .submit([commands])
+            .map_err(|error| failed(COMPACT, error))?;
+        Ok(Self {
+            structure,
+            query: Some(Rc::new(query)),
+        })
+    }
+
+    /// Creates a structure of the kind `kind` of the size that a build of
+    /// `inputs` needs, with a query of its compacted size when the options
+    /// allow a compaction, and records and submits the build.
+    fn build(
+        device: &Device,
+        inputs: BuildInputs<'_>,
+        options: BuildOptions,
+        kind: AccelerationStructureKind,
+        operation: &'static str,
+    ) -> Result<Self> {
+        let failed = |error| failed(operation, error);
+        let rhi = device.rhi_device();
+        let flags = build_flags(options);
+        let sizes = rhi
+            .acceleration_structure_sizes(&inputs, flags)
+            .map_err(failed)?;
+        let structure = rhi
+            .create_acceleration_structure(kind, sizes.structure_size(), flags)
+            .map_err(failed)?;
+        let query = if options.allow_compaction {
+            Some(Rc::new(rhi.create_compacted_size_query().map_err(failed)?))
+        } else {
+            None
+        };
+        let built = Self { structure, query };
+        record(device, &built, inputs, None, Some(sizes), operation)?;
+        Ok(built)
+    }
+
+    /// Returns the acceleration structure of slang-rhi.
+    pub(super) fn rhi_structure(&self) -> &AccelerationStructure {
+        &self.structure
+    }
+}
+
+impl Device {
+    /// Returns the features of ray tracing that slang-rhi reports for the
+    /// device.
+    pub(crate) fn ray_tracing_support(&self) -> RayTracingSupport {
+        let info = self.info();
+        RayTracingSupport::new(
+            info.acceleration_structures(),
+            info.ray_tracing(),
+            info.ray_queries(),
+        )
+    }
+}
+
+/// Fails with [`ErrorKind::Unsupported`] before any call into slang-rhi when
+/// the device offers no acceleration structures.
+fn check_feature(device: &Device, operation: &'static str) -> Result<()> {
+    if device.info().acceleration_structures() {
+        return Ok(());
+    }
+    Err(
+        Error::new(ErrorKind::Unsupported, operation).with_detail(format!(
+            "the device on {} lacks the feature AccelerationStructure of slang-rhi",
+            device.adapter_name()
+        )),
+    )
+}
+
+fn failed(operation: &'static str, error: slang_rhi::Error) -> Error {
+    from_rhi(operation, Call::Other, error)
+}
+
+/// Returns the build flags of slang-rhi of the options.
+fn build_flags(options: BuildOptions) -> BuildFlags {
+    let mut flags = match options.preference {
+        BuildPreference::FastTrace => BuildFlags::PREFER_FAST_TRACE,
+        BuildPreference::FastBuild => BuildFlags::PREFER_FAST_BUILD,
+    };
+    if options.allow_update {
+        flags |= BuildFlags::ALLOW_UPDATE;
+    }
+    if options.allow_compaction {
+        flags |= BuildFlags::ALLOW_COMPACTION;
+    }
+    flags
+}
+
+/// Returns the geometry flags of slang-rhi of a geometry that is opaque or
+/// not.
+fn geometry_flags(opaque: bool) -> GeometryFlags {
+    if opaque {
+        GeometryFlags::OPAQUE
+    } else {
+        GeometryFlags::empty()
+    }
+}
+
+/// Records one build of `inputs` into `destination`, an update of its own
+/// contents when `source` is given, with a scratch buffer of its own and the
+/// query of `destination`, in one command buffer, and submits it. It takes
+/// the scratch size from `sizes` when the caller has asked slang-rhi for the
+/// sizes already, and asks slang-rhi otherwise.
+///
+/// Each build has its own scratch buffer and command buffer, because
+/// slang-rhi orders no two builds of one command buffer that share a scratch
+/// buffer on Vulkan.
+fn record(
+    device: &Device,
+    destination: &Structure,
+    inputs: BuildInputs<'_>,
+    source: Option<&AccelerationStructure>,
+    sizes: Option<AccelerationStructureSizes>,
+    operation: &'static str,
+) -> Result<()> {
+    let failed = |error| failed(operation, error);
+    let rhi = device.rhi_device();
+    let flags = destination.structure.flags();
+    let sizes = match sizes {
+        Some(sizes) => sizes,
+        None => rhi
+            .acceleration_structure_sizes(&inputs, flags)
+            .map_err(failed)?,
+    };
+    let scratch_size = match source {
+        Some(_) => sizes.update_scratch_size(),
+        None => sizes.build_scratch_size(),
+    };
+    let scratch = rhi
+        .create_buffer(
+            &BufferDesc::new(scratch_size.max(1), BufferUsage::UNORDERED_ACCESS),
+            None,
+        )
+        .map_err(failed)?;
+    let mut build = Build::new(&destination.structure, inputs, &scratch).with_flags(flags);
+    if let Some(source) = source {
+        build = build.with_mode(BuildMode::Update { source });
+    }
+    if let Some(query) = &destination.query {
+        build = build.with_compacted_size_query(query);
+    }
+    let mut encoder = device.queue().encoder().map_err(failed)?;
+    encoder
+        .build_acceleration_structure(&build)
+        .map_err(failed)?;
+    let commands = encoder.finish().map_err(failed)?;
+    device.queue().submit([commands]).map_err(failed)
+}
+
+/// Copies the data of the checked geometries into buffers of build inputs on
+/// the device, and runs `f` with the inputs of a build of them.
+fn with_bottom_inputs<R>(
+    device: &Device,
+    geometries: &Geometries<'_>,
+    operation: &'static str,
+    f: impl FnOnce(BuildInputs<'_>) -> Result<R>,
+) -> Result<R> {
+    match geometries {
+        Geometries::Triangles(list) => {
+            let mut buffers = Vec::with_capacity(list.len());
+            for geometry in list {
+                let vertices = geometry
+                    .vertices
+                    .iter()
+                    .flatten()
+                    .map(|value| value.to_ne_bytes());
+                let vertices = input_buffer(
+                    device,
+                    geometry.vertices.len().saturating_mul(3),
+                    vertices,
+                    operation,
+                )?;
+                let indices = geometry
+                    .indices
+                    .map(|(indices, count)| {
+                        let bytes = indices.iter().map(|index| index.to_ne_bytes());
+                        input_buffer(device, indices.len(), bytes, operation)
+                            .map(|buffer| (buffer, count))
+                    })
+                    .transpose()?;
+                buffers.push((vertices, indices));
+            }
+            let inputs: Vec<TriangleGeometry<'_>> = list
+                .iter()
+                .zip(&buffers)
+                .map(|(geometry, (vertices, indices))| {
+                    let triangles = TriangleGeometry::new(vertices, geometry.vertex_count)
+                        .with_flags(geometry_flags(geometry.opaque));
+                    match indices {
+                        Some((indices, count)) => triangles.with_indices(indices, *count),
+                        None => triangles,
+                    }
+                })
+                .collect();
+            f(BuildInputs::Triangles(&inputs))
+        }
+        Geometries::Aabbs(list) => {
+            let mut buffers = Vec::with_capacity(list.len());
+            for geometry in list {
+                let corners = geometry
+                    .boxes
+                    .iter()
+                    .flat_map(|aabb| aabb.min.iter().chain(&aabb.max))
+                    .map(|value| value.to_ne_bytes());
+                let count = geometry.boxes.len().saturating_mul(6);
+                buffers.push(input_buffer(device, count, corners, operation)?);
+            }
+            let inputs: Vec<AabbGeometry<'_>> = list
+                .iter()
+                .zip(&buffers)
+                .map(|(geometry, boxes)| {
+                    AabbGeometry::new(boxes, geometry.count)
+                        .with_flags(geometry_flags(geometry.opaque))
+                })
+                .collect();
+            f(BuildInputs::Aabbs(&inputs))
+        }
+    }
+}
+
+/// Creates a buffer of build inputs that holds the bytes of the `count`
+/// 32-bit values `values`, each in the byte order of the host, copied once
+/// into a vector of that size.
+fn input_buffer(
+    device: &Device,
+    count: usize,
+    values: impl Iterator<Item = [u8; 4]>,
+    operation: &'static str,
+) -> Result<slang_rhi::Buffer> {
+    let mut bytes = Vec::with_capacity(count.saturating_mul(4));
+    for value in values {
+        bytes.extend_from_slice(&value);
+    }
+    let size = u64::try_from(bytes.len()).map_err(|error| {
+        Error::new(ErrorKind::InvalidArgument, operation)
+            .with_detail(format!(
+                "{} bytes of build inputs do not fit the size of a buffer",
+                bytes.len()
+            ))
+            .with_source(error)
+    })?;
+    let desc = BufferDesc::new(size, BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT);
+    device
+        .rhi_device()
+        .create_buffer(&desc, Some(&bytes))
+        .map_err(|error| failed(operation, error))
+}
+
+/// Writes the records of the checked instances into an instance buffer of
+/// slang-rhi.
+fn instance_buffer(
+    device: &Device,
+    instances: &[InstanceRecord<'_>],
+    operation: &'static str,
+) -> Result<InstanceBuffer> {
+    device
+        .rhi_device()
+        .create_instance_buffer(instances)
+        .map_err(|error| failed(operation, error))
+}
+
+/// Returns the flags of slang-rhi of the flags of an instance, which have the
+/// same values.
+fn instance_flags(flags: InstanceFlags) -> slang_rhi::InstanceFlags {
+    slang_rhi::InstanceFlags::from_bits_retain(flags.bits())
+}
+
+fn top_inputs(buffer: &InstanceBuffer) -> BuildInputs<'_> {
+    BuildInputs::Instances {
+        buffer,
+        count: buffer.count(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

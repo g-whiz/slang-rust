@@ -3748,6 +3748,7 @@ version = "0.2.0-alpha.2.slang.2026.17.0.25.gc7954ebd1"
 name = "slango"
 version = "0.2.0-alpha.2"
 dependencies = [
+ "bitflags 2.13.2",
  "insta",
  "pollster",
  "slang-compiler",

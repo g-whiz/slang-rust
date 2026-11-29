@@ -1,8 +1,9 @@
 use slang_compiler::reflection::ScalarType;
 
 use super::{
-    Attribute, CompiledRender, KernelLayout, LOAD, Offsets, Position, Registers, Rejection,
-    RenderLayout, RenderStage, Role, Scalar, attribute_type, render_record,
+    Attribute, Binding, CompiledRender, KernelLayout, LOAD, Offsets, Position, Registers,
+    Rejection, RenderLayout, RenderStage, Resource, Role, Scalar, Usage, attribute_type,
+    render_record, used_acceleration_structure,
 };
 use crate::error::{Error, ErrorKind};
 
@@ -269,4 +270,26 @@ fn the_failure_of_the_walk_comes_before_the_failure_of_the_spirv() {
         Err(not_spirv()),
     );
     assert_eq!(rejection_of(&record).kind, ErrorKind::UnsupportedParameter);
+}
+
+fn binding(path: &str, usage: Usage, resource: Resource) -> Binding {
+    Binding {
+        path: path.to_owned(),
+        set: 0,
+        index: 0,
+        usage,
+        resource,
+    }
+}
+
+#[test]
+fn only_a_used_acceleration_structure_is_found() {
+    let bindings = [
+        binding("image", Usage::Used, Resource::SampledTexture),
+        binding("spare", Usage::Unused, Resource::AccelerationStructure),
+        binding("scene", Usage::Used, Resource::AccelerationStructure),
+        binding("other", Usage::Used, Resource::AccelerationStructure),
+    ];
+    assert_eq!(used_acceleration_structure(&bindings), Some("scene"));
+    assert_eq!(used_acceleration_structure(&bindings[..2]), None);
 }

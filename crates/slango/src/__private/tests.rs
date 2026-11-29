@@ -741,7 +741,10 @@ fn the_description_of_a_compilation_lists_each_parameter_of_each_kernel_with_its
             })
             .collect(),
     };
-    assert_eq!(describe(&compilation(), &packed()), expected);
+    assert_eq!(
+        describe(&compilation(), &packed()).expect("the description"),
+        expected
+    );
 }
 
 #[test]
@@ -766,6 +769,7 @@ fn every_scalar_type_keeps_its_meaning_in_the_description() {
             kernel.layout.immediates = None;
         }
         let parameters = describe(&compilation, &[])
+            .expect("the description")
             .kernels
             .into_iter()
             .flat_map(|kernel| kernel.parameters)
@@ -785,4 +789,21 @@ fn every_scalar_type_keeps_its_meaning_in_the_description() {
             )]
         );
     }
+}
+
+#[test]
+fn a_kernel_with_an_acceleration_structure_has_no_description() {
+    let mut compilation = compilation();
+    if let Some(kernel) = compilation.compiled.kernels.first_mut() {
+        kernel
+            .layout
+            .bindings
+            .push(resource("scene", layout::Resource::AccelerationStructure));
+    }
+    let error = describe(&compilation, &packed()).expect_err("the kernel has no description");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
+    assert_eq!(
+        error.to_string(),
+        "cannot describe a Slang module: the parameter `scene` of the kernel `advance` is an acceleration structure, which the generated bindings do not support, so load the module with `Device::load_module` and bind the structure with `Call::tlas`"
+    );
 }

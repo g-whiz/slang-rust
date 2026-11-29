@@ -189,6 +189,7 @@ fn bindings() -> Vec<Binding> {
     resources.push(Resource::UniformBuffer(empty_block()));
     resources.push(Resource::SampledTexture);
     resources.push(Resource::Sampler);
+    resources.push(Resource::AccelerationStructure);
     (0_u32..)
         .zip(resources)
         .map(|(index, resource)| {

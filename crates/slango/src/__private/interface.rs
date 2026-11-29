@@ -1,8 +1,11 @@
 use std::path::PathBuf;
 
+use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
     self, Binding, Compilation, CompiledKernel, ElementStructure, KernelLayout, Resource,
 };
+
+const DESCRIBE: &str = "describe a Slang module";
 
 /// The description of a compiled Slang module that the generator of
 /// `slango-codegen` reads: its kernels, the files that Slang read, and the
@@ -327,11 +330,15 @@ pub struct UniformStructure {
 /// Returns the description of the kernels of a compilation, of the files
 /// that Slang read for it, and of the modules that it loaded, with the packed
 /// structure of each structured buffer of each kernel by its name.
+///
+/// It fails with [`ErrorKind::UnsupportedParameter`] for a kernel with a
+/// parameter of an acceleration structure, which the generated bindings do
+/// not set.
 pub(super) fn describe(
     compilation: &Compilation,
     packed: &[(String, Vec<ElementStructure>)],
-) -> Interface {
-    Interface {
+) -> Result<Interface> {
+    Ok(Interface {
         kernels: compilation
             .compiled
             .kernels
@@ -343,7 +350,7 @@ pub(super) fn describe(
                     .map_or(&[][..], |(_, structures)| structures.as_slice());
                 kernel(compiled, structures)
             })
-            .collect(),
+            .collect::<Result<_>>()?,
         dependencies: compilation.dependencies.iter().map(PathBuf::from).collect(),
         modules: compilation
             .modules
@@ -354,10 +361,10 @@ pub(super) fn describe(
                 files: module.files.iter().map(PathBuf::from).collect(),
             })
             .collect(),
-    }
+    })
 }
 
-fn kernel(kernel: &CompiledKernel, packed: &[ElementStructure]) -> KernelInterface {
+fn kernel(kernel: &CompiledKernel, packed: &[ElementStructure]) -> Result<KernelInterface> {
     let KernelLayout {
         name,
         thread_group_size,
@@ -365,10 +372,12 @@ fn kernel(kernel: &CompiledKernel, packed: &[ElementStructure]) -> KernelInterfa
         immediates,
         structures,
     } = &kernel.layout;
-    let mut parameters: Vec<Parameter> =
-        bindings.iter().flat_map(|at| binding(at, packed)).collect();
+    let mut parameters: Vec<Parameter> = Vec::new();
+    for at in bindings {
+        parameters.extend(binding(at, packed, name)?);
+    }
     parameters.extend(immediates.iter().flat_map(values));
-    KernelInterface {
+    Ok(KernelInterface {
         name: name.clone(),
         thread_group_size: *thread_group_size,
         parameters,
@@ -379,17 +388,20 @@ fn kernel(kernel: &CompiledKernel, packed: &[ElementStructure]) -> KernelInterfa
                 name: structure.name.clone(),
             })
             .collect(),
-    }
+    })
 }
 
-fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
+/// Returns the parameters that a binding of the kernel `kernel` gives, and
+/// fails for an acceleration structure, which the generated bindings do not
+/// set.
+fn binding(binding: &Binding, packed: &[ElementStructure], kernel: &str) -> Result<Vec<Parameter>> {
     let parameter = |kind| {
         vec![Parameter {
             path: binding.path.clone(),
             kind,
         }]
     };
-    match &binding.resource {
+    Ok(match &binding.resource {
         Resource::StorageBuffer {
             access, element, ..
         } => parameter(ParameterKind::Buffer {
@@ -406,7 +418,14 @@ fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
         Resource::UniformBuffer(block) => values(block),
         Resource::SampledTexture => parameter(ParameterKind::Texture),
         Resource::Sampler => parameter(ParameterKind::Sampler),
-    }
+        Resource::AccelerationStructure => {
+            return Err(Error::new(ErrorKind::UnsupportedParameter, DESCRIBE)
+                .with_detail(format!(
+                    "the parameter `{}` of the kernel `{kernel}` is an acceleration structure, which the generated bindings do not support, so load the module with `Device::load_module` and bind the structure with `Call::tlas`",
+                    binding.path
+                )));
+        }
+    })
 }
 
 fn values(block: &layout::UniformBlock) -> Vec<Parameter> {

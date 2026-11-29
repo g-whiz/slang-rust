@@ -139,6 +139,7 @@ fn resource_of<'a>(
         Some((_, Argument::Sampler(bound))) => Some(::wgpu::BindingResource::Sampler(
             bound.handle.wgpu_sampler(),
         )),
+        Some((_, Argument::Tlas(bound))) => match *bound.handle {},
         Some((_, Argument::Value(_))) | None => None,
     }
 }

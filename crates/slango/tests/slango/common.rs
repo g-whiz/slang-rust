@@ -37,6 +37,63 @@ pub(crate) fn device_with(adapter: AdapterSelection) -> Device {
     device
 }
 
+/// The environment variable that makes a test of ray tracing fail instead of
+/// skipping on a device that lacks a feature that it needs.
+#[cfg(feature = "rhi")]
+const REQUIRE_RAY_TRACING: &str = "SLANG_RUST_REQUIRE_RAY_TRACING";
+
+/// A part of ray tracing that a test needs of its device.
+#[cfg(feature = "rhi")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RayTracingFeature {
+    AccelerationStructures,
+    RayQueries,
+}
+
+#[cfg(feature = "rhi")]
+impl RayTracingFeature {
+    fn offered_by(self, support: slango::RayTracingSupport) -> bool {
+        match self {
+            Self::AccelerationStructures => support.acceleration_structures(),
+            Self::RayQueries => support.ray_queries(),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::AccelerationStructures => "acceleration structures",
+            Self::RayQueries => "ray queries",
+        }
+    }
+}
+
+/// Creates the device of the tests on the default adapter for the test of
+/// ray tracing `test`, or prints the line of a skip and returns `None` when
+/// the device lacks a feature of `needs`.
+///
+/// The test fails instead of skipping when `SLANG_RUST_REQUIRE_RAY_TRACING`
+/// is `1`, as it is in continuous integration, and it fails as every test of
+/// the tier does when it finds no adapter or the device does not open.
+#[cfg(feature = "rhi")]
+pub(crate) fn ray_tracing_device(test: &str, needs: &[RayTracingFeature]) -> Option<Device> {
+    let device = device_with(AdapterSelection::Default);
+    let support = device.ray_tracing_support();
+    let Some(missing) = needs.iter().find(|feature| !feature.offered_by(support)) else {
+        return Some(device);
+    };
+    let line = format!(
+        "slango ray tracing test skipped: {test} needs {}, which {} lacks",
+        missing.name(),
+        device.adapter_name()
+    );
+    assert!(
+        std::env::var_os(REQUIRE_RAY_TRACING).is_none_or(|value| value != "1"),
+        "{line}, and {REQUIRE_RAY_TRACING} is 1"
+    );
+    println!("{line}");
+    None
+}
+
 /// Returns the information of a device of slang-rhi of the platform's
 /// graphics API on the adapter that slang-rhi chooses, which the devices of
 /// the tests also use, with the limits that the crate checks.

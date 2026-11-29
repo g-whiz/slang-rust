@@ -8,6 +8,8 @@ mod buffer;
 mod call;
 mod load;
 mod precompiled;
+#[cfg(test)]
+mod ray_tracing;
 mod render;
 mod sample;
 mod texture;

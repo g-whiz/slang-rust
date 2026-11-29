@@ -1,9 +1,9 @@
 use super::device::Device;
 use super::kernel::Kernel;
 use crate::encoding;
-use crate::error::Result;
-use crate::layout::{self, Compiled, CompiledKernel, Source};
-use crate::module::Loaded;
+use crate::error::{ErrorKind, Result};
+use crate::layout::{self, Compiled, CompiledKernel, Rejection, Source};
+use crate::module::{Loaded, RejectedKernel};
 
 /// A module that generated code embeds for the backend wgpu: its layout
 /// snapshot with the SPIR-V of each entry point, encoded when the code was
@@ -37,19 +37,35 @@ impl Module {
     }
 
     /// Creates every kernel of the snapshot of a compilation on the device,
-    /// with no call into Slang.
+    /// with no call into Slang, except each kernel that uses an acceleration
+    /// structure, which wgpu runs only behind an experimental feature, and
+    /// which the module keeps as a rejection.
     fn load_compiled(device: &Device, compiled: Compiled) -> Result<Loaded> {
-        let kernels = compiled
-            .kernels
-            .into_iter()
-            .map(|CompiledKernel { layout, spirv }| {
-                let kernel = Kernel::create(device, &layout, spirv)?;
-                Ok((layout, kernel))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut kernels = Vec::new();
+        let mut rejected = Vec::new();
+        for CompiledKernel { layout, spirv } in compiled.kernels {
+            if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
+                let detail = format!(
+                    "the kernel `{}` uses the acceleration structure `{path}`, and ray tracing needs the feature `rhi` of slango",
+                    layout.name
+                );
+                rejected.push(RejectedKernel {
+                    name: layout.name,
+                    rejection: Rejection {
+                        kind: ErrorKind::Unsupported,
+                        detail,
+                        source: None,
+                    },
+                });
+                continue;
+            }
+            let kernel = Kernel::create(device, &layout, spirv)?;
+            kernels.push((layout, kernel));
+        }
         Ok(Loaded {
             module: Self,
             kernels,
+            rejected,
             render: compiled.render,
         })
     }

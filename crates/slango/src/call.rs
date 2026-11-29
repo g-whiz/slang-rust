@@ -3,6 +3,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::mem;
 
+use crate::acceleration::Tlas;
 use crate::backend;
 use crate::buffer::Buffer;
 use crate::device::Device;
@@ -33,6 +34,8 @@ const DRAW: &str = "draw with a render pipeline";
 ///   `RWStructuredBuffer`.
 /// - [`Call::texture`] binds a [`Texture`] to a `Texture2D`.
 /// - [`Call::sampler`] binds a [`Sampler`] to a `SamplerState`.
+/// - [`Call::tlas`] binds a [`Tlas`] to a
+///   `RaytracingAccelerationStructure`.
 ///
 /// Every setter always succeeds, and a later setter for the same path
 /// replaces the earlier one. [`Call::dispatch`] or [`Call::dispatch_groups`]
@@ -40,8 +43,8 @@ const DRAW: &str = "draw with a render pipeline";
 /// any work reaches the GPU, and runs the kernel. A call keeps its arguments,
 /// so it can run the kernel again with the same arguments.
 ///
-/// A call borrows its kernel, the paths, the buffers, the textures, and the
-/// samplers.
+/// A call borrows its kernel, the paths, the buffers, the textures, the
+/// samplers, and the acceleration structures.
 ///
 /// A call is neither [`Send`] nor [`Sync`], because the kernel that it
 /// borrows stays on the thread that created its [`Device`]. The crate keeps
@@ -74,16 +77,18 @@ pub struct Call<'a> {
 /// An argument of a [`Call`] or a [`Draw`](crate::Draw), with the backend
 /// objects that it binds.
 pub(crate) type CallArgument<'a> =
-    Argument<&'a backend::Buffer, &'a backend::Texture, &'a backend::Sampler>;
+    Argument<&'a backend::Buffer, &'a backend::Texture, &'a backend::Sampler, &'a backend::Tlas>;
 
 /// One argument of a call, with the handle `B` of a bound buffer, `V` of a
-/// bound texture, and `S` of a bound sampler.
+/// bound texture, `S` of a bound sampler, and `A` of a bound top-level
+/// acceleration structure.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Argument<B, V, S> {
+pub(crate) enum Argument<B, V, S, A> {
     Value(Marshalled),
     Buffer(Bound<B>),
     Texture(BoundTexture<V>),
     Sampler(BoundSampler<S>),
+    Tlas(BoundTlas<A>),
 }
 
 /// A buffer bound to a parameter, with the facts that the checks of a call
@@ -118,6 +123,18 @@ pub(crate) struct BoundSampler<S> {
     pub(crate) on_device: bool,
 }
 
+/// The arguments of a call or draw, each with its parameter path, in the
+/// order in which the setters gave them.
+pub(crate) type Arguments<'p, B, V, S, A> = [(&'p str, Argument<B, V, S, A>)];
+
+/// A top-level acceleration structure bound to a parameter, with the fact
+/// that the checks of a call need.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundTlas<A> {
+    pub(crate) handle: A,
+    pub(crate) on_device: bool,
+}
+
 /// What a dispatch binds: each used binding with what it holds, in the
 /// order of the bindings, and the bytes of the immediates, which are empty
 /// when the kernel has none.
@@ -141,7 +158,8 @@ pub(crate) struct Entry {
 pub(crate) enum Source {
     /// A uniform buffer that the dispatch fills with these bytes.
     Uniform(Vec<u8>),
-    /// The buffer, texture, or sampler of the argument at this index.
+    /// The buffer, texture, sampler, or acceleration structure of the
+    /// argument at this index.
     Argument(usize),
 }
 
@@ -297,6 +315,23 @@ impl<'a> Call<'a> {
         self
     }
 
+    /// Binds a top-level acceleration structure to the
+    /// `RaytracingAccelerationStructure` parameter at a parameter path, for
+    /// the ray queries of the kernel.
+    ///
+    /// The dispatch checks that the structure belongs to the device of the
+    /// kernel. The structure stays alive while the work that reads it runs,
+    /// even when the program drops every handle to it after the dispatch.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::build_tlas`].
+    pub fn tlas(&mut self, path: &'a str, tlas: &'a Tlas) -> &mut Self {
+        let argument = tlas_argument(tlas, &self.kernel.device);
+        insert(&mut self.arguments, path, argument);
+        self
+    }
+
     /// Runs the kernel on at least as many threads as `elements` gives
     /// along each of the three axes.
     ///
@@ -322,9 +357,10 @@ impl<'a> Call<'a> {
     ///   the kernel, a parameter that the kernel uses is not given, a value
     ///   does not match the Slang type of its parameter, an argument of one
     ///   kind is given for a parameter of another, such as a value for a
-    ///   buffer parameter or a sampler for a texture, a buffer, texture, or
-    ///   sampler belongs to another device, a buffer is empty, has elements
-    ///   of another size than the parameter, or has elements of another
+    ///   buffer parameter or a sampler for a texture, a buffer, texture,
+    ///   sampler, or acceleration structure belongs to another device, a
+    ///   buffer is empty, has elements of another size than the parameter,
+    ///   or has elements of another
     ///   scalar type or number of components than the scalars or vectors of
     ///   the parameter, one buffer is bound to a parameter that the kernel
     ///   only reads and to one that it writes, a texture has the depth
@@ -429,6 +465,14 @@ pub(crate) fn texture_argument<'a>(texture: &'a Texture, device: &Device) -> Cal
         format: texture.format(),
         sampleable: texture.is_sampleable(),
         on_device: texture.is_on(device),
+    })
+}
+
+/// Returns the argument that binds `tlas`, for a call on `device`.
+pub(crate) fn tlas_argument<'a>(tlas: &'a Tlas, device: &Device) -> CallArgument<'a> {
+    Argument::Tlas(BoundTlas {
+        handle: tlas.backend(),
+        on_device: tlas.is_on(device),
     })
 }
 
@@ -573,6 +617,8 @@ enum Target<'l> {
     Texture(usize),
     /// The sampler at this index of the bindings.
     Sampler(usize),
+    /// The acceleration structure at this index of the bindings.
+    Tlas(usize),
     /// A plain value of the uniform buffer at this index of the bindings.
     Uniform(usize, &'l PlainValue),
     /// A plain value of the immediates.
@@ -605,9 +651,9 @@ pub(crate) enum Read<'p> {
 /// and returns what the dispatch binds.
 ///
 /// It runs [`check_arguments`] and then [`finish`].
-pub(crate) fn plan<B, V, S>(
+pub(crate) fn plan<B, V, S, A>(
     layout: &KernelLayout,
-    arguments: &[(&str, Argument<B, V, S>)],
+    arguments: &Arguments<'_, B, V, S, A>,
 ) -> Result<Plan> {
     let parameters = Parameters::of_kernel(layout);
     let checked = check_arguments(parameters, arguments)?;
@@ -618,14 +664,15 @@ pub(crate) fn plan<B, V, S>(
 ///
 /// It fails with [`ErrorKind::InvalidArgument`] on the first argument whose
 /// path names no parameter, whose kind differs from that of its parameter,
-/// whose value does not match, whose buffer, texture, or sampler belongs to
+/// whose value does not match, whose buffer, texture, sampler, or
+/// acceleration structure belongs to
 /// another device, whose buffer is empty, has another stride, or has
 /// elements of another scalar or vector type, or whose texture cannot be
 /// sampled. An argument for a parameter that is not used gets the same
 /// checks.
-pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S>(
+pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A>(
     parameters: Parameters<'_, P>,
-    arguments: &[(&'p str, Argument<B, V, S>)],
+    arguments: &Arguments<'p, B, V, S, A>,
 ) -> Result<Checked<'p>> {
     let subject = parameters.subject;
     let mut blocks: Vec<Vec<u8>> = parameters
@@ -633,9 +680,10 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S>(
         .iter()
         .map(|binding| match &binding.as_ref().resource {
             Resource::UniformBuffer(block) => zeroed(block),
-            Resource::StorageBuffer { .. } | Resource::SampledTexture | Resource::Sampler => {
-                Vec::new()
-            }
+            Resource::StorageBuffer { .. }
+            | Resource::SampledTexture
+            | Resource::Sampler
+            | Resource::AccelerationStructure => Vec::new(),
         })
         .collect();
     let mut immediates = parameters.immediates.map_or_default(zeroed);
@@ -666,6 +714,18 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S>(
                     return Err(mismatch(subject, path, "a sampler", argument));
                 };
                 check_on_device(subject, path, "sampler", bound.on_device)?;
+                binding
+            }
+            Target::Tlas(binding) => {
+                let Argument::Tlas(bound) = argument else {
+                    return Err(mismatch(
+                        subject,
+                        path,
+                        "an acceleration structure",
+                        argument,
+                    ));
+                };
+                check_on_device(subject, path, "acceleration structure", bound.on_device)?;
                 binding
             }
             Target::Uniform(binding, plain) => {
@@ -703,9 +763,9 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S>(
 /// `reads` holds the buffers that the work reads outside its parameters,
 /// each with its identity, which are the vertex buffers of the used
 /// attributes and the index buffer of a draw.
-pub(crate) fn finish<P: AsRef<Binding>, B, V, S>(
+pub(crate) fn finish<P: AsRef<Binding>, B, V, S, A>(
     parameters: Parameters<'_, P>,
-    arguments: &[(&str, Argument<B, V, S>)],
+    arguments: &Arguments<'_, B, V, S, A>,
     checked: Checked<'_>,
     reads: &[(Read<'_>, usize)],
 ) -> Result<Plan> {
@@ -755,6 +815,7 @@ fn require_arguments<P: AsRef<Binding>>(
             Resource::StorageBuffer { .. } => "buffer",
             Resource::SampledTexture => "texture",
             Resource::Sampler => "sampler",
+            Resource::AccelerationStructure => "acceleration structure",
             Resource::UniformBuffer(block) => {
                 require_values(subject, block, set)?;
                 continue;
@@ -783,9 +844,9 @@ fn require_arguments<P: AsRef<Binding>>(
 /// so the check runs before any backend sees the work. Two read-only uses
 /// of one buffer stay valid, and a parameter that the work does not use
 /// binds nothing, so its buffer is not compared.
-fn check_shared_buffers<P: AsRef<Binding>, B, V, S>(
+fn check_shared_buffers<P: AsRef<Binding>, B, V, S, A>(
     parameters: Parameters<'_, P>,
-    arguments: &[(&str, Argument<B, V, S>)],
+    arguments: &Arguments<'_, B, V, S, A>,
     given: &[Option<usize>],
     reads: &[(Read<'_>, usize)],
 ) -> Result<()> {
@@ -849,7 +910,13 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
             Resource::Sampler if binding.path == path => {
                 return Some(Target::Sampler(index));
             }
-            Resource::StorageBuffer { .. } | Resource::SampledTexture | Resource::Sampler => {}
+            Resource::AccelerationStructure if binding.path == path => {
+                return Some(Target::Tlas(index));
+            }
+            Resource::StorageBuffer { .. }
+            | Resource::SampledTexture
+            | Resource::Sampler
+            | Resource::AccelerationStructure => {}
             Resource::UniformBuffer(block) => {
                 if let Some(plain) = block.values.iter().find(|plain| plain.path == path) {
                     return Some(Target::Uniform(index, plain));
@@ -927,17 +994,18 @@ fn check_on_device(subject: Subject<'_>, path: &str, what: &str, on_device: bool
 
 /// Returns the error of an argument whose kind differs from that of its
 /// parameter, which is `parameter`, such as "a buffer".
-fn mismatch<B, V, S>(
+fn mismatch<B, V, S, A>(
     subject: Subject<'_>,
     path: &str,
     parameter: &str,
-    argument: &Argument<B, V, S>,
+    argument: &Argument<B, V, S, A>,
 ) -> Error {
     let given = match argument {
         Argument::Value(_) => "sets a value for it",
         Argument::Buffer(_) => "binds a buffer to it",
         Argument::Texture(_) => "binds a texture to it",
         Argument::Sampler(_) => "binds a sampler to it",
+        Argument::Tlas(_) => "binds an acceleration structure to it",
     };
     subject.invalid(format!(
         "the parameter `{path}` of {subject} is {parameter}, and the {} {given}",

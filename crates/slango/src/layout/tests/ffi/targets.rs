@@ -103,6 +103,7 @@ fn shape_of(kernels: &[KernelLayout]) -> Vec<String> {
                 }
                 Resource::SampledTexture => "sampled texture".to_owned(),
                 Resource::Sampler => "sampler".to_owned(),
+                Resource::AccelerationStructure => "acceleration structure".to_owned(),
             };
             lines.push(format!("{}: `{path}` {usage:?} {kind}", kernel.name));
         }
@@ -123,6 +124,56 @@ fn shape_of(kernels: &[KernelLayout]) -> Vec<String> {
 fn the_scalar_layout_of_spirv_packs_structures_and_matrix_rows() {
     let walked = walk_in(scalar_spirv(), EVERY_KIND);
     insta::assert_snapshot!("targets_scalar_spirv", render(&walked));
+}
+
+/// A kernel that traces ray queries against acceleration structures among
+/// the global parameters, in a constant buffer, and in a parameter block,
+/// with one that the code never uses.
+const RAY_QUERIES: &str = r#"
+struct Params { float origin; RaytracingAccelerationStructure inner; };
+struct Scene { float range; RaytracingAccelerationStructure tlas; };
+
+RaytracingAccelerationStructure scene;
+ConstantBuffer<Params> params;
+ParameterBlock<Scene> block;
+RaytracingAccelerationStructure spare;
+RWStructuredBuffer<float> hits;
+
+float trace(RaytracingAccelerationStructure structure, float range)
+{
+    RayDesc ray = { float3(0.0, 0.0, params.origin), 0.0, float3(0.0, 0.0, 1.0), range };
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(structure, RAY_FLAG_NONE, 0xFF, ray);
+    query.Proceed();
+    return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : -1.0;
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void query()
+{
+    hits[0] = trace(scene, 100.0);
+    hits[1] = trace(params.inner, 100.0);
+    hits[2] = trace(block.tlas, block.range);
+}
+"#;
+
+#[test]
+fn an_acceleration_structure_is_a_binding_of_its_own_kind_wherever_it_sits() {
+    let walked = walk_in(scalar_spirv(), RAY_QUERIES);
+    insta::assert_snapshot!("ray_queries_scalar_spirv", render(&walked));
+}
+
+#[cfg(all(target_os = "linux", feature = "wgpu"))]
+#[test]
+fn an_acceleration_structure_on_dxil_keeps_the_paths_kinds_and_usage_of_spirv() {
+    assert_eq!(
+        shape_of(&walk_in(
+            Target::new(TargetFormat::Dxil).profile("sm_6_5"),
+            RAY_QUERIES
+        )),
+        shape_of(&walk_in(scalar_spirv(), RAY_QUERIES))
+    );
 }
 
 #[test]

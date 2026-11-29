@@ -2,8 +2,8 @@ use std::error::Error as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    Argument, Bound, BoundSampler, BoundTexture, Entry, Plan, Source, check_workgroups, insert,
-    plan, workgroup_counts,
+    Argument, Bound, BoundSampler, BoundTexture, BoundTlas, Entry, Plan, Source, check_workgroups,
+    insert, plan, workgroup_counts,
 };
 use crate::__private::{StructElement, StructField, StructFieldType};
 use crate::error::{ErrorKind, Result};
@@ -113,7 +113,7 @@ fn layout() -> KernelLayout {
     }
 }
 
-type Arg = Argument<(), (), ()>;
+type Arg = Argument<(), (), (), ()>;
 
 fn value<V: Value>(value: V) -> Arg {
     Argument::Value(marshal(&value))
@@ -585,7 +585,7 @@ fn a_kernel_without_parameters_has_no_groups_and_no_immediates() {
         structures: Vec::new(),
     };
     assert_eq!(
-        plan::<(), (), ()>(&layout, &[]).expect("nothing to give"),
+        plan::<(), (), (), ()>(&layout, &[]).expect("nothing to give"),
         Plan {
             entries: Vec::new(),
             immediates: Vec::new(),
@@ -1049,4 +1049,120 @@ fn a_missing_argument_is_reported_before_a_shared_buffer() {
         error.to_string(),
         "cannot call a kernel: no buffer is bound to the parameter `mirror` of the kernel `copy`"
     );
+}
+
+/// The layout of a kernel `query` that traces the acceleration structure
+/// `scene` into the buffer `hits`, with an unused acceleration structure
+/// after them.
+fn queried() -> KernelLayout {
+    KernelLayout {
+        name: "query".to_owned(),
+        thread_group_size: [1, 1, 1],
+        bindings: vec![
+            resource("scene", 0, Usage::Used, Resource::AccelerationStructure),
+            storage(
+                "hits",
+                0,
+                1,
+                Usage::Used,
+                4,
+                plain_element(Scalar::Float32, 1),
+            ),
+            resource("spare", 2, Usage::Unused, Resource::AccelerationStructure),
+        ],
+        immediates: None,
+        structures: Vec::new(),
+    }
+}
+
+fn tlas(on_device: bool) -> Arg {
+    Argument::Tlas(BoundTlas {
+        handle: (),
+        on_device,
+    })
+}
+
+fn queried_rejected(arguments: &[(&str, Arg)]) -> String {
+    let error = plan(&queried(), arguments).expect_err("the call is rejected");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    error.to_string()
+}
+
+#[test]
+fn an_acceleration_structure_is_bound_from_its_argument() {
+    let arguments = [("hits", buffer::<f32>(1)), ("scene", tlas(true))];
+    assert_eq!(
+        plan(&queried(), &arguments).expect("the arguments match"),
+        Plan {
+            entries: vec![
+                Entry {
+                    binding: 0,
+                    source: Source::Argument(1),
+                },
+                Entry {
+                    binding: 1,
+                    source: Source::Argument(0),
+                },
+            ],
+            immediates: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn a_missing_acceleration_structure_is_an_invalid_argument() {
+    assert_eq!(
+        queried_rejected(&[("hits", buffer::<f32>(1))]),
+        "cannot call a kernel: no acceleration structure is bound to the parameter `scene` of the kernel `query`"
+    );
+}
+
+#[test]
+fn an_unused_acceleration_structure_may_be_omitted_and_a_given_one_is_checked() {
+    let arguments = [
+        ("hits", buffer::<f32>(1)),
+        ("scene", tlas(true)),
+        ("spare", tlas(false)),
+    ];
+    assert_eq!(
+        queried_rejected(&arguments),
+        "cannot call a kernel: the acceleration structure bound to the parameter `spare` of the kernel `query` belongs to another device"
+    );
+}
+
+#[test]
+fn an_acceleration_structure_of_another_device_is_an_invalid_argument() {
+    assert_eq!(
+        queried_rejected(&[("hits", buffer::<f32>(1)), ("scene", tlas(false))]),
+        "cannot call a kernel: the acceleration structure bound to the parameter `scene` of the kernel `query` belongs to another device"
+    );
+}
+
+#[test]
+fn an_acceleration_structure_and_another_argument_do_not_take_each_others_parameters() {
+    let cases = [
+        (
+            "scene",
+            buffer::<f32>(1),
+            "is an acceleration structure, and the call binds a buffer to it",
+        ),
+        (
+            "scene",
+            value(1.0_f32),
+            "is an acceleration structure, and the call sets a value for it",
+        ),
+        (
+            "hits",
+            tlas(true),
+            "is a buffer, and the call binds an acceleration structure to it",
+        ),
+    ];
+    for (path, argument, text) in cases {
+        let mut arguments = vec![("hits", buffer::<f32>(1)), ("scene", tlas(true))];
+        insert(&mut arguments, path, argument);
+        assert_eq!(
+            queried_rejected(&arguments),
+            format!("cannot call a kernel: the parameter `{path}` of the kernel `query` {text}")
+        );
+    }
 }

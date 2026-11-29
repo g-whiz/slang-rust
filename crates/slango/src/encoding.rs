@@ -238,6 +238,7 @@ impl Writer {
             }
             Resource::SampledTexture => self.u8(2),
             Resource::Sampler => self.u8(3),
+            Resource::AccelerationStructure => self.u8(4),
         }
     }
 
@@ -549,6 +550,7 @@ impl<'a> Reader<'a> {
             1 => Resource::UniformBuffer(self.block()?),
             2 => Resource::SampledTexture,
             3 => Resource::Sampler,
+            4 => Resource::AccelerationStructure,
             _ => return None,
         };
         Some(Binding {

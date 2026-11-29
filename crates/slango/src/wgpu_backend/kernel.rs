@@ -244,6 +244,9 @@ fn binding_type(resource: &Resource) -> ::wgpu::BindingType {
             multisampled: false,
         },
         Resource::Sampler => ::wgpu::BindingType::Sampler(::wgpu::SamplerBindingType::Filtering),
+        Resource::AccelerationStructure => ::wgpu::BindingType::AccelerationStructure {
+            vertex_return: false,
+        },
     }
 }
 

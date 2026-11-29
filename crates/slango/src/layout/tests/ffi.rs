@@ -140,6 +140,11 @@ fn render_bindings(out: &mut String, bindings: &[Binding], immediates: Option<&U
                 "  set {set} binding {index} `{path}` {usage:?}: sampler"
             )
             .expect("writing to a string"),
+            Resource::AccelerationStructure => writeln!(
+                out,
+                "  set {set} binding {index} `{path}` {usage:?}: acceleration structure"
+            )
+            .expect("writing to a string"),
         }
     }
     if let Some(block) = immediates {

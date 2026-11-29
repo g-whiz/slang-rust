@@ -11,8 +11,8 @@ use super::render::no_semantic_problem;
 use super::varying::{self, LoadSource};
 use crate::__private::EmbeddedSource;
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, Place, RenderStage, Semantic, Source};
-use crate::module::Loaded;
+use crate::layout::{self, KernelLayout, Place, Rejection, RenderStage, Semantic, Source};
+use crate::module::{Loaded, RejectedKernel};
 
 const LOAD: &str = "load a Slang module";
 
@@ -180,20 +180,26 @@ impl Module {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let kernels = kernels
-            .into_iter()
-            .map(|(index, snapshot, places)| {
-                let entry_point = entry_points.get(index).ok_or_else(|| {
-                    Error::new(ErrorKind::Compile, LOAD).with_detail(format!(
-                        "Slang reports the kernel `{}` at a position past the entry points of the module",
-                        snapshot.name
-                    ))
-                })?;
-                let kernel =
-                    Kernel::create(device, &compile, &module, entry_point, &snapshot, &places)?;
-                Ok((snapshot, kernel))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut created = Vec::new();
+        let mut rejected = Vec::new();
+        for (index, snapshot, places) in kernels {
+            if let Some(rejection) = ray_query_rejection(device, &snapshot) {
+                rejected.push(RejectedKernel {
+                    name: snapshot.name,
+                    rejection,
+                });
+                continue;
+            }
+            let entry_point = entry_points.get(index).ok_or_else(|| {
+                Error::new(ErrorKind::Compile, LOAD).with_detail(format!(
+                    "Slang reports the kernel `{}` at a position past the entry points of the module",
+                    snapshot.name
+                ))
+            })?;
+            let kernel =
+                Kernel::create(device, &compile, &module, entry_point, &snapshot, &places)?;
+            created.push((snapshot, kernel));
+        }
         Ok(Loaded {
             module: Self {
                 objects: Rc::new(Objects {
@@ -203,7 +209,8 @@ impl Module {
                     session: compile,
                 }),
             },
-            kernels,
+            kernels: created,
+            rejected,
             render: records,
         })
     }
@@ -230,6 +237,25 @@ impl Module {
     pub(super) fn compile_session(&self) -> &CompileSession {
         &self.objects.session
     }
+}
+
+/// Returns the rejection of a kernel of `layout` that uses an acceleration
+/// structure on a device that offers no ray queries, before any call into
+/// slang-rhi creates it, or `None` for a kernel that the device can run.
+fn ray_query_rejection(device: &Device, layout: &KernelLayout) -> Option<Rejection> {
+    let path = layout::used_acceleration_structure(&layout.bindings)?;
+    if device.info().ray_queries() {
+        return None;
+    }
+    Some(Rejection {
+        kind: ErrorKind::Unsupported,
+        detail: format!(
+            "the kernel `{}` uses the acceleration structure `{path}`, which needs the feature RayQuery of slang-rhi, and the device on {} lacks it",
+            layout.name,
+            device.adapter_name()
+        ),
+        source: None,
+    })
 }
 
 /// Creates a Slang session for one load on `device` with the search paths.

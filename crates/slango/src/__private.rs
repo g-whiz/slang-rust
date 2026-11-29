@@ -202,7 +202,8 @@ pub struct Precompiled {
 ///   compile the module.
 /// - [`ErrorKind::UnsupportedParameter`](crate::ErrorKind::UnsupportedParameter)
 ///   when a kernel has a parameter of a kind that this crate does not
-///   support, or the snapshot is too large for the encoding.
+///   support, or of an acceleration structure, which the generated bindings
+///   do not support, or the snapshot is too large for the encoding.
 pub fn precompile_file(path: &Path) -> Result<Precompiled> {
     let file = SourceFile::read(path)?;
     let source = file.source();
@@ -210,7 +211,7 @@ pub fn precompile_file(path: &Path) -> Result<Precompiled> {
     let packed = layout::packed_structures(&source)?;
     let encoded = encoding::encode(&compilation.compiled)?;
     Ok(Precompiled {
-        interface: interface::describe(&compilation, &packed),
+        interface: interface::describe(&compilation, &packed)?,
         encoded,
     })
 }

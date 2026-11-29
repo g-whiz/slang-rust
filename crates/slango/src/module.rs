@@ -7,10 +7,11 @@ use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
 use crate::kernel::Kernel;
-use crate::layout::{CompiledRender, KernelLayout, Source};
+use crate::layout::{CompiledRender, KernelLayout, Rejection, Source};
 use crate::render::{RenderPipeline, RenderPipelineOptions};
 
 const READ: &str = "read a Slang file";
+const LOAD: &str = "load a Slang module";
 
 /// One loaded Slang module, with a [`Kernel`] for each of its compute entry
 /// points, and its vertex and fragment entry points.
@@ -51,18 +52,31 @@ const READ: &str = "read a Slang file";
 pub struct Module {
     device: Device,
     kernels: Arc<[Kernel]>,
+    rejected: Arc<[RejectedKernel]>,
     render: Arc<[CompiledRender]>,
     inner: backend::Module,
     thread_bound: PhantomData<*const ()>,
 }
 
 /// What the backend created on a device for one load of a module: its own
-/// objects of the module, each kernel with its layout snapshot, and the
-/// records of the vertex and fragment entry points.
+/// objects of the module, each kernel with its layout snapshot, the kernels
+/// that the backend cannot run, and the records of the vertex and fragment
+/// entry points.
 pub(crate) struct Loaded {
     pub(crate) module: backend::Module,
     pub(crate) kernels: Vec<(KernelLayout, backend::Kernel)>,
+    pub(crate) rejected: Vec<RejectedKernel>,
     pub(crate) render: Vec<CompiledRender>,
+}
+
+/// A kernel of a loaded module that the backend or the device cannot run,
+/// such as one that uses an acceleration structure on a device without ray
+/// queries, with the rejection that [`Module::kernel`] returns for its name,
+/// while the other kernels of the module stay usable.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RejectedKernel {
+    pub(crate) name: String,
+    pub(crate) rejection: Rejection,
 }
 
 impl Module {
@@ -97,16 +111,23 @@ impl Module {
     /// # Errors
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when no
-    /// compute entry point of the module has the name.
+    /// compute entry point of the module has the name, and of kind
+    /// [`ErrorKind::Unsupported`] when the kernel uses an acceleration
+    /// structure and the build has the feature `wgpu`, or the device offers
+    /// no ray queries. The load keeps the other kernels of such a module.
     pub fn kernel(&self, name: &str) -> Result<&Kernel> {
-        self.kernels
-            .iter()
-            .find(|kernel| kernel.name() == name)
-            .ok_or_else(|| {
-                Error::new(ErrorKind::InvalidArgument, "find a kernel").with_detail(format!(
-                    "the module has no compute entry point named `{name}`"
-                ))
-            })
+        if let Some(kernel) = self.kernels.iter().find(|kernel| kernel.name() == name) {
+            return Ok(kernel);
+        }
+        if let Some(rejected) = self.rejected.iter().find(|kernel| kernel.name == name) {
+            return Err(Error::new(rejected.rejection.kind, LOAD)
+                .with_detail(rejected.rejection.detail.clone()));
+        }
+        Err(
+            Error::new(ErrorKind::InvalidArgument, "find a kernel").with_detail(format!(
+                "the module has no compute entry point named `{name}`"
+            )),
+        )
     }
 
     /// Creates a render pipeline from the vertex entry point named `vertex`
@@ -168,9 +189,9 @@ impl Module {
     ///   colour format, or when `instance_attributes` names no vertex
     ///   attribute of the vertex entry point.
     /// - [`ErrorKind::UnsupportedParameter`] when either entry point has a
-    ///   parameter of a kind that this crate does not support, or
-    ///   `uniform` parameters of its own, which a render pipeline does not
-    ///   accept.
+    ///   parameter of a kind that this crate does not support, `uniform`
+    ///   parameters of its own, which a render pipeline does not accept, or
+    ///   uses an acceleration structure, which only a kernel takes.
     /// - [`ErrorKind::Compile`] when Slang failed on either entry point while
     ///   the module was loaded. The source error holds the messages that
     ///   Slang printed.
@@ -289,6 +310,14 @@ impl Device {
     ///   creates a kernel, such as on Direct3D 12 for a kernel that uses both
     ///   a `ConstantBuffer` and a global `uniform`, which a defect of
     ///   slang-rhi makes fail.
+    ///
+    /// A kernel that uses a `RaytracingAccelerationStructure` does not fail
+    /// the load. With the feature `wgpu`, and with the feature `rhi` on a
+    /// device without ray queries, [`Module::kernel`] returns an error of
+    /// kind [`ErrorKind::Unsupported`] for it instead, and the other kernels
+    /// of the module stay usable. On such a device, the load can also fail
+    /// with [`ErrorKind::Compile`] first, when Slang cannot generate the code
+    /// of the ray queries for the device.
     pub fn load_module(&self, path: impl AsRef<Path>) -> Result<Module> {
         let file = SourceFile::read(path.as_ref())?;
         self.load_source(&file.source())
@@ -339,6 +368,7 @@ impl Device {
         let Loaded {
             module,
             kernels,
+            rejected,
             render,
         } = loaded;
         let kernels: Vec<Kernel> = kernels
@@ -348,6 +378,7 @@ impl Device {
         Module {
             device: self.clone(),
             kernels: kernels.into(),
+            rejected: rejected.into(),
             render: render.into(),
             inner: module,
             thread_bound: PhantomData,

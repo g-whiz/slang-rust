@@ -196,12 +196,22 @@ pub enum ErrorKind {
     /// that a draw both samples and draws into. Report any other validation
     /// error as a defect of this crate.
     Backend,
-    /// slang-rhi or the device reported that it does not support what the
-    /// call asked, such as a load of a module on a Direct3D 12 device below
-    /// shader model 6.0, for which slang-rhi creates no Slang session. Only a
-    /// build with the feature `rhi` returns this kind, and no check of this
-    /// crate returns it. The source error is the error of slang-rhi. Use
-    /// another adapter, or avoid what the call asked for.
+    /// The backend or the device does not support what the call asked.
+    ///
+    /// With the feature `rhi`, slang-rhi or the device reported it, such as
+    /// for a load of a module on a Direct3D 12 device below shader model
+    /// 6.0, for which slang-rhi creates no Slang session, and the source
+    /// error is the error of slang-rhi. Use another adapter, or avoid what
+    /// the call asked for.
+    ///
+    /// Ray tracing also returns this kind. With the feature `wgpu`, every
+    /// build of an acceleration structure returns it, and
+    /// [`Module::kernel`](crate::Module::kernel) returns it for a kernel that
+    /// uses an acceleration structure, because ray tracing needs the feature
+    /// `rhi`. With the feature `rhi`, such a call returns it on a device that
+    /// lacks the part of ray tracing that the call needs, which
+    /// [`Device::ray_tracing_support`](crate::Device::ray_tracing_support)
+    /// reports beforehand.
     Unsupported,
 }
 

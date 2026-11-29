@@ -4,8 +4,8 @@ use std::marker::PhantomData;
 use crate::backend;
 use crate::buffer::Buffer;
 use crate::call::{
-    self, Argument, CallArgument, Parameters, Plan, Read, Subject, buffer_argument, insert,
-    sampler_argument, texture_argument,
+    self, Argument, Arguments, CallArgument, Parameters, Plan, Read, Subject, buffer_argument,
+    insert, sampler_argument, texture_argument,
 };
 use crate::error::Result;
 use crate::layout::{Scalar, slang_type};
@@ -650,9 +650,9 @@ pub(crate) fn element_type<T: VertexElement>() -> Option<(Scalar, u32)> {
 ///
 /// A vertex buffer for an attribute that the vertex entry point does not use
 /// is checked and then ignored, as an argument for an unused parameter is.
-pub(crate) fn plan_draw<B, V, S>(
+pub(crate) fn plan_draw<B, V, S, A>(
     snapshot: &PipelineSnapshot,
-    arguments: &[(&str, Argument<B, V, S>)],
+    arguments: &Arguments<'_, B, V, S, A>,
     vertices: &[(&str, BoundVertex<B>)],
     targets: &Targets<'_, V>,
     count: Count,

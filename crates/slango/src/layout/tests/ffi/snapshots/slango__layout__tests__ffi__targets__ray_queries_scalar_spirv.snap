@@ -1,0 +1,16 @@
+---
+source: crates/slango/src/layout/tests/ffi/targets.rs
+expression: render(&walked)
+---
+kernel `query` thread group [1, 1, 1]
+  set 0 binding 0 `scene` Used: acceleration structure
+  set 0 binding 1 `params` Used: uniform buffer
+    size 4
+    +0 4 bytes `params.origin`: Float32 scalar
+  set 0 binding 2 `params.inner` Used: acceleration structure
+  set 0 binding 3 `spare` Unused: acceleration structure
+  set 0 binding 4 `hits` Used: storage buffer ReadWrite, stride 4, element Float32 x1
+  set 1 binding 0 `block` Used: uniform buffer
+    size 4
+    +0 4 bytes `block.range`: Float32 scalar
+  set 1 binding 1 `block.tlas` Used: acceleration structure

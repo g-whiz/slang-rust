@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-22 |
+| Date | 2026-11-29 |
 | Applies to | `crates/slango-macros`, `crates/slango-codegen`, and the hidden module `__private` of `crates/slango` |
 
 ## Abstract
@@ -455,6 +455,8 @@ SLM-17. The generator MUST map each parameter to a field as this table shows, an
 | A structured buffer of a structure | `&'a slango::Buffer<S>`, with `S` the generated struct | `bind` |
 | A texture | `&'a slango::Texture` | `texture` |
 | A sampler | `&'a slango::Sampler` | `sampler` |
+
+A `RaytracingAccelerationStructure` is one of the other parameters. `precompile_file` refuses a kernel with one, used or not, with `ErrorKind::UnsupportedParameter`, whose message advises `Device::load_module` and `Call::tlas`, so the macro reports it as a compile error and encodes no such binding (Section 9.9 of `docs/design/slango.md`).
 
 A field of a named constant buffer has the path `Name.field` (Section 7.1 of `docs/design/slango.md`) and becomes its own field. The documentation of each buffer field says whether the kernel reads it or reads and writes it.
 

@@ -1,0 +1,660 @@
+#[cfg(feature = "rhi")]
+use slango::{
+    Aabb, Blas, Buffer, BuildPreference, Device, Instance, InstanceFlags, Kernel, Tlas, TlasOptions,
+};
+use slango::{AdapterSelection, BlasGeometry, BlasOptions, ErrorKind, RenderPipelineOptions};
+
+#[cfg(feature = "rhi")]
+use crate::common::{RayTracingFeature, kernel, ray_tracing_device, rhi_device_info};
+use crate::common::{device_with, load};
+
+/// A kernel that traces one ray along the z axis from each origin of
+/// `origins` against `scene` with the mask `mask`, commits every box that a
+/// ray enters at the distance 1, and writes the distance of each hit, or -1
+/// for a miss, and the primitive, the geometry, the identifier of the
+/// instance, and the offset of the hit group of each hit, or `0xFFFFFFFF`
+/// for a miss.
+#[cfg(feature = "rhi")]
+const QUERY: &str = r#"
+RaytracingAccelerationStructure scene;
+StructuredBuffer<float4> origins;
+RWStructuredBuffer<float> distances;
+RWStructuredBuffer<uint4> ids;
+uniform uint mask;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void query(uint3 id : SV_DispatchThreadID)
+{
+    RayDesc ray;
+    ray.Origin = origins[id.x].xyz;
+    ray.TMin = 0.0;
+    ray.Direction = float3(0.0, 0.0, 1.0);
+    ray.TMax = 100.0;
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(scene, RAY_FLAG_NONE, mask, ray);
+    while (q.Proceed())
+    {
+        if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+        {
+            q.CommitProceduralPrimitiveHit(1.0);
+        }
+    }
+    if (q.CommittedStatus() == COMMITTED_NOTHING)
+    {
+        distances[id.x] = -1.0;
+        ids[id.x] = uint4(0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF);
+        return;
+    }
+    distances[id.x] = q.CommittedRayT();
+    ids[id.x] = uint4(
+        q.CommittedPrimitiveIndex(),
+        q.CommittedGeometryIndex(),
+        q.CommittedInstanceID(),
+        q.CommittedInstanceContributionToHitGroupIndex());
+}
+"#;
+
+/// A kernel that uses an acceleration structure, beside a kernel that does
+/// not.
+const TWO_KERNELS: &str = r#"
+RaytracingAccelerationStructure scene;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void query()
+{
+    RayDesc ray = { float3(0.25, 0.25, 0.0), 0.0, float3(0.0, 0.0, 1.0), 10.0 };
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+    q.Proceed();
+    values[0] = q.CommittedStatus() == COMMITTED_NOTHING ? 0.0 : 1.0;
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void fill() { values[0] = 7.0; }
+"#;
+
+/// The unit triangle at the depth `z`, over the lower left half of the
+/// square from (0, 0) to (1, 1).
+#[cfg(feature = "rhi")]
+fn triangle(x: f32, z: f32) -> [[f32; 3]; 3] {
+    [[x, 0.0, z], [x + 1.0, 0.0, z], [x, 1.0, z]]
+}
+
+/// The transform that moves by `x` along the x axis and by `z` along the z
+/// axis.
+#[cfg(feature = "rhi")]
+fn moved(x: f32, z: f32) -> [[f32; 4]; 3] {
+    [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, z]]
+}
+
+/// What [`QUERY`] writes for one ray.
+#[cfg(feature = "rhi")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hit {
+    distance: f32,
+    primitive: u32,
+    geometry: u32,
+    instance: u32,
+    offset: u32,
+}
+
+/// What [`QUERY`] writes for a ray that misses.
+#[cfg(feature = "rhi")]
+const MISS: Hit = Hit {
+    distance: -1.0,
+    primitive: u32::MAX,
+    geometry: u32::MAX,
+    instance: u32::MAX,
+    offset: u32::MAX,
+};
+
+#[cfg(feature = "rhi")]
+fn hit(distance: f32, primitive: u32, geometry: u32, instance: u32) -> Hit {
+    Hit {
+        distance,
+        primitive,
+        geometry,
+        instance,
+        offset: 0,
+    }
+}
+
+/// The device of a test that builds structures, with the kernel of
+/// [`QUERY`], which traces them.
+#[cfg(feature = "rhi")]
+struct Query {
+    device: Device,
+    kernel: Kernel,
+}
+
+#[cfg(feature = "rhi")]
+impl Query {
+    /// Returns the device and the kernel of the test `test`, or `None` when
+    /// the test skips.
+    fn new(test: &str) -> Option<Self> {
+        let device = ray_tracing_device(
+            test,
+            &[
+                RayTracingFeature::AccelerationStructures,
+                RayTracingFeature::RayQueries,
+            ],
+        )?;
+        let kernel = kernel(&device, QUERY, "query");
+        Some(Self { device, kernel })
+    }
+
+    fn blas(&self, geometries: &[BlasGeometry<'_>], options: &BlasOptions) -> Blas {
+        self.device
+            .build_blas(geometries, options)
+            .expect("the bottom-level structure builds")
+    }
+
+    fn tlas(&self, instances: &[Instance<'_>], options: &TlasOptions) -> Tlas {
+        self.device
+            .build_tlas(instances, options)
+            .expect("the top-level structure builds")
+    }
+
+    /// Builds a top-level structure of one instance of `blas` where it is.
+    fn alone(&self, blas: &Blas) -> Tlas {
+        self.tlas(&[Instance::new(blas)], &TlasOptions::default())
+    }
+
+    /// Traces one ray from each of `origins` against `tlas` with the mask
+    /// `mask`, and returns what each hit.
+    fn trace(&self, tlas: &Tlas, origins: &[[f32; 2]], mask: u32) -> Vec<Hit> {
+        let origins: Vec<[f32; 4]> = origins.iter().map(|&[x, y]| [x, y, 0.0, 1.0]).collect();
+        let origins = Buffer::from_slice(&self.device, &origins).expect("the origins");
+        let distances = Buffer::<f32>::zeroed(&self.device, origins.len()).expect("the distances");
+        let ids = Buffer::<[u32; 4]>::zeroed(&self.device, origins.len()).expect("the ids");
+        let count = u32::try_from(origins.len()).expect("a count of rays");
+        self.kernel
+            .call()
+            .tlas("scene", tlas)
+            .bind("origins", &origins)
+            .bind("distances", &distances)
+            .bind("ids", &ids)
+            .set("mask", mask)
+            .dispatch([count, 1, 1])
+            .expect("the query runs");
+        distances
+            .read()
+            .expect("the distances")
+            .into_iter()
+            .zip(ids.read().expect("the ids"))
+            .map(|(distance, [primitive, geometry, instance, offset])| Hit {
+                distance,
+                primitive,
+                geometry,
+                instance,
+                offset,
+            })
+            .collect()
+    }
+}
+
+/// Returns the message of the error of `result`, after it checks that the
+/// call failed with an error of the kind `kind`.
+fn refused<T>(result: slango::Result<T>, kind: ErrorKind) -> String {
+    let error = result.err();
+    assert_eq!(error.as_ref().map(slango::Error::kind), Some(kind));
+    error.map_or_else(String::new, |error| error.to_string())
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn the_support_of_a_device_is_what_slang_rhi_reports_for_its_device() {
+    let support = device_with(AdapterSelection::Default).ray_tracing_support();
+    let info = rhi_device_info();
+    assert_eq!(
+        (
+            support.acceleration_structures(),
+            support.pipelines(),
+            support.ray_queries()
+        ),
+        (
+            info.acceleration_structures(),
+            info.ray_tracing(),
+            info.ray_queries()
+        )
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_query_hits_each_geometry_of_triangles_without_indices_at_its_distance() {
+    let Some(query) = Query::new("a_query_hits_each_geometry_of_triangles_without_indices") else {
+        return;
+    };
+    let (near, far) = (triangle(0.0, 1.0), triangle(2.0, 3.0));
+    let blas = query.blas(
+        &[
+            BlasGeometry::triangles(&near),
+            BlasGeometry::triangles(&far),
+        ],
+        &BlasOptions::default(),
+    );
+    let tlas = query.alone(&blas);
+    assert_eq!(
+        query.trace(
+            &tlas,
+            &[[0.25, 0.25], [2.25, 0.25], [0.75, 0.75], [5.0, 5.0]],
+            0xFF
+        ),
+        [hit(1.0, 0, 0, 0), hit(3.0, 0, 1, 0), MISS, MISS]
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_query_hits_the_triangle_that_the_indices_name() {
+    let Some(query) = Query::new("a_query_hits_the_triangle_that_the_indices_name") else {
+        return;
+    };
+    let square = [
+        [0.0, 0.0, 2.0],
+        [1.0, 0.0, 2.0],
+        [1.0, 1.0, 2.0],
+        [0.0, 1.0, 2.0],
+    ];
+    let geometry = BlasGeometry::triangles(&square).with_indices(&[0, 1, 2, 0, 2, 3]);
+    let blas = query.blas(&[geometry], &BlasOptions::default());
+    let tlas = query.alone(&blas);
+    assert_eq!(
+        query.trace(&tlas, &[[0.75, 0.25], [0.25, 0.75], [1.5, 0.5]], 0xFF),
+        [hit(2.0, 0, 0, 0), hit(2.0, 1, 0, 0), MISS]
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_query_enters_each_box_of_a_geometry_of_boxes() {
+    let Some(query) = Query::new("a_query_enters_each_box_of_a_geometry_of_boxes") else {
+        return;
+    };
+    let boxes = [
+        Aabb::new([0.0, 0.0, 1.0], [1.0, 1.0, 2.0]),
+        Aabb::new([2.0, 0.0, 1.0], [3.0, 1.0, 2.0]),
+    ];
+    let geometry = BlasGeometry::aabbs(&boxes).with_opaque(false);
+    let blas = query.blas(&[geometry], &BlasOptions::default());
+    let tlas = query.alone(&blas);
+    assert_eq!(
+        query.trace(&tlas, &[[0.5, 0.5], [2.5, 0.5], [5.0, 5.0]], 0xFF),
+        [hit(1.0, 0, 0, 0), hit(1.0, 1, 0, 0), MISS]
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn each_instance_has_its_transform_identifier_mask_and_offset_of_a_hit_group() {
+    let Some(query) = Query::new("each_instance_has_its_transform_identifier_mask_and_offset")
+    else {
+        return;
+    };
+    let (unit, deep) = (triangle(0.0, 1.0), triangle(0.0, 3.0));
+    let near = query.blas(&[BlasGeometry::triangles(&unit)], &BlasOptions::default());
+    let far = query.blas(
+        &[BlasGeometry::triangles(&deep).with_opaque(false)],
+        &BlasOptions::default(),
+    );
+    let tlas = query.tlas(
+        &[
+            Instance::new(&near).with_id(10).with_mask(0x01),
+            Instance::new(&near)
+                .with_transform(moved(2.0, 0.0))
+                .with_id(20)
+                .with_mask(0x02)
+                .with_hit_group_offset(3),
+            Instance::new(&far)
+                .with_transform(moved(4.0, 1.0))
+                .with_hit_group_offset(5)
+                .with_flags(InstanceFlags::FORCE_OPAQUE),
+        ],
+        &TlasOptions::default(),
+    );
+    let rays = [[0.25, 0.25], [2.25, 0.25], [4.25, 0.25], [1.75, 0.25]];
+    let offset = |hit: Hit, offset| Hit { offset, ..hit };
+    assert_eq!(
+        query.trace(&tlas, &rays, 0xFF),
+        [
+            hit(1.0, 0, 0, 10),
+            offset(hit(1.0, 0, 0, 20), 3),
+            offset(hit(4.0, 0, 0, 2), 5),
+            MISS
+        ]
+    );
+    assert_eq!(
+        query.trace(&tlas, &rays, 0x02),
+        [
+            MISS,
+            offset(hit(1.0, 0, 0, 20), 3),
+            offset(hit(4.0, 0, 0, 2), 5),
+            MISS
+        ]
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn an_update_of_a_blas_and_of_a_tlas_moves_what_a_query_hits() {
+    let Some(query) = Query::new("an_update_of_a_blas_and_of_a_tlas_moves_what_a_query_hits")
+    else {
+        return;
+    };
+    let updatable = BlasOptions::default()
+        .with_allow_update(true)
+        .with_preference(BuildPreference::FastBuild);
+    let first = triangle(0.0, 1.0);
+    let blas = query.blas(&[BlasGeometry::triangles(&first)], &updatable);
+    let options = TlasOptions::default().with_allow_update(true);
+    let tlas = query.tlas(&[Instance::new(&blas)], &options);
+    let rays = [[0.25, 0.25], [2.25, 0.25], [2.25, 2.25]];
+    assert_eq!(
+        query.trace(&tlas, &rays, 0xFF),
+        [hit(1.0, 0, 0, 0), MISS, MISS]
+    );
+    let second = triangle(2.0, 1.0);
+    blas.update(&[BlasGeometry::triangles(&second)])
+        .expect("the bottom-level structure updates");
+    tlas.update(&[Instance::new(&blas)])
+        .expect("the top-level structure updates");
+    assert_eq!(
+        query.trace(&tlas, &rays, 0xFF),
+        [MISS, hit(1.0, 0, 0, 0), MISS]
+    );
+    let up = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 2.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    tlas.update(&[Instance::new(&blas).with_transform(up).with_id(4)])
+        .expect("the top-level structure updates again");
+    assert_eq!(
+        query.trace(&tlas, &rays, 0xFF),
+        [MISS, MISS, hit(1.0, 0, 0, 4)]
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_compacted_blas_and_tlas_are_hit_as_the_originals_are_and_compact_again() {
+    let Some(query) = Query::new("a_compacted_blas_and_tlas_are_hit_as_the_originals_are") else {
+        return;
+    };
+    let compactable = BlasOptions::default().with_allow_compaction(true);
+    let (near, far) = (triangle(0.0, 1.0), triangle(2.0, 3.0));
+    let blas = query.blas(
+        &[
+            BlasGeometry::triangles(&near),
+            BlasGeometry::triangles(&far),
+        ],
+        &compactable,
+    );
+    let rays = [[0.25, 0.25], [2.25, 0.25], [5.0, 5.0]];
+    let expected = [hit(1.0, 0, 0, 0), hit(3.0, 0, 1, 0), MISS];
+    let original = query.alone(&blas);
+    let compact = blas.compact().expect("the bottom-level structure compacts");
+    let twice = compact.compact().expect("a compacted copy compacts again");
+    for blas in [&compact, &twice] {
+        assert_eq!(query.trace(&query.alone(blas), &rays, 0xFF), expected);
+    }
+    assert_eq!(query.trace(&original, &rays, 0xFF), expected);
+    let options = TlasOptions::default().with_allow_compaction(true);
+    let tlas = query.tlas(&[Instance::new(&compact).with_id(6)], &options);
+    let compact_tlas = tlas.compact().expect("the top-level structure compacts");
+    drop((tlas, compact, twice, blas));
+    let expected = [hit(1.0, 0, 0, 6), hit(3.0, 0, 1, 6), MISS];
+    assert_eq!(query.trace(&compact_tlas, &rays, 0xFF), expected);
+    let again = compact_tlas
+        .compact()
+        .expect("a compacted copy compacts again");
+    assert_eq!(query.trace(&again, &rays, 0xFF), expected);
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_tlas_keeps_a_dropped_blas_and_a_call_keeps_what_it_binds_until_the_read() {
+    let Some(query) = Query::new("a_tlas_keeps_a_dropped_blas_and_a_call_keeps_what_it_binds")
+    else {
+        return;
+    };
+    let near = triangle(0.0, 1.0);
+    let blas = query.blas(&[BlasGeometry::triangles(&near)], &BlasOptions::default());
+    let tlas = query.alone(&blas);
+    drop(blas);
+    assert_eq!(
+        query.trace(&tlas, &[[0.25, 0.25]], 0xFF),
+        [hit(1.0, 0, 0, 0)]
+    );
+    let module = load(&query.device, TWO_KERNELS);
+    let values = Buffer::<f32>::zeroed(&query.device, 1).expect("the values");
+    module
+        .kernel("query")
+        .expect("the kernel `query`")
+        .call()
+        .tlas("scene", &tlas)
+        .bind("values", &values)
+        .dispatch([1, 1, 1])
+        .expect("the query runs");
+    drop((tlas, module));
+    assert_eq!(values.read().expect("the values"), [1.0]);
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn an_update_and_a_compaction_need_the_options_and_an_update_needs_the_shape_of_the_build() {
+    let Some(query) = Query::new("an_update_and_a_compaction_need_the_options") else {
+        return;
+    };
+    let near = triangle(0.0, 1.0);
+    let geometry = [BlasGeometry::triangles(&near)];
+    let fixed = query.blas(&geometry, &BlasOptions::default());
+    assert_eq!(
+        refused(fixed.update(&geometry), ErrorKind::InvalidArgument),
+        "cannot update an acceleration structure: the bottom-level acceleration structure was built without `allow_update`"
+    );
+    assert_eq!(
+        refused(fixed.compact(), ErrorKind::InvalidArgument),
+        "cannot compact an acceleration structure: the bottom-level acceleration structure was built without `allow_compaction`"
+    );
+    let updatable = query.blas(&geometry, &BlasOptions::default().with_allow_update(true));
+    assert_eq!(
+        refused(
+            updatable.update(&[BlasGeometry::triangles(&near).with_opaque(false)]),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot update an acceleration structure: the geometry 0 of the update differs in its opacity from that of the build of the bottom-level acceleration structure, and an update keeps the shape of the build"
+    );
+    let tlas = query.alone(&fixed);
+    assert_eq!(
+        refused(
+            tlas.update(&[Instance::new(&fixed)]),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot update an acceleration structure: the top-level acceleration structure was built without `allow_update`"
+    );
+    assert_eq!(
+        refused(tlas.compact(), ErrorKind::InvalidArgument),
+        "cannot compact an acceleration structure: the top-level acceleration structure was built without `allow_compaction`"
+    );
+    let options = TlasOptions::default().with_allow_update(true);
+    let updatable_tlas = query.tlas(&[Instance::new(&fixed)], &options);
+    assert_eq!(
+        refused(
+            updatable_tlas.update(&[Instance::new(&fixed), Instance::new(&fixed)]),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot update an acceleration structure: the update has 2 instances, and the build of the top-level acceleration structure had 1"
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_build_refuses_bad_geometries_and_instances_before_any_work_reaches_the_device() {
+    let Some(query) = Query::new("a_build_refuses_bad_geometries_and_instances") else {
+        return;
+    };
+    let near = triangle(0.0, 1.0);
+    assert_eq!(
+        refused(
+            query.device.build_blas(
+                &[BlasGeometry::triangles(&near).with_indices(&[0, 1, 3])],
+                &BlasOptions::default()
+            ),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot build a bottom-level acceleration structure: the geometry 0 of the bottom-level acceleration structure has the index 3 at the position 2, past its 3 vertices"
+    );
+    assert_eq!(
+        refused(
+            query.device.build_tlas(&[], &TlasOptions::default()),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot build a top-level acceleration structure: the top-level acceleration structure has no instance"
+    );
+    let blas = query.blas(&[BlasGeometry::triangles(&near)], &BlasOptions::default());
+    assert_eq!(
+        refused(
+            query.device.build_tlas(
+                &[Instance::new(&blas).with_id(1 << 24)],
+                &TlasOptions::default()
+            ),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot build a top-level acceleration structure: the instance 0 of the top-level acceleration structure has the identifier 16777216 that it was given, and an identifier is below 2^24"
+    );
+    let other = device_with(AdapterSelection::Default);
+    assert_eq!(
+        refused(
+            other.build_tlas(&[Instance::new(&blas)], &TlasOptions::default()),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot build a top-level acceleration structure: the instance 0 of the top-level acceleration structure names a bottom-level acceleration structure of another device"
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_call_refuses_a_missing_tlas_and_one_of_another_device() {
+    let Some(query) = Query::new("a_call_refuses_a_missing_tlas_and_one_of_another_device") else {
+        return;
+    };
+    let module = load(&query.device, TWO_KERNELS);
+    let kernel = module.kernel("query").expect("the kernel `query`");
+    let values = Buffer::<f32>::zeroed(&query.device, 1).expect("the values");
+    assert_eq!(
+        refused(
+            kernel.call().bind("values", &values).dispatch([1, 1, 1]),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot call a kernel: no acceleration structure is bound to the parameter `scene` of the kernel `query`"
+    );
+    let other = Query::new("a_call_refuses_a_missing_tlas_and_one_of_another_device")
+        .expect("a second device of the same adapter");
+    let near = triangle(0.0, 1.0);
+    let blas = other.blas(&[BlasGeometry::triangles(&near)], &BlasOptions::default());
+    let foreign = other.alone(&blas);
+    assert_eq!(
+        refused(
+            kernel
+                .call()
+                .tlas("scene", &foreign)
+                .bind("values", &values)
+                .dispatch([1, 1, 1]),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot call a kernel: the acceleration structure bound to the parameter `scene` of the kernel `query` belongs to another device"
+    );
+}
+
+#[test]
+fn a_render_pipeline_that_uses_an_acceleration_structure_is_unsupported() {
+    let module = load(
+        &device_with(AdapterSelection::Default),
+        r#"
+RaytracingAccelerationStructure scene;
+
+[shader("vertex")]
+float4 vsMain(float3 position : POSITION) : SV_Position { return float4(position, 1.0); }
+
+[shader("fragment")]
+float4 fsMain(float4 position : SV_Position) : SV_Target
+{
+    RayDesc ray = { float3(position.xy, 0.0), 0.0, float3(0.0, 0.0, 1.0), 10.0 };
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+    q.Proceed();
+    return q.CommittedStatus() == COMMITTED_NOTHING ? float4(0.0) : float4(1.0);
+}
+"#,
+    );
+    assert_eq!(
+        refused(
+            module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default()),
+            ErrorKind::UnsupportedParameter
+        ),
+        "cannot create a render pipeline: for `vsMain` and `fsMain`, the fragment entry point `fsMain` uses the acceleration structure `scene`, and slango runs ray queries in compute kernels only"
+    );
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn the_backend_wgpu_reports_no_ray_tracing_and_refuses_to_build_a_structure() {
+    let device = device_with(AdapterSelection::Default);
+    let support = device.ray_tracing_support();
+    assert_eq!(
+        (
+            support.acceleration_structures(),
+            support.pipelines(),
+            support.ray_queries()
+        ),
+        (false, false, false)
+    );
+    let near = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+    assert_eq!(
+        refused(
+            device.build_blas(&[BlasGeometry::triangles(&near)], &BlasOptions::default()),
+            ErrorKind::Unsupported
+        ),
+        "cannot build a bottom-level acceleration structure: ray tracing needs the feature `rhi` of slango, and this build has the feature `wgpu`"
+    );
+    assert_eq!(
+        refused(
+            device.build_blas(&[], &BlasOptions::default()),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot build a bottom-level acceleration structure: the bottom-level acceleration structure has no geometry"
+    );
+    assert_eq!(
+        refused(
+            device.build_tlas(&[], &slango::TlasOptions::default()),
+            ErrorKind::InvalidArgument
+        ),
+        "cannot build a top-level acceleration structure: the top-level acceleration structure has no instance"
+    );
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn the_backend_wgpu_refuses_a_kernel_that_uses_an_acceleration_structure_and_keeps_the_others() {
+    let device = device_with(AdapterSelection::Default);
+    let module = load(&device, TWO_KERNELS);
+    assert_eq!(
+        refused(module.kernel("query"), ErrorKind::Unsupported),
+        "cannot load a Slang module: the kernel `query` uses the acceleration structure `scene`, and ray tracing needs the feature `rhi` of slango"
+    );
+    let values = slango::Buffer::<f32>::zeroed(&device, 1).expect("the values");
+    module
+        .kernel("fill")
+        .expect("the kernel `fill`")
+        .call()
+        .bind("values", &values)
+        .dispatch([1, 1, 1])
+        .expect("the other kernel runs");
+    assert_eq!(values.read().expect("the values"), [7.0]);
+}
