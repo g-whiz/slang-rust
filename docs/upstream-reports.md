@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-11-29 |
+| Date | 2026-12-08 |
 | Applies to | Every defect of an upstream project that this repository records and that should be reported to that project, and every request to an upstream project that the owner decided to make |
 
 ## 1. Introduction
@@ -39,6 +39,7 @@ Each identifier is a row of the list that Section 2 names for the entry's upstre
 | KB-5 | Slang, `shader-slang/slang` | A static Slang without `slang-glslang` reports the missing library only in the diagnostics of a successful generation of SPIR-V | Owner to decide. The row records this as a behaviour of Slang rather than a defect, so it may not be worth an issue. Draft not written |
 | KB-6 | Slang, `shader-slang/slang` | `spReflectionType_GetElementCount` returns 0 instead of `SLANG_UNBOUNDED_SIZE` for an array without a length | Draft not written |
 | KB-7 | Slang, `shader-slang/slang` | `spReflection_getGlobalConstantBufferBinding` returns 0 on SPIR-V when the global constant buffer is at another binding | Draft written in Section 4, not posted |
+| KB-8 | Slang, `shader-slang/slang` | The CUDA code of a global `uniform` reads it with `__ldg` from an immediate address, so `ptxas` and the driver reject the PTX | Draft not written. The defect is reproduced with `slangc` of the Vulkan SDK 1.4.363.1 and through slang-rhi on CUDA |
 | RKB-1 | slang-rhi, `shader-slang/slang-rhi` | The range check of `readBuffer` can overflow, so a range past the end of a buffer passes it | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-2 | slang-rhi, `shader-slang/slang-rhi` | `createComputePipeline` and `createRenderPipeline` fail on D3D12 with `SLANG_FAIL` and no diagnostics for a program with a `ConstantBuffer` and a global uniform | Draft not written. Before a draft, the failing `HRESULT` of the creation of the D3D12 pipeline and the message of the D3D12 debug layer have to be captured on Windows, because the row records neither. One report covers both kinds of pipeline, which share the root signature of the program |
 | RKB-3 | slang-rhi, `shader-slang/slang-rhi` | An exhausted GPU descriptor heap on D3D12 gives out null descriptor handles and then aborts the process in an assertion | Draft not written. The defect was read in the source and is not reproduced yet |
@@ -53,6 +54,9 @@ Each identifier is a row of the list that Section 2 names for the entry's upstre
 | RKB-12 | slang-rhi, `shader-slang/slang-rhi` | On D3D12, `translatePrimitiveTopology` has no case for `PatchList` and returns `D3D_PRIMITIVE_TOPOLOGY_UNDEFINED` | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-13 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, a build of indexed triangles takes `max(vertexCount, indexCount) / 3` triangles, so a vertex count above the index count reads past the index buffer | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-14 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, the barrier before a build covers its scratch buffer only for the shader stages, so two builds in one command buffer that share a scratch buffer are not ordered | Draft not written |
+| RKB-15 | slang-rhi, `shader-slang/slang-rhi` | On CUDA and the CPU, a compute entry point named `main` is not found, because Slang renames it to `main_0` and slang-rhi looks it up by its original name | Draft not written. The defect is reproduced on CUDA and on the CPU, and the source location on the CPU was read |
+| RKB-16 | slang-rhi, `shader-slang/slang-rhi` | On OptiX, a callable program group fails, because slang-rhi names it with the prefix `__callable__` while OptiX requires `__direct_callable__`, the name that Slang emits | Draft not written. The defect is reproduced on an NVIDIA RTX 4070 |
+| RKB-17 | slang-rhi, `shader-slang/slang-rhi` | The CPU backend reports every field of `DeviceLimits` as 0 | Owner to decide. The CPU backend may report 0 on purpose for limits that a host does not have, which the source does not say, so the owner decides whether it is a defect worth an issue |
 | REQ-1 | Slang, `shader-slang/slang` | Update the submodule `external/metal-cpp` to the metal-cpp for macOS 15.2 that slang-rhi pins, so that slang-rhi builds its Metal backend from the Slang tree | Draft not written. Its record is Section 7.4 of `docs/design/slang-rhi-sys.md` |
 | REQ-2 | slang-rhi, `shader-slang/slang-rhi` | Report the limits of ray tracing in `DeviceLimits`: the maximum recursion depth, the maximum count of rays in one dispatch, the alignment of a scratch buffer, and the maximum sizes of a ray payload and of hit attributes | Draft not written. Its record is Section 3 of `docs/design/slang-rhi.md`, and RHI-38 and RHI-40 of that design state what the crate does without the limits |
 

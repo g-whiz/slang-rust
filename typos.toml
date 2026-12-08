@@ -1,7 +1,12 @@
 [default]
-# The shell name pattern `(ba)?sh` in the shebang checks, and the surname of a
-# cited author.
-extend-ignore-re = ["\\(ba\\)\\?sh", "Rob Ede"]
+# The shell name pattern `(ba)?sh` in the shebang checks, the surname of a
+# cited author, and the clone entry names of slang-src, whose hexadecimal digits
+# typos reads as words.
+extend-ignore-re = [
+    "\\(ba\\)\\?sh",
+    "Rob Ede",
+    "\\b[0-9a-f]{23}-[0-9a-f]{16}\\b",
+]
 
 # Names that the Slang headers misspell, and names of the slang-rhi headers
 # that hold the abbreviation LOD, the level of detail, which typos takes for a

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-29 |
+| Date | 2026-12-08 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -484,11 +484,15 @@ Tests belong to one of three tiers, selected by the name of the module that hold
 
 ARCH-22. An agent MUST put every test that needs an adapter in a module named `gpu`, or in a module named `hw_gpu` when the test needs a hardware GPU, because the default tier runs everywhere, and a test that needs an adapter fails there. This is the tagging mechanism that TEST-3 of the coding standard asks the design document to define.
 
-ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The one exception is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. The exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test.
+ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The one exception is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. The exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test. ARCH-39 makes a second exception, by the owner's decision of 2026-12-08, for the tests of the CUDA device type of M15.
 
 Ray tracing is optional on both graphics APIs, so a device without it is a valid device on which the rest of the `gpu` tier must still pass. A call of `slango` that needs ray tracing on such a device returns `ErrorKind::Unsupported` (Section 10 of `docs/design/slango.md`).
 
 ARCH-38. A test that skips under the exception of ARCH-23 MUST print one line that names the test, the missing feature, and the adapter, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`. Every CI job that runs tests that can skip under this exception MUST set that variable (TOOL-58 of `docs/design/tooling.md`), because its adapters support ray tracing, so a runner that loses ray tracing fails every such test instead of passing it. Without this rule, a change of a runner image that dropped ray tracing would turn every test of M14 into a skip that reports success.
+
+ARCH-39. A `gpu` test of the CUDA device type of slang-rhi MAY skip itself when slang-rhi lists no CUDA adapter. It MUST then print one line that names the test and says that no CUDA adapter was found, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_CUDA` holds `1`. The exception never covers a CUDA adapter whose device fails to open, or a test of another device type, which still fail. No CI job sets the variable (TOOL-61 of `docs/design/tooling.md`), and a developer sets it on a machine with an NVIDIA adapter, such as the development container.
+
+No hosted runner of CI has an NVIDIA adapter, so a test of the CUDA device can run only on a machine of a developer, by the decisions of Section 15.18. Without the exception, these tests would fail every run of CI, or sit in the tier `hw_gpu`, which needs a recipe of its own on the vendored route, while `test-rhi` already builds them with the features. With it, one recipe runs every test of the backends of slang-rhi, the log of CI shows each skip, and the variable turns a lost adapter into a failure where the tests are meant to run. The owner accepted this exception on 2026-12-08, which is decision 3 of Section 15.18.
 
 Each crate has one integration-test binary, as TEST-10 of the coding standard requires. This illustration shows where the tiers sit in that layout. The suite name is a placeholder:
 
@@ -513,7 +517,7 @@ This table states the support tier of each platform.
 
 CI installs the Vulkan SDK version that its configuration records on all three platforms, and its Slang on Windows and macOS is the same build as on Linux (Section 3.6 of `docs/design/slang-compiler-sys.md`). One CI job on each platform also builds and tests the vendored route (SCS-62 of that document). On each runner, the GPU tier uses SPIR-V as the only shader target (Section 3.8 of `docs/design/slango.md`).
 
-The crates of slang-rhi have narrower platforms than this table: `slang-rhi-sys` builds on Linux with the GNU C library with the Vulkan backend and on x86_64 Windows with the Microsoft toolchain with the D3D12 backend, where a program provides `dxcompiler.dll` at run time, and macOS has no slang-rhi (Section 7 of `docs/design/slang-rhi-sys.md`). Their shaders are SPIR-V on Vulkan and DXIL on D3D12, which slang-rhi chooses for the device.
+The crates of slang-rhi have narrower platforms than this table: `slang-rhi-sys` builds on Linux with the GNU C library with the Vulkan backend and on x86_64 Windows with the Microsoft toolchain with the D3D12 backend, where a program provides `dxcompiler.dll` at run time, and macOS has no slang-rhi (Section 7 of `docs/design/slang-rhi-sys.md`). Their shaders are SPIR-V on Vulkan and DXIL on D3D12, which slang-rhi chooses for the device. On both platforms, the opt-in features `cuda`, `optix`, and `cpu` of M15 add the CUDA device type, with OptiX, and the CPU device type, whose code is PTX and a host-callable library (Section 15.18). CI tests the CPU device on Linux and Windows, and the CUDA device is tested only in the development container, on its NVIDIA RTX 4070 (ARCH-39).
 
 The tested targets are x86_64 Linux, x86_64 Windows with the Microsoft toolchain, and aarch64 and x86_64 macOS, of which CI only type-checks x86_64 macOS with Clippy (Section 6 of `docs/design/slang-compiler-sys.md`).
 
@@ -665,7 +669,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M12 | Render pipelines with hull, domain, and geometry stages, and example 7, deferred on 2026-11-22 (Section 15.15) | M10, and slang-rhi with tessellation on Vulkan and D3D12 | A design in `docs/design/slango.md` |
 | M13 | Mesh shading pipelines and example 8, deferred on 2026-11-28 (Section 15.16) | M10 | A design in `docs/design/slango.md` |
 | M14 | Ray tracing and example 6 | M9, M10 | A design in `docs/design/slango.md` |
-| M15 | The opt-in slang-rhi backends CUDA with OptiX, and CPU | M14 | Designs in `docs/design/slang-rhi-sys.md` and `docs/design/slango.md` |
+| M15 | The opt-in slang-rhi backends CUDA with OptiX, and CPU | M14 | Designs in `docs/design/slang-rhi-sys.md`, `docs/design/slang-rhi.md`, and `docs/design/slango.md`, with revisions of `docs/design/slang-src.md`, `docs/design/slang-compiler.md`, and `docs/design/tooling.md` |
 | M16 | Generated kernels with broadcasting, automatic differentiation, and tensors, and the new cases of example 2 | M9, M10 | A design in `docs/design/slango.md` |
 | M17 | Neural primitives and example 9 | M16 | A design in `docs/design/slango.md` |
 | M18 | Typed bindings of `slango-macros` for the new pipeline kinds | M12, M13, M14 | `docs/design/slango-macros.md`, revised |
@@ -937,11 +941,35 @@ Several milestones replace requirements of this document that the code satisfies
 
 ### 15.18. M15: The CUDA and CPU Backends
 
-- Deliverables: the opt-in device backends of slang-rhi for CUDA with OptiX and for the CPU, as Cargo features of `slang-rhi-sys`, `slang-rhi`, and `slango`. OptiX runs the ray tracing interface of M14.
-- Owner decisions that bind it: CUDA with OptiX, and the CPU, are opt-in Cargo features, while Vulkan, D3D12, and Metal stay the device backends built by default on their platforms when the feature `rhi` is on.
+- Deliverables: the opt-in device backends of slang-rhi for CUDA with OptiX and for the CPU, as Cargo features of `slang-rhi-sys`, `slang-rhi`, and `slango`, on Linux with the GNU C library and on x86_64 Windows. OptiX runs the ray tracing pipelines of M14 on CUDA, and CUDA has no ray queries. Example 6 stays on Vulkan and D3D12 (Section 13.10 of `docs/design/slango.md`).
+- Owner decisions that bind it:
+  - On 2026-12-08, the owner decided four points. This section is their one place, and other documents cite them by number:
+    1. Three opt-in Cargo features, all off by default: `cuda`, `optix`, which implies `cuda`, and `cpu`, on `slang-rhi-sys`, `slang-rhi`, and `slango`, where each implies `rhi`. Vulkan and D3D12 stay the device backends of the platforms. The crate documentation states the NVIDIA SDK licence of the OptiX headers, under which some headers are `BSD-3-Clause` while `optix.h` and the device headers are proprietary, with use on NVIDIA hardware only, redistribution in binary form only, and a clause on open-source software, and states what a program that enables `optix` takes on. A program passes the path of the OptiX headers at run time. Ray tracing on a CUDA device needs `optix`.
+    2. `slang-src` always clones `external/optix-dev`, so it has twelve required submodules and a new clone entry. Only a build with `optix` compiles any of its headers.
+    3. The tests of the CUDA device sit in the `gpu` tier under ARCH-39, rather than in the tier `hw_gpu`. Each skips with one line when slang-rhi lists no CUDA adapter, and fails instead when `SLANG_RUST_REQUIRE_CUDA` holds `1`, which a developer sets for local runs on the NVIDIA RTX 4070 of the development container. CI builds these tests and never sets the variable (TOOL-61 of `docs/design/tooling.md`).
+    4. The CI job `vendored` compiles and lints the feature `optix` on its hosted runners. That build compiles against the OptiX headers and distributes nothing (TOOL-60). The hosted documentation is built without `optix`, so no published build touches the OptiX headers, and the crate documentation names the feature in its text (Section 7.7 of `docs/design/tooling.md`).
+  - Within these decisions, the design makes these choices, each stated with its reason in the section that its item names:
+    - The directory of the OptiX headers is an option of the device, which `slang-rhi` passes to NVRTC through the Slang option `DownstreamArgs`, and which `slango` forwards. No crate embeds a path of the build (RHI-44 of `docs/design/slang-rhi.md`).
+    - A CUDA device needs the NVIDIA driver and the CUDA toolkit at run time, and a CPU device `g++` on Linux or a Visual Studio that Slang finds on Windows. No crate downloads slang-llvm, which Hard Rule 7 of `AGENTS.md` would forbid as a binary download (Section 11.6.2 of that design).
+    - A limit of 0 that a device reports is a limit that it does not report (RHI-45 of that design).
+    - `slango` chooses the device type through `DeviceType` in `DeviceOptions`, with `Platform` as its default, and returns `ErrorKind::Unsupported` for what a device type does not offer (SLO-59 and SLO-60 of `docs/design/slango.md`).
+    - On PTX and host-callable, the walk of `slango` takes every binding as used (SLO-61 of that design), and a `bool` of one byte is supported (SLO-62).
+    - The instance record follows the device type, and a CUDA device waits for the builds before it reads their handles (RHI-47 of `docs/design/slang-rhi.md`).
+    - CI builds the three features on Linux and Windows and runs the tests of the CPU device there (TOOL-60 of `docs/design/tooling.md`).
+    - The defects that the probe met are recorded and not guarded against, under Hard Rule 14 of `AGENTS.md`: KB-8 of `docs/design/slang-compiler.md` and RKB-15 to RKB-17 of `docs/design/slang-rhi.md`, each with its entry in `docs/upstream-reports.md`.
+- Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
+  1. The twelfth required submodule `external/optix-dev` of `slang-src` and its clone entry `c7954ebd1f1984ad2bfde15-70906f6fa2790ba0` (Section 3.4 of `docs/design/slang-src.md`), whose CI run on Windows checks SRCA-10 of that design.
+  2. `TargetFormat::Ptx`, `TargetFormat::HostCallable`, and `CompilerOptions::downstream_args` of `slang-compiler` (SLC-42 and SLC-43 of `docs/design/slang-compiler.md`), which are additive.
+  3. The features of `slang-rhi-sys` with the options of its wrapper project, its entry key, and its crate documentation (RSYS-20 to RSYS-22 of `docs/design/slang-rhi-sys.md`), and the commands of TOOL-60 for `slang-rhi-sys` and `slang-rhi`. The step checks RSA-10 of `docs/design/slang-rhi-sys.md` in its CI run on Windows.
+  4. The device types of `slang-rhi` without the instance record of OptiX: the features, the targets of the sessions, the option of the OptiX headers, the reading of a limit of 0, and the refusals (RHI-42 to RHI-46 of `docs/design/slang-rhi.md`), with the tests of the CPU device and of the compute path of the CUDA device, the helper of RHI-48, and the override of TOOL-61.
+  5. Ray tracing on OptiX in `slang-rhi`: the instance record of OptiX and the wait before the handles (RHI-47 of that design), with the tests of OptiX.
+  6. The device types of `slango`: the features, `DeviceType`, the refusals, the walk on PTX and host-callable, the `bool` of one byte, and the tests (SLO-58 to SLO-63 of `docs/design/slango.md`), with the commands of TOOL-60 for `slango` and the change of TOOL-48.
+  7. The crate documentation of `slang-rhi-sys`, `slang-rhi`, and `slango`, the crate READMEs, the root `README.md`, and the documents that the exit criteria name, which close the milestone.
+
+  The tests of the CUDA device run in each step that adds them, in the development container on the NVIDIA RTX 4070 with `SLANG_RUST_REQUIRE_CUDA=1`, and the step records their result. Hard Rules 13 and 14 of `AGENTS.md` bind every step. A defect of Slang or slang-rhi that a step meets is recorded in Section 3.12 of `docs/design/slang-compiler.md` or Section 3.1 of `docs/design/slang-rhi.md` and not guarded against.
 - Depends on: M14.
-- Design document, which exists before any code of the milestone: designs in `docs/design/slang-rhi-sys.md` and `docs/design/slango.md`.
-- Exit criteria: every check passes, including the tests of each new backend in the tier that the design names. `AGENTS.md`, `README.md`, and this document are updated.
+- Design document, which exists before any code of the milestone: Sections 3.6 and 5.7 of `docs/design/slang-rhi-sys.md`, Sections 3.2 and 11.6 of `docs/design/slang-rhi.md`, Sections 3.13, 4.9, 6.7, 7.9, 9.10, and 13.10 of `docs/design/slango.md`, Section 3.4 of `docs/design/slang-src.md`, SLC-42 and SLC-43 of `docs/design/slang-compiler.md`, and TOOL-60, TOOL-61, and Section 7.7 of `docs/design/tooling.md`, within ARCH-23 and ARCH-39 of this document.
+- Exit criteria: every check passes, including the tests of the CPU device in CI on Linux and Windows, and the tests of the CUDA device with OptiX in the development container with `SLANG_RUST_REQUIRE_CUDA=1`, whose result `AGENTS.md` records. `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.19. M16: Generated Kernels, Automatic Differentiation, and Tensors
 
@@ -1040,6 +1068,8 @@ Q-39 is answered by the owner's decision of 2026-11-17: `slang-rhi-sys` always u
 
 Q-29, the design of the path-tracing demo, is answered by the owner's decision of 2026-11-28 that example 6 is headless, which Section 15.17 states. The design of M14 designs the rest of the demo.
 
+Q-41, whether the owner accepts the exception of ARCH-39 for the tests of the CUDA device, is answered by the owner's decision 3 of 2026-12-08 (Section 15.18).
+
 Q-32, whether the in-process loader of `slang-glslang-sys` gives a vendored build optimized SPIR-V on Linux, Windows, and macOS, is answered yes for the hosted runners of the three platforms by the vendored tests of `slang-compiler` and `slang-glslang-sys` (Section 9 of `docs/design/slang-glslang-sys.md`).
 
 ## 18. Security Considerations
@@ -1093,7 +1123,7 @@ This table summarizes the Cargo feature `vendored`, which selects the vendored r
 
 `slang-src`, `slang-glslang-sys`, and `slang-bindgen` have no Cargo features. `--all-features` enables `vendored`, so the recipes pass an explicit list of features (`docs/design/tooling.md`).
 
-`slang-rhi-sys` and `slang-rhi` have no Cargo features in M9. They always enable `vendored` through their dependencies, so a build graph that holds either links the vendored Slang (Section 4.1 of `docs/design/slang-rhi-sys.md`).
+`slang-rhi-sys` and `slang-rhi` have no feature `vendored`. They always enable it through their dependencies, so a build graph that holds either links the vendored Slang (Section 4.1 of `docs/design/slang-rhi-sys.md`). From M15, they and `slango` have the opt-in features `cuda`, `optix`, and `cpu` of the device types of Section 15.18 (RSYS-20 of `docs/design/slang-rhi-sys.md`, RHI-42 of `docs/design/slang-rhi.md`, SLO-58 of `docs/design/slango.md`).
 
 ### 19.2. Environment Variables
 
@@ -1162,7 +1192,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-20 | 9 | `slang-slint` supports wgpu only and pins a narrow range of Slint versions. |
 | ARCH-21 | 10 | Each example has at least one automated check. |
 | ARCH-22 | 11 | Tests that need an adapter sit in a `gpu` or `hw_gpu` module. |
-| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs. |
+| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs, and a test of the CUDA device without a CUDA adapter under ARCH-39. |
 | ARCH-24 | 13 | No crate is published without the owner's explicit go-ahead. |
 | ARCH-25 | 15.1 | Work on a milestone's code starts only once its design document exists, and the milestone ends only when its exit criteria hold. |
 | ARCH-26 | 3.2 | No library crate depends on an example, and only a `-sys` crate depends on `slang-bindgen`, as a build or development dependency. |
@@ -1178,3 +1208,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-36 | 13 | Every crate carries the licence of its kind from its creation. |
 | ARCH-37 | 12 | An untested target never stops a build and gets a statement that it is untested and unsupported, and a build stops for its target only where a correct build is impossible. |
 | ARCH-38 | 11 | A skipped test of ray tracing prints what it lacks and on which adapter, fails when `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`, and every CI job that runs such tests sets it. |
+| ARCH-39 | 11 | A test of the CUDA device skips with one line when slang-rhi lists no CUDA adapter, and fails instead when `SLANG_RUST_REQUIRE_CUDA` is `1`, which no CI job sets. |

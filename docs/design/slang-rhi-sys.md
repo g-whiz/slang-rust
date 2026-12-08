@@ -3,12 +3,12 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-29 |
+| Date | 2026-12-08 |
 | Applies to | `crates/slang-rhi-sys` |
 
 ## Abstract
 
-This document specifies `slang-rhi-sys`, the crate of raw Rust bindings to slang-rhi, Slang's render hardware interface, and the build script that builds slang-rhi as static libraries from the Slang source tree that `slang-src` obtains. The crate always links the statically built Slang of the vendored `slang-compiler-sys`, so that Slang and slang-rhi come from one Slang commit. The document defines how the build script builds slang-rhi without network access, what it links, how `slang-bindgen` generates the bindings from the slang-rhi headers with a decision for each construct that `slang.h` does not use, the safety contract of the bindings, the platforms, the tests, and the failure modes. The crate builds on Linux with the Vulkan backend and on x86_64 Windows with the Microsoft toolchain and the Direct3D 12 backend, offline and with a Slang built with DXIL support. On Windows, a program provides `dxcompiler.dll` at run time. On macOS the crate stays unsupported, because the Metal backend does not compile with the headers of the Slang tree.
+This document specifies `slang-rhi-sys`, the crate of raw Rust bindings to slang-rhi, Slang's render hardware interface, and the build script that builds slang-rhi as static libraries from the Slang source tree that `slang-src` obtains. The crate always links the statically built Slang of the vendored `slang-compiler-sys`, so that Slang and slang-rhi come from one Slang commit. The document defines how the build script builds slang-rhi without network access, what it links, how `slang-bindgen` generates the bindings from the slang-rhi headers with a decision for each construct that `slang.h` does not use, the safety contract of the bindings, the platforms, the tests, and the failure modes. The crate builds on Linux with the Vulkan backend and on x86_64 Windows with the Microsoft toolchain and the Direct3D 12 backend, offline and with a Slang built with DXIL support. On Windows, a program provides `dxcompiler.dll` at run time. The opt-in Cargo features `cuda`, `optix`, and `cpu` add the CUDA backend, OptiX on CUDA, and the CPU backend to the build on both platforms, still offline, with unchanged bindings. On macOS the crate stays unsupported, because the Metal backend does not compile with the headers of the Slang tree.
 
 ## 1. Introduction
 
@@ -30,7 +30,7 @@ The primary readers are the coding agents that implement the crate, its wrapper 
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the wrapper build and its options, the libraries that the crate links, the entry of the shared folder, the generation of the bindings with the decision for each kind of declaration, the safety contract, the platforms, the build script, its tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, its Cargo features, the wrapper build and its options, the libraries that the crate links, the entry of the shared folder, the generation of the bindings with the decision for each kind of declaration, the safety contract, the platforms, the build script, its tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
@@ -39,7 +39,6 @@ This document does not cover:
 - The mechanisms of the generator, which Section 7.8 of `docs/design/slang-compiler-sys.md` specifies. This document states the decisions that the rule set of slang-rhi takes with them.
 - The safe API, which `docs/design/slang-rhi.md` specifies.
 - A build for macOS with Metal, which stays unsupported (Section 7.4).
-- The CUDA, OptiX, and CPU backends, which milestone M15 adds as Cargo features (Section 15.18 of the architecture design).
 - The WebGPU backend, whose build downloads a prebuilt library (Section 3.5).
 - The header-only helpers of slang-rhi, such as `ShaderCursor` in `include/slang-rhi/shader-cursor.h`, which are inline C++ and not part of the ABI.
 
@@ -67,6 +66,9 @@ This document calls those files the writing guide, the coding standard, the arch
 - FetchContent: The CMake module that downloads a dependency when a project configures. slang-rhi calls it through its macro `FetchPackage`.
 - Itanium C++ ABI: The C++ ABI that GCC and Clang use on Linux and macOS, which fixes the layout of vtables.
 - Microsoft ABI: The C++ ABI of the Microsoft compiler on Windows.
+- NVRTC: The run-time compilation library of the CUDA toolkit, which compiles CUDA C++ source in the process of a program.
+- OptiX: NVIDIA's ray tracing API on CUDA, through which slang-rhi offers ray tracing on a CUDA device.
+- OptiX headers: The headers of the OptiX SDK, which the submodule `external/optix-dev` of the source tree holds.
 - placeholder slot: A field of a generated vtable struct that keeps the position of a method that Rust cannot call (SCS-75 of the sys design).
 - slang-rhi tree: The directory `external/slang-rhi` of the source tree. Paths in this document without a leading `external/` or `/` are paths in it.
 - Xlib: The C client library of the X Window System. Its development headers provide `X11/Xlib.h`.
@@ -210,6 +212,26 @@ The REUSE file `.reuse/dep5` of slang-rhi assigns `Files: *` to `Apache-2.0 WITH
 
 The Vulkan headers are compiled in only as declarations, under `Apache-2.0 OR MIT` (Slang's `external/vulkan/LICENSE.md`). stb, doctest, and renderdoc serve only the tests (`CMakeLists.txt:1034-1047`).
 
+### 3.6. The CUDA, OptiX, and CPU Backends
+
+The facts of this section come from a build of the wrapper project with the CUDA, OptiX, and CPU backends beside Vulkan on x86_64 Linux, with GCC and without a CUDA toolkit on the include path, except those marked as read, which come from the source only. Nothing in this section was run on Windows.
+
+The platform tables give both x86_64 Windows and x86_64 Linux the CPU and CUDA backends (`CMakeLists.txt:118-131`, read). OptiX is an option of the CUDA backend.
+
+slang-rhi downloads the OptiX headers once for each version in `SLANG_RHI_OPTIX_VERSIONS`, whose default is `8_0;8_1;9_0`, each through `FetchPackage`. The submodule `external/optix-dev` of the recorded tree is at `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the release v9.0.0-1, whose `OPTIX_VERSION` is 90000, and that is exactly the commit of `SLANG_RHI_OPTIX_9_0_URL`. The tree therefore serves OptiX 9.0 only. With `SLANG_RHI_OPTIX_VERSIONS` set to `9_0` and `FETCHCONTENT_SOURCE_DIR_OPTIX_9_0` set to that directory, the configure step downloads nothing, and the cache records the directory of the tree. The default list would need two downloads, for 8.0 and 8.1.
+
+The CPU sources include `slang-cpp-types.h` from Slang's `prelude` directory (`src/cpu/cpu-base.h:12`). slang-rhi adds `${SLANG_RHI_SLANG_INCLUDE_DIR}/../prelude` to its include directories only when that directory exists, and the include directory of the entry of `slang-compiler-sys` has none beside it. Without another include directory, the build stops with `src/cpu/cpu-base.h:12:10: fatal error: slang-cpp-types.h: No such file or directory`. With `<tree>/prelude` among the include directories of the wrapper's `slang` target, it compiles.
+
+A build needs no CUDA toolkit. `include/slang-rhi/cuda-driver-api.h:3` sets `SLANG_RHI_USE_DYNAMIC_CUDA` to 1, so slang-rhi loads the driver API from `libcuda.so.1` or `nvcuda.dll` at run time, and it loads NVRTC at run time as well (`src/cuda/cuda-nvrtc.cpp:193-258`, read). The cache and `build.ninja` of the build name no path under `/usr/local/cuda`, and a rebuild in a namespace without network access, with an empty file system mounted over `/usr/local/cuda` and `CARGO_NET_OFFLINE=true`, succeeded.
+
+The three backends add no library target and no link library. `libslang-rhi.a` grew from 2736972 to 3948586 bytes, and the clean build of slang-rhi took about 15 s.
+
+The generated `bindings.rs`, `symbols.rs`, ABI probe, and wrapper functions are the same, byte for byte, as those of the build with Vulkan only, which confirms for these backends that the declarations do not depend on the enabled backends (Section 3.2). Only the configured header differs: it defines `SLANG_RHI_ENABLE_CPU`, `SLANG_RHI_ENABLE_CUDA`, and `SLANG_RHI_ENABLE_OPTIX` as 1, and `SLANG_RHI_OPTIX_VERSIONS_X(x)` as `x(v9_0, 90000)`. With the three backends built in, the tests of `slang-rhi-sys` and `slang-rhi` passed on Vulkan as they do without them.
+
+The file `LICENSE.txt` of `external/optix-dev` is the NVIDIA SDK licence. It permits use with NVIDIA hardware only and redistribution in binary form only, requires that recipients be bound by enforceable agreements, and holds a confidentiality clause and a clause on open-source software, which a user reads in the file itself. Some headers carry `BSD-3-Clause` instead: `optix_stubs.h`, `optix_function_table_definition.h`, `optix_stack_size.h`, `optix_micromap.h`, `optix_denoiser_tiling.h`, and `internal/optix_micromap_impl.h`. Others carry `LicenseRef-NvidiaProprietary`: `optix.h`, `optix_types.h`, `optix_host.h`, `optix_function_table.h`, `optix_device.h`, and `internal/optix_device_impl*.h`.
+
+`src/cuda/optix-api-impl.cpp:27-34` includes `optix.h`, `optix_stubs.h`, and `optix_function_table_definition.h`, so a build with OptiX links object code compiled from a proprietary header into the program. A CUDA build without OptiX compiles a stub instead and includes no NVIDIA header (`src/cuda/optix-api.cpp:67-76`, read). NVRTC also compiles the OptiX device headers at run time (Section 3.2 of `docs/design/slang-rhi.md`). The three backends add no other third-party code: the CUDA kernel `clear-texture.cu` is a file of slang-rhi that CMakeRC already embedded.
+
 ## 4. Crate and Dependencies
 
 ### 4.1. Owner Decisions
@@ -231,9 +253,11 @@ These decisions answer the rest of Q-35 of the architecture design.
 
 The earlier decisions of Section 15.12 of the architecture design hold: `slang-bindgen` is a build dependency of the crate, the Vulkan, D3D12, and Metal backends are built by default on their platforms, and CUDA with OptiX and the CPU are opt-in features of M15. On macOS, the Metal backend waits for the update of metal-cpp of decision 2.
 
+The owner's decisions of 2026-12-08 for M15, which Section 15.18 of the architecture design records, settle those features: `cuda`, `optix`, which implies `cuda`, and `cpu`, all off by default, with Vulkan and D3D12 staying the backends of the platforms, and `external/optix-dev` among the required submodules of every clone. Section 5.7 specifies the features.
+
 ### 4.2. The Manifest
 
-RSYS-1. The manifest of `slang-rhi-sys` MUST declare `links = "slang-rhi"` and MUST have no Cargo features. It MUST depend on `slang-src` with its exact version and on `slang-compiler-sys` with the feature `vendored`, both in the table `[target.'cfg(any(all(target_os = "linux", target_env = "gnu"), all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")))'.dependencies]`. It MUST have the build dependencies `slang-bindgen` with its exact version and `find-msvc-tools`, for every target. Both are also its development dependencies, which the tests of `build_script::ffi` use through `system.rs`.
+RSYS-1. The manifest of `slang-rhi-sys` MUST declare `links = "slang-rhi"` and MUST have exactly the Cargo features of RSYS-20. It MUST depend on `slang-src` with its exact version and on `slang-compiler-sys` with the feature `vendored`, both in the table `[target.'cfg(any(all(target_os = "linux", target_env = "gnu"), all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")))'.dependencies]`. It MUST have the build dependencies `slang-bindgen` with its exact version and `find-msvc-tools`, for every target. Both are also its development dependencies, which the tests of `build_script::ffi` use through `system.rs`.
 
 The table of the target keeps the dependencies out of every build that RSYS-13 refuses. A build for another target then compiles neither `slang-src` nor `slang-compiler-sys`, so it clones and builds nothing before the build script of this crate stops it.
 
@@ -278,7 +302,7 @@ Two routes exist. The other one turns on `SLANG_ENABLE_SLANG_RHI` in the configu
 
 The wrapper project is the sounder choice on every row, and it is the pattern of the `slang-glslang-sys` design (SGL-2). The INTERFACE library `slang` links nothing, because rustc links Slang's static libraries from `slang-compiler-sys`, and a static library needs no link of its own dependencies.
 
-With `SLANG_RHI_BUILD_FROM_SLANG_REPO` on, slang-rhi takes the wrapper's `slang` target and, as `SLANG_RHI_SLANG_INCLUDE_DIR`, the include directory of the entry of `slang-compiler-sys`. The `prelude` directory that is missing next to that include directory does not matter to the Vulkan or the D3D12 backend.
+With `SLANG_RHI_BUILD_FROM_SLANG_REPO` on, slang-rhi takes the wrapper's `slang` target and, as `SLANG_RHI_SLANG_INCLUDE_DIR`, the include directory of the entry of `slang-compiler-sys`. That include directory has no `prelude` directory beside it, which the CPU backend needs, so the `slang` target also names `<tree>/prelude` (RSYS-21).
 
 The wrapper build writes nothing into the tree, which `git status --short --ignored` shows after a build, in the source tree, in `external/slang-rhi`, and in `external/vulkan`.
 
@@ -301,9 +325,10 @@ RSYS-4. The wrapper project MUST set the options of this table before it adds th
 | `SLANG_RHI_SLANG_INCLUDE_DIR` | The value of `DEP_SLANG_COMPILER_INCLUDE` | The headers of the Slang that the build links |
 | `SLANG_RHI_ENABLE_D3D12` | `ON` on Windows, where CMake defines `WIN32` | The backend of Windows (Section 7.3) |
 | `SLANG_RHI_ENABLE_VULKAN` | `ON` on every other platform | The backend of Linux |
-| `SLANG_RHI_ENABLE_CPU`, `_D3D11`, `_AGILITY_SDK`, `_NVAPI`, `_METAL`, `_CUDA`, `_OPTIX`, `_WGPU`, `_AFTERMATH` | `OFF` | Not built in M9. CUDA, OptiX, and the CPU arrive as features in M15, and WebGPU needs a download |
+| `SLANG_RHI_ENABLE_D3D11`, `_AGILITY_SDK`, `_NVAPI`, `_METAL`, `_WGPU`, `_AFTERMATH` | `OFF` | Not built. WebGPU needs a download |
+| `SLANG_RHI_ENABLE_CPU`, `_CUDA`, `_OPTIX` | The value of the feature of RSYS-20 that the build script passes | The opt-in backends of M15 (RSYS-21) |
 
-The wrapper project first sets every backend option to `OFF` and then turns on the backend of its platform, so the build script passes no backend option.
+The wrapper project first sets every backend option to `OFF`, then turns on the backend of its platform, and then sets the three opt-in backends from the options that the build script passes (RSYS-21). The build script passes no other backend option.
 
 The configure step is `cmake -S <native> -B <OUT_DIR>/build -G Ninja`, followed by `-DCMAKE_BUILD_TYPE=Release`, the two FetchContent options, `-DSLANG_TREE_DIR=<root>`, `-DSLANG_INCLUDE_DIR=<include>`, and `-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=<OUT_DIR>/lib`. On Windows, it also passes `-DFETCHCONTENT_SOURCE_DIR_WINPIX=<OUT_DIR>/winpix` (RSYS-18) and `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` when `CARGO_CFG_TARGET_FEATURE` holds `crt-static`, or `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL` otherwise, as the vendored route of `slang-compiler-sys` does (Section 9.3 of the sys design), and it writes every path in a `-D` value with forward slashes. It joins the paths into the tree by component. The Vulkan headers are redirected on Windows as well, where the build does not use them, so that both platforms keep one list of options. The build step is `cmake --build <OUT_DIR>/build --target slang-rhi slang-rhi-sys-abi-probe slang-rhi-sys-wrappers`, followed by `--parallel` and the value of `NUM_JOBS` when it is a whole number. The build script runs every CMake command with standard input closed, removes `build/CMakeCache.txt` before every configure step, as SGL-2 does, and appends their output to `OUT_DIR/build.log`.
 
@@ -353,7 +378,7 @@ RSYS-7. The build script MUST keep the libraries of RSYS-6, RSYS-9, and RSYS-19,
 The inputs of the key follow SRC-17, with these values, and end with two lines of their own:
 
 - `files` is the FNV-1a hash of the name and content of `native/CMakeLists.txt`, as SGL-6 hashes its native files.
-- `configure` holds the lines `-DCMAKE_BUILD_TYPE=Release`, `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`, and `-DFETCHCONTENT_SOURCE_DIR_VULKAN_HEADERS=external/vulkan`, with the path of the Vulkan headers relative to the root of the tree, so that the path of the tree stays out of the key. On Windows, it also holds `-DFETCHCONTENT_SOURCE_DIR_WINPIX=<empty directory>` as that fixed text, because the directory lies under `OUT_DIR`, and the option `CMAKE_MSVC_RUNTIME_LIBRARY` of the build.
+- `configure` holds the lines `-DCMAKE_BUILD_TYPE=Release`, `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`, and `-DFETCHCONTENT_SOURCE_DIR_VULKAN_HEADERS=external/vulkan`, with the path of the Vulkan headers relative to the root of the tree, so that the path of the tree stays out of the key, and the three options of the features of RSYS-21 as the build passes them. On Windows, it also holds `-DFETCHCONTENT_SOURCE_DIR_WINPIX=<empty directory>` as that fixed text, because the directory lies under `OUT_DIR`, and the option `CMAKE_MSVC_RUNTIME_LIBRARY` of the build.
 - `compiler` is found as SCS-56 of the sys design states, which with the Microsoft toolchain is the path of `cl.exe` that the lookup of Section 7.3 finds.
 - `config` is the FNV-1a hash of the configured header `slang-rhi-config.h` that the configure step of this build wrote.
 - `probe` is the FNV-1a hash of the text of the ABI probe that the generator of this build returned.
@@ -384,6 +409,32 @@ Steps 4 and 5 run in every build, also when a complete entry exists, because the
 RSYS-8. The build script MUST emit `cargo::rerun-if-env-changed` for `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `CMAKE_TOOLCHAIN_FILE`, `MACOSX_DEPLOYMENT_TARGET`, `VCINSTALLDIR`, `VCToolsVersion`, and `LIBCLANG_PATH`. It MUST emit `cargo::rerun-if-changed` for the stamp file of the entry that it uses (SYS-1). The build logic compiles in `native/CMakeLists.txt` with `include_str!`, so a change of it recompiles and reruns the build script, as SGL-7 explains.
 
 `LIBCLANG_PATH` steers only the generator, which runs in every build (RSYS-9).
+
+### 5.7. The Features `cuda`, `optix`, and `cpu`
+
+This section specifies the opt-in backends of M15 within the owner's decisions of Section 4.1. Section 3.6 states the facts that it relies on.
+
+RSYS-20. The manifest MUST declare the features `cuda = []`, `optix = ["cuda"]`, and `cpu = []`, and no default feature. A feature MUST add no dependency. The build script MUST read them from `CARGO_FEATURE_CUDA`, `CARGO_FEATURE_OPTIX`, and `CARGO_FEATURE_CPU`.
+
+OptiX runs on a CUDA device only, so `optix` implies `cuda`, and a program that wants ray tracing on a CUDA device enables `optix`. A feature without dependencies leaves the build graph of the crate the same on every combination, and the safe crates forward the features to this crate (Section 11.6 of `docs/design/slang-rhi.md`).
+
+RSYS-21. The configure step MUST pass `-DSLANG_RHI_SYS_CUDA=<value>`, `-DSLANG_RHI_SYS_OPTIX=<value>`, and `-DSLANG_RHI_SYS_CPU=<value>`, each `ON` when its feature is on and `OFF` otherwise. After it turns on the backend of its platform, the wrapper project MUST set `SLANG_RHI_ENABLE_CUDA`, `SLANG_RHI_ENABLE_OPTIX`, and `SLANG_RHI_ENABLE_CPU` to these values. When OptiX is on, it MUST set `SLANG_RHI_OPTIX_VERSIONS` to `9_0` and `FETCHCONTENT_SOURCE_DIR_OPTIX_9_0` to `${SLANG_TREE_DIR}/external/optix-dev`. In every build, it MUST add `${SLANG_TREE_DIR}/prelude` to the include directories of its INTERFACE target `slang`.
+
+With these settings, the configure step with every feature reaches no network, as RSYS-4 requires: OptiX 9.0 is the one version that the tree holds, and the other versions of the default list would be downloads (Section 3.6). The `prelude` directory is the prelude of the same Slang commit, read in place. Only the CPU sources are known to need it, and it is added in every build so that no combination of features depends on which sources of slang-rhi include it, which only a build of each combination would show.
+
+The build script passes all three options in every build, also when they are `OFF`, so that the configure step never depends on a default of the wrapper project. The options enter the line `configure` of the entry key (RSYS-7), so each combination of features keeps its own entry in the shared folder, and the configured header, whose hash the key holds as well, differs between them (Section 3.6).
+
+The features change neither the libraries of RSYS-6 nor their order, because the three backends add no library target and no link library (Section 3.6). They change neither the bindings nor the ABI probe nor the wrapper functions, because the declarations of the headers do not depend on the enabled backends. RSYS-9 already generates the bindings from the configured header of the build, so a later slang-rhi that conditions a declaration on a backend changes the bindings of that build only.
+
+A build with any of the features needs no CUDA toolkit, no OptiX SDK installed on the system, and no other program than a build without them, on both platforms of RSYS-13. slang-rhi loads the CUDA driver and NVRTC at run time. On Windows, this rests on a reading of the source only (RSA-10).
+
+At run time, a program that opens a device of these backends needs more than the build. A CUDA device needs the NVIDIA driver and the CUDA toolkit with NVRTC and its headers, ray tracing on it needs the directory of the OptiX headers, which the program passes to the device, and a CPU device needs `g++` on `PATH` on Linux, or a Visual Studio that Slang finds on Windows. Section 11.6 of `docs/design/slang-rhi.md` states these needs and how the safe crate reports each one.
+
+RSYS-22. The crate-level documentation MUST name the three features in its `# Features` section, with their defaults and that `optix` implies `cuda`. It MUST state that a build with `optix` links object code compiled from the OptiX headers of `external/optix-dev` into the program, among them `optix.h` under the NVIDIA SDK licence and `optix_stubs.h` and `optix_function_table_definition.h` under `BSD-3-Clause`, and that the program then takes on the terms of the NVIDIA SDK licence, which permits use with NVIDIA hardware only and redistribution in binary form only and binds the recipients of a binary. It MUST say that the user reads `external/optix-dev/LICENSE.txt` in the clone for the full terms, and that `cuda` without `optix` and `cpu` compile no NVIDIA header and no other new third-party code. It MUST state the run-time needs of the previous paragraph, and that the package holds none of the OptiX headers.
+
+This statement stands beside that of RSYS-16 on the code under the MIT licence. The two differ in kind: the MIT code is in every program built with the crate, while the OptiX code is in a program only when it enables `optix`, and its licence limits use and distribution, so a user decides whether to enable the feature with the terms in view. The documentation states the terms as facts and gives no legal advice.
+
+Every clone of `slang-src` holds the OptiX headers whatever the features (Section 3.4 of the `slang-src` design), so a user's machine holds them after a vendored build. Only a build with `optix` compiles them.
 
 ## 6. The Bindings
 
@@ -579,7 +630,7 @@ The build script exports no `links` metadata, because no crate builds native cod
 
 The crate has one integration-test binary, `tests/rhi_sys/`, which carries the `unsafe_code` expectation on its modules `ffi`, `gpu`, and `symbols`. It has these modules:
 
-- `build_script`: pure tests of `build_logic.rs` against a fake host. They cover the arguments and the environment of each CMake run on Linux and on Windows, the build and the link instructions on Windows for both runtime libraries, the lookup of `cl.exe` and its failure, the empty directory of RSYS-18 and its failures, the order of the link instructions, the instruction of the probe archive, the wrapper library and its place before slang-rhi, the key of the entry with its inputs `config`, `probe`, and `wrappers`, its use and replacement, the order of the steps of Section 5.5 with the lock after the generation and before any access to the shared folder, the stop for each target of RSYS-13 before any metadata is read or any program runs, and every failure of RSYS-15 with its message.
+- `build_script`: pure tests of `build_logic.rs` against a fake host. They cover the arguments and the environment of each CMake run on Linux and on Windows, the build and the link instructions on Windows for both runtime libraries, the lookup of `cl.exe` and its failure, the empty directory of RSYS-18 and its failures, the order of the link instructions, the instruction of the probe archive, the wrapper library and its place before slang-rhi, the key of the entry with its inputs `config`, `probe`, and `wrappers`, the three options of the features of RSYS-21 in the configure step and in the line `configure` of the key for each feature alone, for all three, and for none, its use and replacement, the order of the steps of Section 5.5 with the lock after the generation and before any access to the shared folder, the stop for each target of RSYS-13 before any metadata is read or any program runs, and every failure of RSYS-15 with its message.
 - `build_script::ffi`: tests of `system.rs`, which start processes and write files, as for `slang-glslang-sys`, compare the lookup of `cl.exe` with `find-msvc-tools`, create directories, and map a failure of the generator with its causes.
 - `defaults`: pure tests that `kInvalidCUDAStream` has the address with every bit set and that the `Default` of `SubmitDesc` and of `HeapAllocDesc` has the values of the header. These defaults equal, byte for byte, what the C++ value initialization `T{}` writes into a zeroed buffer.
 - `ffi`: the native-symbol test, which references every C function of `symbols.rs`, the two of slang-rhi and the two wrapper functions of RSYS-19, the comparison of every slot offset of the ABI probe with `VTABLE_SLOTS` (RSYS-11), and a smoke test that calls `rhiGetInstance` and then `IRHI::getDeviceTypeName` for the device type of the platform through the generated thunk and checks that the result names it, `Vulkan` on Linux and `D3D12` on Windows. These tests open no device.
@@ -592,13 +643,15 @@ No recipe runs Miri on the crate. Its unsafe code is the generated bindings, whi
 
 The binary holds 53 tests, of which 35 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 3 in `gpu`, and the same 53 run on Linux and on Windows. The third `gpu` test is the call test of the wrappers of Section 6.5, and the tests of the build script cover RSYS-19 as well.
 
+The features of Section 5.7 add pure tests to `build_script` and no `gpu` test. The tests of devices of the CUDA and CPU backends belong to the safe crate (Section 11.6.6 of `docs/design/slang-rhi.md`), and the `gpu` tests of this crate run unchanged in a build with the features, on the device type of the platform. The recipe `test-rhi` runs the binary with the three features on, and `check-rhi` lints the crate with and without them (TOOL-60 of `docs/design/tooling.md`).
+
 The recipe `test-rhi` runs these tests with the nextest profile `gpu`, and the CI job `vendored` runs it on Linux, where lavapipe provides the adapter, and on Windows, where WARP provides a D3D12 adapter (TOOL-52 and Section 7.4 of `docs/design/tooling.md`). The `gpu` tests fail, and never skip, without an adapter (ARCH-23 of the architecture design). The call test of the wrappers skips on a device without `AccelerationStructure` or `RayQuery` under ARCH-38 of that design, and CI sets the variable that turns that skip into a failure (TOOL-58 of `docs/design/tooling.md`).
 
 The device of the second `gpu` test creates its own global session, because the test passes none, so on Vulkan its debug callback receives the warning `failed to load downstream compiler 'spirv-opt'` and the SPIR-V is not optimized (Section 3 of `docs/design/slang-rhi.md`). The test counts only messages of type `Error`.
 
 ## 10. Crate Documentation
 
-RSYS-16. The crate-level documentation MUST state what the crate builds and links, that it always builds Slang from source through the vendored `slang-compiler-sys`, the build requirements of Sections 7.1 and 7.3 and of a vendored build, the platform rule of RSYS-13, the need of a program on Windows for `dxcompiler.dll` at run time, the safety contract of RSYS-12, and that it has no Cargo features, in a `# Features` section and a `# Platform support` section. It MUST state the third-party code that a program built with the crate contains, which is VMA on Linux or the D3D12 Memory Allocator on Windows, and on both platforms the runtime of CMakeRC and OffsetAllocator, all four under the MIT licence (Section 3.5). For each of them, it MUST name the licence and state what a distributor of a binary built with the crate carries, which for code under the MIT licence is its copyright notice and the permission notice of the licence. It MUST also name the shared folder as SRC-20 of the `slang-src` design lists it.
+RSYS-16. The crate-level documentation MUST state what the crate builds and links, that it always builds Slang from source through the vendored `slang-compiler-sys`, the build requirements of Sections 7.1 and 7.3 and of a vendored build, the platform rule of RSYS-13, the need of a program on Windows for `dxcompiler.dll` at run time, the safety contract of RSYS-12, and its Cargo features with the statement of RSYS-22, in a `# Features` section and a `# Platform support` section. It MUST state the third-party code that a program built with the crate contains, which is VMA on Linux or the D3D12 Memory Allocator on Windows, and on both platforms the runtime of CMakeRC and OffsetAllocator, all four under the MIT licence (Section 3.5). For each of them, it MUST name the licence and state what a distributor of a binary built with the crate carries, which for code under the MIT licence is its copyright notice and the permission notice of the licence. It MUST also name the shared folder as SRC-20 of the `slang-src` design lists it.
 
 A program that ships a binary built with the crate carries the notices of the code in it, and the package of the crate holds none of that code, so the documentation is where a user learns of it. By the owner's decision of 2026-11-19, the statement in the documentation is enough, and the package gains no licence text of that code (decision 3 of Section 9.10.1 of `docs/design/tooling.md`). That decision answers the former question RSQ-4.
 
@@ -625,7 +678,7 @@ Untrusted shader source and file paths. The crate passes nothing to slang-rhi it
 
 Build scripts that run native builds. The build script runs CMake, Ninja, and the compiler, and writes only under `OUT_DIR` and its entries in the shared folder (RSYS-7). The configure step disconnects FetchContent and redirects the Vulkan headers to the tree, so it reaches no network, and RSYS-14 forbids adding a download.
 
-Dependencies. The crate depends on `slang-src` with its exact version and on `slang-compiler-sys`, on the targets of RSYS-13 only, and on `slang-bindgen` with its exact version and on `find-msvc-tools` at build time (RSYS-1). The build also reads the development headers of Xlib from the system on Linux, which the user's package manager provides, and the D3D12 headers of the Windows SDK on Windows. slang-rhi, VMA, the D3D12 Memory Allocator, and CMakeRC come from the gitlink of the recorded commit, so the commit hash fixes their content.
+Dependencies. The crate depends on `slang-src` with its exact version and on `slang-compiler-sys`, on the targets of RSYS-13 only, and on `slang-bindgen` with its exact version and on `find-msvc-tools` at build time (RSYS-1). The build also reads the development headers of Xlib from the system on Linux, which the user's package manager provides, and the D3D12 headers of the Windows SDK on Windows. slang-rhi, VMA, the D3D12 Memory Allocator, and CMakeRC come from the gitlink of the recorded commit, so the commit hash fixes their content. The OptiX headers that a build with `optix` compiles come from the gitlink of `external/optix-dev` in the same way (Section 5.7). At run time, a device of the CUDA backend loads the NVIDIA driver and NVRTC from the system, and Slang runs the C++ compiler that it finds for a device of the CPU backend, so these devices run code of the system that no hash fixes (Section 13 of `docs/design/slang-rhi.md`).
 
 These attacks are out of scope:
 
@@ -645,7 +698,13 @@ The residual risk has four parts:
 
 ### 12.1. Cargo Features
 
-The crate has no Cargo features. The CUDA, OptiX, and CPU backends become features in M15 (Section 15.18 of the architecture design).
+This table lists the Cargo features of the crate (RSYS-20). Every feature is off by default.
+
+| Feature | Default | Enables |
+| --- | --- | --- |
+| `cuda` | Off | The CUDA backend of slang-rhi (RSYS-21) |
+| `optix` | Off | `cuda`, and OptiX 9.0 on the CUDA backend from the headers of the tree, which links code under the NVIDIA SDK licence into the program (RSYS-22) |
+| `cpu` | Off | The CPU backend of slang-rhi (RSYS-21) |
 
 ### 12.2. Environment Variables
 
@@ -658,13 +717,14 @@ This table lists every environment variable that the build script reads or sets,
 | `OUT_DIR`, `CARGO_MANIFEST_DIR`, `TARGET`, `HOST`, `NUM_JOBS` | The build script | Set by Cargo, as for `slang-glslang-sys` (Section 12.2 of that design) |
 | `CARGO_CFG_TARGET_OS`, `CARGO_CFG_TARGET_ENV`, `CARGO_CFG_TARGET_ARCH` | The build script | Set by Cargo. They select the platform or the stop of RSYS-13 |
 | `CARGO_CFG_TARGET_FEATURE` | The build script on Windows | Set by Cargo. `crt-static` selects the static runtime library (Section 5.2) |
+| `CARGO_FEATURE_CUDA`, `CARGO_FEATURE_OPTIX`, `CARGO_FEATURE_CPU` | The build script | Set by Cargo for each enabled feature. When absent, the build passes `OFF` for the backend (RSYS-21) |
 | `LIBCLANG_PATH` | The generator, which the build script runs in every build (RSYS-8) | As for `slang-compiler-sys` (Section 18.2 of the sys design) |
 | `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `CMAKE_TOOLCHAIN_FILE`, `MACOSX_DEPLOYMENT_TARGET`, `VCINSTALLDIR`, `VCToolsVersion` | CMake, the compiler probe, the lookup of `cl.exe` on Windows, and the entry key | Passed through unchanged. The build script reruns when one changes (RSYS-8) |
 | `PATH` | The operating system, when the build script starts `cmake`, `ninja`, and the compiler probe | A program that cannot start stops the build (RSYS-15). On Windows, the `cmake` runs get the environment of the lookup of `cl.exe` |
 
 ### 12.3. Platforms and Minimum Supported Rust Version
 
-The crate builds on Linux with the GNU C library and on x86_64 Windows with the Microsoft toolchain (RSYS-13). It is tested on x86_64 Linux and on x86_64 Windows on WARP in the CI job `vendored`. It uses the workspace's `rust-version`.
+The crate builds on Linux with the GNU C library and on x86_64 Windows with the Microsoft toolchain (RSYS-13), with any combination of the features of RSYS-20. It is tested on x86_64 Linux and on x86_64 Windows on WARP in the CI job `vendored`, which builds it with the three features on (TOOL-60 of `docs/design/tooling.md`). It uses the workspace's `rust-version`.
 
 ### 12.4. Failure Modes
 
@@ -688,9 +748,15 @@ The build script writes the output of every CMake step to `OUT_DIR/build.log` an
 
 ## 13. Assumptions to Confirm
 
-Each row is a fact that this design relies on and that is not verified. A section that relies on one cites its identifier. The change in the last column confirms or corrects it, states the result in the section that relies on it, and removes the row. An identifier is never reused, so the next assumption takes RSA-10.
+Each row is a fact that this design relies on and that is not verified. A section that relies on one cites its identifier. The change in the last column confirms or corrects it, states the result in the section that relies on it, and removes the row. An identifier is never reused.
 
-No assumption is open. The last one, RSA-8, on the licence of CMakeRC, is confirmed in Section 3.5.
+RSA-8, on the licence of CMakeRC, is confirmed in Section 3.5.
+
+| Identifier | Assumption | What depends on it | Where it is confirmed |
+| --- | --- | --- | --- |
+| RSA-10 | On x86_64 Windows, the wrapper project with the three features of RSYS-20 compiles offline with the Microsoft compiler, needs no CUDA toolkit, and adds no library target and no link library, as on Linux. The platform tables and the dynamic loading of `nvcuda.dll` were read only (Section 3.6) | RSYS-21, Section 5.7 | The first run of the CI job `vendored` on Windows of the code step of M15 that adds the features |
+
+The next assumption takes RSA-11.
 
 ## 14. Open Questions
 
@@ -717,7 +783,7 @@ This table lists every labelled requirement of this document with a one-line sum
 
 | Label | Section | Summary |
 | --- | --- | --- |
-| RSYS-1 | 4.2 | `links = "slang-rhi"`, no features, the exact `slang-src` and the vendored `slang-compiler-sys` for Linux with the GNU C library and x86_64 Windows with the Microsoft toolchain only, and the exact `slang-bindgen` and `find-msvc-tools` at build time for every target. |
+| RSYS-1 | 4.2 | `links = "slang-rhi"`, the features of RSYS-20 only, the exact `slang-src` and the vendored `slang-compiler-sys` for Linux with the GNU C library and x86_64 Windows with the Microsoft toolchain only, and the exact `slang-bindgen` and `find-msvc-tools` at build time for every target. |
 | RSYS-2 | 4.3 | The crate root holds the documentation, the `unsafe_code` expectation, the two `use` declarations under the condition of the target table, the generated module with its two expectations, and its re-export, and nothing hand-written, and the test binary declares `symbols`. |
 | RSYS-3 | 5.1 | A wrapper project builds slang-rhi out of tree from the tree in place, with an INTERFACE `slang` target over the headers of the vendored Slang and `SLANG_STATIC`. |
 | RSYS-4 | 5.2 | The options of the table, FetchContent disconnected, and the Vulkan headers taken from the tree, so the configure step reaches no network. |
@@ -736,3 +802,6 @@ This table lists every labelled requirement of this document with a one-line sum
 | RSYS-17 | 5.2 | Outside Windows, the wrapper project checks that the compiler finds `X11/Xlib.h` before it adds slang-rhi, stops the configure step with a message that names the header and `libx11-dev` otherwise, and bundles no stub. |
 | RSYS-18 | 7.3 | On Windows, the configure step redirects WinPixEventRuntime to an empty directory and downloads nothing. |
 | RSYS-19 | 6.5 | The build writes the C++ wrappers, compiles them with the compiler of slang-rhi into `slang-rhi-sys-wrappers`, keeps them in the entry under the hash of their source, and links them into every target before slang-rhi. |
+| RSYS-20 | 5.7 | The features `cuda`, `optix`, which implies `cuda`, and `cpu`, all off by default, with no dependency of their own. |
+| RSYS-21 | 5.7 | The configure step passes the three features as options, the wrapper turns on the matching backends, redirects OptiX 9.0 to `external/optix-dev`, and adds the `prelude` of the tree to the `slang` target, and the options enter the entry key. |
+| RSYS-22 | 5.7 | The crate documentation names the features, states that `optix` links code under the NVIDIA SDK licence with what a program takes on, and states the run-time needs of the new backends. |

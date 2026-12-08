@@ -3,12 +3,12 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-29 |
+| Date | 2026-12-08 |
 | Applies to | `crates/slang-rhi` |
 
 ## Abstract
 
-This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries.
+This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX.
 
 ## 1. Introduction
 
@@ -28,14 +28,14 @@ The primary readers are the coding agents that implement the crate and the `rhi`
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, and of the ray tracing of M14, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, and of the CUDA and CPU device types of M15, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
 This document does not cover, in M9:
 
 - Rendering, textures, samplers, fences, mapped buffers, copy commands, and every other part of the API of slang-rhi that the compute path does not need, which M10 adds as `slango` needs them (Section 11).
-- Backends other than Vulkan on Linux and D3D12 on Windows, which follow the platforms of Section 7 of `docs/design/slang-rhi-sys.md`.
+- Backends other than Vulkan on Linux and D3D12 on Windows, which follow the platforms of Section 7 of `docs/design/slang-rhi-sys.md`, apart from the CUDA and CPU device types that M15 adds behind features (Section 11.6).
 - A version of the API whose types are `Send` or `Sync`, which slang-rhi's missing threading rules forbid (Section 7).
 - The raw bindings and the native build, which `docs/design/slang-rhi-sys.md` specifies.
 
@@ -238,12 +238,48 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-12 | On D3D12, `translatePrimitiveTopology` has no case for `PatchList` and returns `D3D_PRIMITIVE_TOPOLOGY_UNDEFINED`, which the render pipeline stores and each draw passes to `IASetPrimitiveTopology`. By a reading, the smallest input is the program of RKB-10 with a render pipeline whose `primitiveTopology` is `PrimitiveTopology::PatchList` and a draw of it | `IDevice::createRenderPipeline` and a draw of it on D3D12 | Not observed, because the defect was read in the source and not reproduced, which needs Windows. By the reading, a draw sets the undefined topology. What D3D12 then does is not established | `src/d3d/d3d-utils.cpp:145-163`, stored at `src/d3d12/d3d12-pipeline.cpp:472` and passed at `src/d3d12/d3d12-command.cpp:864`. The code was the same on the main branch of slang-rhi on 2026-11-22 | Not reported |
 | RKB-13 | On Vulkan, a build of a bottom-level structure of indexed triangles builds `max(vertexCount, indexCount) / 3` triangles instead of `indexCount / 3`, so a geometry with more vertices than indices makes the build read indices past the `indexCount` that it names. By a reading, the smallest input is a geometry of 6 vertices with an index buffer of 3 indices, 12 bytes, which the build reads as 6 indices, 24 bytes | `ICommandEncoder::buildAccelerationStructure`, through `CommandEncoder::build_acceleration_structure`, and `IDevice::getAccelerationStructureSizes`, which uses the same conversion, on Vulkan | Not observed, because the defect was read in the source and not reproduced. By the reading, the device reads past the end of the index buffer, which is not valid use of Vulkan. The D3D12 backend passes `IndexCount` and `VertexCount` apart and is not affected. The crate does not guard against it, by the owner's decision of 2026-11-29 (RHI-33) | `primitiveCounts[i] = max(triangles.vertexCount, triangles.indexCount) / 3` at `src/vulkan/vk-acceleration-structure.cpp:217`, used as `rangeInfo.primitiveCount` at `src/vulkan/vk-command.cpp:1349`, against `src/d3d12/d3d12-acceleration-structure.cpp:144-149` | Not reported |
 | RKB-14 | On Vulkan, the barrier that slang-rhi records before a build for its scratch buffer covers the shader stages and shader accesses only, so two builds in one command buffer that share a scratch buffer are not ordered. The smallest input is two calls of `CommandEncoder::build_acceleration_structure` in one encoder with the same scratch buffer, such as two builds of bottom-level structures of one triangle | `ICommandEncoder::buildAccelerationStructure`, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer of the Vulkan SDK 1.4.363.1 with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` for `vkCmdBuildAccelerationStructuresKHR` on the NVIDIA RTX 4070 Laptop GPU and on lavapipe on 2026-11-29. No wrong result was observed. The crate does not guard against it, and its documentation tells a program to give each build of one encoder its own scratch buffer | `requireBufferState(scratchBuffer, ResourceState::UnorderedAccess)` at `src/vulkan/vk-command.cpp:1232`, whose barrier takes its stages and accesses from `src/vulkan/vk-utils.cpp:380-381` and `:425-426` | Not reported |
+| RKB-15 | On the CUDA and CPU device types, a compute entry point named `main` cannot be found after compilation. Slang renames it, and slang-rhi looks it up under its original name. The smallest known input is any compute entry point named `main`, such as one with `[shader("compute")]` and `[numthreads(4, 1, 1)]` that writes a `RWStructuredBuffer<float>` | `IDevice::createComputePipeline`, through `Device::create_compute_pipeline`, on a device of the type `Cuda` or `Cpu` | Slang reports `warning[E40100]: entry point 'main' has been renamed to 'main_0'`. On CUDA, `cuModuleGetFunction` returns `CUDA_ERROR_NOT_FOUND`, and on the CPU the lookup of the symbol returns null, so the creation fails and the crate reports the kind `Compile`. Observed on the NVIDIA RTX 4070 Laptop GPU and on the CPU of the development container. The same entry point works on Vulkan and D3D12 | The lookup by name in `src/cuda/cuda-pipeline.cpp`, near line 90, and `findSymbolAddressByName` at `src/cpu/cpu-pipeline.cpp:47`, read | Not reported |
+| RKB-16 | On a CUDA device with OptiX, a ray tracing pipeline whose program holds a callable entry point fails. slang-rhi names the callable program group with the prefix `__callable__`, while Slang emits the function as `__direct_callable__<name>`, such as `__direct_callable__addFive`, and OptiX requires that prefix. The smallest input is a program with a ray generation entry point that calls a callable entry point `addFive` through `CallShader`, and a shader table that names `addFive` among its callable records | The creation of the OptiX program groups of the pipeline, through `Device::create_ray_tracing_pipeline` and `Device::create_shader_table`, on a device of the type `Cuda` | `optixProgramGroupCreate` fails with "entryFunctionNameDC does not start with \"__direct_callable__\"". Observed on the NVIDIA RTX 4070 Laptop GPU. Which of the two calls of the crate reports the failure was not recorded. The same program works on Vulkan | `src/cuda/optix-api-impl.cpp:848` | Not reported |
+| RKB-17 | The CPU backend reports every field of `DeviceLimits` as 0, among them the counts of thread groups, the size of a thread group, the number of threads of a group, the size of a buffer, the dimensions of textures, and the vertex streams. The smallest input is any device of the type `Cpu` | `IDevice::getInfo`, which `Device::new` reads for `DeviceInfo` (RHI-29) | Every limit of `DeviceInfo` was 0 on the CPU of the development container. A check that took 0 as a limit would refuse every dispatch, with "the thread group of the kernel has 4 threads along the axis x, more than the 0 that the device allows". The crate reads a limit of 0 as one that the device does not report (RHI-45), which keeps the checks on the devices that report their limits and is not a guard against this defect | `src/cpu/cpu-device.cpp:19-25`, read | Not reported |
+
+### 3.2. Facts for the CUDA and CPU Device Types
+
+This section is non-normative. It states what a probe of the CUDA and CPU device types found in the development container, on the NVIDIA RTX 4070 Laptop GPU with the driver 620.70.06 and the CUDA 13.5 toolkit. The probe ran `slang-rhi`, built with the CUDA, OptiX, and CPU backends of Section 3.6 of the sys design and changed by hand where the probe needed it, with the vendored Slang and no Vulkan SDK. A fact marked as read comes from the source only. Nothing in this section was run on Windows.
+
+Devices and their information:
+
+- The enumeration `DeviceType` of the crate already holds `Cuda` and `Cpu`, and a device of each type opens in a build with its feature. `DeviceType::Default` never chooses either of them (`src/rhi.cpp:322-351`, read).
+- The `DeviceInfo` of the CUDA device reported the thread group counts `[2147483647, 65535, 65535]`, the thread group size `[1024, 1024, 64]`, a buffer size of 8238792704, vertex limits of 0, `acceleration_structures` and `ray_tracing` true, and `ray_queries` false. slang-rhi never sets `RayQuery` on CUDA (`src/cuda/cuda-device.cpp:275-292`, read).
+- The CPU device reports every limit as 0 (RKB-17).
+- OptiX starts when a CUDA device opens and writes its cache to `/var/tmp/OptixCache_<user>/optix7cache.db`.
+
+Compilation:
+
+- slang-rhi compiles for a CUDA device to the target `SLANG_PTX` with no profile and the macro `__CUDA__`, and for a CPU device to `SLANG_SHADER_HOST_CALLABLE` with no profile and the macro `__CPU__` (`src/cuda/cuda-device.cpp:313-319`, `src/cpu/cpu-device.cpp:56-62`, read).
+- The minimal static Slang of the vendored route generates CUDA source and PTX with no change of the route. Its option `SLANG_ENABLE_CUDA=OFF` only concerns the tests and tools of Slang (Slang's `CMakeLists.txt:87-111`, read). The PTX had `.version 9.5` and `.target sm_89`, and the blob ends with a NUL byte.
+- Slang loads NVRTC through its shared library loader under the name `nvrtc`, and its search of the CUDA directories returns nothing outside Windows (`source/compiler-core/slang-nvrtc-compiler.cpp:559-640` and `:1606` of Slang, read), so on Linux the dynamic loader finds the library, here through its cache. slang-rhi loads its own NVRTC, which compiles its kernel to clear textures when a CUDA device opens, and searches `CUDA_PATH`, `/usr/local/cuda*`, and `/usr/lib/x86_64-linux-gnu`, and it needs `cuda_runtime.h` (`src/cuda/cuda-nvrtc.cpp:71-118`, `:255-290`, read).
+- With `/usr/local/cuda` hidden, a CUDA device does not open: the text "Cannot find CUDA nvrtc. Please ensure that the CUDA Toolkit is installed." appeared, and `Device::new` returned the kind `NoDevice`. With `libcuda.so.1` hidden, `adapters(DeviceType::Cuda)` returned an empty list and `Device::new` returned `NoDevice`, and slang-rhi printed `rhiCudaDriverApiInit(): could not find symbol "cuGetErrorString"` itself, not through the debug callback.
+- NVRTC compiles the modules of OptiX from source, which include `optix.h`. Without the OptiX headers, the creation of a ray tracing pipeline fails with "nvrtc 13.5: : error : Failed to locate OptiX headers (optix.h) required for OptiX ray tracing support. Please install OptiX SDK.". Slang searches the include paths of NVRTC, then `<executable>/../../../external/optix-dev/include`, then `$HOME/NVIDIA-OptiX-SDK-*/include` on Linux or a directory under `%PROGRAMDATA%` on Windows (`source/compiler-core/slang-nvrtc-compiler.cpp:839-1071` of Slang, read). A path in `SlangDesc::searchPaths` did not reach NVRTC, because Slang passes search paths to a downstream compiler only for pass-through compilation (`source/slang/slang-code-gen.cpp:478-501` of Slang, read). A compiler option entry `CompilerOptionName::DownstreamArgs` with the strings `nvrtc` and `-I<dir>` in `SlangDesc::compilerOptionEntries` made the pipeline compile.
+- The vendored Slang has no slang-llvm, so the CPU device compiles the generated C++ with a C++ compiler of the system. With `PATH` set to a directory that does not exist, Slang reported `error[E52002]: pass-through compiler not found`. With only `g++`, `as`, and `ld` on `PATH`, it built an ELF shared library of 15296 bytes. With only `gcc`, `cc`, `c++`, `clang`, or `clang++`, it reported E52002 again, so Linux needs `g++` on `PATH`. Slang embeds the prelude of the C++ code. On Windows, Slang finds the Microsoft compiler through `vswhere` (`source/compiler-core/windows/slang-win-visual-studio-util.cpp:300-310` of Slang, read).
+- The code of the CPU target is not reproducible byte for byte between two compilations, so the comparison of code of RHI-30 does not hold there, while the layouts do.
+
+What runs:
+
+- On both device types, a compute kernel with two `RWStructuredBuffer<float>` parameters returned the expected values through the crate. On the CPU, global uniforms, constant buffers, parameter blocks, and nested objects work as well. On CUDA, a global `uniform` fails (KB-8 of the `slang-compiler` design), while uniforms of an entry point, constant buffers, and buffers work.
+- The CPU backend creates textures in host memory and has parameter blocks. Its creation of a sampler returns success with a null object, its render pipelines, ray tracing pipelines, acceleration structures, and shader tables return `SLANG_E_NOT_AVAILABLE`, and its commands of draws, rays, and acceleration structures print "... is not supported!" while the submission returns success (`src/cpu/cpu-command.cpp:152-286`, read). Its dispatch runs synchronously on one thread and runs the entry point 0 only (`src/cpu/cpu-command.cpp:215-229`, read).
+- On CUDA with OptiX, a bottom-level structure of triangles and a top-level structure of two instances traced correctly only with the instance record of OptiX, 80 bytes (`include/slang-rhi-device.h:168-177`). The record of 64 bytes of RHI-34 gave `cuStreamSynchronize` the CUDA error 700, an illegal memory access. On CUDA, `IAccelerationStructure::getHandle` returns 0 until the build of the structure has executed (`src/cuda/cuda-acceleration-structure.cpp:30-33`, read).
+- A pipeline with a ray generation, a miss, and a closest-hit entry point that reads `InstanceID()` and the barycentrics, with two miss records, gave the same results as on Vulkan.
+- An intersection entry point that calls `ReportHit` fails to load on CUDA with `E36107`, because `ReportHit` requires the capability `glsl_hlsl_spirv` (`source/slang/hlsl.meta.slang:20116` of Slang, read). A bottom-level structure of boxes with an intersection entry point that calls `ReportHitOptix(2.0, 0, 5u, 7u)` with the attributes `struct { uint a; uint b; }` gave the same results as on Vulkan. `ReportHitOptix` takes integer attributes only, and float attributes fail with `E38029` and `__BuiltinIntegerType`.
+- Slang refuses `TraceRayInline` in a compute entry point for CUDA with `E36107`, so ray queries do not exist on CUDA.
+- Callable records fail on OptiX (RKB-16), and an entry point named `main` fails on both device types (RKB-15).
+
+The time of one process that opens a device and runs one dispatch was about 580 ms on Vulkan, 750 ms on CUDA, where slang-rhi compiles its kernel to clear textures with NVRTC when the device opens (`src/cuda/cuda-device.cpp:365`, read), and 360 ms on the CPU, which includes the run of `g++`.
 
 ## 4. Crate Structure
 
 ### 4.1. Package and Dependencies
 
-RHI-1. The crate MUST depend on `slang-rhi-sys`, on `slang-compiler-sys`, on `slang-compiler` with the feature `vendored`, and on `bitflags`, and on no graphics crate. It MUST have no Cargo features.
+RHI-1. The crate MUST depend on `slang-rhi-sys`, on `slang-compiler-sys`, on `slang-compiler` with the feature `vendored`, and on `bitflags`, and on no graphics crate. It MUST have exactly the Cargo features of RHI-42.
 
 `slang-rhi-sys` always links the vendored Slang (Section 4.1 of the sys design), and Cargo unifies the feature `vendored` of `slang-compiler-sys` in the whole build graph. `slang-compiler` without its own feature `vendored` would then create global sessions without the loader of `slang-glslang-sys`, and every program would get SPIR-V that is not optimized (SGL-12 of `docs/design/slang-glslang-sys.md`). Enabling the feature here installs the loader on every global session that `slang-compiler` creates.
 
@@ -679,9 +715,9 @@ In CI run 44474920321 of 2026-11-19, for the rendering step of `slango`, `test-r
 
 On D3D12 on WARP, a ray tracing pipeline with the hit groups of triangles and of boxes, its shader table with several ray generation, miss, and callable records, the masks and offsets of the instances, a trace at the depth 2, and the refusals of RHI-38 to RHI-40 behave as on Vulkan.
 
-## 11. Additions for M10 and M14
+## 11. Additions for M10, M14, and M15
 
-Sections 11.1 to 11.4 hold the additions of M10, and Section 11.5 those of M14.
+Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, and Section 11.6 those of M15.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -699,7 +735,7 @@ A `CompileSession` keeps its session, and the modules that it loads, until the `
 
 The reproduction follows the settings of Section 3. It reads the capabilities through `IDevice::getCapabilities` in the order of slang-rhi, takes each name from `IRHI::getCapabilityName` under the lock of RHI-14, skips a null name, which slang-rhi never returns for a capability of a device, and sets each identifier from `IGlobalSession::findCapability` as a `Capability` option.
 
-On D3D12, it chooses DXIL with the profile `sm_X_Y` of the highest feature `SM_6_0` to `SM_6_10` that `IDevice::hasFeature` reports, rather than the raw shader model of the device. A D3D12 device below shader model 6.0 compiles to DXBC, for which `slang-compiler` has no target format, so `create_slang_session` fails there with the kind `Unsupported`, as it does for every device type other than Vulkan and D3D12.
+On D3D12, it chooses DXIL with the profile `sm_X_Y` of the highest feature `SM_6_0` to `SM_6_10` that `IDevice::hasFeature` reports, rather than the raw shader model of the device. A D3D12 device below shader model 6.0 compiles to DXBC, for which `slang-compiler` has no target format, so `create_slang_session` fails there with the kind `Unsupported`, as it does for every device type other than Vulkan, D3D12, and the CUDA and CPU device types of Section 11.6.
 
 Settings that slang-rhi repeats from its source, rather than reporting them, need the reproduction changed when a newer slang-rhi changes them, which the test of RHA-8 shows.
 
@@ -967,6 +1003,81 @@ The `gpu` tests of ray tracing sit in the module `gpu/ray_tracing.rs` of the bin
 
 Each test asserts that no error message reached the debug callback. Both adapters of the development container list the extensions of the three features (Section 3), and CI runs the tests on lavapipe and on WARP with the variable of ARCH-38 set, so none may skip there (TOOL-58 of `docs/design/tooling.md`).
 
+### 11.6. The CUDA and CPU Device Types for M15
+
+M15 adds the device types `Cuda`, with ray tracing through OptiX, and `Cpu`, within the owner's decisions of 2026-12-08 (Section 15.18 of the architecture design), on Linux with the GNU C library and on x86_64 Windows, where `slang-rhi-sys` builds them (Section 5.7 of the sys design). Vulkan and D3D12 stay the device types of the platforms, and `DeviceType::Default` chooses neither new type (Section 3.2). Section 3.2 states the facts that this section relies on, and every addition keeps the rule of RHI-20.
+
+#### 11.6.1. Features and Device Types
+
+RHI-42. The crate MUST declare the features `cuda = ["slang-rhi-sys/cuda"]`, `optix = ["cuda", "slang-rhi-sys/optix"]`, and `cpu = ["slang-rhi-sys/cpu"]`, and no default feature. `DeviceType` MUST keep its variants `Cuda` and `Cpu` in every build, and the documentation of each MUST state the feature that a device of the type needs and what it needs at run time (Section 11.6.2).
+
+Without its feature, slang-rhi holds no backend of the type, so `adapters` returns an empty list and `Device::new` fails with the kind `NoDevice`, as for the other device types that no build offers (Section 6.3). Variants behind a `cfg` would make a program that names one fail to compile when a dependency turns the feature off, and would decide RHQ-19 without the owner. The crate adds no public item for the features apart from the option of RHI-44.
+
+#### 11.6.2. Compile Sessions and the OptiX Headers
+
+RHI-43. `create_slang_session` (RHI-30) MUST reproduce the session of a device of the type `Cuda` with `TargetFormat::Ptx`, no profile, and the macro `__CUDA__`, and that of a device of the type `Cpu` with `TargetFormat::HostCallable`, no profile, and the macro `__CPU__` (SLC-42 of the `slang-compiler` design), with every other setting of RHI-30. For a CUDA device with the option of RHI-44, it MUST also add the entry of the option `DownstreamArgs` that the device session holds.
+
+These are the targets, profiles, and macros that slang-rhi chooses for the two device types (Section 3.2). The comparison of RHI-30 holds for the layouts on both and for the code on CUDA. The code of the CPU target is not reproducible byte for byte (Section 3.2), so the test of the CPU session compares the layouts only.
+
+RHI-44. With the feature `optix`, `DeviceOptions` MUST offer `optix_include_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self`, whose default is none. `Device::new` MUST fail with the kind `InvalidArgument` when the option is set and the device type of the options is not `Cuda`, or when the path is not UTF-8 or holds a NUL byte. For a CUDA device with the option, it MUST pass one compiler option entry `DownstreamArgs` with the strings `nvrtc` and `-I<dir>` in `SlangDesc::compilerOptionEntries`, and the crate MUST keep the strings alive through the call. The crate MUST NOT name a directory of its own, such as one of the clone of `slang-src` at build time.
+
+NVRTC compiles the OptiX modules of a ray tracing pipeline from source, so it needs the OptiX headers at run time, and the only way that reached it is this option entry, because Slang passes search paths to a downstream compiler only for pass-through compilation (Section 3.2). A path of the build machine would name a directory that the machine of the program may not have, and the clone may be removed after the build, so the program names the directory.
+
+Without the option, Slang searches its own fallbacks, among them `$HOME/NVIDIA-OptiX-SDK-*/include` on Linux (Section 3.2). The crate documentation names them and does not rely on them, and a ray tracing pipeline that finds no headers fails with the kind `Compile` and the message of NVRTC. A compute pipeline on CUDA needs no OptiX headers.
+
+A CUDA device also needs the NVIDIA driver, and the CUDA toolkit with NVRTC and `cuda_runtime.h` where slang-rhi and Slang find them (Section 3.2). Without the driver, `adapters(DeviceType::Cuda)` is empty, and without the toolkit `Device::new` fails with `NoDevice`. A CPU device needs `g++` on `PATH` on Linux, or a Visual Studio that Slang finds through `vswhere` on Windows, and without it the creation of a compute pipeline fails with `Compile` and `E52002`. The crate documentation states these needs for each device type.
+
+#### 11.6.3. Limits That a Device Does Not Report
+
+RHI-45. The crate MUST read a limit of 0 in `DeviceInfo`, or a component of 0 in a limit of three axes, as a limit that the device does not report, and every check of a limit, in RHI-7, RHI-23, RHI-26, RHI-27, RHI-40, and the dispatch of Section 6.7, MUST skip the comparison with that limit or that component. The documentation of each accessor of RHI-29 MUST state that 0 means not reported. The bound of 2^26 rays of RHI-40 stays, because it is no limit of `DeviceInfo`.
+
+The CPU backend reports every limit as 0 (RKB-17), and no device can run a thread group of no threads, so a limit of 0 carries no information. The checks keep their effect on every device that reports its limits, which Vulkan, D3D12, and CUDA do (Section 3.2). The CPU backend runs a dispatch on the host, one thread group after another (Section 3.2), where a large count of groups costs time and is no invalid use of a graphics API. Reading 0 as not reported is therefore how the crate reads the information that slang-rhi gives, not a guard against RKB-17, which stays recorded in Section 3.1.
+
+The accessors keep their types, so the change is not a break of the API. Whether they should return an `Option` before the first release that is not an alpha is RHQ-24.
+
+#### 11.6.4. What Each Device Type Does Not Offer
+
+RHI-46. Before any native call, the crate MUST fail with the kind `Unsupported` for these calls on these device types:
+
+| Device type | Calls |
+| --- | --- |
+| `Cuda` | `create_render_pipeline` and `CommandEncoder::render_pass` |
+| `Cpu` | `create_texture`, `create_sampler`, `create_render_pipeline`, and `CommandEncoder::render_pass`, and every call of RHI-31 |
+
+On a CPU device, `DeviceInfo` MUST report the three features of RHI-31 as false. In a build without the feature `optix`, `DeviceInfo` of a CUDA device MUST report them as false as well.
+
+The CPU backend creates no render pipeline, no acceleration structure, no ray tracing pipeline, and no shader table, creates a sampler as a null object with success, and records draws, rays, and builds as commands that print a message and do nothing (Section 3.2). A safe call there would either fail without a cause or report success for work that never runs, so the crate refuses it by the device type, with the kind of RHI-31 for a call that another device can run. Textures follow samplers on the CPU, because a texture that no sampler and no render pass can use serves no call of the crate there.
+
+CUDA has no rasterization, so slang-rhi offers no render pipeline on it, while textures and samplers on CUDA serve compute kernels (RHA-14). Without OptiX, slang-rhi compiles a stub in place of OptiX (Section 3.6 of the sys design), so a CUDA device of such a build has no ray tracing, and the crate reports the features from its own feature rather than from a stub. On CUDA with OptiX, slang-rhi reports no `RayQuery`, so RHI-31 refuses a ray query on CUDA, and Slang refuses `TraceRayInline` for CUDA in any case (Section 3.2).
+
+#### 11.6.5. Ray Tracing on OptiX
+
+RHI-47. On a device of the type `Cuda`, `create_instance_buffer` (RHI-34) MUST write one record of 80 bytes for each instance in a crate-private `#[repr(C)]` type with the layout of the OptiX instance of `include/slang-rhi-device.h:168-177`, and a build of instances MUST pass the stride of the record of its device type. Before it reads the handles of the bottom-level structures, it MUST wait on the host until the queue of the device has finished every submitted command buffer, and it MUST fail with the kind `Failed` when a handle is still 0 after the wait. On Vulkan and D3D12, it MUST keep writing the record of 64 bytes of RHI-34.
+
+OptiX reads an instance of 80 bytes, and the record of 64 bytes gave an illegal memory access (Section 3.2). RHA-15 records the fields of the OptiX record and the mapping of `InstanceFlags` to its flags that a unit test and a `gpu` test confirm. The record keeps the range checks of RHI-34 on every device type, so one program gives the same errors on each.
+
+On CUDA, slang-rhi gives a bottom-level structure its handle only when its build executes, and `getHandle` returns 0 before (Section 3.2). RHI-34 already refuses a structure that no submitted command buffer has built, and a submitted build may not have executed yet, so the crate waits for the queue. The wait costs a pause of the host at each creation of an instance buffer on CUDA, which the documentation of `create_instance_buffer` states. A handle of 0 after the wait is a null return, which the crate checks as Hard Rule 14 of `AGENTS.md` keeps.
+
+Every other call of Section 11.5 works on OptiX as on Vulkan and D3D12, with its checks unchanged, and these differences come from Slang and slang-rhi, which the crate documentation states:
+
+- An intersection entry point reports a hit with `ReportHitOptix` and attributes of integer scalars, because `ReportHit` is not available for CUDA and `ReportHitOptix` refuses float attributes (Section 3.2). A program that reads float attributes stores their bits in integers.
+- A callable record fails to create its program group (RKB-16). The crate does not guard against it.
+- A global `uniform` fails on CUDA (KB-8 of the `slang-compiler` design), in every kernel and every ray tracing program, and an entry point named `main` fails (RKB-15). The crate does not guard against either.
+
+The bounds of 32 bytes of hit attributes of RHI-38 and of 2^26 rays of RHI-40 come from D3D12 and Vulkan. Whether OptiX accepts them is RHA-16.
+
+#### 11.6.6. Tests of the Device Types
+
+The unit tests cover the reading of a limit of 0 of RHI-45 for each check, the refusals of RHI-46 for each device type, the targets of RHI-43, the entry of RHI-44 and its refusals, and the OptiX record of RHI-47 with its size, alignment, the offset of each field, and the bytes of a record with distinct values in each field. They run under Miri, as those of RHI-11 do.
+
+The `gpu` tests of the CPU device sit in the module `gpu/cpu.rs` of the binary `tests/rhi/`, which compiles with the feature `cpu` only. A CPU device needs no hardware, so these tests follow ARCH-23 and fail when no adapter of the type is found or the device does not open, and they run in CI on Linux and Windows. They cover the compute path with a global uniform, a constant buffer, a parameter block, and nested objects, a dispatch that the limits of 0 do not refuse, the session of RHI-43 with its layouts, and the refusals of RHI-46.
+
+The `gpu` tests of the CUDA device sit in the module `gpu/cuda.rs`, which compiles with the feature `cuda`, with those of OptiX in its submodule `gpu/cuda/optix.rs`, which compiles with `optix`. They cover the compute path, the session of RHI-43 with its layouts and code, the limits of the device, and the refusals of RHI-46. With OptiX, they cover a top-level structure of two instances over a bottom-level structure of triangles, a ray tracing pipeline with a ray generation, a closest-hit, and two miss entry points that reads `InstanceID()` and the barycentrics, a bottom-level structure of boxes whose intersection entry point calls `ReportHitOptix` with integer attributes, the handles after the wait of RHI-47, and the refusal of a ray query with `Unsupported`.
+
+RHI-48. Every `gpu` test of the CUDA device MUST take its device through one helper of the test binary, which skips the test when `adapters(DeviceType::Cuda)` returns an empty list, under ARCH-39 of the architecture design, and fails it instead when `SLANG_RUST_REQUIRE_CUDA` holds `1`. The helper MUST fail the test when the device does not open. A test of OptiX MUST take the directory of the OptiX headers from the environment variable `SLANG_RUST_OPTIX_INCLUDE_DIR` and MUST fail with a message that names the variable when it is unset.
+
+The hosted runners of CI have no NVIDIA adapter, so their list of CUDA adapters is empty and the tests skip there with the line of ARCH-39. In the development container, the recipe `test-rhi` sets `SLANG_RUST_OPTIX_INCLUDE_DIR` to the include directory of `external/optix-dev` in the clone of the shared folder, and a developer sets `SLANG_RUST_REQUIRE_CUDA=1` so that the tests run on the NVIDIA RTX 4070 and a lost adapter fails them (TOOL-60 of `docs/design/tooling.md`). The test shaders that run on CUDA hold no global `uniform` and no entry point named `main` (KB-8 of the `slang-compiler` design, RKB-15), and no test covers a callable record on CUDA, as Hard Rule 14 of `AGENTS.md` requires for a defect.
+
 ## 12. Crate Documentation
 
 RHI-17. The crate-level documentation MUST state the compute path with a runnable example of the `gpu` tier marked `no_run`, that the crate always builds Slang and slang-rhi from source and what that build needs, the platforms of Section 7 of the sys design with the need of a program on Windows for `dxcompiler.dll`, that no type that holds a native object is `Send` or `Sync` and why, that the debug callback object of a device is never freed, that a panic in the debug callback or a C++ exception that escapes slang-rhi aborts the process, and a `# Features` section that says that the crate has no Cargo features. The methods of the compute path point to that example instead of repeating it.
@@ -974,6 +1085,8 @@ RHI-17. The crate-level documentation MUST state the compute path with a runnabl
 From the rendering phase, the crate-level documentation also states the path of a draw, the textures and pipelines that the crate creates, render passes in its section on ownership and threads, the undefined contents of a texture without initial data on Vulkan, the depth clamping of Vulkan (RKB-9), and what the crate does not cover.
 
 From M14, the crate-level documentation also states the path of a ray query and of a dispatch of rays, the three features of RHI-31 and the kind `Unsupported`, that a structure counts as built only once a submitted command buffer has built it, that a top-level structure keeps the bottom-level structures of its last build alive (RHI-37), and the limits that it does not check: the indices of a build (RHQ-21), a payload larger than the stated size, and a recursion above the limit of the device (RHI-38).
+
+From M15, the `# Features` section names the features of RHI-42 with their defaults, and the crate-level documentation states for the CUDA and CPU device types the run-time needs of Section 11.6.2, the option of RHI-44 with the fallbacks of Slang that it does not rely on, the reading of a limit of 0 (RHI-45), the calls that each type refuses (RHI-46), the wait of RHI-47, and the differences of Section 11.6.5 with KB-8 of the `slang-compiler` design and RKB-15 and RKB-16. It states, with a link to the crate documentation of `slang-rhi-sys`, that the feature `optix` links code under the NVIDIA SDK licence into the program (RSYS-22 of the sys design).
 
 ## 13. Security Considerations
 
@@ -992,33 +1105,42 @@ Build scripts that run native builds. The crate has no build script. Its depende
 
 Dependencies. The crate depends on `slang-rhi-sys`, `slang-compiler-sys`, `slang-compiler`, and `bitflags`, whose versions the workspace fixes.
 
+Programs of the system at run time. With the features of RHI-42, a device runs code of the system that no hash of the build fixes. A CUDA device loads the NVIDIA driver and NVRTC, and NVRTC reads the headers of the directory of RHI-44, so a program names a directory that only trusted users can write. A CPU device makes Slang run the `g++` that `PATH` names on Linux, or the Microsoft compiler that `vswhere` finds on Windows, and load the shared library that it builds into the process, so the `PATH` of such a program decides which compiler runs with the program's privileges. OptiX writes its cache under `/var/tmp` on Linux when a CUDA device opens (Section 3.2).
+
 These attacks are out of scope:
 
 - A malicious graphics driver or Vulkan loader, which runs with the full privileges of the program.
 - A shader that hangs the GPU or reads data that the program bound to it, which is the program's choice of what to bind.
 - Attacks on the repository itself, which are a matter of access control.
 
-The residual risk has five parts:
+The residual risk has six parts:
 
 1. slang-rhi documents no threading rule, so the soundness of devices on several threads rests on a reading of its Vulkan backend (Section 7).
 2. A defect of slang-rhi or of the driver can corrupt memory of the process, and slang-rhi aborts the process on a failed assertion in every build type (Section 3.3 of the sys design).
 3. A panic of the user's debug callback, and a call from it into `slang-compiler` or into this crate while slang-rhi is inside a call, abort the process (Sections 6.4 and 8).
 4. The crate leaks the debug callback object of each device (RHI-6).
 5. The conditions of valid use that the crate does not check, which are RHQ-7, RHQ-8, and RHQ-12, can reach the driver.
+6. A `PATH` or a directory of OptiX headers that an attacker controls runs the attacker's compiler, or compiles the attacker's headers, inside a program that opens a CPU or a CUDA device.
 
 ## 14. Operational Considerations
 
 ### 14.1. Cargo Features
 
-The crate has no Cargo features. It always builds the vendored Slang and slang-rhi (RHI-1).
+This table lists the Cargo features of the crate (RHI-42). Every feature is off by default, and every build builds the vendored Slang and slang-rhi (RHI-1).
+
+| Feature | Default | Enables |
+| --- | --- | --- |
+| `cuda` | Off | The feature `cuda` of `slang-rhi-sys`, so a device of the type `Cuda` opens |
+| `optix` | Off | `cuda`, the feature `optix` of `slang-rhi-sys`, ray tracing on a CUDA device, and the option of RHI-44 |
+| `cpu` | Off | The feature `cpu` of `slang-rhi-sys`, so a device of the type `Cpu` opens |
 
 ### 14.2. Environment Variables
 
-The crate reads no environment variable. Its dependencies read those of Section 12.2 of the sys design and of `slang-compiler`.
+The crate reads no environment variable. Its dependencies read those of Section 12.2 of the sys design and of `slang-compiler`. At run time, slang-rhi reads `CUDA_PATH` to find NVRTC for a CUDA device, and Slang and the dynamic loader read `PATH` and the search path of shared libraries (Section 3.2). The test binary reads `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_CUDA`, and `SLANG_RUST_OPTIX_INCLUDE_DIR` (RHI-41, RHI-48).
 
 ### 14.3. Platforms and Minimum Supported Rust Version
 
-The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C library with the Vulkan backend and x86_64 Windows with the Microsoft toolchain with the D3D12 backend (RSYS-13 of the sys design). It is tested on x86_64 Linux on lavapipe and on an NVIDIA adapter, and on x86_64 Windows on WARP. A program on Windows that creates a pipeline needs `dxcompiler.dll` on its `PATH` or beside its executable, which the Windows SDK ships and which the program provides, by the owner's decision of 2026-11-18 (Section 4.1 of the sys design). The crate documentation states this. It uses the workspace's `rust-version`.
+The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C library with the Vulkan backend and x86_64 Windows with the Microsoft toolchain with the D3D12 backend (RSYS-13 of the sys design). It is tested on x86_64 Linux on lavapipe and on an NVIDIA adapter, and on x86_64 Windows on WARP. A program on Windows that creates a pipeline needs `dxcompiler.dll` on its `PATH` or beside its executable, which the Windows SDK ships and which the program provides, by the owner's decision of 2026-11-18 (Section 4.1 of the sys design). The crate documentation states this. With the features of RHI-42, it also opens CUDA and CPU devices on both platforms. The CPU device is tested in CI on x86_64 Linux and Windows and in the development container, and the CUDA device only on the NVIDIA RTX 4070 of the development container (Section 11.6.6). It uses the workspace's `rust-version`.
 
 ### 14.4. Failure Modes
 
@@ -1072,6 +1194,15 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | A ray tracing pipeline whose maximum recursion exceeds the limit of the device | Not detected. The call reaches the driver, which is not valid use of the graphics API (RHI-38) | Keep the recursion within the `maxRayRecursionDepth` of the device on Vulkan and within 31 on D3D12 |
 | A dispatch of rays without a bound pipeline, with an index past the ray generation shaders of its table, or past the limits | `ErrorKind::InvalidArgument` from `dispatch_rays` (RHI-40) | Bind a pipeline with its table and dispatch within the limits |
 | A panic in the debug callback, or a call from it into this crate during a call of slang-rhi | The process aborts | Do not panic in the callback, and do not use the objects of this crate from it |
+| A device of the type `Cuda` or `Cpu` in a build without its feature, or no NVIDIA driver for `Cuda` | An empty list from `adapters`, and `ErrorKind::NoDevice` from `Device::new`. Without the driver, slang-rhi also prints a line about `cuGetErrorString` itself (Section 3.2) | Enable the feature of RHI-42, or install the NVIDIA driver |
+| No CUDA toolkit, or no NVRTC that slang-rhi finds | `ErrorKind::NoDevice` from `Device::new` (Section 3.2) | Install the CUDA toolkit, or set `CUDA_PATH` to it |
+| The option of RHI-44 on another device type, or a path that is not UTF-8 or holds a NUL byte | `ErrorKind::InvalidArgument` from `Device::new` | Set the option for a CUDA device only, with a UTF-8 path |
+| No OptiX headers where the option of RHI-44 or Slang's fallbacks point | `ErrorKind::Compile` from `create_ray_tracing_pipeline`, with the message of NVRTC that names `optix.h` | Pass the `include` directory of the OptiX SDK, or of `external/optix-dev`, through `optix_include_dir` |
+| No `g++` on `PATH` on Linux, or no Visual Studio that `vswhere` finds on Windows, for a CPU device | `ErrorKind::Compile` from `create_compute_pipeline`, with `E52002` | Install `g++` or Visual Studio with its C++ tools |
+| A render pipeline or render pass on CUDA or the CPU, a texture or sampler on the CPU, or a call of ray tracing on the CPU or without `optix` on CUDA | `ErrorKind::Unsupported` (RHI-46) | Use a Vulkan or D3D12 device for these calls |
+| A ray query on CUDA | `ErrorKind::Unsupported` from `set_acceleration_structure` in a compute pass (RHI-31) | Trace rays through a ray tracing pipeline on CUDA |
+| A global `uniform` in a kernel on CUDA (KB-8 of the `slang-compiler` design), an entry point named `main` on CUDA or the CPU (RKB-15), or a callable record on OptiX (RKB-16) | `ErrorKind::Compile` or `ErrorKind::Failed` from the creation of the pipeline | Move the uniform into a `ConstantBuffer` or into the parameters of the entry point, rename the entry point, and call no callable record on CUDA |
+| A handle of 0 after the wait of RHI-47 | `ErrorKind::Failed` from `create_instance_buffer` | None in the program. The handle comes from slang-rhi |
 
 ### 14.5. Logs
 
@@ -1088,8 +1219,12 @@ RHA-6, that an input layout with filler elements for the unused locations matche
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
 | RHA-9 | The buffers that slang-rhi creates on a D3D12 device with ray tracing meet the alignment of a scratch buffer at the offset 0, which is 256 bytes. slang-rhi does not align a scratch buffer itself (Section 3). The Vulkan part of the assumption is confirmed (Section 3) | RHI-33 | The `gpu` tests of Section 11.5.2 on WARP in CI |
+| RHA-14 | The textures and samplers of the crate work on a CUDA device for compute kernels, including `read_texture`, `set_texture`, and `set_sampler` (Section 11.6.4). The probe did not separate the tests of textures from those that failed through KB-8 and rendering | RHI-46 | The `gpu` tests of the CUDA device of Section 11.6.6 on the NVIDIA RTX 4070. If they fail, RHI-46 refuses textures and samplers on CUDA as well |
+| RHA-15 | The OptiX instance of `include/slang-rhi-device.h:168-177` holds the transform as twelve `f32` values, then the identifier, the offset of the hit group, the visibility mask, and the flags as four `u32` values, then the traversable handle as a `u64` and two `u32` values of padding, with the size 80 and the alignment 8, and each flag of `InstanceFlags` maps to the OptiX flag with the same effect | RHI-47 | A reading of the header and the unit test of the record of RHI-47 in its code step, and the `gpu` test of OptiX of Section 11.6.6, which reads the identifier, the mask, and the offset of the hit group back |
+| RHA-16 | OptiX accepts hit attributes of up to 32 bytes and a dispatch of up to 2^26 rays, the bounds that RHI-38 and RHI-40 take from D3D12 and Vulkan | Section 11.6.5 | A reading of the OptiX programming guide or headers in the code step of OptiX, and the `gpu` tests of OptiX |
+| RHA-17 | On x86_64 Windows, a CUDA device loads `nvcuda.dll` and finds NVRTC, and a CPU device finds the Microsoft compiler through `vswhere` on the hosted runner `windows-latest`, as the reading of Section 3.2 states. Nothing of the two device types was run on Windows | Sections 11.6.2 and 11.6.6 | The `gpu` tests of the CPU device in the CI job `vendored` on Windows. The CUDA part stays open while no Windows machine with an NVIDIA adapter runs the tests |
 
-RHA-1 to RHA-8 and RHA-10 to RHA-13 are retired, as the paragraphs before the table state. The next assumption takes RHA-14.
+RHA-1 to RHA-8 and RHA-10 to RHA-13 are retired, as the paragraphs before the table state. The next assumption takes RHA-18.
 
 ## 16. Open Questions
 
@@ -1118,9 +1253,10 @@ The owner's decision 7 of Section 4.8 of `docs/design/slango.md` answers RHQ-22,
 | RHQ-16 | `Error::diagnostics` returns `Option<&str>` (RHI-12), while `slang_compiler::Error::diagnostics` returns `&Diagnostics`, with `is_empty` and `as_str`, for the same concept, the messages of Slang for a failed call, so a program that uses both crates handles each apart, against API-3. The options are to return `&slang_compiler::Diagnostics`, which needs a public constructor of `Diagnostics` in `slang-compiler`, to keep `Option<&str>` and record the difference, or to change `slang-compiler` to `Option<&str>`, a breaking change of a published crate | The owner of the project, by a decision | Before the first release that is not an alpha |
 | RHQ-17 | The public API names types of `slang-compiler`: `DeviceOptions::new(GlobalSession)`, `DeviceOptions::validation(Toggle)`, `Device::slang_session` and `CompileSession::session`, which return `&Session`, and `create_shader_program(&LinkedProgram)` (Sections 6.4 and 6.5). The crate does not re-export `slang_compiler`, so every user also depends on `slang-compiler` with a requirement that resolves to the exact version that this crate requires, against DEP-3 and C-STABLE. `validation` also ties a setting of slang-rhi to `Toggle`, an enumeration of the compiler options of Slang. The options are a re-export of the crate `slang_compiler` at the crate root, a re-export of the named types only, or the current dependency with the coupling of versions documented in the crate documentation. For `validation`, a further option is a `bool` or an enumeration of the crate's own in place of `Toggle` | The owner of the project, by a decision | Before the first release that is not an alpha |
 | RHQ-18 | `DeviceOptions::adapter` requires the device type of the adapter to equal the device type that `device_type` sets apart, and `Device::new` refuses a mismatch at run time (RHI-5), although `Adapter` carries its device type, against TYPE-3. `DeviceOptions` also has setters that take `&mut self`, while every `*Desc` of the crate has `with_*` methods that take `self` by value, against the consistency of API-6, as CQ-9 of `docs/design/slang-compiler.md` finds for `slang-compiler`. For the adapter, the options are that `adapter` also sets the device type, one enumeration of a device type or an adapter, or the current check, documented. For the setters, the option is one style for the whole crate | The owner of the project, by a decision | Before the first release that is not an alpha |
-| RHQ-19 | `DeviceType` has the variants `D3d11`, `Metal`, `Cpu`, `Cuda`, and `Wgpu`, none of which opens a device on a supported target: a device of such a type fails to open, and `adapters(DeviceType::Metal)` returns an empty list (Section 6.3). `Wgpu`, which names WebGPU, also reads like the crate `wgpu` that `slango` uses. The enumeration is `#[non_exhaustive]`, so a variant can be added with its backend. The options are to keep the full mirror of slang-rhi, which API-3 and API-9 support, and document for each variant that cannot open which error it gives, or to remove the five variants and add each back with its backend | The owner of the project, by a decision | Before the first release that is not an alpha |
+| RHQ-19 | `DeviceType` has the variants `D3d11`, `Metal`, `Cpu`, `Cuda`, and `Wgpu`, of which only `Cpu` and `Cuda` open a device on a supported target, and those only with their features of RHI-42. A device of another such type fails to open, and `adapters(DeviceType::Metal)` returns an empty list (Section 6.3). `Wgpu`, which names WebGPU, also reads like the crate `wgpu` that `slango` uses. The enumeration is `#[non_exhaustive]`, so a variant can be added with its backend. The options are to keep the full mirror of slang-rhi, which API-3 and API-9 support, and document for each variant that cannot open which error it gives, or to remove the three variants that open no device and add each back with its backend | The owner of the project, by a decision | Before the first release that is not an alpha |
 | RHQ-20 | The crates name one concept in different ways: `slang_rhi::RenderPipelineDesc`, `SamplerDesc`, `TextureDesc`, and `Format`, against `slango::RenderPipelineOptions`, `SamplerOptions`, and `TextureFormat`. In this crate, `DeviceOptions` sits beside the `*Desc` types, while the C++ names are `DeviceDesc`, `TextureAddressingMode`, and `TextureFilteringMode`, and the crate takes `AddressMode` and `FilterMode` from `slango` (Sections 6.1 and 11.2). So neither rule of API-3, one name for each concept and Slang's names for Slang's concepts, holds throughout. The options are to follow the C++ names throughout, such as `DeviceDesc` and `TextureAddressingMode`, to follow `slango`, with `*Options` and `TextureFormat`, or to keep the names and record that the crate follows the C++ names for its descriptors only | The owner of the project, by a decision | Before the first release that is not an alpha |
 | RHQ-21 | Should the crate refuse a build whose indices reach past the vertex count of their geometry? It does not read the index buffer, so such a build reaches the driver, which is not valid use of either graphics API (RHI-33). The options are a read of the indices on the host before each build, which needs the buffer to be readable and costs a copy, a check in a compute kernel of the crate, or the documented limit, which the crate keeps now. `slango` checks the indices that it writes (Section 8.4 of `docs/design/slango.md`) | The owner of the project, by a decision | Not assigned |
+| RHQ-24 | Should the limits of `DeviceInfo` return an `Option`, with `None` for a limit that the device does not report, instead of a value of 0 that RHI-45 reads as not reported? The type would show the case that the documentation states now, and the change breaks the API of the accessors | The owner of the project, by a decision | Before the first release that is not an alpha |
 
 ## 17. References
 
@@ -1135,7 +1271,7 @@ This table lists every labelled requirement of this document with a one-line sum
 
 | Label | Section | Summary |
 | --- | --- | --- |
-| RHI-1 | 4.1 | The crate depends on `slang-rhi-sys`, `slang-compiler-sys`, `slang-compiler` with `vendored`, and `bitflags`, and has no features. |
+| RHI-1 | 4.1 | The crate depends on `slang-rhi-sys`, `slang-compiler-sys`, `slang-compiler` with `vendored`, and `bitflags`, and has the features of RHI-42 only. |
 | RHI-2 | 4.2 | A crate-level `unsafe_code` expectation, four private modules for the unsafe abstractions, and each wrapper module with the thunk calls of its own wrapper. |
 | RHI-3 | 5.1 | One crate-private owning interface pointer does all counting. |
 | RHI-4 | 5.2 | Every wrapper holds its `Device`, the device holds its global session and session, and every unowned pointer lives in a value that borrows its owner. |
@@ -1176,3 +1312,10 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-39 | 11.5 | A shader table checks that its names are entry points of the program of the stage of their lists and has at least one ray generation shader. |
 | RHI-40 | 11.5 | A ray tracing pass exists only inside a closure that ends it on every path, binds a pipeline with a table of its program and hit groups, and checks each dispatch of rays against its table, the limits of a compute dispatch, and 2^26 rays. |
 | RHI-41 | 11.5 | Each `gpu` test of ray tracing takes its device through one helper that skips on a missing feature under ARCH-38 and fails without an adapter. |
+| RHI-42 | 11.6.1 | The features `cuda`, `optix`, which implies `cuda`, and `cpu`, all off by default and forwarded to `slang-rhi-sys`, and `DeviceType` keeps `Cuda` and `Cpu` in every build. |
+| RHI-43 | 11.6.2 | `create_slang_session` reproduces a CUDA device with PTX and `__CUDA__` and a CPU device with the host-callable target and `__CPU__`, with the OptiX entry of the device. |
+| RHI-44 | 11.6.2 | With `optix`, `DeviceOptions::optix_include_dir` passes `DownstreamArgs` with `nvrtc` and `-I<dir>` to a CUDA device, is refused on another device type, and the crate names no directory of its own. |
+| RHI-45 | 11.6.3 | A limit of 0, or a component of 0, is a limit that the device does not report, and every check of a limit skips it. |
+| RHI-46 | 11.6.4 | Rendering on CUDA and the CPU, textures and samplers on the CPU, and ray tracing on the CPU or on CUDA without `optix` fail with `Unsupported` before any native call. |
+| RHI-47 | 11.6.5 | On CUDA, an instance buffer holds records of 80 bytes in the layout of OptiX, and its creation waits for the queue before it reads the handles. |
+| RHI-48 | 11.6.6 | Each `gpu` test of the CUDA device takes its device through one helper that skips without a CUDA adapter under ARCH-39 unless `SLANG_RUST_REQUIRE_CUDA` is `1`, and a test of OptiX takes the headers from `SLANG_RUST_OPTIX_INCLUDE_DIR`. |

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-11-29 |
+| Date | 2026-12-08 |
 | Applies to | The repository's configuration, recipes, hooks, and continuous integration |
 
 ## Abstract
@@ -153,6 +153,27 @@ No command tests `slango-macros` with the backend `rhi`. When `slango-macros` is
 
 These commands are a departure of TOOL-7 of the kind that TOOL-52 takes. Each selects one package with its own features instead of joining `rhi_packages`, because Cargo unifies the features of the packages of one command, so `slango` would be built with `wgpu` beside a package that names it, which SLO-29 stops. The commands run on Linux and on x86_64 Windows only, as the commands of TOOL-52 do, and `just check`, `test-gpu`, and every other recipe keep the default features, so they build no slang-rhi.
 
+TOOL-60. From M15, `check-rhi` and `test-rhi` MUST build the device types CUDA, OptiX, and CPU of `docs/design/slang-rhi.md` (Section 11.6) through the `justfile` variable `rhi_device_features`, which holds `optix,cpu`, as these changes of the commands of TOOL-52 and TOOL-53 state:
+
+| Recipe | Change |
+| --- | --- |
+| `check-rhi` | After its commands of TOOL-52 and TOOL-53, which name no feature of a device type, it runs the Clippy command of TOOL-52 once more with `--features slang-rhi/optix,slang-rhi/cpu`, and the Clippy command of `slango` of TOOL-53 once more with `--features optix,cpu` in place of `--features rhi` |
+| `test-rhi` | The nextest and doctest commands of TOOL-52 pass `--features slang-rhi/optix,slang-rhi/cpu`, and those of `slango` of TOOL-53 pass `--features optix,cpu` in place of `--features rhi`. The commands of the examples package stay as they are. The recipe sets `SLANG_RUST_OPTIX_INCLUDE_DIR`, when the environment does not set it, to `target/vendored/slang-src/src/<entry>/tree/external/optix-dev/include` as an absolute path, where `<entry>` is the `RECORDED_CLONE_ENTRY` that `recorded-slang` prints |
+
+The feature `optix` implies `cuda` in every crate that has it (RSYS-20 of `docs/design/slang-rhi-sys.md`, RHI-42 of `docs/design/slang-rhi.md`, SLO-58 of `docs/design/slango.md`), so the variable names two features, and the features of `slang-rhi` reach `slang-rhi-sys` through their forwards. In the commands of TOOL-52, which select two packages, the features take the form `slang-rhi/<feature>`, which Cargo accepts for a selected package.
+
+`test-rhi` runs its tests once, with the features on, because the features add device types and change nothing for Vulkan and D3D12 (Section 3.6 of `docs/design/slang-rhi-sys.md`). So one build runs the tests of the device type of the platform, of the CPU, and of CUDA. `check-rhi` lints both forms, because the code under the condition of a feature and the code without it differ. The commands of the examples package keep `rhi`, because the examples package gains no feature of a device type (Section 13.10 of `docs/design/slango.md`).
+
+`test-rhi` needs nothing new to build the features (Section 5.7 of `docs/design/slang-rhi-sys.md`). Its tests of the CPU device need `g++` on Linux, which step 5 of Section 7.4 installs, and on Windows a Visual Studio that Slang finds through `vswhere`, which the Windows image provides. Its tests of the CUDA device skip without an NVIDIA adapter under ARCH-39 of the architecture design, and with `SLANG_RUST_REQUIRE_CUDA=1` they fail instead. No recipe sets that variable, and a developer sets it on the command line to run them on the NVIDIA RTX 4070 of the development container:
+
+```sh
+SLANG_RUST_REQUIRE_CUDA=1 just test-rhi
+```
+
+The variable of the OptiX headers names the copy in the clone of the shared folder, so a local run needs no OptiX SDK. It is set by the recipe for the tests only and never reaches the code of a crate (RHI-44 of `docs/design/slang-rhi.md`). A developer who sets it keeps that value. The help comment of `test-rhi` names both variables.
+
+The recipe stays one recipe. A second recipe for the CUDA tests would run the same commands with one variable more, which the line above already does.
+
 TOOL-55. The `justfile` MUST hold the packages that `check-miri` runs once, in the variable `miri_packages`, and `check-miri` MUST select each of them with `-p` and pass `--no-tests=fail`. The packages are the members of `default-members` that hold unsafe code that a test can execute under Miri, as TEST-12 of the coding standard defines them. `miri_packages` holds `slang-compiler`. `slang-rhi` holds such code too and runs in `check-miri-rhi` instead (TOOL-52).
 
 Miri finds undefined behaviour only in unsafe code, and the workspace lint table denies `unsafe_code`, so under Miri the tests of a crate that does not opt out show only what their native run shows, at many times its cost. `--no-tests=fail` departs from the `--no-tests=warn` of Section 4.8 of the coding standard, because a named package without a test that Miri runs is an error in the list. The checker `check-miri-packages` keeps the list in step with the crates that opt out of `unsafe_code` (Section 6.11).
@@ -172,9 +193,9 @@ A command names only packages and features that the workspace has, because Cargo
 
 No command of Section 4.8 passes `--all-features`, because it would turn on the feature `vendored` and build Slang from source in every check (SCS-50 of `docs/design/slang-compiler-sys.md`). A command names each feature that it enables with `--features`.
 
-The workspace has two Cargo features: `vendored`, off by default in every crate that has it, and `wgpu`, the default feature of `slango` and of the examples package (SLO-28 and Section 13.7 of `docs/design/slango.md`). The commands name no feature and build the default features of each crate, so they build `slango` with `wgpu` and never with `vendored`. The feature powerset of `check-features` leaves `vendored` out with `--exclude-features vendored`. A later feature that the checks have to build is added by name to the commands of Section 4.8.
+The commands of Section 4.8 concern two Cargo features: `vendored`, off by default in every crate that has it, and `wgpu`, the default feature of `slango` and of the examples package (SLO-28 and Section 13.7 of `docs/design/slango.md`). The features `rhi`, `cuda`, `optix`, and `cpu` build slang-rhi, which only the recipes of TOOL-52, TOOL-53, and TOOL-60 do. The commands name no feature and build the default features of each crate, so they build `slango` with `wgpu` and never with `vendored`. The feature powerset of `check-features` leaves `vendored` out with `--exclude-features vendored`. A later feature that the checks have to build is added by name to the commands of Section 4.8.
 
-TOOL-48. `check-features` MUST check every combination of the features of each package, except the combinations of `slango` and of the examples package without `wgpu` and every combination that holds `vendored` or `rhi`. The crate root of `slango` stops the compilation on purpose with one `compile_error!` when neither `wgpu` nor `rhi` is on, and so does any build with both (SLO-29 of `docs/design/slango.md`).
+TOOL-48. `check-features` MUST check every combination of the features of each package, except the combinations of `slango` and of the examples package without `wgpu` and every combination that holds `vendored`, `rhi`, `cuda`, `optix`, or `cpu`. The second command therefore passes `--exclude-features vendored,rhi,cuda,optix,cpu`, because the last three imply `rhi` (SLO-58 of `docs/design/slango.md`), and `check-rhi` lints them instead (TOOL-60). The crate root of `slango` stops the compilation on purpose with one `compile_error!` when neither `wgpu` nor `rhi` is on, and so does any build with both (SLO-29 of `docs/design/slango.md`).
 
 The powerset of cargo-hack includes the empty combination, and from M10 the examples package builds `slango` without default features, so its empty combination stops the same way and the recipe would always fail.
 
@@ -1068,6 +1089,8 @@ The steps that run the vendored recipes start them under the shell keyword `time
 
 From M14, step 13 runs with the variable of TOOL-58 on Linux and Windows. The job adds no step for WARP, because the built-in WARP of the Windows image offers ray tracing (TOOL-57 in Section 7.6).
 
+From M15, steps 10 and 13 build the features `cuda`, `optix`, and `cpu` through the recipes (TOOL-60), and the job gains no step for them (Section 7.7).
+
 No step sets up the developer environment of the Microsoft toolchain or sets `CC` or `CXX`, and no step changes how rustc links. A developer environment exported to the later steps sets `VCINSTALLDIR`, which makes rustc take `link.exe` from `PATH`, and in the Bash of the Windows runner the `link` of Git's tools comes first there. The build script gives the environment of the Microsoft toolchain only to the `cmake` runs (SCS-68).
 
 Steps 4 to 7 serve only the builds of `slang-compiler-sys` and `slang-glslang-sys` and, for fontconfig, the Clippy run on `slang-slint`, so the job has them only while `vendored_packages` or `rhi_packages` holds a crate that builds Slang (Section 3.1). Steps 8 and 12 serve only the crates of `rhi_packages`. Without these steps, the job needs only git, `just`, cargo-nextest, and the toolchain.
@@ -1158,6 +1181,18 @@ TOOL-58. The job `vendored` MUST set the environment variable `SLANG_RUST_REQUIR
 The adapters of both platforms offer ray tracing, as the probe of TOOL-59 established for Windows, so a skip in CI means that an image or a driver lost a feature, and the variable makes that a failure of the run. By the owner's decision 10 of Section 4.8 of `docs/design/slango.md`, only CI sets the variable. A developer runs `test-rhi` without it, so a test on a device without ray tracing skips with the line of ARCH-38. A developer MAY set it by hand to make such a skip fail, for example in the development container, whose NVIDIA RTX 4070 and lavapipe offer ray tracing (Section 3.12 of `docs/design/slango.md`). The help comment of `test-rhi` names the variable and what it does. The variable passes through `vendored_environment`, which removes only the variables that it names (TOOL-7).
 
 The examples package takes the crate `png` for example 6 from `[workspace.dependencies]`, under the licence policy of Section 8, which `check-deny` checks. On 2026-11-28, `png` 0.18.1 and its dependencies were within `deny.toml`, and `png` was already in `Cargo.lock` through Slint (Section 8).
+
+### 7.7. The CUDA and CPU Device Types in CI
+
+The job `vendored` builds the features `cuda`, `optix`, and `cpu` on Linux and Windows through `check-rhi` and `test-rhi` (TOOL-60), within the owner's decisions of 2026-12-08 (Section 15.18 of the architecture design). The build needs no CUDA toolkit and no OptiX SDK (Section 5.7 of `docs/design/slang-rhi-sys.md`), so the job installs nothing for it. The tests of the CPU device run in step 13 on both platforms, with the `g++` of step 5 on Linux and the Visual Studio of the image on Windows. The hosted runners have no NVIDIA adapter, so the tests of the CUDA device skip there with the line of ARCH-39 of the architecture design.
+
+TOOL-61. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_CUDA`. `.config/nextest.toml` MUST gain an override that keeps the output of the module `gpu::cuda` of the test binary of `slang-rhi`, beside the overrides of Section 4, so that the log of each run shows the line of every skip. The override of `slango` already keeps the output of every `gpu` test of that crate.
+
+A runner without an NVIDIA adapter would fail every test of the CUDA device under the variable, so only a developer on a machine with such an adapter sets it. The CUDA tests therefore run only where a developer runs them, as the owner's decision 3 of 2026-12-08 accepts (Section 15.18 of the architecture design), and the log of CI shows that they skipped.
+
+The OptiX headers are under the NVIDIA SDK licence, which permits use with NVIDIA hardware only (Section 3.6 of `docs/design/slang-rhi-sys.md`), and the hosted runners have no NVIDIA hardware. By the owner's decision 4 of 2026-12-08 (Section 15.18 of the architecture design), the job `vendored` still compiles and lints the feature `optix`, because that build compiles against the headers and distributes nothing. `doc-site` passes `cargo doc` no feature of a device type (TOOL-41), so the hosted documentation is built without `optix` and no published build touches the OptiX headers. The crate documentation names the feature in its text, so the site describes it without building it.
+
+The job keeps its timeout of 90 minutes. `check-rhi` builds slang-rhi twice, without and with the features, and the second build of slang-rhi from an empty entry takes about 15 s on Linux (Section 3.6 of `docs/design/slang-rhi-sys.md`), while the Rust crates above it compile once more for the second form. The time of the job on Windows with the features is not measured (TA-36).
 
 ## 8. Dependency Policy
 
@@ -2008,7 +2043,7 @@ The gap does not affect the recipes, because each recipe that runs compiled code
 
 Each row is a fact that this document relies on and that has not been checked. A section that relies on one of them cites its identifier. The change that confirms or corrects an assumption states the result in the section that relies on it and removes the row.
 
-An identifier is never reused, so the next assumption takes TA-36.
+An identifier is never reused, so the next assumption takes TA-37.
 
 TA-24, that Cargo accepts `--features slango/rhi` for `slango-macros`, whose dependency on `slango` is a development dependency, is confirmed by a check of a scratch workspace with Cargo 1.99.1, in which `cargo tree -e features` showed the feature enabled. TOOL-53 no longer uses it, because such a build gives one copy of `slango` both backend features.
 
@@ -2048,6 +2083,7 @@ TA-33, that D3D12 loads `d3d10warp.dll` from the directory of the executable bef
 | TA-21 | The deployment branch and tag rules of the environment `github-pages` refuse a deployment from a run that a tag started, unless a rule allows tags that match `v*` | Sections 7.5 and 9.6 | A run that a tag starts while the environment has no rule for `v*`, which no step of the release procedure makes, because step 6 adds the rule before the first tag |
 | TA-22 | Cargo prints a refusal of the crates.io API for its rate limit as "the remote server responded with an error (status 429 Too Many Requests):" followed by the detail text of Section 9.7, which holds "try again after `<date>`", so that the pattern `responded with an error \(status 429` of `publish` matches it and the script reads the time. A reviewer read that form in the source of Cargo on its main branch, and read the detail text in the sources of crates.io. The source of the installed Cargo 1.99.1 was not read, and no real refusal was observed through Cargo | TOOL-51 | The first real refusal for the rate limit. If Cargo prints it otherwise, `publish` stops with Cargo's status instead of waiting, and the owner runs it again later |
 | TA-23 | On macOS, `date -u -j -f '%a, %d %b %Y %T GMT'` reads the named time, and `publish` runs on the bash that `/usr/bin/env bash` finds there, which can be bash 3.2. Neither was run, because the development container has only GNU `date` and bash 5.2. When the time cannot be read, `publish` waits the interval of the kind, which is slower but within the limits | TOOL-51 | The first run of `publish` on macOS |
+| TA-36 | The job `vendored` on Windows, with the second build of `check-rhi` and the features of TOOL-60, stays within its timeout of 90 minutes, as it took 16 min 38 s without them | Section 7.7 | The first run of the job on Windows after the code step of M15 that adds the features to the recipes |
 
 ## 12. Open Questions
 
@@ -2062,9 +2098,9 @@ Each row is a question that this document leaves open. The design document in th
 | TQ-17 | While every release is an alpha (TOOL-37), should `check-semver` pass `--release-type minor`, so that cargo-semver-checks runs its checks between two alphas, together with a rule that a reported breaking change, exit status 100, does not fail the job? Without the option, the check reports no change of the API until the first release that is not an alpha. An alpha may break its API, so a report that failed the job would block an intended change (Section 9.3) | This document, by a decision of the owner of the project | Not assigned |
 | TQ-18 | Should `check-package` check that each example of a README and of the API documentation that names a version of the crates names the version that step 1 of Section 9.6 and RDM-33 of `docs/writing-readmes.md` require, which no tool checks? | This document | Not assigned |
 
-TQ-4, how a release is carried out, is answered by Sections 9.2 to 9.9. TQ-15, whether the owner keeps the `authors` field of `[workspace.package]`, is answered in Section 9.6. TQ-16, whether cargo-semver-checks fails a breaking change between two alphas, is answered in Section 9.3, and it does not. TQ-19, how a release before M11 keeps the hosted pages of `slango`, `slango-codegen`, and `slango-macros`, is answered by the design of M11: no release came before M11, and the second release documents every crate of `release_packages` in one site (Section 9.10.4). TQ-20, whether the review of the public API before the second release also covers the additions of M9 to `slang-compiler` and `slang-bindgen`, is answered in Section 9.10.1, and it does.
+TQ-4, how a release is carried out, is answered by Sections 9.2 to 9.9. TQ-15, whether the owner keeps the `authors` field of `[workspace.package]`, is answered in Section 9.6. TQ-16, whether cargo-semver-checks fails a breaking change between two alphas, is answered in Section 9.3, and it does not. TQ-19, how a release before M11 keeps the hosted pages of `slango`, `slango-codegen`, and `slango-macros`, is answered by the design of M11: no release came before M11, and the second release documents every crate of `release_packages` in one site (Section 9.10.4). TQ-20, whether the review of the public API before the second release also covers the additions of M9 to `slang-compiler` and `slang-bindgen`, is answered in Section 9.10.1, and it does. TQ-21, whether the NVIDIA SDK licence of the OptiX headers permits the build with `optix` in CI and in the hosted documentation, is answered by the owner's decision 4 of 2026-12-08 (Section 15.18 of the architecture design, Section 7.7): CI builds the feature, and the hosted documentation does not.
 
-An identifier is never reused, so the next question takes TQ-21.
+An identifier is never reused, so the next question takes TQ-22.
 
 ## 13. Security Considerations
 
@@ -2153,6 +2189,8 @@ This table lists every environment variable that the recipes, the hooks, or the 
 | `PATH` | The dynamic loader on Windows, when a test binary starts, and every shell | On a Windows CI runner, `install-vulkan-sdk` adds `$VULKAN_SDK\Bin`, which holds `slang-compiler.dll`, and on Linux and macOS runners it adds `$VULKAN_SDK/bin` (Section 7.3). |
 | `CLAUDE_PROJECT_DIR` | The hook in `.claude/settings.json` | Set by Claude Code. The hook does not run outside it. |
 | `SLANG_RUST_REQUIRE_RAY_TRACING` | The helpers of the `gpu` tests of ray tracing of `slang-rhi-sys`, `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-38 of the architecture design) | Unset, so a test of ray tracing on a device without its feature skips with one line. With `1`, which the job `vendored` sets for `test-rhi` (TOOL-58), the test fails instead. No recipe sets it. |
+| `SLANG_RUST_REQUIRE_CUDA` | The helpers of the `gpu` tests of the CUDA device of `slang-rhi` and `slango`, which `test-rhi` runs (ARCH-39 of the architecture design) | Unset, so a test of the CUDA device on a machine without a CUDA adapter skips with one line. With `1`, the test fails instead. No recipe and no job sets it (TOOL-61). A developer sets it on a machine with an NVIDIA adapter |
+| `SLANG_RUST_OPTIX_INCLUDE_DIR` | The `gpu` tests of OptiX of `slang-rhi` and `slango` (RHI-48 of `docs/design/slang-rhi.md`) | `test-rhi` sets it to the OptiX headers of the clone in the shared folder when it is unset (TOOL-60). A test of OptiX that finds a CUDA adapter and no value fails with a message that names it |
 | `CARGO_REGISTRY_TOKEN` | Cargo, in `publish` and `yank` | Unset everywhere except on the command line of the owner's one run of `publish` or `yank` (TOOL-46). When it is unset or empty, both recipes refuse to run. It stays set while `publish` waits for the rate limits of crates.io (Section 9.7). |
 | `GITHUB_ACTIONS` | `publish` and `yank` | Set to `true` by GitHub Actions on every runner. When it is set, even to an empty value, both recipes refuse to run, because no workflow publishes (TOOL-22). `release-scripts-self-test` unsets it, so it runs in CI. |
 
@@ -2355,7 +2393,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | TOOL-45 | 9.6 | A release is packaged on Linux or macOS, and `check-package` checks the size, links, licence files, readme, and paths of each package, and that an already published version is unchanged. |
 | TOOL-46 | 9.7 | Only the owner publishes or yanks, with a token passed to that one command and stored nowhere. |
 | TOOL-47 | 5 | No recipe or command that publishes, tags, deploys, or yanks is on the allow list. |
-| TOOL-48 | 3.1 | `check-features` skips every combination of `slango` and of the examples package without `wgpu` and every combination with `vendored` or `rhi`, and only its second command names `rhi`. |
+| TOOL-48 | 3.1 | `check-features` skips every combination of `slango` and of the examples package without `wgpu` and every combination with `vendored`, `rhi`, `cuda`, `optix`, or `cpu`, and only its second command names `rhi` and the three features that imply it. |
 | TOOL-49 | 9.4 | Only the documentation workflow deploys the hosted site, from its own build, and no site built on another machine is deployed. |
 | TOOL-50 | 9.9 | The self-test of the release scripts resolves a tool that it needs, such as `just`, before it narrows `PATH`, calls it by its absolute path only, and keeps its directory off `PATH`. |
 | TOOL-51 | 9.7 | `publish` stays within the publishing rate limits of crates.io, skips every version that crates.io holds, and publishes nothing when it cannot learn which versions crates.io holds. |
@@ -2366,3 +2404,5 @@ This table lists every labelled requirement of this document with a one-line sum
 | TOOL-57 | 7.6 | The Windows job tests ray tracing on the built-in WARP and downloads no NuGet WARP. Once the licence is settled, a change may add a fallback download that verifies its SHA-256 and copies `d3d10warp.dll` beside the binaries, never into the repository, a package, a cache, or an artifact. |
 | TOOL-58 | 7.6 | The job `vendored` sets `SLANG_RUST_REQUIRE_RAY_TRACING=1` for `test-rhi` on Linux and Windows, and nothing else sets it. |
 | TOOL-59 | 7.6 | A probe on an experiment branch that is never merged establishes the raytracing tier of the built-in and the NuGet WARP before any code of ray tracing reaches `main`, and its result is recorded here. The support of lavapipe rests on Section 3.12 of `docs/design/slango.md` and on TOOL-58. |
+| TOOL-60 | 3.1 | `check-rhi` lints the rhi crates and `slango` without and with the features `optix` and `cpu`, and `test-rhi` tests them with the features and sets the directory of the OptiX headers of the clone for the tests. |
+| TOOL-61 | 7.7 | No job and no recipe sets `SLANG_RUST_REQUIRE_CUDA`, and the log of CI keeps the line of each skipped CUDA test. |

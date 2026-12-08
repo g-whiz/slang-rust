@@ -88,7 +88,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-11-29, the repository is at a very early stage. The agent updates this section, and its date, in the same change that alters what exists. Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria.
+As of 2026-12-08, the repository is at a very early stage. The agent updates this section, and its date, in the same change that alters what exists. Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria.
 
 - M0, tooling and skeleton, is complete.
 - M1, the binding generator and `slang-compiler-sys`, is complete. It delivered the pin file, the binding generator, the checked-in bindings, the build script with its dynamic and static routes, the installation of the pinned Vulkan SDK in every CI job, and the CI job `coverage`. What stays open after M1 is in the rows of Sections 15 and 16 of `docs/design/slang-compiler-sys.md`.
@@ -1006,6 +1006,10 @@ These open questions, unverified assumptions, and recorded upstream defects stay
 - SOQ-14 and the assumptions SOA-14 and SOA-16 of `docs/design/slango.md`, RHQ-21 and the assumption RHA-9 of `docs/design/slang-rhi.md`, and the request REQ-2 of `docs/upstream-reports.md`, which M14 raised.
 - Every question, assumption, and defect that the list after M11 names, and the defects RKB-13 and RKB-14 of `docs/design/slang-rhi.md`, which M14 recorded. No defect of slang-rhi and none of Slang apart from KB-1 is reported upstream (`docs/upstream-reports.md`).
 - Q-40 of `docs/design/architecture.md`, on whether M18 waits for M12 and M13.
+
+The design of M15, the opt-in CUDA with OptiX and CPU backends of slang-rhi (Section 15.18 of `docs/design/architecture.md`), exists since 2026-12-08, and none of its seven code steps is done. It consists of Sections 3.6 and 5.7 of `docs/design/slang-rhi-sys.md` with RSYS-20 to RSYS-22, Sections 3.2 and 11.6 of `docs/design/slang-rhi.md` with RHI-42 to RHI-48, Sections 3.13, 4.9, 6.7, 7.9, 9.10, and 13.10 of `docs/design/slango.md` with SLO-58 to SLO-63, the twelfth required submodule of Section 3.4 of `docs/design/slang-src.md`, SLC-42 and SLC-43 of `docs/design/slang-compiler.md`, TOOL-60, TOOL-61, and Section 7.7 of `docs/design/tooling.md`, and ARCH-39 of the architecture design.
+
+On 2026-12-08, the owner made the four decisions that Section 15.18 of the architecture design records. Decisions 1 and 2 make `cuda`, `optix`, which implies `cuda`, and `cpu` opt-in features of `slang-rhi-sys`, `slang-rhi`, and `slango`, and make `slang-src` always clone `external/optix-dev`. Decision 3 accepts the exception of ARCH-39 for the tests of the CUDA device, which answers Q-41 of that design. Decision 4 lets CI compile and lint `optix` while the hosted documentation is built without it, which answers TQ-21 of `docs/design/tooling.md`. The design records the defects KB-8 of `docs/design/slang-compiler.md` and RKB-15 to RKB-17 of `docs/design/slang-rhi.md` with their entries in `docs/upstream-reports.md`.
 
 On 2026-11-17, the advisory database gained RUSTSEC-2026-0543, which reports `chrono` as unmaintained, with no upgrade available. In CI run 44090478850, on a branch that changed no dependency, `check-deny` failed with it in the job "Run every check on Linux", and `check-deny` failed the same way on `main`. The owner decided that day to ignore the advisory in `deny.toml`, and Section 8 of `docs/design/tooling.md` records the reason.
 

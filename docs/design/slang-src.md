@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-22 |
+| Date | 2026-12-08 |
 | Applies to | `crates/slang-src` |
 
 ## Abstract
@@ -159,8 +159,13 @@ These are the required submodules of the recorded Slang:
 | `external/glslang` | `slang-glslang-sys` |
 | `external/spirv-tools` | `slang-glslang-sys` |
 | `external/slang-rhi` | `slang-rhi-sys` |
+| `external/optix-dev` | `slang-rhi-sys` with its feature `optix` |
 
 `external/slang-rhi` joins the list for milestone M9, and `slang-rhi-sys` also reads `external/vulkan` for the Vulkan headers that its build takes from the tree (RSYS-4 of `docs/design/slang-rhi-sys.md`). The submodule holds no submodules of its own, and the builds of `slang-compiler-sys` and `slang-glslang-sys` do not read it, because the vendored route of `slang-compiler-sys` copies only its own list of submodules (Section 9.3 of the sys design). Its addition therefore changes neither build and only what a clone entry holds, which SRC-25 handles.
+
+`external/optix-dev` joins the list for milestone M15, by the owner's decision 2 of Section 15.18 of the architecture design, which makes every clone hold it, whether or not a build enables OptiX. It holds the OptiX 9.0 headers at the commit `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the release v9.0.0-1, which is the commit that slang-rhi downloads for OptiX 9.0, and it holds no submodules of its own. Only the build of `slang-rhi-sys` with its feature `optix` reads it, which redirects the download of slang-rhi to it (RSYS-21 of `docs/design/slang-rhi-sys.md`), and no other build compiles any of its headers. Its headers are under the NVIDIA SDK licence in part, which Section 3.6 of `docs/design/slang-rhi-sys.md` states. A clone with it took about 35 s and occupies 298 MB, of which the submodule is 684 KB, against 297 MB without it.
+
+A clone that always holds the submodule keeps one clone entry for every build of a recorded commit, whatever features a build enables. A list that depended on the feature would need a second clone entry and a second clone in a target directory where one build enables `optix` and another does not.
 
 On x86_64 Windows, the builds read no further submodule. The build of slang-rhi with D3D12 reads `external/slang-rhi`, with the D3D12 Memory Allocator in its directory `external/d3d12ma`, and takes the D3D12 headers from the Windows SDK, and the build of Slang with DXIL support reads the header `external/dxc/dxcapi.h`, which lies in a directory of the Slang repository and not in a submodule (Section 7.3 of `docs/design/slang-rhi-sys.md`, SCS-82 of the sys design). The build of slang-rhi passes the redirection of the Vulkan headers to `external/vulkan` on Windows as well, where it does not use them. The CI job `vendored` built both from this list of submodules on the hosted Windows runner.
 
@@ -300,7 +305,7 @@ These are the values of the recorded Slang:
 | --- | --- |
 | `RECORDED_COMMIT` | `c7954ebd1f1984ad2bfde15f76248db41dc34aa3` |
 | `RECORDED_BUILD_TAG` | `2026.17-25-gc7954ebd1` |
-| `RECORDED_CLONE_ENTRY` | `c7954ebd1f1984ad2bfde15-076690edef70bf9e` |
+| `RECORDED_CLONE_ENTRY` | `c7954ebd1f1984ad2bfde15-70906f6fa2790ba0`, the name for the twelve required submodules of Section 3.4 |
 
 The recorded commit is the commit of the Slang in the Vulkan SDK version that CI installs, which the CI configuration records (Section 5.1 of the architecture design). The CI check of the installed SDK compares its build tag with `RECORDED_BUILD_TAG` and fails when they differ, so that every job tests one Slang (Section 7.3 of `docs/design/tooling.md`).
 
@@ -634,8 +639,9 @@ Each row is a fact that this design relies on and that is not verified. A sectio
 | SRCA-5 | On Windows and macOS, as on x86_64 Linux, Cargo runs a build script again when the stamp file that it names is missing, and not for a stamp file whose modification time is 2000-01-01 | SRC-16, Section 9.3 | The vendored CI jobs on Windows and macOS, with a test that removes the shared folder between two builds |
 | SRCA-8 | A `[patch]` entry that names a fork of `slang-src` with the same manifest version and another recorded commit replaces `slang-src` for every dependent, and the build exports the commit of the fork | SRC-22 | A build in the M7 code steps of a scratch project that patches `slang-src` with a local copy that records another commit |
 | SRCA-9 | On Windows and macOS, as on x86_64 Linux, Cargo tags the build directory that it creates and the directory of the triple under `--target`, names that directory exactly after `TARGET`, and `std::fs::File::lock` serializes two build scripts that run at once, so that SRC-23 and SRC-16 give one folder and one creation of each entry | SRC-16, SRC-23, Section 8 | A vendored build on Windows and macOS with `--target`, with a separate build directory, and with two units that clone at once |
+| SRCA-10 | The longest tracked path of the recorded commit stays 141 characters with `external/optix-dev` among the required submodules, so the clone still fits within the limit of Windows on the hosted runner | Section 3.5 | The first run of the CI job `vendored` on Windows after the code step of M15 that adds the submodule, whose clone SRC-26 checks |
 
-The next assumption takes SRCA-10.
+The next assumption takes SRCA-11.
 
 ## 17. Open Questions
 
