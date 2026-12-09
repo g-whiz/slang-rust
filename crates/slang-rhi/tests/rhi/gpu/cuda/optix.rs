@@ -1,12 +1,39 @@
 //! The tests of a CUDA device with the OptiX headers, whose directory
-//! `SLANG_RUST_OPTIX_INCLUDE_DIR` names.
+//! `SLANG_RUST_OPTIX_INCLUDE_DIR` names, and of ray tracing through OptiX.
+//!
+//! The tests of ray tracing run the portable program of the tests of ray
+//! tracing pipelines and expect the results that Vulkan and Direct3D 12
+//! give. No program here holds a callable entry point, which OptiX fails
+//! through a defect of slang-rhi, or calls `ReportHit`, which Slang does not
+//! offer for CUDA.
 
 use std::path::Path;
 
+use slang_rhi::{
+    AccelerationStructureKind, BuildFlags, BuildInputs, Device, ErrorKind, GeometryFlags, Instance,
+    Operation, TriangleGeometry,
+};
+
 use super::{BACKEND, SCALE};
 use crate::common::{
-    compiled, cuda_device_with, float_buffer, link_entry, optix_include_dir, read, run, set_buffer,
+    Messages, compiled, cuda_device_with, float_buffer, link_entry, optix_include_dir,
+    pipeline_entry, read, run, run_rays, set_buffer,
 };
+use crate::gpu::ray_tracing::portable::{
+    assert_flag_hits, assert_scene_hits, flag_hits, pipeline_and_table, scene_hits, trace,
+};
+use crate::gpu::ray_tracing::{
+    IDENTITY, TRIANGLE, input_buffer, submit_build, top_level, translation, triangle,
+};
+
+/// Opens the CUDA device of the test `test` with the OptiX headers, or
+/// returns `None` to skip the test without a CUDA adapter.
+fn optix_device(test: &str) -> Option<(Device, Messages)> {
+    let dir = optix_include_dir();
+    cuda_device_with(test, |options| {
+        options.optix_include_dir(&dir);
+    })
+}
 
 #[test]
 fn a_cuda_device_with_the_optix_headers_compiles_as_its_compile_session_does() {
@@ -40,5 +67,131 @@ fn a_cuda_device_with_the_optix_headers_compiles_as_its_compile_session_does() {
         set_buffer(root, "values", &values)
     });
     assert_eq!(read(&device, &values), [1.0]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_cuda_device_with_optix_reports_acceleration_structures_and_ray_tracing_and_no_ray_queries() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::a_cuda_device_with_optix_reports_acceleration_structures_and_ray_tracing_and_no_ray_queries",
+    ) else {
+        return;
+    };
+    let info = device.info();
+    assert!(info.acceleration_structures());
+    assert!(info.ray_tracing());
+    assert!(!info.ray_queries());
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn the_portable_pipeline_reads_the_record_of_each_instance_on_optix() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::the_portable_pipeline_reads_the_record_of_each_instance_on_optix",
+    ) else {
+        return;
+    };
+    assert_scene_hits(&scene_hits(&device));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn each_instance_flag_has_the_effect_on_optix_that_it_has_on_vulkan() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::each_instance_flag_has_the_effect_on_optix_that_it_has_on_vulkan",
+    ) else {
+        return;
+    };
+    assert_flag_hits(&flag_hits(&device));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_instance_buffer_waits_for_a_build_that_has_not_run_and_reads_its_handle() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::an_instance_buffer_waits_for_a_build_that_has_not_run_and_reads_its_handle",
+    ) else {
+        return;
+    };
+    let queue = device.queue().expect("the device has a queue");
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let geometry = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
+    let (triangle, _sizes, _scratch) = submit_build(
+        &device,
+        &queue,
+        BuildInputs::Triangles(&geometry),
+        AccelerationStructureKind::BottomLevel,
+        BuildFlags::empty(),
+    );
+    let instances = device
+        .create_instance_buffer(&[
+            Instance::new(&triangle, IDENTITY).with_id(3),
+            Instance::new(&triangle, translation(4.0)).with_id(5),
+        ])
+        .expect("slang-rhi creates the instance buffer after the wait");
+    let top = top_level(&device, &queue, &instances, BuildFlags::empty());
+    let (pipeline, table) = pipeline_and_table(&device);
+    let hits = trace(
+        &device,
+        (&pipeline, &table),
+        &top,
+        &[[0.25, 0.25, -1.0], [4.25, 0.25, -1.0]],
+        (0xFF, 0),
+    );
+    assert_eq!(hits[0][..2], [1.0, 3.0], "{hits:?}");
+    assert_eq!(hits[1][..2], [1.0, 5.0], "{hits:?}");
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_dispatch_of_2_to_the_26_rays_runs_on_optix() {
+    let Some((device, messages)) =
+        optix_device("gpu::cuda::optix::a_dispatch_of_2_to_the_26_rays_runs_on_optix")
+    else {
+        return;
+    };
+    let (pipeline, table) = pipeline_and_table(&device);
+    let side = 1_u32 << 13;
+    let results = float_buffer(&device, &vec![0.0; 1 << 13]);
+    let queue = device.queue().expect("the device has a queue");
+    let encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    run_rays(
+        &queue,
+        encoder,
+        (&pipeline, &table, 1),
+        [side, side, 1],
+        |root| set_buffer(root, "results", &results),
+    );
+    let rows = read(&device, &results);
+    assert_eq!(rows, vec![8192.0; 1 << 13]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_cuda_device_with_optix_refuses_a_ray_query_as_unsupported() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::a_cuda_device_with_optix_refuses_a_ray_query_as_unsupported",
+    ) else {
+        return;
+    };
+    let queue = device.queue().expect("the device has a queue");
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let triangle = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let instances = device
+        .create_instance_buffer(&[Instance::new(&triangle, IDENTITY)])
+        .expect("slang-rhi creates the instance buffer");
+    let top = top_level(&device, &queue, &instances, BuildFlags::empty());
+    let pipeline = pipeline_entry(&device, "backend", BACKEND, "computeMain");
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let refused = encoder
+        .compute_pass(|pass| {
+            let mut root = pass.bind_pipeline(&pipeline)?;
+            let offset = root.offset_of("values")?.expect("values");
+            Ok(root.set_acceleration_structure(offset, &top))
+        })
+        .expect("the pass records");
+    let error = refused.expect_err("CUDA has no ray queries");
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert_eq!(error.operation(), Operation::SetAccelerationStructure);
     assert_eq!(messages.errors(), []);
 }

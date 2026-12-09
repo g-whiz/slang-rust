@@ -1,0 +1,411 @@
+//! A ray tracing program that runs on every device with ray tracing
+//! pipelines, OptiX on CUDA included, and the tests that run it on Vulkan
+//! and Direct3D 12. The tests of OptiX run the same functions on a CUDA
+//! device and expect the same results, so the instance record of each device
+//! gives the same identifier, mask, offset of the hit group, and flags.
+//!
+//! The program declares no global `uniform`, names no entry point `main`,
+//! has no callable entry point, and reports the hits of boxes with
+//! `ReportHitOptix` and integer attributes, which every device runs. It reads
+//! the mask and the ray flags of its rays from the buffer `settings`.
+//!
+//! Each ray writes six values: four values of its hit or miss, the facing of
+//! a triangle hit, 1 for the front and -1 for the back, and 1 when an any-hit
+//! entry point ran. A triangle hit writes 1, the instance identifier, and the
+//! barycentrics. A box hit writes 2, the identifier, the distance 2, and 8
+//! when the eight attributes of 32 bytes arrived in order. A miss writes 10
+//! from the miss record of an even ray index and 20 from that of an odd one.
+//!
+//! A second ray generation entry point, which the tests of OptiX dispatch,
+//! traces nothing and writes the width of the dispatch for the last ray of
+//! each row.
+
+use slang_rhi::{
+    AccelerationStructure, AccelerationStructureKind, BuildFlags, BuildInputs, Device,
+    GeometryFlags, HitGroupDesc, Instance, InstanceFlags, RayTracingPipeline,
+    RayTracingPipelineDesc, ShaderTable, ShaderTableDesc, TriangleGeometry,
+};
+
+use super::{
+    IDENTITY, PIPELINE_NEEDS, TRIANGLE, assert_hits, boxes, build, input_buffer,
+    pipeline_and_table_of, set_scene, top_level, translation, triangle,
+};
+use crate::common::{
+    float_buffer, link_all, ray_tracing_device, read, run_rays, set_buffer, shader_buffer,
+};
+
+const PROGRAM: &str = r#"
+[raypayload]
+struct Payload
+{
+    float4 value : read(caller) : write(caller, closesthit, miss);
+    float face : read(caller) : write(caller, closesthit);
+    float anyHit : read(caller) : write(caller, anyhit);
+};
+
+struct BoxAttributes
+{
+    uint a0;
+    uint a1;
+    uint a2;
+    uint a3;
+    uint a4;
+    uint a5;
+    uint a6;
+    uint a7;
+};
+
+StructuredBuffer<float> origins;
+StructuredBuffer<uint> settings;
+RWStructuredBuffer<float> results;
+RaytracingAccelerationStructure scene;
+
+[shader("raygeneration")]
+void rayGen()
+{
+    uint index = DispatchRaysIndex().x;
+    RayDesc ray;
+    ray.Origin = float3(origins[index * 3], origins[index * 3 + 1], origins[index * 3 + 2]);
+    ray.Direction = float3(0.0, 0.0, 1.0);
+    ray.TMin = 0.0;
+    ray.TMax = 100.0;
+    Payload payload;
+    payload.value = float4(-1.0, -1.0, -1.0, -1.0);
+    payload.face = 0.0;
+    payload.anyHit = 0.0;
+    TraceRay(scene, settings[1], settings[0], 0, 1, index & 1, ray, payload);
+    results[index * 6] = payload.value.x;
+    results[index * 6 + 1] = payload.value.y;
+    results[index * 6 + 2] = payload.value.z;
+    results[index * 6 + 3] = payload.value.w;
+    results[index * 6 + 4] = payload.face;
+    results[index * 6 + 5] = payload.anyHit;
+}
+
+[shader("raygeneration")]
+void rayGenLaunch()
+{
+    uint2 index = DispatchRaysIndex().xy;
+    uint2 size = DispatchRaysDimensions().xy;
+    if (index.x == size.x - 1)
+    {
+        results[index.y] = float(size.x);
+    }
+}
+
+[shader("miss")]
+void missEven(inout Payload payload)
+{
+    payload.value = float4(10.0, 0.0, 0.0, 0.0);
+}
+
+[shader("miss")]
+void missOdd(inout Payload payload)
+{
+    payload.value = float4(20.0, 0.0, 0.0, 0.0);
+}
+
+[shader("closesthit")]
+void triangleHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    payload.value = float4(1.0, float(InstanceID()), attributes.barycentrics.x, attributes.barycentrics.y);
+    payload.face = HitKind() == HIT_KIND_TRIANGLE_FRONT_FACE ? 1.0 : -1.0;
+}
+
+[shader("anyhit")]
+void triangleAnyHit(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    payload.anyHit = 1.0;
+}
+
+[shader("intersection")]
+void boxIntersect()
+{
+    ReportHitOptix(2.0, 0, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u);
+}
+
+[shader("closesthit")]
+void boxHit(inout Payload payload, in BoxAttributes attributes)
+{
+    bool ordered = attributes.a0 == 1 && attributes.a1 == 2 && attributes.a2 == 3
+        && attributes.a3 == 4 && attributes.a4 == 5 && attributes.a5 == 6
+        && attributes.a6 == 7 && attributes.a7 == 8;
+    payload.value = float4(2.0, float(InstanceID()), RayTCurrent(), ordered ? 8.0 : -1.0);
+}
+"#;
+
+/// The entry points of [`PROGRAM`].
+const ENTRY_POINTS: [&str; 8] = [
+    "rayGen",
+    "rayGenLaunch",
+    "missEven",
+    "missOdd",
+    "triangleHit",
+    "triangleAnyHit",
+    "boxIntersect",
+    "boxHit",
+];
+
+/// The size in bytes of the payload of [`PROGRAM`], a `float4` and two
+/// `float` values, which its `float4` field rounds up to a multiple of 16
+/// bytes.
+const PAYLOAD_SIZE: u32 = 32;
+
+/// The size in bytes of the attributes of a box hit of [`PROGRAM`], the
+/// largest that the crate accepts.
+const ATTRIBUTE_SIZE: u32 = 32;
+
+/// The ray flag that culls the triangles that face away from the ray.
+const CULL_BACK_FACING: u32 = 0x10;
+
+/// The ray flag that culls the triangles that face the ray.
+const CULL_FRONT_FACING: u32 = 0x20;
+
+/// The largest identifier of an instance, 2^24 - 1.
+const LARGEST_ID: u32 = (1 << 24) - 1;
+
+/// The values of a ray whose miss record is that of an even index.
+const MISS_EVEN: [f32; 6] = [10.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+/// The values of a ray whose miss record is that of an odd index.
+const MISS_ODD: [f32; 6] = [20.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+/// The pipeline and the shader table of [`PROGRAM`] on `device`, whose ray
+/// generation records are `rayGen` and `rayGenLaunch`, in that order.
+pub(crate) fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, ShaderTable) {
+    let linked = link_all(device.slang_session(), "portable", PROGRAM, &ENTRY_POINTS);
+    let program = device
+        .create_shader_program(&linked)
+        .expect("slang-rhi creates the shader program");
+    let groups = [
+        HitGroupDesc::new("triangles")
+            .with_closest_hit("triangleHit")
+            .with_any_hit("triangleAnyHit"),
+        HitGroupDesc::new("boxes")
+            .with_intersection("boxIntersect")
+            .with_closest_hit("boxHit"),
+    ];
+    pipeline_and_table_of(
+        device,
+        &program,
+        &RayTracingPipelineDesc::new(&groups, PAYLOAD_SIZE, ATTRIBUTE_SIZE),
+        &ShaderTableDesc::new(&["rayGen", "rayGenLaunch"])
+            .with_miss(&["missEven", "missOdd"])
+            .with_hit_groups(&["triangles", "boxes"]),
+    )
+}
+
+/// Dispatches one ray of `rayGen` along +z from each of `origins` against
+/// `structure` with the mask `mask` and the ray flags `flags`, and returns
+/// the six values of each ray.
+pub(crate) fn trace(
+    device: &Device,
+    (pipeline, table): (&RayTracingPipeline, &ShaderTable),
+    structure: &AccelerationStructure,
+    origins: &[[f32; 3]],
+    (mask, flags): (u32, u32),
+) -> Vec<[f32; 6]> {
+    let flat: Vec<u8> = origins
+        .iter()
+        .flatten()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let origin_buffer = shader_buffer(device, &flat);
+    let settings: Vec<u8> = [mask, flags]
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let settings = shader_buffer(device, &settings);
+    let results = float_buffer(device, &vec![7.0; origins.len() * 6]);
+    let count = u32::try_from(origins.len()).expect("a few rays");
+    let queue = device.queue().expect("the device has a queue");
+    let encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    run_rays(
+        &queue,
+        encoder,
+        (pipeline, table, 0),
+        [count, 1, 1],
+        |root| {
+            set_buffer(root, "origins", &origin_buffer)?;
+            set_buffer(root, "settings", &settings)?;
+            set_buffer(root, "results", &results)?;
+            set_scene(root, structure)
+        },
+    );
+    read(device, &results).as_chunks::<6>().0.to_vec()
+}
+
+/// The origins of the rays of [`scene_hits`]: one at each instance, then two
+/// past every instance, one with an odd index and one with an even index.
+const SCENE_RAYS: [[f32; 3]; 5] = [
+    [0.25, 0.25, -1.0],
+    [4.5, 0.5, -1.0],
+    [8.25, 0.25, -1.0],
+    [20.0, 20.0, -1.0],
+    [30.0, 30.0, -1.0],
+];
+
+/// Builds a top-level structure of three instances and returns the values of
+/// [`SCENE_RAYS`] traced with every mask and with each of the masks 0x01,
+/// 0x02, and 0x04 alone. The instances are the triangle at the origin with
+/// the identifier 3 and the mask 0x01, the box at x = 4 with the identifier
+/// 9, the mask 0x02, and the offset of the hit group 1, and the triangle at
+/// x = 8 with the identifier 2^24 - 1 and the mask 0x04.
+pub(crate) fn scene_hits(device: &Device) -> [Vec<[f32; 6]>; 4] {
+    let queue = device.queue().expect("the device has a queue");
+    let (pipeline, table) = pipeline_and_table(device);
+    let vertices = input_buffer(device, &TRIANGLE);
+    let triangle = triangle(device, &queue, &vertices, BuildFlags::empty());
+    let boxes = boxes(device, &queue);
+    let instances = device
+        .create_instance_buffer(&[
+            Instance::new(&triangle, IDENTITY)
+                .with_id(3)
+                .with_mask(0x01),
+            Instance::new(&boxes, translation(4.0))
+                .with_id(9)
+                .with_mask(0x02)
+                .with_hit_group_offset(1),
+            Instance::new(&triangle, translation(8.0))
+                .with_id(LARGEST_ID)
+                .with_mask(0x04),
+        ])
+        .expect("slang-rhi creates the instance buffer");
+    let top = top_level(device, &queue, &instances, BuildFlags::empty());
+    [0xFF, 0x01, 0x02, 0x04]
+        .map(|mask| trace(device, (&pipeline, &table), &top, &SCENE_RAYS, (mask, 0)))
+}
+
+/// Asserts the values that [`scene_hits`] returns. The triangle faces away
+/// from a ray along +z, so each triangle hit reports the back.
+pub(crate) fn assert_scene_hits(hits: &[Vec<[f32; 6]>; 4]) {
+    let first = [1.0, 3.0, 0.25, 0.25, -1.0, 0.0];
+    let box_hit = [2.0, 9.0, 2.0, 8.0, 0.0, 0.0];
+    let third = [1.0, 16_777_215.0, 0.25, 0.25, -1.0, 0.0];
+    assert_hits(&hits[0], &[first, box_hit, third, MISS_ODD, MISS_EVEN]);
+    assert_hits(&hits[1], &[first, MISS_ODD, MISS_EVEN, MISS_ODD, MISS_EVEN]);
+    assert_hits(
+        &hits[2],
+        &[MISS_EVEN, box_hit, MISS_EVEN, MISS_ODD, MISS_EVEN],
+    );
+    assert_hits(&hits[3], &[MISS_EVEN, MISS_ODD, third, MISS_ODD, MISS_EVEN]);
+}
+
+/// The flags of the six instances of [`flag_hits`], with whether the
+/// geometry of the instance is opaque.
+const FLAGGED: [(InstanceFlags, bool); 6] = [
+    (InstanceFlags::empty(), false),
+    (InstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE, false),
+    (InstanceFlags::TRIANGLE_FACING_CULL_DISABLE, false),
+    (InstanceFlags::FORCE_OPAQUE, false),
+    (InstanceFlags::empty(), true),
+    (InstanceFlags::NO_OPAQUE, true),
+];
+
+/// Builds a top-level structure of the six instances of [`FLAGGED`], each a
+/// triangle at x = 2 times its index with that index as its identifier, and
+/// returns the values of one ray at each instance traced with no ray flag,
+/// with the flag that culls back-facing triangles, and with the flag that
+/// culls front-facing triangles.
+pub(crate) fn flag_hits(device: &Device) -> [Vec<[f32; 6]>; 3] {
+    let queue = device.queue().expect("the device has a queue");
+    let (pipeline, table) = pipeline_and_table(device);
+    let vertices = input_buffer(device, &TRIANGLE);
+    let opaque = triangle(device, &queue, &vertices, BuildFlags::empty());
+    let geometry = [TriangleGeometry::new(&vertices, 3)
+        .with_flags(GeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION)];
+    let not_opaque = build(
+        device,
+        &queue,
+        BuildInputs::Triangles(&geometry),
+        AccelerationStructureKind::BottomLevel,
+        BuildFlags::empty(),
+    )
+    .0;
+    let mut instances = Vec::new();
+    let mut origins = Vec::new();
+    for (index, (flags, is_opaque)) in (0_u16..).zip(FLAGGED) {
+        let x = f32::from(index) * 2.0;
+        let structure = if is_opaque { &opaque } else { &not_opaque };
+        instances.push(
+            Instance::new(structure, translation(x))
+                .with_id(u32::from(index))
+                .with_flags(flags),
+        );
+        origins.push([x + 0.25, 0.25, -1.0]);
+    }
+    let instances = device
+        .create_instance_buffer(&instances)
+        .expect("slang-rhi creates the instance buffer");
+    let top = top_level(device, &queue, &instances, BuildFlags::empty());
+    [0, CULL_BACK_FACING, CULL_FRONT_FACING]
+        .map(|flags| trace(device, (&pipeline, &table), &top, &origins, (0xFF, flags)))
+}
+
+/// Asserts the values that [`flag_hits`] returns. The triangle faces away
+/// from a ray along +z, so the flag `TRIANGLE_FRONT_COUNTER_CLOCKWISE` turns
+/// it to the front, the flag that culls back-facing triangles misses every
+/// instance but that one and the one with `TRIANGLE_FACING_CULL_DISABLE`,
+/// and the flag that culls front-facing triangles misses that one only. The
+/// any-hit entry point runs for the geometry that is not opaque, except
+/// under `FORCE_OPAQUE`, and for the opaque geometry under `NO_OPAQUE`.
+pub(crate) fn assert_flag_hits(hits: &[Vec<[f32; 6]>; 3]) {
+    let hit = |id: f32, face: f32, any_hit: f32| [1.0, id, 0.25, 0.25, face, any_hit];
+    assert_hits(
+        &hits[0],
+        &[
+            hit(0.0, -1.0, 1.0),
+            hit(1.0, 1.0, 1.0),
+            hit(2.0, -1.0, 1.0),
+            hit(3.0, -1.0, 0.0),
+            hit(4.0, -1.0, 0.0),
+            hit(5.0, -1.0, 1.0),
+        ],
+    );
+    assert_hits(
+        &hits[1],
+        &[
+            MISS_EVEN,
+            hit(1.0, 1.0, 1.0),
+            hit(2.0, -1.0, 1.0),
+            MISS_ODD,
+            MISS_EVEN,
+            MISS_ODD,
+        ],
+    );
+    assert_hits(
+        &hits[2],
+        &[
+            hit(0.0, -1.0, 1.0),
+            MISS_ODD,
+            hit(2.0, -1.0, 1.0),
+            hit(3.0, -1.0, 0.0),
+            hit(4.0, -1.0, 0.0),
+            hit(5.0, -1.0, 1.0),
+        ],
+    );
+}
+
+#[test]
+fn a_portable_pipeline_reads_the_identifier_mask_offset_and_attributes_of_each_instance() {
+    let Some((device, messages)) = ray_tracing_device(
+        "a_portable_pipeline_reads_the_identifier_mask_offset_and_attributes_of_each_instance",
+        PIPELINE_NEEDS,
+    ) else {
+        return;
+    };
+    assert_scene_hits(&scene_hits(&device));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn each_instance_flag_changes_the_facing_culling_and_any_hit_of_its_triangles() {
+    let Some((device, messages)) = ray_tracing_device(
+        "each_instance_flag_changes_the_facing_culling_and_any_hit_of_its_triangles",
+        PIPELINE_NEEDS,
+    ) else {
+        return;
+    };
+    assert_flag_hits(&flag_hits(&device));
+    assert_eq!(messages.errors(), []);
+}

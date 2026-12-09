@@ -18,18 +18,20 @@
 
 use std::io::Write as _;
 
-use slang_compiler::{Component, LinkedProgram, Session};
+use slang_compiler::{LinkedProgram, Session};
 use slang_rhi::{
-    AccelerationStructure, AccelerationStructureKind, BufferDesc, BufferUsage, BuildFlags,
-    CommandEncoder, Device, ErrorKind, HitGroupDesc, Instance, Operation, Queue,
-    RayTracingPipeline, RayTracingPipelineDesc, ShaderProgram, ShaderTable, ShaderTableDesc,
+    AccelerationStructure, AccelerationStructureKind, BuildFlags, CommandEncoder, Device,
+    ErrorKind, HitGroupDesc, Instance, Operation, Queue, RayTracingPipeline,
+    RayTracingPipelineDesc, ShaderProgram, ShaderTable, ShaderTableDesc,
 };
 
 use super::{
-    IDENTITY, TRIANGLE, assert_hits, assert_refused, boxes, input_buffer, top_level, translation,
-    triangle,
+    IDENTITY, PIPELINE_NEEDS, TRIANGLE, assert_hits, assert_refused, boxes, input_buffer,
+    pipeline_and_table_of, set_scene, top_level, translation, triangle,
 };
-use crate::common::{DOUBLE, Messages, RayTracingFeature, bytes, float_buffer, link, read};
+use crate::common::{
+    DOUBLE, Messages, bytes, float_buffer, link, read, run_rays, set_buffer, shader_buffer,
+};
 
 const PROGRAM: &str = r#"
 [raypayload]
@@ -157,12 +159,6 @@ const ENTRY_POINTS: [&str; 10] = [
     "boxHit",
 ];
 
-/// The features of every test of this module.
-const NEEDS: &[RayTracingFeature] = &[
-    RayTracingFeature::AccelerationStructure,
-    RayTracingFeature::RayTracing,
-];
-
 /// The origins of four rays: one at the triangle, one at the box, and two
 /// past both, of which the first takes the first miss record and the second
 /// the second.
@@ -178,31 +174,14 @@ const BOX_HIT: [f32; 4] = [2.0, 9.0, 2.0, 0.0];
 const PLAIN_MISS: [f32; 4] = [10.0, 0.0, 0.0, 0.0];
 const CALLABLE_MISS: [f32; 4] = [25.0, 0.0, 0.0, 0.0];
 
-/// Links the module `source` of `session` with each of its entry points
-/// `entry_points`.
-fn link_all(session: &Session, source: &str, entry_points: &[&str]) -> LinkedProgram {
-    let module = session
-        .load_module_from_source("tracing", "tracing.slang", source)
-        .expect("the source compiles")
-        .into_value();
-    let entry_points: Vec<_> = entry_points
-        .iter()
-        .map(|name| module.entry_point(name).expect("the entry point exists"))
-        .collect();
-    let mut parts = vec![Component::Module(&module)];
-    parts.extend(entry_points.iter().map(Component::EntryPoint));
-    session
-        .compose(&parts)
-        .expect("the parts compose")
-        .into_value()
-        .link()
-        .expect("the program links")
-        .into_value()
+/// Links the entry points `entry_points` of [`PROGRAM`] in `session`.
+fn link_all(session: &Session, entry_points: &[&str]) -> LinkedProgram {
+    crate::common::link_all(session, "tracing", PROGRAM, entry_points)
 }
 
 /// Creates the shader program of every entry point of [`PROGRAM`].
 fn program(device: &Device) -> ShaderProgram {
-    let linked = link_all(device.slang_session(), PROGRAM, &ENTRY_POINTS);
+    let linked = link_all(device.slang_session(), &ENTRY_POINTS);
     device
         .create_shader_program(&linked)
         .expect("slang-rhi creates the shader program")
@@ -232,14 +211,12 @@ fn pipeline_and_table(
     program: &ShaderProgram,
 ) -> (RayTracingPipeline, ShaderTable) {
     let groups = hit_groups();
-    let pipeline = device
-        .create_ray_tracing_pipeline(program, &RayTracingPipelineDesc::new(&groups, 16, 8))
-        .inspect_err(|error| eprintln!("{error}: {:?}", error.diagnostics()))
-        .expect("slang-rhi creates the ray tracing pipeline");
-    let table = device
-        .create_shader_table(program, &table_desc())
-        .expect("slang-rhi creates the shader table");
-    (pipeline, table)
+    pipeline_and_table_of(
+        device,
+        program,
+        &RayTracingPipelineDesc::new(&groups, 16, 8),
+        &table_desc(),
+    )
 }
 
 /// The scene: the triangle at the origin with the identifier 3, the mask
@@ -292,51 +269,35 @@ fn trace(
 fn trace_in(
     device: &Device,
     queue: &Queue,
-    mut encoder: CommandEncoder,
+    encoder: CommandEncoder,
     (pipeline, table, ray_generation): (&RayTracingPipeline, &ShaderTable, u32),
     structure: &AccelerationStructure,
     mask: u32,
 ) -> Vec<[f32; 4]> {
     let flat: Vec<f32> = RAYS.iter().flatten().copied().collect();
-    let data = bytes(&flat);
-    let origins = device
-        .create_buffer(
-            &BufferDesc::new(
-                u64::try_from(data.len()).expect("the size fits"),
-                BufferUsage::SHADER_RESOURCE,
-            )
-            .with_element_size(4),
-            Some(&data),
-        )
-        .expect("slang-rhi creates the buffer of origins");
+    let origins = shader_buffer(device, &bytes(&flat));
     let results = float_buffer(device, &[7.0; RAYS.len() * 4]);
     let count = u32::try_from(RAYS.len()).expect("a few rays");
-    encoder
-        .ray_tracing_pass(|pass| {
-            let mut root = pass.bind_pipeline(pipeline, table)?;
-            let offset = root.offset_of("origins")?.expect("origins");
-            root.set_buffer(offset, &origins)?;
-            let offset = root.offset_of("results")?.expect("results");
-            root.set_buffer(offset, &results)?;
-            let offset = root.offset_of("scene")?.expect("scene");
-            root.set_acceleration_structure(offset, structure)?;
+    run_rays(
+        queue,
+        encoder,
+        (pipeline, table, ray_generation),
+        [count, 1, 1],
+        |root| {
+            set_buffer(root, "origins", &origins)?;
+            set_buffer(root, "results", &results)?;
+            set_scene(root, structure)?;
             let offset = root.offset_of("mask")?.expect("mask");
-            root.set_data(offset, &mask.to_le_bytes())?;
-            drop(root);
-            pass.dispatch_rays(ray_generation, [count, 1, 1])
-        })
-        .expect("the pass records");
-    queue
-        .submit([encoder.finish().expect("the encoder finishes")])
-        .expect("the queue receives the work");
-    queue.wait_on_host().expect("the queue finishes the work");
+            root.set_data(offset, &mask.to_le_bytes())
+        },
+    );
     read(device, &results).as_chunks::<4>().0.to_vec()
 }
 
 /// The device, its queue, and the messages of its debug callback of a test,
 /// or `None` to skip it.
 fn setup(test: &str) -> Option<(Device, Queue, Messages)> {
-    let (device, messages) = crate::common::ray_tracing_device(test, NEEDS)?;
+    let (device, messages) = crate::common::ray_tracing_device(test, PIPELINE_NEEDS)?;
     let queue = device.queue().expect("the device has a queue");
     Some((device, queue, messages))
 }
@@ -422,22 +383,15 @@ fn a_closest_hit_traces_a_ray_at_the_depth_2_and_the_table_selects_the_callable_
         HitGroupDesc::new("recursive").with_closest_hit("recursiveHit"),
         boxes,
     ];
-    let pipeline = device
-        .create_ray_tracing_pipeline(
-            &program,
-            &RayTracingPipelineDesc::new(&groups, 16, 8).with_max_recursion(2),
-        )
-        .inspect_err(|error| eprintln!("{error}: {:?}", error.diagnostics()))
-        .expect("slang-rhi creates the ray tracing pipeline");
-    let table = device
-        .create_shader_table(
-            &program,
-            &ShaderTableDesc::new(&["rayGen"])
-                .with_miss(&["missPlain", "missCallable"])
-                .with_hit_groups(&["recursive", "boxes"])
-                .with_callable(&["addTen", "addFive"]),
-        )
-        .expect("slang-rhi creates the shader table");
+    let (pipeline, table) = pipeline_and_table_of(
+        &device,
+        &program,
+        &RayTracingPipelineDesc::new(&groups, 16, 8).with_max_recursion(2),
+        &ShaderTableDesc::new(&["rayGen"])
+            .with_miss(&["missPlain", "missCallable"])
+            .with_hit_groups(&["recursive", "boxes"])
+            .with_callable(&["addTen", "addFive"]),
+    );
     let structure = scene(&device, &queue);
     assert_hits(
         &trace(&device, &pipeline, &table, &structure, 0xFF),
@@ -549,7 +503,6 @@ fn each_refusal_of_a_pipeline_a_table_and_a_pass_has_its_kind_operation_and_reas
     let only_hits = device
         .create_shader_program(&link_all(
             device.slang_session(),
-            PROGRAM,
             &["triangleHit", "missPlain"],
         ))
         .expect("slang-rhi creates the program without a ray generation entry point");

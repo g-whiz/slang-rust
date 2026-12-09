@@ -11,19 +11,24 @@
 //! group of the instance. A box hit is committed at the distance 2.
 //!
 //! The submodule `pipeline` holds the tests of ray tracing pipelines, shader
-//! tables, and the ray tracing pass.
+//! tables, and the ray tracing pass. The submodule `portable` holds a ray
+//! tracing program that OptiX runs as well, with its tests, and the tests of
+//! OptiX share the program.
 
 mod pipeline;
+pub(super) mod portable;
 
 use slang_rhi::{
     AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
     Buffer, BufferDesc, BufferUsage, Build, BuildFlags, BuildInputs, BuildMode, ComputePipeline,
     CopyMode, Device, ErrorKind, GeometryFlags, Instance, InstanceBuffer, InstanceFlags,
-    MemoryType, Operation, Queue, TriangleGeometry,
+    MemoryType, Operation, Queue, RayTracingPipeline, RayTracingPipelineDesc, ShaderObject,
+    ShaderProgram, ShaderTable, ShaderTableDesc, TriangleGeometry,
 };
 
 use crate::common::{
-    Messages, RayTracingFeature, bytes, float_buffer, pipeline, ray_tracing_device, read,
+    Messages, RayTracingFeature, bytes, float_buffer, pipeline, ray_tracing_device, read, run,
+    set_buffer, shader_buffer,
 };
 
 const TRACE: &str = r#"
@@ -80,9 +85,9 @@ void main(uint3 thread : SV_DispatchThreadID)
 }
 "#;
 
-const TRIANGLE: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+pub(super) const TRIANGLE: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 const BOX: [f32; 6] = [0.0, 0.0, 0.5, 1.0, 1.0, 1.5];
-const IDENTITY: [[f32; 4]; 3] = translation(0.0);
+pub(super) const IDENTITY: [[f32; 4]; 3] = translation(0.0);
 
 /// The hit of a ray that missed every instance.
 const MISS: [f32; 6] = [0.0, -1.0, -1.0, 0.0, 0.0, -1.0];
@@ -93,7 +98,13 @@ const NEEDS: &[RayTracingFeature] = &[
     RayTracingFeature::RayQuery,
 ];
 
-const fn translation(x: f32) -> [[f32; 4]; 3] {
+/// The features of the tests of ray tracing pipelines.
+const PIPELINE_NEEDS: &[RayTracingFeature] = &[
+    RayTracingFeature::AccelerationStructure,
+    RayTracingFeature::RayTracing,
+];
+
+pub(super) const fn translation(x: f32) -> [[f32; 4]; 3] {
     [
         [1.0, 0.0, 0.0, x],
         [0.0, 1.0, 0.0, 0.0],
@@ -117,7 +128,7 @@ fn float(value: u32) -> f32 {
 }
 
 /// A buffer that a build reads, holding `values`.
-fn input_buffer(device: &Device, values: &[f32]) -> Buffer {
+pub(super) fn input_buffer(device: &Device, values: &[f32]) -> Buffer {
     let data = bytes(values);
     let size = u64::try_from(data.len()).expect("the size fits");
     device
@@ -148,6 +159,34 @@ fn submit(queue: &Queue, record: impl FnOnce(&mut slang_rhi::CommandEncoder)) {
     queue.wait_on_host().expect("the queue finishes the work");
 }
 
+/// Creates a structure of the kind `kind` for `inputs` with `flags` and
+/// submits its build without waiting for it. Returns the structure, its
+/// sizes, and the scratch buffer of the build, which the caller keeps until
+/// the build has run.
+pub(super) fn submit_build(
+    device: &Device,
+    queue: &Queue,
+    inputs: BuildInputs<'_>,
+    kind: AccelerationStructureKind,
+    flags: BuildFlags,
+) -> (AccelerationStructure, AccelerationStructureSizes, Buffer) {
+    let sizes = device
+        .acceleration_structure_sizes(&inputs, flags)
+        .expect("slang-rhi reports the sizes");
+    let structure = device
+        .create_acceleration_structure(kind, sizes.structure_size(), flags)
+        .expect("slang-rhi creates the structure");
+    let scratch = scratch(device, sizes.build_scratch_size());
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    encoder
+        .build_acceleration_structure(&Build::new(&structure, inputs, &scratch).with_flags(flags))
+        .expect("the build records");
+    queue
+        .submit([encoder.finish().expect("the encoder finishes")])
+        .expect("the queue receives the build");
+    (structure, sizes, scratch)
+}
+
 /// Creates a structure of the kind `kind` for `inputs` with `flags`, builds
 /// it, waits, and returns it with its sizes.
 fn build(
@@ -157,25 +196,31 @@ fn build(
     kind: AccelerationStructureKind,
     flags: BuildFlags,
 ) -> (AccelerationStructure, AccelerationStructureSizes) {
-    let sizes = device
-        .acceleration_structure_sizes(&inputs, flags)
-        .expect("slang-rhi reports the sizes");
-    let structure = device
-        .create_acceleration_structure(kind, sizes.structure_size(), flags)
-        .expect("slang-rhi creates the structure");
-    let scratch = scratch(device, sizes.build_scratch_size());
-    submit(queue, |encoder| {
-        encoder
-            .build_acceleration_structure(
-                &Build::new(&structure, inputs, &scratch).with_flags(flags),
-            )
-            .expect("the build records");
-    });
+    let (structure, sizes, _scratch) = submit_build(device, queue, inputs, kind, flags);
+    queue.wait_on_host().expect("the queue finishes the build");
     (structure, sizes)
 }
 
+/// Creates the ray tracing pipeline of `program` with `desc` and its shader
+/// table with `table`.
+fn pipeline_and_table_of(
+    device: &Device,
+    program: &ShaderProgram,
+    desc: &RayTracingPipelineDesc<'_>,
+    table: &ShaderTableDesc<'_>,
+) -> (RayTracingPipeline, ShaderTable) {
+    let pipeline = device
+        .create_ray_tracing_pipeline(program, desc)
+        .inspect_err(|error| eprintln!("{error}: {:?}", error.diagnostics()))
+        .expect("slang-rhi creates the ray tracing pipeline");
+    let table = device
+        .create_shader_table(program, table)
+        .expect("slang-rhi creates the shader table");
+    (pipeline, table)
+}
+
 /// Builds the bottom-level structure of the triangle of `vertices`.
-fn triangle(
+pub(super) fn triangle(
     device: &Device,
     queue: &Queue,
     vertices: &Buffer,
@@ -207,7 +252,7 @@ fn boxes(device: &Device, queue: &Queue) -> AccelerationStructure {
 }
 
 /// Builds a top-level structure of all the instances of `instances`.
-fn top_level(
+pub(super) fn top_level(
     device: &Device,
     queue: &Queue,
     instances: &InstanceBuffer,
@@ -263,38 +308,26 @@ fn trace(
     mask: u32,
 ) -> Vec<[f32; 6]> {
     let flat: Vec<f32> = origins.iter().flatten().copied().collect();
-    let data = bytes(&flat);
-    let origin_buffer = device
-        .create_buffer(
-            &BufferDesc::new(
-                u64::try_from(data.len()).expect("the size fits"),
-                BufferUsage::SHADER_RESOURCE,
-            )
-            .with_element_size(4),
-            Some(&data),
-        )
-        .expect("slang-rhi creates the buffer of origins");
+    let origin_buffer = shader_buffer(device, &bytes(&flat));
     let results = float_buffer(device, &vec![7.0; origins.len() * 6]);
     let count = u32::try_from(origins.len()).expect("a few rays");
-    let queue = device.queue().expect("the device has a queue");
-    submit(&queue, |encoder| {
-        encoder
-            .compute_pass(|pass| {
-                let mut root = pass.bind_pipeline(kernel)?;
-                let offset = root.offset_of("origins")?.expect("origins");
-                root.set_buffer(offset, &origin_buffer)?;
-                let offset = root.offset_of("results")?.expect("results");
-                root.set_buffer(offset, &results)?;
-                let offset = root.offset_of("scene")?.expect("scene");
-                root.set_acceleration_structure(offset, structure)?;
-                let offset = root.offset_of("mask")?.expect("mask");
-                root.set_data(offset, &mask.to_le_bytes())?;
-                drop(root);
-                pass.dispatch([count, 1, 1])
-            })
-            .expect("the pass records");
+    run(device, kernel, [count, 1, 1], |root| {
+        set_buffer(root, "origins", &origin_buffer)?;
+        set_buffer(root, "results", &results)?;
+        set_scene(root, structure)?;
+        let offset = root.offset_of("mask")?.expect("mask");
+        root.set_data(offset, &mask.to_le_bytes())
     });
     read(device, &results).as_chunks::<6>().0.to_vec()
+}
+
+/// Binds `structure` to the parameter `scene` of `object`.
+fn set_scene(
+    object: &mut ShaderObject<'_>,
+    structure: &AccelerationStructure,
+) -> slang_rhi::Result<()> {
+    let offset = object.offset_of("scene")?.expect("scene");
+    object.set_acceleration_structure(offset, structure)
 }
 
 /// Asserts that each hit of `actual` equals that of `expected` within a small
@@ -864,16 +897,7 @@ fn objects_dropped_after_the_submission_and_before_the_wait_stay_alive_for_the_d
     let origins: Vec<f32> = RAYS.iter().flatten().copied().collect();
     let data = bytes(&origins);
     {
-        let origin_buffer = device
-            .create_buffer(
-                &BufferDesc::new(
-                    u64::try_from(data.len()).expect("the size fits"),
-                    BufferUsage::SHADER_RESOURCE,
-                )
-                .with_element_size(4),
-                Some(&data),
-            )
-            .expect("slang-rhi creates the buffer of origins");
+        let origin_buffer = shader_buffer(&device, &data);
         let top = scene(&device, &queue, BuildFlags::empty());
         let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
         encoder

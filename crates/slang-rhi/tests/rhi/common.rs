@@ -2,16 +2,18 @@
 //! Vulkan on Linux and Direct3D 12 on Windows, and of the tests of the CUDA
 //! and CPU device types: devices whose debug callback records every message,
 //! the device of a test of ray tracing, the CUDA device of a test, the
-//! linking of a kernel, buffers of `float` values, and the kernel that
-//! doubles four values.
+//! linking of a program, buffers of `float` values and of other 4-byte
+//! values, a compute pass and a ray tracing pass that run and wait, and the
+//! kernel that doubles four values.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use slang_compiler::{Component, GlobalSession, LinkedProgram, Session, TargetFormat, Toggle};
 use slang_rhi::{
-    Buffer, BufferDesc, BufferUsage, ComputePipeline, DebugMessageSource, DebugMessageType, Device,
-    DeviceOptions, DeviceType,
+    Buffer, BufferDesc, BufferUsage, CommandEncoder, ComputePipeline, DebugMessageSource,
+    DebugMessageType, Device, DeviceOptions, DeviceType, Queue, RayTracingPipeline, ShaderObject,
+    ShaderTable,
 };
 
 /// The device type of the platform, whose backend `slang-rhi-sys` builds.
@@ -243,16 +245,29 @@ pub(crate) fn link_entry(
     source: &str,
     entry: &str,
 ) -> LinkedProgram {
+    link_all(session, name, source, &[entry])
+}
+
+/// Loads `source` into `session` as the module `name` and links it with its
+/// entry points `entry_points`.
+pub(crate) fn link_all(
+    session: &Session,
+    name: &str,
+    source: &str,
+    entry_points: &[&str],
+) -> LinkedProgram {
     let module = session
         .load_module_from_source(name, format!("{name}.slang"), source)
         .expect("the source compiles")
         .into_value();
-    let entry_point = module.entry_point(entry).expect("the entry point exists");
+    let entry_points: Vec<_> = entry_points
+        .iter()
+        .map(|entry| module.entry_point(entry).expect("the entry point exists"))
+        .collect();
+    let mut parts = vec![Component::Module(&module)];
+    parts.extend(entry_points.iter().map(Component::EntryPoint));
     session
-        .compose(&[
-            Component::Module(&module),
-            Component::EntryPoint(&entry_point),
-        ])
+        .compose(&parts)
         .expect("the parts compose")
         .into_value()
         .link()
@@ -287,7 +302,7 @@ pub(crate) fn run(
     device: &Device,
     pipeline: &ComputePipeline,
     thread_groups: [u32; 3],
-    set: impl FnOnce(&mut slang_rhi::ShaderObject<'_>) -> slang_rhi::Result<()>,
+    set: impl FnOnce(&mut ShaderObject<'_>) -> slang_rhi::Result<()>,
 ) {
     let queue = device.queue().expect("the device has a queue");
     let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
@@ -305,9 +320,34 @@ pub(crate) fn run(
     queue.wait_on_host().expect("the queue finishes the work");
 }
 
+/// Binds `pipeline` and `table` in a ray tracing pass that `encoder`
+/// records, lets `set` set its parameters, dispatches `extent` rays from the
+/// ray generation record `ray_generation`, submits the encoder to `queue`,
+/// and waits for the queue.
+pub(crate) fn run_rays(
+    queue: &Queue,
+    mut encoder: CommandEncoder,
+    (pipeline, table, ray_generation): (&RayTracingPipeline, &ShaderTable, u32),
+    extent: [u32; 3],
+    set: impl FnOnce(&mut ShaderObject<'_>) -> slang_rhi::Result<()>,
+) {
+    encoder
+        .ray_tracing_pass(|pass| {
+            let mut root = pass.bind_pipeline(pipeline, table)?;
+            set(&mut root)?;
+            drop(root);
+            pass.dispatch_rays(ray_generation, extent)
+        })
+        .expect("the pass records");
+    queue
+        .submit([encoder.finish().expect("the encoder finishes")])
+        .expect("the queue receives the work");
+    queue.wait_on_host().expect("the queue finishes the work");
+}
+
 /// Sets the parameter or field `name` of `object` to the bytes of `values`.
 pub(crate) fn set_floats(
-    object: &mut slang_rhi::ShaderObject<'_>,
+    object: &mut ShaderObject<'_>,
     name: &str,
     values: &[f32],
 ) -> slang_rhi::Result<()> {
@@ -317,7 +357,7 @@ pub(crate) fn set_floats(
 
 /// Binds `buffer` to the parameter `name` of `object`.
 pub(crate) fn set_buffer(
-    object: &mut slang_rhi::ShaderObject<'_>,
+    object: &mut ShaderObject<'_>,
     name: &str,
     buffer: &Buffer,
 ) -> slang_rhi::Result<()> {
@@ -381,6 +421,15 @@ pub(crate) fn float_buffer(device: &Device, values: &[f32]) -> Buffer {
     .with_element_size(4);
     device
         .create_buffer(&desc, Some(&data))
+        .expect("slang-rhi creates the buffer")
+}
+
+/// Creates a buffer of the 4-byte values of `data`, which a shader reads.
+pub(crate) fn shader_buffer(device: &Device, data: &[u8]) -> Buffer {
+    let size = u64::try_from(data.len()).expect("the size fits");
+    let desc = BufferDesc::new(size, BufferUsage::SHADER_RESOURCE).with_element_size(4);
+    device
+        .create_buffer(&desc, Some(data))
         .expect("slang-rhi creates the buffer")
 }
 

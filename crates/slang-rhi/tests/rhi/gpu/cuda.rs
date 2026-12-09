@@ -8,7 +8,7 @@
 //! entry point `main`, which slang-rhi does not find on CUDA.
 //!
 //! The submodule `optix`, which compiles with the feature `optix`, tests
-//! the OptiX headers of a device.
+//! the OptiX headers of a device and ray tracing through OptiX.
 
 use std::path::Path;
 
@@ -99,8 +99,8 @@ fn a_cuda_device_reports_its_compute_limits_and_the_crate_checks_them() {
     );
     assert!(threads > 0);
     assert!(!info.ray_queries());
-    assert!(!info.acceleration_structures());
-    assert!(!info.ray_tracing());
+    assert_eq!(info.acceleration_structures(), cfg!(feature = "optix"));
+    assert_eq!(info.ray_tracing(), cfg!(feature = "optix"));
 
     let large = format!(
         "RWStructuredBuffer<float> values;\n[shader(\"compute\")]\n[numthreads({threads}, 2, 1)]\nvoid computeMain(uint3 thread : SV_DispatchThreadID) {{ values[thread.x] = 1.0; }}\n"

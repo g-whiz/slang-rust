@@ -310,18 +310,50 @@
 //! `g++` on `PATH` on Linux, or a Visual Studio that Slang finds on Windows.
 //!
 //! [`DeviceType::Default`] never selects either type. A CUDA device offers
-//! no render pipelines, render passes, acceleration structures, ray tracing
-//! pipelines, or ray queries, even in a build with `optix`, and a CPU device
-//! offers none of these and no textures or samplers either. A call that needs
-//! one returns an error of kind [`ErrorKind::Unsupported`]. The CPU device
-//! reports every limit of [`DeviceInfo`] as 0, which the crate reads as a
-//! limit that the device does not report.
+//! no render pipelines, render passes, or ray queries, and it offers
+//! acceleration structures and ray tracing pipelines only in a build with
+//! `optix`. A CPU device offers none of these and no textures or samplers
+//! either. A call that needs one returns an error of kind
+//! [`ErrorKind::Unsupported`]. The CPU device reports every limit of
+//! [`DeviceInfo`] as 0, which the crate reads as a limit that the device does
+//! not report.
 //!
-//! On CUDA, a kernel with a global `uniform` parameter fails, through a
-//! defect of Slang, so a kernel takes such values from a `ConstantBuffer` or
-//! from the `uniform` parameters of its entry point. On CUDA and the CPU, an
-//! entry point named `main` fails, because slang-rhi looks it up under a name
-//! that Slang changes.
+//! On CUDA, a kernel or a ray tracing program with a global `uniform`
+//! parameter fails, through a defect of Slang, so a program takes such values
+//! from a `ConstantBuffer`, from a buffer, or from the `uniform` parameters of
+//! a compute entry point. On CUDA and the CPU, an entry point named `main`
+//! fails, because slang-rhi looks it up under a name that Slang changes.
+//!
+//! # Ray tracing on CUDA
+//!
+//! In a build with `optix`, a CUDA device traces rays through OptiX with the
+//! same calls and checks as Vulkan and Direct3D 12, with these differences:
+//!
+//! - [`Device::create_instance_buffer`] writes the instance record of OptiX,
+//!   80 bytes, in place of the record of 64 bytes of Vulkan and Direct3D 12.
+//!   A bottom-level structure on CUDA gets its handle only when its build has
+//!   run on the device, so the call first waits on the host until the queue
+//!   of the device has run every command buffer that it received.
+//! - An intersection entry point reports a hit with `ReportHitOptix`, whose
+//!   attributes are integer scalars, because Slang does not offer
+//!   `ReportHit` for CUDA and `ReportHitOptix` refuses floating-point
+//!   attributes. A program that needs a float attribute stores its bits in
+//!   an integer, with `asuint` and `asfloat`. `ReportHitOptix` works on
+//!   Vulkan and Direct3D 12 as well, so one program serves every device.
+//! - A ray tracing pipeline whose table holds a callable record fails to
+//!   create, through a defect of slang-rhi, which names the callable program
+//!   of OptiX with a different prefix from the one that Slang writes.
+//! - OptiX refuses a ray tracing pipeline whose payload is larger than the
+//!   payload size of its [`RayTracingPipelineDesc`], with the kind
+//!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload
+//!   with a `float4` field up to a multiple of 16 bytes.
+//! - Slang does not compile `TraceRayInline` for CUDA, and slang-rhi reports
+//!   no ray queries there, so a compute kernel on CUDA cannot trace rays.
+//!
+//! NVRTC compiles the OptiX modules of a ray tracing pipeline when the
+//! pipeline is created, so the creation needs the OptiX headers that
+//! `DeviceOptions::optix_include_dir` names. Without them, it fails with the
+//! kind [`ErrorKind::Compile`] and the message of NVRTC.
 //!
 //! # Features
 //!

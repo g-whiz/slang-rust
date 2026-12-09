@@ -72,9 +72,12 @@ pub enum DeviceType {
     /// [`Device::new`] fails with the kind
     /// [`ErrorKind::NoDevice`](crate::ErrorKind::NoDevice). The device runs
     /// compute kernels and offers textures and samplers to them, and it
-    /// offers no render pipelines, render passes, acceleration structures,
-    /// ray tracing pipelines, or ray queries, even in a build with the
-    /// feature `optix`.
+    /// offers no render pipelines, render passes, or ray queries.
+    ///
+    /// In a build with the feature `optix`, the device also offers
+    /// acceleration structures and ray tracing pipelines through OptiX, whose
+    /// headers a program names with `DeviceOptions::optix_include_dir`.
+    /// Without that feature, it offers neither.
     Cuda,
     /// WebGPU.
     Wgpu,
@@ -522,9 +525,8 @@ impl DeviceOptions {
     /// names no directory of its own. Without this option, Slang looks for
     /// the headers in places of its own, such as
     /// `$HOME/NVIDIA-OptiX-SDK-*/include` on Linux, which the crate does not
-    /// rely on. A compute pipeline needs no OptiX headers, and the crate
-    /// offers no ray tracing pipelines on a CUDA device, as
-    /// [`DeviceInfo::ray_tracing`] states.
+    /// rely on. A compute pipeline needs no OptiX headers, and a ray tracing
+    /// pipeline needs them when it is created.
     ///
     /// The OptiX headers are under the NVIDIA SDK licence, as the
     /// documentation of `slang-rhi-sys` states.
@@ -752,7 +754,8 @@ impl DeviceInfo {
     ///
     /// On Vulkan, the device offers them with the extension
     /// `VK_KHR_acceleration_structure`, on Direct3D 12 with the raytracing
-    /// tier 1.0 or higher. A CUDA or CPU device does not offer them.
+    /// tier 1.0 or higher, and on CUDA in a build with the feature `optix`. A
+    /// CPU device does not offer them.
     ///
     /// # Examples
     ///
@@ -781,7 +784,8 @@ impl DeviceInfo {
     ///
     /// On Vulkan, the device offers them with the extension
     /// `VK_KHR_ray_tracing_pipeline`, on Direct3D 12 with the raytracing tier
-    /// 1.0 or higher. A CUDA or CPU device does not offer them.
+    /// 1.0 or higher, and on CUDA in a build with the feature `optix`. A CPU
+    /// device does not offer them.
     ///
     /// # Examples
     ///
@@ -1102,7 +1106,7 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
     let info = unsafe { info.as_ref() }.ok_or_else(|| Error::null(Operation::CreateDevice))?;
     let limits = &info.limits;
     let device_type = DeviceType::from_raw(info.deviceType, Operation::CreateDevice)?;
-    let ray_tracing_offered = offers_ray_tracing(device_type);
+    let ray_tracing_offered = offers_ray_tracing(device_type, cfg!(feature = "optix"));
     let has_feature = |feature: Feature| {
         ray_tracing_offered
             && guard::call("IDevice::hasFeature", || {
@@ -1131,15 +1135,14 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
 
 /// Returns whether a device of the type `device_type` can offer acceleration
 /// structures, ray tracing pipelines, and ray queries, whichever of them it
-/// reports.
+/// reports. `optix` is true in a build that has OptiX.
 ///
 /// The CPU backend of slang-rhi creates no acceleration structure and no ray
-/// tracing pipeline, and its commands of builds and rays do nothing. On CUDA,
-/// OptiX reads an instance record of 80 bytes, while the crate writes the
-/// record of 64 bytes of Vulkan and Direct3D 12, so the crate offers no ray
-/// tracing there.
-fn offers_ray_tracing(device_type: DeviceType) -> bool {
-    !matches!(device_type, DeviceType::Cpu | DeviceType::Cuda)
+/// tracing pipeline, and its commands of builds and rays do nothing. A CUDA
+/// device traces rays through OptiX, which a build without the feature
+/// `optix` replaces with a stub.
+fn offers_ray_tracing(device_type: DeviceType, optix: bool) -> bool {
+    device_type != DeviceType::Cpu && (device_type != DeviceType::Cuda || optix)
 }
 
 /// The name of NVRTC as a downstream compiler of Slang.
@@ -1324,12 +1327,15 @@ mod tests {
     }
 
     #[test]
-    fn the_cpu_and_cuda_offer_no_ray_tracing() {
-        assert!(!offers_ray_tracing(DeviceType::Cpu));
-        assert!(!offers_ray_tracing(DeviceType::Cuda));
-        for device_type in [DeviceType::Vulkan, DeviceType::D3d12, DeviceType::Default] {
-            assert!(offers_ray_tracing(device_type), "{device_type:?}");
+    fn the_cpu_offers_no_ray_tracing_and_cuda_offers_it_with_optix() {
+        for optix in [false, true] {
+            assert!(!offers_ray_tracing(DeviceType::Cpu, optix));
+            for device_type in [DeviceType::Vulkan, DeviceType::D3d12, DeviceType::Default] {
+                assert!(offers_ray_tracing(device_type, optix), "{device_type:?}");
+            }
         }
+        assert!(offers_ray_tracing(DeviceType::Cuda, true));
+        assert!(!offers_ray_tracing(DeviceType::Cuda, false));
     }
 
     #[cfg(feature = "optix")]

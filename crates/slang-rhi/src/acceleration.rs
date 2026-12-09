@@ -8,13 +8,13 @@ use slang_rhi_sys::{
     AccelerationStructureBuildInput_anon0, AccelerationStructureBuildInputInstances,
     AccelerationStructureBuildInputProceduralPrimitives, AccelerationStructureBuildInputTriangles,
     AccelerationStructureBuildInputType, AccelerationStructureHandle,
-    AccelerationStructureQueryDesc, BufferOffsetPair, IAccelerationStructure, ICommandEncoder,
-    IDevice, IQueryPool, QueryResultState,
+    AccelerationStructureInstanceDescOptix, AccelerationStructureQueryDesc, BufferOffsetPair,
+    IAccelerationStructure, ICommandEncoder, IDevice, IQueryPool, QueryResultState,
 };
 
 use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
 use crate::command::CommandEncoder;
-use crate::device::Device;
+use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
 use crate::guard;
 use crate::owned::Owned;
@@ -26,10 +26,9 @@ const VERTEX_SIZE: u32 = 12;
 const AABB_SIZE: u32 = 24;
 /// The size in bytes of one index that a build reads, a `u32`.
 const INDEX_SIZE: u32 = 4;
-/// The size in bytes of the record of one instance.
-const INSTANCE_SIZE: u32 = 64;
 /// The bound of the identifier and of the offset of the hit group of an
-/// instance, each of which the record holds in 24 bits.
+/// instance, each of which the record of Vulkan and Direct3D 12 holds in 24
+/// bits.
 const INSTANCE_FIELD_LIMIT: u32 = 1 << 24;
 
 /// The kind of an acceleration structure.
@@ -899,9 +898,12 @@ impl<'a> Build<'a> {
 /// The transform is a matrix of 3 rows and 4 columns, which maps the
 /// coordinates of the bottom-level structure to those of the top-level
 /// structure, with the translation in its fourth column. The identifier and
-/// the offset of the hit group are below 2^24, because the record of an
-/// instance holds each in 24 bits. A ray hits the instance only when its mask
-/// and the mask of the instance share a bit.
+/// the offset of the hit group are below 2^24 on every device type. The
+/// record that Vulkan and Direct3D 12 read holds each in 24 bits. The record
+/// of OptiX on a CUDA device holds each in 32 bits, and the crate keeps the
+/// same bound there, so that one program gives the same errors on every
+/// device. A ray hits the instance only when its mask and the mask of the
+/// instance share a bit.
 ///
 /// # Examples
 ///
@@ -1040,6 +1042,150 @@ impl InstanceRecord {
     }
 }
 
+/// Returns the record of one instance that OptiX reads, in the type of the
+/// bindings, whose layout the binding generator takes from the header of
+/// slang-rhi: the transform, then the identifier, the offset of the hit
+/// group, the mask, and the flags as four `u32` values, then the traversable
+/// handle of the structure and two `u32` values of padding.
+///
+/// The bits of [`InstanceFlags`] are those of the flags of OptiX with the
+/// same effects, so the record holds them unchanged.
+fn optix_record(
+    transform: [[f32; 4]; 3],
+    id: u32,
+    mask: u8,
+    hit_group_offset: u32,
+    flags: InstanceFlags,
+    handle: u64,
+) -> AccelerationStructureInstanceDescOptix {
+    AccelerationStructureInstanceDescOptix {
+        transform,
+        instanceId: id,
+        sbtOffset: hit_group_offset,
+        visibilityMask: u32::from(mask),
+        flags: flags.bits(),
+        traversableHandle: handle,
+        pad: [0; 2],
+    }
+}
+
+/// Appends the 80 bytes of `record`, field by field in the order and the
+/// byte order of its layout, which leaves no padding between fields.
+fn write_optix_record(record: &AccelerationStructureInstanceDescOptix, out: &mut Vec<u8>) {
+    for value in record.transform.iter().flatten() {
+        out.extend_from_slice(&value.to_ne_bytes());
+    }
+    for value in [
+        record.instanceId,
+        record.sbtOffset,
+        record.visibilityMask,
+        record.flags,
+    ] {
+        out.extend_from_slice(&value.to_ne_bytes());
+    }
+    out.extend_from_slice(&record.traversableHandle.to_ne_bytes());
+    for value in record.pad {
+        out.extend_from_slice(&value.to_ne_bytes());
+    }
+}
+
+/// The layout of the records of instances that a device reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordLayout {
+    /// The record of 64 bytes that Direct3D 12 and Vulkan define.
+    Standard,
+    /// The record of 80 bytes of OptiX, which a CUDA device reads.
+    Optix,
+}
+
+impl RecordLayout {
+    fn of(device_type: DeviceType) -> Self {
+        if device_type == DeviceType::Cuda {
+            Self::Optix
+        } else {
+            Self::Standard
+        }
+    }
+
+    /// The size in bytes of one record, which is also the stride of the
+    /// records in an instance buffer.
+    fn size(self) -> u32 {
+        match self {
+            Self::Standard => 64,
+            Self::Optix => 80,
+        }
+    }
+
+    /// Returns the handles that `read` reads for the structures of the
+    /// instances. For the layout of OptiX, it first runs `wait`, because a
+    /// CUDA device gives a structure its handle only when its build has run.
+    fn read_handles(
+        self,
+        wait: impl FnOnce() -> Result<()>,
+        read: impl FnOnce() -> Result<Vec<u64>>,
+    ) -> Result<Vec<u64>> {
+        if self == Self::Optix {
+            wait()?;
+        }
+        read()
+    }
+
+    /// Returns the raw input of a build of `count` instances from `buffer`,
+    /// whose records have this layout, with the size of a record as the
+    /// stride.
+    fn instances_input(
+        self,
+        buffer: BufferOffsetPair,
+        count: u32,
+    ) -> AccelerationStructureBuildInputInstances {
+        AccelerationStructureBuildInputInstances {
+            instanceBuffer: buffer,
+            instanceStride: self.size(),
+            instanceCount: count,
+        }
+    }
+
+    /// Appends the record of `instance`, whose structure has the handle
+    /// `handle`, in this layout.
+    fn write(self, instance: &Instance<'_>, handle: u64, out: &mut Vec<u8>) {
+        match self {
+            Self::Standard => InstanceRecord::new(
+                instance.transform,
+                instance.id,
+                instance.mask,
+                instance.hit_group_offset,
+                instance.flags,
+                handle,
+            )
+            .write(out),
+            Self::Optix => write_optix_record(
+                &optix_record(
+                    instance.transform,
+                    instance.id,
+                    instance.mask,
+                    instance.hit_group_offset,
+                    instance.flags,
+                    handle,
+                ),
+                out,
+            ),
+        }
+    }
+}
+
+/// Returns `handle`, the handle of a bottom-level structure that a submitted
+/// command buffer built, or an error of kind `Failed` when it is 0, which
+/// names no structure.
+fn check_handle(handle: u64, operation: Operation) -> Result<u64> {
+    if handle == 0 {
+        return Err(Error::failed(
+            operation,
+            "slang-rhi gave a built bottom-level structure the handle 0",
+        ));
+    }
+    Ok(handle)
+}
+
 /// A buffer of the records of instances of bottom-level acceleration
 /// structures, which a build of a top-level structure reads.
 ///
@@ -1077,6 +1223,7 @@ impl InstanceRecord {
 pub struct InstanceBuffer {
     buffer: Buffer,
     count: u32,
+    layout: RecordLayout,
     structures: Vec<Owned<IAccelerationStructure>>,
 }
 
@@ -1961,11 +2108,9 @@ impl RawInputs {
             BuildInputs::Instances { buffer, count } => vec![AccelerationStructureBuildInput {
                 r#type: AccelerationStructureBuildInputType::Instances,
                 anon0: AccelerationStructureBuildInput_anon0 {
-                    instances: AccelerationStructureBuildInputInstances {
-                        instanceBuffer: pair(&buffer.buffer, 0)?,
-                        instanceStride: INSTANCE_SIZE,
-                        instanceCount: count,
-                    },
+                    instances: buffer
+                        .layout
+                        .instances_input(pair(&buffer.buffer, 0)?, count),
                 },
             }],
         };
@@ -2134,9 +2279,16 @@ impl Device {
     ///
     /// The buffer is in [`MemoryType::DeviceLocal`] memory with the use
     /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`], and holds one
-    /// record of 64 bytes for each instance, with the handle of its
-    /// structure. Every structure of an instance is a bottom-level structure
-    /// of the device that a submitted command buffer has built.
+    /// record for each instance, with the handle of its structure. Every
+    /// structure of an instance is a bottom-level structure of the device
+    /// that a submitted command buffer has built.
+    ///
+    /// The record has the layout that the device reads: 64 bytes on Vulkan
+    /// and Direct3D 12, and the 80 bytes of the instance of OptiX on a device
+    /// of the type [`DeviceType::Cuda`]. On CUDA, a structure gets its handle
+    /// only when its build has run on the device, so the call first waits on
+    /// the host until the queue of the device has run every command buffer
+    /// that it received, which pauses the calling thread.
     ///
     /// # Examples
     ///
@@ -2155,8 +2307,12 @@ impl Device {
     /// another device, a top-level structure, or a structure that is not
     /// built, has an identifier or an offset of the hit group of 2^24 or
     /// more, flags with an unknown bit, or a transform with a value that is
-    /// not finite. Returns the error of the creation of the buffer, whose
-    /// operation is [`Operation::CreateBuffer`].
+    /// not finite. On CUDA, returns the error of the queue or of its wait,
+    /// whose operation is [`Operation::GetQueue`] or
+    /// [`Operation::WaitOnHost`]. Returns an error of kind
+    /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi gives a
+    /// structure the handle 0, and the error of the creation of the buffer,
+    /// whose operation is [`Operation::CreateBuffer`].
     pub fn create_instance_buffer(&self, instances: &[Instance<'_>]) -> Result<InstanceBuffer> {
         let operation = Operation::CreateInstanceBuffer;
         check_feature(
@@ -2174,8 +2330,6 @@ impl Device {
                 )
             })?;
         let device = self.as_non_null();
-        let mut bytes = Vec::new();
-        let mut structures: Vec<Owned<IAccelerationStructure>> = Vec::new();
         for instance in instances {
             check_instance(
                 &instance.structure.facts(),
@@ -2187,28 +2341,35 @@ impl Device {
                     instance.flags,
                 ),
             )?;
-            InstanceRecord::new(
-                instance.transform,
-                instance.id,
-                instance.mask,
-                instance.hit_group_offset,
-                instance.flags,
-                instance.structure.handle(),
-            )
-            .write(&mut bytes);
+        }
+        let layout = RecordLayout::of(self.info().device_type());
+        let handles = layout.read_handles(
+            || self.queue()?.wait_on_host(),
+            || {
+                instances
+                    .iter()
+                    .map(|instance| check_handle(instance.structure.handle(), operation))
+                    .collect()
+            },
+        )?;
+        let mut bytes = Vec::new();
+        let mut structures: Vec<Owned<IAccelerationStructure>> = Vec::new();
+        for (instance, handle) in instances.iter().zip(handles) {
+            layout.write(instance, handle, &mut bytes);
             let raw = instance.structure.as_non_null();
             if !structures.iter().any(|kept| kept.as_non_null() == raw) {
                 structures.push(instance.structure.raw.clone());
             }
         }
         let desc = BufferDesc::new(
-            u64::from(count) * u64::from(INSTANCE_SIZE),
+            u64::from(count) * u64::from(layout.size()),
             BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
         );
         let buffer = self.create_buffer(&desc, Some(&bytes))?;
         Ok(InstanceBuffer {
             buffer,
             count,
+            layout,
             structures,
         })
     }
@@ -2563,22 +2724,27 @@ impl CommandEncoder {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::mem::offset_of;
     use std::ptr::NonNull;
     use std::rc::Rc;
 
-    use slang_rhi_sys::{IAccelerationStructure, IDevice};
+    use slang_rhi_sys::{
+        AccelerationStructureInstanceDescOptix, BufferOffsetPair, IAccelerationStructure, IDevice,
+    };
 
     use super::{
         AabbFacts, AabbShape, AccelerationStructureKind, AccelerationStructureSizes, BuildFacts,
         BuildFlags, Built, CopyMode, GeometryFlags, InputFacts, InstanceFlags, InstanceRecord,
-        QueryTarget, Recording, Region, Retained, Shape, SharedState, SharedTarget, StateUpdate,
-        StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build, check_copy,
-        check_flags, check_instance, check_sizes, check_span, record_compacted_size,
+        QueryTarget, RecordLayout, Recording, Region, Retained, Shape, SharedState, SharedTarget,
+        StateUpdate, StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build,
+        check_copy, check_flags, check_handle, check_instance, check_sizes, check_span,
+        optix_record, record_compacted_size, write_optix_record,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType};
-    use crate::error::Operation;
+    use crate::device::DeviceType;
+    use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeAccelerationStructure, Log};
     use crate::owned::Owned;
 
@@ -2968,7 +3134,7 @@ mod tests {
 
     /// Asserts that `error` has the kind `InvalidArgument`, the operation
     /// `operation`, and `fragment` in its text.
-    fn assert_invalid_with(error: &crate::Error, operation: Operation, fragment: &str) {
+    fn assert_invalid_with(error: &Error, operation: Operation, fragment: &str) {
         assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
         assert_eq!(error.operation(), operation, "{error}");
         assert!(
@@ -3472,6 +3638,169 @@ mod tests {
         assert_eq!(bytes[48..52], 0x5AAB_CDEF_u32.to_ne_bytes());
         assert_eq!(bytes[52..56], 0x0512_3456_u32.to_ne_bytes());
         assert_eq!(bytes[56..64], 0x0102_0304_0506_0708_u64.to_ne_bytes());
+    }
+
+    #[test]
+    fn the_optix_instance_record_has_the_layout_of_the_instance_of_optix() {
+        assert_eq!(size_of::<AccelerationStructureInstanceDescOptix>(), 80);
+        assert_eq!(align_of::<AccelerationStructureInstanceDescOptix>(), 8);
+        assert_eq!(
+            offset_of!(AccelerationStructureInstanceDescOptix, transform),
+            0
+        );
+        assert_eq!(
+            offset_of!(AccelerationStructureInstanceDescOptix, instanceId),
+            48
+        );
+        assert_eq!(
+            offset_of!(AccelerationStructureInstanceDescOptix, sbtOffset),
+            52
+        );
+        assert_eq!(
+            offset_of!(AccelerationStructureInstanceDescOptix, visibilityMask),
+            56
+        );
+        assert_eq!(
+            offset_of!(AccelerationStructureInstanceDescOptix, flags),
+            60
+        );
+        assert_eq!(
+            offset_of!(AccelerationStructureInstanceDescOptix, traversableHandle),
+            64
+        );
+        assert_eq!(offset_of!(AccelerationStructureInstanceDescOptix, pad), 72);
+    }
+
+    #[test]
+    fn the_optix_instance_record_writes_each_field_into_its_bytes() {
+        let transform = [
+            [1.0, 2.0, 3.0, 4.0],
+            [5.0, 6.0, 7.0, 8.0],
+            [9.0, 10.0, 11.0, 12.0],
+        ];
+        let record = optix_record(
+            transform,
+            0x00AB_CDEF,
+            0x5A,
+            0x0012_3456,
+            InstanceFlags::FORCE_OPAQUE | InstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
+            0x0102_0304_0506_0708,
+        );
+        let mut bytes = Vec::new();
+        write_optix_record(&record, &mut bytes);
+        assert_eq!(bytes.len(), 80);
+        for (position, value) in transform.iter().flatten().enumerate() {
+            let start = position * 4;
+            assert_eq!(bytes[start..start + 4], value.to_ne_bytes(), "{position}");
+        }
+        assert_eq!(bytes[48..52], 0x00AB_CDEF_u32.to_ne_bytes());
+        assert_eq!(bytes[52..56], 0x0012_3456_u32.to_ne_bytes());
+        assert_eq!(bytes[56..60], 0x5A_u32.to_ne_bytes());
+        assert_eq!(bytes[60..64], 0b101_u32.to_ne_bytes());
+        assert_eq!(bytes[64..72], 0x0102_0304_0506_0708_u64.to_ne_bytes());
+        assert_eq!(bytes[72..80], [0; 8]);
+    }
+
+    #[test]
+    fn each_instance_flag_has_the_bit_of_the_optix_flag_with_its_effect() {
+        let optix = [
+            (
+                InstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
+                1,
+                "DISABLE_TRIANGLE_FACE_CULLING",
+            ),
+            (
+                InstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE,
+                2,
+                "FLIP_TRIANGLE_FACING",
+            ),
+            (InstanceFlags::FORCE_OPAQUE, 4, "DISABLE_ANYHIT"),
+            (InstanceFlags::NO_OPAQUE, 8, "ENFORCE_ANYHIT"),
+        ];
+        for (flag, bit, name) in optix {
+            let record = optix_record([[0.0; 4]; 3], 0, 0, 0, flag, 1);
+            assert_eq!(
+                record.flags, bit,
+                "{flag:?} against OPTIX_INSTANCE_FLAG_{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cuda_device_reads_the_optix_record_and_every_other_device_the_standard_one() {
+        assert_eq!(RecordLayout::of(DeviceType::Cuda), RecordLayout::Optix);
+        assert_eq!(RecordLayout::Optix.size(), 80);
+        assert_eq!(RecordLayout::Standard.size(), 64);
+        for device_type in [
+            DeviceType::Default,
+            DeviceType::D3d11,
+            DeviceType::D3d12,
+            DeviceType::Vulkan,
+            DeviceType::Metal,
+            DeviceType::Cpu,
+            DeviceType::Wgpu,
+        ] {
+            assert_eq!(
+                RecordLayout::of(device_type),
+                RecordLayout::Standard,
+                "{device_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_build_of_instances_passes_the_stride_of_the_record_layout_of_its_buffer() {
+        for (layout, stride) in [(RecordLayout::Standard, 64), (RecordLayout::Optix, 80)] {
+            let buffer = BufferOffsetPair {
+                buffer: std::ptr::null_mut(),
+                offset: 0,
+            };
+            let input = layout.instances_input(buffer, 3);
+            assert_eq!(input.instanceStride, stride, "{layout:?}");
+            assert_eq!(input.instanceCount, 3, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn the_optix_layout_waits_before_it_reads_the_handles_and_stops_on_a_failed_wait() {
+        let steps = RefCell::new(Vec::new());
+        let wait = || {
+            steps.borrow_mut().push("wait");
+            Ok(())
+        };
+        let read = || {
+            steps.borrow_mut().push("read");
+            Ok(vec![7, 9])
+        };
+        let handles = RecordLayout::Optix
+            .read_handles(wait, read)
+            .expect("the handles");
+        assert_eq!(handles, [7, 9]);
+        assert_eq!(steps.take(), ["wait", "read"]);
+
+        RecordLayout::Standard
+            .read_handles(wait, read)
+            .expect("the handles");
+        assert_eq!(steps.take(), ["read"]);
+
+        let error = RecordLayout::Optix
+            .read_handles(
+                || Err(Error::failed(Operation::WaitOnHost, "the queue failed")),
+                read,
+            )
+            .expect_err("the wait fails");
+        assert_eq!(error.operation(), Operation::WaitOnHost);
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_eq!(steps.take(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_handle_of_0_fails_and_any_other_handle_passes() {
+        let operation = Operation::CreateInstanceBuffer;
+        assert_eq!(check_handle(7, operation).expect("a handle"), 7);
+        let error = check_handle(0, operation).expect_err("no handle");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_eq!(error.operation(), operation);
     }
 
     fn owned(log: &Log, name: &'static str) -> Owned<IAccelerationStructure> {
