@@ -4,7 +4,7 @@ use slango::{
 };
 
 use crate::common::{
-    BLUE, BLUE_PIXEL, FLAT, GREEN_PIXEL, RED, RED_PIXEL, buffer, device_with, pixel_at, read,
+    BLUE, BLUE_PIXEL, FLAT, GREEN_PIXEL, RED, RED_PIXEL, buffer, device_on, pixel_at, read,
     render_pipeline, texture,
 };
 
@@ -12,7 +12,7 @@ const SIZE: u32 = 16;
 const BLACK_PIXEL: [u8; 4] = [0, 0, 0, 255];
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 fn pipeline(device: &Device, source: &str, options: &RenderPipelineOptions) -> RenderPipeline {

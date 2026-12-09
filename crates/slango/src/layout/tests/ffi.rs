@@ -91,11 +91,17 @@ fn render_block(out: &mut String, block: &UniformBlock) {
             offset,
             size,
             scalar,
+            scalar_size,
             shape: value_shape,
         } = value;
+        let scalar = if *scalar_size == 4 {
+            format!("{scalar:?}")
+        } else {
+            format!("{scalar:?} of {scalar_size} bytes")
+        };
         writeln!(
             out,
-            "    +{offset} {size} bytes `{path}`: {scalar:?} {}",
+            "    +{offset} {size} bytes `{path}`: {scalar} {}",
             shape(value_shape)
         )
         .expect("writing to a string");

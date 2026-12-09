@@ -1,5 +1,7 @@
 use std::fmt;
 use std::marker::PhantomData;
+#[cfg(feature = "optix")]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::backend;
@@ -72,7 +74,11 @@ impl Device {
     /// [`ErrorKind::NoAdapter`](crate::ErrorKind::NoAdapter) when no adapter
     /// matches [`DeviceOptions::adapter`], and of kind
     /// [`ErrorKind::DeviceRequest`](crate::ErrorKind::DeviceRequest) when the
-    /// adapter refuses to create the device.
+    /// adapter refuses to create the device. With the feature `optix`, it
+    /// also returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) for a
+    /// directory of the OptiX headers that the options cannot give the
+    /// device, as `DeviceOptions::optix_include_dir` states.
     ///
     /// # Platform support
     ///
@@ -85,7 +91,8 @@ impl Device {
     ///
     /// With the feature `rhi`, the device is a device of slang-rhi on Vulkan
     /// on Linux and on Direct3D 12 on Windows, which receives those
-    /// parameters without a feature of the adapter.
+    /// parameters without a feature of the adapter, or on CUDA or the CPU
+    /// when [`DeviceOptions::device_type`] names one of them.
     pub fn new(options: &DeviceOptions) -> Result<Self> {
         Ok(Self::from_backend(backend::Device::new(options)?))
     }
@@ -144,8 +151,113 @@ impl fmt::Debug for Device {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct DeviceOptions {
-    /// The adapter on which to create the device.
+    /// The adapter on which to create the device, among the adapters of
+    /// [`DeviceOptions::device_type`].
     pub adapter: AdapterSelection,
+    /// The kind of device to create, [`DeviceType::Platform`] by default.
+    pub device_type: DeviceType,
+    /// The directory of the OptiX headers, which holds `optix.h`, for a
+    /// device of the type `DeviceType::Cuda`, or `None`, the default, for the
+    /// directories that Slang searches itself.
+    ///
+    /// A device of the type `DeviceType::Cuda` compiles the ray tracing
+    /// pipelines of OptiX at run time with NVRTC, which reads these headers.
+    /// Without this option, Slang searches the include paths of NVRTC, the
+    /// directory `external/optix-dev/include` three levels above the
+    /// executable, and, on Linux, the directories `NVIDIA-OptiX-SDK-*/include`
+    /// in the home directory or, on Windows, those of the OptiX SDK under
+    /// `%PROGRAMDATA%`. The Slang clone of a vendored build holds the headers
+    /// in `external/optix-dev/include`.
+    ///
+    /// # Errors
+    ///
+    /// [`Device::new`] fails with
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// this option names a directory for another device type, or a directory
+    /// whose path is not UTF-8 or holds a NUL byte or a newline.
+    #[cfg(feature = "optix")]
+    pub optix_include_dir: Option<PathBuf>,
+}
+
+/// The kind of device on which [`Device::new`] creates a device: the
+/// graphics API of the platform, or, with the backend `rhi`, CUDA or the
+/// central processing unit (CPU).
+///
+/// The variants follow the Cargo features of the build, so a program names
+/// only a device type that its build can open. The enumeration is
+/// non-exhaustive, so a later version can add device types, and a `match` on
+/// it needs a wildcard arm.
+///
+/// # Examples
+///
+/// This example opens a device of the default type, which every build
+/// offers. It needs a GPU driver or a software driver at run time, so it is
+/// compiled but not run:
+///
+/// ```no_run
+/// use slango::{Device, DeviceOptions, DeviceType};
+///
+/// let mut options = DeviceOptions::default();
+/// options.device_type = DeviceType::Platform;
+/// let device = Device::new(&options)?;
+/// # drop(device);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DeviceType {
+    /// The graphics API of the platform: with the feature `wgpu`, the one
+    /// that wgpu finds, and with the feature `rhi`, Vulkan on Linux and
+    /// Direct3D 12 on Windows. Every kernel, draw, and call of ray tracing of
+    /// the crate runs on it, where the device offers what the call needs.
+    #[default]
+    Platform,
+    /// CUDA, the compute API of NVIDIA, which runs kernels on an NVIDIA GPU,
+    /// with the feature `cuda`.
+    ///
+    /// The device needs the NVIDIA driver at run time, without which
+    /// [`Device::new`] finds no adapter, and the CUDA toolkit with NVRTC,
+    /// without which it cannot create the device. It runs compute kernels,
+    /// with textures and samplers, and offers no render pipelines and no ray
+    /// queries: [`Module::render_pipeline`](crate::Module::render_pipeline)
+    /// fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported),
+    /// and so does [`Module::kernel`](crate::Module::kernel) for a kernel that
+    /// declares an acceleration structure, while a module whose kernel calls
+    /// `TraceRayInline` fails to load with
+    /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), because Slang cannot
+    /// compile a ray query for CUDA. With the feature `optix`, it also
+    /// builds acceleration structures and runs ray tracing pipelines through
+    /// OptiX, whose intersection entry points report a hit with
+    /// `ReportHitOptix` and integer attributes.
+    ///
+    /// A load takes every parameter that a kernel declares as used, so a call
+    /// sets every one of them. A kernel with a global `uniform` parameter or
+    /// an entry point named `main` fails on this device through defects of
+    /// Slang and slang-rhi, which the crate does not guard against.
+    #[cfg(feature = "cuda")]
+    Cuda,
+    /// The central processing unit, which runs kernels on the host, with the
+    /// feature `cpu`.
+    ///
+    /// Slang compiles each kernel to C++ and builds it with a C++ compiler of
+    /// the system when the module loads, which is `g++` on `PATH` on Linux
+    /// and the Microsoft compiler of a Visual Studio that Slang finds on
+    /// Windows. The device runs compute kernels only: textures, samplers,
+    /// render pipelines, acceleration structures, ray queries, and ray tracing
+    /// pipelines fail with
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), and so does
+    /// [`Module::kernel`](crate::Module::kernel) for a kernel that declares an
+    /// acceleration structure. A module whose kernel calls `TraceRayInline`,
+    /// or whose ray generation entry point calls `TraceRay`, fails to load
+    /// with [`ErrorKind::Compile`](crate::ErrorKind::Compile). The device
+    /// reports no limit of buffers or dispatches, and the crate checks none.
+    ///
+    /// A load takes every parameter that a kernel declares as used, so a call
+    /// sets every one of them. An entry point named `main` fails on this
+    /// device through a defect of slang-rhi, which the crate does not guard
+    /// against.
+    #[cfg(feature = "cpu")]
+    Cpu,
 }
 
 /// The way in which [`Device::new`] chooses an adapter, a GPU or a software
@@ -197,11 +309,13 @@ pub enum AdapterSelection {
 
 #[cfg(test)]
 mod tests {
-    use super::{AdapterSelection, Device, DeviceOptions};
+    use super::{AdapterSelection, Device, DeviceOptions, DeviceType};
 
     #[test]
-    fn default_options_select_the_default_adapter() {
-        assert_eq!(DeviceOptions::default().adapter, AdapterSelection::Default);
+    fn default_options_select_the_default_adapter_of_the_platform() {
+        let options = DeviceOptions::default();
+        assert_eq!(options.adapter, AdapterSelection::Default);
+        assert_eq!(options.device_type, DeviceType::Platform);
     }
 
     fn assert_clone<T: Clone + 'static>() {}
@@ -213,5 +327,6 @@ mod tests {
         assert_clone::<Device>();
         assert_send_sync_clone::<DeviceOptions>();
         assert_send_sync_clone::<AdapterSelection>();
+        assert_send_sync_clone::<DeviceType>();
     }
 }

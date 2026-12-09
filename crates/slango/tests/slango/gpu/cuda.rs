@@ -1,0 +1,130 @@
+//! The tests of the device type `DeviceType::Cuda`, which take their device
+//! through `cuda_device` and skip, with one line, when slang-rhi lists no
+//! CUDA adapter. Their shaders hold no global `uniform` and no entry point
+//! named `main`, which fail on CUDA through defects of Slang and slang-rhi.
+
+use slango::{Buffer, ErrorKind};
+
+use crate::common::{
+    assert_a_kernel_needs_a_parameter_that_it_does_not_read,
+    assert_a_module_with_render_entry_points_loads_its_kernels,
+    assert_every_kind_of_parameter_reaches_the_kernel, cuda_device, kernel, load,
+};
+
+#[cfg(feature = "optix")]
+mod optix;
+
+#[test]
+fn every_kind_of_parameter_reaches_a_kernel_on_cuda() {
+    let Some(device) = cuda_device("gpu::cuda::every_kind_of_parameter_reaches_a_kernel_on_cuda")
+    else {
+        return;
+    };
+    assert_every_kind_of_parameter_reaches_the_kernel(&device);
+}
+
+#[test]
+fn a_kernel_on_cuda_needs_a_parameter_that_it_does_not_read() {
+    let Some(device) =
+        cuda_device("gpu::cuda::a_kernel_on_cuda_needs_a_parameter_that_it_does_not_read")
+    else {
+        return;
+    };
+    assert_a_kernel_needs_a_parameter_that_it_does_not_read(&device);
+}
+
+#[test]
+fn a_module_with_render_entry_points_loads_its_kernels_on_cuda() {
+    let Some(device) =
+        cuda_device("gpu::cuda::a_module_with_render_entry_points_loads_its_kernels_on_cuda")
+    else {
+        return;
+    };
+    assert_a_module_with_render_entry_points_loads_its_kernels(&device, "CUDA");
+}
+
+const ROWS: &str = r#"
+RWStructuredBuffer<uint> rows;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void mark(uint3 id : SV_DispatchThreadID)
+{
+    if (id.y == 64) { rows[0] = id.y + 1; }
+}
+"#;
+
+#[test]
+fn a_dispatch_on_cuda_is_checked_against_the_limits_of_the_device() {
+    let Some(device) =
+        cuda_device("gpu::cuda::a_dispatch_on_cuda_is_checked_against_the_limits_of_the_device")
+    else {
+        return;
+    };
+    let kernel = kernel(&device, ROWS, "mark");
+    let rows = Buffer::<u32>::zeroed(&device, 1).expect("the rows");
+    let mut call = kernel.call();
+    call.bind("rows", &rows);
+    call.dispatch_groups([1, 65, 1])
+        .expect("a dispatch within the limits runs");
+    assert_eq!(rows.read().expect("the rows"), [65]);
+    let error = call
+        .dispatch_groups([1, 70_000, 1])
+        .expect_err("the device allows fewer thread groups along y");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert!(error.to_string().contains("65535"), "{error}");
+}
+
+/// A module whose kernel declares an acceleration structure and traces no
+/// ray.
+const DECLARED_STRUCTURE: &str = r#"
+RaytracingAccelerationStructure scene;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void fill() { values[0] = 7.0; }
+"#;
+
+/// A module whose kernel traces a ray query, which the target of CUDA cannot
+/// compile.
+const RAY_QUERY: &str = r#"
+RaytracingAccelerationStructure scene;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void query()
+{
+    RayDesc ray = { float3(0.0, 0.0, 0.0), 0.0, float3(0.0, 0.0, 1.0), 100.0 };
+    RayQuery<RAY_FLAG_NONE> rays;
+    rays.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+    rays.Proceed();
+    values[0] = rays.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 1.0 : 0.0;
+}
+"#;
+
+#[test]
+fn cuda_has_no_ray_queries() {
+    let Some(device) = cuda_device("gpu::cuda::cuda_has_no_ray_queries") else {
+        return;
+    };
+    assert!(!device.ray_tracing_support().ray_queries());
+    let error = load(&device, DECLARED_STRUCTURE)
+        .kernel("fill")
+        .expect_err("CUDA has no ray queries");
+    assert_eq!(
+        (error.kind(), error.to_string()),
+        (
+            ErrorKind::Unsupported,
+            format!(
+                "cannot load a Slang module: the kernel `fill` uses the acceleration structure `scene`, which needs the feature RayQuery of slang-rhi, and the device on {} lacks it",
+                device.adapter_name()
+            )
+        )
+    );
+    let error = device
+        .load_module_from_source("kernels", RAY_QUERY)
+        .expect_err("Slang cannot compile a ray query for CUDA");
+    assert_eq!(error.kind(), ErrorKind::Compile);
+}

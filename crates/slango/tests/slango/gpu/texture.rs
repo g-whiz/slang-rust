@@ -3,7 +3,7 @@ use slango::{
     TextureFormat,
 };
 
-use crate::common::device_with;
+use crate::common::device_on;
 
 const COLOUR_FORMATS: [TextureFormat; 4] = [
     TextureFormat::Rgba8Unorm,
@@ -13,7 +13,7 @@ const COLOUR_FORMATS: [TextureFormat; 4] = [
 ];
 
 pub(crate) fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 /// Returns `count` distinct pixels, each with four distinct bytes.

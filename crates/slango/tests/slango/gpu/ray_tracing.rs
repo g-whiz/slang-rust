@@ -6,7 +6,7 @@ use slango::{AdapterSelection, BlasGeometry, BlasOptions, ErrorKind, RenderPipel
 
 #[cfg(feature = "rhi")]
 use crate::common::{RayTracingFeature, kernel, ray_tracing_device, rhi_device_info};
-use crate::common::{device_with, load};
+use crate::common::{device_on, load};
 
 #[cfg(feature = "rhi")]
 mod pipeline;
@@ -211,7 +211,7 @@ fn refused<T>(result: slango::Result<T>, kind: ErrorKind) -> String {
 #[cfg(feature = "rhi")]
 #[test]
 fn the_support_of_a_device_is_what_slang_rhi_reports_for_its_device() {
-    let support = device_with(AdapterSelection::Default).ray_tracing_support();
+    let support = device_on(AdapterSelection::Default).ray_tracing_support();
     let info = rhi_device_info();
     assert_eq!(
         (
@@ -531,7 +531,7 @@ fn a_build_refuses_bad_geometries_and_instances_before_any_work_reaches_the_devi
         ),
         "cannot build a top-level acceleration structure: the instance 0 of the top-level acceleration structure has the identifier 16777216 that it was given, and an identifier is below 2^24"
     );
-    let other = device_with(AdapterSelection::Default);
+    let other = device_on(AdapterSelection::Default);
     assert_eq!(
         refused(
             other.build_tlas(&[Instance::new(&blas)], &TlasOptions::default()),
@@ -578,7 +578,7 @@ fn a_call_refuses_a_missing_tlas_and_one_of_another_device() {
 #[test]
 fn a_render_pipeline_that_uses_an_acceleration_structure_is_unsupported() {
     let module = load(
-        &device_with(AdapterSelection::Default),
+        &device_on(AdapterSelection::Default),
         r#"
 RaytracingAccelerationStructure scene;
 
@@ -608,7 +608,7 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
 #[cfg(feature = "wgpu")]
 #[test]
 fn the_backend_wgpu_reports_no_ray_tracing_and_refuses_to_build_a_structure() {
-    let device = device_with(AdapterSelection::Default);
+    let device = device_on(AdapterSelection::Default);
     let support = device.ray_tracing_support();
     assert_eq!(
         (
@@ -645,7 +645,7 @@ fn the_backend_wgpu_reports_no_ray_tracing_and_refuses_to_build_a_structure() {
 #[cfg(feature = "wgpu")]
 #[test]
 fn the_backend_wgpu_refuses_a_kernel_that_uses_an_acceleration_structure_and_keeps_the_others() {
-    let device = device_with(AdapterSelection::Default);
+    let device = device_on(AdapterSelection::Default);
     let module = load(&device, TWO_KERNELS);
     assert_eq!(
         refused(module.kernel("query"), ErrorKind::Unsupported),
@@ -666,7 +666,7 @@ fn the_backend_wgpu_refuses_a_kernel_that_uses_an_acceleration_structure_and_kee
 #[test]
 fn the_backend_wgpu_refuses_a_ray_tracing_pipeline_after_the_checks_of_its_lists() {
     let module = load(
-        &device_with(AdapterSelection::Default),
+        &device_on(AdapterSelection::Default),
         r#"
 RWStructuredBuffer<float> values;
 

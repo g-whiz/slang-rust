@@ -1,7 +1,7 @@
 use slango::{AdapterSelection, Buffer, ErrorKind, RenderPipelineOptions, TextureFormat};
 
 use crate::common::{
-    BLUE, BLUE_PIXEL, GREEN, GREEN_PIXEL, buffer, device_with, read, render_pipeline, texture,
+    BLUE, BLUE_PIXEL, GREEN, GREEN_PIXEL, buffer, device_on, read, render_pipeline, texture,
 };
 
 const COLOURED: &str = r#"
@@ -16,7 +16,7 @@ float4 fsMain() : SV_Target { return colours[0]; }
 
 #[test]
 fn a_draw_rejects_a_buffer_of_another_scalar_type_and_draws_with_the_same_one() {
-    let device = device_with(AdapterSelection::Default);
+    let device = device_on(AdapterSelection::Default);
     let pipeline = render_pipeline(&device, COLOURED, &RenderPipelineOptions::default());
     let positions = buffer(
         &device,

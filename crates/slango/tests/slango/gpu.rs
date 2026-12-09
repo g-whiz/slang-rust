@@ -1,11 +1,17 @@
 use slango::{AdapterSelection, Device, DeviceOptions, ErrorKind};
 
-use crate::common::device_with;
+use crate::common::device_on;
 #[cfg(feature = "wgpu")]
 use crate::common::{assert_immediates_follow_the_adapter, instance};
 
 mod buffer;
 mod call;
+#[cfg(feature = "cpu")]
+#[cfg(test)]
+mod cpu;
+#[cfg(feature = "cuda")]
+#[cfg(test)]
+mod cuda;
 mod load;
 mod precompiled;
 #[cfg(test)]
@@ -16,7 +22,7 @@ mod texture;
 
 #[test]
 fn default_device_reports_its_adapter() {
-    let device = device_with(AdapterSelection::Default);
+    let device = device_on(AdapterSelection::Default);
     let name = device.adapter_name();
     assert_ne!(name, "");
     #[cfg(feature = "wgpu")]
@@ -33,13 +39,13 @@ fn default_device_reports_its_adapter() {
 #[cfg(feature = "wgpu")]
 #[test]
 fn default_device_has_immediates_when_its_adapter_offers_them() {
-    assert_immediates_follow_the_adapter(&device_with(AdapterSelection::Default));
+    assert_immediates_follow_the_adapter(&device_on(AdapterSelection::Default));
 }
 
 #[cfg(all(feature = "wgpu", not(target_os = "macos")))]
 #[test]
 fn software_selection_creates_a_device_on_a_software_adapter() {
-    let device = device_with(AdapterSelection::Software);
+    let device = device_on(AdapterSelection::Software);
     let info = slango::wgpu::device(&device)
         .expect("the wgpu device of a device")
         .adapter_info();
@@ -50,7 +56,7 @@ fn software_selection_creates_a_device_on_a_software_adapter() {
 #[cfg(feature = "wgpu")]
 #[test]
 fn name_selection_creates_a_device_on_the_named_adapter() {
-    let default_name = device_with(AdapterSelection::Default).adapter_name();
+    let default_name = device_on(AdapterSelection::Default).adapter_name();
     let names: Vec<String> =
         pollster::block_on(instance().enumerate_adapters(wgpu::Backends::PRIMARY))
             .iter()
@@ -69,7 +75,7 @@ fn name_selection_creates_a_device_on_the_named_adapter() {
         .unwrap_or(&default_name)
         .clone();
     println!("slango gpu test selects by name: {name}, default adapter: {default_name}");
-    let device = device_with(AdapterSelection::Name(name.clone()));
+    let device = device_on(AdapterSelection::Name(name.clone()));
     assert_eq!(device.adapter_name(), first_containing(&name));
 }
 
@@ -107,7 +113,7 @@ fn software_selection_creates_a_device_on_a_software_adapter() {
         .filter(|adapter| adapter.adapter_type() == slang_rhi::AdapterType::Software)
         .map(|adapter| adapter.name().to_owned())
         .collect();
-    let device = device_with(AdapterSelection::Software);
+    let device = device_on(AdapterSelection::Software);
     assert_eq!(Some(&device.adapter_name()), software.first());
 }
 
@@ -125,7 +131,7 @@ fn name_selection_creates_a_device_on_the_named_adapter() {
         .expect("an adapter whose name contains the name")
         .clone();
     println!("slango gpu test selects by name: {name}");
-    let device = device_with(AdapterSelection::Name(name));
+    let device = device_on(AdapterSelection::Name(name));
     assert_eq!(device.adapter_name(), first_containing);
 }
 

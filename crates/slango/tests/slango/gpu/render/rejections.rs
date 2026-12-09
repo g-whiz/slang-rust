@@ -7,7 +7,7 @@ use slango::{
 };
 
 use crate::common::{
-    FLAT, GREEN, GREEN_PIXEL, RED, Triangles, device_with, load, read, render_pipeline, shader,
+    FLAT, GREEN, GREEN_PIXEL, RED, Triangles, device_on, load, read, render_pipeline, shader,
     texture,
 };
 
@@ -28,8 +28,8 @@ struct Setup {
 
 impl Setup {
     fn new() -> Self {
-        let device = device_with(AdapterSelection::Default);
-        let other = device_with(AdapterSelection::Default);
+        let device = device_on(AdapterSelection::Default);
+        let other = device_on(AdapterSelection::Default);
         let flat = render_pipeline(&device, FLAT, &RenderPipelineOptions::default());
         let mut options = RenderPipelineOptions::default();
         options.depth_format = Some(TextureFormat::Depth32Float);

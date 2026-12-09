@@ -6,10 +6,6 @@ use crate::layout::{
 
 const SET: &str = "set a plain value";
 
-/// The size in bytes of every scalar that a plain value or a buffer element
-/// holds, a `bool`, `int`, `uint`, or `float` of Slang.
-const SCALAR_SIZE: u64 = 4;
-
 mod sealed {
     use crate::__private::StructField;
     use crate::layout::Scalar;
@@ -516,8 +512,11 @@ pub(crate) fn check(path: &str, ty: &ValueType, plain: &PlainValue) -> Result<()
 /// its scalars into `block`, the bytes of the uniform buffer or immediates
 /// that hold the plain value, at their reflected offsets.
 ///
-/// No byte is written unless the value matches and every scalar falls
-/// inside both the reflected size of the plain value and `block`.
+/// Each scalar takes the reflected size of the scalars of the plain value: 4
+/// bytes, little-endian, or 1 byte, 0 or 1, for a `bool` that the target lays
+/// out in one byte. No byte is written unless the value matches and every
+/// scalar falls inside both the reflected size of the plain value and
+/// `block`.
 pub(crate) fn write(
     path: &str,
     value: &Marshalled,
@@ -525,11 +524,12 @@ pub(crate) fn write(
     block: &mut [u8],
 ) -> Result<()> {
     check(path, &value.ty, plain)?;
+    let width = plain.scalar_size;
     let mut offsets = Vec::with_capacity(value.scalars.len());
-    let fits = scalar_offsets(&plain.shape, 0, &mut offsets).is_some()
+    let fits = scalar_offsets(&plain.shape, 0, width, &mut offsets).is_some()
         && offsets.iter().all(|offset| {
             offset
-                .checked_add(SCALAR_SIZE)
+                .checked_add(width)
                 .is_some_and(|end| end <= plain.size)
         });
     if !fits {
@@ -539,14 +539,15 @@ pub(crate) fn write(
         .iter()
         .map(|offset| {
             let start = usize::try_from(plain.offset.checked_add(*offset)?).ok()?;
-            let end = start.checked_add(4)?;
+            let end = start.checked_add(usize::try_from(width).ok()?)?;
             (end <= block.len()).then_some(start..end)
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| outside(path, &format!("its block of {} bytes", block.len())))?;
     for (range, scalar) in ranges.into_iter().zip(&value.scalars) {
-        if let Some(slot) = block.get_mut(range) {
-            slot.copy_from_slice(scalar);
+        let bytes = scalar.get(..range.len());
+        if let (Some(slot), Some(bytes)) = (block.get_mut(range), bytes) {
+            slot.copy_from_slice(bytes);
         }
     }
     Ok(())
@@ -729,8 +730,9 @@ fn shape_matches(shape: &Shape, dims: &[usize]) -> bool {
 }
 
 /// Appends the byte offset of each scalar of a value of `shape` that starts
-/// at `base`, in the order of its indexes, the last index varying fastest,
-/// and returns `None` when an offset overflows.
+/// at `base`, whose scalars take `width` bytes each, in the order of its
+/// indexes, the last index varying fastest, and returns `None` when an offset
+/// overflows.
 ///
 /// A matrix is a sequence of rows, each a vector of its columns, because
 /// the session of a load keeps Slang's default row-major layout, in which
@@ -740,12 +742,12 @@ fn shape_matches(shape: &Shape, dims: &[usize]) -> bool {
 /// rounded up to 8 or 16 bytes in the immediates, and the size of a row in
 /// a scalar layout. The last row is not always padded to the stride, so the
 /// stride cannot be derived from the size of the matrix.
-fn scalar_offsets(shape: &Shape, base: u64, out: &mut Vec<u64>) -> Option<()> {
+fn scalar_offsets(shape: &Shape, base: u64, width: u64, out: &mut Vec<u64>) -> Option<()> {
     match shape {
         Shape::Scalar => out.push(base),
         Shape::Vector { length } => {
             for index in 0..u64::from(*length) {
-                out.push(base.checked_add(index.checked_mul(SCALAR_SIZE)?)?);
+                out.push(base.checked_add(index.checked_mul(width)?)?);
             }
         }
         Shape::Matrix {
@@ -756,7 +758,7 @@ fn scalar_offsets(shape: &Shape, base: u64, out: &mut Vec<u64>) -> Option<()> {
             for row in 0..u64::from(*rows) {
                 let row_base = base.checked_add(row.checked_mul(*row_stride)?)?;
                 for column in 0..u64::from(*columns) {
-                    out.push(row_base.checked_add(column.checked_mul(SCALAR_SIZE)?)?);
+                    out.push(row_base.checked_add(column.checked_mul(width)?)?);
                 }
             }
         }
@@ -767,7 +769,7 @@ fn scalar_offsets(shape: &Shape, base: u64, out: &mut Vec<u64>) -> Option<()> {
         } => {
             for index in 0..*length {
                 let element_base = base.checked_add(index.checked_mul(*stride)?)?;
-                scalar_offsets(element, element_base, out)?;
+                scalar_offsets(element, element_base, width, out)?;
             }
         }
     }

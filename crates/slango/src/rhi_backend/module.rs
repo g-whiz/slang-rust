@@ -2,7 +2,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use slang_compiler::{Component, EntryPoint};
-use slang_rhi::{CompileSession, DeviceType};
+use slang_rhi::CompileSession;
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
@@ -10,10 +10,11 @@ use super::kernel::Kernel;
 use super::render::no_semantic_problem;
 use super::varying::{self, LoadSource};
 use crate::__private::EmbeddedSource;
+use crate::device::DeviceType;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
-    self, CompiledRayTracing, KernelLayout, Place, RayTracingEntry, RayTracingStage, Rejection,
-    RenderStage, Semantic, Source,
+    self, CompiledRayTracing, CompiledRender, KernelLayout, Place, RayTracingEntry,
+    RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource,
 };
 use crate::module::{Loaded, RejectedKernel};
 
@@ -161,13 +162,18 @@ impl Module {
             .link()
             .map_err(Error::compile)?
             .into_value();
+        let device_type = device.device_type();
         let mut facts = Vec::new();
         let mut walked = Vec::new();
         let (kernels, mut records) = layout::walk_program(
             &program,
             target,
+            usage_source(device_type),
             |at, snapshot, places| Ok((at.index, snapshot, places)),
             |at, name, stage| {
+                if let Err(error) = device.check_rendering(LOAD) {
+                    return without_rendering(name, stage, &error);
+                }
                 let (record, places, semantics) =
                     layout::render_entry(at, name, stage, Some(no_semantic_problem), |_, _| {
                         Ok(Vec::new())
@@ -177,9 +183,9 @@ impl Module {
                 }
                 record
             },
-            Some(&mut walked),
+            has_ray_tracing(device_type).then_some(&mut walked),
         )?;
-        if device.info().device_type() == DeviceType::D3d12 {
+        if device.info().device_type() == slang_rhi::DeviceType::D3d12 {
             varying::use_spirv_usage(device.global_session(), "__D3D12__", load, &mut records);
         }
         let render = facts
@@ -266,6 +272,50 @@ impl Module {
 
     pub(super) fn compile_session(&self) -> &CompileSession {
         &self.objects.session
+    }
+}
+
+/// Returns where the load on a device of `device_type` reads the usage of
+/// each binding: from the metadata of Slang on the graphics API of the
+/// platform, and nowhere on CUDA and the CPU, whose targets PTX and
+/// host-callable report every binding as unused in their metadata.
+fn usage_source(device_type: DeviceType) -> UsageSource {
+    match device_type {
+        DeviceType::Platform => UsageSource::Metadata,
+        #[cfg(feature = "cuda")]
+        DeviceType::Cuda => UsageSource::AllUsed,
+        #[cfg(feature = "cpu")]
+        DeviceType::Cpu => UsageSource::AllUsed,
+    }
+}
+
+/// Returns whether a device of `device_type` may run ray tracing pipelines,
+/// so that its load records the entry points of ray tracing stages. The CPU
+/// has none, so its load skips them, as the backend wgpu does.
+fn has_ray_tracing(device_type: DeviceType) -> bool {
+    match device_type {
+        DeviceType::Platform => true,
+        #[cfg(feature = "cuda")]
+        DeviceType::Cuda => true,
+        #[cfg(feature = "cpu")]
+        DeviceType::Cpu => false,
+    }
+}
+
+/// Returns the record of the vertex or fragment entry point `name` of the
+/// stage `stage` on a device without render pipelines, which holds the
+/// rejection of `error` and for which the load generates no code, because
+/// its code generation fails on the targets of such devices.
+fn without_rendering(name: String, stage: RenderStage, error: &Error) -> CompiledRender {
+    let rejection = Rejection {
+        kind: error.kind(),
+        detail: error.detail().unwrap_or_default().to_owned(),
+        source: None,
+    };
+    CompiledRender {
+        name,
+        stage,
+        usable: Err(rejection),
     }
 }
 

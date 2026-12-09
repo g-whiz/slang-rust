@@ -2,7 +2,7 @@ use std::fmt::Debug;
 
 use slango::{AdapterSelection, Buffer, Device, Element};
 
-use crate::common::{device_with, kernel, load, shader};
+use crate::common::{device_on, kernel, load, shader};
 
 mod elements;
 mod entry_point;
@@ -11,7 +11,7 @@ mod structures;
 mod validation;
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 #[test]

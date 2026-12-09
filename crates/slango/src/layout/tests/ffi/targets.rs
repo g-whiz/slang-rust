@@ -5,7 +5,9 @@ use slang_compiler::{
     Target, TargetFormat, TargetIndex, Toggle,
 };
 
-use super::super::super::{Binding, KernelLayout, Resource, Usage, render_entry, walk_program};
+use super::super::super::{
+    Binding, KernelLayout, Resource, Scalar, Usage, UsageSource, render_entry, walk_program,
+};
 use super::{kernels, render, render_bindings};
 use crate::ErrorKind;
 
@@ -82,6 +84,24 @@ fn walk_in(target: Target, source: &str) -> Vec<KernelLayout> {
     let (kernels, _) = walk_program(
         &program,
         target,
+        UsageSource::Metadata,
+        |_, layout, _| Ok(layout),
+        |_, _, _| (),
+        None,
+    )
+    .expect("the walk of every kernel");
+    kernels
+}
+
+/// Compiles `source` for `target` as [`walk_in`] does and walks its kernels
+/// without the metadata, so that every binding is used and no code is
+/// generated, as a load on a device of CUDA or of the CPU walks them.
+fn walk_used_in(target: Target, source: &str) -> Vec<KernelLayout> {
+    let (program, target) = link_in(target, source, Some(MatrixLayout::RowMajor));
+    let (kernels, _) = walk_program(
+        &program,
+        target,
+        UsageSource::AllUsed,
         |_, layout, _| Ok(layout),
         |_, _, _| (),
         None,
@@ -144,6 +164,98 @@ fn shape_of(kernels: &[KernelLayout]) -> Vec<String> {
 fn the_scalar_layout_of_spirv_packs_structures_and_matrix_rows() {
     let walked = walk_in(scalar_spirv(), EVERY_KIND);
     insta::assert_snapshot!("targets_scalar_spirv", render(&walked));
+}
+
+#[test]
+fn ptx_and_host_callable_lay_out_every_kind_with_every_binding_used() {
+    for (name, target) in [
+        ("targets_ptx", TargetFormat::Ptx),
+        ("targets_host_callable", TargetFormat::HostCallable),
+    ] {
+        let walked = walk_used_in(Target::new(target), EVERY_KIND);
+        assert!(
+            walked[0]
+                .bindings
+                .iter()
+                .all(|binding| binding.usage == Usage::Used),
+            "{name}"
+        );
+        insta::assert_snapshot!(name, render(&walked));
+    }
+}
+
+/// A kernel with a `bool`, a vector, an array, and a matrix of `bool` in a
+/// constant buffer, a vector of `bool` among the global uniforms, and a
+/// `bool` among the parameters of its entry point.
+const BOOLS: &str = r#"
+struct Flags { float gain; bool on; bool3 mask; bool bits[2]; bool2x2 grid; };
+
+ConstantBuffer<Flags> flags;
+uniform bool2 pair;
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run(uint3 id : SV_DispatchThreadID, uniform bool flip)
+{
+    results[0] = flags.on && flags.mask.y && pair.x && flip ? flags.gain : 0.0;
+    results[1] = flags.bits[1] && flags.grid[1][0] ? 1.0 : 0.0;
+}
+"#;
+
+/// Returns the path, the size of the whole value, and the size of each
+/// scalar of every plain value of `kernels` that is a `bool`, in the order of
+/// their paths.
+fn bools(kernels: &[KernelLayout]) -> Vec<(String, u64, u64)> {
+    let mut found = Vec::new();
+    for kernel in kernels {
+        let blocks = kernel
+            .bindings
+            .iter()
+            .filter_map(|binding| match &binding.resource {
+                Resource::UniformBuffer(block) => Some(block),
+                _ => None,
+            })
+            .chain(kernel.immediates.as_ref());
+        for block in blocks {
+            for value in &block.values {
+                if value.scalar == Scalar::Bool {
+                    found.push((value.path.clone(), value.size, value.scalar_size));
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_bool_takes_one_byte_on_ptx_and_host_callable_and_four_on_spirv() {
+    for target in [TargetFormat::Ptx, TargetFormat::HostCallable] {
+        assert_eq!(
+            bools(&walk_used_in(Target::new(target), BOOLS)),
+            [
+                ("flags.bits".to_owned(), 2, 1),
+                ("flags.grid".to_owned(), 4, 1),
+                ("flags.mask".to_owned(), 3, 1),
+                ("flags.on".to_owned(), 1, 1),
+                ("flip".to_owned(), 1, 1),
+                ("pair".to_owned(), 2, 1),
+            ],
+            "{target:?}"
+        );
+    }
+    assert_eq!(
+        bools(&walk_in(scalar_spirv(), BOOLS)),
+        [
+            ("flags.bits".to_owned(), 8, 4),
+            ("flags.grid".to_owned(), 16, 4),
+            ("flags.mask".to_owned(), 12, 4),
+            ("flags.on".to_owned(), 4, 4),
+            ("flip".to_owned(), 4, 4),
+            ("pair".to_owned(), 8, 4),
+        ]
+    );
 }
 
 /// A kernel that traces ray queries against acceleration structures among
@@ -264,6 +376,7 @@ fn render_bindings_in(target: Target, source: &str) -> Vec<(String, Vec<Placed>)
     let (_, records) = walk_program(
         &program,
         target,
+        UsageSource::Metadata,
         |_, layout, _| Ok(layout),
         |at, name, stage| render_entry(at, name, stage, None, |_, _| Ok(Vec::new())),
         None,
@@ -425,6 +538,7 @@ fn an_entry_point_of_a_ray_tracing_stage_records_its_global_bindings_and_skips_w
     let (kernels, records) = walk_program(
         &program,
         target,
+        UsageSource::Metadata,
         |_, layout, _| Ok(layout),
         |_, _, _| (),
         Some(&mut walked),
@@ -458,6 +572,7 @@ fn rejection_of_ray_generation(source: &str) -> (ErrorKind, String) {
     walk_program(
         &program,
         target,
+        UsageSource::Metadata,
         |_, layout, _| Ok(layout),
         |_, _, _| (),
         Some(&mut walked),
@@ -551,6 +666,7 @@ void shade(inout Payload payload, in BuiltInTriangleIntersectionAttributes attri
     walk_program(
         &program,
         target,
+        UsageSource::Metadata,
         |_, layout, _| Ok(layout),
         |_, _, _| (),
         Some(&mut walked),

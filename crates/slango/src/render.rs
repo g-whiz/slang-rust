@@ -77,6 +77,7 @@ impl RenderPipeline {
     ) -> Result<Self> {
         let names = Names { vertex, fragment };
         let (vertex_record, fragment_record) = select(records, names)?;
+        device.backend().check_rendering(CREATE)?;
         let keys =
             backend::RenderPipeline::binding_keys(module, vertex_record, fragment_record, names)?;
         let (snapshot, keys) = snapshot(vertex_record, fragment_record, keys, names, options)?;

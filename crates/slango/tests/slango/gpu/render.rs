@@ -6,7 +6,7 @@ use slango::{
     RenderPipelineOptions, TextureFormat,
 };
 
-use crate::common::{device_with, load, shader};
+use crate::common::{device_on, load, shader};
 
 mod conventions;
 mod draw;
@@ -17,7 +17,7 @@ mod streams;
 mod uniforms;
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 fn options_with(

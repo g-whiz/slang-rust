@@ -318,6 +318,18 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   `vendored`. It builds Slang and slang-rhi from source, and the build
 //!   stops on every other target. [Choosing a backend](#choosing-a-backend)
 //!   says what else follows from it.
+//! - `cuda`, off by default: implies `rhi` and adds `DeviceType::Cuda`,
+//!   which runs kernels through CUDA on an NVIDIA GPU.
+//! - `optix`, off by default: implies `cuda`, adds the field
+//!   `DeviceOptions::optix_include_dir`, and runs ray tracing pipelines
+//!   through OptiX on a device of the type `DeviceType::Cuda`. A program
+//!   built with it holds code compiled from the OptiX headers of NVIDIA and
+//!   takes on the terms of their licence, which the section "The OptiX
+//!   headers" of the [crate documentation of
+//!   slang-rhi-sys](https://g-whiz.github.io/slang-rust/slang_rhi_sys/#the-optix-headers)
+//!   states.
+//! - `cpu`, off by default: implies `rhi` and adds `DeviceType::Cpu`,
+//!   which runs kernels on the central processing unit.
 //! - `vendored`, off by default: enables the feature `vendored` of
 //!   slang-compiler, so that a program that depends on this crate alone
 //!   links a Slang built from source statically, in place of the Slang shared
@@ -346,6 +358,11 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! runs on Vulkan, and on Windows on x86-64 with the Microsoft toolchain,
 //! where it runs on Direct3D 12. On every other target, macOS included, the
 //! build stops with an error.
+//!
+//! With the features `cuda` and `cpu`, which imply `rhi`, a program also
+//! opens a device on CUDA or on the central processing unit by setting
+//! [`DeviceOptions::device_type`]. [`DeviceType`] states what each device
+//! type needs at run time and what it does not offer.
 //!
 //! A program on Windows that loads a module needs `dxcompiler.dll`, the
 //! DirectX Shader Compiler, on its `PATH` or beside its executable at run
@@ -726,7 +743,7 @@ pub use call::Call;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use device::{AdapterSelection, Device, DeviceOptions};
+pub use device::{AdapterSelection, Device, DeviceOptions, DeviceType};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

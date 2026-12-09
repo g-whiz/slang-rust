@@ -20,6 +20,7 @@ fn plain(path: &str, offset: u64, size: u64, scalar: Scalar, shape: Shape) -> Pl
         offset,
         size,
         scalar,
+        scalar_size: 4,
         shape,
     }
 }

@@ -4,10 +4,10 @@ use slango::__private::{
 };
 use slango::{AdapterSelection, Buffer, Device, ErrorKind, Module};
 
-use crate::common::{device_with, shader};
+use crate::common::{device_on, shader};
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 /// Loads what generated code embeds for a precompiled shader in a build with

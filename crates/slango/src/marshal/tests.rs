@@ -33,6 +33,7 @@ fn plain(path: &str, offset: u64, size: u64, scalar: Scalar, shape: Shape) -> Pl
         offset,
         size,
         scalar,
+        scalar_size: 4,
         shape,
     }
 }
@@ -445,6 +446,57 @@ fn write_puts_a_bool_as_a_four_byte_one() {
         written(&true, &enabled, 112),
         expected(112, &[(104, [1, 0, 0, 0])])
     );
+}
+
+/// A plain value of `bool` whose scalars take one byte each, as on PTX and
+/// host-callable.
+fn one_byte_bool(path: &str, offset: u64, size: u64, shape: Shape) -> PlainValue {
+    PlainValue {
+        scalar_size: 1,
+        ..plain(path, offset, size, Scalar::Bool, shape)
+    }
+}
+
+#[test]
+fn write_puts_a_one_byte_bool_in_its_byte_and_leaves_its_neighbours() {
+    let on = one_byte_bool("on", 5, 1, Shape::Scalar);
+    let mut block = vec![0xaa; 8];
+    write("on", &marshal(&true), &on, &mut block).expect("the value is written");
+    assert_eq!(block, [0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 1, 0xaa, 0xaa]);
+    write("on", &marshal(&false), &on, &mut block).expect("the value is written");
+    assert_eq!(block, [0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0, 0xaa, 0xaa]);
+}
+
+#[test]
+fn write_puts_a_vector_and_an_array_of_one_byte_bools_one_byte_apart_at_their_stride() {
+    let mask = one_byte_bool("mask", 1, 3, vector(3));
+    let mut block = vec![0xaa; 5];
+    write("mask", &marshal(&[true, false, true]), &mask, &mut block)
+        .expect("the vector is written");
+    assert_eq!(block, [0xaa, 1, 0, 1, 0xaa]);
+    let flags = one_byte_bool("flags", 0, 6, array(2, 4, vector(2)));
+    let mut block = vec![0xaa; 6];
+    write(
+        "flags",
+        &marshal(&[[true, true], [false, true]]),
+        &flags,
+        &mut block,
+    )
+    .expect("the array is written");
+    assert_eq!(block, [1, 1, 0xaa, 0xaa, 0, 1]);
+}
+
+#[test]
+fn write_rejects_a_one_byte_bool_past_its_reflected_size_and_writes_no_byte() {
+    let short = one_byte_bool("short", 0, 2, vector(3));
+    let mut block = vec![0xaa; 4];
+    let error = write("short", &marshal(&[true; 3]), &short, &mut block)
+        .expect_err("the third bool lies past the reflected size");
+    assert_eq!(
+        error.to_string(),
+        "cannot set a plain value: the reflected layout of the parameter `short` places a scalar outside its 2 bytes"
+    );
+    assert_eq!(block, vec![0xaa; 4]);
 }
 
 #[test]

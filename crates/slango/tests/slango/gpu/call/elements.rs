@@ -1,6 +1,6 @@
 use slango::{AdapterSelection, Buffer, Device, Element, ErrorKind, Module};
 
-use crate::common::{device_with, load};
+use crate::common::{device_on, load};
 
 const ELEMENTS: &str = r#"
 StructuredBuffer<float> floats;
@@ -62,7 +62,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> slango::Result<Self> {
-        let device = device_with(AdapterSelection::Default);
+        let device = device_on(AdapterSelection::Default);
         let module = load(&device, ELEMENTS);
         let output = Buffer::from_slice(&device, &[SENTINEL])?;
         Ok(Self {

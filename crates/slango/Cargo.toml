@@ -13,7 +13,10 @@ repository.workspace = true
 readme = "README.md"
 
 [features]
+cpu = ["rhi", "slang-rhi/cpu"]
+cuda = ["rhi", "slang-rhi/cuda"]
 default = ["wgpu"]
+optix = ["cuda", "slang-rhi/optix"]
 rhi = ["dep:slang-rhi", "vendored"]
 vendored = ["slang-compiler/vendored"]
 wgpu = ["dep:wgpu", "dep:pollster"]

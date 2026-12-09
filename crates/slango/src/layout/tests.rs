@@ -3,7 +3,7 @@ use slang_compiler::reflection::ScalarType;
 use super::{
     Attribute, Binding, CompiledRender, KernelLayout, LOAD, Offsets, Position, Registers,
     Rejection, RenderLayout, RenderStage, Resource, Role, Scalar, Usage, attribute_type,
-    render_record, used_acceleration_structure,
+    render_record, used_acceleration_structure, written_bool_size,
 };
 use crate::error::{Error, ErrorKind};
 
@@ -292,4 +292,13 @@ fn only_a_used_acceleration_structure_is_found() {
     ];
     assert_eq!(used_acceleration_structure(&bindings), Some("scene"));
     assert_eq!(used_acceleration_structure(&bindings[..2]), None);
+}
+
+#[test]
+fn only_a_bool_of_one_or_four_bytes_is_written() {
+    let sizes = [0, 1, 2, 4, 8].map(|size| (size, written_bool_size(size)));
+    assert_eq!(
+        sizes,
+        [(0, None), (1, Some(1)), (2, None), (4, Some(4)), (8, None)]
+    );
 }

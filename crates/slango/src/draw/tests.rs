@@ -84,6 +84,7 @@ fn snapshot(depth_format: Option<TextureFormat>) -> PipelineSnapshot {
                             offset: 0,
                             size: 64,
                             scalar: Scalar::Float32,
+                            scalar_size: 4,
                             shape: Shape::Matrix {
                                 rows: 4,
                                 columns: 4,
@@ -95,6 +96,7 @@ fn snapshot(depth_format: Option<TextureFormat>) -> PipelineSnapshot {
                             offset: 64,
                             size: 16,
                             scalar: Scalar::Float32,
+                            scalar_size: 4,
                             shape: Shape::Vector { length: 4 },
                         },
                     ],

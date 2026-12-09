@@ -3,14 +3,14 @@ use slango::{
 };
 
 use crate::common::{
-    BLUE, BLUE_PIXEL, FLAT, GREEN, GREEN_PIXEL, RED, RED_PIXEL, Triangles, device_with, load,
+    BLUE, BLUE_PIXEL, FLAT, GREEN, GREEN_PIXEL, RED, RED_PIXEL, Triangles, device_on, load,
     pixel_at,
 };
 
 const SIZE: u32 = 16;
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 fn target(device: &Device) -> slango::Result<Texture> {

@@ -8,7 +8,7 @@ use slango::{
 };
 
 use crate::common::{
-    FLAT, GREEN, GREEN_PIXEL, RED_PIXEL, Triangles, buffer, device_with, load, pixel_at, read,
+    FLAT, GREEN, GREEN_PIXEL, RED_PIXEL, Triangles, buffer, device_on, load, pixel_at, read,
     render_pipeline, texture,
 };
 
@@ -16,7 +16,7 @@ const SIZE: u32 = 4;
 const BLACK_PIXEL: [u8; 4] = [0, 0, 0, 255];
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 /// A module whose vertex entry point declares the attribute `input.unused`

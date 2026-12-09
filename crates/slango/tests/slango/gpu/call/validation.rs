@@ -3,7 +3,7 @@ use std::error::Error as _;
 use slango::{AdapterSelection, Buffer, Call, Device, ErrorKind, Kernel};
 
 use super::OFFSET;
-use crate::common::{device_with, kernel};
+use crate::common::{device_on, kernel};
 
 const SENTINEL: [f32; 4] = [7.0; 4];
 
@@ -15,7 +15,7 @@ struct Fixture {
 }
 
 fn fixture() -> slango::Result<Fixture> {
-    let device = device_with(AdapterSelection::Default);
+    let device = device_on(AdapterSelection::Default);
     let kernel = kernel(&device, OFFSET, "offset");
     let input = Buffer::from_slice(&device, &[1.0_f32, 2.0, 3.0, 4.0])?;
     let output = Buffer::from_slice(&device, &SENTINEL)?;
@@ -159,7 +159,7 @@ fn a_value_given_for_a_buffer_is_rejected() -> slango::Result<()> {
 #[test]
 fn a_buffer_of_another_device_is_rejected() -> slango::Result<()> {
     let fixture = fixture()?;
-    let other = device_with(AdapterSelection::Default);
+    let other = device_on(AdapterSelection::Default);
     let foreign = Buffer::from_slice(&other, &[1.0_f32; 4])?;
     let mut call = fixture.call_without("input");
     call.bind("input", &foreign);
@@ -248,7 +248,7 @@ fn a_clone_of_the_output_bound_as_the_input_is_rejected_as_the_same_buffer() -> 
 
 #[test]
 fn one_buffer_bound_to_two_read_write_parameters_is_written_through_both() -> slango::Result<()> {
-    let device = device_with(AdapterSelection::Default);
+    let device = device_on(AdapterSelection::Default);
     let kernel = kernel(
         &device,
         r#"

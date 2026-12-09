@@ -223,6 +223,8 @@ impl Module {
     ///   points together or create the pipeline from them, such as on
     ///   Direct3D 12 for entry points that use both a `ConstantBuffer` and a
     ///   global `uniform`, which a defect of slang-rhi makes fail.
+    /// - [`ErrorKind::Unsupported`] on a device of the type `DeviceType::Cuda`
+    ///   or `DeviceType::Cpu`, which has no render pipelines.
     pub fn render_pipeline(
         &self,
         vertex: &str,

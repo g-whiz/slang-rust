@@ -12,16 +12,19 @@ pub(crate) const BACKEND: &str = "wgpu";
 #[cfg(feature = "rhi")]
 pub(crate) const BACKEND: &str = "rhi";
 
-/// Creates a device of the backend of the build on the selected adapter and
-/// prints the backend and the adapter, which the output of a failed test then
+/// Creates a device of the backend of the build with the options that
+/// `configure` sets on the default options, and prints the backend, the
+/// device type, and the adapter, which the output of a failed test then
 /// shows.
-pub(crate) fn device_with(adapter: AdapterSelection) -> Device {
+pub(crate) fn device_with(configure: impl FnOnce(&mut DeviceOptions)) -> Device {
     let mut options = DeviceOptions::default();
-    options.adapter = adapter;
-    let device = Device::new(&options)
-        .unwrap_or_else(|error| panic!("a device of the backend {BACKEND}: {error:?}"));
+    configure(&mut options);
+    let device_type = options.device_type;
+    let device = Device::new(&options).unwrap_or_else(|error| {
+        panic!("a device of the backend {BACKEND} and the type {device_type:?}: {error:?}")
+    });
     println!(
-        "slango gpu test backend: {BACKEND}, adapter: {}",
+        "slango gpu test backend: {BACKEND}, device type: {device_type:?}, adapter: {}",
         device.adapter_name()
     );
     #[cfg(feature = "wgpu")]
@@ -35,6 +38,23 @@ pub(crate) fn device_with(adapter: AdapterSelection) -> Device {
         );
     }
     device
+}
+
+/// Creates a device of the backend of the build on the selected adapter, as
+/// [`device_with`] does.
+pub(crate) fn device_on(adapter: AdapterSelection) -> Device {
+    device_with(|options| options.adapter = adapter)
+}
+
+/// Prints `line`, the line of a skipped test, or fails the test with it when
+/// the environment variable `require` is `1`.
+#[cfg(feature = "rhi")]
+fn skip_unless_required(require: &str, line: &str) {
+    assert!(
+        std::env::var_os(require).is_none_or(|value| value != "1"),
+        "{line}, and {require} is 1"
+    );
+    println!("{line}");
 }
 
 /// The environment variable that makes a test of ray tracing fail instead of
@@ -79,22 +99,98 @@ impl RayTracingFeature {
 /// the tier does when it finds no adapter or the device does not open.
 #[cfg(feature = "rhi")]
 pub(crate) fn ray_tracing_device(test: &str, needs: &[RayTracingFeature]) -> Option<Device> {
-    let device = device_with(AdapterSelection::Default);
+    with_ray_tracing(test, device_on(AdapterSelection::Default), needs)
+}
+
+/// Returns `device` for the test of ray tracing `test`, or prints the line
+/// of a skip and returns `None` when the device lacks a feature of `needs`,
+/// as [`ray_tracing_device`] does.
+#[cfg(feature = "rhi")]
+pub(crate) fn with_ray_tracing(
+    test: &str,
+    device: Device,
+    needs: &[RayTracingFeature],
+) -> Option<Device> {
     let support = device.ray_tracing_support();
     let Some(missing) = needs.iter().find(|feature| !feature.offered_by(support)) else {
         return Some(device);
     };
-    let line = format!(
-        "slango ray tracing test skipped: {test} needs {}, which {} lacks",
-        missing.name(),
-        device.adapter_name()
+    skip_unless_required(
+        REQUIRE_RAY_TRACING,
+        &format!(
+            "slango ray tracing test skipped: {test} needs {}, which {} lacks",
+            missing.name(),
+            device.adapter_name()
+        ),
     );
-    assert!(
-        std::env::var_os(REQUIRE_RAY_TRACING).is_none_or(|value| value != "1"),
-        "{line}, and {REQUIRE_RAY_TRACING} is 1"
-    );
-    println!("{line}");
     None
+}
+
+/// The environment variable that makes a test of the CUDA device fail
+/// instead of skipping when slang-rhi lists no CUDA adapter.
+#[cfg(feature = "cuda")]
+const REQUIRE_CUDA: &str = "SLANG_RUST_REQUIRE_CUDA";
+
+/// Creates a device of the type `DeviceType::Cuda` on the CUDA adapter that
+/// slang-rhi chooses for the test `test`, or prints the line of a skip and
+/// returns `None` when slang-rhi lists no CUDA adapter.
+///
+/// The test fails instead of skipping when `SLANG_RUST_REQUIRE_CUDA` is `1`,
+/// and it fails when the device does not open.
+#[cfg(feature = "cuda")]
+pub(crate) fn cuda_device(test: &str) -> Option<Device> {
+    cuda_device_with(test, |_| {})
+}
+
+/// Creates a device of the type `DeviceType::Cuda` for the test `test` as
+/// [`cuda_device`] does. It calls `configure` on the options only when
+/// slang-rhi lists a CUDA adapter.
+#[cfg(feature = "cuda")]
+fn cuda_device_with(test: &str, configure: impl FnOnce(&mut DeviceOptions)) -> Option<Device> {
+    let adapters = slang_rhi::adapters(slang_rhi::DeviceType::Cuda)
+        .expect("slang-rhi lists the CUDA adapters");
+    if adapters.is_empty() {
+        skip_unless_required(
+            REQUIRE_CUDA,
+            &format!("slango CUDA test skipped: {test} found no CUDA adapter"),
+        );
+        return None;
+    }
+    Some(device_with(|options| {
+        options.device_type = slango::DeviceType::Cuda;
+        configure(options);
+    }))
+}
+
+/// The environment variable that names the directory of the OptiX headers
+/// of the tests of OptiX, which the recipe `test-rhi` sets.
+#[cfg(feature = "optix")]
+const OPTIX_INCLUDE_DIR: &str = "SLANG_RUST_OPTIX_INCLUDE_DIR";
+
+/// Creates a device of the type `DeviceType::Cuda` with the OptiX headers
+/// that `SLANG_RUST_OPTIX_INCLUDE_DIR` names for the test of OptiX `test`,
+/// as [`cuda_device`] does, and skips it as [`ray_tracing_device`] does when
+/// the device lacks a feature of `needs`.
+///
+/// The test fails when slang-rhi lists a CUDA adapter and
+/// `SLANG_RUST_OPTIX_INCLUDE_DIR` is unset.
+#[cfg(feature = "optix")]
+pub(crate) fn optix_device(test: &str, needs: &[RayTracingFeature]) -> Option<Device> {
+    let device = cuda_device_with(test, |options| {
+        let dir = std::env::var_os(OPTIX_INCLUDE_DIR).unwrap_or_else(|| {
+            panic!(
+                "{OPTIX_INCLUDE_DIR} is not set, so the test has no directory of the OptiX headers"
+            )
+        });
+        options.optix_include_dir = Some(PathBuf::from(dir));
+    })?;
+    with_ray_tracing(test, device, needs)
+}
+
+/// Creates a device of the type `DeviceType::Cpu`, as [`device_with`] does.
+#[cfg(feature = "cpu")]
+pub(crate) fn cpu_device() -> Device {
+    device_with(|options| options.device_type = slango::DeviceType::Cpu)
 }
 
 /// Returns the information of a device of slang-rhi of the platform's
@@ -305,4 +401,166 @@ pub(crate) fn sampler(device: &Device, filter: FilterMode) -> Sampler {
     let mut options = SamplerOptions::default();
     options.filter = filter;
     Sampler::new(device, &options).expect("a sampler")
+}
+
+/// A kernel without a global `uniform`, which a CUDA device cannot run, that
+/// takes a constant buffer with a matrix, an array, and `bool` values, a
+/// parameter block with a value and a buffer, structured buffers, and
+/// `uniform` parameters of its entry point, among them a `bool`.
+#[cfg(any(feature = "cuda", feature = "cpu"))]
+const EVERY_KIND: &str = r#"
+struct Params { float gain; float3x3 rotation; uint flags[3]; bool on; bool off; bool3 mask; };
+struct Block { float weight; RWStructuredBuffer<float> extra; };
+
+StructuredBuffer<float4> inputs;
+RWStructuredBuffer<float> results;
+ConstantBuffer<Params> params;
+ParameterBlock<Block> block;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void every(uint3 id : SV_DispatchThreadID, uniform float bias, uniform int2 offset, uniform bool flip)
+{
+    float3 turned = mul(params.rotation, inputs[0].xyz);
+    results[0] = turned.x;
+    results[1] = turned.y;
+    results[2] = turned.z;
+    results[3] = params.gain + bias;
+    results[4] = float(params.flags[0] + params.flags[1] * 10 + params.flags[2] * 100);
+    results[5] = block.weight + float(offset.x - offset.y);
+    results[6] = (params.on ? 1.0 : 0.0) + (params.off ? 2.0 : 0.0) + (flip ? 4.0 : 0.0);
+    results[7] = (params.mask.x ? 1.0 : 0.0) + (params.mask.y ? 2.0 : 0.0) + (params.mask.z ? 4.0 : 0.0);
+    block.extra[0] = inputs[1].w;
+}
+"#;
+
+/// Calls the kernel of [`EVERY_KIND`] on `device` and checks that each value
+/// and buffer reached it, the `bool` values among them.
+#[cfg(any(feature = "cuda", feature = "cpu"))]
+pub(crate) fn assert_every_kind_of_parameter_reaches_the_kernel(device: &Device) {
+    let kernel = kernel(device, EVERY_KIND, "every");
+    let inputs = Buffer::from_slice(device, &[[1.0_f32, 2.0, 3.0, 0.0], [0.0, 0.0, 0.0, 9.0]])
+        .expect("the inputs");
+    let results = Buffer::<f32>::zeroed(device, 8).expect("the results");
+    let extra = Buffer::<f32>::zeroed(device, 1).expect("the extra buffer");
+    kernel
+        .call()
+        .bind("inputs", &inputs)
+        .bind("results", &results)
+        .set("params.gain", 3.0_f32)
+        .set(
+            "params.rotation",
+            [[0.0_f32, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        )
+        .set("params.flags", [1_u32, 2, 3])
+        .set("params.on", true)
+        .set("params.off", false)
+        .set("params.mask", [true, false, true])
+        .set("block.weight", 7.0_f32)
+        .bind("block.extra", &extra)
+        .set("bias", 0.5_f32)
+        .set("offset", [5_i32, 2])
+        .set("flip", true)
+        .dispatch([1, 1, 1])
+        .expect("the kernel runs");
+    assert_eq!(
+        results.read().expect("the results"),
+        [2.0, 1.0, 3.0, 3.5, 321.0, 10.0, 5.0, 5.0]
+    );
+    assert_eq!(extra.read().expect("the extra buffer"), [9.0]);
+}
+
+/// A kernel that declares a buffer that it does not read.
+#[cfg(any(feature = "cuda", feature = "cpu"))]
+const UNREAD: &str = r#"
+RWStructuredBuffer<float> results;
+RWStructuredBuffer<float> spare;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void fill(uint3 id : SV_DispatchThreadID, uniform float value) { results[0] = value; }
+"#;
+
+/// Checks that the kernel of [`UNREAD`] on `device` needs its unread buffer,
+/// because the load takes every declared parameter as used there, and runs
+/// once the buffer is bound.
+#[cfg(any(feature = "cuda", feature = "cpu"))]
+pub(crate) fn assert_a_kernel_needs_a_parameter_that_it_does_not_read(device: &Device) {
+    let kernel = kernel(device, UNREAD, "fill");
+    let results = Buffer::<f32>::zeroed(device, 1).expect("the results");
+    let spare = Buffer::<f32>::zeroed(device, 1).expect("the spare buffer");
+    let mut call = kernel.call();
+    call.bind("results", &results).set("value", 6.0_f32);
+    let error = call
+        .dispatch([1, 1, 1])
+        .expect_err("the unread buffer is not bound");
+    assert_eq!(
+        (error.kind(), error.to_string()),
+        (
+            slango::ErrorKind::InvalidArgument,
+            "cannot call a kernel: no buffer is bound to the parameter `spare` of the kernel `fill`"
+                .to_owned()
+        )
+    );
+    call.bind("spare", &spare)
+        .dispatch([1, 1, 1])
+        .expect("the kernel runs with every parameter set");
+    assert_eq!(results.read().expect("the results"), [6.0]);
+}
+
+/// A module with a vertex and a fragment entry point, whose user-defined
+/// varying parameters no compute target compiles, beside a kernel.
+#[cfg(any(feature = "cuda", feature = "cpu"))]
+const RENDER_AND_KERNEL: &str = r#"
+struct VOut { float4 position : SV_Position; float3 colour : COLOR0; };
+
+RWStructuredBuffer<float> results;
+
+[shader("vertex")]
+VOut vsMain(float3 position : POSITION, float3 colour : COLOR0)
+{
+    VOut output;
+    output.position = float4(position, 1.0);
+    output.colour = colour;
+    return output;
+}
+
+[shader("fragment")]
+float4 fsMain(VOut input) : SV_Target { return float4(input.colour, 1.0); }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void fill(uint3 id : SV_DispatchThreadID) { results[0] = 4.0; }
+"#;
+
+/// Checks that the module of [`RENDER_AND_KERNEL`] loads on `device`, a
+/// device of the type `name` without render pipelines, that its kernel runs,
+/// and that a render pipeline of its entry points is unsupported.
+#[cfg(any(feature = "cuda", feature = "cpu"))]
+pub(crate) fn assert_a_module_with_render_entry_points_loads_its_kernels(
+    device: &Device,
+    name: &str,
+) {
+    let module = load(device, RENDER_AND_KERNEL);
+    let results = Buffer::<f32>::zeroed(device, 1).expect("the results");
+    module
+        .kernel("fill")
+        .expect("the kernel of the module")
+        .call()
+        .bind("results", &results)
+        .dispatch([1, 1, 1])
+        .expect("the kernel runs");
+    assert_eq!(results.read().expect("the results"), [4.0]);
+    let error = module
+        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
+        .expect_err("the device has no render pipelines");
+    assert_eq!(
+        (error.kind(), error.to_string()),
+        (
+            slango::ErrorKind::Unsupported,
+            format!(
+                "cannot create a render pipeline: for `vsMain` and `fsMain`, a device of the type {name} offers no render pipelines"
+            )
+        )
+    );
 }

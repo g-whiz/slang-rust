@@ -2,8 +2,8 @@ use crate::__private::ENCODING_VERSION;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
     Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
-    FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource, Scalar,
-    Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
+    FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
+    SCALAR_SIZE, Scalar, Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
 };
 
 /// The bytes with which every encoded snapshot starts, before its version.
@@ -18,6 +18,11 @@ const MAX_DEPTH: u32 = 256;
 /// above the bind groups that any wgpu device allows, so that a load of any
 /// decoded input creates a bounded number of bind group layouts.
 const MAX_SET: u32 = 255;
+
+/// The code of the scalar type of a plain value that is a `bool` of one
+/// byte, beside the codes 0 to 3 of the scalar types, whose scalars take 4
+/// bytes.
+const ONE_BYTE_BOOL: u8 = 4;
 
 const ENCODE: &str = "encode a layout snapshot";
 const DECODE: &str = "load a precompiled module";
@@ -310,12 +315,13 @@ impl Writer {
                 offset,
                 size,
                 scalar,
+                scalar_size,
                 shape,
             } = value;
             writer.str(path);
             writer.u64(*offset);
             writer.u64(*size);
-            writer.scalar(*scalar);
+            writer.plain_scalar(*scalar, *scalar_size);
             writer.shape(shape, 0);
         });
     }
@@ -351,6 +357,17 @@ impl Writer {
                 self.u64(*stride);
                 self.shape(element, depth.saturating_add(1));
             }
+        }
+    }
+
+    /// Writes the scalar type of a plain value with the size of its scalars,
+    /// which is 4 bytes but for a `bool` of 1 byte, which takes a code of its
+    /// own.
+    fn plain_scalar(&mut self, scalar: Scalar, scalar_size: u64) {
+        if scalar == Scalar::Bool && scalar_size == 1 {
+            self.u8(ONE_BYTE_BOOL);
+        } else {
+            self.scalar(scalar);
         }
     }
 
@@ -605,11 +622,16 @@ impl<'a> Reader<'a> {
     fn block(&mut self) -> Option<UniformBlock> {
         let size = self.u64()?;
         let values = self.list(|reader| {
+            let path = reader.string()?;
+            let offset = reader.u64()?;
+            let size = reader.u64()?;
+            let (scalar, scalar_size) = reader.plain_scalar()?;
             Some(PlainValue {
-                path: reader.string()?,
-                offset: reader.u64()?,
-                size: reader.u64()?,
-                scalar: reader.scalar()?,
+                path,
+                offset,
+                size,
+                scalar,
+                scalar_size,
                 shape: reader.shape(0)?,
             })
         })?;
@@ -639,14 +661,18 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Reads the scalar type of a plain value with the size of its scalars,
+    /// as [`Writer::plain_scalar`] writes them.
+    fn plain_scalar(&mut self) -> Option<(Scalar, u64)> {
+        let code = self.u8()?;
+        if code == ONE_BYTE_BOOL {
+            return Some((Scalar::Bool, 1));
+        }
+        Some((scalar_of(code)?, SCALAR_SIZE))
+    }
+
     fn scalar(&mut self) -> Option<Scalar> {
-        Some(match self.u8()? {
-            0 => Scalar::Bool,
-            1 => Scalar::Int32,
-            2 => Scalar::Uint32,
-            3 => Scalar::Float32,
-            _ => return None,
-        })
+        scalar_of(self.u8()?)
     }
 
     fn usage(&mut self) -> Option<Usage> {
@@ -669,6 +695,17 @@ fn kind_of_tag(tag: u8) -> Option<ErrorKind> {
         6 => ErrorKind::InvalidArgument,
         7 => ErrorKind::Backend,
         8 => ErrorKind::Unsupported,
+        _ => return None,
+    })
+}
+
+/// Returns the scalar type of the code `code` of a scalar type.
+fn scalar_of(code: u8) -> Option<Scalar> {
+    Some(match code {
+        0 => Scalar::Bool,
+        1 => Scalar::Int32,
+        2 => Scalar::Uint32,
+        3 => Scalar::Float32,
         _ => return None,
     })
 }

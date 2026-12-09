@@ -2,21 +2,32 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use slang_compiler::GlobalSession;
-use slang_rhi::{Adapter, AdapterType, BufferDesc, BufferUsage, DeviceInfo, DeviceType, Queue};
+use slang_rhi::{Adapter, AdapterType, BufferDesc, BufferUsage, DeviceInfo, Queue};
 
 use super::error::{Call, from_rhi};
-use crate::device::{AdapterSelection, DeviceOptions};
+use crate::device::{AdapterSelection, DeviceOptions, DeviceType};
 use crate::error::{Error, ErrorKind, Result};
 
 const FIND_ADAPTER: &str = "find a GPU adapter";
 const REQUEST: &str = "request a device";
 
-/// The graphics API of the devices of the platform, whose adapters
-/// [`AdapterSelection::Software`] and [`AdapterSelection::Name`] search.
+/// The graphics API of the devices of the platform.
 #[cfg(target_os = "windows")]
-const DEVICE_TYPE: DeviceType = DeviceType::D3d12;
+const PLATFORM: slang_rhi::DeviceType = slang_rhi::DeviceType::D3d12;
 #[cfg(not(target_os = "windows"))]
-const DEVICE_TYPE: DeviceType = DeviceType::Vulkan;
+const PLATFORM: slang_rhi::DeviceType = slang_rhi::DeviceType::Vulkan;
+
+/// Returns the device type of slang-rhi of `device_type`, whose adapters
+/// [`AdapterSelection::Software`] and [`AdapterSelection::Name`] search.
+fn rhi_device_type(device_type: DeviceType) -> slang_rhi::DeviceType {
+    match device_type {
+        DeviceType::Platform => PLATFORM,
+        #[cfg(feature = "cuda")]
+        DeviceType::Cuda => slang_rhi::DeviceType::Cuda,
+        #[cfg(feature = "cpu")]
+        DeviceType::Cpu => slang_rhi::DeviceType::Cpu,
+    }
+}
 
 /// The device of slang-rhi of a [`crate::Device`], with its queue and the
 /// global session of Slang with which it compiles.
@@ -26,6 +37,7 @@ pub(crate) struct Device {
 }
 
 struct Shared {
+    device_type: DeviceType,
     queue: Queue,
     device: slang_rhi::Device,
     /// The buffer of zeros that feeds the vertex attributes that a vertex
@@ -41,16 +53,21 @@ const ZEROS_SIZE: u64 = 16;
 
 impl Device {
     pub(crate) fn new(options: &DeviceOptions) -> Result<Self> {
-        let adapter = select_adapter(&options.adapter)?;
+        let device_type = rhi_device_type(options.device_type);
+        let adapter = select_adapter(&options.adapter, device_type)?;
         let global_session = GlobalSession::new().map_err(|error| {
             Error::new(ErrorKind::DeviceRequest, REQUEST)
                 .with_detail("Slang cannot create a global session".to_owned())
                 .with_source(error)
         })?;
         let mut rhi_options = slang_rhi::DeviceOptions::new(global_session.clone());
-        rhi_options.device_type(DEVICE_TYPE);
+        rhi_options.device_type(device_type);
         if let Some(adapter) = &adapter {
             rhi_options.adapter(adapter);
+        }
+        #[cfg(feature = "optix")]
+        if let Some(dir) = &options.optix_include_dir {
+            rhi_options.optix_include_dir(dir);
         }
         let device = slang_rhi::Device::new(&rhi_options)
             .map_err(|error| from_rhi(REQUEST, Call::NewDevice, error))?;
@@ -59,6 +76,7 @@ impl Device {
             .map_err(|error| from_rhi(REQUEST, Call::NewDevice, error))?;
         Ok(Self {
             shared: Rc::new(Shared {
+                device_type: options.device_type,
                 queue,
                 device,
                 zeros: RefCell::new(None),
@@ -72,21 +90,52 @@ impl Device {
     }
 
     /// Returns the size in bytes of the largest buffer that the device
-    /// allows, which is the size that slang-rhi assumes.
+    /// allows, which is the size that slang-rhi assumes, or the largest size
+    /// when slang-rhi reports 0, which stands for a limit that the device
+    /// does not report, so that no check refuses a size against it.
     pub(crate) fn max_buffer_size(&self) -> u64 {
-        self.info().max_buffer_size()
+        match self.info().max_buffer_size() {
+            0 => u64::MAX,
+            limit => limit,
+        }
     }
 
     /// Returns the largest width or height of a two-dimensional texture that
-    /// the device allows.
+    /// the device allows, or the largest number when the device reports
+    /// none.
     pub(crate) fn max_texture_dimension(&self) -> u32 {
-        self.info().max_texture_dimension_2d()
+        match self.info().max_texture_dimension_2d() {
+            0 => u32::MAX,
+            limit => limit,
+        }
     }
 
     /// Returns the largest number of thread groups of one dispatch along
-    /// each axis that the device allows.
+    /// each axis that the device allows, or the largest number along an axis
+    /// for which the device reports none.
     pub(crate) fn max_workgroups(&self) -> [u32; 3] {
-        self.info().max_compute_dispatch_thread_groups()
+        self.info()
+            .max_compute_dispatch_thread_groups()
+            .map(|limit| if limit == 0 { u32::MAX } else { limit })
+    }
+
+    /// Fails with [`ErrorKind::Unsupported`] before any call into slang-rhi
+    /// when the device type of the device has no render pipelines, which are
+    /// what `operation` creates.
+    pub(crate) fn check_rendering(&self, operation: &'static str) -> Result<()> {
+        refuse(self.shared.device_type, Offer::Rendering, operation)
+    }
+
+    /// Fails with [`ErrorKind::Unsupported`] before any call into slang-rhi
+    /// when the device type of the device has no textures and samplers, one
+    /// of which `operation` creates.
+    pub(crate) fn check_textures(&self, operation: &'static str) -> Result<()> {
+        refuse(self.shared.device_type, Offer::Textures, operation)
+    }
+
+    /// Returns the device type with which the device was created.
+    pub(super) fn device_type(&self) -> DeviceType {
+        self.shared.device_type
     }
 
     /// Returns the limits of the device that slang-rhi reports.
@@ -122,8 +171,12 @@ impl Device {
 }
 
 /// Returns the adapter that `selection` selects among the adapters of the
-/// platform's graphics API, or `None` for the adapter that slang-rhi chooses.
-fn select_adapter(selection: &AdapterSelection) -> Result<Option<Adapter>> {
+/// device type `device_type`, or `None` for the adapter that slang-rhi
+/// chooses.
+fn select_adapter(
+    selection: &AdapterSelection,
+    device_type: slang_rhi::DeviceType,
+) -> Result<Option<Adapter>> {
     let detail = match selection {
         AdapterSelection::Default => return Ok(None),
         AdapterSelection::Software => "no adapter is a software adapter".to_owned(),
@@ -131,7 +184,7 @@ fn select_adapter(selection: &AdapterSelection) -> Result<Option<Adapter>> {
             format!("no adapter has a name that contains `{name}`")
         }
     };
-    let adapters = slang_rhi::adapters(DEVICE_TYPE).map_err(|error| {
+    let adapters = slang_rhi::adapters(device_type).map_err(|error| {
         Error::new(ErrorKind::NoAdapter, FIND_ADAPTER)
             .with_detail("slang-rhi cannot list the adapters".to_owned())
             .with_source(error)
@@ -146,3 +199,42 @@ fn select_adapter(selection: &AdapterSelection) -> Result<Option<Adapter>> {
         None => Err(Error::new(ErrorKind::NoAdapter, FIND_ADAPTER).with_detail(detail)),
     }
 }
+
+/// What a device type may lack, which [`refuse`] checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    /// Render pipelines, which neither CUDA nor the CPU offers.
+    Rendering,
+    /// Textures and samplers, which the CPU does not offer.
+    Textures,
+}
+
+/// Fails with [`ErrorKind::Unsupported`] and a detail that names the device
+/// type when a device of `device_type` does not offer `offer`, which
+/// `operation` needs.
+fn refuse(device_type: DeviceType, offer: Offer, operation: &'static str) -> Result<()> {
+    match lacks(device_type, offer) {
+        None => Ok(()),
+        Some((name, what)) => Err(Error::new(ErrorKind::Unsupported, operation)
+            .with_detail(format!("a device of the type {name} offers no {what}"))),
+    }
+}
+
+/// Returns the name of `device_type` and what it lacks when a device of it
+/// does not offer `offer`, or `None` when it does.
+fn lacks(device_type: DeviceType, offer: Offer) -> Option<(&'static str, &'static str)> {
+    match (device_type, offer) {
+        (DeviceType::Platform, _) => None,
+        #[cfg(feature = "cuda")]
+        (DeviceType::Cuda, Offer::Rendering) => Some(("CUDA", "render pipelines")),
+        #[cfg(feature = "cuda")]
+        (DeviceType::Cuda, Offer::Textures) => None,
+        #[cfg(feature = "cpu")]
+        (DeviceType::Cpu, Offer::Rendering) => Some(("CPU", "render pipelines")),
+        #[cfg(feature = "cpu")]
+        (DeviceType::Cpu, Offer::Textures) => Some(("CPU", "textures or samplers")),
+    }
+}
+
+#[cfg(test)]
+mod tests;

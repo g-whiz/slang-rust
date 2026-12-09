@@ -59,6 +59,7 @@ fn float() -> layout::PlainValue {
         offset: 0,
         size: 4,
         scalar: layout::Scalar::Float32,
+        scalar_size: 4,
         shape: layout::Shape::Scalar,
     }
 }
@@ -456,6 +457,7 @@ fn plain(path: &str, scalar: layout::Scalar, shape: layout::Shape) -> layout::Pl
         offset: 0,
         size: 4,
         scalar,
+        scalar_size: 4,
         shape,
     }
 }

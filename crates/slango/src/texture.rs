@@ -86,11 +86,14 @@ impl Texture {
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// width or the height is zero or exceeds the largest texture that the
     /// device allows, or when the number of pixels is not the width times the
-    /// height, and of kind [`ErrorKind::Backend`] when the backend reports an
-    /// error, such as a lack of memory, while it creates the texture.
+    /// height, of kind [`ErrorKind::Unsupported`] on a device of the type
+    /// `DeviceType::Cpu`, which has no textures, and of kind
+    /// [`ErrorKind::Backend`] when the backend reports an error, such as a
+    /// lack of memory, while it creates the texture.
     pub fn from_pixels(device: &Device, size: [u32; 2], pixels: &[[u8; 4]]) -> Result<Self> {
         check_size(size, device.backend().max_texture_dimension())?;
         check_pixel_count(size, pixels.len())?;
+        device.backend().check_textures(CREATE)?;
         let bytes: Vec<u8> = pixels.iter().flatten().copied().collect();
         let inner = backend::Texture::from_pixels(device.backend(), size, &bytes)?;
         Ok(Self::from_backend(
@@ -123,11 +126,13 @@ impl Texture {
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// width or the height is zero or exceeds the largest texture that the
-    /// device allows, and of kind [`ErrorKind::Backend`] when the backend
-    /// reports an error, such as a lack of memory, while it creates the
-    /// texture.
+    /// device allows, of kind [`ErrorKind::Unsupported`] on a device of the
+    /// type `DeviceType::Cpu`, which has no textures, and of kind
+    /// [`ErrorKind::Backend`] when the backend reports an error, such as a
+    /// lack of memory, while it creates the texture.
     pub fn new(device: &Device, size: [u32; 2], format: TextureFormat) -> Result<Self> {
         check_size(size, device.backend().max_texture_dimension())?;
+        device.backend().check_textures(CREATE)?;
         let inner = backend::Texture::zeroed(device.backend(), size, format)?;
         Ok(Self::from_backend(device, inner, size, format))
     }

@@ -17,6 +17,10 @@ use crate::error::{Error, ErrorKind, Result};
 
 const LOAD: &str = "load a Slang module";
 
+/// The size in bytes of every scalar that the walk records apart from a
+/// `bool`, whose size depends on the target.
+pub(crate) const SCALAR_SIZE: u64 = 4;
+
 /// The layout snapshot of one kernel, the owned facts from which the
 /// backend builds its layouts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,6 +174,10 @@ pub(crate) struct PlainValue {
     pub(crate) offset: u64,
     pub(crate) size: u64,
     pub(crate) scalar: Scalar,
+    /// The size in bytes of each scalar of the value: 4, or 1 for a `bool`
+    /// on a target that lays a `bool` out in one byte, such as PTX and
+    /// host-callable.
+    pub(crate) scalar_size: u64,
     pub(crate) shape: Shape,
 }
 
@@ -518,6 +526,7 @@ pub(crate) fn compile(source: &Source<'_>) -> Result<Compilation> {
     let (kernels, render) = walk_program(
         &program,
         target,
+        UsageSource::Metadata,
         |at, layout, _| {
             let spirv = spirv(at.program, at.index, at.target, &layout.name)?;
             Ok(CompiledKernel { layout, spirv })
@@ -716,14 +725,35 @@ fn metadata(at: &LinkedEntryPoint<'_>) -> Result<Metadata> {
         .map(slang_compiler::Compiled::into_value)
 }
 
+/// Where the walk of a program reads whether the code of an entry point uses
+/// each of its bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UsageSource {
+    /// The metadata of the entry point, which generates its code for the
+    /// target.
+    Metadata,
+    /// Nowhere: every binding counts as used, and the walk generates no code.
+    /// The metadata of the targets PTX and host-callable reports every
+    /// binding as unused, so a walk that read it would bind nothing.
+    AllUsed,
+}
+
 /// Returns the layout snapshot of the kernel `at`, whose name is `name`, and
-/// the place of each of its bindings, in the order of the bindings.
-fn kernel_layout(at: &LinkedEntryPoint<'_>, name: String) -> Result<(KernelLayout, Vec<Place>)> {
-    let metadata = metadata(at)?;
+/// the place of each of its bindings, in the order of the bindings, with the
+/// usage of each binding from `usage`.
+fn kernel_layout(
+    at: &LinkedEntryPoint<'_>,
+    name: String,
+    usage: UsageSource,
+) -> Result<(KernelLayout, Vec<Place>)> {
+    let metadata = match usage {
+        UsageSource::Metadata => Some(metadata(at)?),
+        UsageSource::AllUsed => None,
+    };
     let walk = walk(
         at.layout,
         at.entry_point,
-        Some(&metadata),
+        metadata.as_ref(),
         &name,
         Role::Kernel,
     )?;
@@ -756,13 +786,17 @@ fn kernel_layout(at: &LinkedEntryPoint<'_>, name: String) -> Result<(KernelLayou
 /// position among the entry points of the program, in the order of the
 /// module. Without it, the walk ignores those entry points.
 ///
-/// Every offset, size, and stride of a snapshot is that of the target, and
-/// the usage of each binding is the one that the metadata of the target
-/// reports. The walk generates the code of each kernel for the target, which
-/// its metadata needs. A failure of a kernel fails the walk.
+/// Every offset, size, and stride of a snapshot is that of the target. With
+/// [`UsageSource::Metadata`], the usage of each binding of a kernel and of an
+/// entry point of a ray tracing stage is the one that the metadata of the
+/// target reports, and the walk generates the code of each of them for the
+/// target, which its metadata needs. With [`UsageSource::AllUsed`], every
+/// binding of them is used, and the walk generates no code. A failure of a
+/// kernel fails the walk.
 pub(crate) fn walk_program<K, R>(
     program: &LinkedProgram,
     target: TargetIndex,
+    usage: UsageSource,
     mut kernel: impl FnMut(&LinkedEntryPoint<'_>, KernelLayout, Vec<Place>) -> Result<K>,
     mut render: impl FnMut(&LinkedEntryPoint<'_>, String, RenderStage) -> R,
     mut ray_tracing: Option<&mut Vec<RayTracingEntry>>,
@@ -786,14 +820,14 @@ pub(crate) fn walk_program<K, R>(
         };
         match role {
             Role::Kernel => {
-                let (snapshot, places) = kernel_layout(&at, name)?;
+                let (snapshot, places) = kernel_layout(&at, name, usage)?;
                 kernels.push(kernel(&at, snapshot, places)?);
             }
             Role::Vertex => records.push(render(&at, name, RenderStage::Vertex)),
             Role::Fragment => records.push(render(&at, name, RenderStage::Fragment)),
             Role::RayTracing(stage) => {
                 if let Some(traced) = ray_tracing.as_deref_mut() {
-                    traced.push(ray_tracing_entry(&at, name, stage));
+                    traced.push(ray_tracing_entry(&at, name, stage, usage));
                 }
             }
         }
@@ -808,8 +842,9 @@ pub(crate) fn walk_program<K, R>(
 pub(crate) type RayTracingEntry = (usize, CompiledRayTracing, Vec<Place>);
 
 /// Returns the walk of the entry point `at` of the ray tracing stage
-/// `stage`, whose name is `name`, with the first failure of its metadata or
-/// its walk as the rejection of its record.
+/// `stage`, whose name is `name`, with the usage of each binding from
+/// `usage` and the first failure of its metadata or its walk as the
+/// rejection of its record.
 ///
 /// The parameters of the entry point are checked from reflection alone
 /// before the metadata, which generates the code of the entry point for the
@@ -818,14 +853,17 @@ fn ray_tracing_entry(
     at: &LinkedEntryPoint<'_>,
     name: String,
     stage: RayTracingStage,
+    usage: UsageSource,
 ) -> RayTracingEntry {
     let role = Role::RayTracing(stage);
-    let walked = walk(at.layout, at.entry_point, None, &name, role)
-        .and_then(|_| metadata(at))
-        .and_then(|metadata| {
-            walk(at.layout, at.entry_point, Some(&metadata), &name, role)
-                .map(|walk| (walk.bindings, walk.places))
-        });
+    let walked = walk(at.layout, at.entry_point, None, &name, role).and_then(|checked| {
+        if usage == UsageSource::AllUsed {
+            return Ok((checked.bindings, checked.places));
+        }
+        let metadata = metadata(at)?;
+        let used = walk(at.layout, at.entry_point, Some(&metadata), &name, role)?;
+        Ok((used.bindings, used.places))
+    });
     match walked {
         Ok((bindings, places)) => {
             let record = CompiledRayTracing {
@@ -845,6 +883,13 @@ fn ray_tracing_entry(
             (at.index, record, Vec::new())
         }
     }
+}
+
+/// Returns `size`, the size in bytes of one `bool` that Slang reports, when
+/// the marshalling can write a `bool` of that size, which is 1 or 4 bytes,
+/// or `None` otherwise.
+fn written_bool_size(size: u64) -> Option<u64> {
+    matches!(size, 1 | SCALAR_SIZE).then_some(size)
 }
 
 /// The semantic name and index of a vertex attribute, such as `POSITION`
@@ -1488,13 +1533,37 @@ impl Walk<'_> {
     ) -> Result<PlainValue> {
         let size = self.finite(layout.size(ParameterCategory::Uniform), path)?;
         let (scalar, shape) = self.value_type(layout, path)?;
+        let scalar_size = if scalar == Scalar::Bool && size > 0 {
+            self.bool_size(layout, path)?
+        } else {
+            SCALAR_SIZE
+        };
         Ok(PlainValue {
             path: path.to_owned(),
             offset: here.byte,
             size,
             scalar,
+            scalar_size,
             shape,
         })
+    }
+
+    /// Returns the size in bytes of one `bool` of a plain value of `bool`
+    /// with uniform data, whose layout is `layout`, from the layouts of its
+    /// elements, rows, and components down to the scalar, and fails with
+    /// [`ErrorKind::UnsupportedParameter`] for a size other than 1 or 4,
+    /// which the marshalling cannot write.
+    fn bool_size(&self, layout: TypeLayout<'_>, path: &str) -> Result<u64> {
+        let mut scalar = layout;
+        while scalar.kind().map_err(Error::compile)? != TypeKind::Scalar {
+            let Some(element) = scalar.element_type_layout() else {
+                return Err(self.unsupported(path, "Slang reports no layout for its `bool`"));
+            };
+            scalar = element;
+        }
+        let size = self.finite(scalar.size(ParameterCategory::Uniform), path)?;
+        written_bool_size(size)
+            .ok_or_else(|| self.unsupported(path, &format!("a `bool` of {size} bytes")))
     }
 
     fn value_type(&self, layout: TypeLayout<'_>, path: &str) -> Result<(Scalar, Shape)> {

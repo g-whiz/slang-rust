@@ -70,8 +70,11 @@ impl Sampler {
     ///
     /// Returns an [`Error`](crate::Error) of kind
     /// [`ErrorKind::Backend`](crate::ErrorKind::Backend) when the backend
-    /// reports an error while it creates the sampler.
+    /// reports an error while it creates the sampler, and of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) on a device
+    /// of the type `DeviceType::Cpu`, which has no samplers.
     pub fn new(device: &Device, options: &SamplerOptions) -> Result<Self> {
+        device.backend().check_textures("create a sampler")?;
         let inner = backend::Sampler::new(device.backend(), options)?;
         Ok(Self {
             device: device.clone(),

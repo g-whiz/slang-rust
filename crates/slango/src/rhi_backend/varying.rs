@@ -109,6 +109,7 @@ pub(super) fn spirv_usage(
     let (_, records) = layout::walk_program(
         &program,
         target,
+        layout::UsageSource::Metadata,
         |_, _, _| Ok(()),
         |at, name, stage| layout::render_entry(at, name, stage, None, |_, _| Ok(Vec::new())).0,
         None,

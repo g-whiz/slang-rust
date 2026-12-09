@@ -4,10 +4,10 @@ use slango::{AdapterSelection, Buffer, Device, ErrorKind};
 
 #[cfg(feature = "wgpu")]
 use crate::common::device_without_immediates;
-use crate::common::{device_with, load, shader};
+use crate::common::{device_on, load, shader};
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 #[test]

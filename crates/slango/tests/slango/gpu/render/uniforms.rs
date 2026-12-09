@@ -1,6 +1,6 @@
 use slango::{AdapterSelection, Buffer, RenderPipelineOptions, Texture, TextureFormat};
 
-use crate::common::{device_with, load, pixel_at};
+use crate::common::{device_on, load, pixel_at};
 
 const SIZE: u32 = 32;
 
@@ -66,7 +66,7 @@ const TRANSLATION: [[f32; 4]; 4] = [
     ignore = "slang-rhi fails to create the render pipeline of a shader with a constant buffer and a global uniform on Direct3D 12"
 )]
 fn uniforms_used_by_one_or_both_stages_are_set_by_name_and_unused_ones_may_be_omitted() {
-    let device = device_with(AdapterSelection::Default);
+    let device = device_on(AdapterSelection::Default);
     let pipeline = load(&device, UNIFORMS)
         .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
         .expect("the pipeline");

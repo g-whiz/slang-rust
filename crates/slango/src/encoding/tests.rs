@@ -60,6 +60,7 @@ fn value(path: &str, offset: u64, scalar: Scalar, shape: Shape) -> PlainValue {
         offset,
         size: offset.wrapping_add(4),
         scalar,
+        scalar_size: 4,
         shape,
     }
 }
@@ -77,6 +78,15 @@ fn full_block() -> UniformBlock {
             ));
         }
     }
+    values.push(PlainValue {
+        scalar_size: 1,
+        ..value(
+            "params.one_byte",
+            1000,
+            Scalar::Bool,
+            Shape::Vector { length: 3 },
+        )
+    });
     UniformBlock { size: 1024, values }
 }
 

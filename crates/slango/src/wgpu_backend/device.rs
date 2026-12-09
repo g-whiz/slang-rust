@@ -12,6 +12,27 @@ pub(crate) struct Device {
 }
 
 impl Device {
+    /// Succeeds, because every device of the backend has render pipelines.
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the device of the backend rhi reads its device type and can fail, and both backends offer the same method"
+    )]
+    pub(crate) fn check_rendering(&self, _operation: &'static str) -> Result<()> {
+        Ok(())
+    }
+
+    /// Succeeds, because every device of the backend has textures and
+    /// samplers.
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the device of the backend rhi reads its device type and can fail, and both backends offer the same method"
+    )]
+    pub(crate) fn check_textures(&self, _operation: &'static str) -> Result<()> {
+        Ok(())
+    }
+
     pub(crate) fn new(options: &DeviceOptions) -> Result<Self> {
         let instance = ::wgpu::Instance::new(::wgpu::InstanceDescriptor {
             backends: ::wgpu::Backends::PRIMARY,

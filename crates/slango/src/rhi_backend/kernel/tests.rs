@@ -16,6 +16,7 @@ fn block(paths: &[&str]) -> UniformBlock {
                 offset: 0,
                 size: 4,
                 scalar: Scalar::Float32,
+                scalar_size: 4,
                 shape: Shape::Scalar,
             })
             .collect(),

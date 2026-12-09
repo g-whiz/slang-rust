@@ -5,7 +5,7 @@ use slango::{
 
 use crate::common::{
     BLUE, BLUE_PIXEL, FLAT, GREEN, GREEN_PIXEL, RED, RED_PIXEL, Triangles, assert_near, buffer,
-    device_with, load, pixel_at, quad_pipeline, render_pipeline, sampler, shader,
+    device_on, load, pixel_at, quad_pipeline, render_pipeline, sampler, shader,
 };
 
 /// The program of the drawing example of the crate documentation, with the
@@ -67,7 +67,7 @@ fn the_usage_illustration_draws_the_texture_with_its_top_left_pixel_at_the_top_l
 }
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 const IDENTITY: [[f32; 4]; 4] = [
@@ -422,7 +422,7 @@ fn a_later_vertex_buffer_for_an_attribute_replaces_the_earlier_one() {
 
 #[test]
 fn a_kernel_fills_a_vertex_buffer_and_another_reads_the_target_of_a_draw() {
-    let device = device_with(AdapterSelection::Default);
+    let device = device_on(AdapterSelection::Default);
     let module = load(
         &device,
         r#"

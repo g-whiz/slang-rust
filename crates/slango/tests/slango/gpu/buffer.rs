@@ -2,10 +2,10 @@ use std::fmt::Debug;
 
 use slango::{AdapterSelection, Buffer, Device, VertexElement};
 
-use crate::common::device_with;
+use crate::common::device_on;
 
 fn device() -> Device {
-    device_with(AdapterSelection::Default)
+    device_on(AdapterSelection::Default)
 }
 
 fn assert_round_trip<T: VertexElement + PartialEq + Debug>(
