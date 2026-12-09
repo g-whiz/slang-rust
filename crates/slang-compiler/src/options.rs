@@ -186,6 +186,7 @@ struct Entry {
 enum Value {
     Int(i32, i32),
     Text(String, String),
+    Args(String, Vec<String>),
 }
 
 impl CompilerOptions {
@@ -464,6 +465,50 @@ impl CompilerOptions {
         self.replace_toggle(CompilerOptionName::PreserveParameters, toggle)
     }
 
+    /// Adds arguments that Slang passes to a downstream compiler, as Slang's
+    /// option `DownstreamArgs`.
+    ///
+    /// A downstream compiler is a separate program or library that Slang
+    /// calls to generate some formats, such as `nvrtc` for
+    /// [`TargetFormat::Ptx`](crate::TargetFormat::Ptx). `compiler` names it,
+    /// and `args` holds its arguments, one argument per item, such as
+    /// `["-I/tmp/optix/include", "-I/tmp/cuda/include"]`. Slang passes the
+    /// arguments to the named compiler each time code generation runs it. The
+    /// crate does not check whether the compiler accepts the name or the
+    /// arguments, and NVRTC reports an argument that it does not accept in
+    /// the diagnostics of that code generation.
+    ///
+    /// Slang receives the arguments as one text with a newline after each
+    /// argument, so a newline in an argument makes the call that takes the
+    /// options fail with
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument), and
+    /// so does a NUL byte in the name or in an argument.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use slang_compiler::CompilerOptions;
+    ///
+    /// let mut options = CompilerOptions::default();
+    /// options.downstream_args("nvrtc", ["-I/tmp/optix/include", "-I/tmp/cuda/include"]);
+    /// # let _ = options;
+    /// ```
+    pub fn downstream_args(
+        &mut self,
+        compiler: impl Into<String>,
+        args: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> &mut Self {
+        let args = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_owned())
+            .collect();
+        self.entries.push(Entry {
+            name: CompilerOptionName::DownstreamArgs,
+            value: Value::Args(compiler.into(), args),
+        });
+        self
+    }
+
     /// Adds an option with two integer values, for an option that has no
     /// typed setter.
     ///
@@ -637,9 +682,26 @@ impl Entry {
     fn int0(&self) -> i32 {
         match self.value {
             Value::Int(value0, _) => value0,
-            Value::Text(..) => 0,
+            Value::Text(..) | Value::Args(..) => 0,
         }
     }
+}
+
+fn serialize_args(args: &[String], operation: Operation, what: &str) -> Result<String> {
+    let mut text = String::new();
+    for (index, arg) in args.iter().enumerate() {
+        if let Some(position) = arg.find('\n') {
+            return Err(
+                Error::new(ErrorKind::InvalidArgument, operation).with_detail(format!(
+                    "{what} has argument {index} with a newline at byte {position}, which Slang \
+                     reads as the end of the argument"
+                )),
+            );
+        }
+        text.push_str(arg);
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 /// Compiler options with their text converted to C strings, which own the
@@ -671,18 +733,21 @@ impl PreparedOptions {
     }
 
     /// Adds the entries of `options` after the entries that this holds, and
-    /// reports a NUL byte in a value as an error of `operation`.
+    /// reports a NUL byte in a value, or a newline in an argument of a
+    /// downstream compiler, as an error of `operation`.
     pub(crate) fn append(&mut self, options: &CompilerOptions, operation: Operation) -> Result<()> {
         for entry in &options.entries {
+            let what = format!("the value of compiler option {}", entry.name.0);
             let value = match &entry.value {
                 Value::Int(value0, value1) => PreparedValue::Int(*value0, *value1),
-                Value::Text(value0, value1) => {
-                    let what = format!("the value of compiler option {}", entry.name.0);
-                    PreparedValue::Text(
-                        c_string(value0, operation, &what)?,
-                        c_string(value1, operation, &what)?,
-                    )
-                }
+                Value::Text(value0, value1) => PreparedValue::Text(
+                    c_string(value0, operation, &what)?,
+                    c_string(value1, operation, &what)?,
+                ),
+                Value::Args(compiler, args) => PreparedValue::Text(
+                    c_string(compiler, operation, &what)?,
+                    c_string(&serialize_args(args, operation, &what)?, operation, &what)?,
+                ),
             };
             self.entries.push(PreparedEntry {
                 name: entry.name,
@@ -810,7 +875,8 @@ mod tests {
             .glsl_force_scalar_layout(Toggle::On)
             .force_dx_layout(Toggle::Off)
             .force_c_layout(Toggle::On)
-            .preserve_parameters(Toggle::On);
+            .preserve_parameters(Toggle::On)
+            .downstream_args("nvrtc", ["-I/tmp/optix/include"]);
         assert_eq!(
             encode(&options),
             [
@@ -829,6 +895,7 @@ mod tests {
                 int(CompilerOptionName(117), 0),
                 int(CompilerOptionName(129), 1),
                 int(CompilerOptionName(38), 1),
+                OptionSnapshot::Text(63, "nvrtc".to_owned(), "-I/tmp/optix/include\n".to_owned()),
             ]
         );
     }
@@ -851,6 +918,7 @@ mod tests {
             (CompilerOptionName::ForceDXLayout, 117),
             (CompilerOptionName::ForceCLayout, 129),
             (CompilerOptionName::PreserveParameters, 38),
+            (CompilerOptionName::DownstreamArgs, 63),
             (CompilerOptionName::UseUpToDateBinaryModule, 115),
             (CompilerOptionName::Capability, 39),
         ];
@@ -875,6 +943,91 @@ mod tests {
                 text(CompilerOptionName::WarningsAsErrors, "unused-variable"),
             ]
         );
+    }
+
+    #[test]
+    fn downstream_args_add_an_entry_for_each_call() {
+        let mut options = CompilerOptions::default();
+        options
+            .downstream_args("nvrtc", ["-I/tmp/a"])
+            .downstream_args("gcc", ["-O1"])
+            .downstream_args("nvrtc", ["-I/tmp/b"]);
+        let entry = |compiler: &str, args: &str| {
+            OptionSnapshot::Text(
+                CompilerOptionName::DownstreamArgs.0,
+                compiler.to_owned(),
+                args.to_owned(),
+            )
+        };
+        assert_eq!(
+            encode(&options),
+            [
+                entry("nvrtc", "-I/tmp/a\n"),
+                entry("gcc", "-O1\n"),
+                entry("nvrtc", "-I/tmp/b\n"),
+            ]
+        );
+    }
+
+    #[test]
+    fn downstream_args_end_each_argument_with_a_newline() {
+        let mut options = CompilerOptions::default();
+        options
+            .downstream_args("nvrtc", ["a", "b"])
+            .downstream_args("gcc", ["", "-O1", ""])
+            .downstream_args("gcc", Vec::<String>::new());
+        let entry = |compiler: &str, args: &str| {
+            OptionSnapshot::Text(
+                CompilerOptionName::DownstreamArgs.0,
+                compiler.to_owned(),
+                args.to_owned(),
+            )
+        };
+        assert_eq!(
+            encode(&options),
+            [
+                entry("nvrtc", "a\nb\n"),
+                entry("gcc", "\n-O1\n\n"),
+                entry("gcc", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_newline_in_an_argument_of_a_downstream_compiler_fails() {
+        let mut options = CompilerOptions::default();
+        options.downstream_args("nvrtc", ["-I/tmp/a", "-I/tmp/b\n-I/tmp/c"]);
+        let error = PreparedOptions::default()
+            .append(&options, Operation::CreateSession)
+            .expect_err("a newline fails");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.to_string(),
+            "cannot create a session: the value of compiler option 63 has argument 1 with a \
+             newline at byte 8, which Slang reads as the end of the argument"
+        );
+    }
+
+    #[test]
+    fn a_nul_byte_in_the_arguments_of_a_downstream_compiler_fails() {
+        let mut options = CompilerOptions::default();
+        options.downstream_args("nvrtc", ["-I/tmp\0/optix"]);
+        let error = PreparedOptions::default()
+            .append(&options, Operation::CreateSession)
+            .expect_err("a NUL byte fails");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert!(error.to_string().contains("compiler option 63"), "{error}");
+    }
+
+    #[test]
+    fn a_nul_byte_in_the_name_of_a_downstream_compiler_fails() {
+        let mut options = CompilerOptions::default();
+        options.downstream_args("nv\0rtc", ["-I/tmp/optix"]);
+        let error = PreparedOptions::default()
+            .append(&options, Operation::CreateSession)
+            .expect_err("a NUL byte fails");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert!(error.to_string().contains("compiler option 63"), "{error}");
     }
 
     #[test]

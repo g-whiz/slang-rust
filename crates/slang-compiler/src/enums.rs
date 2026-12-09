@@ -20,11 +20,12 @@ pub(crate) fn unrecognized(what: &str, value: u32) -> Error {
 /// A shader is a program that runs on a graphics processing unit (GPU), and
 /// each graphics API takes shaders in its own format. Choose the format of
 /// the API that runs the code, such as [`TargetFormat::Spirv`] for Vulkan.
-/// The enumeration lists the formats that this crate supports, which need
-/// no downstream compiler, a separate program or library that Slang calls
-/// for some formats, beyond what the Vulkan SDK ships. It is non-exhaustive,
-/// so a later version can add formats, and a `match` on it needs a wildcard
-/// arm.
+/// The enumeration lists the formats that this crate supports. A downstream
+/// compiler is a separate program or library that Slang calls for some
+/// formats, and every format except [`TargetFormat::Ptx`] and
+/// [`TargetFormat::HostCallable`] needs none beyond what the Vulkan SDK
+/// ships. The enumeration is non-exhaustive, so a later version can add
+/// formats, and a `match` on it needs a wildcard arm.
 ///
 /// # Examples
 ///
@@ -59,6 +60,25 @@ pub enum TargetFormat {
     /// DirectX Intermediate Language (DXIL), the binary shader format of
     /// Direct3D 12, as Slang's `SLANG_DXIL`.
     Dxil,
+    /// Parallel Thread Execution (PTX), the assembly language that CUDA runs
+    /// on NVIDIA's GPUs, as Slang's `SLANG_PTX`.
+    ///
+    /// Slang generates PTX through NVRTC, the run-time compiler of the CUDA
+    /// toolkit, which it loads when it generates code. A session with this
+    /// target builds without NVRTC, but code generation then fails with
+    /// diagnostics that name `nvrtc`.
+    Ptx,
+    /// Native code for the CPU that the calling process loads and runs, as
+    /// Slang's `SLANG_SHADER_HOST_CALLABLE`.
+    ///
+    /// Slang builds this code as a shared library with a C++ compiler of the
+    /// system, such as `g++` or `clang++`, or the compiler of Visual Studio
+    /// on Windows, because the Slang that this crate links has no built-in
+    /// compiler for it. A session with this target builds without a C++
+    /// compiler, but code generation then fails with diagnostics that say
+    /// that Slang found no compiler. Two compilations of the same
+    /// source need not give the same bytes.
+    HostCallable,
 }
 
 impl TargetFormat {
@@ -73,6 +93,8 @@ impl TargetFormat {
             Self::CppSource => SlangCompileTarget::SLANG_CPP_SOURCE,
             Self::CudaSource => SlangCompileTarget::SLANG_CUDA_SOURCE,
             Self::Dxil => SlangCompileTarget::SLANG_DXIL,
+            Self::Ptx => SlangCompileTarget::SLANG_PTX,
+            Self::HostCallable => SlangCompileTarget::SLANG_SHADER_HOST_CALLABLE,
         }
     }
 }
@@ -690,6 +712,11 @@ mod tests {
                 SlangCompileTarget::SLANG_CUDA_SOURCE,
             ),
             (TargetFormat::Dxil, SlangCompileTarget::SLANG_DXIL),
+            (TargetFormat::Ptx, SlangCompileTarget::SLANG_PTX),
+            (
+                TargetFormat::HostCallable,
+                SlangCompileTarget::SLANG_SHADER_HOST_CALLABLE,
+            ),
         ];
         for (format, raw) in pairs {
             assert_eq!(format.to_raw(), raw, "{format:?}");

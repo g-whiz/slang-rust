@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-08 |
+| Date | 2026-12-09 |
 | Applies to | `crates/slang-compiler` and the compile-and-reflect example |
 
 ## Abstract
@@ -562,6 +562,12 @@ Without `libslang-glslang`, these results hold (run):
 - The SPIR-V is not validated, which makes no difference from a run with the library, because the recorded Slang validates SPIR-V only when `SLANG_RUN_SPIRV_VALIDATION` is `1` (Section 3.7).
 
 A missing back end made the call that generates code fail, not the creation of the session (run).
+
+On 2026-12-08 in the development container, on the dynamic route on x86_64 Linux, PTX and host-callable code behaved as follows (run):
+
+- With the CUDA 13.5 toolkit, `checkCompileTargetSupport` returned `SLANG_OK` for PTX, and a compute kernel compiled to PTX. With `/usr/local/cuda` hidden, it returned `SLANG_E_NOT_FOUND`, and code generation for PTX failed with diagnostics that hold `error[E00100]: failed to load downstream compiler 'nvrtc'` and `error[E52002]: pass-through compiler not found`.
+- With `g++` on `PATH`, a compute kernel compiled to host-callable code, which `getEntryPointCode` returned as a binary blob. With an empty `PATH`, `checkCompileTargetSupport` returned `SLANG_E_NOT_FOUND`, and code generation failed with diagnostics that hold only `error[E52002]: pass-through compiler not found`, which names no compiler.
+- The option `DownstreamArgs` with the name `nvrtc` reached NVRTC: an unknown option failed the generation of PTX with diagnostics that hold `nvrtc 13.5: nvrtc: error : unrecognized option`, and `-I` with a directory that does not exist did not.
 
 The vendored route of `slang-compiler-sys` links a Slang that has no `slang-glslang` of its own. Without the loader of `slang-glslang-sys`, and when the dynamic loader finds no `slang-glslang` shared library, that build behaves as follows on x86_64 Linux (run):
 
@@ -1258,11 +1264,11 @@ This table lists every typed option. Each value type that is an enumeration foll
 | DirectX layout | `CompilerOptions::force_dx_layout` | Option `ForceDXLayout` (117) | `Toggle` |
 | C layout | `CompilerOptions::force_c_layout` | Option `ForceCLayout` (129) | `Toggle` |
 | Preserve parameters | `CompilerOptions::preserve_parameters` | Option `PreserveParameters` (38) | `Toggle` |
-| Arguments of a downstream compiler | `CompilerOptions::downstream_args` | Option `DownstreamArgs` (63) | The name of the compiler and the argument list, as text (SLC-43) |
+| Arguments of a downstream compiler | `CompilerOptions::downstream_args` | Option `DownstreamArgs` (63) | The name of the compiler, and the arguments as text with a newline after each (SLC-43) |
 
-SLC-43. `CompilerOptions::downstream_args(&mut self, compiler: impl Into<String>, args: impl Into<String>) -> &mut Self` MUST add an entry of the option `DownstreamArgs` of kind `String`, with the name of the downstream compiler as its first value and the argument list as its second, which is the form that `slang.h` documents for the option. `slang-rhi` passes the directory of the OptiX headers to NVRTC through it (RHI-44 of `docs/design/slang-rhi.md`), and a typed setter keeps that call free of the unsafe `set_string` of Section 7.3.
+SLC-43. `CompilerOptions::downstream_args(&mut self, compiler: impl Into<String>, args: impl IntoIterator<Item = impl AsRef<str>>) -> &mut Self` MUST add an entry of the option `DownstreamArgs` of kind `String`, with the name of the downstream compiler as its first value and the arguments as its second, each argument followed by a newline. Slang splits that value into one argument per line (`CommandLineArgs::deserialize` in `source/compiler-core/slang-command-line-args.cpp`), and its own `CommandLineArgs::serialize` writes this form, which keeps an empty argument. The call that takes the options MUST fail with the kind `InvalidArgument` when an argument holds a newline, at the point where it reports a NUL byte (SLC-15). `slang-rhi` passes the directory of the OptiX headers to NVRTC through the setter (RHI-44 of `docs/design/slang-rhi.md`), and a typed setter keeps that call free of the unsafe `set_string` of Section 7.3.
 
-The documentation of the setter states that Slang passes the arguments to the named compiler, such as `nvrtc`, on each generation of code that runs it, and that the crate does not check them.
+The documentation of the setter states that Slang passes the arguments to the named compiler, such as `nvrtc`, on each generation of code that runs it, and that the crate does not check whether the downstream compiler accepts them.
 
 The value kind of each option in this table is the one that the user guide documents. The exceptions are `LanguageVersion` and `PreserveParameters`, which the guide does not list and whose kinds the header states and the implementation reads (Section 3.7). The crate encodes the value of an enumeration as its raw enumerator, converted from `u32` to `i32` without a change of its bits, which matches Slang's conversion to `int`, and a `Toggle` as 1 or 0.
 
@@ -1833,7 +1839,7 @@ This section answers Q-15 of the architecture design. This table lists the Slang
 | `slang_shutdown` | Breaks every later compile in the same process (Section 3.4) |
 | The record and replay functions | Process-wide debugging state that replaces objects with proxies (Section 3.10) |
 | The byte-code runner and the target `SLANG_HOST_VM` | A virtual machine, not compilation or reflection |
-| Host-callable code, `ISlangSharedLibrary`, and the shared library loader | Runs generated native code in the process, and needs a library that the SDK does not ship or a system C++ compiler (Section 3.11) |
+| Loading host-callable code into the process through `getEntryPointHostCallable` and `ISlangSharedLibrary`, and the shared library loader | Runs generated native code in the process. `TargetFormat::HostCallable` returns the generated code as a blob instead (SLC-42) |
 | `ISlangWriter`, `ISlangProfiler`, `ISlangClonable`, `ISlangMutableFileSystem`, `getResultAsFileSystem` | No modern method takes a writer, and the result file system is documented as work in progress |
 | `parseCommandLineArguments`, `getSessionDescDigest` | Return a descriptor that points into a hidden allocation, and the builders replace them |
 | `IModule::writeToFile` and the setters that change the global session for downstream compilers and language preludes | Write files or change shared state, and `serialize` covers `writeToFile` |
@@ -1907,7 +1913,7 @@ These tests also run under Miri, except those in `guard::tests::ffi`.
 
 The `ffi` tests cover these cases. A case is in the module `ffi::compile` unless it names another module:
 
-- The flow of Section 6.2 up to code generation for each target of `TargetFormat` that `check_target_support` reports as supported. Every target of `TargetFormat` is supported with the SDK (Section 3.11), so the unit tests of the mapping cover the kind `Unsupported` of `check_target_support` (Section 13.2). One linked program also generates code for four targets.
+- The flow of Section 6.2 up to code generation for each target of `TargetFormat` that `check_target_support` reports as supported, and a printed line for each target that it reports as unsupported. Every target of `TargetFormat` except `Ptx` and `HostCallable` is supported with the SDK (Section 3.11), so the unit tests of the mapping cover the kind `Unsupported` of `check_target_support` (Section 13.2). `Ptx` is supported only where Slang finds NVRTC, which the development container has and the CI runners lack, and `HostCallable` where it finds a C++ compiler. One linked program also generates code for four targets.
 - Warnings returned on success, and malformed source with kind `Compile` and the diagnostic `E30015`.
 - A missing module with kind `Compile` and the diagnostic `cannot open file`, and a second load of the same name, by name and from source, with kind `NotFound` and empty diagnostics (Section 3.4).
 - A second load of a module name with different source, with `E38202`, and with identical source, which returns the same module.
@@ -1951,6 +1957,7 @@ The module `ffi::settings` holds a test for each behaviour of a setting that nee
 6. The effect of `language_version`, `optimization`, `debug_info`, `vulkan_use_entry_point_name`, `force_dx_layout`, `force_c_layout`, `preserve_parameters`, and `skip_spirv_validation` on the generated SPIR-V, with the same output for an option on the session and on a target. `skip_spirv_validation` leaves every byte of the output unchanged, which the test asserts.
 7. A capability permits code that needs it only under the raw option `RestrictiveCapabilityCheck`, which the test sets (Section 3.7).
 8. `link_with_options`: the three layout options change the code but not the reflected layout, `preserve_parameters` changes the code as on the session, `vulkan_use_entry_point_name` and `debug_info` change nothing, and options added after code was generated from the same object have no effect. The test of the reflected layout reads it through `layout`.
+9. `downstream_args`: two include directories for `nvrtc` let PTX compile, and an include directory followed by an unknown option makes the generation of PTX fail with kind `Compile` and diagnostics that name the option. The test prints a line and returns where `check_target_support` reports PTX as unsupported, such as on the CI runners.
 
 The tests of this crate run on both routes: through the test recipes on the dynamic route, where the SDK provides `slang-glslang`, and through `test-vendored` with the feature `vendored` (SCS-63 of the sys design). The module `ffi::vendored`, compiled only with the feature `vendored`, holds the two tests of the loader that `docs/design/slang-glslang-sys.md` assigns to this crate (Section 9 of that design). Both compile one compute shader to SPIR-V with the profile `spirv_1_5` in a new session. The entry point calls a helper function from two places, and the optimizer inlines it, so the optimized SPIR-V holds one `OpFunction` and no `OpFunctionCall`:
 
@@ -2373,4 +2380,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLC-40 | 9.7 | `Module`, `EntryPoint`, `ComponentType`, and `LinkedProgram` return their session through `session`. |
 | SLC-41 | 9.7 | `with_slang_call_guard` raises the Slang call guard of the thread around a call into Slang through another library. |
 | SLC-42 | 6.10 | `TargetFormat` offers `Ptx` and `HostCallable`, documented with the downstream compiler that each needs. |
-| SLC-43 | 7.2 | `CompilerOptions::downstream_args` adds the option `DownstreamArgs` with the name of a downstream compiler and its argument list. |
+| SLC-43 | 7.2 | `CompilerOptions::downstream_args` adds the option `DownstreamArgs` with the name of a downstream compiler and its arguments, one per item and each followed by a newline, and a newline in an argument fails with `InvalidArgument`. |

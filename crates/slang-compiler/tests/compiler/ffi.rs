@@ -58,6 +58,8 @@ fn check_target_support_reports_each_format_as_supported_or_unsupported() {
         TargetFormat::CppSource,
         TargetFormat::CudaSource,
         TargetFormat::Dxil,
+        TargetFormat::Ptx,
+        TargetFormat::HostCallable,
     ] {
         match global.check_target_support(format) {
             Ok(()) => println!("{format:?}: supported"),

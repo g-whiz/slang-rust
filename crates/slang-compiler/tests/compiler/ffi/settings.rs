@@ -713,3 +713,44 @@ fn link_with_options_after_code_was_generated_from_the_same_object_has_no_effect
     assert_eq!(after.as_raw(), composed.as_raw());
     assert_eq!(code(&session, &after), before);
 }
+
+#[test]
+fn downstream_args_reach_nvrtc_when_slang_generates_ptx() {
+    const KERNEL: &str = r#"
+RWStructuredBuffer<float> data;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    data[id.x] *= 2.0;
+}
+"#;
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    if let Err(error) = global.check_target_support(TargetFormat::Ptx) {
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+        println!("skipped: Slang finds no NVRTC here, {error}");
+        return;
+    }
+    let ptx = |args: &[&str]| {
+        let session = build(
+            Session::builder(&global)
+                .target(Target::new(TargetFormat::Ptx))
+                .options(options(|options| {
+                    options.downstream_args("nvrtc", args);
+                })),
+        );
+        compile(&session, "kernel", KERNEL, 0)
+    };
+    let code = ptx(&["-I/tmp", "-I/tmp/no-such-directory"])
+        .expect("NVRTC accepts two include directories")
+        .into_value();
+    assert_ne!(code.as_bytes(), []);
+    let error = ptx(&["-I/tmp", "--no-such-option"])
+        .expect_err("NVRTC rejects the unknown second argument");
+    assert_eq!(error.kind(), ErrorKind::Compile);
+    assert!(
+        error.diagnostics().as_str().contains("--no-such-option"),
+        "{error}"
+    );
+}

@@ -86,6 +86,8 @@ fn every_supported_target_format_compiles_a_compute_kernel() {
         TargetFormat::CppSource,
         TargetFormat::CudaSource,
         TargetFormat::Dxil,
+        TargetFormat::Ptx,
+        TargetFormat::HostCallable,
     ] {
         if let Err(error) = global.check_target_support(format) {
             assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
@@ -101,7 +103,7 @@ fn every_supported_target_format_compiles_a_compute_kernel() {
             TargetFormat::Spirv => {
                 assert_eq!(words(code.as_bytes()).first(), Some(&SPIRV_MAGIC));
             }
-            TargetFormat::Dxil => {}
+            TargetFormat::Dxil | TargetFormat::HostCallable => {}
             _ => {
                 let text = code.to_str().expect("a text target returns text");
                 assert!(text.contains("main"), "{format:?}: {text}");
