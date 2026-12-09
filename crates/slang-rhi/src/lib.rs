@@ -6,7 +6,10 @@
 //! over several graphics APIs, such as Vulkan. This crate wraps its raw
 //! bindings, which `slang-rhi-sys` holds, for the path of one compute
 //! dispatch, which runs a compute kernel on the GPU, for the path of one
-//! draw, which draws triangles into a texture, and for ray tracing.
+//! draw, which draws triangles into a texture, and for ray tracing. With its
+//! features, it also runs compute kernels on a CUDA device, where OptiX adds
+//! ray tracing, and on the central processing unit (CPU), as the section
+//! [CUDA and CPU devices](#cuda-and-cpu-devices) states.
 //!
 //! A program lists the adapters, opens a device, creates a shader program and
 //! a compute pipeline from a program that `slang-compiler` linked, and creates
@@ -374,6 +377,9 @@
 //! names the target, before anything is cloned or built. The crate is tested
 //! on `x86_64` Linux, on lavapipe and on a hardware GPU, and on `x86_64`
 //! Windows on WARP, the software adapter of Direct3D 12.
+//!
+//! The features build on both targets. The CPU device is tested on both, and
+//! the CUDA device, with OptiX, only on `x86_64` Linux on an NVIDIA GPU.
 
 #![expect(
     unsafe_code,

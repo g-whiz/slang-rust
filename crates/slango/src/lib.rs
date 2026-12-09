@@ -9,8 +9,11 @@
 //! [wgpu](https://wgpu.rs), a graphics library for Vulkan, Direct3D 12, and
 //! Metal, by default, or slang-rhi, the render hardware interface of Slang,
 //! with the feature `rhi`. Use this crate to run compute kernels, to draw
-//! triangles into a texture, and, with the feature `rhi`, to trace rays. Use
-//! `slang-compiler` alone to compile or inspect shaders without a GPU.
+//! triangles into a texture, and, with the feature `rhi`, to trace rays. With
+//! the features `cuda` and `cpu`, the crate also runs compute kernels through
+//! CUDA on an NVIDIA GPU and on the central processing unit (CPU), as
+//! [`DeviceType`] states. Use `slang-compiler` alone to compile or inspect
+//! shaders without a GPU.
 //!
 //! [`Device::new`] creates a [`Device`], the connection to one adapter, a
 //! GPU or a software implementation of one, on the adapter that
@@ -375,8 +378,8 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! compile error.
 //!
 //! A library that works on either backend turns the default features off,
-//! enables neither, and leaves the choice to the program. The
-//! crate slang-slint always uses the backend `wgpu`, so a program on `rhi`
+//! enables neither, and leaves the choice to the program. The crate
+//! slang-slint always uses the backend `wgpu`, so a program on `rhi`
 //! cannot use it. The macro of the crate slango-macros works on both
 //! backends, and the code that it generates follows the backend of the
 //! program's copy of this crate.
@@ -443,8 +446,8 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   [`ErrorKind::Unsupported`], and so does [`Module::kernel`] for a kernel
 //!   that uses an acceleration structure, while the other kernels of its
 //!   module load. The load ignores the entry points of ray tracing stages
-//!   there. A render pipeline whose
-//!   entry points use an acceleration structure fails on both backends with
+//!   there. A render pipeline whose entry points use an acceleration
+//!   structure fails on both backends with
 //!   [`ErrorKind::UnsupportedParameter`].
 //! - A message about a texture that cannot be sampled, drawn into, or read
 //!   names the usages of the backend. Only a texture that the function
@@ -472,6 +475,11 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! library, where it runs on Vulkan, and on Windows on x86-64 with the
 //! Microsoft toolchain, where it runs on Direct3D 12. Its tests run in
 //! continuous integration on lavapipe and on WARP.
+//!
+//! The features `cuda`, `optix`, and `cpu` build on the same two targets as
+//! `rhi`. The tests of the CPU device run in continuous integration on both,
+//! and those of the CUDA device, with OptiX, run only on Linux on an NVIDIA
+//! GPU.
 //!
 //! # Finding the Slang library
 //!
@@ -533,9 +541,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! Version 0.2 also adds ray tracing, through [`Blas`], [`Tlas`],
 //! [`Call::tlas`], and [`Module::ray_tracing_pipeline`]. One behaviour
-//! changes for a module with
-//! a kernel that uses a `RaytracingAccelerationStructure`, whose load failed
-//! with [`ErrorKind::UnsupportedParameter`] before:
+//! changes for a module with a kernel that uses a
+//! `RaytracingAccelerationStructure`, whose load failed with
+//! [`ErrorKind::UnsupportedParameter`] before:
 //!
 //! - With the feature `wgpu`, the load succeeds, the other kernels of the
 //!   module load, and [`Module::kernel`] fails with
@@ -548,6 +556,11 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! A program that matched `UnsupportedParameter` for such a kernel matches
 //! `Unsupported`, and with the feature `rhi` also `Compile`.
+//!
+//! Version 0.2 also adds the features `cuda`, `optix`, and `cpu`, with
+//! [`DeviceType`] and the field [`DeviceOptions::device_type`], whose default
+//! keeps the graphics API of the platform. A program that enables none of
+//! these features needs no change.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),

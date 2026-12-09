@@ -19,7 +19,7 @@ vendored_environment := "env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PA
 # The packages that build slang-rhi from source, separated by spaces, which check-rhi and test-rhi select with -p
 rhi_packages := "slang-rhi-sys slang-rhi"
 
-# The Cargo features of the device types CUDA with OptiX and CPU, separated by commas, which check-rhi, test-rhi, and check-miri-rhi enable on slang-rhi. The feature optix turns on cuda
+# The Cargo features of the CUDA with OptiX and CPU device types, separated by commas. check-rhi, test-rhi, and check-miri-rhi enable them on slang-rhi, and check-rhi and test-rhi also enable them on slango. The feature optix turns on cuda
 rhi_device_features := "optix,cpu"
 
 # The packages of the default workspace build whose tests run unsafe code that Miri can execute, separated by spaces, which check-miri selects with -p. Miri finds undefined behaviour only in unsafe code, so the safe crates are left out
@@ -304,7 +304,7 @@ test-rhi:
         exit 1
     fi
 
-# Run Clippy and build the API documentation of the packages of rhi_packages, then of slango with its feature rhi in place of wgpu, then run Clippy on the examples package with its features rhi and vendored, then run Clippy on the packages of rhi_packages and on slango once more with the features of rhi_device_features, in target/vendored, without VULKAN_SDK and without a loader path, failing on any warning, on Linux and on x86_64 Windows, where the crates build. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes
+# Run Clippy and build the API documentation of the packages of rhi_packages and of slango with its feature rhi in place of wgpu, run Clippy on the examples package with its features rhi and vendored, and then run Clippy and build the API documentation of the packages of rhi_packages and of slango once more with the features of rhi_device_features. It builds in target/vendored, without VULKAN_SDK and without a loader path, fails on any warning, and runs on Linux and on x86_64 Windows, where the crates build. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes
 [group('checks')]
 check-rhi:
     #!/usr/bin/env bash
@@ -328,6 +328,8 @@ check-rhi:
     {{ vendored_environment }} cargo clippy -p slang-rust-examples --no-default-features --features rhi,vendored --all-targets
     {{ vendored_environment }} cargo clippy "${packages[@]}" --features "slang-rhi/{{ replace(rhi_device_features, ",", ",slang-rhi/") }}" --all-targets
     {{ vendored_environment }} cargo clippy -p slango --no-default-features --features "{{ rhi_device_features }}" --all-targets
+    {{ vendored_environment }} cargo doc "${packages[@]}" --no-deps --features "slang-rhi/{{ replace(rhi_device_features, ",", ",slang-rhi/") }}"
+    {{ vendored_environment }} cargo doc -p slango --no-deps --no-default-features --features "{{ rhi_device_features }}"
 
 # Run the tests of slang-rhi under Miri on the nightly toolchain, with the features of rhi_device_features, without VULKAN_SDK and without a loader path, in target/miri-rhi, on Linux only, where the crate builds. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source for the build scripts, which takes several minutes
 [group('checks')]

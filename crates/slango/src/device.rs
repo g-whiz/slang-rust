@@ -188,6 +188,14 @@ pub struct DeviceOptions {
 /// non-exhaustive, so a later version can add device types, and a `match` on
 /// it needs a wildcard arm.
 ///
+/// On CUDA and the CPU, a load takes every parameter that a kernel declares
+/// as used, so a call sets every one of them, and a parameter of a shape that
+/// the backend `rhi` refuses fails the load with
+/// [`ErrorKind::UnsupportedParameter`](crate::ErrorKind::UnsupportedParameter)
+/// even when the kernel does not use it. A `bool` takes 1 byte there, so a
+/// structured buffer of `bool` takes elements of 1 byte, and a call refuses a
+/// [`Buffer`](crate::Buffer) of the Rust `bool`, `u32`, or `i32` for it.
+///
 /// # Examples
 ///
 /// This example opens a device of the default type, which every build
@@ -219,21 +227,28 @@ pub enum DeviceType {
     /// [`Device::new`] finds no adapter, and the CUDA toolkit with NVRTC,
     /// without which it cannot create the device. It runs compute kernels,
     /// with textures and samplers, and offers no render pipelines and no ray
-    /// queries: [`Module::render_pipeline`](crate::Module::render_pipeline)
+    /// queries. [`Module::render_pipeline`](crate::Module::render_pipeline)
     /// fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported),
     /// and so does [`Module::kernel`](crate::Module::kernel) for a kernel that
-    /// declares an acceleration structure, while a module whose kernel calls
+    /// declares an acceleration structure. A module whose kernel calls
     /// `TraceRayInline` fails to load with
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), because Slang cannot
-    /// compile a ray query for CUDA. With the feature `optix`, it also
-    /// builds acceleration structures and runs ray tracing pipelines through
-    /// OptiX, whose intersection entry points report a hit with
-    /// `ReportHitOptix` and integer attributes.
+    /// compile a ray query for CUDA.
     ///
-    /// A load takes every parameter that a kernel declares as used, so a call
-    /// sets every one of them. A kernel with a global `uniform` parameter or
-    /// an entry point named `main` fails on this device through defects of
-    /// Slang and slang-rhi, which the crate does not guard against.
+    /// With the feature `optix`, the device also builds acceleration
+    /// structures and runs ray tracing pipelines through OptiX, whose
+    /// intersection entry points report a hit with `ReportHitOptix` and
+    /// integer attributes. [`Device::build_tlas`] on this device waits on the
+    /// host until the builds of the [`Blas`](crate::Blas) values of its
+    /// instances have run. The [crate documentation of
+    /// slang-rhi](slang_rhi#ray-tracing-on-cuda) states the other differences
+    /// of ray tracing on OptiX, among them that a pipeline with a callable
+    /// entry point fails to be created and that OptiX refuses a payload
+    /// larger than the size that the pipeline states.
+    ///
+    /// A kernel with a global `uniform` parameter or an entry point named
+    /// `main` fails on this device through defects of Slang and slang-rhi,
+    /// which the crate does not guard against.
     #[cfg(feature = "cuda")]
     Cuda,
     /// The central processing unit, which runs kernels on the host, with the
@@ -252,10 +267,8 @@ pub enum DeviceType {
     /// with [`ErrorKind::Compile`](crate::ErrorKind::Compile). The device
     /// reports no limit of buffers or dispatches, and the crate checks none.
     ///
-    /// A load takes every parameter that a kernel declares as used, so a call
-    /// sets every one of them. An entry point named `main` fails on this
-    /// device through a defect of slang-rhi, which the crate does not guard
-    /// against.
+    /// An entry point named `main` fails on this device through a defect of
+    /// slang-rhi, which the crate does not guard against.
     #[cfg(feature = "cpu")]
     Cpu,
 }

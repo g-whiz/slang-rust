@@ -8,6 +8,9 @@
 //! together with the Slang that `slang-compiler-sys` builds from the same tree
 //! with its feature `vendored`. Slang and slang-rhi therefore always come from
 //! one Slang commit, and the crate never uses the Slang of a Vulkan SDK.
+//! With its features, it also builds the CUDA backend of slang-rhi, with
+//! OptiX for ray tracing, and its CPU backend, as the section
+//! [Features](#features) states.
 //!
 //! The crate holds the raw bindings of slang-rhi, which its build script
 //! generates in every build from the headers of the slang-rhi that it links,
@@ -350,8 +353,8 @@
 //!
 //! # The CUDA and CPU devices
 //!
-//! A CUDA device needs the NVIDIA driver and the CUDA
-//! toolkit with NVRTC and its headers. Ray tracing on a CUDA device needs the
+//! A CUDA device needs the NVIDIA driver and the CUDA toolkit with NVRTC and
+//! its headers. Ray tracing on a CUDA device needs the
 //! directory of the OptiX headers, such as `external/optix-dev/include` of the
 //! clone, which a program passes to NVRTC with the Slang compiler option
 //! `DownstreamArgs`, as the arguments `nvrtc` and `-I` followed by the
@@ -392,7 +395,9 @@
 //! cross-compile. When it gets that far, the build of this crate stops with
 //! an error that names both triples. The crate is tested on `x86_64` Linux
 //! and on `x86_64` Windows with WARP, the software adapter of Direct3D 12, and
-//! another architecture of Linux with the GNU C library is untested.
+//! another architecture of Linux with the GNU C library is untested. The
+//! features build on both supported targets, and a CUDA device has run only
+//! on `x86_64` Linux.
 //!
 //! On Linux, a program that creates a device needs the Vulkan loader
 //! `libvulkan.so.1` and a Vulkan driver at run time, such as lavapipe, the
