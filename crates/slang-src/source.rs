@@ -10,7 +10,7 @@ const TARGET: &str = "TARGET";
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
 const SHARED_FOLDER: &str = "slang-src";
 
-const REQUIRED_SUBMODULES: [&str; 11] = [
+const REQUIRED_SUBMODULES: [&str; 12] = [
     "external/cmark",
     "external/fast_float",
     "external/lua",
@@ -22,6 +22,7 @@ const REQUIRED_SUBMODULES: [&str; 11] = [
     "external/glslang",
     "external/spirv-tools",
     "external/slang-rhi",
+    "external/optix-dev",
 ];
 
 const NETWORK_SETTINGS: [&str; 8] = [

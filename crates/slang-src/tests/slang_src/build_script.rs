@@ -652,7 +652,7 @@ fn configure_reports_a_failed_submodule_update_with_the_offline_advice() {
     assert!(message.starts_with("`git -c protocol.allow=never -c protocol.https.allow=always -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 submodule update --init --depth 1 -- external/cmark "), "{message}");
     assert!(
         message.ends_with(&format!(
-            "external/slang-rhi` ended with no exit status, because a signal ended it while cloning Slang at the commit {RECORDED_COMMIT}: error: RPC failed. {OFFLINE_ADVICE}"
+            "external/optix-dev` ended with no exit status, because a signal ended it while cloning Slang at the commit {RECORDED_COMMIT}: error: RPC failed. {OFFLINE_ADVICE}"
         )),
         "{message}"
     );

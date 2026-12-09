@@ -163,8 +163,8 @@
 //!   out: `external/cmark`, `external/fast_float`, `external/lua`,
 //!   `external/lz4`, `external/miniz`, `external/spirv-headers`,
 //!   `external/unordered_dense`, `external/vulkan`, `external/glslang`,
-//!   `external/spirv-tools`, and `external/slang-rhi`. A build that needs
-//!   another submodule fails.
+//!   `external/spirv-tools`, `external/slang-rhi`, and `external/optix-dev`.
+//!   A build that needs another submodule fails.
 //! - In the shared folder, the directory `src` belongs to this crate. Each
 //!   dependent owns the directory named after its crate, such as
 //!   `slang-compiler-sys`, keeps its entries there, and writes nowhere else
