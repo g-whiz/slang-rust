@@ -17,8 +17,7 @@
 //!
 //! Most programs use the crate `slang-rhi` instead, which wraps the bindings in
 //! a safe interface for compute dispatches, draws, and ray tracing, and call
-//! these bindings only for
-//! what it does not cover. The documentation of slang-rhi, at
+//! these bindings only for what it does not cover. The documentation of slang-rhi, at
 //! <https://github.com/shader-slang/slang-rhi>, gives the meaning of each
 //! item.
 //!
@@ -106,7 +105,8 @@
 //! three static libraries outside the tree:
 //!
 //! - `slang-rhi`, the library with its Vulkan backend on Linux and its
-//!   Direct3D 12 backend on Windows.
+//!   Direct3D 12 backend on Windows, and with the CUDA, OptiX, and CPU
+//!   backends that the Cargo features of the crate turn on.
 //! - On Linux, `slang-rhi-vma`, the Vulkan Memory Allocator, and on Windows,
 //!   `slang-rhi-d3d12ma`, the Direct3D 12 Memory Allocator.
 //! - `slang-rhi-resources`, the files that slang-rhi embeds.
@@ -123,8 +123,7 @@
 //!
 //! The build links `slang-rhi-sys-wrappers` and then the first three
 //! libraries in that order, because the wrapper functions call slang-rhi. On
-//! Linux, it
-//! follows them with the C++ standard library `stdc++` and the system
+//! Linux, it follows them with the C++ standard library `stdc++` and the system
 //! libraries `dl` and `pthread`. On Windows, the runtime library that the
 //! target feature `crt-static` selects provides the C++ standard library, and
 //! `slang-compiler-sys` links the system libraries. slang-rhi loads the
@@ -167,12 +166,13 @@
 //! directory that the
 //! [documentation of slang-src](https://g-whiz.github.io/slang-rust/slang_src/#the-shared-folder)
 //! describes. A later build with the same Slang commit, target, compiler,
-//! version of `cmake`, compiler settings, configured header, ABI probe, and
-//! wrapper functions uses them without building again. Every build runs the
-//! configure step and the binding generator before it looks for them, because
-//! the ABI probe and the wrapper functions that the generator writes are
-//! inputs. Removing the folder, or any
-//! directory in it, is safe whenever no build runs.
+//! version of `cmake`, compiler settings, Cargo features, configured header,
+//! ABI probe, and wrapper functions uses them without building again, and
+//! each combination of the features keeps libraries of its own. Every build
+//! runs the configure step and the binding generator before it looks for them,
+//! because the ABI probe and the wrapper functions that the generator writes
+//! are inputs. Removing the folder, or any directory in it, is safe whenever
+//! no build runs.
 //!
 //! # Failures
 //!
@@ -182,8 +182,8 @@
 //! headers of Xlib, or, on Windows, the Microsoft C++ compiler with the
 //! Windows SDK. On Windows, when no `cl.exe` is found, the error starts with
 //! "cannot find the Microsoft C++ compiler cl.exe" and says where the build
-//! script looked. When the configure or build step fails, the error names the command
-//! and the log `build.log` in the output directory of the build script, and
+//! script looked. When the configure or build step fails, the error names the
+//! command and the log `build.log` in the output directory of the build script, and
 //! ends with the last 40 lines of that log.
 //!
 //! When the binding generator fails, the build stops with an error that
@@ -220,6 +220,38 @@
 //! these projects, its copyright notice and the permission notice of the MIT
 //! licence. The package of this crate holds none of this code and none of
 //! these texts.
+//!
+//! # The OptiX headers
+//!
+//! A build with the feature `optix` compiles OptiX into slang-rhi from the
+//! headers of the OptiX SDK that the directory `external/optix-dev` of the
+//! source tree holds, and links the object code into the program. That code
+//! comes from `optix.h`, which its header marks as proprietary to NVIDIA and
+//! whose use it prohibits without a licence agreement with NVIDIA, and from
+//! `optix_stubs.h` and `optix_function_table_definition.h`, which are under
+//! the `BSD-3-Clause` licence. The directory holds that agreement, the NVIDIA
+//! Software Developer Kits, Samples and Tools License Agreement, in the file
+//! `external/optix-dev/LICENSE.txt` of the clone in the shared folder. A
+//! program built with `optix` therefore takes on its terms. The agreement
+//! permits the software to run only on the hardware that NVIDIA specifies as
+//! supported, and to be distributed only in binary form inside a product, and
+//! it requires a distributor to bind each recipient by an enforceable
+//! agreement to terms consistent with its own.
+//!
+//! The agreement names itself the DesignWorks agreement in its last line, and
+//! the file `license_info.txt` beside it places the OptiX headers under it. Its
+//! clause headed Notification requires a licensee to notify NVIDIA, through the
+//! web form at <https://developer.nvidia.com/sw-notification>, before it uses
+//! the NVIDIA DesignWorks Licensed Software in a commercial application,
+//! including a plug-in to one, and it counts a failure to notify as a material
+//! breach. A commercial program built with `optix` therefore takes on this
+//! notification as well. This section states facts and is not legal advice.
+//!
+//! A build with `cuda` without `optix`, or with `cpu`, compiles no NVIDIA
+//! header and no third-party code beyond that of the section on third-party
+//! code in a program. Every clone of the source tree holds the OptiX headers,
+//! and only a build with `optix` compiles them. The package of this crate
+//! holds none of them.
 //!
 //! # Safety
 //!
@@ -316,9 +348,35 @@
 //! The generated code implements neither `Send` nor `Sync` for any type, and
 //! the raw pointers of every interface struct make it neither.
 //!
+//! # The CUDA and CPU devices
+//!
+//! A CUDA device needs the NVIDIA driver and the CUDA
+//! toolkit with NVRTC and its headers. Ray tracing on a CUDA device needs the
+//! directory of the OptiX headers, such as `external/optix-dev/include` of the
+//! clone, which a program passes to NVRTC with the Slang compiler option
+//! `DownstreamArgs`, as the arguments `nvrtc` and `-I` followed by the
+//! directory. A CPU device needs `g++` on `PATH` on Linux, or on Windows an
+//! installation of Visual Studio that Slang finds.
+//!
 //! # Features
 //!
-//! This crate has no Cargo features.
+//! Each feature adds a backend of slang-rhi beside Vulkan on Linux and
+//! Direct3D 12 on Windows, which stay the backends of their platforms. All
+//! three are off by default, and a build with any of them needs nothing more
+//! than a build without them.
+//!
+//! - `cuda`: The CUDA backend. slang-rhi loads the CUDA driver and NVRTC, the
+//!   run-time compiler of the CUDA toolkit, when it creates a device, so the
+//!   build needs no CUDA toolkit.
+//! - `optix`: OptiX 9.0 on the CUDA backend, the ray tracing of slang-rhi on a
+//!   CUDA device. It turns on `cuda` and links code from the OptiX headers
+//!   into the program. The section on the OptiX headers states their licence
+//!   terms.
+//! - `cpu`: The CPU backend, which runs kernels as code that a C++ compiler
+//!   builds for the host.
+//!
+//! The section on the CUDA and CPU devices states what the devices of these
+//! backends need when a program runs.
 //!
 //! # Platform support
 //!

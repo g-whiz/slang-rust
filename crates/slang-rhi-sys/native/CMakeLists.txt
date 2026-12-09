@@ -9,9 +9,12 @@ set(SLANG_INCLUDE_DIR "" CACHE PATH "The include directory of the Slang that the
 if(NOT IS_DIRECTORY "${SLANG_INCLUDE_DIR}")
     message(FATAL_ERROR "SLANG_INCLUDE_DIR is not a directory: ${SLANG_INCLUDE_DIR}")
 endif()
+set(SLANG_RHI_SYS_CUDA OFF CACHE BOOL "Build the CUDA backend of slang-rhi")
+set(SLANG_RHI_SYS_OPTIX OFF CACHE BOOL "Build OptiX on the CUDA backend of slang-rhi from the OptiX headers of the Slang source tree")
+set(SLANG_RHI_SYS_CPU OFF CACHE BOOL "Build the CPU backend of slang-rhi")
 
 add_library(slang INTERFACE)
-target_include_directories(slang INTERFACE "${SLANG_INCLUDE_DIR}")
+target_include_directories(slang INTERFACE "${SLANG_INCLUDE_DIR}" "${SLANG_TREE_DIR}/prelude")
 target_compile_definitions(slang INTERFACE SLANG_STATIC)
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -48,6 +51,14 @@ else()
     if(NOT SLANG_RHI_SYS_HAVE_XLIB_H)
         message(FATAL_ERROR "The C++ compiler cannot find the header X11/Xlib.h. The Vulkan backend of slang-rhi includes X11/Xlib.h on Linux, so the build of slang-rhi needs the development headers of Xlib, such as those of the Debian package libx11-dev. Install them and build again.")
     endif()
+endif()
+
+set(SLANG_RHI_ENABLE_CUDA ${SLANG_RHI_SYS_CUDA})
+set(SLANG_RHI_ENABLE_OPTIX ${SLANG_RHI_SYS_OPTIX})
+set(SLANG_RHI_ENABLE_CPU ${SLANG_RHI_SYS_CPU})
+if(SLANG_RHI_SYS_OPTIX)
+    set(SLANG_RHI_OPTIX_VERSIONS "9_0")
+    set(FETCHCONTENT_SOURCE_DIR_OPTIX_9_0 "${SLANG_TREE_DIR}/external/optix-dev")
 endif()
 
 add_subdirectory("${SLANG_TREE_DIR}/external/slang-rhi" slang-rhi EXCLUDE_FROM_ALL)

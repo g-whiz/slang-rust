@@ -91,6 +91,12 @@ const WINPIX_OPTION: &str = "-DFETCHCONTENT_SOURCE_DIR_WINPIX";
 
 const WINPIX_DIR: &str = "winpix";
 
+const FEATURE_OPTIONS: [(&str, &str); 3] = [
+    ("CARGO_FEATURE_CUDA", "SLANG_RHI_SYS_CUDA"),
+    ("CARGO_FEATURE_OPTIX", "SLANG_RHI_SYS_OPTIX"),
+    ("CARGO_FEATURE_CPU", "SLANG_RHI_SYS_CPU"),
+];
+
 const LOG_TAIL_LINES: usize = 40;
 const ENTRY_FOLDER: &str = "slang-rhi-sys";
 const STAMP_TIME: Duration = Duration::from_hours(262_968);
@@ -520,7 +526,7 @@ fn platform(host: &impl Host, target: &str, host_triple: &str) -> Result<Platfor
         host.var(name)
             .map_or_default(|value| value.to_string_lossy().into_owned())
     };
-    let platform = match (
+    let mut platform = match (
         text(TARGET_OS).as_str(),
         text(TARGET_ENV).as_str(),
         text(TARGET_ARCH).as_str(),
@@ -560,6 +566,16 @@ fn platform(host: &impl Host, target: &str, host_triple: &str) -> Result<Platfor
             "the target {target} differs from the host {host_triple}, and the build of slang-rhi cannot cross-compile, because the Slang that it links is built from source for the host only. Build on a host of the target."
         )));
     }
+    platform
+        .configure_options
+        .extend(FEATURE_OPTIONS.iter().map(|(variable, option)| {
+            let value = if host.var(variable).is_some() {
+                "ON"
+            } else {
+                "OFF"
+            };
+            format!("-D{option}={value}")
+        }));
     Ok(platform)
 }
 

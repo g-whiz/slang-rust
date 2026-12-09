@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-08 |
+| Date | 2026-12-09 |
 | Applies to | `crates/slang-rhi-sys` |
 
 ## Abstract
@@ -218,7 +218,7 @@ The facts of this section come from a build of the wrapper project with the CUDA
 
 The platform tables give both x86_64 Windows and x86_64 Linux the CPU and CUDA backends (`CMakeLists.txt:118-131`, read). OptiX is an option of the CUDA backend.
 
-slang-rhi downloads the OptiX headers once for each version in `SLANG_RHI_OPTIX_VERSIONS`, whose default is `8_0;8_1;9_0`, each through `FetchPackage`. The submodule `external/optix-dev` of the recorded tree is at `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the release v9.0.0-1, whose `OPTIX_VERSION` is 90000, and that is exactly the commit of `SLANG_RHI_OPTIX_9_0_URL`. The tree therefore serves OptiX 9.0 only. With `SLANG_RHI_OPTIX_VERSIONS` set to `9_0` and `FETCHCONTENT_SOURCE_DIR_OPTIX_9_0` set to that directory, the configure step downloads nothing, and the cache records the directory of the tree. The default list would need two downloads, for 8.0 and 8.1.
+slang-rhi downloads the OptiX headers once for each version in `SLANG_RHI_OPTIX_VERSIONS`, whose default is `8_0;8_1;9_0`, each through `FetchPackage`. The submodule `external/optix-dev` of the recorded tree is at `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the release v9.0.0-1, whose `OPTIX_VERSION` is 90000, and that is exactly the commit of `SLANG_RHI_OPTIX_9_0_URL`. The tree therefore serves OptiX 9.0 only. With `SLANG_RHI_OPTIX_VERSIONS` set to `9_0` and `FETCHCONTENT_SOURCE_DIR_OPTIX_9_0` set to that directory, the configure step downloads nothing, and the cache records the directory of the tree. The log then holds the status message `-- Fetching OptiX headers ...` beside that of the Vulkan headers, which slang-rhi prints before it calls `FetchPackage`. The default list would need two downloads, for 8.0 and 8.1.
 
 The CPU sources include `slang-cpp-types.h` from Slang's `prelude` directory (`src/cpu/cpu-base.h:12`). slang-rhi adds `${SLANG_RHI_SLANG_INCLUDE_DIR}/../prelude` to its include directories only when that directory exists, and the include directory of the entry of `slang-compiler-sys` has none beside it. Without another include directory, the build stops with `src/cpu/cpu-base.h:12:10: fatal error: slang-cpp-types.h: No such file or directory`. With `<tree>/prelude` among the include directories of the wrapper's `slang` target, it compiles.
 
@@ -228,7 +228,11 @@ The three backends add no library target and no link library. `libslang-rhi.a` g
 
 The generated `bindings.rs`, `symbols.rs`, ABI probe, and wrapper functions are the same, byte for byte, as those of the build with Vulkan only, which confirms for these backends that the declarations do not depend on the enabled backends (Section 3.2). Only the configured header differs: it defines `SLANG_RHI_ENABLE_CPU`, `SLANG_RHI_ENABLE_CUDA`, and `SLANG_RHI_ENABLE_OPTIX` as 1, and `SLANG_RHI_OPTIX_VERSIONS_X(x)` as `x(v9_0, 90000)`. With the three backends built in, the tests of `slang-rhi-sys` and `slang-rhi` passed on Vulkan as they do without them.
 
-The file `LICENSE.txt` of `external/optix-dev` is the NVIDIA SDK licence. It permits use with NVIDIA hardware only and redistribution in binary form only, requires that recipients be bound by enforceable agreements, and holds a confidentiality clause and a clause on open-source software, which a user reads in the file itself. Some headers carry `BSD-3-Clause` instead: `optix_stubs.h`, `optix_function_table_definition.h`, `optix_stack_size.h`, `optix_micromap.h`, `optix_denoiser_tiling.h`, and `internal/optix_micromap_impl.h`. Others carry `LicenseRef-NvidiaProprietary`: `optix.h`, `optix_types.h`, `optix_host.h`, `optix_function_table.h`, `optix_device.h`, and `internal/optix_device_impl*.h`.
+The file `LICENSE.txt` of `external/optix-dev` is NVIDIA's Software Developer Kits, Samples and Tools License Agreement, the NVIDIA SDK licence of this document. It permits the software to run only on the hardware that NVIDIA specifies as supported, which is certain NVIDIA GPUs when the documentation is silent, and to be distributed only in binary form inside a product. It requires a distributor to bind each recipient by an enforceable agreement to consistent terms, and it holds a confidentiality clause and a clause on open-source software, which a user reads in the file itself.
+
+Section 1.5 of the agreement requires a licensee to notify NVIDIA through a web form before it uses "the NVIDIA DesignWorks Licensed Software in a commercial application (including a plug-in to a commercial application)", and it counts a failure to notify as a material breach. The agreement does not define "DesignWorks Licensed Software". Its last line names it `DESIGNWORKS NVIDIA SDKS, SAMPLES AND TOOLS AGREEMENT, DISTRIBUTION RIGHTS (V.13.06.2017)`, and the file `license_info.txt` beside it places the OptiX headers under "the NVIDIA DesignWorks license outlined in LICENSE.txt", so the clause applies to the headers as the two files word it.
+
+`license_info.txt` places each header, in addition, under a licence of its own, which the header states. Some headers carry `BSD-3-Clause`: `optix_stubs.h`, `optix_function_table_definition.h`, `optix_stack_size.h`, `optix_micromap.h`, `optix_denoiser_tiling.h`, and `internal/optix_micromap_impl.h`. Others carry `LicenseRef-NvidiaProprietary`: `optix.h`, `optix_types.h`, `optix_host.h`, `optix_function_table.h`, `optix_device.h`, and `internal/optix_device_impl*.h`.
 
 `src/cuda/optix-api-impl.cpp:27-34` includes `optix.h`, `optix_stubs.h`, and `optix_function_table_definition.h`, so a build with OptiX links object code compiled from a proprietary header into the program. A CUDA build without OptiX compiles a stub instead and includes no NVIDIA header (`src/cuda/optix-api.cpp:67-76`, read). NVRTC also compiles the OptiX device headers at run time (Section 3.2 of `docs/design/slang-rhi.md`). The three backends add no other third-party code: the CUDA kernel `clear-texture.cu` is a file of slang-rhi that CMakeRC already embedded.
 
@@ -359,7 +363,7 @@ RSYS-6. After the build, the build script MUST check that each library of this t
 | Library on Linux | Library on Windows | Content |
 | --- | --- | --- |
 | `slang-rhi-sys-wrappers` | `slang-rhi-sys-wrappers` | The C++ wrapper functions of RSYS-19, from M14 |
-| `slang-rhi` | `slang-rhi` | slang-rhi with the Vulkan backend on Linux and the D3D12 backend on Windows |
+| `slang-rhi` | `slang-rhi` | slang-rhi with the Vulkan backend on Linux and the D3D12 backend on Windows, and the CUDA, OptiX, and CPU backends of the features of RSYS-20 when they are on |
 | `slang-rhi-vma` | `slang-rhi-d3d12ma` | VMA on Linux, and the D3D12 Memory Allocator on Windows |
 | `slang-rhi-resources` | `slang-rhi-resources` | The resources that CMakeRC embeds |
 
@@ -389,6 +393,7 @@ The archive of the probe depends on the text that the generator writes, and a ge
 The hash of the configured header keeps the entry tied to the configuration that its libraries were built with. The variables through which the compiler reads include and library directories are not inputs of the key, which Section 9.4 of the `slang-src` design states as a limit of every entry of libraries (SRCQ-4 of that design).
 
 On Windows, the key holds the path of `cl.exe` and the toolset version of `VCToolsVersion`, but not the version of the Windows SDK whose D3D12 headers the build reads. An upgrade of the Windows SDK alone therefore reuses libraries built against the older headers. The entries of Slang (SCS-56 of the sys design) and of slang-glslang (SGL-6 of the `slang-glslang-sys` design) have the same limit, and whether the key should hold the version is RSQ-5.
+
 An entry is complete only when its file `inputs` equals the inputs of the current build byte for byte, and each of its five archives and the configured header exist as files. The build script replaces an entry that fails either check. It never rewrites a complete entry, and a changed input gives a new key, so a new entry is built beside the old one, which keeps the archives of a finished build stable for the later link of its dependents. Removing old entries is left to the user.
 
 The build script takes these steps, in this order. A step that fails returns the error of RSYS-15 for it, and no later step runs.
@@ -430,7 +435,7 @@ A build with any of the features needs no CUDA toolkit, no OptiX SDK installed o
 
 At run time, a program that opens a device of these backends needs more than the build. A CUDA device needs the NVIDIA driver and the CUDA toolkit with NVRTC and its headers, ray tracing on it needs the directory of the OptiX headers, which the program passes to the device, and a CPU device needs `g++` on `PATH` on Linux, or a Visual Studio that Slang finds on Windows. Section 11.6 of `docs/design/slang-rhi.md` states these needs and how the safe crate reports each one.
 
-RSYS-22. The crate-level documentation MUST name the three features in its `# Features` section, with their defaults and that `optix` implies `cuda`. It MUST state that a build with `optix` links object code compiled from the OptiX headers of `external/optix-dev` into the program, among them `optix.h` under the NVIDIA SDK licence and `optix_stubs.h` and `optix_function_table_definition.h` under `BSD-3-Clause`, and that the program then takes on the terms of the NVIDIA SDK licence, which permits use with NVIDIA hardware only and redistribution in binary form only and binds the recipients of a binary. It MUST say that the user reads `external/optix-dev/LICENSE.txt` in the clone for the full terms, and that `cuda` without `optix` and `cpu` compile no NVIDIA header and no other new third-party code. It MUST state the run-time needs of the previous paragraph, and that the package holds none of the OptiX headers.
+RSYS-22. The crate-level documentation MUST name the three features in its `# Features` section, with their defaults and that `optix` implies `cuda`. It MUST state that a build with `optix` links object code compiled from the OptiX headers of `external/optix-dev` into the program, among them `optix.h`, which carries `LicenseRef-NvidiaProprietary`, and `optix_stubs.h` and `optix_function_table_definition.h` under `BSD-3-Clause`, and that the program then takes on the terms of the NVIDIA SDK licence, which Section 3.6 summarizes: the hardware it may run on, distribution in binary form only, the agreement that binds each recipient, and the notification of NVIDIA before use in a commercial application. It MUST say that the user reads `external/optix-dev/LICENSE.txt` in the clone for the full terms, and that a build with `cuda` without `optix`, or with `cpu`, compiles no NVIDIA header and no other new third-party code. It MUST state the run-time needs of the previous paragraph, and that the package holds none of the OptiX headers.
 
 This statement stands beside that of RSYS-16 on the code under the MIT licence. The two differ in kind: the MIT code is in every program built with the crate, while the OptiX code is in a program only when it enables `optix`, and its licence limits use and distribution, so a user decides whether to enable the feature with the terms in view. The documentation states the terms as facts and gives no legal advice.
 
@@ -641,7 +646,7 @@ The crate has one integration-test binary, `tests/rhi_sys/`, which carries the `
 
 No recipe runs Miri on the crate. Its unsafe code is the generated bindings, which only the tests in `ffi` and `gpu` execute, so the pure tests of `build_script` and `defaults` give Miri no unsafe code to check (TEST-12 of the coding standard). The tests of the safe crate exercise the rest of the compute path (`docs/design/slang-rhi.md`).
 
-The binary holds 53 tests, of which 35 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 3 in `gpu`, and the same 53 run on Linux and on Windows. The third `gpu` test is the call test of the wrappers of Section 6.5, and the tests of the build script cover RSYS-19 as well.
+The binary holds 55 tests, of which 37 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 3 in `gpu`, and the same 55 run on Linux and on Windows. The third `gpu` test is the call test of the wrappers of Section 6.5, and the tests of the build script cover RSYS-19 as well.
 
 The features of Section 5.7 add pure tests to `build_script` and no `gpu` test. The tests of devices of the CUDA and CPU backends belong to the safe crate (Section 11.6.6 of `docs/design/slang-rhi.md`), and the `gpu` tests of this crate run unchanged in a build with the features, on the device type of the platform. The recipe `test-rhi` runs the binary with the three features on, and `check-rhi` lints the crate with and without them (TOOL-60 of `docs/design/tooling.md`).
 

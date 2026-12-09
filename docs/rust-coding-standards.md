@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-11-29 |
+| Date | 2026-12-09 |
 | Applies to | All Rust code in this repository, and the agents that write or review it |
 
 ## Abstract
@@ -235,7 +235,7 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
 avoid-breaking-exported-api = false
-doc-valid-idents = ["SlangPy", "DirectX12", "MoltenVK", "LunarG", ".."]
+doc-valid-idents = ["SlangPy", "DirectX12", "MoltenVK", "LunarG", "OptiX", "DesignWorks", ".."]
 ```
 
 This table says why each option has its value:
@@ -244,7 +244,7 @@ This table says why each option has its value:
 | --- | --- |
 | `allow-unwrap-in-tests`, `allow-expect-in-tests`, `allow-panic-in-tests`, `allow-print-in-tests` | A panic or a print in a test reports the failure where it happens, so the restriction lints apply to non-test code only. |
 | `avoid-breaking-exported-api = false` | Every crate is below 1.0, so Clippy also reports the findings whose fix changes the public API. Section 4.5 lists the findings that this setting adds. |
-| `doc-valid-idents` | Names that `clippy::doc_markdown` flagged and that are not identifiers, so they stay outside code spans. The value `".."` keeps Clippy's default list. `Slang` and `Vulkan` are not flagged, because they are not written in CamelCase, and `WebGPU` is in the default list. `LunarG` is the name of the company that publishes the Vulkan SDK, and the lint flagged it in API documentation that names the LunarG Vulkan SDK, such as the crate documentation of `slang-compiler-sys`. A name is added only after the lint flags it. |
+| `doc-valid-idents` | Names that `clippy::doc_markdown` flagged and that are not identifiers, so they stay outside code spans. The value `".."` keeps Clippy's default list. `Slang` and `Vulkan` are not flagged, because they are not written in CamelCase, and `WebGPU` is in the default list. `LunarG` is the name of the company that publishes the Vulkan SDK, and the lint flagged it in API documentation that names the LunarG Vulkan SDK, such as the crate documentation of `slang-compiler-sys`. `OptiX` is the name of NVIDIA's ray tracing API, and the lint flagged it in the crate documentation of `slang-rhi-sys`, which names its Cargo feature `optix`. `DesignWorks` is NVIDIA's name for its software family and licence agreement, and the lint flagged it in the crate documentation of `slang-rhi-sys`, which names that agreement. A name is added only after the lint flags it. |
 
 The file leaves `check-private-items` at its default, `false`. With `true`, Clippy would require `# Errors` and `# Panics` sections on private items, which Section 7.2 of the writing guide does not allow. The `# Safety` section on a private unsafe function therefore stays a judgement rule, as Section 7.6 of the writing guide states.
 

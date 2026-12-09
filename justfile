@@ -19,6 +19,9 @@ vendored_environment := "env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PA
 # The packages that build slang-rhi from source, separated by spaces, which check-rhi and test-rhi select with -p
 rhi_packages := "slang-rhi-sys slang-rhi"
 
+# The Cargo features of the device types CUDA with OptiX and CPU, separated by commas, which check-rhi and test-rhi enable on slang-rhi-sys. The feature optix turns on cuda
+rhi_device_features := "optix,cpu"
+
 # The packages of the default workspace build whose tests run unsafe code that Miri can execute, separated by spaces, which check-miri selects with -p. Miri finds undefined behaviour only in unsafe code, so the safe crates are left out
 miri_packages := "slang-compiler"
 
@@ -254,7 +257,7 @@ check-vendored:
     {{ vendored_environment }} cargo doc "${packages[@]}" --features "{{ vendored_features }}" --no-deps
     {{ vendored_environment }} cargo clippy -p slang-slint --features slang-slint/vendored
 
-# Run the tests of the packages of rhi_packages with the gpu profile, and their doctests, then the tests of slango with its feature rhi in place of wgpu, and its doctests, then the tests of the examples package with its features rhi and vendored, which run compute-kernel, typed-kernel, the code of slango-macros, and the scenes of both windowed examples on that backend, in target/vendored, without VULKAN_SDK and without a loader path, on Linux and on x86_64 Windows, where the crates build. Each command runs all its tests after a failure, so that it reports every failing test, and the recipe runs every command after a failing one and then fails, naming each failed command. On Windows, the tests compile shaders with dxcompiler.dll, which has to be on PATH. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes. A test of ray tracing on a device without the feature that it needs skips with one line that names the test, the feature, and the adapter, and fails instead when SLANG_RUST_REQUIRE_RAY_TRACING is 1, which the CI job vendored sets
+# Run the tests of the packages of rhi_packages with the gpu profile, and their doctests, with the features of rhi_device_features, then the tests of slango with its feature rhi in place of wgpu, and its doctests, then the tests of the examples package with its features rhi and vendored, which run compute-kernel, typed-kernel, the code of slango-macros, and the scenes of both windowed examples on that backend, in target/vendored, without VULKAN_SDK and without a loader path, on Linux and on x86_64 Windows, where the crates build. Each command runs all its tests after a failure, so that it reports every failing test, and the recipe runs every command after a failing one and then fails, naming each failed command. On Windows, the tests compile shaders with dxcompiler.dll, which has to be on PATH. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes. A test of ray tracing on a device without the feature that it needs skips with one line that names the test, the feature, and the adapter, and fails instead when SLANG_RUST_REQUIRE_RAY_TRACING is 1, which the CI job vendored sets
 [group('rust')]
 test-rhi:
     #!/usr/bin/env bash
@@ -277,8 +280,9 @@ test-rhi:
             failed+=("cargo $*")
         fi
     }
-    run nextest run "${packages[@]}" --profile gpu --no-tests=fail --no-fail-fast
-    run test --doc "${packages[@]}" --no-fail-fast
+    device_features="slang-rhi-sys/{{ replace(rhi_device_features, ",", ",slang-rhi-sys/") }}"
+    run nextest run "${packages[@]}" --features "${device_features}" --profile gpu --no-tests=fail --no-fail-fast
+    run test --doc "${packages[@]}" --features "${device_features}" --no-fail-fast
     run nextest run -p slango --no-default-features --features rhi --profile gpu --no-tests=fail --no-fail-fast
     run test --doc -p slango --no-default-features --features rhi --no-fail-fast
     run nextest run -p slang-rust-examples --no-default-features --features rhi,vendored --profile gpu --no-tests=fail --no-fail-fast
@@ -287,7 +291,7 @@ test-rhi:
         exit 1
     fi
 
-# Run Clippy and build the API documentation of the packages of rhi_packages, then of slango with its feature rhi in place of wgpu, then run Clippy on the examples package with its features rhi and vendored, in target/vendored, without VULKAN_SDK and without a loader path, failing on any warning, on Linux and on x86_64 Windows, where the crates build. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes
+# Run Clippy and build the API documentation of the packages of rhi_packages, then of slango with its feature rhi in place of wgpu, then run Clippy on the examples package with its features rhi and vendored, then run Clippy on the packages of rhi_packages once more with the features of rhi_device_features, in target/vendored, without VULKAN_SDK and without a loader path, failing on any warning, on Linux and on x86_64 Windows, where the crates build. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes
 [group('checks')]
 check-rhi:
     #!/usr/bin/env bash
@@ -309,6 +313,7 @@ check-rhi:
     {{ vendored_environment }} cargo clippy -p slango --no-default-features --features rhi --all-targets
     {{ vendored_environment }} cargo doc -p slango --no-deps --no-default-features --features rhi
     {{ vendored_environment }} cargo clippy -p slang-rust-examples --no-default-features --features rhi,vendored --all-targets
+    {{ vendored_environment }} cargo clippy "${packages[@]}" --features "slang-rhi-sys/{{ replace(rhi_device_features, ",", ",slang-rhi-sys/") }}" --all-targets
 
 # Run the tests of slang-rhi under Miri on the nightly toolchain, without VULKAN_SDK and without a loader path, in target/miri-rhi, on Linux only, where the crate builds. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source for the build scripts, which takes several minutes
 [group('checks')]

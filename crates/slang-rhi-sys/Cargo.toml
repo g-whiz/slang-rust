@@ -13,6 +13,11 @@ license = "Apache-2.0 WITH LLVM-exception"
 repository.workspace = true
 readme = "README.md"
 
+[features]
+cuda = []
+optix = ["cuda"]
+cpu = []
+
 [target.'cfg(any(all(target_os = "linux", target_env = "gnu"), all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")))'.dependencies]
 slang-compiler-sys = { workspace = true, features = ["vendored"] }
 slang-src.workspace = true

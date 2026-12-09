@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-08 |
+| Date | 2026-12-09 |
 | Applies to | `crates/slang-src` |
 
 ## Abstract
@@ -182,6 +182,8 @@ The checkout writes the tree into the temporary directory of SRC-16, whose name 
 On the hosted Windows runner, the target directory of the vendored CI job is `D:\a\slang-rust\slang-rust\target/vendored`. With a clone entry of 40 characters, that longest path then has 244 characters in the entry and 254 in a temporary directory with a process ID of 5 digits, which leaves 5 characters below the limit.
 
 Clone entries of 40 characters, which were then the full commit hash, have passed the vendored CI job on that runner. A clone entry of 57 characters, the full commit hash followed by a hyphen and the hash of SRC-25, did not: tracked files were absent from its work tree, and the build script of `slang-compiler-sys` failed when it copied one of them with "The system cannot find the file specified. (os error 2)".
+
+The clone entry `c7954ebd1f1984ad2bfde15-70906f6fa2790ba0`, of 40 characters, whose clone holds `external/optix-dev`, also fits. On 2026-12-09, in run 48187963047 for the commit `94d27d1`, which concluded `success`, the job "Test the vendored build on windows-latest" cloned into that entry and passed, so the check of SRC-26 found no tracked file absent from the work tree.
 
 ## 4. Crate and Metadata
 
@@ -639,7 +641,6 @@ Each row is a fact that this design relies on and that is not verified. A sectio
 | SRCA-5 | On Windows and macOS, as on x86_64 Linux, Cargo runs a build script again when the stamp file that it names is missing, and not for a stamp file whose modification time is 2000-01-01 | SRC-16, Section 9.3 | The vendored CI jobs on Windows and macOS, with a test that removes the shared folder between two builds |
 | SRCA-8 | A `[patch]` entry that names a fork of `slang-src` with the same manifest version and another recorded commit replaces `slang-src` for every dependent, and the build exports the commit of the fork | SRC-22 | A build in the M7 code steps of a scratch project that patches `slang-src` with a local copy that records another commit |
 | SRCA-9 | On Windows and macOS, as on x86_64 Linux, Cargo tags the build directory that it creates and the directory of the triple under `--target`, names that directory exactly after `TARGET`, and `std::fs::File::lock` serializes two build scripts that run at once, so that SRC-23 and SRC-16 give one folder and one creation of each entry | SRC-16, SRC-23, Section 8 | A vendored build on Windows and macOS with `--target`, with a separate build directory, and with two units that clone at once |
-| SRCA-10 | The longest tracked path of the recorded commit stays 141 characters with `external/optix-dev` among the required submodules, so the clone still fits within the limit of Windows on the hosted runner | Section 3.5 | The first run of the CI job `vendored` on Windows after the code step of M15 that adds the submodule, whose clone SRC-26 checks |
 
 The next assumption takes SRCA-11.
 

@@ -365,6 +365,12 @@ const KEY_OPTIONS: [&str; 3] = [
     "-DFETCHCONTENT_SOURCE_DIR_VULKAN_HEADERS=external/vulkan",
 ];
 
+const FEATURES_OFF: [&str; 3] = [
+    "-DSLANG_RHI_SYS_CUDA=OFF",
+    "-DSLANG_RHI_SYS_OPTIX=OFF",
+    "-DSLANG_RHI_SYS_CPU=OFF",
+];
+
 fn expected_inputs(triple: &str, variables: &[(&str, &str)], compiler: &str) -> String {
     let mut lines = vec![
         format!("crate={CRATE_NAME} {CRATE_VERSION}"),
@@ -377,6 +383,7 @@ fn expected_inputs(triple: &str, variables: &[(&str, &str)], compiler: &str) -> 
     lines.extend(
         KEY_OPTIONS
             .iter()
+            .chain(&FEATURES_OFF)
             .map(|option| format!("configure={option}")),
     );
     for name in CMAKE_VARIABLES.into_iter().chain([MSVC_TOOLS_VERSION]) {
@@ -469,6 +476,7 @@ fn configure_args() -> Vec<String> {
         "-DFETCHCONTENT_SOURCE_DIR_VULKAN_HEADERS={}",
         source_root().join("external").join("vulkan").display()
     ));
+    args.extend(FEATURES_OFF.iter().map(|option| (*option).to_owned()));
     args.push(format!("-DSLANG_TREE_DIR={}", source_root().display()));
     args.push(format!(
         "-DSLANG_INCLUDE_DIR={}",
@@ -776,11 +784,11 @@ fn windows_configure_args(runtime: &str) -> Vec<String> {
             }
         })
         .collect();
-    let tree = configure.len() - 3;
-    assert!(configure[tree].starts_with("-DSLANG_TREE_DIR="));
-    configure.insert(tree, format!("-DCMAKE_MSVC_RUNTIME_LIBRARY={runtime}"));
+    let features = configure.len() - 3 - FEATURES_OFF.len();
+    assert_eq!(configure[features], FEATURES_OFF[0]);
+    configure.insert(features, format!("-DCMAKE_MSVC_RUNTIME_LIBRARY={runtime}"));
     configure.insert(
-        tree,
+        features,
         format!(
             "-DFETCHCONTENT_SOURCE_DIR_WINPIX={}",
             winpix.display().to_string().replace('\\', "/")
@@ -1168,6 +1176,82 @@ fn configure_keys_the_entry_by_no_path_of_the_build() {
     let (directives, result) = run(&host);
     result.expect("the build succeeds");
     assert_eq!(directives, expected_directives(&entry_for(&linux_inputs())));
+}
+
+const FEATURE_VARIABLES: [&str; 3] = [
+    "CARGO_FEATURE_CUDA",
+    "CARGO_FEATURE_OPTIX",
+    "CARGO_FEATURE_CPU",
+];
+
+fn with_features(text: &str, enabled: [bool; 3]) -> String {
+    FEATURES_OFF
+        .iter()
+        .zip(enabled)
+        .filter(|(_, on)| *on)
+        .fold(text.to_owned(), |text, (option, _)| {
+            text.replace(option, &option.replace("=OFF", "=ON"))
+        })
+}
+
+#[test]
+fn configure_passes_each_feature_as_an_option_and_keys_the_entry_by_it() {
+    let combinations = [
+        [false, false, false],
+        [true, false, false],
+        [false, true, false],
+        [false, false, true],
+        [true, true, true],
+    ];
+    let mut keys = Vec::new();
+    for enabled in combinations {
+        let mut host = linux_host();
+        for (variable, on) in FEATURE_VARIABLES.into_iter().zip(enabled) {
+            set_var(&mut host, variable, on.then_some("1"));
+        }
+        let (directives, result) = run(&host);
+        result.expect("the build succeeds");
+        let configure = format!("cmake {}", configure_args().join(" "));
+        assert_eq!(
+            cmake_runs(&host)[1].0.to_string(),
+            with_features(&configure, enabled),
+            "{enabled:?}"
+        );
+        let inputs = with_features(&linux_inputs(), enabled);
+        assert_eq!(
+            directives,
+            expected_directives(&entry_for(&inputs)),
+            "{enabled:?}"
+        );
+        keys.push(fnv1a(inputs.as_bytes()));
+    }
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), combinations.len());
+}
+
+#[test]
+fn configure_on_windows_passes_the_features_after_the_runtime_library() {
+    let mut host = windows_host("fxsr,sse,sse2");
+    for variable in FEATURE_VARIABLES {
+        set_var(&mut host, variable, Some("1"));
+    }
+    let (directives, result) = run(&host);
+    result.expect("the build succeeds");
+    let configure = format!(
+        "cmake {}",
+        windows_configure_args("MultiThreadedDLL").join(" ")
+    );
+    assert_eq!(
+        cmake_runs(&host)[1].0.to_string(),
+        with_features(&configure, [true; 3])
+    );
+    let inputs = with_features(&windows_inputs("MultiThreadedDLL"), [true; 3]);
+    let stamp = format!(
+        "cargo::rerun-if-changed={}",
+        entry_for(&inputs).join("stamp").display()
+    );
+    assert!(directives.contains(&stamp), "{directives:?}");
 }
 
 fn log_lines(count: usize) -> String {
