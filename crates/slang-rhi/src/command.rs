@@ -8,7 +8,7 @@ use slang_rhi_sys::{
 };
 
 use crate::acceleration::Recording;
-use crate::device::Device;
+use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
@@ -631,7 +631,7 @@ fn check_thread_groups(thread_groups: [u32; 3], max_thread_groups: [u32; 3]) -> 
         .zip(thread_groups)
         .zip(max_thread_groups)
     {
-        if count > max {
+        if !within_limit(u64::from(count), u64::from(max)) {
             return Err(Error::invalid(
                 Operation::Dispatch,
                 format!("{count} thread groups along {axis} exceed the limit {max} of the device"),
@@ -836,6 +836,15 @@ mod tests {
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{groups:?}");
             assert_eq!(error.operation(), Operation::Dispatch);
         }
+    }
+
+    #[test]
+    fn check_thread_groups_checks_nothing_against_a_limit_of_0() {
+        check_thread_groups([u32::MAX; 3], [0; 3]).expect("no limit");
+        check_thread_groups([u32::MAX, 65535, 1], [0, 65535, 0]).expect("the limit of y");
+        let error = check_thread_groups([u32::MAX, 65536, 1], [0, 65535, 0])
+            .expect_err("past the limit of y");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     }
 
     #[test]

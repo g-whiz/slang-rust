@@ -12,6 +12,11 @@ license.workspace = true
 repository.workspace = true
 readme = "README.md"
 
+[features]
+cuda = ["slang-rhi-sys/cuda"]
+optix = ["cuda", "slang-rhi-sys/optix"]
+cpu = ["slang-rhi-sys/cpu"]
+
 [dependencies]
 bitflags.workspace = true
 slang-rhi-sys.workspace = true

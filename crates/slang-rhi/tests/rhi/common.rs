@@ -1,8 +1,9 @@
 //! Helpers of the tests on an adapter of the graphics API of the platform,
-//! Vulkan on Linux and Direct3D 12 on Windows: devices whose debug callback
-//! records every message, the device of a test of ray tracing, the linking of
-//! a kernel, buffers of `float` values, and the kernel that doubles four
-//! values.
+//! Vulkan on Linux and Direct3D 12 on Windows, and of the tests of the CUDA
+//! and CPU device types: devices whose debug callback records every message,
+//! the device of a test of ray tracing, the CUDA device of a test, the
+//! linking of a kernel, buffers of `float` values, and the kernel that
+//! doubles four values.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -60,12 +61,21 @@ impl Messages {
 /// Returns the options of a device of [`DEVICE_TYPE`] whose debug callback records every
 /// message in the returned list.
 pub(crate) fn options(validation: Toggle) -> (DeviceOptions, Messages) {
+    options_for(DEVICE_TYPE, validation)
+}
+
+/// Returns the options of a device of `device_type` whose debug callback
+/// records every message in the returned list.
+pub(crate) fn options_for(
+    device_type: DeviceType,
+    validation: Toggle,
+) -> (DeviceOptions, Messages) {
     let messages = Messages::default();
     let record = messages.clone();
     let mut options =
         DeviceOptions::new(GlobalSession::new().expect("Slang creates a global session"));
     options
-        .device_type(DEVICE_TYPE)
+        .device_type(device_type)
         .validation(validation)
         .debug_callback(move |message| {
             let entry = (
@@ -158,13 +168,86 @@ pub(crate) fn ray_tracing_device(
     None
 }
 
+/// The environment variable that turns the skip of a test of the CUDA device
+/// without a CUDA adapter into a failure, which no CI job sets.
+#[cfg(feature = "cuda")]
+const REQUIRE_CUDA: &str = "SLANG_RUST_REQUIRE_CUDA";
+
+/// Opens a CUDA device for the test `test` and returns it with the messages
+/// of its debug callback, or prints one line and returns `None` to skip the
+/// test when slang-rhi lists no CUDA adapter.
+///
+/// The test fails instead of skipping when `SLANG_RUST_REQUIRE_CUDA` is `1`,
+/// and it fails when a CUDA adapter is listed and the device does not open.
+#[cfg(feature = "cuda")]
+pub(crate) fn cuda_device(test: &str) -> Option<(Device, Messages)> {
+    cuda_device_with(test, |_| {})
+}
+
+/// Opens a CUDA device for the test `test` as [`cuda_device`] does, with the
+/// options that `configure` changes.
+#[cfg(feature = "cuda")]
+pub(crate) fn cuda_device_with(
+    test: &str,
+    configure: impl FnOnce(&mut DeviceOptions),
+) -> Option<(Device, Messages)> {
+    let adapters = slang_rhi::adapters(DeviceType::Cuda).expect("slang-rhi lists the adapters");
+    if adapters.is_empty() {
+        let line = format!("slang-rhi CUDA test skipped: {test} found no CUDA adapter");
+        assert!(
+            std::env::var_os(REQUIRE_CUDA).is_none_or(|value| value != "1"),
+            "{line}, and {REQUIRE_CUDA} is 1"
+        );
+        let _ignored = writeln!(std::io::stderr(), "{line}");
+        return None;
+    }
+    let (mut options, messages) = options_for(DeviceType::Cuda, Toggle::Off);
+    configure(&mut options);
+    let device = Device::new(&options).expect("slang-rhi opens a CUDA device");
+    let _ignored = writeln!(
+        std::io::stderr(),
+        "{test} runs on the CUDA adapter {}",
+        device.info().adapter_name()
+    );
+    Some((device, messages))
+}
+
+/// The environment variable that names the directory of the OptiX headers of
+/// the tests of OptiX, which the recipe `test-rhi` sets.
+#[cfg(feature = "optix")]
+const OPTIX_INCLUDE_DIR: &str = "SLANG_RUST_OPTIX_INCLUDE_DIR";
+
+/// Returns the directory of the OptiX headers that
+/// `SLANG_RUST_OPTIX_INCLUDE_DIR` names, and fails the test when it is unset.
+#[cfg(feature = "optix")]
+pub(crate) fn optix_include_dir() -> std::path::PathBuf {
+    std::env::var_os(OPTIX_INCLUDE_DIR).map_or_else(
+        || {
+            panic!(
+                "{OPTIX_INCLUDE_DIR} is not set, so the test has no directory of the OptiX headers"
+            )
+        },
+        std::path::PathBuf::from,
+    )
+}
+
 /// Loads `source` into `session` and links its entry point `main`.
 pub(crate) fn link(session: &Session, name: &str, source: &str) -> LinkedProgram {
+    link_entry(session, name, source, "main")
+}
+
+/// Loads `source` into `session` and links its entry point `entry`.
+pub(crate) fn link_entry(
+    session: &Session,
+    name: &str,
+    source: &str,
+    entry: &str,
+) -> LinkedProgram {
     let module = session
         .load_module_from_source(name, format!("{name}.slang"), source)
         .expect("the source compiles")
         .into_value();
-    let entry_point = module.entry_point("main").expect("the entry point exists");
+    let entry_point = module.entry_point(entry).expect("the entry point exists");
     session
         .compose(&[
             Component::Module(&module),
@@ -179,13 +262,96 @@ pub(crate) fn link(session: &Session, name: &str, source: &str) -> LinkedProgram
 
 /// Creates the compute pipeline of the entry point `main` of `source`.
 pub(crate) fn pipeline(device: &Device, name: &str, source: &str) -> ComputePipeline {
-    let linked = link(device.slang_session(), name, source);
+    pipeline_entry(device, name, source, "main")
+}
+
+/// Creates the compute pipeline of the entry point `entry` of `source`.
+pub(crate) fn pipeline_entry(
+    device: &Device,
+    name: &str,
+    source: &str,
+    entry: &str,
+) -> ComputePipeline {
+    let linked = link_entry(device.slang_session(), name, source, entry);
     let program = device
         .create_shader_program(&linked)
         .expect("slang-rhi creates the shader program");
     device
         .create_compute_pipeline(&program)
         .expect("slang-rhi creates the compute pipeline")
+}
+
+/// Binds `pipeline` in a compute pass, lets `set` set its parameters,
+/// dispatches `thread_groups`, and waits for the queue.
+pub(crate) fn run(
+    device: &Device,
+    pipeline: &ComputePipeline,
+    thread_groups: [u32; 3],
+    set: impl FnOnce(&mut slang_rhi::ShaderObject<'_>) -> slang_rhi::Result<()>,
+) {
+    let queue = device.queue().expect("the device has a queue");
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    encoder
+        .compute_pass(|pass| {
+            let mut root = pass.bind_pipeline(pipeline)?;
+            set(&mut root)?;
+            drop(root);
+            pass.dispatch(thread_groups)
+        })
+        .expect("the pass records");
+    queue
+        .submit([encoder.finish().expect("the encoder finishes")])
+        .expect("the queue receives the work");
+    queue.wait_on_host().expect("the queue finishes the work");
+}
+
+/// Sets the parameter or field `name` of `object` to the bytes of `values`.
+pub(crate) fn set_floats(
+    object: &mut slang_rhi::ShaderObject<'_>,
+    name: &str,
+    values: &[f32],
+) -> slang_rhi::Result<()> {
+    let offset = object.offset_of(name)?.expect("the object has the field");
+    object.set_data(offset, &bytes(values))
+}
+
+/// Binds `buffer` to the parameter `name` of `object`.
+pub(crate) fn set_buffer(
+    object: &mut slang_rhi::ShaderObject<'_>,
+    name: &str,
+    buffer: &Buffer,
+) -> slang_rhi::Result<()> {
+    let offset = object
+        .offset_of(name)?
+        .expect("the object has the parameter");
+    object.set_buffer(offset, buffer)
+}
+
+/// Links the entry point `entry` of `source` in `session` and returns the
+/// layout of the program as JSON and the code of the entry point for the one
+/// target of the session.
+#[cfg(any(feature = "cpu", feature = "cuda"))]
+pub(crate) fn compiled(
+    session: &Session,
+    name: &str,
+    source: &str,
+    entry: &str,
+) -> (String, Vec<u8>) {
+    let linked = link_entry(session, name, source, entry);
+    let target = session.target_index(0).expect("the session has a target");
+    let layout = linked
+        .layout(target)
+        .expect("Slang reflects the program")
+        .into_value()
+        .to_json()
+        .expect("Slang writes the layout");
+    let code = linked
+        .entry_point_code(0, target)
+        .expect("Slang generates the code")
+        .into_value()
+        .as_bytes()
+        .to_vec();
+    (layout, code)
 }
 
 pub(crate) fn bytes(values: &[f32]) -> Vec<u8> {

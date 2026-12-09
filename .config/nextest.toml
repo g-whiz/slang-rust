@@ -44,3 +44,10 @@ success-output = "final"
 [[profile.default.overrides]]
 filter = "package(slang-rust-examples) & test(/^gpu::path_tracer::/)"
 success-output = "final"
+
+# A test of the CUDA device of slang-rhi that finds no CUDA adapter passes as
+# a skip, and this keeps the line that says so in the log, together with the
+# adapter of a test that ran.
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::cuda::/)"
+success-output = "final"

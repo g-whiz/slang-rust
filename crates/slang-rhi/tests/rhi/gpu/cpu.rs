@@ -1,0 +1,246 @@
+//! The tests of the CPU device type, which runs compute kernels on the host
+//! with code that Slang builds with a C++ compiler of the system.
+//!
+//! A CPU device needs no graphics processor, so these tests fail, and never
+//! skip, when slang-rhi lists no CPU adapter or the device does not open. No
+//! entry point here is named `main`, because slang-rhi does not find an entry
+//! point of that name on the CPU.
+
+use std::path::Path;
+
+use slang_compiler::Toggle;
+use slang_rhi::{
+    AccelerationStructureKind, BufferDesc, BufferUsage, BuildFlags, Device, DeviceType, ErrorKind,
+    Format, Operation, RayTracingPipelineDesc, RenderPassDesc, RenderPipelineDesc, SamplerDesc,
+    TextureDesc, TextureUsage,
+};
+
+use crate::common::{
+    Messages, compiled, float_buffer, link_entry, options_for, pipeline_entry, read, run,
+    set_buffer, set_floats,
+};
+
+/// Opens a CPU device and prints its adapter.
+fn cpu_device() -> (Device, Messages) {
+    let adapters = slang_rhi::adapters(DeviceType::Cpu).expect("slang-rhi lists the adapters");
+    assert!(!adapters.is_empty(), "slang-rhi finds no CPU adapter");
+    let (options, messages) = options_for(DeviceType::Cpu, Toggle::Off);
+    let device = Device::new(&options).expect("slang-rhi opens a CPU device");
+    eprintln!(
+        "the test runs on the CPU adapter {}",
+        device.info().adapter_name()
+    );
+    (device, messages)
+}
+
+/// A kernel of 64 threads in a group that multiplies each value by a global
+/// `uniform`.
+const SCALE: &str = r#"
+RWStructuredBuffer<float> values;
+uniform float factor;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    values[thread.x] = values[thread.x] * factor;
+}
+"#;
+
+/// A kernel that writes a value that depends on the macro of the backend.
+const BACKEND: &str = r#"
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+#if defined(__CPU__)
+    values[0] = 2.0;
+#elif defined(__CUDA__)
+    values[0] = 1.0;
+#else
+    values[0] = 3.0;
+#endif
+}
+"#;
+
+#[test]
+fn a_cpu_device_opens_and_offers_no_ray_tracing() {
+    let (device, messages) = cpu_device();
+    let info = device.info();
+    assert_eq!(info.device_type(), DeviceType::Cpu);
+    assert!(!info.acceleration_structures());
+    assert!(!info.ray_tracing());
+    assert!(!info.ray_queries());
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_kernel_with_a_global_uniform_runs_and_no_limit_of_0_refuses_its_dispatch() {
+    let (device, messages) = cpu_device();
+    let pipeline = pipeline_entry(&device, "scale", SCALE, "computeMain");
+    let input: Vec<f32> = (0_u16..256).map(f32::from).collect();
+    let values = float_buffer(&device, &input);
+    run(&device, &pipeline, [4, 1, 1], |root| {
+        set_buffer(root, "values", &values)?;
+        set_floats(root, "factor", &[3.0])
+    });
+    let expected: Vec<f32> = input.iter().map(|value| value * 3.0).collect();
+    assert_eq!(read(&device, &values), expected);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn constant_buffers_parameter_blocks_and_nested_objects_are_set_through_their_objects() {
+    const OBJECTS: &str = r#"
+struct Inner
+{
+    float4 value;
+};
+struct Outer
+{
+    float factor;
+    ConstantBuffer<Inner> inner;
+    ParameterBlock<Inner> deep;
+};
+ConstantBuffer<Inner> constants;
+ParameterBlock<Outer> outer;
+uniform float bias;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    values[0] = constants.value.x + bias;
+    values[1] = outer.factor * outer.inner.value.y + outer.deep.value.z;
+}
+"#;
+    let (device, messages) = cpu_device();
+    let pipeline = pipeline_entry(&device, "objects", OBJECTS, "computeMain");
+    let values = float_buffer(&device, &[0.0, 0.0]);
+    run(&device, &pipeline, [1, 1, 1], |root| {
+        set_buffer(root, "values", &values)?;
+        set_floats(root, "bias", &[0.5])?;
+        let constants = root.offset_of("constants")?.expect("constants");
+        set_floats(&mut root.object(constants)?, "value", &[4.0, 0.0, 0.0, 0.0])?;
+        let offset = root.offset_of("outer")?.expect("outer");
+        let mut outer = root.object(offset)?;
+        set_floats(&mut outer, "factor", &[2.0])?;
+        let inner = outer.offset_of("inner")?.expect("inner");
+        set_floats(&mut outer.object(inner)?, "value", &[0.0, 10.0, 0.0, 0.0])?;
+        let deep = outer.offset_of("deep")?.expect("deep");
+        set_floats(&mut outer.object(deep)?, "value", &[0.0, 0.0, 0.25, 0.0])
+    });
+    assert_eq!(read(&device, &values), [4.5, 20.25]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_compile_session_gives_the_layouts_of_the_device_session_and_defines_the_cpu_macro() {
+    let (device, messages) = cpu_device();
+    let compile_session = device
+        .create_slang_session(std::iter::empty::<&Path>())
+        .expect("the crate creates a compile session");
+    for (name, source) in [("scale", SCALE), ("backend", BACKEND)] {
+        let (device_layout, device_code) =
+            compiled(device.slang_session(), name, source, "computeMain");
+        let (compile_layout, compile_code) =
+            compiled(compile_session.session(), name, source, "computeMain");
+        assert_eq!(
+            device_layout, compile_layout,
+            "the layouts of {name} differ"
+        );
+        assert!(
+            !device_code.is_empty() && !compile_code.is_empty(),
+            "{name}"
+        );
+    }
+    let linked = link_entry(compile_session.session(), "marker", BACKEND, "computeMain");
+    let program = compile_session
+        .create_shader_program(&linked)
+        .expect("slang-rhi creates the shader program");
+    let pipeline = device
+        .create_compute_pipeline(&program)
+        .expect("slang-rhi creates the compute pipeline");
+    let values = float_buffer(&device, &[0.0]);
+    run(&device, &pipeline, [1, 1, 1], |root| {
+        set_buffer(root, "values", &values)
+    });
+    assert_eq!(read(&device, &values), [2.0]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_cpu_device_refuses_textures_samplers_rendering_and_ray_tracing_as_unsupported() {
+    let (device, messages) = cpu_device();
+    let unsupported = |result: slang_rhi::Result<()>, operation: Operation| {
+        let error = result.expect_err("the CPU device refuses the call");
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+        assert_eq!(error.operation(), operation, "{error}");
+    };
+    let texture = TextureDesc::new(
+        [4, 4],
+        Format::Rgba8Unorm,
+        TextureUsage::SHADER_RESOURCE | TextureUsage::COPY_SOURCE,
+    );
+    unsupported(
+        device.create_texture(&texture, None).map(drop),
+        Operation::CreateTexture,
+    );
+    unsupported(
+        device.create_sampler(&SamplerDesc::new()).map(drop),
+        Operation::CreateSampler,
+    );
+    let linked = link_entry(device.slang_session(), "backend", BACKEND, "computeMain");
+    let program = device
+        .create_shader_program(&linked)
+        .expect("slang-rhi creates the shader program");
+    unsupported(
+        device
+            .create_render_pipeline(&program, &RenderPipelineDesc::new(Format::Rgba8Unorm))
+            .map(drop),
+        Operation::CreateRenderPipeline,
+    );
+    unsupported(
+        device
+            .create_ray_tracing_pipeline(&program, &RayTracingPipelineDesc::new(&[], 4, 8))
+            .map(drop),
+        Operation::CreateRayTracingPipeline,
+    );
+    unsupported(
+        device
+            .create_acceleration_structure(
+                AccelerationStructureKind::BottomLevel,
+                256,
+                BuildFlags::empty(),
+            )
+            .map(drop),
+        Operation::CreateAccelerationStructure,
+    );
+    unsupported(
+        device.create_compacted_size_query().map(drop),
+        Operation::CreateCompactedSizeQuery,
+    );
+    unsupported(
+        device
+            .create_buffer(
+                &BufferDesc::new(64, BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT),
+                None,
+            )
+            .map(drop),
+        Operation::CreateBuffer,
+    );
+    let queue = device.queue().expect("the device has a queue");
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    unsupported(
+        encoder.render_pass(&RenderPassDesc::new(), |_pass| Ok(())),
+        Operation::BeginRenderPass,
+    );
+    unsupported(
+        encoder.ray_tracing_pass(|_pass| Ok(())),
+        Operation::BeginRayTracingPass,
+    );
+    assert_eq!(messages.errors(), []);
+}

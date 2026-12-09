@@ -3,7 +3,7 @@ use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{IDevice, IInputLayout, IRenderPipeline};
 
-use crate::device::{Device, DeviceType};
+use crate::device::{Device, DeviceType, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
@@ -493,7 +493,11 @@ fn check_stream(index: usize, stream: &VertexStream) -> Result<()> {
 /// elements out there.
 fn plan_inputs(streams: &[VertexStream], max_streams: u32, max_elements: u32) -> Result<InputPlan> {
     let invalid = |detail: String| Err(Error::invalid(Operation::CreateRenderPipeline, detail));
-    let limit = max_streams.min(MAX_VERTEX_STREAMS);
+    let limit = if within_limit(u64::from(MAX_VERTEX_STREAMS), u64::from(max_streams)) {
+        MAX_VERTEX_STREAMS
+    } else {
+        max_streams
+    };
     if u32::try_from(streams.len()).map_or(true, |count| count > limit) {
         return invalid(format!(
             "the pipeline has {} vertex streams, more than the {limit} that the device and slang-rhi allow",
@@ -516,7 +520,7 @@ fn plan_inputs(streams: &[VertexStream], max_streams: u32, max_elements: u32) ->
     }
     let count = match highest {
         None => 0,
-        Some(highest) => highest.checked_add(1).filter(|count| *count <= max_elements).ok_or_else(|| {
+        Some(highest) => highest.checked_add(1).filter(|count| within_limit(u64::from(*count), u64::from(max_elements))).ok_or_else(|| {
             Error::invalid(
                 Operation::CreateRenderPipeline,
                 format!(
@@ -842,6 +846,10 @@ impl Device {
     /// # Errors
     ///
     /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
+    /// call into slang-rhi, on a device of the type
+    /// [`DeviceType::Cuda`](crate::DeviceType::Cuda) or
+    /// [`DeviceType::Cpu`](crate::DeviceType::Cpu). Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when `program` belongs to another
     /// device or does not have exactly one vertex and one fragment entry
@@ -866,6 +874,7 @@ impl Device {
         program: &ShaderProgram,
         desc: &RenderPipelineDesc,
     ) -> Result<RenderPipeline> {
+        error::check_device_type(self.info().device_type(), Operation::CreateRenderPipeline)?;
         if program.device_ptr() != self.as_non_null() {
             return Err(Error::invalid(
                 Operation::CreateRenderPipeline,
@@ -1111,6 +1120,16 @@ mod tests {
         plan_inputs(&[stream(31)], 1, 32).expect("the highest location fits");
         plan_inputs(&[stream(0).with_stride(2048)], 1, 1).expect("the largest stride");
         plan_inputs(&[stream(0).with_stride(0)], 1, 1).expect("the stride 0");
+    }
+
+    #[test]
+    fn plan_inputs_reads_limits_of_0_as_not_reported() {
+        let streams: Vec<_> = (0..16).map(stream).collect();
+        plan_inputs(&streams, 0, 0).expect("the streams of slang-rhi");
+        plan_inputs(&[stream(1000)], 0, 0).expect("any location");
+        let many: Vec<_> = (0..17).map(stream).collect();
+        let error = plan_inputs(&many, 0, 0).expect_err("past the streams of slang-rhi");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use slang_compiler::{Blob, LinkedProgram, ParameterCategory, Session, Stage};
 use slang_compiler_sys::{IComponentType, ISlangBlob};
 use slang_rhi_sys::{IComputePipeline, IDevice, IShaderProgram};
 
-use crate::device::Device;
+use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
@@ -322,8 +322,9 @@ fn classify_entry_points(stages: &[(Option<Stage>, [usize; 3])]) -> EntryPoints 
 /// larger group can break the device for every later call.
 fn check_thread_group_size(size: [usize; 3], max_size: [u32; 3], max_threads: u32) -> Result<()> {
     let [x, y, z] = size;
-    let fits =
-        |value: usize, max: u32| u64::try_from(value).is_ok_and(|value| value <= u64::from(max));
+    let fits = |value: usize, max: u32| {
+        u64::try_from(value).is_ok_and(|value| within_limit(value, u64::from(max)))
+    };
     let axes = ['x', 'y', 'z'];
     for ((axis, value), max) in axes.into_iter().zip(size).zip(max_size) {
         if !fits(value, max) {
@@ -618,6 +619,16 @@ mod tests {
             error.to_string(),
             "cannot create a compute pipeline: the thread group of the kernel has 64 by 32 by 1 threads, more than the 1024 threads of one group that the device allows"
         );
+    }
+
+    #[test]
+    fn a_limit_of_0_is_not_reported_and_checks_nothing() {
+        check_thread_group_size([4096, 4096, 4096], [0; 3], 0).expect("no limit");
+        check_thread_group_size([4096, 2, 1], [0, 2, 1], 0).expect("no limit along x");
+        let error = check_thread_group_size([4096, 3, 1], [0, 2, 1], 0).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        let error = check_thread_group_size([64, 32, 1], [0; 3], 1024).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     }
 
     #[test]

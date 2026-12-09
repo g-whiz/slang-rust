@@ -3,7 +3,7 @@ use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{IDevice, ITexture, ITextureView};
 
-use crate::device::{Device, DeviceType};
+use crate::device::{Device, DeviceType, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
@@ -174,7 +174,9 @@ fn check_desc(desc: &TextureDesc, max_dimension: u32) -> Result<()> {
             "the texture of {width} by {height} texels has no texel"
         ));
     }
-    if width > max_dimension || height > max_dimension {
+    if !within_limit(u64::from(width), u64::from(max_dimension))
+        || !within_limit(u64::from(height), u64::from(max_dimension))
+    {
         return invalid(format!(
             "the texture of {width} by {height} texels is larger than the {max_dimension} texels along an axis that the device allows"
         ));
@@ -448,6 +450,9 @@ impl Device {
     /// # Errors
     ///
     /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
+    /// call into slang-rhi, on a device of the type
+    /// [`DeviceType::Cpu`](crate::DeviceType::Cpu). Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before the call that creates the texture, when its width or height is
     /// 0 or larger than
@@ -460,6 +465,7 @@ impl Device {
     /// not 4 bytes for each texel. Returns the error that slang-rhi reports
     /// for the creation.
     pub fn create_texture(&self, desc: &TextureDesc, initial: Option<&[u8]>) -> Result<Texture> {
+        error::check_device_type(self.info().device_type(), Operation::CreateTexture)?;
         check_desc(desc, self.info().max_texture_dimension_2d())?;
         if let Some(initial) = initial {
             check_initial(desc, initial.len())?;
@@ -686,6 +692,15 @@ mod tests {
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{desc:?}");
             assert_eq!(error.operation(), Operation::CreateTexture);
         }
+    }
+
+    #[test]
+    fn check_desc_checks_no_size_against_a_limit_of_0() {
+        let desc = TextureDesc::new([u32::MAX, u32::MAX], Format::Rgba8Unorm, COLOUR);
+        check_desc(&desc, 0).expect("no limit");
+        let empty = TextureDesc::new([0, 4], Format::Rgba8Unorm, COLOUR);
+        let error = check_desc(&empty, 0).expect_err("no texel");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     }
 
     #[test]

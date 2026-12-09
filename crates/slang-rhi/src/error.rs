@@ -5,6 +5,8 @@ use std::ptr::NonNull;
 use slang_compiler_sys::SlangResult;
 use slang_rhi_sys::IDevice;
 
+use crate::device::DeviceType;
+
 /// The result type of every fallible operation of this crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -503,6 +505,29 @@ pub(crate) fn check_feature(present: bool, feature: &str, operation: Operation) 
     }
 }
 
+/// Checks that a device of the type `device_type` offers the calls of
+/// `operation`, which a CUDA device lacks for render pipelines and render
+/// passes and a CPU device also for textures and samplers.
+///
+/// CUDA has no rasterization, so slang-rhi offers no render pipeline there.
+/// The CPU backend of slang-rhi creates no render pipeline, creates a sampler
+/// as a null object, and records a draw as a command that does nothing, and a
+/// texture serves no call of this crate on a device without samplers and
+/// render passes.
+pub(crate) fn check_device_type(device_type: DeviceType, operation: Operation) -> Result<()> {
+    let what = match (device_type, operation) {
+        (DeviceType::Cuda | DeviceType::Cpu, Operation::CreateRenderPipeline) => "render pipelines",
+        (DeviceType::Cuda | DeviceType::Cpu, Operation::BeginRenderPass) => "render passes",
+        (DeviceType::Cpu, Operation::CreateTexture) => "textures",
+        (DeviceType::Cpu, Operation::CreateSampler) => "samplers",
+        _ => return Ok(()),
+    };
+    Err(Error::unsupported(
+        operation,
+        format!("a device of the type {device_type:?} offers no {what}"),
+    ))
+}
+
 /// Checks that an object of the device `object` belongs to the device
 /// `device`.
 pub(crate) fn check_device(
@@ -527,7 +552,8 @@ mod tests {
 
     use slang_compiler_sys::SlangResult;
 
-    use super::{Error, ErrorKind, Operation, check, check_feature};
+    use super::{Error, ErrorKind, Operation, check, check_device_type, check_feature};
+    use crate::device::DeviceType;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
 
@@ -650,5 +676,60 @@ mod tests {
         .expect_err("missing");
         assert_eq!(error.kind(), ErrorKind::Unsupported);
         assert_eq!(error.operation(), Operation::CreateInstanceBuffer);
+    }
+
+    #[test]
+    fn check_device_type_refuses_what_cuda_and_the_cpu_do_not_offer() {
+        let refused = [
+            (
+                DeviceType::Cuda,
+                Operation::CreateRenderPipeline,
+                "render pipelines",
+            ),
+            (
+                DeviceType::Cuda,
+                Operation::BeginRenderPass,
+                "render passes",
+            ),
+            (
+                DeviceType::Cpu,
+                Operation::CreateRenderPipeline,
+                "render pipelines",
+            ),
+            (DeviceType::Cpu, Operation::BeginRenderPass, "render passes"),
+            (DeviceType::Cpu, Operation::CreateTexture, "textures"),
+            (DeviceType::Cpu, Operation::CreateSampler, "samplers"),
+        ];
+        for (device_type, operation, what) in refused {
+            let error = check_device_type(device_type, operation).expect_err("refused");
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            assert_eq!(error.operation(), operation);
+            assert!(
+                error.to_string().ends_with(&format!(
+                    "a device of the type {device_type:?} offers no {what}"
+                )),
+                "{error}"
+            );
+        }
+        let offered = [
+            (DeviceType::Cuda, Operation::CreateTexture),
+            (DeviceType::Cuda, Operation::CreateSampler),
+            (DeviceType::Cuda, Operation::CreateComputePipeline),
+            (DeviceType::Cpu, Operation::CreateComputePipeline),
+            (DeviceType::Cpu, Operation::Dispatch),
+        ];
+        for device_type in [DeviceType::Vulkan, DeviceType::D3d12] {
+            for operation in [
+                Operation::CreateRenderPipeline,
+                Operation::BeginRenderPass,
+                Operation::CreateTexture,
+                Operation::CreateSampler,
+            ] {
+                check_device_type(device_type, operation).expect("offered");
+            }
+        }
+        for (device_type, operation) in offered {
+            check_device_type(device_type, operation).expect("offered");
+        }
     }
 }

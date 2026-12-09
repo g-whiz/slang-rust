@@ -214,7 +214,7 @@ The Vulkan headers are compiled in only as declarations, under `Apache-2.0 OR MI
 
 ### 3.6. The CUDA, OptiX, and CPU Backends
 
-The facts of this section come from a build of the wrapper project with the CUDA, OptiX, and CPU backends beside Vulkan on x86_64 Linux, with GCC and without a CUDA toolkit on the include path, except those marked as read, which come from the source only. Nothing in this section was run on Windows.
+The facts of this section come from a build of the wrapper project with the CUDA, OptiX, and CPU backends beside Vulkan on x86_64 Linux, with GCC and without a CUDA toolkit on the include path, except those marked as read, which come from the source only. Section 7.3 states the build with these backends on Windows.
 
 The platform tables give both x86_64 Windows and x86_64 Linux the CPU and CUDA backends (`CMakeLists.txt:118-131`, read). OptiX is an option of the CUDA backend.
 
@@ -431,7 +431,7 @@ The build script passes all three options in every build, also when they are `OF
 
 The features change neither the libraries of RSYS-6 nor their order, because the three backends add no library target and no link library (Section 3.6). They change neither the bindings nor the ABI probe nor the wrapper functions, because the declarations of the headers do not depend on the enabled backends. RSYS-9 already generates the bindings from the configured header of the build, so a later slang-rhi that conditions a declaration on a backend changes the bindings of that build only.
 
-A build with any of the features needs no CUDA toolkit, no OptiX SDK installed on the system, and no other program than a build without them, on both platforms of RSYS-13. slang-rhi loads the CUDA driver and NVRTC at run time. On Windows, this rests on a reading of the source only (RSA-10).
+A build with any of the features needs no CUDA toolkit, no installed OptiX SDK, and no program beyond those that a build without them needs, on both platforms of RSYS-13. slang-rhi loads the CUDA driver and NVRTC at run time. A CI run confirmed this on Windows (Section 7.3).
 
 At run time, a program that opens a device of these backends needs more than the build. A CUDA device needs the NVIDIA driver and the CUDA toolkit with NVRTC and its headers, ray tracing on it needs the directory of the OptiX headers, which the program passes to the device, and a CPU device needs `g++` on `PATH` on Linux, or a Visual Studio that Slang finds on Windows. Section 11.6 of `docs/design/slang-rhi.md` states these needs and how the safe crate reports each one.
 
@@ -577,6 +577,8 @@ The build for Windows targets x86_64 with the Microsoft toolchain and the D3D12 
 The build can download nothing. Every fetch of the CMake build of slang-rhi is behind an option that is off, except WinPixEventRuntime, which RSYS-18 redirects, and the configure step passes `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`. slang-rhi loads D3D12 dynamically, so the crate links no Windows system library for it. An adversarial review of the code step for Windows confirmed both by a reading of the CMake build and of the link instructions.
 
 In the CI job `vendored` on the hosted Windows runner, run 44291885863 built Slang with DXIL support and slang-rhi with D3D12 offline, and the tests of `slang-rhi-sys` and `slang-rhi` passed on a D3D12 device on WARP, the adapter "Microsoft Basic Render Driver". The probe compiled by the Microsoft compiler agreed with every slot of the bindings, and the vendored tests of `slang-compiler-sys` and `slang-compiler` passed with DXIL support.
+
+The features `optix` and `cpu` of RSYS-20 build on Windows as on Linux (Section 3.6). In CI run 48203063741, `check-rhi` in the job `vendored` on the hosted Windows runner, which installs no CUDA toolkit, built `slang-rhi-sys` and `slang-rhi` with both features, the Microsoft compiler, and the configure options of RSYS-21, and the job succeeded. So the D3D12, CUDA, OptiX, and CPU backends compile together there, offline and without a CUDA toolkit.
 
 RSYS-18. On Windows, the configure step MUST pass `-DFETCHCONTENT_SOURCE_DIR_WINPIX=<directory>` with an empty directory under `OUT_DIR`, and MUST NOT download WinPixEventRuntime. The configure step then succeeds without the warning of Section 7.2, whatever CMP0170 is. The build compiles no reference to it, because slang-rhi loads `WinPixEventRuntime.dll` at run time and copies it only when it exists (`CMakeLists.txt:321`).
 
@@ -755,11 +757,7 @@ The build script writes the output of every CMake step to `OUT_DIR/build.log` an
 
 Each row is a fact that this design relies on and that is not verified. A section that relies on one cites its identifier. The change in the last column confirms or corrects it, states the result in the section that relies on it, and removes the row. An identifier is never reused.
 
-RSA-8, on the licence of CMakeRC, is confirmed in Section 3.5.
-
-| Identifier | Assumption | What depends on it | Where it is confirmed |
-| --- | --- | --- | --- |
-| RSA-10 | On x86_64 Windows, the wrapper project with the three features of RSYS-20 compiles offline with the Microsoft compiler, needs no CUDA toolkit, and adds no library target and no link library, as on Linux. The platform tables and the dynamic loading of `nvcuda.dll` were read only (Section 3.6) | RSYS-21, Section 5.7 | The first run of the CI job `vendored` on Windows of the code step of M15 that adds the features |
+RSA-8, on the licence of CMakeRC, is confirmed in Section 3.5, and RSA-10, on the build with the features of RSYS-20 on Windows, is confirmed in Section 7.3. No assumption is open.
 
 The next assumption takes RSA-11.
 

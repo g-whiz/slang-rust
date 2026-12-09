@@ -8,7 +8,7 @@ use slang_rhi_sys::{IDevice, IRayTracingPassEncoder, IRayTracingPipeline, IShade
 
 use crate::acceleration::Recording;
 use crate::command::{CommandEncoder, run_then_end};
-use crate::device::Device;
+use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
 use crate::guard;
 use crate::owned::Owned;
@@ -682,7 +682,8 @@ fn check_table_binding(
 
 /// Checks a dispatch of rays of the ray generation record `ray_generation`
 /// of a table of `ray_generation_count` records, with the extents `size`
-/// against the largest extent along each axis, `max_extents`.
+/// against the largest extent along each axis, `max_extents`, of which 0 is
+/// an extent that the device does not report.
 fn check_rays(
     ray_generation: u32,
     ray_generation_count: u32,
@@ -699,7 +700,7 @@ fn check_rays(
         ));
     }
     for ((axis, extent), max) in ["x", "y", "z"].into_iter().zip(size).zip(max_extents) {
-        if u64::from(extent) > max {
+        if !within_limit(u64::from(extent), max) {
             return Err(Error::invalid(
                 operation,
                 format!("{extent} rays along {axis} exceed the limit {max} of the device"),
@@ -974,11 +975,15 @@ impl Device {
 
 /// Returns the largest extent of a dispatch of rays along each axis: the
 /// largest number of thread groups of a compute dispatch, `groups`, times the
-/// largest size of a thread group, `sizes`, along the same axis.
+/// largest size of a thread group, `sizes`, along the same axis. Along an
+/// axis where the device reports either limit as 0, the product is 0, which
+/// is an extent that the device does not report.
 fn ray_extents(groups: [u32; 3], sizes: [u32; 3]) -> [u64; 3] {
-    let [gx, gy, gz] = groups.map(u64::from);
-    let [sx, sy, sz] = sizes.map(u64::from);
-    [gx * sx, gy * sy, gz * sz]
+    let mut extents = [0; 3];
+    for ((extent, group), size) in extents.iter_mut().zip(groups).zip(sizes) {
+        *extent = u64::from(group) * u64::from(size);
+    }
+    extents
 }
 
 impl CommandEncoder {
@@ -1423,6 +1428,7 @@ mod tests {
     fn check_rays_accepts_the_limits_and_refuses_each_bound() {
         check_rays(1, 2, [10, 20, 30], EXTENTS).expect("at the limits");
         check_rays(0, 1, [0, 0, 0], EXTENTS).expect("no rays");
+        check_rays(0, 1, [1 << 26, 1, 1], [0; 3]).expect("no reported extent");
         let operation = Operation::DispatchRays;
         assert_invalid(
             check_rays(2, 2, [1, 1, 1], EXTENTS),
@@ -1447,6 +1453,8 @@ mod tests {
     #[test]
     fn ray_extents_multiplies_the_groups_and_the_group_size_of_each_axis() {
         assert_eq!(ray_extents([2, 3, 5], [7, 11, 13]), [14, 33, 65]);
+        assert_eq!(ray_extents([0, 3, 5], [7, 11, 0]), [0, 33, 0]);
+        assert_eq!(ray_extents([0; 3], [0; 3]), [0; 3]);
         assert_eq!(
             ray_extents([u32::MAX, 65535, 1], [u32::MAX, 1024, 64]),
             [u64::from(u32::MAX) * u64::from(u32::MAX), 65535 * 1024, 64]

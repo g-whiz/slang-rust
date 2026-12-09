@@ -153,12 +153,13 @@ No command tests `slango-macros` with the backend `rhi`. When `slango-macros` is
 
 These commands are a departure of TOOL-7 of the kind that TOOL-52 takes. Each selects one package with its own features instead of joining `rhi_packages`, because Cargo unifies the features of the packages of one command, so `slango` would be built with `wgpu` beside a package that names it, which SLO-29 stops. The commands run on Linux and on x86_64 Windows only, as the commands of TOOL-52 do, and `just check`, `test-gpu`, and every other recipe keep the default features, so they build no slang-rhi.
 
-TOOL-60. From M15, `check-rhi` and `test-rhi` MUST build the device types CUDA, OptiX, and CPU of `docs/design/slang-rhi.md` (Section 11.6) through the `justfile` variable `rhi_device_features`, which holds `optix,cpu`, as these changes of the commands of TOOL-52 and TOOL-53 state:
+TOOL-60. From M15, `check-rhi`, `test-rhi`, and `check-miri-rhi` MUST build the device types CUDA, OptiX, and CPU of `docs/design/slang-rhi.md` (Section 11.6) through the `justfile` variable `rhi_device_features`, which holds `optix,cpu`, as these changes of the commands of TOOL-52 and TOOL-53 state:
 
 | Recipe | Change |
 | --- | --- |
 | `check-rhi` | After its commands of TOOL-52 and TOOL-53, which name no feature of a device type, it runs the Clippy command of TOOL-52 once more with `--features slang-rhi/optix,slang-rhi/cpu`, and the Clippy command of `slango` of TOOL-53 once more with `--features optix,cpu` in place of `--features rhi` |
 | `test-rhi` | The nextest and doctest commands of TOOL-52 pass `--features slang-rhi/optix,slang-rhi/cpu`, and those of `slango` of TOOL-53 pass `--features optix,cpu` in place of `--features rhi`. The commands of the examples package stay as they are. The recipe sets `SLANG_RUST_OPTIX_INCLUDE_DIR`, when the environment does not set it, to `target/vendored/slang-src/src/<entry>/tree/external/optix-dev/include` as an absolute path, where `<entry>` is the `RECORDED_CLONE_ENTRY` that `recorded-slang` prints |
+| `check-miri-rhi` | The Miri command of TOOL-52 passes `--features optix,cpu`, so that Miri runs the unit tests of the code that only the feature `optix` compiles |
 
 The feature `optix` implies `cuda` in every crate that has it (RSYS-20 of `docs/design/slang-rhi-sys.md`, RHI-42 of `docs/design/slang-rhi.md`, SLO-58 of `docs/design/slango.md`), so the variable names two features, and the features of `slang-rhi` reach `slang-rhi-sys` through their forwards. In the commands of TOOL-52, which select two packages, the features take the form `slang-rhi/<feature>`, which Cargo accepts for a selected package. This rule states the recipes at the end of M15, and the code steps of Section 15.18 of `docs/design/architecture.md` order when each part of it arrives.
 
@@ -170,7 +171,7 @@ The feature `optix` implies `cuda` in every crate that has it (RSYS-20 of `docs/
 SLANG_RUST_REQUIRE_CUDA=1 just test-rhi
 ```
 
-The variable of the OptiX headers names the copy in the clone of the shared folder, so a local run needs no OptiX SDK. It is set by the recipe for the tests only and never reaches the code of a crate (RHI-44 of `docs/design/slang-rhi.md`). A developer who sets it keeps that value. The help comment of `test-rhi` names both variables.
+The variable of the OptiX headers names the copy in the clone of the shared folder, so a local run needs no OptiX SDK. The recipe sets it for the tests only, and it never reaches the code of a crate (RHI-44 of `docs/design/slang-rhi.md`). A developer who sets it keeps that value. The help comment of `test-rhi` names both variables.
 
 The recipe stays one recipe. A second recipe for the CUDA tests would run the same commands with one variable more, which the line above already does.
 
@@ -301,7 +302,7 @@ This table lists every recipe, what it runs, and whether `check` runs it. The co
 | `check-workflows` | `checks` | The actionlint command of Section 4.8, which checks every workflow | Yes |
 | `check-unused-deps` | `checks` | The cargo machete command of Section 4.8 | Yes, through `check-rust` |
 | `check-miri` | `checks` | The Miri command of Section 4.8, `cargo +nightly miri nextest run` with `-p` for each package of `miri_packages` and `--no-tests=fail` (TOOL-55), for the tests that the nextest profile `default-miri` selects | Yes, through `check-rust` |
-| `check-miri-rhi` | `checks` | `env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH CARGO_TARGET_DIR=target/miri-rhi cargo +nightly miri nextest run -p slang-rhi --no-tests=fail`, on Linux only (TOOL-52). Under Miri, nextest selects the profile `default-miri`. The build scripts run natively, so its first run in `target/miri-rhi` clones Slang into `target/miri-rhi/miri/slang-src` and builds Slang, slang-glslang, and slang-rhi from source, and it needs the tools of a vendored build, the development headers of Xlib, and the nightly toolchain | No, because it builds Slang and slang-rhi from source. CI does not run it (RHQ-9 of `docs/design/slang-rhi.md`) |
+| `check-miri-rhi` | `checks` | `env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH CARGO_TARGET_DIR=target/miri-rhi cargo +nightly miri nextest run -p slang-rhi --features optix,cpu --no-tests=fail`, on Linux only (TOOL-52, TOOL-60). Under Miri, nextest selects the profile `default-miri`. The build scripts run natively, so its first run in `target/miri-rhi` clones Slang into `target/miri-rhi/miri/slang-src` and builds Slang, slang-glslang, and slang-rhi from source, and it needs the tools of a vendored build, the development headers of Xlib, and the nightly toolchain | No, because it builds Slang and slang-rhi from source. CI does not run it (RHQ-9 of `docs/design/slang-rhi.md`) |
 | `check-features` | `checks` | The two cargo hack commands of Section 4.8 for the feature powerset, which includes each single feature and leaves out `vendored` (TOOL-32, TOOL-48). The first checks every package except `slango` and the examples package, and the second checks those with `--exclude-features vendored,rhi` and `--exclude-no-default-features`, which leaves out their combination without `wgpu` (TOOL-48) | No, the CI job `ci-only` runs it |
 | `check-msrv` | `checks` | The MSRV command of Section 4.8, which checks the workspace with `cargo hack check` and the toolchain that `rust-version` names | No, the CI job `ci-only` runs it, and its first local run downloads that toolchain (Section 14.3) |
 | `check-semver` | `checks` | cargo semver-checks with `--workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features`, against the last release of each crate on crates.io (TOOL-38). It checks only the crates with a library target and skips the members with `publish = false` by itself, so it checks `slang-bindgen`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, and `slang-slint` (Section 9.10.5), and while the releases are alphas it runs none of the tool's checks of the API (Section 9.3) | No, because it fetches each baseline from crates.io and builds every crate twice. The CI job `semver` runs it |
@@ -322,7 +323,7 @@ The filter of `default-miri` excludes every test whose path contains a module na
 
 No recipe runs the tests of `slang-src`, `slang-glslang-sys`, `slang-rhi-sys`, or `slang-compiler-sys` under Miri. `slang-src` holds no unsafe code, and the unsafe code of the three `-sys` crates only declares foreign functions or wraps generated bindings, which only tests in modules named `ffi` execute (TEST-12 of the coding standard). `check-miri-rhi` runs the tests of `slang-rhi` (TOOL-52).
 
-The Cargo feature `vendored` selects the vendored build of Slang (SCS-50 of `docs/design/slang-compiler-sys.md`). Among the recipes, `test-vendored`, `check-vendored`, and `doc-site` enable it. `publish-dry-run` enables no feature, but it verifies `slang-src` and `slang-glslang-sys`, which depends on `slang-compiler-sys` with the feature, so it also clones and builds Slang (Section 9.6). `check-rhi`, `test-rhi`, and `check-miri-rhi` do not enable it either, and build `slang-rhi-sys`, which enables it, so they clone and build Slang and slang-rhi (TOOL-52). `check-rhi` and `test-rhi` enable the feature `rhi` of `slango` and the features `cuda`, `optix`, and `cpu` of `slang-rhi-sys` instead (TOOL-53, TOOL-60). The other recipes never clone or build Slang from source (TOOL-32).
+The Cargo feature `vendored` selects the vendored build of Slang (SCS-50 of `docs/design/slang-compiler-sys.md`). Among the recipes, `test-vendored`, `check-vendored`, and `doc-site` enable it. `publish-dry-run` enables no feature, but it verifies `slang-src` and `slang-glslang-sys`, which depends on `slang-compiler-sys` with the feature, so it also clones and builds Slang (Section 9.6). `check-rhi`, `test-rhi`, and `check-miri-rhi` do not enable it either, and build `slang-rhi-sys`, which enables it, so they clone and build Slang and slang-rhi (TOOL-52). Instead, `check-rhi` and `test-rhi` enable the feature `rhi` of `slango` and the features `cuda`, `optix`, and `cpu` of `slang-rhi`, which forward to `slang-rhi-sys`, and `check-miri-rhi` enables the features `optix` and `cpu` of `slang-rhi` (TOOL-53, TOOL-60). The other recipes never clone or build Slang from source (TOOL-32).
 
 The library path assignment is the value of the `justfile` variable `slang_library_path`, which SCS-32 of `docs/design/slang-compiler-sys.md` defines. It sets `LD_LIBRARY_PATH` on Linux and `DYLD_LIBRARY_PATH` on macOS to `$VULKAN_SDK/lib` followed by any earlier value. It is empty on Windows and when `VULKAN_SDK` is unset or empty.
 
@@ -457,6 +458,14 @@ A fourth override keeps the output of the `gpu` tests of example 6, `path-tracer
 ```toml
 [[profile.default.overrides]]
 filter = "package(slang-rust-examples) & test(/^gpu::path_tracer::/)"
+success-output = "final"
+```
+
+A fifth override keeps the output of the `gpu` tests of the CUDA device of `slang-rhi`, which sit in the module `gpu::cuda` of its test binary and print their adapter when they run and the line of ARCH-39 of the architecture design when they skip (TOOL-61):
+
+```toml
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::cuda::/)"
 success-output = "final"
 ```
 
@@ -1201,6 +1210,7 @@ The file `deny.toml` configures cargo-deny, which Section 4.8 of the coding stan
 TOOL-24. The licence allow-list of `deny.toml` MUST hold the licences of the workspace's crates under permissive licences, `Apache-2.0`, `MIT`, and `Apache-2.0 WITH LLVM-exception`, and otherwise only licences that a dependency needs. `GPL-3.0-or-later`, the licence of `slang-slint`, MUST NOT be on the allow-list and MUST be accepted only through the exception for `slang-slint` alone. An agent MUST add any other licence only in the change that adds the first dependency under it, after confirming that it is no GPL licence when a crate under a permissive licence depends on it (TOOL-34), and that it is compatible with GPL-3.0-or-later when `slang-slint` or the examples package depends on it. A licence that no dependency uses widens what a later dependency can bring in without any check failing.
 
 TOOL-34. A crate under `MIT OR Apache-2.0` or `Apache-2.0 WITH LLVM-exception`, except the examples package, MUST NOT depend on a crate that the workspace takes under the GNU General Public License (GPL). A GPL licence is accepted only for `slang-slint`, the examples package, and the crates of Slint that they use.
+
 cargo-deny enforces one part of TOOL-34: it accepts `GPL-3.0-or-later` for `slang-slint` alone, so any other crate under that licence fails the check. The rest of TOOL-34 is a judgement rule that a reviewer checks. `GPL-3.0-only` is on the allow-list for every crate, because cargo-deny cannot accept a licence only inside the dependency tree of one crate, and an exception for each crate of Slint would be a long list that grows with Slint. Nothing in the check therefore stops a crate under a permissive licence from gaining a dependency under `GPL-3.0-only`.
 
 TOOL-25. Every path dependency between workspace members MUST carry a version, and `deny.toml` MUST set `bans.allow-wildcard-paths = false`, because Cargo refuses to package or publish a crate whose path dependency has no version, so without the check a missing version surfaces only at the release. The value `true` is no alternative (Section 4.8 of the coding standard).

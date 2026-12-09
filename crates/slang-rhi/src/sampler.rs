@@ -266,8 +266,13 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns the error that slang-rhi reports for the creation.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
+    /// call into slang-rhi, on a device of the type
+    /// [`DeviceType::Cpu`](crate::DeviceType::Cpu), and the error that
+    /// slang-rhi reports for the creation.
     pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
+        error::check_device_type(self.info().device_type(), Operation::CreateSampler)?;
         let raw_desc = desc.to_raw();
         let device = self.as_ptr();
         let mut out: *mut ISampler = ptr::null_mut();

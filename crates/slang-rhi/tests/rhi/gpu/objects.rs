@@ -7,46 +7,9 @@
 //! global `uniform` use a `ParameterBlock`, which works on both APIs.
 
 use slang_compiler::Toggle;
-use slang_rhi::{Buffer, ComputePipeline, Device, ErrorKind, Operation, ShaderObject};
+use slang_rhi::{ErrorKind, Operation};
 
-use crate::common::{bytes, float_buffer, open, options, pipeline, read};
-
-/// Binds `pipeline`, lets `set` set its parameters, runs one thread group,
-/// and waits for the queue.
-fn run(
-    device: &Device,
-    pipeline: &ComputePipeline,
-    set: impl FnOnce(&mut ShaderObject<'_>) -> slang_rhi::Result<()>,
-) {
-    let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-    encoder
-        .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(pipeline)?;
-            set(&mut root)?;
-            drop(root);
-            pass.dispatch([1, 1, 1])
-        })
-        .expect("the pass records");
-    queue
-        .submit([encoder.finish().expect("the encoder finishes")])
-        .expect("the queue receives the work");
-    queue.wait_on_host().expect("the queue finishes the work");
-}
-
-/// Sets the field `name` of `object` to the bytes of `values`.
-fn set_floats(object: &mut ShaderObject<'_>, name: &str, values: &[f32]) -> slang_rhi::Result<()> {
-    let offset = object.offset_of(name)?.expect("the object has the field");
-    object.set_data(offset, &bytes(values))
-}
-
-/// Binds `buffer` to the parameter `name` of `object`.
-fn set_buffer(object: &mut ShaderObject<'_>, name: &str, buffer: &Buffer) -> slang_rhi::Result<()> {
-    let offset = object
-        .offset_of(name)?
-        .expect("the object has the parameter");
-    object.set_buffer(offset, buffer)
-}
+use crate::common::{float_buffer, open, options, pipeline, read, run, set_buffer, set_floats};
 
 #[test]
 fn the_fields_of_a_constant_buffer_are_set_through_its_object_and_not_as_uniform_data() {
@@ -72,7 +35,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     let pipeline = pipeline(&device, "constants", CONSTANTS);
     let values = float_buffer(&device, &[0.0, 0.0]);
     let mut refusals = Vec::new();
-    run(&device, &pipeline, |root| {
+    run(&device, &pipeline, [1, 1, 1], |root| {
         let constants = root.offset_of("constants")?.expect("constants");
         assert_eq!(constants.uniform_size(), 0);
         refusals.push(
@@ -124,7 +87,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     let device = open(&options);
     let pipeline = pipeline(&device, "settings", SETTINGS);
     let values = float_buffer(&device, &[0.0]);
-    run(&device, &pipeline, |root| {
+    run(&device, &pipeline, [1, 1, 1], |root| {
         set_buffer(root, "values", &values)?;
         let settings = root
             .offset_of("Settings")?
@@ -160,7 +123,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     let pipeline = pipeline(&device, "block", BLOCK);
     let values = float_buffer(&device, &[0.0]);
     let mut refused = None;
-    run(&device, &pipeline, |root| {
+    run(&device, &pipeline, [1, 1, 1], |root| {
         set_buffer(root, "values", &values)?;
         set_floats(root, "scale", &[1.5])?;
         let block = root.offset_of("block")?.expect("block");
@@ -202,7 +165,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     let device = open(&options);
     let pipeline = pipeline(&device, "nested", NESTED);
     let results = float_buffer(&device, &[0.0]);
-    run(&device, &pipeline, |root| {
+    run(&device, &pipeline, [1, 1, 1], |root| {
         let offset = root.offset_of("outer")?.expect("outer");
         let mut outer = root.object(offset)?;
         let target = outer.offset_of("results")?.expect("results");
@@ -258,7 +221,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     let device = open(&options);
     let pipeline = pipeline(&device, "nested", NESTED);
     let results = float_buffer(&device, &[0.0]);
-    run(&device, &pipeline, |root| {
+    run(&device, &pipeline, [1, 1, 1], |root| {
         let offset = root.offset_of("outer")?.expect("outer");
         let mut outer = root.object(offset)?;
         let factor = outer.offset_of("factor")?.expect("factor");
@@ -312,7 +275,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     let pipeline = pipeline(&device, "structures", STRUCTURES);
     let values = float_buffer(&device, &[0.0]);
     let mut refusals = Vec::new();
-    run(&device, &pipeline, |root| {
+    run(&device, &pipeline, [1, 1, 1], |root| {
         set_buffer(root, "values", &values)?;
         let mixed = root.offset_of("mixed")?.expect("mixed");
         let pair = root.offset_of("pair")?.expect("pair");

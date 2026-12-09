@@ -136,7 +136,9 @@ const SHADER_MODELS: [(Feature, &str); 11] = [
 /// defines `__VULKAN__`. It gives a Direct3D 12 device the highest shader
 /// model that the device reports, which is DXIL from shader model 6.0 and
 /// defines `__D3D12__`. A device below shader model 6.0 compiles to DXBC,
-/// which `slang-compiler` has no target format for.
+/// which `slang-compiler` has no target format for. It gives a CUDA device a
+/// PTX target with no profile and defines `__CUDA__`, and a CPU device a
+/// host-callable target with no profile and defines `__CPU__`.
 fn session_target(
     device_type: DeviceType,
     has_feature: impl Fn(Feature) -> bool,
@@ -162,12 +164,17 @@ fn session_target(
                     "the Direct3D 12 device reports no shader model of 6.0 or later, so its session compiles to DXBC, for which slang-compiler has no target format",
                 )
             }),
-        DeviceType::Default
-        | DeviceType::D3d11
-        | DeviceType::Metal
-        | DeviceType::Cpu
-        | DeviceType::Cuda
-        | DeviceType::Wgpu => Err(Error::unsupported(
+        DeviceType::Cuda => Ok(SessionTarget {
+            format: TargetFormat::Ptx,
+            profile: None,
+            define: "__CUDA__",
+        }),
+        DeviceType::Cpu => Ok(SessionTarget {
+            format: TargetFormat::HostCallable,
+            profile: None,
+            define: "__CPU__",
+        }),
+        DeviceType::Default | DeviceType::D3d11 | DeviceType::Metal | DeviceType::Wgpu => Err(Error::unsupported(
             Operation::CreateSlangSession,
             format!("the crate creates no Slang session for a device of the type {device_type:?}"),
         )),
@@ -271,11 +278,14 @@ impl Device {
     /// The session gets the format, the profile, and the capabilities that
     /// the device reports, and the settings with which slang-rhi creates the
     /// session of the device: the row-major matrix layout, the scalar layout
-    /// of buffers, the macro `__VULKAN__` or `__D3D12__` defined as `1`, and
-    /// the defaults of Slang for everything else. A program of the session
-    /// therefore gets the same layouts and code as in [`Device::slang_session`],
-    /// and its shader programs come from
-    /// [`CompileSession::create_shader_program`].
+    /// of buffers, the macro `__VULKAN__`, `__D3D12__`, `__CUDA__`, or
+    /// `__CPU__` defined as `1`, the directory of the OptiX headers of the
+    /// options of a CUDA device, and the defaults of Slang for everything
+    /// else. A program of the session therefore gets the same layouts and
+    /// code as in
+    /// [`Device::slang_session`], apart from the code of a CPU device, which
+    /// differs between two compilations of one program, and its shader
+    /// programs come from [`CompileSession::create_shader_program`].
     ///
     /// Use a compile session to load each shader in a session of its own,
     /// which the device's one session cannot do once it has loaded a module
@@ -313,7 +323,8 @@ impl Device {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for a device
-    /// other than Vulkan or a Direct3D 12 device of shader model 6.0 or later,
+    /// other than Vulkan, CUDA, the CPU, or a Direct3D 12 device of shader
+    /// model 6.0 or later,
     /// an error of kind [`ErrorKind::Slang`](crate::ErrorKind::Slang) when
     /// `slang-compiler` cannot create the session, such as for a search path
     /// with a NUL byte, and the error that slang-rhi reports for the lookup of
@@ -345,6 +356,10 @@ impl Device {
         let ids = capability_ids(self.global_session(), &names);
         let capability = OptionName::new(CompilerOptionName::Capability.0).map_err(slang)?;
         let mut options = CompilerOptions::default();
+        #[cfg(feature = "optix")]
+        if let Some(optix) = self.optix_argument() {
+            optix.add_to(&mut options);
+        }
         for id in ids {
             // SAFETY: Slang reads the option `Capability` as an integer, the
             // identifier of a capability, and `id` is one that Slang returned
@@ -418,6 +433,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cuda_device_gets_ptx_and_a_cpu_device_host_callable_code_with_no_profile() {
+        assert_eq!(
+            session_target(DeviceType::Cuda, |_| true).expect("CUDA"),
+            SessionTarget {
+                format: TargetFormat::Ptx,
+                profile: None,
+                define: "__CUDA__",
+            }
+        );
+        assert_eq!(
+            session_target(DeviceType::Cpu, |_| true).expect("CPU"),
+            SessionTarget {
+                format: TargetFormat::HostCallable,
+                profile: None,
+                define: "__CPU__",
+            }
+        );
+    }
+
+    #[test]
     fn a_direct3d_12_device_below_shader_model_6_and_other_types_are_unsupported() {
         let dxbc = session_target(DeviceType::D3d12, |feature| feature == Feature::SM_5_1)
             .expect_err("DXBC");
@@ -427,8 +462,6 @@ mod tests {
             DeviceType::Default,
             DeviceType::D3d11,
             DeviceType::Metal,
-            DeviceType::Cpu,
-            DeviceType::Cuda,
             DeviceType::Wgpu,
         ] {
             let error = session_target(device_type, |_| true).expect_err("unsupported");

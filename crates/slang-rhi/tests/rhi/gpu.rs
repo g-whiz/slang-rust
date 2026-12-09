@@ -1,6 +1,9 @@
 //! The tests that open a device on an adapter of the graphics API of the
 //! platform, Vulkan on Linux and Direct3D 12 on Windows, which fail, and
 //! never skip, when no such adapter exists.
+//!
+//! The submodules `cpu` and `cuda`, which compile with the features of the
+//! same names, test the CPU and CUDA device types instead.
 
 use std::thread;
 
@@ -17,6 +20,12 @@ use crate::common::{
 
 #[cfg(test)]
 mod compile_session;
+#[cfg(test)]
+#[cfg(feature = "cpu")]
+mod cpu;
+#[cfg(test)]
+#[cfg(feature = "cuda")]
+mod cuda;
 #[cfg(test)]
 mod objects;
 #[cfg(test)]

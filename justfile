@@ -19,7 +19,7 @@ vendored_environment := "env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PA
 # The packages that build slang-rhi from source, separated by spaces, which check-rhi and test-rhi select with -p
 rhi_packages := "slang-rhi-sys slang-rhi"
 
-# The Cargo features of the device types CUDA with OptiX and CPU, separated by commas, which check-rhi and test-rhi enable on slang-rhi-sys. The feature optix turns on cuda
+# The Cargo features of the device types CUDA with OptiX and CPU, separated by commas, which check-rhi, test-rhi, and check-miri-rhi enable on slang-rhi. The feature optix turns on cuda
 rhi_device_features := "optix,cpu"
 
 # The packages of the default workspace build whose tests run unsafe code that Miri can execute, separated by spaces, which check-miri selects with -p. Miri finds undefined behaviour only in unsafe code, so the safe crates are left out
@@ -257,7 +257,7 @@ check-vendored:
     {{ vendored_environment }} cargo doc "${packages[@]}" --features "{{ vendored_features }}" --no-deps
     {{ vendored_environment }} cargo clippy -p slang-slint --features slang-slint/vendored
 
-# Run the tests of the packages of rhi_packages with the gpu profile, and their doctests, with the features of rhi_device_features, then the tests of slango with its feature rhi in place of wgpu, and its doctests, then the tests of the examples package with its features rhi and vendored, which run compute-kernel, typed-kernel, the code of slango-macros, and the scenes of both windowed examples on that backend, in target/vendored, without VULKAN_SDK and without a loader path, on Linux and on x86_64 Windows, where the crates build. Each command runs all its tests after a failure, so that it reports every failing test, and the recipe runs every command after a failing one and then fails, naming each failed command. On Windows, the tests compile shaders with dxcompiler.dll, which has to be on PATH. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes. A test of ray tracing on a device without the feature that it needs skips with one line that names the test, the feature, and the adapter, and fails instead when SLANG_RUST_REQUIRE_RAY_TRACING is 1, which the CI job vendored sets
+# Run the tests of the packages of rhi_packages with the gpu profile, and their doctests, with the features of rhi_device_features, then the tests of slango with its feature rhi in place of wgpu, and its doctests, then the tests of the examples package with its features rhi and vendored, which run compute-kernel, typed-kernel, the code of slango-macros, and the scenes of both windowed examples on that backend, in target/vendored, without VULKAN_SDK and without a loader path, on Linux and on x86_64 Windows, where the crates build. Each command runs all its tests after a failure, so that it reports every failing test, and the recipe runs every command after a failing one and then fails, naming each failed command. On Windows, the tests compile shaders with dxcompiler.dll, which has to be on PATH. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes. A test of ray tracing on a device without the feature that it needs skips with one line that names the test, the feature, and the adapter, and fails instead when SLANG_RUST_REQUIRE_RAY_TRACING is 1, which the CI job vendored sets. A test of the CUDA device skips with one line when slang-rhi lists no CUDA adapter, and fails instead when SLANG_RUST_REQUIRE_CUDA is 1, which no recipe sets. The tests of OptiX read the directory of the OptiX headers from SLANG_RUST_OPTIX_INCLUDE_DIR, which the recipe sets, when it is unset, to the headers in the Slang clone of target/vendored
 [group('rust')]
 test-rhi:
     #!/usr/bin/env bash
@@ -280,7 +280,20 @@ test-rhi:
             failed+=("cargo $*")
         fi
     }
-    device_features="slang-rhi-sys/{{ replace(rhi_device_features, ",", ",slang-rhi-sys/") }}"
+    device_features="slang-rhi/{{ replace(rhi_device_features, ",", ",slang-rhi/") }}"
+    if [[ -z "${SLANG_RUST_OPTIX_INCLUDE_DIR:-}" ]]; then
+        entry=""
+        while IFS='=' read -r name value; do
+            if [[ "${name}" == RECORDED_CLONE_ENTRY ]]; then
+                entry="${value}"
+            fi
+        done < <("{{ just_executable() }}" --justfile "{{ justfile() }}" recorded-slang)
+        if [[ -z "${entry}" ]]; then
+            printf 'test-rhi: recorded-slang printed no RECORDED_CLONE_ENTRY, so the recipe cannot name the OptiX headers\n' >&2
+            exit 1
+        fi
+        export SLANG_RUST_OPTIX_INCLUDE_DIR="{{ justfile_directory() }}/target/vendored/slang-src/src/${entry}/tree/external/optix-dev/include"
+    fi
     run nextest run "${packages[@]}" --features "${device_features}" --profile gpu --no-tests=fail --no-fail-fast
     run test --doc "${packages[@]}" --features "${device_features}" --no-fail-fast
     run nextest run -p slango --no-default-features --features rhi --profile gpu --no-tests=fail --no-fail-fast
@@ -313,9 +326,9 @@ check-rhi:
     {{ vendored_environment }} cargo clippy -p slango --no-default-features --features rhi --all-targets
     {{ vendored_environment }} cargo doc -p slango --no-deps --no-default-features --features rhi
     {{ vendored_environment }} cargo clippy -p slang-rust-examples --no-default-features --features rhi,vendored --all-targets
-    {{ vendored_environment }} cargo clippy "${packages[@]}" --features "slang-rhi-sys/{{ replace(rhi_device_features, ",", ",slang-rhi-sys/") }}" --all-targets
+    {{ vendored_environment }} cargo clippy "${packages[@]}" --features "slang-rhi/{{ replace(rhi_device_features, ",", ",slang-rhi/") }}" --all-targets
 
-# Run the tests of slang-rhi under Miri on the nightly toolchain, without VULKAN_SDK and without a loader path, in target/miri-rhi, on Linux only, where the crate builds. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source for the build scripts, which takes several minutes
+# Run the tests of slang-rhi under Miri on the nightly toolchain, with the features of rhi_device_features, without VULKAN_SDK and without a loader path, in target/miri-rhi, on Linux only, where the crate builds. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source for the build scripts, which takes several minutes
 [group('checks')]
 check-miri-rhi:
     #!/usr/bin/env bash
@@ -324,7 +337,7 @@ check-miri-rhi:
         printf 'check-miri-rhi: the package slang-rhi builds only on Linux, so the recipe runs only there\n' >&2
         exit 1
     fi
-    env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH CARGO_TARGET_DIR=target/miri-rhi cargo +nightly miri nextest run -p slang-rhi --no-tests=fail
+    env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH CARGO_TARGET_DIR=target/miri-rhi cargo +nightly miri nextest run -p slang-rhi --features "{{ rhi_device_features }}" --no-tests=fail
 
 # Check that the shared folder target/vendored/slang-src holds exactly one Slang clone, the directory src/<23 digits of the commit>-<submodules> that recorded-slang prints as RECORDED_CLONE_ENTRY, and no clone in an older layout, src/<commit> or src/<commit>-<submodules> with the full commit, and that no other directory named slang-src under target/vendored holds a clone in any of these layouts, and print where it is, whether Cargo tagged target/vendored, and the sizes of the folder and the clone
 [group('checks')]

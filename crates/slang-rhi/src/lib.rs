@@ -189,7 +189,9 @@
 //!
 //! - A device opens only with [`DeviceType::Vulkan`] on Linux and
 //!   [`DeviceType::D3d12`] on Windows, or with [`DeviceType::Default`], which
-//!   selects that API. A device of any other type fails to open.
+//!   selects that API, and on both platforms with [`DeviceType::Cuda`] and
+//!   [`DeviceType::Cpu`] in a build with their features, as the section
+//!   Features states. A device of any other type fails to open.
 //! - The crate creates no buffer with a format, so a parameter takes only a
 //!   raw buffer, such as a `StructuredBuffer`, a `RWStructuredBuffer`, or a
 //!   `ByteAddressBuffer`, and not a typed buffer such as `RWBuffer<float>`.
@@ -216,8 +218,8 @@
 //! - On Direct3D 12, slang-rhi fails to create a compute or render pipeline
 //!   from a program with both a `ConstantBuffer` parameter and a global
 //!   `uniform` parameter, and returns an error with no diagnostics. The same
-//!   program with a `ParameterBlock` in place of the
-//!   `ConstantBuffer`, or without the global `uniform`, works.
+//!   program with a `ParameterBlock` in place of the `ConstantBuffer`, or
+//!   without the global `uniform`, works.
 //! - On Direct3D 12, slang-rhi takes the descriptors of every command buffer
 //!   from one heap of 1,000,000 descriptors and does not check that the heap
 //!   is full. A program that keeps thousands of finished command buffers, or
@@ -291,9 +293,45 @@
 //! the shader code format of Direct3D 12. The program provides it, and the
 //! Windows SDK ships it.
 //!
+//! # CUDA and CPU devices
+//!
+//! A CUDA device runs compute kernels on an NVIDIA GPU. It needs the NVIDIA
+//! driver and the CUDA toolkit with NVRTC at run time. With the feature
+//! `optix`, a program passes the directory of the OptiX headers with
+//! `DeviceOptions::optix_include_dir`, because NVRTC needs the headers to
+//! compile code that includes them. The crate names no directory of its
+//! own, and it does not rely on the places where Slang looks for the headers
+//! without the option, such as `$HOME/NVIDIA-OptiX-SDK-*/include` on Linux.
+//! A program built with `optix` links code under the NVIDIA SDK licence, as
+//! the [documentation of `slang-rhi-sys`](slang_rhi_sys#the-optix-headers)
+//! states.
+//!
+//! A CPU device runs compute kernels on the host. At run time, it needs
+//! `g++` on `PATH` on Linux, or a Visual Studio that Slang finds on Windows.
+//!
+//! [`DeviceType::Default`] never selects either type. A CUDA device offers
+//! no render pipelines, render passes, acceleration structures, ray tracing
+//! pipelines, or ray queries, even in a build with `optix`, and a CPU device
+//! offers none of these and no textures or samplers either. A call that needs
+//! one returns an error of kind [`ErrorKind::Unsupported`]. The CPU device
+//! reports every limit of [`DeviceInfo`] as 0, which the crate reads as a
+//! limit that the device does not report.
+//!
+//! On CUDA, a kernel with a global `uniform` parameter fails, through a
+//! defect of Slang, so a kernel takes such values from a `ConstantBuffer` or
+//! from the `uniform` parameters of its entry point. On CUDA and the CPU, an
+//! entry point named `main` fails, because slang-rhi looks it up under a name
+//! that Slang changes.
+//!
 //! # Features
 //!
-//! This crate has no Cargo features.
+//! The crate has three Cargo features, all off by default, which forward to
+//! the features of the same names of the crate of raw bindings:
+//!
+//! - `cuda` adds [`DeviceType::Cuda`].
+//! - `optix` turns on `cuda`, compiles OptiX into slang-rhi, and adds
+//!   `DeviceOptions::optix_include_dir`.
+//! - `cpu` adds [`DeviceType::Cpu`].
 //!
 //! # Platform support
 //!

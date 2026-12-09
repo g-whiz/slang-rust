@@ -1,10 +1,20 @@
+#[cfg(feature = "optix")]
+use std::ffi::CString;
 use std::ffi::{CStr, c_char};
 use std::fmt;
+#[cfg(feature = "optix")]
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 
+#[cfg(feature = "optix")]
+use slang_compiler::CompilerOptions;
 use slang_compiler::{GlobalSession, Session, Toggle};
 use slang_compiler_sys::ISession;
+#[cfg(feature = "optix")]
+use slang_compiler_sys::{
+    CompilerOptionEntry, CompilerOptionName, CompilerOptionValue, CompilerOptionValueKind,
+};
 use slang_rhi_sys::{Feature, IAdapter, IDevice, IRHI};
 
 use crate::callback::{self, Callback, DebugMessage};
@@ -16,9 +26,12 @@ use crate::owned::Owned;
 /// A graphics API that slang-rhi can open a device on.
 ///
 /// The enumeration is non-exhaustive, so a later version can add device
-/// types, and a `match` on it needs a wildcard arm. This crate builds only
-/// the Vulkan backend of slang-rhi on Linux and only its Direct3D 12 backend
-/// on Windows, so a device of any other type fails to open.
+/// types, and a `match` on it needs a wildcard arm. This crate builds the
+/// Vulkan backend of slang-rhi on Linux and its Direct3D 12 backend on
+/// Windows, and on both platforms the CUDA backend with the feature `cuda`
+/// and the CPU backend with the feature `cpu`. A device of any other type,
+/// or of a type whose feature is off, fails to open, and [`adapters`] lists
+/// no adapter of it. [`DeviceType::Default`] never selects CUDA or the CPU.
 ///
 /// # Examples
 ///
@@ -37,9 +50,31 @@ pub enum DeviceType {
     Vulkan,
     /// Metal.
     Metal,
-    /// The central processing unit (CPU), with no graphics API.
+    /// The central processing unit (CPU), with no graphics API, which runs
+    /// compute kernels on the host.
+    ///
+    /// A device of this type needs the feature `cpu`. Slang compiles its
+    /// kernels to C++ and builds them with a C++ compiler of the system at
+    /// run time, which is `g++` on `PATH` on Linux and the Microsoft compiler
+    /// of a Visual Studio that Slang finds through `vswhere` on Windows.
+    /// Without that compiler, the creation of a compute pipeline fails with
+    /// the kind [`ErrorKind::Compile`](crate::ErrorKind::Compile). The device
+    /// runs compute kernels only: it offers no textures, samplers, render
+    /// pipelines, render passes, acceleration structures, or ray tracing
+    /// pipelines.
     Cpu,
-    /// CUDA, the compute API of NVIDIA.
+    /// CUDA, the compute API of NVIDIA, which runs compute kernels on an
+    /// NVIDIA GPU.
+    ///
+    /// A device of this type needs the feature `cuda`. At run time it needs
+    /// the NVIDIA driver, without which [`adapters`] lists no CUDA adapter,
+    /// and the CUDA toolkit with NVRTC and `cuda_runtime.h`, without which
+    /// [`Device::new`] fails with the kind
+    /// [`ErrorKind::NoDevice`](crate::ErrorKind::NoDevice). The device runs
+    /// compute kernels and offers textures and samplers to them, and it
+    /// offers no render pipelines, render passes, acceleration structures,
+    /// ray tracing pipelines, or ray queries, even in a build with the
+    /// feature `optix`.
     Cuda,
     /// WebGPU.
     Wgpu,
@@ -339,12 +374,15 @@ pub struct DeviceOptions {
     adapter: Option<Adapter>,
     validation: Toggle,
     callback: Option<Arc<Callback>>,
+    #[cfg(feature = "optix")]
+    optix_include_dir: Option<PathBuf>,
 }
 
 impl DeviceOptions {
     /// Creates the options of a device that compiles with `global_session`,
     /// with the device type [`DeviceType::Default`], no adapter, which lets
-    /// slang-rhi choose one, validation off, and no debug callback.
+    /// slang-rhi choose one, validation off, no debug callback, and no
+    /// directory of the OptiX headers.
     ///
     /// The global session is the one through which the program loads and
     /// links its modules, because a shader program of the device takes only a
@@ -362,6 +400,8 @@ impl DeviceOptions {
             adapter: None,
             validation: Toggle::Off,
             callback: None,
+            #[cfg(feature = "optix")]
+            optix_include_dir: None,
         }
     }
 
@@ -472,17 +512,60 @@ impl DeviceOptions {
         self.callback = Some(Arc::new(callback));
         self
     }
+
+    /// Sets the directory of the OptiX headers, which holds `optix.h`, for a
+    /// device of the type [`DeviceType::Cuda`].
+    ///
+    /// The device and each of its compile sessions pass the directory as the
+    /// argument `-I<dir>` to NVRTC, the CUDA compiler that Slang runs, which
+    /// needs the OptiX headers to compile code that includes them. The crate
+    /// names no directory of its own. Without this option, Slang looks for
+    /// the headers in places of its own, such as
+    /// `$HOME/NVIDIA-OptiX-SDK-*/include` on Linux, which the crate does not
+    /// rely on. A compute pipeline needs no OptiX headers, and the crate
+    /// offers no ray tracing pipelines on a CUDA device, as
+    /// [`DeviceInfo::ray_tracing`] states.
+    ///
+    /// The OptiX headers are under the NVIDIA SDK licence, as the
+    /// documentation of `slang-rhi-sys` states.
+    ///
+    /// # Examples
+    ///
+    /// This example opens a CUDA device that passes the OptiX headers of a
+    /// directory to NVRTC. It needs the NVIDIA driver and the CUDA toolkit at
+    /// run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceOptions, DeviceType};
+    ///
+    /// let mut options = DeviceOptions::new(GlobalSession::new()?);
+    /// options
+    ///     .device_type(DeviceType::Cuda)
+    ///     .optix_include_dir("/tmp/optix/include");
+    /// let device = Device::new(&options)?;
+    /// println!("{}", device.info().adapter_name());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(feature = "optix")]
+    pub fn optix_include_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        self.optix_include_dir = Some(dir.as_ref().to_path_buf());
+        self
+    }
 }
 
 impl fmt::Debug for DeviceOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DeviceOptions")
+        let mut debug = f.debug_struct("DeviceOptions");
+        debug
             .field("global_session", &self.global_session)
             .field("device_type", &self.device_type)
             .field("adapter", &self.adapter)
             .field("validation", &self.validation)
-            .field("debug_callback", &self.callback.is_some())
-            .finish()
+            .field("debug_callback", &self.callback.is_some());
+        #[cfg(feature = "optix")]
+        debug.field("optix_include_dir", &self.optix_include_dir);
+        debug.finish()
     }
 }
 
@@ -544,8 +627,10 @@ impl DeviceInfo {
     /// each of the three axes, which
     /// [`ComputePass::dispatch`](crate::ComputePass::dispatch) checks.
     ///
-    /// On Vulkan, the driver reports it. On Direct3D 12, it is the fixed
-    /// limit of the graphics API, the same on every device.
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. A value of
+    /// 0, or a component of 0, is a limit that the device does not report,
+    /// as on the CPU, and the crate checks nothing against it.
     ///
     /// # Examples
     ///
@@ -560,8 +645,10 @@ impl DeviceInfo {
     /// [`Device::create_compute_pipeline`] checks against the thread group
     /// size that a kernel declares.
     ///
-    /// On Vulkan, the driver reports it. On Direct3D 12, it is the fixed
-    /// limit of the graphics API, the same on every device.
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. A value of
+    /// 0, or a component of 0, is a limit that the device does not report,
+    /// as on the CPU, and the crate checks nothing against it.
     ///
     /// # Examples
     ///
@@ -576,8 +663,10 @@ impl DeviceInfo {
     /// [`Device::create_compute_pipeline`] checks against the thread group
     /// size that a kernel declares.
     ///
-    /// On Vulkan, the driver reports it. On Direct3D 12, it is the fixed
-    /// limit of the graphics API, the same on every device.
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. A value of
+    /// 0 is a limit that the device does not report, as on the CPU, and the
+    /// crate checks nothing against it.
     ///
     /// # Examples
     ///
@@ -587,12 +676,16 @@ impl DeviceInfo {
         self.max_compute_threads_per_group
     }
 
-    /// Returns the largest size of a buffer in bytes that slang-rhi assumes,
-    /// which is 2 GiB on both graphics APIs.
+    /// Returns the largest size of a buffer in bytes that slang-rhi reports
+    /// for the device.
     ///
-    /// slang-rhi does not ask the device for this limit, so it is not a value
-    /// that the device reports, and a device may take larger or only smaller
-    /// buffers. [`Device::create_buffer`] does not check a size against it.
+    /// On Vulkan and Direct3D 12, it is the 2 GiB that slang-rhi assumes on
+    /// both graphics APIs. slang-rhi does not ask the device for it there, so
+    /// it is not a value of the device, and a device may take larger or only
+    /// smaller buffers. On CUDA, it is the total memory of the GPU that the
+    /// driver reports. On the CPU, it is 0, which means that the device
+    /// reports no limit. [`Device::create_buffer`] does not check a size
+    /// against it.
     ///
     /// # Examples
     ///
@@ -605,8 +698,10 @@ impl DeviceInfo {
     /// Returns the largest width and height in texels of a two-dimensional
     /// texture, which [`Device::create_texture`] checks.
     ///
-    /// On Vulkan, the driver reports it. On Direct3D 12, it is the fixed
-    /// limit of the graphics API, the same on every device.
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. A value of
+    /// 0 is a limit that the device does not report, as on the CPU, and the
+    /// crate checks nothing against it.
     ///
     /// # Examples
     ///
@@ -621,7 +716,9 @@ impl DeviceInfo {
     /// streams of a pipeline.
     ///
     /// On Vulkan, the driver reports it. On Direct3D 12, it is the fixed
-    /// limit of the graphics API, the same on every device.
+    /// limit of the graphics API, the same on every device. A value of 0 is
+    /// a limit that the device does not report, as on CUDA and the CPU, and
+    /// the crate checks nothing against it.
     ///
     /// # Examples
     ///
@@ -636,7 +733,9 @@ impl DeviceInfo {
     /// of the vertex streams of a pipeline, up to the highest one.
     ///
     /// On Vulkan, the driver reports it. On Direct3D 12, it is the fixed
-    /// limit of the graphics API, the same on every device.
+    /// limit of the graphics API, the same on every device. A value of 0 is
+    /// a limit that the device does not report, as on CUDA and the CPU, and
+    /// the crate checks nothing against it.
     ///
     /// # Examples
     ///
@@ -652,8 +751,8 @@ impl DeviceInfo {
     /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`](crate::BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT).
     ///
     /// On Vulkan, the device offers them with the extension
-    /// `VK_KHR_acceleration_structure`, and on Direct3D 12 with the
-    /// raytracing tier 1.0 or higher.
+    /// `VK_KHR_acceleration_structure`, on Direct3D 12 with the raytracing
+    /// tier 1.0 or higher. A CUDA or CPU device does not offer them.
     ///
     /// # Examples
     ///
@@ -681,8 +780,8 @@ impl DeviceInfo {
     /// Returns whether the device offers ray tracing pipelines.
     ///
     /// On Vulkan, the device offers them with the extension
-    /// `VK_KHR_ray_tracing_pipeline`, and on Direct3D 12 with the raytracing
-    /// tier 1.0 or higher.
+    /// `VK_KHR_ray_tracing_pipeline`, on Direct3D 12 with the raytracing tier
+    /// 1.0 or higher. A CUDA or CPU device does not offer them.
     ///
     /// # Examples
     ///
@@ -699,7 +798,7 @@ impl DeviceInfo {
     ///
     /// On Vulkan, the device offers them with the extension
     /// `VK_KHR_ray_query`, and on Direct3D 12 with the raytracing tier 1.1 or
-    /// higher.
+    /// higher. A CUDA or CPU device does not offer them.
     ///
     /// # Examples
     ///
@@ -766,6 +865,8 @@ pub struct Device {
     session: Session,
     global_session: GlobalSession,
     info: DeviceInfo,
+    #[cfg(feature = "optix")]
+    optix: Option<OptixArgument>,
 }
 
 impl Device {
@@ -785,7 +886,10 @@ impl Device {
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
     /// when the options name an adapter whose device type differs from the
-    /// device type of the options, or one that slang-rhi no longer lists. Returns
+    /// device type of the options, or one that slang-rhi no longer lists, and
+    /// when they name a directory of the OptiX headers for a device type
+    /// other than [`DeviceType::Cuda`], or a directory whose path is not UTF-8
+    /// or holds a NUL byte or a newline. Returns
     /// an error of kind [`ErrorKind::NoDevice`](crate::ErrorKind::NoDevice)
     /// when slang-rhi cannot open the device, such as when no Vulkan loader or
     /// driver is installed on Linux, and an error of kind
@@ -800,6 +904,10 @@ impl Device {
     /// call of this crate into slang-rhi is in progress on the same thread.
     /// The panic aborts the process at the boundary of the callback.
     pub fn new(options: &DeviceOptions) -> Result<Self> {
+        #[cfg(feature = "optix")]
+        let optix = optix_argument(options.device_type, options.optix_include_dir.as_deref())?;
+        #[cfg(feature = "optix")]
+        let optix_entry = optix.as_ref().map(OptixArgument::entry);
         if let Some(adapter) = &options.adapter
             && adapter.device_type != options.device_type
         {
@@ -829,13 +937,16 @@ impl Device {
                 }
                 None => ptr::null_mut(),
             };
+            let slang = slang_rhi_sys::SlangDesc {
+                slangGlobalSession: global_session.as_raw().as_ptr(),
+                ..slang_rhi_sys::SlangDesc::default()
+            };
+            #[cfg(feature = "optix")]
+            let slang = with_entry(slang, optix_entry.as_ref());
             let desc = slang_rhi_sys::DeviceDesc {
                 deviceType: options.device_type.to_raw(),
                 adapter,
-                slang: slang_rhi_sys::SlangDesc {
-                    slangGlobalSession: global_session.as_raw().as_ptr(),
-                    ..slang_rhi_sys::SlangDesc::default()
-                },
+                slang,
                 enableValidation: matches!(options.validation, Toggle::On),
                 debugCallback: callback::leak(options.callback.clone()),
                 pipelineCompilationMode: slang_rhi_sys::PipelineCompilationMode::Serial,
@@ -846,8 +957,11 @@ impl Device {
                 // SAFETY: `rhi` is the live instance, and the lock of the
                 // crate is held. `desc` is a live descriptor with the
                 // defaults of the header, whose adapter is null or a live
-                // adapter of the instance, whose global session lives while
-                // `global_session` does, and which the device keeps a
+                // adapter of the instance, whose compiler option entries are
+                // null with a count of 0 or the one live entry `optix_entry`
+                // with a count of 1, whose strings live in `optix` through the
+                // call, in which Slang copies them, whose global session lives
+                // while `global_session` does, and which the device keeps a
                 // reference of, and whose debug callback object is never
                 // freed, and with serial compilation, so that slang-rhi calls
                 // Slang only on the thread of each call of this crate. `out`
@@ -860,39 +974,7 @@ impl Device {
             unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(Operation::CreateDevice))
         })?;
         let device = raw.as_ptr();
-        let info = guard::call("IDevice::getInfo", || {
-            // SAFETY: `device` is live while `raw` lives.
-            unsafe { IDevice::getInfo(device) }
-        });
-        // SAFETY: a non-null `info` points to the information of the device,
-        // which lives as long as the device, and the reference does not
-        // outlive this function. Its two names are null or NUL-terminated
-        // strings that live as long as the device.
-        let info = unsafe { info.as_ref() }.ok_or_else(|| Error::null(Operation::CreateDevice))?;
-        let limits = &info.limits;
-        let has_feature = |feature: Feature| {
-            guard::call("IDevice::hasFeature", || {
-                // SAFETY: `device` is live while `raw` lives.
-                unsafe { IDevice::hasFeature(device, feature) }
-            })
-        };
-        let info = DeviceInfo {
-            device_type: DeviceType::from_raw(info.deviceType, Operation::CreateDevice)?,
-            // SAFETY: as stated above for the names.
-            api_name: unsafe { copy_text(info.apiName) },
-            // SAFETY: as stated above for the names.
-            adapter_name: unsafe { copy_text(info.adapterName) },
-            max_compute_dispatch_thread_groups: limits.maxComputeDispatchThreadGroups,
-            max_compute_thread_group_size: limits.maxComputeThreadGroupSize,
-            max_compute_threads_per_group: limits.maxComputeThreadsPerGroup,
-            max_buffer_size: limits.maxBufferSize,
-            max_texture_dimension_2d: limits.maxTextureDimension2D,
-            max_vertex_streams: limits.maxVertexStreams,
-            max_vertex_input_elements: limits.maxVertexInputElements,
-            acceleration_structures: has_feature(Feature::AccelerationStructure),
-            ray_tracing: has_feature(Feature::RayTracing),
-            ray_queries: has_feature(Feature::RayQuery),
-        };
+        let info = read_info(&raw)?;
         let mut session: *mut ISession = ptr::null_mut();
         let result = guard::call("IDevice::getSlangSession", || {
             // SAFETY: `device` is live, and `session` is a live out-pointer.
@@ -911,6 +993,8 @@ impl Device {
             session,
             global_session,
             info,
+            #[cfg(feature = "optix")]
+            optix,
         })
     }
 
@@ -950,8 +1034,9 @@ impl Device {
     /// program loads and links the modules of its shader programs.
     ///
     /// The session has one target, the format of the code that the device
-    /// runs, which is SPIR-V on Vulkan and DXIL on Direct3D 12. It was created
-    /// from the global session of the options of the device.
+    /// runs, which is SPIR-V on Vulkan, DXIL on Direct3D 12, PTX on CUDA, and
+    /// a library that the host calls on the CPU. It was created from the
+    /// global session of the options of the device.
     ///
     /// # Examples
     ///
@@ -983,13 +1068,198 @@ impl Device {
     pub(crate) fn global_session(&self) -> &GlobalSession {
         &self.global_session
     }
+
+    /// Returns the argument of NVRTC that names the directory of the OptiX
+    /// headers of the device, or `None` without that option.
+    #[cfg(feature = "optix")]
+    pub(crate) fn optix_argument(&self) -> Option<&OptixArgument> {
+        self.optix.as_ref()
+    }
+}
+
+/// Returns whether `value` is within `limit`, a limit of [`DeviceInfo`], or
+/// `limit` is 0, which is a limit that the device does not report.
+///
+/// No device can run a thread group of no threads or hold a texture of no
+/// texels, so a limit of 0 carries no information, and the CPU backend of
+/// slang-rhi reports every limit as 0.
+pub(crate) fn within_limit(value: u64, limit: u64) -> bool {
+    limit == 0 || value <= limit
+}
+
+/// Reads the information of the device `raw`, with the features of ray
+/// tracing that its device type can offer.
+fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
+    let device = raw.as_ptr();
+    let info = guard::call("IDevice::getInfo", || {
+        // SAFETY: `device` is live while `raw` lives.
+        unsafe { IDevice::getInfo(device) }
+    });
+    // SAFETY: a non-null `info` points to the information of the device,
+    // which lives as long as the device, and the reference does not
+    // outlive this function. Its two names are null or NUL-terminated
+    // strings that live as long as the device.
+    let info = unsafe { info.as_ref() }.ok_or_else(|| Error::null(Operation::CreateDevice))?;
+    let limits = &info.limits;
+    let device_type = DeviceType::from_raw(info.deviceType, Operation::CreateDevice)?;
+    let ray_tracing_offered = offers_ray_tracing(device_type);
+    let has_feature = |feature: Feature| {
+        ray_tracing_offered
+            && guard::call("IDevice::hasFeature", || {
+                // SAFETY: `device` is live while `raw` lives.
+                unsafe { IDevice::hasFeature(device, feature) }
+            })
+    };
+    Ok(DeviceInfo {
+        device_type,
+        // SAFETY: as stated above for the names.
+        api_name: unsafe { copy_text(info.apiName) },
+        // SAFETY: as stated above for the names.
+        adapter_name: unsafe { copy_text(info.adapterName) },
+        max_compute_dispatch_thread_groups: limits.maxComputeDispatchThreadGroups,
+        max_compute_thread_group_size: limits.maxComputeThreadGroupSize,
+        max_compute_threads_per_group: limits.maxComputeThreadsPerGroup,
+        max_buffer_size: limits.maxBufferSize,
+        max_texture_dimension_2d: limits.maxTextureDimension2D,
+        max_vertex_streams: limits.maxVertexStreams,
+        max_vertex_input_elements: limits.maxVertexInputElements,
+        acceleration_structures: has_feature(Feature::AccelerationStructure),
+        ray_tracing: has_feature(Feature::RayTracing),
+        ray_queries: has_feature(Feature::RayQuery),
+    })
+}
+
+/// Returns whether a device of the type `device_type` can offer acceleration
+/// structures, ray tracing pipelines, and ray queries, whichever of them it
+/// reports.
+///
+/// The CPU backend of slang-rhi creates no acceleration structure and no ray
+/// tracing pipeline, and its commands of builds and rays do nothing. On CUDA,
+/// OptiX reads an instance record of 80 bytes, while the crate writes the
+/// record of 64 bytes of Vulkan and Direct3D 12, so the crate offers no ray
+/// tracing there.
+fn offers_ray_tracing(device_type: DeviceType) -> bool {
+    !matches!(device_type, DeviceType::Cpu | DeviceType::Cuda)
+}
+
+/// The name of NVRTC as a downstream compiler of Slang.
+#[cfg(feature = "optix")]
+const NVRTC: &CStr = c"nvrtc";
+
+/// Returns `slang` with the one compiler option entry `entry`, or `slang`
+/// unchanged without one.
+#[cfg(feature = "optix")]
+fn with_entry(
+    slang: slang_rhi_sys::SlangDesc,
+    entry: Option<&CompilerOptionEntry>,
+) -> slang_rhi_sys::SlangDesc {
+    match entry {
+        Some(entry) => slang_rhi_sys::SlangDesc {
+            compilerOptionEntries: ptr::from_ref(entry),
+            compilerOptionEntryCount: 1,
+            ..slang
+        },
+        None => slang,
+    }
+}
+
+/// The argument of NVRTC that names the directory of the OptiX headers,
+/// with the C strings of the compiler option entry `DownstreamArgs` that
+/// passes it to NVRTC.
+#[cfg(feature = "optix")]
+#[derive(Clone, Debug)]
+pub(crate) struct OptixArgument {
+    /// The argument `-I<dir>`.
+    argument: String,
+    /// The name of the downstream compiler, `nvrtc`.
+    compiler: CString,
+    /// The arguments as Slang reads them, the argument followed by a newline.
+    arguments: CString,
+}
+
+#[cfg(feature = "optix")]
+impl OptixArgument {
+    /// Adds the same argument to `options` as the entry `DownstreamArgs` that
+    /// [`OptixArgument::entry`] passes to the device.
+    pub(crate) fn add_to(&self, options: &mut CompilerOptions) {
+        options.downstream_args(NVRTC.to_string_lossy(), [self.argument.as_str()]);
+    }
+
+    /// Returns the entry of the option `DownstreamArgs` of kind `String`
+    /// whose two strings point into `self`, so it is valid while `self`
+    /// lives.
+    fn entry(&self) -> CompilerOptionEntry {
+        CompilerOptionEntry {
+            name: CompilerOptionName::DownstreamArgs,
+            value: CompilerOptionValue {
+                kind: CompilerOptionValueKind::String,
+                stringValue0: self.compiler.as_ptr(),
+                stringValue1: self.arguments.as_ptr(),
+                ..CompilerOptionValue::default()
+            },
+        }
+    }
+}
+
+/// Returns the argument of NVRTC for the directory of the OptiX headers
+/// `dir` of a device of the type `device_type`, or `None` without a
+/// directory.
+///
+/// Slang splits the arguments of a downstream compiler at each newline, so a
+/// path with a newline would become two arguments.
+#[cfg(feature = "optix")]
+fn optix_argument(device_type: DeviceType, dir: Option<&Path>) -> Result<Option<OptixArgument>> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let invalid = |detail: String| Error::invalid(Operation::CreateDevice, detail);
+    if device_type != DeviceType::Cuda {
+        return Err(invalid(format!(
+            "the options name a directory of the OptiX headers for a device of the type {device_type:?}, and only a CUDA device takes one"
+        )));
+    }
+    let text = dir.to_str().ok_or_else(|| {
+        invalid(format!(
+            "the directory of the OptiX headers {} is not UTF-8",
+            dir.display()
+        ))
+    })?;
+    if text.contains('\n') {
+        return Err(invalid(format!(
+            "the directory of the OptiX headers {text:?} holds a newline"
+        )));
+    }
+    let argument = format!("-I{text}");
+    let arguments = CString::new(format!("{argument}\n")).map_err(|_nul| {
+        invalid(format!(
+            "the directory of the OptiX headers {text:?} holds a NUL byte"
+        ))
+    })?;
+    Ok(Some(OptixArgument {
+        argument,
+        compiler: CString::from(NVRTC),
+        arguments,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use std::ffi::c_char;
+    #[cfg(feature = "optix")]
+    use std::path::Path;
 
-    use super::{Adapter, AdapterType, DeviceInfo, DeviceType, name_from_array};
+    #[cfg(feature = "optix")]
+    use slang_compiler::CompilerOptions;
+    #[cfg(feature = "optix")]
+    use slang_compiler_sys::{CompilerOptionName, CompilerOptionValueKind};
+
+    #[cfg(feature = "optix")]
+    use super::optix_argument;
+    use super::{
+        Adapter, AdapterType, DeviceInfo, DeviceType, name_from_array, offers_ray_tracing,
+        within_limit,
+    };
+    use crate::ErrorKind;
     use crate::error::Operation;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
@@ -1039,8 +1309,95 @@ mod tests {
         }
         let unknown = DeviceType::from_raw(slang_rhi_sys::DeviceType(99), Operation::CreateDevice)
             .expect_err("unknown");
-        assert_eq!(unknown.kind(), crate::ErrorKind::Unrecognized);
+        assert_eq!(unknown.kind(), ErrorKind::Unrecognized);
         let unknown = AdapterType::from_raw(slang_rhi_sys::AdapterType(99)).expect_err("unknown");
-        assert_eq!(unknown.kind(), crate::ErrorKind::Unrecognized);
+        assert_eq!(unknown.kind(), ErrorKind::Unrecognized);
+    }
+
+    #[test]
+    fn within_limit_reads_a_limit_of_0_as_not_reported() {
+        assert!(within_limit(4, 4));
+        assert!(!within_limit(5, 4));
+        assert!(within_limit(0, 4));
+        assert!(within_limit(u64::MAX, 0));
+        assert!(within_limit(0, 0));
+    }
+
+    #[test]
+    fn the_cpu_and_cuda_offer_no_ray_tracing() {
+        assert!(!offers_ray_tracing(DeviceType::Cpu));
+        assert!(!offers_ray_tracing(DeviceType::Cuda));
+        for device_type in [DeviceType::Vulkan, DeviceType::D3d12, DeviceType::Default] {
+            assert!(offers_ray_tracing(device_type), "{device_type:?}");
+        }
+    }
+
+    #[cfg(feature = "optix")]
+    #[test]
+    fn optix_argument_passes_the_directory_to_nvrtc_in_one_entry() {
+        assert!(
+            optix_argument(DeviceType::Cuda, None)
+                .expect("no directory")
+                .is_none()
+        );
+        let optix = optix_argument(DeviceType::Cuda, Some(Path::new("/tmp/optix/include")))
+            .expect("a valid directory")
+            .expect("an argument");
+        assert_eq!(optix.argument, "-I/tmp/optix/include");
+        assert_eq!(optix.compiler.as_c_str(), c"nvrtc");
+        assert_eq!(optix.arguments.as_c_str(), c"-I/tmp/optix/include\n");
+        let entry = optix.entry();
+        assert_eq!(entry.name, CompilerOptionName::DownstreamArgs);
+        assert_eq!(entry.value.kind, CompilerOptionValueKind::String);
+        assert_eq!(entry.value.intValue0, 0);
+        assert_eq!(entry.value.intValue1, 0);
+        assert_eq!(entry.value.stringValue0, optix.compiler.as_ptr());
+        assert_eq!(entry.value.stringValue1, optix.arguments.as_ptr());
+    }
+
+    #[cfg(feature = "optix")]
+    #[test]
+    fn optix_argument_adds_the_entry_of_the_device_to_the_options_of_a_compile_session() {
+        let optix = optix_argument(DeviceType::Cuda, Some(Path::new("/tmp/optix/include")))
+            .expect("a valid directory")
+            .expect("an argument");
+        let mut options = CompilerOptions::default();
+        optix.add_to(&mut options);
+        let mut expected = CompilerOptions::default();
+        expected.downstream_args("nvrtc", ["-I/tmp/optix/include"]);
+        assert_eq!(options, expected);
+    }
+
+    #[cfg(feature = "optix")]
+    #[test]
+    fn optix_argument_refuses_another_device_type_and_a_bad_path() {
+        let dir = Path::new("/tmp/optix/include");
+        for device_type in [
+            DeviceType::Default,
+            DeviceType::Vulkan,
+            DeviceType::D3d12,
+            DeviceType::Cpu,
+        ] {
+            let error = optix_argument(device_type, Some(dir)).expect_err("not CUDA");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{device_type:?}");
+            assert_eq!(error.operation(), Operation::CreateDevice);
+            assert!(error.to_string().contains("only a CUDA device"), "{error}");
+        }
+        for (path, detail) in [("/tmp/op\0tix", "NUL byte"), ("/tmp/op\ntix", "newline")] {
+            let error = optix_argument(DeviceType::Cuda, Some(Path::new(path))).expect_err("bad");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert!(error.to_string().contains(detail), "{error}");
+        }
+    }
+
+    #[cfg(all(unix, feature = "optix"))]
+    #[test]
+    fn optix_argument_refuses_a_path_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff"));
+        let error = optix_argument(DeviceType::Cuda, Some(path)).expect_err("not UTF-8");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert!(error.to_string().contains("not UTF-8"), "{error}");
     }
 }

@@ -8,7 +8,7 @@ use slang_rhi_sys::{
 
 use crate::buffer::{Buffer, BufferUsage};
 use crate::command::{CommandEncoder, run_then_end};
-use crate::error::{Error, Operation, Result};
+use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
 use crate::render_pipeline::{RenderPipeline, StepMode, StreamLayout};
@@ -579,6 +579,10 @@ impl CommandEncoder {
     /// # Errors
     ///
     /// Returns the error that `f` returns. Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
+    /// call into slang-rhi, on a device of the type
+    /// [`DeviceType::Cuda`](crate::DeviceType::Cuda) or
+    /// [`DeviceType::Cpu`](crate::DeviceType::Cpu). Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when a target belongs to another
     /// device, when the pass has neither a colour nor a depth target, when
@@ -594,6 +598,10 @@ impl CommandEncoder {
         desc: &RenderPassDesc<'_>,
         f: impl FnOnce(&mut RenderPass<'_>) -> Result<R>,
     ) -> Result<R> {
+        error::check_device_type(
+            self.device().info().device_type(),
+            Operation::BeginRenderPass,
+        )?;
         let device = self.device().as_non_null();
         for (texture, kind) in [
             (desc.colour.map(|(texture, _)| texture), "colour"),
