@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-09 |
+| Date | 2026-12-22 |
 | Applies to | `crates/slang-rhi-sys` |
 
 ## Abstract
@@ -71,7 +71,6 @@ This document calls those files the writing guide, the coding standard, the arch
 - OptiX headers: The headers of the OptiX SDK, which the submodule `external/optix-dev` of the source tree holds.
 - placeholder slot: A field of a generated vtable struct that keeps the position of a method that Rust cannot call (SCS-75 of the sys design).
 - slang-rhi tree: The directory `external/slang-rhi` of the source tree. Paths in this document without a leading `external/` or `/` are paths in it.
-- Xlib: The C client library of the X Window System. Its development headers provide `X11/Xlib.h`.
 
 ## 3. Facts
 
@@ -79,9 +78,9 @@ This section is non-normative. It states what the slang-rhi tree of the recorded
 
 ### 3.1. The Library and Its Version
 
-slang-rhi is the submodule `external/slang-rhi` of the Slang tree (Slang's `.gitmodules:41-43`), whose gitlink in the recorded commit is `d6d31411a3ab5417945daa6b1d8811cfc340cb66`. Its CMake project declares no version (`CMakeLists.txt:6`), and its README says that it is not ready for general use (`README.md:10-11`). The submodule holds no tag: in a clone of it that is not shallow, `git describe --tags` failed with "No names found" and `git tag` listed nothing. The recorded Slang commit therefore determines which slang-rhi a build gets. This confirms A-19 of the architecture design.
+slang-rhi is the submodule `external/slang-rhi` of the Slang tree (Slang's `.gitmodules:41-43`), whose gitlink in the recorded commit is `4b4067df36942343199cfd09904f1ceead8d31da`. Its CMake project declares no version (`CMakeLists.txt:6`), and its README says that it is under active development and guarantees no source or binary compatibility (`README.md:37-40`). The submodule holds no release tag: in a clone of it that is not shallow, `git tag` lists only `pre-vulkan-1.3-baseline`, and `git describe --tags` fails for the pinned commit. The recorded Slang commit therefore determines which slang-rhi a build gets. This confirms A-19 of the architecture design.
 
-The Vulkan SDK ships no slang-rhi, so every build that uses it builds it from source. Its CMake build needs CMake 3.20 (`CMakeLists.txt:1`) and compiles C++20 (`CMakeLists.txt:1030`), which confirms the build part of A-15. Whether slang-rhi publishes releases elsewhere cannot be read from the tree. The tree itself downloads only a prebuilt Slang from Slang's releases (Section 3.5).
+The Vulkan SDK ships no slang-rhi, so every build that uses it builds it from source. Its CMake build needs CMake 3.20 (`CMakeLists.txt:1`) and compiles C++20 (`CMakeLists.txt:1038`), which confirms the build part of A-15. Whether slang-rhi publishes releases elsewhere cannot be read from the tree. The tree itself downloads only a prebuilt Slang from Slang's releases (Section 3.5).
 
 slang-rhi is under `Apache-2.0 WITH LLVM-exception` (`LICENSE:1`), the licence of Slang. The `slang-src` design lists `external/slang-rhi` as a required submodule (Section 3.4 of the `slang-src` design).
 
@@ -89,83 +88,89 @@ slang-rhi is under `Apache-2.0 WITH LLVM-exception` (`LICENSE:1`), the licence o
 
 `include/slang-rhi.h` includes `slang-rhi-device.h`, `slang-rhi-config.h`, `slang-com-ptr.h`, `slang.h`, and `slang-rhi/capabilities.h` (`include/slang-rhi.h:3-9`). `slang-com-ptr.h` brings in `<algorithm>`, `<atomic>`, and `<iterator>` through `slang-com-helper.h:9-12`, and `slang-rhi-device.h:6-7` includes `<cstdint>` and `<cstddef>`. The other headers of `include/slang-rhi/` are not included.
 
-`slang-rhi-config.h` comes from the template `include/slang-rhi-config.h.in`, which the configure step writes to `include/slang-rhi-config.h` in the binary directory of the project (`CMakeLists.txt:704-706`). The template defines `SLANG_RHI_SHARED` and one `SLANG_RHI_ENABLE_*` macro for each backend. The only conditionals of `slang-rhi.h` are the export macro under `SLANG_RHI_SHARED` (`include/slang-rhi.h:11-23`) and the layout of `WindowHandle` under `SLANG_WASM` (`:2142-2205`), so the declarations do not depend on which backends a build enables.
+`slang-rhi-config.h` comes from the template `include/slang-rhi-config.h.in`, which the configure step writes to `include/slang-rhi-config.h` in the binary directory of the project (`CMakeLists.txt:704-706`). The template defines `SLANG_RHI_SHARED` and one `SLANG_RHI_ENABLE_*` macro for each backend. The only conditionals of `slang-rhi.h` are the export macro under `SLANG_RHI_SHARED` (`include/slang-rhi.h:11-23`) and the layout of `WindowHandle` under `SLANG_WASM` (`:2373-2435`), so the declarations do not depend on which backends a build enables.
 
-The library exports two C functions, `rhiGetInstance`, which returns the process-wide `IRHI`, and `rhiDestroyInstance` (`include/slang-rhi.h:4101`, `:4106`). Every other entry point is a virtual method.
+The library exports two C functions, `rhiGetInstance`, which returns the process-wide `IRHI`, and `rhiDestroyInstance` (`include/slang-rhi.h:4494`, `:4499`). Every other entry point is a virtual method.
 
-The interfaces derive from `ISlangUnknown` with single inheritance and carry a UUID through `SLANG_COM_INTERFACE`, as those of `slang.h` do, such as `IShaderObject` (`:1741`), `IComputePassEncoder` (`:2523`), `ICommandEncoder` (`:2600`), `ICommandQueue` (`:2855`), and `IDevice` (`:3374`).
+The interfaces derive from `ISlangUnknown` with single inheritance and carry a UUID through `SLANG_COM_INTERFACE`, as those of `slang.h` do, such as `IShaderObject` (`:1931`), `IComputePassEncoder` (`:2754`), `ICommandEncoder` (`:2832`), `ICommandQueue` (`:3121`), and `IDevice` (`:3721`).
 
 Three classes have pure virtual methods and no base, no UUID, and no virtual destructor:
 
 | Class | Line | Methods | Implemented by |
 | --- | --- | --- | --- |
-| `IAdapter` | 3117 | `getInfo` | slang-rhi |
-| `IDebugCallback` | 3212 | `handleMessage` | The caller, which here is Rust |
-| `IRHI` | 3984 | 15 methods from `enableDebugLayers` to `initTaskPool`, after one non-virtual inline method | slang-rhi |
+| `IAdapter` | 3455 | `getInfo` | slang-rhi |
+| `IDebugCallback` | 3550 | `handleMessage` | The caller, which here is Rust |
+| `IRHI` | 4374 | 15 methods from `enableDebugLayers` to `initTaskPool`, after one non-virtual inline method | slang-rhi |
 
 The headers use these constructs, which `slang.h` does not use:
 
-- Virtual methods that share a name: `IDevice::hasFeature` (`:3384-3385`), `hasCapability` (`:3392-3393`), `readTexture` (`:3693`, `:3702`), and `readBuffer` (`:3704`, `:3706`), `IQueryPool::reset` (`:2308`, `:2313`), and `bindPipeline` of the three pass encoders (`:2504-2505`, `:2528-2529`, `:2540-2544`).
-- Non-virtual inline methods with the name of a virtual method, such as `IDevice::createBuffer` (`:3456`, `:3462`) and `ICommandEncoder::finish` (`:2769-2783`). They are not part of a vtable.
-- Virtual methods that take or return an aggregate by value, such as `IRHI::setDebugLayerOptions` and `getDebugLayerOptions` (`:3998`, `:4001`), `IComputePassEncoder::dispatchComputeIndirect` (`:2532`), and `ICommandEncoder::uploadTextureData` (`:2659`). None of them is on the path of a compute dispatch.
-- Bit-fields in `FormatInfo` (`:462-471`), in `AccelerationStructureInstanceDescGeneric` (`:1266-1272`), and in the instance descriptions of `slang-rhi-device.h:51-82`.
-- Records with constructors, operators, or static member functions, such as `Binding` (`:1702`), whose members are a `BindingType`, two `Slang::ComPtr<IResource>`, and an anonymous union that holds a `BufferRange`, and `NativeHandle` (`:618`) and `ShaderOffset` (`:1655`). `BufferOffsetPair` (`:1203-1226`) holds `IBuffer* buffer` and `Offset offset`, and only one of its constructors takes a `Slang::ComPtr<IBuffer>`.
-- Default member initializers with values of scoped enumerations, such as `StructType structType = StructType::DeviceDesc` in `DeviceDesc` (`:3293`), with expressions such as `16 * 1024 * 1024` and `uint32_t(-1)`, and with `= {}` on fields of struct types, such as `SlangDesc slang = {}`.
-- Default member initializers that libclang does not evaluate to one value: a nested list in braces in `ClearValue` (`:789`), such as `ColorClearValue color = {{0, 0, 0, 0}}`, lists in braces in `TextureDesc` (`:1007`), `SamplerDesc` (`:1172`), and `RenderPassColorAttachment` (`:2221`), the struct constant `kEntireTexture` in `TextureViewDesc` (`:1056`), and the pointer constant `kInvalidCUDAStream` in `SubmitDesc` (`:2852`) and `HeapAllocDesc` (`:3019`).
-- Constants of struct types, `kEntireBuffer` (`:719`), `kEntireTexture` (`:884`), and `kAllSubresources` (`:1005`), which are `static const` and not `constexpr`, next to the integer constant `kTimeoutInfinite` (`:60`) and the pointer constant `void* const kInvalidCUDAStream = reinterpret_cast<void*>(~uintptr_t{0})` (`:2836`).
-- Function pointers in both directions. A program supplies the `ExecuteCallbackFunc` and `ExecuteCallbackObjectFunc` of `ExecuteCallbackDesc` (`:2577-2585`), which slang-rhi calls, while `ITaskPool::submitTask` (`:3889`) receives the pointers `func` and `payloadDeleter` from slang-rhi, which a task pool that a program installs with `IRHI::setTaskPool` (`:4050`) calls.
-- The class `DeviceScope` (`:3825-3836`), an inline helper that pushes and pops a CUDA context.
+- Virtual methods that share a name: `IDevice::hasFeature` (`:3735-3736`), `hasCapability` (`:3743-3744`), `readTexture` (`:4070`, `:4079`), and `readBuffer` (`:4087`, `:4089`), `IQueryPool::reset` (`:2538`, `:2543`), and `bindPipeline` of the three pass encoders (`:2735-2736`, `:2759-2760`, `:2771-2779`).
+- Non-virtual inline methods with the name of a virtual method, such as `IDevice::createBuffer` (`:3839`, `:3845`) and `ICommandEncoder::finish` (`:3035-3054`). They are not part of a vtable.
+- Virtual methods that take or return an aggregate by value, such as `IRHI::setDebugLayerOptions` and `getDebugLayerOptions` (`:4388`, `:4391`), `IComputePassEncoder::dispatchComputeIndirect` (`:2763`), and `ICommandEncoder::uploadTextureData` (`:2891`). None of them is on the path of a compute dispatch.
+- Bit-fields in `FormatInfo` (`:500-509`), in `AccelerationStructureInstanceDescGeneric` (`:1338-1346`), and in the instance descriptions of `slang-rhi-device.h:51-84` and `:115-118`.
+- Records with constructors, operators, or static member functions, such as `Binding` (`:1892`), whose members are a `BindingType`, two `Slang::ComPtr<IResource>`, and an anonymous union that holds a `BufferRange`, and `NativeHandle` (`:663`) and `ShaderOffset` (`:1845`). `BufferOffsetPair` (`:1273-1296`) holds `IBuffer* buffer` and `Offset offset`, and only one of its constructors takes a `Slang::ComPtr<IBuffer>`.
+- Default member initializers with values of scoped enumerations, such as `StructType structType = kStructType` in `DeviceDesc` (`:3634`), where `kStructType` is a `static constexpr` member with the value `StructType::DeviceDesc` (`:3633`), with expressions such as `16 * 1024 * 1024` and `uint32_t(-1)`, and with `= {}` on fields of struct types, such as `SlangDesc slang = {}`.
+- Default member initializers that libclang does not evaluate to one value: a nested list in braces in `ClearValue` (`:848-850`), such as `ColorClearValue color = {{0.0f, 0.0f, 0.0f, 0.0f}}`, lists in braces in `TextureDesc` (`:1066`), `SamplerDesc` (`:1241`), and `RenderPassColorAttachment` (`:2450`), the struct constant `kEntireTexture` in `TextureViewDesc` (`:1132`), and the pointer constant `kInvalidCUDAStream` in `SubmitDesc` (`:3118`) and `HeapAllocDesc` (`:3286`).
+- Constants of struct types, `kEntireBuffer` (`:765`), `kEntireTexture` (`:943`), and `kAllSubresources` (`:1064`), which are `static const` and not `constexpr`, next to the integer constant `kTimeoutInfinite` (`:60`) and the pointer constant `void* const kInvalidCUDAStream = reinterpret_cast<void*>(~uintptr_t{0})` (`:3102`).
+- Function pointers in both directions. A program supplies the `ExecuteCallbackFunc` and `ExecuteCallbackObjectFunc` of `ExecuteCallbackDesc` (`:2817-2830`), which slang-rhi calls, while `ITaskPool::submitTask` (`:4279`) receives the pointers `func` and `payloadDeleter` from slang-rhi, which a task pool that a program installs with `IRHI::setTaskPool` (`:4440`) calls.
+- The class `DeviceScope` (`:4215-4230`), an inline helper that pushes and pops a CUDA context.
 
 Every virtual method is declared `SLANG_NO_THROW` and `SLANG_MCALL`, and the C functions `SLANG_STDCALL`. These are macros of Slang's `include/slang.h`. `SLANG_MCALL` is `SLANG_STDCALL` (`slang.h:225-227`), which is `__stdcall` with the Microsoft compilers and empty elsewhere (`slang.h:218-224`), so these methods have the calling convention of the methods of Slang, which the bindings declare `extern "system"`. `SLANG_NO_THROW` names no calling convention. It is `__declspec(nothrow)` on Windows and empty elsewhere (`slang.h:205-213`).
 
 ### 3.3. Objects, Lifetime, and Threading
 
-Reference counts are atomic (`src/core/com-object.h:22-70`), and an object frees itself when its count reaches zero. Every child of a device holds a strong reference to it (`src/device-child.h:24`, `src/reference.h:56-103`), so a child keeps its device alive.
+Reference counts are atomic (the class `RefObject`, `src/core/smart-pointer.h:54-125`), and an object frees itself when its count reaches zero. A child of a device keeps its device alive while a program holds a reference to the child (`src/device-child.h:27-31`, `src/device-child.cpp:13-15`). The references that slang-rhi holds internally do not keep the device alive (`docs/object-lifetime.md:3-5`).
 
 `rhiGetInstance` creates the `IRHI` once under a mutex and never frees it on its own (`src/rhi.cpp:469-479`). `rhiDestroyInstance` frees it, but while a device lives it first fails an assertion that aborts the process in every build type (`src/rhi.cpp:138-144`, `src/core/assert.cpp:21-29`).
 
-A method with an out-parameter of an interface pointer returns it with one reference added, as COM convention requires. A reading of the Vulkan backend confirmed this for every method of the compute path. `returnComPtr` adds the reference (`src/reference.h:102-122`), and these methods return through it:
+A method with an out-parameter of an interface pointer returns it with one reference added, as COM convention requires. A reading of the Vulkan backend confirmed this for every method of the compute path. `returnComPtr` hands over the reference of a new object (`src/reference.h:28-40`), and `returnComPtrCopy` adds one for an object that slang-rhi keeps (`:12-26`), as `getQueue` and `getEntryPoint` need. These methods return through one of the two:
 
-- `IRHI::createDevice` (`src/rhi.cpp:345`, `:354`).
-- `IDevice::createBuffer` (`src/vulkan/vk-buffer.cpp:457`).
-- `IDevice::createShaderProgram` (`src/vulkan/vk-device.cpp:2537`).
-- `IDevice::createComputePipeline` (`src/vulkan/vk-pipeline.cpp`, after line 870, and for a virtual pipeline `src/device.cpp:761`).
-- `IDevice::getQueue` (`src/vulkan/vk-device.cpp:1865`).
-- `ICommandQueue::createCommandEncoder` (`src/vulkan/vk-command.cpp:1983`).
-- `ICommandEncoder::finish` (`src/vulkan/vk-command.cpp:2201`).
-- `IShaderObject::getEntryPoint` of a root object (`src/shader-object.cpp:820`).
+- `IRHI::createDevice` (`src/rhi.cpp:349`, `:355`).
+- `IDevice::createBuffer` (`src/vulkan/vk-buffer.cpp:554`).
+- `IDevice::createShaderProgram` (`src/vulkan/vk-device.cpp:2866`).
+- `IDevice::createComputePipeline` (`src/vulkan/vk-pipeline.cpp:889`, and for a virtual pipeline `src/device.cpp:692`).
+- `IDevice::getQueue` (`src/vulkan/vk-device.cpp:2089`).
+- `ICommandQueue::createCommandEncoder` (`src/vulkan/vk-command.cpp:2108`).
+- `ICommandEncoder::finish` (`src/vulkan/vk-command.cpp:2328`).
+- `IShaderObject::getEntryPoint` of a root object (`src/shader-object.cpp:835`).
 
-`IDevice::getSlangSession` adds the reference explicitly (`src/device.cpp:686-690`).
+`IDevice::getSlangSession` adds the reference explicitly (`src/device.cpp:616-621`).
 
 Three methods return a pointer that carries no reference:
 
 | Method | Object | Valid until |
 | --- | --- | --- |
-| `IRHI::getAdapter` | An element of a vector of the backend, filled once (`src/vulkan/vk-backend.cpp:32-35`, `src/backend.h:24-32`) | `rhiDestroyInstance` |
-| `ICommandEncoder::beginComputePass` | A member of the command encoder whose `addRef` and `release` do nothing (`src/command-buffer.cpp:468-474`, `src/command-buffer.h:110-111`, `:204`) | The encoder is freed. After `end`, its methods do nothing (`src/command-buffer.cpp:312-320`) |
-| `IComputePassEncoder::bindPipeline(IComputePipeline*)` | The root shader object, which the pass encoder holds (`src/command-buffer.cpp:224-235`, `src/command-buffer.h:116`) | The next `bindPipeline` of the pass, or the encoder is freed |
+| `IRHI::getAdapter` | An element of a vector of the backend, filled once (`src/vulkan/vk-backend.cpp:32-36`, `src/backend.h:21-30`) | `rhiDestroyInstance` |
+| `ICommandEncoder::beginComputePass` | A member of the command encoder whose `addRef` and `release` do nothing (`src/command-buffer.cpp:467-473`, `src/command-buffer.h:109-110`, `:207`) | The encoder is freed. After `end`, its methods do nothing (`src/command-buffer.cpp:313-321`) |
+| `IComputePassEncoder::bindPipeline(IComputePipeline*)` | The root shader object, which the pass encoder holds (`src/command-buffer.cpp:223-234`, `src/command-buffer.h:115`) | The next `bindPipeline` of the pass, or the encoder is freed |
 
-The header states two threading rules: `IDebugCallback::handleMessage` may be called from several threads at once, and its message is valid only during the call (`include/slang-rhi.h:3215`, `docs/error-handling.md:63`), and the methods of `ITaskPool` may be called concurrently (`include/slang-rhi.h:3862-3869`). Neither the headers nor the two documents of `docs/` state whether a device, a queue, an encoder, or a shader object tolerates use from several threads.
+The header states these threading rules:
 
-The sources hold no `throw` and no `try` (a search of `src/` and `include/`). slang-rhi calls Slang, whose methods can let a C++ exception escape (KB-1 of `docs/design/slang-compiler.md`), and allocations of the standard library can throw.
+- `IDebugCallback::handleMessage` may be called from several threads at once, and its message is valid only during the call (`include/slang-rhi.h:3553-3554`, `docs/error-handling.md:63`).
+- The methods of `ITaskPool` may be called concurrently, and task functions and payload deleters must be thread-safe and must not throw (`include/slang-rhi.h:4252-4259`).
+- An implementation of `IPersistentCache` must support concurrent calls of `writeCache` and `queryCache` (`include/slang-rhi.h:4337-4344`).
 
-`IDevice::createShaderProgram` with one global scope and no entry points uses the global scope as the linked program, and takes the Slang session from it (`src/shader.cpp:58-62`). A device creates its own Slang session from the global session of `SlangDesc::slangGlobalSession` (`include/slang-rhi.h:3224-3227`), or creates a global session of its own when that field is null.
+Neither the headers nor the documents of `docs/` state whether a device, a queue, an encoder, or a shader object tolerates use from several threads.
+
+slang-rhi catches exceptions only around the callbacks of a task in its own task pool (`src/core/task-pool.cpp:356-376`). It calls Slang, whose methods can let a C++ exception escape (KB-1 of `docs/design/slang-compiler.md`), and allocations of the standard library can throw.
+
+`IDevice::createShaderProgram` with one global scope and no entry points uses the global scope as the linked program, and takes the Slang session from it (`src/shader.cpp:64-68`). A device creates its own Slang session from the global session of `SlangDesc::slangGlobalSession` (`include/slang-rhi.h:3562-3565`), or creates a global session of its own when that field is null.
 
 ### 3.4. Backends
 
-The platform tables of `CMakeLists.txt:116-157` give Windows the backends CPU, D3D11, D3D12, Vulkan, CUDA, and WebGPU, Linux CPU, Vulkan, CUDA, and WebGPU, and macOS CPU, Vulkan, Metal, and WebGPU. Each `SLANG_RHI_ENABLE_*` option defaults to on where the platform has the backend (`CMakeLists.txt:174-183`), and `SLANG_RHI_ENABLE_AFTERMATH` defaults to off (`:184`).
+The platform tables of `CMakeLists.txt:116-156` give Windows the backends CPU, D3D11, D3D12, Vulkan, CUDA, and WebGPU, Linux CPU, Vulkan, CUDA, and WebGPU, and macOS CPU, Vulkan, Metal, and WebGPU. Each `SLANG_RHI_ENABLE_*` option defaults to on where the platform has the backend (`CMakeLists.txt:174-183`), and `SLANG_RHI_ENABLE_AFTERMATH` defaults to off (`:184`).
 
-A-16 of the architecture design is confirmed: the CUDA, OptiX, and CPU backends exist. slang-rhi loads the native API of each backend at run time, such as `libvulkan.so.1` with `dlopen` (`src/vulkan/vk-api.cpp:26-45`), so a build links no graphics library.
+A-16 of the architecture design is confirmed: the CUDA, OptiX, and CPU backends exist. slang-rhi loads the native API of each backend at run time, such as `libvulkan.so.1` with `dlopen` (`src/vulkan/vk-api.cpp:25-46`), so a build links no graphics library.
 
-A-21 of the architecture design is corrected in part. Ray tracing pipelines exist on Vulkan, D3D12, and CUDA (`docs/api.md:35`, `:171`, `:234`). Ray queries exist on D3D12, Metal, and Vulkan, not only on Metal (`src/d3d12/d3d12-device.cpp:988`, `src/metal/metal-device.cpp:240`, `src/vulkan/vk-device.cpp:913-920`). Mesh shading exists on Vulkan and D3D12 (`docs/api.md:219`), and cooperative vectors on CUDA, D3D12, and Vulkan (`docs/api.md:47-49`, `:188`). The headers name no hull, domain, or geometry stage and no feature for them, and whether cooperative vectors on D3D12 need NVAPI is not settled. A-29 of the architecture design records both.
+A-21 of the architecture design is corrected in part. Ray tracing pipelines exist on Vulkan, D3D12, and CUDA (`docs/api.md:35`, `:180-185`, `:274-279`). Ray queries exist on D3D12, Metal, and Vulkan, not only on Metal (`src/d3d12/d3d12-device.cpp:993`, `src/metal/metal-device.cpp:258`, `src/vulkan/vk-device.cpp:1032-1036`). Mesh shading exists on Vulkan and D3D12 (`docs/api.md:254`), and cooperative vectors on CUDA, D3D12, and Vulkan (`docs/api.md:53-55`, `:222`). The headers name no hull, domain, or geometry stage and no feature for them, and whether cooperative vectors on D3D12 need NVAPI is not settled. A-29 of the architecture design records both.
 
 ### 3.5. The CMake Build
 
-The default configure step downloads, each with the macro `FetchPackage` over FetchContent (`cmake/FetchPackage.cmake:7-58`):
+The default configure step downloads, each with the macro `FetchPackage` over FetchContent (`cmake/FetchPackage.cmake:7-51`):
 
 | Download | Condition | Line | Need of a Linux build with Vulkan only |
 | --- | --- | --- | --- |
-| A prebuilt Slang 2026.12.2 | `SLANG_RHI_FETCH_SLANG`, on by default | 197, 409 | Turned off. The wrapper supplies the Slang of the vendored build |
+| A prebuilt Slang 2026.22 | `SLANG_RHI_FETCH_SLANG`, on by default | 197, 409 | Turned off. The wrapper supplies the Slang of the vendored build |
 | The Vulkan headers | The Vulkan backend | 264-266, 632 | Redirected to `external/vulkan` of the source tree |
 | DXC | Windows, D3D12, and `SLANG_RHI_FETCH_DXC` | 539 | None |
 | WinPixEventRuntime | Windows and D3D12 | 553 | None |
@@ -175,56 +180,58 @@ The default configure step downloads, each with the macro `FetchPackage` over Fe
 | The OptiX headers | CUDA and OptiX | 613 | None |
 | metal-cpp | Metal | 640 | None |
 | Dawn | WebGPU | 648 | None. Its prebuilt library is a download, so the WebGPU backend is off |
-| GLFW | Tests with GLFW or examples | 668-680 | None. Both are off outside a top-level build |
+| GLFW | Tests with GLFW or examples | 668-676 | None. Both are off outside a top-level build |
 
 This confirms A-20 of the architecture design in kind and extends it by the prebuilt Slang, WinPixEventRuntime, the Vulkan headers, Aftermath, and GLFW.
 
-The macro verifies a download only when its call passes a hash, which must have the form `SHA256=` with 64 hexadecimal digits, and downloads without verification otherwise (`cmake/FetchPackage.cmake:12-22`). Every call passes a hash variable (`CMakeLists.txt:409-648`), the default of the DXC hash is a SHA-256 hash (`:211`), and a user who overrides a URL may leave its hash empty (`:206`). Whether the default of every package on every platform carries a hash is not settled, and no requirement depends on it, because RSYS-4 turns every download off or redirects it to the tree.
+The macro verifies a download only when its call passes a hash, which must have the form `SHA256=` with 64 hexadecimal digits, and downloads without verification otherwise (`cmake/FetchPackage.cmake:12-23`). Every call passes a hash variable (`CMakeLists.txt:409-648`), the default of the DXC hash is a SHA-256 hash (`:211`), and a user who overrides a URL may leave its hash empty (`:206`). Whether the default of every package on every platform carries a hash is not settled, and no requirement depends on it, because RSYS-4 turns every download off or redirects it to the tree.
 
 The Vulkan headers that slang-rhi pins and those of `external/vulkan` are of the same version, 1.4.347 (`CMakeLists.txt:264-266`, Slang's `external/vulkan/include/vulkan/vulkan_core.h:69`). FetchContent uses the directory that `FETCHCONTENT_SOURCE_DIR_VULKAN_HEADERS` names in place of a download.
 
-The Vulkan backend also needs a header that the source tree does not hold. `src/vulkan/vk-api.h:10-16` defines `VK_USE_PLATFORM_XLIB_KHR` on every Linux target other than Android, so Slang's `external/vulkan/include/vulkan/vulkan.h:58` includes `<X11/Xlib.h>`. A build of the Vulkan backend on Linux therefore needs the development headers of Xlib from the system, such as those of the Debian package `libx11-dev`, and a build with GCC without them stops with `fatal error: X11/Xlib.h: No such file or directory`.
+The Vulkan backend needs no header of the X Window System. On Linux, `src/vulkan/vk-api.h:18-28` declares the three Xlib types that `vulkan_xlib.h` names and includes that header itself, so `vulkan.h` includes no `<X11/Xlib.h>`.
 
-With the headers of `external/vulkan` and those of Xlib, a build on Linux compiles slang-rhi under GCC 14.2.0 with no warning.
+With `SLANG_RHI_BUILD_FROM_SLANG_REPO` on, slang-rhi expects a CMake target named `slang` from its parent project and defines none (`CMakeLists.txt:418-480`). It links that target publicly (`:483`) and adds `SLANG_RHI_SLANG_INCLUDE_DIR` to its include directories (`:530`). Without the option, it defines `slang` as an imported shared library, and a static Slang only for Emscripten (`:418-469`).
 
-With `SLANG_RHI_BUILD_FROM_SLANG_REPO` on, slang-rhi expects a CMake target named `slang` from its parent project and defines none (`CMakeLists.txt:418-480`). It links that target publicly (`:483`) and adds `SLANG_RHI_SLANG_INCLUDE_DIR` to its include directories (`:530`). Without the option, it defines `slang` as an imported shared library, and a static Slang only for Emscripten (`:418-466`).
+Slang's own build adds slang-rhi when `SLANG_ENABLE_SLANG_RHI` is on, its default (Slang's `CMakeLists.txt:136`, `external/CMakeLists.txt:456-506`). It then forces the tests of slang-rhi on (`external/CMakeLists.txt:458`) and leaves the CPU, CUDA, OptiX, and Vulkan options at their defaults. The vendored route of `slang-compiler-sys` turns the option off (Section 9.3 of the sys design).
 
-Slang's own build adds slang-rhi when `SLANG_ENABLE_SLANG_RHI` is on, its default (Slang's `CMakeLists.txt:136`, `external/CMakeLists.txt:403-440`). It then forces the tests of slang-rhi on (`external/CMakeLists.txt:405`) and leaves the CPU, CUDA, OptiX, and Vulkan options at their defaults. The vendored route of `slang-compiler-sys` turns the option off (Section 9.3 of the sys design).
-
-The build produces the static libraries `slang-rhi` (`CMakeLists.txt:314`), `slang-rhi-vma` from the Vulkan Memory Allocator (VMA) when Vulkan is on (`:509-516`), and `slang-rhi-resources` from CMakeRC, which embeds two shader files and is built whatever the backends (`:678-686`). `slang-rhi-d3d12ma` exists only with D3D12 (`:487`). `slang-rhi` compiles as position-independent code (`:1031`).
+The build produces the static libraries `slang-rhi` (`CMakeLists.txt:314`), `slang-rhi-vma` from the Vulkan Memory Allocator (VMA) when Vulkan is on (`:508-525`), and `slang-rhi-resources` from CMakeRC, which embeds two shader files and is built whatever the backends (`:678-686`). `slang-rhi-d3d12ma` exists only with D3D12 (`:487`). `slang-rhi` compiles as position-independent code (`:1039`).
 
 The INTERFACE target `slang-rhi-warnings-as-errors` adds `-Werror`, or `/WX` with the Microsoft compiler, to the sources of `slang-rhi`, with no option to turn it off (`CMakeLists.txt:774-781`).
 
-The compiled third-party code of a build is in this table, read at the commit `d6d31411a3ab5417945daa6b1d8811cfc340cb66` of `external/slang-rhi` in the recorded tree. Each file is tracked in the repository of slang-rhi itself, not in a submodule, so slang-rhi obtains it offline and the recorded commit fixes its content.
+The compiled third-party code of a build is in this table, read in `external/slang-rhi` of the recorded tree. Each file is tracked in the repository of slang-rhi itself, not in a submodule, so slang-rhi obtains it offline and the recorded commit fixes its content.
 
 | Code | File in slang-rhi | Version | Licence and copyright notice | Linked |
 | --- | --- | --- | --- | --- |
-| Vulkan Memory Allocator | `external/vma/vk_mem_alloc.h` | 3.3.0 | MIT, in the header (`:2-18`), "Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved." | On Linux, as `slang-rhi-vma` |
+| Vulkan Memory Allocator | `external/vma/vk_mem_alloc.h` | 3.3.0 | MIT, in the header (`:2-20`), "Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved." | On Linux, as `slang-rhi-vma` |
 | D3D12 Memory Allocator | `external/d3d12ma/D3D12MemAlloc.h` | "3.1.0-development (2025-XX-XX)" | MIT, in the header (`:2-20`), "Copyright (c) 2019-2025 Advanced Micro Devices, Inc." | On Windows only, as `slang-rhi-d3d12ma` |
 | Runtime of CMakeRC | `cmake/CMakeRC.cmake` | 2.0.0, by its `set(_version 2.0.0)` | No licence text in the file. Upstream, MIT, with "Copyright (c) 2017 vector-of-bool <vectorofbool@gmail.com>" | On both platforms, as `slang-rhi-resources`, which holds the runtime and which slang-rhi builds whatever the backends (`CMakeLists.txt:678-686`) |
-| OffsetAllocator | `src/core/offset-allocator.cpp` | None stated | MIT, in the header, which says "Based on https://github.com/sebbbi/OffsetAllocator" and "(C) Sebastian Aaltonen 2023" | On both platforms, compiled into `slang-rhi` itself (`CMakeLists.txt:815`) |
+| OffsetAllocator | `src/core/offset-allocator.cpp` | None stated | MIT, in the header, which says "Based on https://github.com/sebbbi/OffsetAllocator" and "(C) Sebastian Aaltonen 2023" | On both platforms, compiled into `slang-rhi` itself (`CMakeLists.txt:818`) |
 
-The file `cmake/CMakeRC.cmake` of the tree is byte for byte the file `CMakeRC.cmake` on the branch `master` of the upstream repository `vector-of-bool/cmrc`, whose `LICENSE.txt`, read on 2026-11-21, is the MIT licence with the notice above. `CMakeRC.cmake` states no licence for the code that it generates. On Linux, `libslang-rhi-resources.a` holds the runtime, with 49 symbols in the namespace `cmrc`, and `libslang-rhi.a` defines the symbols of `rhi::OffsetAllocator`. This confirmed the former assumption RSA-8, and RSYS-16 covers OffsetAllocator as well.
+The file `cmake/CMakeRC.cmake` of the tree is byte for byte the file `CMakeRC.cmake` on the branch `master` of the upstream repository `vector-of-bool/cmrc`, whose `LICENSE.txt`, read on 2026-11-21, is the MIT licence with the notice above. `CMakeRC.cmake` states no licence for the code that it generates. On Linux, `libslang-rhi-resources.a` holds the runtime, with symbols in the namespace `cmrc`, and `libslang-rhi.a` defines the symbols of `rhi::OffsetAllocator`. This confirmed the former assumption RSA-8, and RSYS-16 covers OffsetAllocator as well.
 
-The REUSE file `.reuse/dep5` of slang-rhi assigns `Files: *` to `Apache-2.0 WITH LLVM-exception` and has an entry for `src/core/offset-allocator.cpp`, under MIT with "Copyright: Sebastian Aaltonen 2023". It has no entry for VMA, the D3D12 Memory Allocator, or CMakeRC, so by its wildcard it labels those three files with the licence of slang-rhi, which their headers or their upstream project contradict. The crate takes the licences of the table, not those of `.reuse/dep5`.
+The file `REUSE.toml` of slang-rhi gives VMA, the D3D12 Memory Allocator, and OffsetAllocator the licence MIT, as the table does. Its entry for `cmake/**` gives CMakeRC the licence of slang-rhi, `Apache-2.0 WITH LLVM-exception`, which the upstream project of CMakeRC contradicts. The crate takes the licence of the table for it.
 
-`src/core/stable_vector.h`, which `d3d12-pipeline.cpp` uses on Windows, says that it is "based on https://github.com/david-grs/stable_vector" and carries no licence notice, and `.reuse/dep5` gives it the licence of slang-rhi by its wildcard. On 2026-11-22, the owner stated that the file is under the MIT licence and raises no problem, which answers the former question RSQ-8. The crate documentation therefore does not name it.
+`src/core/stable_vector.h` says "based on https://github.com/david-grs/stable_vector" and "MIT license" and carries no copyright notice. `d3d12-pipeline.cpp` uses it on Windows, and the OptiX backend uses it on both platforms (`src/cuda/optix-api-impl.cpp:13`). On 2026-11-22, the owner stated that the file is under the MIT licence and raises no problem, which answers the former question RSQ-8. The crate documentation therefore does not name it.
 
-The Vulkan headers are compiled in only as declarations, under `Apache-2.0 OR MIT` (Slang's `external/vulkan/LICENSE.md`). stb, doctest, and renderdoc serve only the tests (`CMakeLists.txt:1034-1047`).
+The Vulkan headers are compiled in only as declarations, under `Apache-2.0 OR MIT` (Slang's `external/vulkan/LICENSE.md`). stb, doctest, and renderdoc serve only the tests (`CMakeLists.txt:1042-1050`).
 
 ### 3.6. The CUDA, OptiX, and CPU Backends
 
 The facts of this section come from a build of the wrapper project with the CUDA, OptiX, and CPU backends beside Vulkan on x86_64 Linux, with GCC and without a CUDA toolkit on the include path, except those marked as read, which come from the source only. Section 7.3 states the build with these backends on Windows.
 
-The platform tables give both x86_64 Windows and x86_64 Linux the CPU and CUDA backends (`CMakeLists.txt:118-131`, read). OptiX is an option of the CUDA backend.
+The platform tables give both x86_64 Windows and x86_64 Linux the CPU and CUDA backends (`CMakeLists.txt:116-131`, read). OptiX is an option of the CUDA backend.
 
-slang-rhi downloads the OptiX headers once for each version in `SLANG_RHI_OPTIX_VERSIONS`, whose default is `8_0;8_1;9_0`, each through `FetchPackage`. The submodule `external/optix-dev` of the recorded tree is at `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the release v9.0.0-1, whose `OPTIX_VERSION` is 90000, and that is exactly the commit of `SLANG_RHI_OPTIX_9_0_URL`. The tree therefore serves OptiX 9.0 only. With `SLANG_RHI_OPTIX_VERSIONS` set to `9_0` and `FETCHCONTENT_SOURCE_DIR_OPTIX_9_0` set to that directory, the configure step downloads nothing, and the cache records the directory of the tree. The log then holds the status message `-- Fetching OptiX headers ...` beside that of the Vulkan headers, which slang-rhi prints before it calls `FetchPackage`. The default list would need two downloads, for 8.0 and 8.1.
+slang-rhi downloads the OptiX headers once for each version in `SLANG_RHI_OPTIX_VERSIONS`, whose default is `8_0;8_1;9_0`, each through `FetchPackage`. It compiles one source file for each version and stops the compiler when `OPTIX_VERSION` of the headers is another one (`src/cuda/optix-api-impl.cpp:32-34`). The recorded commit names the headers of OptiX 9.1 for `external/optix-dev`, which slang-rhi does not support.
+
+`slang-src` therefore holds that submodule at `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the release v9.0.0-1, whose `OPTIX_VERSION` is 90000 (SRC-27 of the `slang-src` design). That is exactly the commit of `SLANG_RHI_OPTIX_9_0_URL`, so the tree serves OptiX 9.0 only.
+
+With `SLANG_RHI_OPTIX_VERSIONS` set to `9_0` and `FETCHCONTENT_SOURCE_DIR_OPTIX_9_0` set to that directory, the configure step downloads nothing, and the cache records the directory of the tree. The log then holds the status message `-- Fetching OptiX headers ...` beside that of the Vulkan headers, which slang-rhi prints before it calls `FetchPackage`. The default list would need two downloads, for 8.0 and 8.1.
 
 The CPU sources include `slang-cpp-types.h` from Slang's `prelude` directory (`src/cpu/cpu-base.h:12`). slang-rhi adds `${SLANG_RHI_SLANG_INCLUDE_DIR}/../prelude` to its include directories only when that directory exists, and the include directory of the entry of `slang-compiler-sys` has none beside it. Without another include directory, the build stops with `src/cpu/cpu-base.h:12:10: fatal error: slang-cpp-types.h: No such file or directory`. With `<tree>/prelude` among the include directories of the wrapper's `slang` target, it compiles.
 
 A build needs no CUDA toolkit. `include/slang-rhi/cuda-driver-api.h:3` sets `SLANG_RHI_USE_DYNAMIC_CUDA` to 1, so slang-rhi loads the driver API from `libcuda.so.1` or `nvcuda.dll` at run time, and it loads NVRTC at run time as well (`src/cuda/cuda-nvrtc.cpp:193-258`, read). The cache and `build.ninja` of the build name no path under `/usr/local/cuda`, and a rebuild in a namespace without network access, with an empty file system mounted over `/usr/local/cuda` and `CARGO_NET_OFFLINE=true`, succeeded.
 
-The three backends add no library target and no link library. `libslang-rhi.a` grew from 2736972 to 3948586 bytes, and the clean build of slang-rhi took about 15 s.
+The three backends add no library target and no link library. With them, `libslang-rhi.a` grows from 3335774 to 4802662 bytes, and a clean build of slang-rhi takes about 15 s.
 
 The generated `bindings.rs`, `symbols.rs`, ABI probe, and wrapper functions are the same, byte for byte, as those of the build with Vulkan only, which confirms for these backends that the declarations do not depend on the enabled backends (Section 3.2). Only the configured header differs: it defines `SLANG_RHI_ENABLE_CPU`, `SLANG_RHI_ENABLE_CUDA`, and `SLANG_RHI_ENABLE_OPTIX` as 1, and `SLANG_RHI_OPTIX_VERSIONS_X(x)` as `x(v9_0, 90000)`. With the three backends built in, the tests of `slang-rhi-sys` and `slang-rhi` passed on Vulkan as they do without them.
 
@@ -234,7 +241,7 @@ Section 1.5 of the agreement requires a licensee to notify NVIDIA through a web 
 
 `license_info.txt` places each header, in addition, under a licence of its own, which the header states. Some headers carry `BSD-3-Clause`: `optix_stubs.h`, `optix_function_table_definition.h`, `optix_stack_size.h`, `optix_micromap.h`, `optix_denoiser_tiling.h`, and `internal/optix_micromap_impl.h`. Others carry `LicenseRef-NvidiaProprietary`: `optix.h`, `optix_types.h`, `optix_host.h`, `optix_function_table.h`, `optix_device.h`, and `internal/optix_device_impl*.h`.
 
-`src/cuda/optix-api-impl.cpp:27-34` includes `optix.h`, `optix_stubs.h`, and `optix_function_table_definition.h`, so a build with OptiX links object code compiled from a proprietary header into the program. A CUDA build without OptiX compiles a stub instead and includes no NVIDIA header (`src/cuda/optix-api.cpp:67-76`, read). NVRTC also compiles the OptiX device headers at run time (Section 3.2 of `docs/design/slang-rhi.md`). The three backends add no other third-party code: the CUDA kernel `clear-texture.cu` is a file of slang-rhi that CMakeRC already embedded.
+`src/cuda/optix-api-impl.cpp:28-36` includes `optix.h`, `optix_stubs.h`, and `optix_function_table_definition.h`, so a build with OptiX links object code compiled from a proprietary header into the program. A CUDA build without OptiX compiles a stub instead and includes no NVIDIA header (`src/cuda/optix-api.cpp:67-76`, read). NVRTC also compiles the OptiX device headers at run time (Section 3.2 of `docs/design/slang-rhi.md`). The three backends add no other third-party code: the CUDA kernel `clear-texture.cu` is a file of slang-rhi that CMakeRC already embedded.
 
 ## 4. Crate and Dependencies
 
@@ -245,8 +252,6 @@ The owner decided on 2026-11-17:
 1. `slang-rhi-sys` always uses the vendored Slang. It depends on `slang-compiler-sys` with the feature `vendored`, as `slang-glslang-sys` does, so that Slang and slang-rhi come from the one tree of `slang-src`. The feature `rhi` of `slango` in M10 therefore implies `vendored`. This answers Q-39 of the architecture design.
 2. M9 delivers `slang-rhi-sys` on Linux with the Vulkan backend, built with no network access beyond the clone of `slang-src`. For Windows with D3D12 and macOS with Metal, a code step first tests whether slang-rhi builds with its optional downloads turned off, and brings the result to the owner before any download is designed (Section 7.2). This answered the Linux part of Q-35.
 3. The raw bindings cover the whole public API of slang-rhi wherever the generator can produce them soundly, and the safe crate wraps only the compute path in M9 (`docs/design/slang-rhi.md`).
-
-On 2026-11-18, the owner decided that the development headers of Xlib are a stated requirement of the build on Linux, such as those of the Debian package `libx11-dev`, and that the crate bundles no stub of `X11/Xlib.h` (Section 3.5, RSYS-17).
 
 On 2026-11-18, after the test of Section 7.2, the owner also decided:
 
@@ -281,7 +286,7 @@ RSYS-2. `src/lib.rs` MUST hold, in this order and with no other code: the crate-
 
 The two `use` declarations name the dependencies whose `links` metadata the build script reads (DEP-2 of the coding standard), and carry the condition of the table of RSYS-1, because on another target the dependencies do not exist.
 
-The module `bindings` carries two expectations, as Section 4.4 of the coding standard defines them. The first lists the lints that fire on the bindings of slang-rhi on x86_64 Linux: `missing_docs`, `non_snake_case`, `non_upper_case_globals`, `non_camel_case_types`, `clippy::exhaustive_structs`, `clippy::missing_safety_doc`, `clippy::undocumented_unsafe_blocks`, `clippy::multiple_unsafe_ops_per_block`, `clippy::upper_case_acronyms`, `clippy::too_many_arguments`, and `clippy::derivable_impls`. The second is `ffi_unwind_calls`, with its own reason. A change of the headers or the generator that changes the set changes this list, as Section 5.10 of the sys design states for Slang.
+The module `bindings` carries two expectations, as Section 4.4 of the coding standard defines them. The first lists the lints that fire on the bindings of slang-rhi on x86_64 Linux: `missing_docs`, `non_snake_case`, `non_upper_case_globals`, `non_camel_case_types`, `clippy::exhaustive_structs`, `clippy::missing_safety_doc`, `clippy::undocumented_unsafe_blocks`, `clippy::multiple_unsafe_ops_per_block`, `clippy::upper_case_acronyms`, `clippy::too_many_arguments`, `clippy::derivable_impls`, and `clippy::pub_underscore_fields`. The second is `ffi_unwind_calls`, with its own reason. A change of the headers or the generator that changes the set changes this list, as Section 5.10 of the sys design states for Slang.
 
 The crate is the raw layer of FFI-1 for slang-rhi. A hand-written item would be a second record of the headers that diverges from them, which COM-9 and Hard Rule 7 of `AGENTS.md` forbid. The crate keeps no build information of its own, because the Slang of a build is the one that `BUILD_INFO` of `slang-compiler-sys` records and the slang-rhi of a build is the gitlink of that commit.
 
@@ -301,7 +306,7 @@ Two routes exist. The other one turns on `SLANG_ENABLE_SLANG_RHI` in the configu
 | Rebuild cost | A change of a slang-rhi option changes the entry key of Slang, so Slang builds again | A change rebuilds slang-rhi only, from its own entry |
 | Options | Slang's hook forces the tests of slang-rhi on and leaves CPU, CUDA, and OptiX at their defaults (Section 3.5) | The wrapper sets every option (Section 5.2) |
 | Entry of the shared folder | One entry holds both | An entry of its own, keyed by its own inputs (RSYS-7) |
-| `SLANG_STATIC` on Windows | Not set for the sources of slang-rhi, so `SLANG_API` would be a DLL import (`slang.h:230-256`) | Carried by the wrapper's `slang` target |
+| `SLANG_STATIC` on Windows | Not set for the sources of slang-rhi, so `SLANG_API` would be a DLL import (`slang.h:230-262`) | Carried by the wrapper's `slang` target |
 | Headers of Slang | Slang's source include directory | The include directory of the vendored entry, which `slang-compiler-sys` exports and from which it generates its own bindings (SCS-54 of the sys design) |
 
 The wrapper project is the sounder choice on every row, and it is the pattern of the `slang-glslang-sys` design (SGL-2). The INTERFACE library `slang` links nothing, because rustc links Slang's static libraries from `slang-compiler-sys`, and a static library needs no link of its own dependencies.
@@ -342,15 +347,11 @@ The configure and build steps need no network. With the clone and the build of S
 
 On Linux, the configured header defines `SLANG_RHI_SHARED` as 0 and `SLANG_RHI_ENABLE_VULKAN` as the only enabled backend. The only line of the log about a download is the status message `-- Fetching Vulkan headers ...`, which slang-rhi prints before it calls `FetchPackage`.
 
-RSYS-17. On every platform other than Windows, before it adds the subdirectory, the wrapper project MUST check with `check_include_file_cxx` of the CMake module `CheckIncludeFileCXX` that the C++ compiler finds `X11/Xlib.h`. When the compiler does not find it, the wrapper project MUST stop the configure step with `message(FATAL_ERROR ...)` and a message that names the header, says that the Vulkan backend of slang-rhi includes it on Linux, and names the Debian package `libx11-dev` as an example of the development headers of Xlib. The crate MUST NOT bundle a stub of the header (Section 4.1).
-
-The check stops the build in the configure step with a message that names the cause, where the compiler would otherwise stop the build step with an error inside the Vulkan headers that names no package (Section 3.5). Its result lives only in `CMakeCache.txt` of the build directory, which the build script removes before every configure step, so a build after the installation of the headers checks again.
-
 ### 5.3. Warnings as Errors
 
 RSYS-5. The wrapper project MUST clear the property `INTERFACE_COMPILE_OPTIONS` of the target `slang-rhi-warnings-as-errors` after it adds the subdirectory, so that a warning of the compiler does not fail the build.
 
-slang-rhi turns every warning of its own sources into an error with no option to turn it off (Section 3.5). The CI of slang-rhi runs on runner images such as `ubuntu-latest` and sets up its compilers with no pinned version (`.github/workflows/ci.yml:43-63`, `:82-86`), so the tree records no compiler version that upstream tests.
+slang-rhi turns every warning of its own sources into an error with no option to turn it off (Section 3.5). The CI of slang-rhi runs on runner images such as `ubuntu-26.04` and `windows-2025` and sets up its compilers with no pinned version (`.github/workflows/ci.yml:45-67`, `:84-88`), so the tree records no compiler version that upstream tests.
 
 A user's compiler can differ from all of them, and a warning that upstream never saw would stop a user's build in code that the user cannot change. The wrapper of `slang-glslang-sys` sets `SPIRV_WERROR` to `OFF` for the same reason, and the warnings stay in `OUT_DIR/build.log`.
 
@@ -425,7 +426,9 @@ OptiX runs on a CUDA device only, so `optix` implies `cuda`, and a program that 
 
 RSYS-21. The configure step MUST pass `-DSLANG_RHI_SYS_CUDA=<value>`, `-DSLANG_RHI_SYS_OPTIX=<value>`, and `-DSLANG_RHI_SYS_CPU=<value>`, each `ON` when its feature is on and `OFF` otherwise. After it turns on the backend of its platform, the wrapper project MUST set `SLANG_RHI_ENABLE_CUDA`, `SLANG_RHI_ENABLE_OPTIX`, and `SLANG_RHI_ENABLE_CPU` to these values. When OptiX is on, it MUST set `SLANG_RHI_OPTIX_VERSIONS` to `9_0` and `FETCHCONTENT_SOURCE_DIR_OPTIX_9_0` to `${SLANG_TREE_DIR}/external/optix-dev`. In every build, it MUST add `${SLANG_TREE_DIR}/prelude` to the include directories of its INTERFACE target `slang`.
 
-With these settings, the configure step with every feature reaches no network, as RSYS-4 requires: OptiX 9.0 is the one version that the tree holds, and the other versions of the default list would be downloads (Section 3.6). The `prelude` directory is the prelude of the same Slang commit, read in place. Only the CPU sources are known to need it, and it is added in every build so that no combination of features depends on which sources of slang-rhi include it, which only a build of each combination would show.
+With these settings, the configure step with every feature reaches no network, as RSYS-4 requires. OptiX 9.0 is the one version that the tree holds (SRC-27 of the `slang-src` design), and the other versions of the default list would be downloads (Section 3.6).
+
+The `prelude` directory is the prelude of the same Slang commit, read in place. Only the CPU sources are known to need it, and it is added in every build so that no combination of features depends on which sources of slang-rhi include it, which only a build of each combination would show.
 
 The build script passes all three options in every build, also when they are `OFF`, so that the configure step never depends on a default of the wrapper project. The options enter the line `configure` of the entry key (RSYS-7), so each combination of features keeps its own entry in the shared folder, and the configured header, whose hash the key holds as well, differs between them (Section 3.6).
 
@@ -464,8 +467,8 @@ RSYS-10. The rule set `SLANG_RHI` MUST decide each kind of declaration of the sl
 | The non-virtual methods of interfaces and records, the inline free functions `getRHI`, `destroyRHI`, `getTextureDimension`, and `getFormatInfo`, the operators and helpers of `SLANG_RHI_ENUM_CLASS_OPERATORS`, which are `operator*`, `is_set`, and `flip_bit`, the using declarations of `ComPtr` and `Guid`, and the `static_assert`s of the headers | Excluded (SCS-3, SCS-74) | Inline C++ or declarations of no type, not part of the ABI | The safe crate writes the logic of an inline helper that it needs |
 | `Binding`, `NativeHandle`, `WindowHandle`, `AdapterLUID`, `ShaderOffset`, `BufferOffsetPair`, and the other records with members that are not data | Included with those members ignored, and the `Slang::ComPtr<T>` fields of `Binding` as `*mut T` (SCS-74) | Their data layout is plain, and the layout assertions and the ABI probe check it. `BufferOffsetPair` holds a plain pointer (Section 3.2), and the inputs of acceleration structures, `RenderState`, and `ClusterOperationDesc` hold it | The caller keeps its own reference to each object that a field of `Binding` names during the call (Section 6.4) |
 | `AdapterList` and `DeviceScope` | Excluded | `AdapterList` holds a `Slang::ComPtr<ISlangBlob>` by value, and `DeviceScope` is an inline helper with a constructor and a destructor that call the device | None in M9 |
-| The virtual methods that take or return an aggregate by value, which are 24 methods of `IRHI`, `IDevice`, `IHeap`, `ICommandEncoder`, `IComputePassEncoder`, `IRenderPassEncoder`, `IAccelerationStructure`, and `IBuffer` | Placeholder slots (SCS-75), also where the method takes an array, as `clearTextureFloat`, `clearTextureUint`, and `clearTextureSint` of `ICommandEncoder` do. From M14, `ICommandEncoder::buildAccelerationStructure` and `IAccelerationStructure::getHandle` also get a C++ wrapper function and a thunk that calls it (Section 6.5) | The ABI of such a call differs between targets | The safe crate calls the two wrapped methods through their thunks and cannot call the others. None of the others is on the compute path, on the render path of M10, or on the ray tracing path of M14 (Section 3.2, Sections 11.2 and 11.5 of `docs/design/slang-rhi.md`) |
-| `FormatInfo`, `AccelerationStructureInstanceDescGeneric`, the instance descriptions of `slang-rhi-device.h:51-82`, and `TriangleClusterArgs` | Excluded, and `FormatInfo` opaque, because a pointer names it (SCS-4) | Bit-fields, which a Rust struct cannot express | The safe crate cannot read the information of a format |
+| The virtual methods that take or return an aggregate by value, which are 25 methods of `IRHI`, `IDevice`, `IHeap`, `ICommandEncoder`, `IComputePassEncoder`, `IRenderPassEncoder`, `IAccelerationStructure`, and `IBuffer` | Placeholder slots (SCS-75), also where the method takes an array, as `clearTextureFloat`, `clearTextureUint`, and `clearTextureSint` of `ICommandEncoder` do. `ICommandEncoder::buildMicromap` is one of them. From M14, `ICommandEncoder::buildAccelerationStructure` and `IAccelerationStructure::getHandle` also get a C++ wrapper function and a thunk that calls it (Section 6.5) | The ABI of such a call differs between targets | The safe crate calls the two wrapped methods through their thunks and cannot call the others. None of the others is on the compute path, on the render path of M10, or on the ray tracing path of M14 (Section 3.2, Sections 11.2 and 11.5 of `docs/design/slang-rhi.md`) |
+| `FormatInfo`, `AccelerationStructureInstanceDescGeneric`, the instance descriptions of `slang-rhi-device.h:51-84` and `:115-118`, and `TriangleClusterArgs` | Excluded, and `FormatInfo` opaque, because a pointer names it (SCS-4) | Bit-fields, which a Rust struct cannot express | The safe crate cannot read the information of a format |
 | The motion instances of Vulkan that hold one of those descriptions by value | Excluded | They hold a record with bit-fields | None in M9 |
 | `ClearValue`, `TextureDesc`, `TextureViewDesc`, `SamplerDesc`, and `RenderPassColorAttachment` | Included without `Default`, by a rule of SCS-79 for each, with the C++ default of each field in its documentation | libclang does not evaluate a list in braces or the struct constant `kEntireTexture` to one value | A caller states every field. None of them is on the compute path, and the render path of `slang-rhi` in M10 writes every field of `TextureDesc`, `SamplerDesc`, and `RenderPassColorAttachment` (Section 11.2 of `docs/design/slang-rhi.md`) |
 | Every other struct with default member initializers | Included with a `Default` that reproduces the C++ default, and zero for a field without an initializer, which is the value of the C++ value initialization `T{}` | The defaults of SCS-9 and SCS-76 | A caller writes `..T::default()`, such as for `SubmitDesc` and `HeapAllocDesc`, whose CUDA streams default to `kInvalidCUDAStream` (SCS-80) |
@@ -480,7 +483,7 @@ The design of M10 answers two questions about this table, and the generator does
 - The generator does not support aggregates passed by value, which answers RSQ-2. The render path of `slang-rhi` in M10 calls only methods that take their descriptors by pointer or reference, which are `createTexture` with its initial data, `createSampler`, `createInputLayout`, `createRenderPipeline`, `beginRenderPass`, `bindPipeline` of the render pass, `setRenderState`, `draw`, `drawIndexed`, `getSubresourceLayout`, and `readTexture`, so no placeholder slot is on it. `drawIndirect`, which the question named, is not on it either. For the acceleration structures of M14, the design chose C++ wrapper functions over an extension of the ABI probe, because a compiler then decides the calling convention on both ABIs (Section 6.5). Every other placeholder slot, such as those of the copy commands, waits for a user that needs it.
 - The generator does not evaluate default member initializers that are lists in braces or constants of struct types, which answers RSQ-3. `slang-rhi` writes every field of the three of the five structs that it uses, and a unit test of that crate compares the values with the C++ defaults in the documentation of each generated field. `ClearValue` and `TextureViewDesc` are not on the render path, because a texture keeps its default view and no texture is created with an optimal clear value.
 
-The rules name every overload, every member that is not data or a virtual method, every placeholder slot, every struct without `Default`, every called callback, and every excluded record, so a new slang-rhi that adds one fails the generator and becomes a reviewed decision, as SCS-2 intends. On x86_64 Linux, the bindings hold 31 interfaces, of which 28 have a UUID, 24 placeholder slots, 72 enumerations, and 22 constants, and 5 structs have no `Default`.
+The rules name every overload, every member that is not data or a virtual method, every placeholder slot, every struct without `Default`, every called callback, and every excluded record, so a new slang-rhi that adds one fails the generator and becomes a reviewed decision, as SCS-2 intends. On x86_64 Linux, the bindings hold 33 interfaces, of which 30 have a UUID, 25 placeholder slots, 81 enumerations, and 22 constants, and 5 structs have no `Default`.
 
 ### 6.3. The ABI Probe
 
@@ -537,7 +540,7 @@ The requirement accepts every x86_64 triple of Windows with the Microsoft toolch
 
 On a target that RSYS-13 refuses, the crate has no dependencies (RSYS-1), so Cargo sets none of the variables of their metadata, and a check after the reading of the metadata would report a missing dependency instead of the platform. A cross-compilation between two accepted targets keeps the dependencies, so the build script of `slang-src` clones first, and the build script of `slang-compiler-sys` stops with its own error that it cannot cross-compile before this build script runs.
 
-A build on Linux needs everything that a vendored build of `slang-compiler-sys` needs (SRC-20 of the `slang-src` design), and the development headers of Xlib, such as those of the Debian package `libx11-dev` (Section 3.5, RSYS-17).
+A build on Linux needs everything that a vendored build of `slang-compiler-sys` needs (SRC-20 of the `slang-src` design), and nothing else.
 
 x86_64 Linux is the tested target. Another architecture of Linux with the GNU C library is allowed, untested, and unsupported, as ARCH-37 of the architecture design requires, and the build script of `slang-compiler-sys` already states it in its warning. On AArch64, the ABI probe relies on SA-21 of the sys design.
 
@@ -547,7 +550,7 @@ At run time, a program needs the Vulkan loader `libvulkan.so.1` and a Vulkan dri
 
 RSYS-14. Before any design of a build for Windows or macOS, a code step MUST run, on the hosted Windows and macOS runners of CI and on a branch whose result does not reach `main`, a configure and build step of the wrapper project with `FETCHCONTENT_FULLY_DISCONNECTED=ON`, with every download of Section 3.5 turned off or redirected, and with only the default backend of the platform. The agent MUST bring the result to the owner, and MUST NOT design or add a download.
 
-On Windows, the step turns on D3D12 and turns off the Agility SDK, NVAPI, the fetch of DXC, and every other backend, and it uses the D3D12 headers of the Windows SDK of the runner. On macOS, it turns on Metal and redirects metal-cpp to `external/metal-cpp` of the source tree, which is a submodule for macOS 14.2 while slang-rhi pins metal-cpp for macOS 15.2 (Slang's `external/CMakeLists.txt:178-181`). The step records for each platform whether the configure step reached the network, whether it failed for the missing WinPixEventRuntime on Windows, whether the sources compiled, and the frameworks or libraries that a link needs.
+On Windows, the step turns on D3D12 and turns off the Agility SDK, NVAPI, the fetch of DXC, and every other backend, and it uses the D3D12 headers of the Windows SDK of the runner. On macOS, it turns on Metal and redirects metal-cpp to `external/metal-cpp` of the source tree, which is a submodule for macOS 14.2 while slang-rhi pins metal-cpp for macOS 15.2 (Slang's `external/CMakeLists.txt:178-183`). The step records for each platform whether the configure step reached the network, whether it failed for the missing WinPixEventRuntime on Windows, whether the sources compiled, and the frameworks or libraries that a link needs.
 
 The test ran the wrapper project directly with CMake, outside Cargo, against the static Slang and its headers that the vendored `slang-compiler-sys` builds, with a proxy that cut the network during the configure and build steps. A control configure with downloads allowed failed at its first download under the same proxy, which shows that the proxy cut the network.
 
@@ -567,7 +570,7 @@ The owner decided on the result (Section 4.1), and Section 7.3 states the build 
 
 The build for Windows targets x86_64 with the Microsoft toolchain and the D3D12 backend, and it builds offline from the tree of `slang-src`, as the Linux build does. Its parts are these:
 
-- The wrapper project turns on `SLANG_RHI_ENABLE_D3D12` and leaves `SLANG_RHI_ENABLE_VULKAN`, `SLANG_RHI_ENABLE_AGILITY_SDK`, `SLANG_RHI_ENABLE_NVAPI`, `SLANG_RHI_FETCH_DXC`, and every other backend off, with the other options of RSYS-4. The D3D12 headers come from the Windows SDK of the Microsoft toolchain, and the wrapper project does not check for `X11/Xlib.h` there (RSYS-17).
+- The wrapper project turns on `SLANG_RHI_ENABLE_D3D12` and leaves `SLANG_RHI_ENABLE_VULKAN`, `SLANG_RHI_ENABLE_AGILITY_SDK`, `SLANG_RHI_ENABLE_NVAPI`, `SLANG_RHI_FETCH_DXC`, and every other backend off, with the other options of RSYS-4. The D3D12 headers come from the Windows SDK of the Microsoft toolchain.
 - The configure step redirects WinPixEventRuntime to an empty directory (RSYS-18) and passes the runtime library of the build (Section 5.2).
 - The build produces the archives `slang-rhi`, `slang-rhi-d3d12ma`, and `slang-rhi-resources`, and no VMA, which the crate links in that order before the libraries of `slang-compiler-sys` (RSYS-6).
 - The vendored Slang builds with DXIL support for this target (SCS-82 of the sys design).
@@ -580,11 +583,11 @@ In the CI job `vendored` on the hosted Windows runner, run 44291885863 built Sla
 
 The features `optix` and `cpu` of RSYS-20 build on Windows as on Linux (Section 3.6). In CI run 48203063741, `check-rhi` in the job `vendored` on the hosted Windows runner, which installs no CUDA toolkit, built `slang-rhi-sys` and `slang-rhi` with both features, the Microsoft compiler, and the configure options of RSYS-21, and the job succeeded. So the D3D12, CUDA, OptiX, and CPU backends compile together there, offline and without a CUDA toolkit.
 
-RSYS-18. On Windows, the configure step MUST pass `-DFETCHCONTENT_SOURCE_DIR_WINPIX=<directory>` with an empty directory under `OUT_DIR`, and MUST NOT download WinPixEventRuntime. The configure step then succeeds without the warning of Section 7.2, whatever CMP0170 is. The build compiles no reference to it, because slang-rhi loads `WinPixEventRuntime.dll` at run time and copies it only when it exists (`CMakeLists.txt:321`).
+RSYS-18. On Windows, the configure step MUST pass `-DFETCHCONTENT_SOURCE_DIR_WINPIX=<directory>` with an empty directory under `OUT_DIR`, and MUST NOT download WinPixEventRuntime. The configure step then succeeds without the warning of Section 7.2, whatever CMP0170 is. The build compiles no reference to it, because slang-rhi loads `WinPixEventRuntime.dll` at run time and copies it only when it exists (`CMakeLists.txt:322`).
 
 A later slang-rhi that raises its minimum CMake to 3.30 or later turns on CMP0170, and a configure step that relied on the warning would then fail.
 
-On a device of shader model 6 or later, which WARP is, slang-rhi compiles every shader to DXIL through Slang's pass-through to the DirectX Shader Compiler (`src/d3d12/d3d12-device.cpp:1207-1221`), and slang-rhi never loads `dxcompiler.dll` itself. DXBC serves only a device below shader model 6.0, and no option requests it on a newer device.
+On a device of shader model 6 or later, which WARP is, slang-rhi compiles every shader to DXIL through Slang's pass-through to the DirectX Shader Compiler (`src/d3d12/d3d12-device.cpp:1216-1232`), and slang-rhi never loads `dxcompiler.dll` itself. DXBC serves only a device below shader model 6.0, and no option requests it on a newer device.
 
 A program on Windows therefore needs `dxcompiler.dll` on its `PATH` or beside its executable at run time, which the Windows SDK ships and which the user provides (Section 4.1). Without it, the creation of a compute pipeline fails, and the debug callback receives `failed to load downstream compiler 'dxc'` and `pass-through compiler not found`. The crate documentation states this requirement (RSYS-16).
 
@@ -603,7 +606,7 @@ These are not verified:
 
 slang-rhi is unsupported on macOS, and the crate refuses every macOS target (RSYS-13), by the owner's decision of Section 4.1.
 
-The Metal backend does not compile with the metal-cpp of the Slang tree. The submodule `external/metal-cpp` of the recorded commit is `a63bd172ddcba73a3d87ca32032b66ad41ddb9a6`, the release `metal-cpp_macOS14.2_iOS17.2`, while slang-rhi pins `metal-cpp_macOS15.2_iOS18.2.zip` (`CMakeLists.txt:270-273`) and uses the residency set API of macOS 15 without a guard. The compiler reports that `MTL::ResidencySet`, `MTL::ResidencySetDescriptor`, `MTL::Device::newResidencySet`, `MTL::CommandQueue::addResidencySet`, and `MTL::CommandQueue::removeResidencySet` are missing (`src/metal/metal-device.h:186`, `src/metal/metal-device.cpp:47`, `:124-128`), and every other error cascades from them. slang-rhi takes its fallback only at run time, when `newResidencySet` fails (`src/metal/metal-device.cpp:124-136`).
+The Metal backend does not compile with the metal-cpp of the Slang tree. The submodule `external/metal-cpp` of the recorded commit is `a63bd172ddcba73a3d87ca32032b66ad41ddb9a6`, the release `metal-cpp_macOS14.2_iOS17.2`, while slang-rhi pins `metal-cpp_macOS15.2_iOS18.2.zip` (`CMakeLists.txt:270-273`) and uses the residency set API of macOS 15 without a guard. The compiler reports that `MTL::ResidencySet`, `MTL::ResidencySetDescriptor`, `MTL::Device::newResidencySet`, `MTL::CommandQueue::addResidencySet`, and `MTL::CommandQueue::removeResidencySet` are missing (`src/metal/metal-device.h:202`, `src/metal/metal-device.cpp:60`, `:136-141`), and every other error cascades from them. slang-rhi takes its fallback only at run time, when `newResidencySet` fails (`src/metal/metal-device.cpp:133-150`).
 
 A newer metal-cpp is a download, which the owner declined, so the project asks Slang to update its submodule (Section 4.1). A Slang that records metal-cpp for macOS 15.2 or later would let a later recorded commit build the Metal backend offline, with `external/metal-cpp` among the required submodules of the `slang-src` design and a new clone entry. Whether the Metal backend has a gap other than the residency set, its link, and a device and a dispatch on the hosted runner stay unknown until then.
 
@@ -615,11 +618,10 @@ RSYS-15. The build script MUST keep its logic in `build_logic.rs` behind the tra
 | --- | --- |
 | `DEP_SLANG_SRC_*` or `DEP_SLANG_COMPILER_*` missing, or `DEP_SLANG_COMPILER_LINKAGE` not `static` | The variable, and that the crate depends on `slang-src` and on the vendored `slang-compiler-sys` directly |
 | The target is neither Linux with the GNU C library nor x86_64 Windows with the Microsoft toolchain, or differs from the host | RSYS-13 |
-| `cmake`, `ninja`, or the compiler probe cannot start | The program, the command, the reason, and that the build needs CMake 3.22 or later, Ninja, and on Linux a C++20 compiler and the development headers of Xlib, such as those of the Debian package `libx11-dev`, or on Windows the Microsoft C++ compiler with the Windows SDK |
+| `cmake`, `ninja`, or the compiler probe cannot start | The program, the command, the reason, and that the build needs CMake 3.22 or later, Ninja, and on Linux a C++20 compiler or on Windows the Microsoft C++ compiler with the Windows SDK |
 | With the Microsoft toolchain, no `cl.exe` is found | "cannot find the Microsoft C++ compiler cl.exe", the target, where the build script looked with the values of `VCINSTALLDIR` and `VCToolsVersion`, and the advice to install Visual Studio or its Build Tools with the workload for desktop development with C++ |
 | On Windows, the empty directory for WinPixEventRuntime cannot be removed or created | The action, the path, and the reason, as for every file under `OUT_DIR` |
 | The configure or build step fails, or a `static_assert` of the ABI probe fails | The command, the step, the log `build.log`, and its last 40 lines |
-| On Linux, the C++ compiler does not find `X11/Xlib.h` | The error of a failed configure step, whose last 40 lines of the log hold the message of RSYS-17 |
 | A library or the configured header is missing after the build | The path |
 | The generator fails | "cannot generate the slang-rhi bindings from", the header directory, the target, the error of `slang-bindgen` with its sources, and, for an error of kind `Libclang`, that the crate generates its bindings with libclang in every build |
 | The generator returns no ABI probe | The target, and that the build cannot check the layout of the bindings against the compiler that builds slang-rhi |
@@ -685,7 +687,7 @@ Untrusted shader source and file paths. The crate passes nothing to slang-rhi it
 
 Build scripts that run native builds. The build script runs CMake, Ninja, and the compiler, and writes only under `OUT_DIR` and its entries in the shared folder (RSYS-7). The configure step disconnects FetchContent and redirects the Vulkan headers to the tree, so it reaches no network, and RSYS-14 forbids adding a download.
 
-Dependencies. The crate depends on `slang-src` with its exact version and on `slang-compiler-sys`, on the targets of RSYS-13 only, and on `slang-bindgen` with its exact version and on `find-msvc-tools` at build time (RSYS-1). The build also reads the development headers of Xlib from the system on Linux, which the user's package manager provides, and the D3D12 headers of the Windows SDK on Windows. slang-rhi, VMA, the D3D12 Memory Allocator, and CMakeRC come from the gitlink of the recorded commit, so the commit hash fixes their content. The OptiX headers that a build with `optix` compiles come from the gitlink of `external/optix-dev` in the same way (Section 5.7). At run time, a device of the CUDA backend loads the NVIDIA driver and NVRTC from the system, and Slang runs the C++ compiler that it finds for a device of the CPU backend, so these devices run code of the system that no hash fixes (Section 13 of `docs/design/slang-rhi.md`).
+Dependencies. The crate depends on `slang-src` with its exact version and on `slang-compiler-sys`, on the targets of RSYS-13 only, and on `slang-bindgen` with its exact version and on `find-msvc-tools` at build time (RSYS-1). The build also reads the D3D12 headers of the Windows SDK on Windows. slang-rhi, VMA, the D3D12 Memory Allocator, and CMakeRC come from the gitlink of the recorded commit, so the commit hash fixes their content. The OptiX headers that a build with `optix` compiles come from the commit of `external/optix-dev` that `slang-src` sets by its full hash (SRC-27 of the `slang-src` design). At run time, a device of the CUDA backend loads the NVIDIA driver and NVRTC from the system, and Slang runs the C++ compiler that it finds for a device of the CPU backend, so these devices run code of the system that no hash fixes (Section 13 of `docs/design/slang-rhi.md`).
 
 These attacks are out of scope:
 
@@ -743,7 +745,6 @@ This table lists the failure modes of the crate, how each is reported, and the r
 | A program of the build cannot start, or the configure or build step fails | The error of the build script, with the log (RSYS-15) | Install CMake, Ninja, or a C++20 compiler, or fix the toolchain that the log names |
 | With the Microsoft toolchain, no `cl.exe` is found | The error of the build script (RSYS-15) | Install Visual Studio or its Build Tools with the workload for desktop development with C++ |
 | No `dxcompiler.dll` on `PATH` or beside the executable at run time on Windows | The creation of a compute pipeline fails, and the debug callback receives `failed to load downstream compiler 'dxc'` and `pass-through compiler not found` (Section 7.3) | Put the directory of `dxcompiler.dll` of the Windows SDK on `PATH`, or copy the DLL beside the executable |
-| The C++ compiler does not find `X11/Xlib.h` | The error of the failed configure step, with the message of RSYS-17 in the log | Install the development headers of Xlib, such as the Debian package `libx11-dev`, and build again |
 | The generator refuses a declaration of a slang-rhi other than that of the recorded commit | The error of the generator (SCS-2 of the sys design) | Use the recorded commit, or change the rule set and this design |
 | A `static_assert` of the ABI probe fails, or a slot offset differs in the test | The build step, or the `ffi` test | A defect of the generator or of libclang for the target. Do not use the bindings on that target until it is fixed |
 | No Vulkan loader or driver at run time on Linux | The creation of a device fails, through the safe crate (`docs/design/slang-rhi.md`) | Install the Vulkan loader and a driver, such as lavapipe |
@@ -782,7 +783,7 @@ RSQ-6 and RSQ-7 come from the review of the public API before the second release
 
 ## Appendix A. Requirement Summary
 
-This table lists every labelled requirement of this document with a one-line summary.
+This table lists every labelled requirement of this document with a one-line summary. The label RSYS-17 belonged to a requirement that this design removed, and it is not reused.
 
 | Label | Section | Summary |
 | --- | --- | --- |
@@ -802,9 +803,8 @@ This table lists every labelled requirement of this document with a one-line sum
 | RSYS-14 | 7.2 | A test of Windows and macOS with downloads off, whose result goes to the owner before any design of those builds. |
 | RSYS-15 | 8 | The logic behind `Host`, every exit status checked, and the failures of the table. |
 | RSYS-16 | 10 | The crate documentation states the build, the requirements, the platforms with `dxcompiler.dll` on Windows, the contract, the features, and the third-party code in a program, VMA or the D3D12 Memory Allocator, CMakeRC, and OffsetAllocator, with its licences and the notices that a distributor of a binary carries. |
-| RSYS-17 | 5.2 | Outside Windows, the wrapper project checks that the compiler finds `X11/Xlib.h` before it adds slang-rhi, stops the configure step with a message that names the header and `libx11-dev` otherwise, and bundles no stub. |
 | RSYS-18 | 7.3 | On Windows, the configure step redirects WinPixEventRuntime to an empty directory and downloads nothing. |
 | RSYS-19 | 6.5 | The build writes the C++ wrappers, compiles them with the compiler of slang-rhi into `slang-rhi-sys-wrappers`, keeps them in the entry under the hash of their source, and links them into every target before slang-rhi. |
 | RSYS-20 | 5.7 | The features `cuda`, `optix`, which implies `cuda`, and `cpu`, all off by default, with no dependency of their own. |
-| RSYS-21 | 5.7 | The configure step passes the three features as options, the wrapper turns on the matching backends, redirects OptiX 9.0 to `external/optix-dev`, and adds the `prelude` of the tree to the `slang` target, and the options enter the entry key. |
+| RSYS-21 | 5.7 | The configure step passes the three features as options, the wrapper turns on the matching backends, redirects OptiX 9.0 to `external/optix-dev`, which `slang-src` holds at OptiX 9.0, and adds the `prelude` of the tree to the `slang` target, and the options enter the entry key. |
 | RSYS-22 | 5.7 | The crate documentation names the features, states that `optix` links code under the NVIDIA SDK licence with what a program takes on, and states the run-time needs of the new backends. |

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-29 |
+| Date | 2026-12-22 |
 | Applies to | `crates/slang-compiler-sys` and `crates/slang-bindgen` |
 
 ## Abstract
@@ -80,7 +80,7 @@ This document calls those files the writing guide, the coding standard, the arch
 
 - aggregate: A C++ struct, union, or class value, as opposed to a scalar or a pointer.
 - build information: The constant `BUILD_INFO` of `slang-compiler-sys`, which records the Slang that a build generated its bindings from and links, and how it links it (Section 8.1).
-- build tag: The version string of one Slang build, such as `2026.17-25-gc7954ebd1`, which is the output of `git describe` on the Slang commit: the nearest tag, the number of commits after it, and `g` followed by the abbreviated commit hash.
+- build tag: The version string of one Slang build, such as `2026.17-25-gc7954ebd1`, which is the output of `git describe` on the Slang commit: the nearest tag, the number of commits after it, and `g` followed by the abbreviated commit hash. The build tag of a tagged release, such as `2026.23.1`, has neither the number nor the hash.
 - C linkage: The property of a C++ function declared inside `extern "C"`, whose symbol in the shared library is its plain name.
 - calling convention: The rules for how a function receives its arguments and returns its result, such as which registers hold them and who removes them from the stack. Rust names a calling convention in the ABI string of a function type, such as `extern "C"` or `extern "system"`.
 - canonical type: The type that remains after libclang resolves every typedef, such as `long` behind `int64_t` on Linux.
@@ -109,7 +109,7 @@ This section is non-normative. It states the facts about the Slang headers, the 
 
 ### 3.1. Sources and Tool Versions
 
-The facts in this section hold for the headers, the library, and the source tree of the recorded Slang (Section 7.1 of the `slang-src` design), which is the Slang of the Vulkan SDK 1.4.363.1, at the commit `c7954ebd1f1984ad2bfde15f76248db41dc34aa3`. The generator reads the headers through libclang and the Rust crate `clang` 2.1.0.
+The facts in this section hold for the headers, the library, and the source tree of the recorded Slang (Section 7.1 of the `slang-src` design), which is the Slang of the Vulkan SDK 1.4.370.0, at the commit `2cce5d213fa58ffe76336bd99a29a209e4ad1843`. The generator reads the headers through libclang and the Rust crate `clang` 2.1.0.
 
 Statements about Slang's documented rules come from the documents in the Slang source tree [SLANG-UG] [SLANG-BUILD]. Section 15 lists what is not verified.
 
@@ -149,9 +149,9 @@ Many parameters and return values are `bool`. Five parameter types are callbacks
 
 ### 3.4. C Functions and Reflection
 
-The headers declare 278 functions with C linkage, and `libslang-compiler.so` exports all of them. Of these, 21 are in `slang.h`: 20 named `slang_*`, and `spGetBuildTagString`, which needs no session.
+The headers declare 279 functions with C linkage, and `libslang-compiler.so` exports all of them. Of these, 21 are in `slang.h`: 20 named `slang_*`, and `spGetBuildTagString`, which needs no session.
 
-The other 257 are in `slang-deprecated.h`, and 172 of them are named `spReflection*`. The bindings include the 21 of `slang.h` and the 172 `spReflection*` functions (Section 4.1).
+The other 258 are in `slang-deprecated.h`, and 173 of them are named `spReflection*`. The bindings include the 21 of `slang.h` and the 173 `spReflection*` functions (Section 4.1).
 
 A global session is created with `slang_createGlobalSession2`, which takes a `const SlangGlobalSessionDesc*` and writes a `slang::IGlobalSession*`. `slang_shutdown` and `slang_getLastInternalErrorMessage` are also C functions. `SLANG_API_VERSION` is 0.
 
@@ -169,7 +169,7 @@ The `spReflection*` functions are therefore the ABI of reflection, although the 
 
 `SlangInt` and `SlangUInt` are 64-bit on 64-bit targets and 32-bit otherwise.
 
-libclang reports 64 enumerations, counting the six enumerations nested in records and the enumerators that `slang-image-format-defs.h` adds. Of these, 14 are `enum class`.
+`slang.h` declares 66 enumerations, counting the six enumerations nested in records and `SlangImageFormat`, whose enumerators `slang-image-format-defs.h` adds. Of these, 18 are `enum class`.
 
 Most unscoped enumerations use the pattern `typedef int XIntegral; enum X : XIntegral`, and nine have no fixed underlying type. Flag types are integer typedefs whose values are enumerators of the form `1 << n`.
 
@@ -197,21 +197,21 @@ The values include `SLANG_OK` 0, `SLANG_FAIL` 0x80004005, `SLANG_E_NOT_IMPLEMENT
 
 ### 3.6. Version Information
 
-`$VULKAN_SDK/include/slang/slang-tag-version.h` defines `SLANG_TAG_VERSION` as `"2026.17-25-gc7954ebd1"` and `SLANG_VERSION_NUMERIC` as `"2026.17"`. The pkg-config file `$VULKAN_SDK/lib/pkgconfig/slang-compiler.pc` gives only `Version: 2026.17` and states that `pkg-config --static` is not supported.
+`$VULKAN_SDK/include/slang/slang-tag-version.h` defines `SLANG_TAG_VERSION` and `SLANG_VERSION_NUMERIC` as `"2026.23.1"`. The two differ when the commit lies past a tag, because only the first then holds the count and the hash. The pkg-config file `$VULKAN_SDK/lib/pkgconfig/slang-compiler.pc` gives only the numeric version and states that `pkg-config --static` is not supported.
 
-At run time, `spGetBuildTagString()` and `slang::IGlobalSession::getBuildTagString()` return `2026.17-25-gc7954ebd1`. The Slang headers do not record the version of the Vulkan SDK. It appears only outside `$VULKAN_SDK/include`, such as in the SDK's `README.txt` and in the pkg-config file of the Vulkan loader.
+At run time, `spGetBuildTagString()` and `slang::IGlobalSession::getBuildTagString()` return `2026.23.1`. The Slang headers do not record the version of the Vulkan SDK. It appears only outside `$VULKAN_SDK/include`, such as in the SDK's `README.txt` and in the pkg-config file of the Vulkan loader.
 
-The SDKs 1.4.363.1 for Linux, macOS, and Windows ship the same Slang build. In each, `slang-tag-version.h` defines `SLANG_TAG_VERSION` as `"2026.17-25-gc7954ebd1"`, and `slangc -version` prints the same string, which `check-vulkan-sdk` checks in every CI job (Section 12).
+The SDKs of one version for Linux, macOS, and Windows ship the same Slang build. In each, `slangc -version` prints the string that `SLANG_TAG_VERSION` of `slang-tag-version.h` holds, which `check-vulkan-sdk` checks in every CI job (Section 12).
 
-In the source tree, the recorded commit also carries the tag `vulkan-sdk-1.4.363.0`, and `git describe --tags --match 'v20[2-9][0-9].[0-9]*'` prints `v2026.17-25-gc7954ebd1`. Slang's CMake derives its version only from `git describe`, in `cmake/GitVersion.cmake`. It accepts the override `-DSLANG_VERSION_FULL=` and falls back to `0.0.0-unknown`, which is what a shallow clone without tags gives.
+In the source tree, the recorded commit carries the tags `v2026.23.1` and `vulkan-sdk-1.4.370.0`, so `git describe --tags --match 'v20[2-9][0-9].[0-9]*'` prints `v2026.23.1`. Slang's CMake derives its version only from `git describe`, in `cmake/GitVersion.cmake`. It accepts the override `-DSLANG_VERSION_FULL=` and falls back to `0.0.0-unknown`, which is what a shallow clone without tags gives.
 
 A statically linked Slang built with the fallback reports, as its build tag, the modification time of the program that contains it, because `spGetBuildTagString` then reads the time of the module that holds Slang. The build tag of a vendored build is therefore only meaningful when the build passes it explicitly (SCS-28).
 
 ### 3.7. Shared Library
 
-On Linux, `$VULKAN_SDK/lib/libslang-compiler.so` is a symbolic link to `libslang-compiler.so.0.2026.17`, whose shared object name (SONAME) is the same. It depends only on libstdc++, libm, libgcc_s, and libc. `libslang.so` is a compatibility link to it.
+On Linux, `$VULKAN_SDK/lib/libslang-compiler.so` is a symbolic link to `libslang-compiler.so.0.2026.23.1`, whose shared object name (SONAME) is the same. It depends only on libstdc++, libm, libgcc_s, and libc. `libslang.so` is a compatibility link to it.
 
-At run time, the library loads `libslang-glslang-2026.17.so` and `libslang-glsl-module-2026.17.so` by name from its own directory. They are not link-time dependencies.
+At run time, the library loads `libslang-glslang-2026.23.1.so` and `libslang-glsl-module-2026.23.1.so` by name from its own directory. They are not link-time dependencies.
 
 Slang's building documentation states that "the public ABI for Slang libraries in general is not currently stable", which is why the major version of the shared library is 0 [SLANG-BUILD].
 
@@ -219,7 +219,7 @@ A program linked with `-L$VULKAN_SDK/lib -lslang-compiler` needs `$VULKAN_SDK/li
 
 The SDKs for macOS and Windows have this layout:
 
-- macOS: `VULKAN_SDK` is the directory `macOS` under the installation root, and it holds `bin`, `Frameworks`, `include`, `lib`, `share`, and `source`. `$VULKAN_SDK/lib/libslang-compiler.dylib` is a symbolic link to `libslang-compiler.0.2026.17.dylib`, a universal binary for x86_64 and arm64, whose install name is `@rpath/libslang-compiler.0.2026.17.dylib`. `slangc` has the rpaths `@loader_path/../lib` and `@loader_path`.
+- macOS: `VULKAN_SDK` is the directory `macOS` under the installation root, and it holds `bin`, `Frameworks`, `include`, `lib`, `share`, and `source`. `$VULKAN_SDK/lib/libslang-compiler.dylib` is a symbolic link to `libslang-compiler.0.<numeric version>.dylib`, a universal binary for x86_64 and arm64, whose install name is that file name after `@rpath/`. `slangc` has the rpaths `@loader_path/../lib` and `@loader_path`.
 - Windows: `VULKAN_SDK` is the installation root, and its directories are named `Include`, `Lib`, and `Bin`. The file system is case-insensitive, so `include/slang` and `lib` resolve to them.
 
   `Lib\slang-compiler.lib` is the import library. `Bin` holds `slang-compiler.dll`, `slang-glslang.dll`, `slang-glsl-module.dll`, `slang-rt.dll`, `slang.dll`, and `slangc.exe`.
@@ -1012,14 +1012,16 @@ SCS-53. `slang-compiler-sys` MUST expose the constant `BUILD_INFO` of the type `
 
 `version` is a Semantic Versioning 2.0.0 version made of the version of `slang-compiler-sys`, a plus sign, and build metadata that names the Slang and the route: `slang`, the Slang identifiers of the build tag, and `dynamic` or `vendored`. The Slang identifiers are the numbers that SRC-13 of the `slang-src` design derives from a build tag, with a missing patch or count written as `0`, followed by `g` and the hash that the build tag carries.
 
-A build tag without a count and a hash, such as `2026.17`, gives the identifiers `2026.17.0.0` with no hash identifier, as in `0.2.0-alpha.2+slang.2026.17.0.0.dynamic`. SRC-13 takes the hash from the recorded commit in that case, but the dynamic route has no commit to take it from.
+A build tag without a count and a hash, such as `2026.23.1`, gives the count `0` and no hash identifier. SRC-13 takes the hash from the recorded commit in that case, but the dynamic route has no commit to take it from, and both routes derive the identifiers in the same way. On the vendored route, `slang_commit` holds the commit.
 
 These are the values for the recorded Slang on each route, with `0.2.0-alpha.2` as the crate version:
 
 ```text
-0.2.0-alpha.2+slang.2026.17.0.25.gc7954ebd1.dynamic
-0.2.0-alpha.2+slang.2026.17.0.25.gc7954ebd1.vendored
+0.2.0-alpha.2+slang.2026.23.1.0.dynamic
+0.2.0-alpha.2+slang.2026.23.1.0.vendored
 ```
+
+A build tag with a count and a hash, such as `2026.17-25-gc7954ebd1`, gives `0.2.0-alpha.2+slang.2026.17.0.25.gc7954ebd1.dynamic` on the dynamic route.
 
 A build tag of an installed SDK that does not have the form of SRC-12 of the `slang-src` design, including one whose hash has fewer than nine digits, such as `2026.17-25-gc7954eb`, gives the build metadata `slang`, the build tag with every character other than an ASCII letter, a digit, or a hyphen replaced by a hyphen, and the route. The build tag itself is in `slang_build_tag` unchanged.
 
@@ -1033,7 +1035,7 @@ ARCH-30 of the architecture design governs a move of the recorded Slang. The age
 
 1. Run the binary of SCS-60 on the headers of the current SDK and keep the output, for the diff of step 6.
 2. Change the Vulkan SDK version and its checksums in the CI configuration (Section 7.3 of the tooling design).
-3. Change `RECORDED_COMMIT` and `RECORDED_BUILD_TAG` in `crates/slang-src/recorded.rs`, and the manifest version of `slang-src` as SRC-13 of the `slang-src` design defines, together with the exact requirement of every crate that depends on it.
+3. Change `RECORDED_COMMIT`, `RECORDED_BUILD_TAG`, and `RECORDED_CLONE_ENTRY` in `crates/slang-src/recorded.rs`, and the manifest version of `slang-src` as SRC-13 of the `slang-src` design defines, together with the exact requirement of every crate that depends on it.
 4. Install the new SDK in the development container, or wait for the image that provides it.
 5. Run every check, and fix what the new headers break: a declaration that no rule covers (SCS-2), a rule whose declaration the headers no longer have (SCS-39), a construct that Section 5 cannot express (SCS-19), a lint expectation of SCS-13, and the safe crates.
 6. Run the binary of SCS-60 on the new headers and review the diff against the output of step 1.
@@ -1574,7 +1576,7 @@ The test does not cover the methods of the interfaces, because a method is a slo
 
 Both tests run on both routes: through the test recipes on the dynamic route, and through `test-vendored` on the vendored route, where the native-symbol test links against the static libraries (Section 9.3).
 
-When the loader cannot find the shared library, the test binary stops before any test runs. On Linux, it prints "error while loading shared libraries: libslang-compiler.so.0.2026.17: cannot open shared object file: No such file or directory" and exits with status 127. The recipes avoid this by supplying the library path (Section 10), and a user who runs a program outside them sets the path as the crate documentation says (Section 13).
+When the loader cannot find the shared library, the test binary stops before any test runs. On Linux, it prints "error while loading shared libraries: libslang-compiler.so.0.2026.23.1: cannot open shared object file: No such file or directory" and exits with status 127. The recipes avoid this by supplying the library path (Section 10), and a user who runs a program outside them sets the path as the crate documentation says (Section 13).
 
 SCS-34. The smoke test MUST assert that `spGetBuildTagString()` returns `BUILD_INFO.slang_build_tag`, on both routes. A library that loads but is not the Slang that the bindings were generated from has layouts and vtables that differ from them, and the run-time comparison catches a library that the loader found somewhere other than where the build script read the headers.
 
@@ -1829,7 +1831,7 @@ This table lists the failure modes that this design defines, how each is reporte
 | A file under `OUT_DIR` or the shared folder cannot be copied, listed, opened, locked, renamed, removed, or written | The error that the build script returns, with the action, the path, and the reason (Section 9.6) | Free disk space or fix the permissions of the target directory |
 | A build that links for a target whose operating system differs from the host's, on the dynamic route | The linker, because the build script does not look for the library of a foreign target (SCS-41) | Build on a host of the target's operating system, with the SDK for that platform |
 | A target whose pointer width is not 64 | The error that the build script returns (SCS-66), and the `compile_error!` of SCS-15 | Build for a 64-bit target |
-| The shared library is not found at run time | The dynamic loader, which stops the program before `main`. On Linux, it prints "error while loading shared libraries", the file name `libslang-compiler.so.0.2026.17`, and "cannot open shared object file: No such file or directory", and the program exits with status 127 (Section 11) | Run the program through a recipe, which supplies the path, or put the SDK's library directory on the platform's library path as the crate documentation says (Sections 10 and 13) |
+| The shared library is not found at run time | The dynamic loader, which stops the program before `main`. On Linux, it prints "error while loading shared libraries", the file name `libslang-compiler.so.0.2026.23.1`, and "cannot open shared object file: No such file or directory", and the program exits with status 127 (Section 11) | Run the program through a recipe, which supplies the path, or put the SDK's library directory on the platform's library path as the crate documentation says (Sections 10 and 13) |
 | The library at run time is not the Slang that the bindings were generated from | The smoke test (SCS-34), and the error of kind `VersionMismatch` of the safe crate | Make the loader find the library of the SDK that the build used |
 | A program linked on the vendored route has no loader of `slang-glslang-sys` installed and finds no `slang-glslang` shared library at run time, so its SPIR-V is not optimized | Slang, only in the diagnostics of the first generation of SPIR-V in each global session, which begin `error[E00100]: failed to load downstream compiler 'spirv-opt'` while the call succeeds (Section 3.10) | Use `slang-compiler` with its feature `vendored`, which installs the loader, or install it as `slang-glslang-sys` documents |
 | The process already holds a libclang instance | The generator, with an error of kind `Libclang` that says so (Section 7.7) | Call `generate` from one thread at a time. A later call works once the earlier one has returned (SCS-67) |
@@ -1854,8 +1856,8 @@ The generator's binary prints its errors to standard error. Neither crate emits 
 ### 19.2. Informative References
 
 - [ITANIUM-ABI] "Itanium C++ ABI", the C++ ABI that GCC and Clang use on Linux and macOS, <https://itanium-cxx-abi.github.io/cxx-abi/abi.html>.
-- [SLANG-BUILD] The Slang project, "Building Slang From Source", `docs/building.md` at commit `c7954ebd1f1984ad2bfde15f76248db41dc34aa3`, <https://github.com/shader-slang/slang/blob/c7954ebd1f1984ad2bfde15f76248db41dc34aa3/docs/building.md>.
-- [SLANG-UG] The Slang project, "Slang User's Guide", `docs/user-guide/` at commit `c7954ebd1f1984ad2bfde15f76248db41dc34aa3`, including the chapter `08-compiling.md`, <https://github.com/shader-slang/slang/tree/c7954ebd1f1984ad2bfde15f76248db41dc34aa3/docs/user-guide>.
+- [SLANG-BUILD] The Slang project, "Building Slang From Source", `docs/building.md` at commit `2cce5d213fa58ffe76336bd99a29a209e4ad1843`, <https://github.com/shader-slang/slang/blob/2cce5d213fa58ffe76336bd99a29a209e4ad1843/docs/building.md>.
+- [SLANG-UG] The Slang project, "Slang User's Guide", `docs/user-guide/` at commit `2cce5d213fa58ffe76336bd99a29a209e4ad1843`, including the chapter `08-compiling.md`, <https://github.com/shader-slang/slang/tree/2cce5d213fa58ffe76336bd99a29a209e4ad1843/docs/user-guide>.
 - [SLANG-6344] Issue 6344 of the shader-slang/slang repository on GitHub, on the order of releasing the global session, <https://github.com/shader-slang/slang/issues/6344>.
 
 ## Appendix A. Requirement Summary

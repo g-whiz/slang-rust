@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-19 |
+| Date | 2026-12-22 |
 | Applies to | `crates/slang-glslang-sys` |
 
 ## Abstract
@@ -72,7 +72,7 @@ This document calls those files the writing guide, the coding standard, the arch
 
 This section is non-normative. It states the facts about Slang on which the later sections rely. Section 13 records which of them are assumptions to confirm.
 
-The glue code of slang-glslang is the file `source/slang-glslang/slang-glslang.cpp` of the source tree. It includes `slang.h` and no generated header of Slang, so it compiles without a configure step of Slang. It exports nine C functions, which the export list of the module, `slang-glslang.version-script`, names. Their types are those of `source/slang-glslang/slang-glslang.h`:
+The glue code of slang-glslang is the file `source/slang-glslang/slang-glslang.cpp` of the source tree. It includes `slang.h` and no generated header of Slang, so it compiles without a configure step of Slang. It exports ten C functions, which the export list of the module, `slang-glslang.version-script`, names. Their types are those of `source/slang-glslang/slang-glslang.h`:
 
 | Function | Returns | Parameters |
 | --- | --- | --- |
@@ -82,10 +82,13 @@ The glue code of slang-glslang is the file `source/slang-glslang/slang-glslang.c
 | `glslang_disassembleSPIRVWithResult` | `bool` | The SPIR-V words, their count, and an out-pointer to the text |
 | `glslang_freeDisassembly` | `void` | The text that the previous function returned |
 | `glslang_linkSPIRV` | `int` | A `glslang_LinkRequest` pointer |
+| `glslang_freeLinkResult` | `void` | The SPIR-V words that `glslang_linkSPIRV` returned in its request |
 
-The glue code marks the nine functions `__declspec(dllexport)` when the Microsoft compiler compiles it. Linked statically into a Rust executable, they make `link.exe` export them from the executable, and it writes an import library and an export file next to the executable. The exports change nothing at run time, because the shim returns the addresses from its own table (Section 5).
+Slang looks up `glslang_freeLinkResult` by name and leaks each link result when the loader does not offer it.
 
-Slang looks for slang-glslang through the loader of the global session, by the name `slang-glslang-<numeric version>`, such as `slang-glslang-2026.17`. On Unix, it first asks the same loader for `pthread` and then `libpthread.so.0`, and ignores the result.
+The glue code marks the ten functions `__declspec(dllexport)` when the Microsoft compiler compiles it. Linked statically into a Rust executable, they make `link.exe` export them from the executable, and it writes an import library and an export file next to the executable. The exports change nothing at run time, because the shim returns the addresses from its own table (Section 5).
+
+Slang looks for slang-glslang through the loader of the global session, by the name `slang-glslang-<numeric version>`, such as `slang-glslang-2026.23.1`. On Unix, it first asks the same loader for `pthread` and then `libpthread.so.0`, and ignores the result.
 
 `IGlobalSession::getSharedLibraryLoader` returns null while the default loader is installed, so a loader cannot reach the default loader through it (Section 13, SGLA-1). The default loader is reachable through the static member function `Slang::DefaultSharedLibraryLoader::getSingleton()`, declared in the internal header `source/core/slang-shared-library.h`, which needs the include directory of the submodule `external/unordered_dense` and C++20.
 
@@ -205,13 +208,13 @@ The crates keep copies, not shared code, because no shared place fits. A build s
 
 ## 5. The Loader Shim
 
-SGL-8. The loader shim MUST implement `ISlangSharedLibraryLoader` so that a request whose file name, after any directory and an optional `lib` prefix, starts with `slang-glslang` returns a library whose `findSymbolAddressByName` returns the address of each of the nine functions of Section 3 by its name and null for any other name. It MUST pass every other request to the default loader unchanged and return its result.
+SGL-8. The loader shim MUST implement `ISlangSharedLibraryLoader` so that a request whose file name, after any directory and an optional `lib` prefix, starts with `slang-glslang` returns a library whose `findSymbolAddressByName` returns the address of each of the ten functions of Section 3 by its name and null for any other name. It MUST pass every other request to the default loader unchanged and return its result.
 
 The file name is the part of the path after the last `/` or `\`, so both separators strip a directory on every platform, and a directory whose name starts with `slang-glslang` does not match.
 
 A match on the prefix also answers a Slang whose numeric version differs from the recorded one, such as the commit of a fork of `slang-src` patched in through `[patch]` (SRC-22 of the `slang-src` design), whose module name carries its own version. Every other library goes to the default loader, so DXC, NVRTC, and the LLVM host target load from the file system as they do without the shim (Section 13, SGLA-4). A shim that refused every other name would disable those downstream compilers in a vendored build.
 
-The shim declares the nine functions in an `extern "C"` block with the types of `slang-glslang.h` (Section 3) and keeps their addresses in a table, so it needs no symbol of the program to be exported. The archive of the glue code therefore needs no export list on any platform, and hidden visibility does not affect the lookup.
+The shim declares the ten functions in an `extern "C"` block with the types of `slang-glslang.h` (Section 3) and keeps their addresses in a table, so it needs no symbol of the program to be exported. The archive of the glue code therefore needs no export list on any platform, and hidden visibility does not affect the lookup.
 
 SGL-9. The loader shim MUST reach the default loader through `Slang::DefaultSharedLibraryLoader::getSingleton()` from the internal header of the source tree that it compiles against. `getSharedLibraryLoader` returns null while the default loader is installed (Section 3), and a reimplementation of the default loader in the shim would drift from Slang's. The shim compiles against the header of the same tree that `slang-compiler-sys` builds, so a change of that internal name fails the build of this crate instead of misbehaving at run time.
 
@@ -287,7 +290,7 @@ The crate has one integration-test binary, `tests/glslang/`, with 33 tests in th
   - The key on every variable that CMake reads, the use and the replacement of an entry, its storage with the stamp file, and the removal of only the numbered temporary directories of its key.
 - `build_script::ffi`: 6 tests of `system.rs`, which read variables and files, run programs and append their output to a log, list, copy, write, stamp, rename, and remove files, hold a lock until it is dropped, and find the Microsoft compiler as `find-msvc-tools` does. They start processes and write files, so they sit in a module named `ffi`, which Miri skips.
 - `ffi`: 4 tests of the loader that the crate links:
-  - It loads `slang-glslang-<numeric version>`, also with the prefix `lib`, a directory with `/`, a directory with `\`, mixed separators, and another version, gets the same static library each time, and finds each of the nine functions and no unknown name.
+  - It loads `slang-glslang-<numeric version>`, also with the prefix `lib`, a directory with `/`, a directory with `\`, mixed separators, and another version, gets the same static library each time, and finds each of the ten functions and no unknown name.
   - It passes every other name to the default loader. It loads a library that the platform always has, `libc.so.6` with `malloc` on Linux, `System` with `malloc` on macOS, and `kernel32` with `GetProcAddress` on Windows, and finds that function but not a function of slang-glslang. Loading a missing name fails, also when a directory whose name starts with `slang-glslang` precedes it with either separator.
   - The loader answers `queryInterface` only for its own interfaces (SGL-10), and starts the out-pointer from a dangling value that is not null, so a missing write shows.
   - The library answers `queryInterface` and `castAs` only for its own interfaces, in the same way.
@@ -329,7 +332,7 @@ The residual risk has four parts:
 1. A program that links another static copy of glslang or SPIRV-Tools can fail to link with duplicate symbols, or, when the linker accepts both, can call code of the other version through a symbol that both define (Section 13, SGLA-7).
 2. The shim depends on an internal name of Slang (SGL-9). A change of its behaviour that keeps the name compiles and is detected only by the tests of Section 9.
 3. The glue code and the optimizer run inside the program's process, so a defect in them, reached through a shader, affects the program as a defect of Slang does.
-4. With the Microsoft toolchain, an executable that links this crate exports the nine functions of the glue code (Section 3), so another module of the process can find them by name (SGLQ-2).
+4. With the Microsoft toolchain, an executable that links this crate exports the ten functions of the glue code (Section 3), so another module of the process can find them by name (SGLQ-2).
 
 ## 12. Operational Considerations
 
@@ -399,7 +402,7 @@ Q-32 of the architecture design, whether the loader gives a vendored build optim
 
 | Identifier | Question | Owner | Milestone |
 | --- | --- | --- | --- |
-| SGLQ-2 | Should the wrapper project keep the Microsoft compiler from marking the nine functions of the glue code `__declspec(dllexport)`, so that an executable that links this crate exports nothing and `link.exe` writes no import library and export file next to it (Section 3)? | This document | M7 |
+| SGLQ-2 | Should the wrapper project keep the Microsoft compiler from marking the ten functions of the glue code `__declspec(dllexport)`, so that an executable that links this crate exports nothing and `link.exe` writes no import library and export file next to it (Section 3)? | This document | M7 |
 
 SGLQ-1, whether the archive of the glue code needs the export list of the module on macOS, is answered: it does not, because the shim takes the addresses from its own table (Section 5). The next question takes SGLQ-3.
 
@@ -423,7 +426,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SGL-5 | 4 | A stop only for cross-compilation and for a target without a link rule for its C++ runtime library, never for an untested target. |
 | SGL-6 | 4 | The libraries live in an entry of the shared folder, with the entry protocol and key of `slang-src`. |
 | SGL-7 | 4 | Rerun instructions for the variables that CMake and the lookup of `cl.exe` read and for the stamp file of the used entry. |
-| SGL-8 | 5 | The shim answers names that start with `slang-glslang` with the nine linked functions and passes every other name to the default loader. |
+| SGL-8 | 5 | The shim answers names that start with `slang-glslang` with the ten linked functions and passes every other name to the default loader. |
 | SGL-9 | 5 | The shim reaches the default loader through Slang's internal singleton, compiled against the same tree. |
 | SGL-10 | 5 | The loader and library are static, stateless objects whose reference counting frees nothing and whose queries answer only their own interfaces. |
 | SGL-11 | 6 | One exported `extern "C"` function returns the loader, declared in Rust with the generated interface type. |
