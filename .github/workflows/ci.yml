@@ -40,7 +40,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup toolchain install nightly --profile minimal --component miri,rust-src --allow-downgrade
       - name: Install the check tools
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,shellcheck,typos,taplo,cargo-machete,cargo-deny,cargo-nextest
           fallback: none
@@ -129,7 +129,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal --component clippy
       - name: Install just and cargo-nextest
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-nextest
           fallback: none
@@ -156,7 +156,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Install just and cargo-hack
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-hack
           fallback: none
@@ -178,7 +178,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Install just and cargo-semver-checks
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-semver-checks
           fallback: none
@@ -198,7 +198,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,llvm-tools
       - name: Install just, cargo-nextest, and cargo-llvm-cov
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-nextest,cargo-llvm-cov
           fallback: none
@@ -237,7 +237,7 @@ jobs:
             rustup toolchain install stable --profile minimal
           fi
       - name: Install just and cargo-nextest
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-nextest
           fallback: none
