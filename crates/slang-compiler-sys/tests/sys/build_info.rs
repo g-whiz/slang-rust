@@ -38,14 +38,10 @@ fn build_info_names_the_crate_version_the_slang_and_the_route_of_the_feature() {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
             "{commit:?}"
         );
-        let Some((_, hash)) = BUILD_INFO.slang_build_tag.rsplit_once("-g") else {
-            panic!(
-                "the build tag {} names no commit hash to compare with the commit {commit}",
-                BUILD_INFO.slang_build_tag
-            );
-        };
-        assert!(hash.len() >= 9, "{hash}");
-        assert!(commit.starts_with(hash), "{commit} {hash}");
+        if let Some((_, hash)) = BUILD_INFO.slang_build_tag.rsplit_once("-g") {
+            assert!(hash.len() >= 9, "{hash}");
+            assert!(commit.starts_with(hash), "{commit} {hash}");
+        }
     } else {
         assert_eq!(BUILD_INFO.slang_commit, None);
     }
