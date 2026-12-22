@@ -1015,9 +1015,21 @@ Several milestones replace requirements of this document that the code satisfies
 
 - Deliverables: typed bindings of `slango-macros` for ray tracing pipelines. Those for render pipelines with hull, domain, and geometry stages and for mesh shading pipelines follow M12 and M13, with no milestone assigned.
 - Owner decisions that bind it: the new pipeline kinds exist on the slang-rhi backend only, so their typed bindings do too. By decision 1 of 2026-12-22 (Section 15.19), M18 does not wait for M12 and M13, and the third release follows it.
+  - Within these decisions, the design makes these choices, each stated with its reason in the section or rule that its item names:
+    - Each ray tracing stage gets an enumeration of its entry points, and structs hold the statement of a pipeline and the arguments of a trace (SLM-30 to SLM-34 of `docs/design/slango-macros.md`). The pipeline is not part of the input of the macro (Section 7.10 of that design).
+    - In a module that declares a global acceleration structure, every kernel is reached through a method that returns `Result`. In every other module, the kernels stay fields (SLM-29).
+    - A ray tracing entry point that the load would reject for its parameters is an error at build time (SLM-28), so a file that compiled before can fail (Section 14.7 of that design).
 - Depends on: M14.
-- Design document, which exists before any code of the milestone: `docs/design/slango-macros.md`, revised.
-- Exit criteria: every check passes, including the tests that the design names for each pipeline kind. `AGENTS.md`, `README.md`, and this document are updated.
+- Design document, which exists before any code of the milestone: `docs/design/slango-macros.md`, revised, in its Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 with SLM-27 to SLM-34.
+- Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
+  1. The interface description of `slango`: the ray tracing entry points with their shared global parameters, the parameter kind of an acceleration structure, the walk that takes every binding as used, the errors for refused entry points, and the `ffi` tests of `slango` (SLM-27, SLM-28). Until the second step, `slango-codegen` refuses the parameter kind with the kind `Unsupported`, so the macro behaves as before for such a file.
+  2. The kernels of files with an acceleration structure in `slango-codegen`: the parameter, the method of `Shader`, and their unit tests, with the `gpu` test of `slango-macros` on the backend `wgpu` (SLM-29). This step alone makes a file with both kinds of entry points usable.
+  3. The ray tracing items in `slango-codegen`: the enumerations, `HitGroup`, `RayTracingDesc`, `RayTracingArgs`, `RayTracingPipeline`, their names and conflicts, the unit tests, and the snapshots (SLM-30 to SLM-34).
+  4. The trybuild cases of `slango-macros`, the `gpu` tests and compile-time assertions of the examples package with its feature `optix`, the change of `check-rhi` and `test-rhi` for that feature and for the documentation build of that package, and the move of the example `path-tracer` to the typed bindings (Section 10 of `docs/design/slango-macros.md`). It confirms SLMA-9 of that design.
+  5. The crate documentation and the READMEs of `slango-macros` and `slango-codegen`, with the feature `rhi` that the ray tracing items need and the section on migration, and every statement that M18 makes false. This step closes the milestone.
+
+  The tests on a CUDA device run in the development container with `SLANG_RUST_REQUIRE_CUDA=1`, because no CI runner has one (ARCH-39).
+- Exit criteria: every check passes, including the tests that Section 10 of `docs/design/slango-macros.md` names for the ray tracing bindings, on lavapipe and on WARP in CI and on a CUDA device with OptiX in the development container. The example `path-tracer` uses the typed bindings. `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.22. Later Items
 

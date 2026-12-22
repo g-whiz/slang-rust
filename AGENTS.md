@@ -1190,6 +1190,8 @@ The new Slang fixes KB-4 and KB-8 of `docs/design/slang-compiler.md` and RKB-6, 
 
 The design of M16, generated kernels, automatic differentiation, and tensors in `slango`, exists since 2026-12-22, and no code of it does. It is in the sections of `docs/design/slango.md`, `docs/design/slang-rhi.md`, and `docs/design/slang-compiler.md` that Section 15.19 of `docs/design/architecture.md` names, with SLO-64 to SLO-79, RHI-49, and SLC-44, and that section also holds the owner's decisions of that day, which answer Q-37 and Q-40, and the order of the five code steps. SOA-21, SOA-22, SOA-24, SOA-27, SOQ-16, and SOQ-17 of the `slango` design are open, and the design records the defects KB-9 of `docs/design/slang-compiler.md` and NKB-1 and NKB-2 of Section 3.5 of `docs/design/slango.md`.
 
+The design of M18, typed bindings of `slango-macros` for ray tracing pipelines, exists since 2026-12-22, and no code of it does. It consists of Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 of `docs/design/slango-macros.md` with SLM-27 to SLM-34, and Section 15.21 of `docs/design/architecture.md` orders its five code steps. It raises the assumptions SLMA-8 and SLMA-9 of the first design.
+
 On 2026-11-17, the advisory database gained RUSTSEC-2026-0543, which reports `chrono` as unmaintained, with no upgrade available. In CI run 44090478850, on a branch that changed no dependency, `check-deny` failed with it in the job "Run every check on Linux", and `check-deny` failed the same way on `main`. The owner decided that day to ignore the advisory in `deny.toml`, and Section 8 of `docs/design/tooling.md` records the reason.
 
 What exists and works:
