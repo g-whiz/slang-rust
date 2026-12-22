@@ -1089,7 +1089,7 @@ fn configure_names_the_program_that_cannot_start_and_every_build_requirement() {
             &host,
             &[
                 &format!("cannot start {program} for `{program} --version`"),
-                "CMake 3.22 or later, Ninja, a C++20 compiler, and the development headers of Xlib",
+                "CMake 3.22 or later, Ninja, and a C++20 compiler",
             ],
         );
     }

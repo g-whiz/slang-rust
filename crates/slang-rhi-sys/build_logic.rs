@@ -998,7 +998,7 @@ fn start_error(invocation: &Invocation, error: &io::Error, platform: &Platform) 
     let needs = if platform.msvc {
         "CMake 3.22 or later, Ninja, and the Microsoft C++ compiler with the Windows SDK"
     } else {
-        "CMake 3.22 or later, Ninja, a C++20 compiler, and the development headers of Xlib, such as those of the Debian package libx11-dev"
+        "CMake 3.22 or later, Ninja, and a C++20 compiler"
     };
     BuildError(format!(
         "cannot start {} for `{invocation}`: {error}. The build of slang-rhi needs {needs}. Install the missing program.",

@@ -283,10 +283,9 @@
 //! which takes minutes.
 //!
 //! The build needs libclang, `cmake` 3.22 or later, Ninja, a C++20 compiler,
-//! and Python 3. It also needs the development headers of Xlib on Linux, such
-//! as those of the Debian package `libx11-dev`, and on Windows an installation
-//! of Visual Studio or its Build Tools with the C++ tools and a Windows SDK, as
-//! the documentation of `slang-rhi-sys` states.
+//! and Python 3. On Windows, it also needs an installation of Visual Studio or
+//! its Build Tools with the C++ tools and a Windows SDK, as the documentation
+//! of `slang-rhi-sys` states.
 //!
 //! On Linux, a program that opens a device needs the Vulkan loader
 //! `libvulkan.so.1` and a Vulkan driver at run time, such as lavapipe, the
