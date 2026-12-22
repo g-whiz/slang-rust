@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use slang_compiler::Component;
 use slang_rhi::{
     ColourLoad, DepthLoad, RenderPassDesc, RenderPipelineDesc, ShaderProgram, VertexFormat,
     VertexStream,
@@ -17,7 +16,7 @@ use crate::backend;
 use crate::call::Subject;
 use crate::draw::{BoundVertex, DrawPlan, Recording};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{Binding, Place, RenderStage, Scalar, Semantic, UsableRender};
+use crate::layout::{self, Binding, Place, RenderStage, Scalar, Semantic, UsableRender};
 use crate::render::{
     BindingKeys, Blend, CullMode, Names, PipelineSnapshot, SlotKey, StepMode, VertexInput,
     stage_word,
@@ -150,18 +149,11 @@ impl RenderPipeline {
         let scopes = keys.iter().map(scope).collect();
         let (streams, buffers) = streams(&snapshot.inputs, &semantics, names)?;
         let session = module.compile_session();
-        let linked = session
-            .session()
-            .compose(&[
-                Component::Module(module.slang_module()),
-                Component::EntryPoint(&vertex.entry_point),
-                Component::EntryPoint(&fragment.entry_point),
-            ])
-            .map_err(Error::compile)?
-            .into_value()
-            .link()
-            .map_err(Error::compile)?
-            .into_value();
+        let linked = layout::link_program(
+            session.session(),
+            &[module.slang_module()],
+            [&vertex.entry_point, &fragment.entry_point],
+        )?;
         let failed = |error| {
             from_rhi(CREATE, Call::Other, error).with_detail(format!(
                 "for `{}` and `{}`, slang-rhi cannot create the render pipeline",

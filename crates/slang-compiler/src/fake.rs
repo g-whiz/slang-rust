@@ -1016,6 +1016,10 @@ pub(crate) struct Script {
     /// Whether `getFunctionReflection` returns a function, which is
     /// [`FAKE_LAYOUT`], instead of null.
     pub(crate) function: Cell<bool>,
+    /// Whether `getModuleReflection` returns the address of the module, one
+    /// for each module, as the module's declaration instead of null. The
+    /// crate never reads through it under Miri, as for [`FAKE_LAYOUT`].
+    pub(crate) declaration: Cell<bool>,
 }
 
 /// What a fake `getLayout` returns.
@@ -2073,8 +2077,16 @@ unsafe extern "system" fn module_dependency_path(
     }
 }
 
-unsafe extern "system" fn module_reflection(_: *mut IModule) -> *mut DeclReflection {
-    ptr::null_mut()
+unsafe extern "system" fn module_reflection(this: *mut IModule) -> *mut DeclReflection {
+    // SAFETY: the vtable belongs to a live fake module only.
+    let object = unsafe { component(this) };
+    // SAFETY: the crate keeps the session of a component alive.
+    let script = unsafe { session_script(object.state.session) };
+    if script.declaration.get() {
+        this.cast()
+    } else {
+        ptr::null_mut()
+    }
 }
 
 unsafe extern "system" fn module_disassemble(
