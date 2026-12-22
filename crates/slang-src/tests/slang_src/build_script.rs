@@ -1012,7 +1012,7 @@ fn the_recorded_clone_entry_is_the_name_that_the_build_computes() {
     assert_eq!(
         message,
         format!(
-            "the recorded clone entry is \"{stale}\", but the recorded commit and the required submodules name the clone entry \"{}\". Record that name as RECORDED_CLONE_ENTRY in recorded.rs, where the recipes read it",
+            "the recorded clone entry is \"{stale}\", but the recorded commit, the required submodules, and the commit of external/optix-dev name the clone entry \"{}\". Record that name as RECORDED_CLONE_ENTRY in recorded.rs, where the recipes read it",
             clone_entry_name()
         )
     );
@@ -1082,11 +1082,12 @@ fn fnv1a_gives_the_published_values_of_the_64_bit_hash() {
 }
 
 #[test]
-fn clone_entry_name_is_a_commit_prefix_and_the_hash_of_the_required_submodules() {
+fn clone_entry_name_is_a_commit_prefix_and_the_hash_of_the_submodules_and_the_optix_commit() {
     let paths = REQUIRED_SUBMODULES.join("\0") + "\0";
+    let inputs = format!("{paths}{OPTIX_COMMIT}\0");
     let name = clone_entry_name();
     let commit = &RECORDED_COMMIT[..23];
-    assert_eq!(name, format!("{commit}-{}", fnv1a(paths.as_bytes())));
+    assert_eq!(name, format!("{commit}-{}", fnv1a(inputs.as_bytes())));
     let Some(hash) = name.strip_prefix(&format!("{commit}-")) else {
         panic!("{name} does not start with the first 23 digits of the recorded commit");
     };
@@ -1099,7 +1100,11 @@ fn clone_entry_name_is_a_commit_prefix_and_the_hash_of_the_required_submodules()
         .iter()
         .filter(|path| **path != "external/slang-rhi")
         .fold(String::new(), |text, path| text + path + "\0");
-    assert_ne!(hash, fnv1a(without_rhi.as_bytes()));
+    assert_ne!(
+        hash,
+        fnv1a(format!("{without_rhi}{OPTIX_COMMIT}\0").as_bytes())
+    );
+    assert_ne!(hash, fnv1a(paths.as_bytes()));
 }
 
 #[test]
@@ -1160,12 +1165,7 @@ fn crate_documentation_names_every_required_submodule() {
 
 #[test]
 fn crate_documentation_names_the_commit_of_the_optix_headers() {
-    let commit = OPTIX_GITLINK
-        .strip_prefix("160000,")
-        .and_then(|rest| rest.strip_suffix(",external/optix-dev"));
-    assert!(commit.is_some_and(|commit| {
-        include_str!("../../src/lib.rs").contains(&format!("`{commit}`"))
-    }));
+    assert!(include_str!("../../src/lib.rs").contains(&format!("`{OPTIX_COMMIT}`")));
 }
 
 #[test]

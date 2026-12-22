@@ -227,8 +227,9 @@
 //!   from one heap of 1,000,000 descriptors and does not check that the heap
 //!   is full. A program that keeps thousands of finished command buffers, or
 //!   dispatches a very large number of times in one pass, can exhaust it.
-//!   slang-rhi then writes descriptors through invalid handles and later
-//!   aborts the process. This was read in the source of slang-rhi and not
+//!   The command that needs more descriptors then fails with an error and
+//!   writes none, and slang-rhi aborts the process when it later resets that
+//!   command buffer. This was read in the source of slang-rhi and not
 //!   observed.
 //! - [`ShaderObject::offset_of`] finds only the parameters at the top level
 //!   of a shader object by name, and not a field of a structure or an element

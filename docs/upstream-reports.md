@@ -24,7 +24,7 @@ An entry holds the identifier, the upstream project, a one-line title that can s
 
 Nothing in this document is posted without the owner's explicit go-ahead in the current session, because a report speaks for the project in a public repository (Hard Rule 14 of `AGENTS.md`). When a report is posted, the status of its entry and the column "Report" of its row both record the address of the issue, and the section of its draft is removed, because the issue then holds its text.
 
-An entry stays in the list after its report is posted, and its identifier is never reused.
+An entry stays in the list after its report is posted. The entry and its row are removed when the recorded Slang no longer has the defect, and the identifier is never reused.
 
 ## 3. Entries
 
@@ -35,31 +35,26 @@ Each identifier is a row of the list that Section 2 names for the entry's upstre
 | KB-1 | Slang, `shader-slang/slang` | A C++ exception escapes `findAndCheckEntryPoint` and `getLayout` for a type nested past the limit of 128 levels | Reported, <https://github.com/shader-slang/slang/issues/14448> |
 | KB-2 | Slang, `shader-slang/slang` | Reflection functions let a C++ exception escape when a length comes from a generic value parameter | Draft not written. It has the same kind of cause as KB-1, so the owner may prefer to add it to issue 14448 instead of a new issue |
 | KB-3 | Slang, `shader-slang/slang` | `spReflection_FindTypeByName` crashes the process for some malformed or deeply nested type names | Draft not written |
-| KB-4 | Slang, `shader-slang/slang` | `getEntryPointCode` reads and writes out of bounds for an entry point index past the end | Draft not written |
 | KB-5 | Slang, `shader-slang/slang` | A static Slang without `slang-glslang` reports the missing library only in the diagnostics of a successful generation of SPIR-V | Owner to decide. The row records this as a behaviour of Slang rather than a defect, so it may not be worth an issue. Draft not written |
 | KB-6 | Slang, `shader-slang/slang` | `spReflectionType_GetElementCount` returns 0 instead of `SLANG_UNBOUNDED_SIZE` for an array without a length | Draft not written |
 | KB-7 | Slang, `shader-slang/slang` | `spReflection_getGlobalConstantBufferBinding` returns 0 on SPIR-V when the global constant buffer is at another binding | Draft written in Section 4, not posted |
-| KB-8 | Slang, `shader-slang/slang` | The CUDA code of a global `uniform` reads it with `__ldg` from an immediate address, so `ptxas` and the driver reject the PTX | Draft not written. The defect is reproduced with `slangc` of the Vulkan SDK 1.4.363.1 and through slang-rhi on CUDA |
 | KB-9 | Slang, `shader-slang/slang` | `bwd_diff` gives a wrong derivative without a diagnostic for a function with a `return` inside a `while` loop | Draft not written. The defect is reproduced on Vulkan, CUDA, and the CPU |
 | NKB-1 | wgpu, `gfx-rs/wgpu` | A compute shader from Slang's SPIR-V with a `continue` in a `for` loop passes naga and never finishes | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` and reduced before a report. Draft not written |
 | NKB-2 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of a backward derivative with a loop with "Expression can't be introduced - it's already in scope" | Owner to decide, for the same reason as NKB-1. Draft not written |
 | RKB-1 | slang-rhi, `shader-slang/slang-rhi` | The range check of `readBuffer` can overflow, so a range past the end of a buffer passes it | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-2 | slang-rhi, `shader-slang/slang-rhi` | `createComputePipeline` and `createRenderPipeline` fail on D3D12 with `SLANG_FAIL` and no diagnostics for a program with a `ConstantBuffer` and a global uniform | Draft not written. Before a draft, the failing `HRESULT` of the creation of the D3D12 pipeline and the message of the D3D12 debug layer have to be captured on Windows, because the row records neither. One report covers both kinds of pipeline, which share the root signature of the program |
-| RKB-3 | slang-rhi, `shader-slang/slang-rhi` | An exhausted GPU descriptor heap on D3D12 gives out null descriptor handles and then aborts the process in an assertion | Draft not written. The defect was read in the source and is not reproduced yet |
+| RKB-3 | slang-rhi, `shader-slang/slang-rhi` | An exhausted GPU descriptor heap on D3D12 leaves an empty chunk in the arena of a command buffer, whose reset then aborts the process in an assertion | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-4 | slang-rhi, `shader-slang/slang-rhi` | `readBuffer` on D3D12 ignores `offset` for a buffer in `ReadBack` memory | Owner to decide. The defect was read in the source and is not reproduced, and `slang-rhi` cannot reach it, so the owner decides whether it is worth an issue |
 | RKB-5 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, an array of `ConstantBuffer` parameters is bound as if it had one element | Draft not written. The defect is reproduced on Vulkan, and the row records the message of the Khronos validation layer |
-| RKB-6 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, a dispatch of a kernel with a `[vk::push_constant]` buffer aborts the process with "Unsupported binding type: 14" | Draft not written. The defect is reproduced on Vulkan |
 | RKB-7 | slang-rhi, `shader-slang/slang-rhi` | `getFormatSupport` on D3D12 reports the support of the shader resource format, so `D32Float` lacks `DepthStencil` | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-8 | slang-rhi, `shader-slang/slang-rhi` | `getFormatSupport` on Vulkan takes `CopySource` and `CopyDestination` from the features of linear tiling, while textures use optimal tiling | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-9 | slang-rhi, `shader-slang/slang-rhi` | The Vulkan backend always enables depth clamping, which needs the feature `depthClamp`, and ignores `depthClipEnable`, so a primitive outside the depth range is clamped on Vulkan and clipped on D3D12 | Draft not written. The difference between the backends is observed on Vulkan and D3D12, and the missing check of the feature was read in the source |
 | RKB-10 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, `translateShaderStage` maps the hull stage to the tessellation evaluation stage and the domain stage to the tessellation control stage | Draft not written. The defect is reproduced on Vulkan, and the row records the message of the Khronos validation layer. RKB-10 to RKB-12 together keep tessellation from working in slang-rhi, so the owner may prefer one issue for all three |
 | RKB-11 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, a render pipeline never gets `pTessellationState`, and `RenderPipelineDesc` has no field for the number of control points of a patch | Draft not written. The defect is reproduced on Vulkan, and the row records the message of the Khronos validation layer |
 | RKB-12 | slang-rhi, `shader-slang/slang-rhi` | On D3D12, `translatePrimitiveTopology` has no case for `PatchList` and returns `D3D_PRIMITIVE_TOPOLOGY_UNDEFINED` | Draft not written. The defect was read in the source and is not reproduced yet |
-| RKB-13 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, a build of indexed triangles takes `max(vertexCount, indexCount) / 3` triangles, so a vertex count above the index count reads past the index buffer | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-14 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, the barrier before a build covers its scratch buffer only for the shader stages, so two builds in one command buffer that share a scratch buffer are not ordered | Draft not written |
 | RKB-15 | slang-rhi, `shader-slang/slang-rhi` | On CUDA and the CPU, a compute entry point named `main` is not found, because Slang renames it to `main_0` and slang-rhi looks it up by its original name | Draft not written. The defect is reproduced on CUDA and on the CPU, and the source location on the CPU was read |
-| RKB-16 | slang-rhi, `shader-slang/slang-rhi` | On OptiX, a callable program group fails, because slang-rhi names it with the prefix `__callable__` while OptiX requires `__direct_callable__`, the name that Slang emits | Draft not written. The defect is reproduced on an NVIDIA RTX 4070 |
-| RKB-17 | slang-rhi, `shader-slang/slang-rhi` | The CPU backend reports every field of `DeviceLimits` as 0 | Owner to decide. The CPU backend may report 0 on purpose for limits that a host does not have, which the source does not say, so the owner decides whether it is a defect worth an issue |
+| RKB-17 | slang-rhi, `shader-slang/slang-rhi` | The CPU backend reports every field of `DeviceLimits` as 0 except the largest counts of thread groups of a dispatch | Owner to decide. The CPU backend may report 0 on purpose for limits that a host does not have, which the source does not say, so the owner decides whether it is a defect worth an issue |
 | REQ-1 | Slang, `shader-slang/slang` | Update the submodule `external/metal-cpp` to the metal-cpp for macOS 15.2 that slang-rhi pins, so that slang-rhi builds its Metal backend from the Slang tree | Draft not written. Its record is Section 7.4 of `docs/design/slang-rhi-sys.md` |
 | REQ-2 | slang-rhi, `shader-slang/slang-rhi` | Report the limits of ray tracing in `DeviceLimits`: the maximum recursion depth, the maximum count of rays in one dispatch, the alignment of a scratch buffer, and the maximum sizes of a ray payload and of hit attributes | Draft not written. Its record is Section 3 of `docs/design/slang-rhi.md`, and RHI-38 and RHI-40 of that design state what the crate does without the limits |
 
@@ -91,7 +86,7 @@ Before posting, the owner or an agent with the owner's go-ahead checks that Sect
 
 ### 4.3. Version and Platform
 
-The Slang version is `2026.17-25-gc7954ebd1`, the Slang of the Vulkan SDK 1.4.363.1, used as the shared library of that SDK. The platform is x86_64 Linux. The record names no other platform.
+The Slang version is `2026.23.1`, the Slang of the Vulkan SDK 1.4.370.0, used as the shared library of that SDK. The platform is x86_64 Linux. The record names no other platform.
 
 ### 4.4. Shader
 
@@ -131,4 +126,4 @@ For a program without global uniform data, `getGlobalConstantBufferBinding()` al
 
 ### 4.8. Suspected Cause
 
-`spReflection_getGlobalConstantBufferBinding` looks for the resource kind `ConstantBuffer` and returns 0 when it finds none, in `source/slang/slang-reflection-api.cpp`, lines 5514 to 5523. For a Vulkan target, the allocation of the binding records the kind `DescriptorTableSlot` instead, in `source/slang/slang-parameter-binding.cpp`, lines 3271 to 3292. The line numbers are those of the commit `c7954ebd1`.
+`spReflection_getGlobalConstantBufferBinding` looks for the resource kind `ConstantBuffer` and returns 0 when it finds none, in `source/slang/slang-reflection-api.cpp`, lines 5544 to 5553. For a Vulkan target, the allocation of the binding records the kind `DescriptorTableSlot` instead, in `source/slang/layout-and-binding/slang-parameter-binding.cpp`, lines 3271 to 3292. The line numbers are those of the commit `2cce5d213`.

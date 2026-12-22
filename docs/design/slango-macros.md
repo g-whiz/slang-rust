@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-29 |
+| Date | 2026-12-22 |
 | Applies to | `crates/slango-macros`, `crates/slango-codegen`, and the hidden module `__private` of `crates/slango` |
 
 ## Abstract
@@ -90,7 +90,7 @@ vulkano-shaders 0.35.0 generates `#[repr(C)]` structs with padding and load func
 
 ### 3.3. Loading the Macro Library
 
-The macro library links `libslang-compiler.so.0.2026.17` dynamically and has no rpath of its own (run). Without `$VULKAN_SDK/lib` on the library path of rustc, `cargo build`, `cargo check`, and `cargo doc` all fail with `error[E0463]: can't find crate for 'slango_macros'`, and nothing names the missing library (run). A doctest goes through rustdoc, which loads the macro the same way (inferred).
+The macro library links `libslang-compiler.so.0.2026.23.1` dynamically and has no rpath of its own (run). Without `$VULKAN_SDK/lib` on the library path of rustc, `cargo build`, `cargo check`, and `cargo doc` all fail with `error[E0463]: can't find crate for 'slango_macros'`, and nothing names the missing library (run). A doctest goes through rustdoc, which loads the macro the same way (inferred).
 
 With `cargo::rustc-link-arg=-Wl,-rpath,$VULKAN_SDK/lib` printed by the build script of the macro crate, the library gets that directory as its `RUNPATH`, and all three commands pass with `LD_LIBRARY_PATH` unset (run). A link argument of `slang-compiler-sys` would not reach the macro, because `rustc-link-arg` applies only to the targets of the package that prints it (read, the Cargo reference). Cargo removes library paths outside `target/` from every process it starts (read, the Cargo reference).
 
@@ -110,7 +110,7 @@ An expansion that emits `const _: &[u8] = include_bytes!("<absolute path>");` fo
 
 ### 3.5. Embedding and Loading
 
-A load from an embedded, encoded snapshot takes about a millisecond, while a load that compiles embedded source takes about 150 ms (run). The program still has `libslang-compiler.so.0.2026.17` as a needed library in both cases, and fails to start without the library path, because `slango` depends on `slang-compiler` unconditionally (run).
+A load from an embedded, encoded snapshot takes about a millisecond, while a load that compiles embedded source takes about 150 ms (run). The program still has `libslang-compiler.so.0.2026.23.1` as a needed library in both cases, and fails to start without the library path, because `slango` depends on `slang-compiler` unconditionally (run).
 
 An embedded source that imports another file fails with `cannot open file 'common.slang'`, because `load_module_from_source` sets no search path (run). The precompiled snapshot resolves the import at build time (run).
 

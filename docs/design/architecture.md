@@ -59,7 +59,7 @@ It also uses the terms that Section 2.2 of `docs/rust-coding-standards.md` defin
 - best effort: The support that the crates give a Slang version other than the recorded Slang: a build may work, but nothing tests it, and the crate documentation states it as unsupported (Section 5.3).
 - broadcasting: Calling a function written for single values over arrays of values, where an argument with fewer dimensions is repeated across the others, as in NumPy.
 - buffer: A block of GPU memory that holds data for a shader.
-- build tag: The version string of one Slang build, such as `2026.17-25-gc7954ebd1`, which is the output of `git describe` on the Slang commit: the nearest tag, the number of commits after it, and `g` followed by the abbreviated commit hash.
+- build tag: The version string of one Slang build, such as `2026.17-25-gc7954ebd1`, which is the output of `git describe` on the Slang commit: the nearest tag, the number of commits after it, and `g` followed by the abbreviated commit hash. The build tag of a tagged release, such as `2026.23.1`, has neither the number nor the hash.
 - build information: The constant of `slang-compiler-sys` that records the build tag of the Slang that a build generated its bindings from and links, and whether it links it dynamically or statically (Section 6.1).
 - CMake: A build system generator for C and C++ projects. Slang builds with it.
 - COM-style interface: An interface in the sense of Section 2.2 of the coding standard. COM is a binary convention for objects in which every object counts its references through `AddRef` and `Release`, and a caller selects one of the object's interfaces through `QueryInterface` with a UUID.
@@ -244,7 +244,7 @@ Slang is obtained in exactly one of two ways: the dynamic route by default, and 
 | Route | Selected by | Slang comes from | Linking | The user needs |
 | --- | --- | --- | --- | --- |
 | Dynamic | Default | An installed LunarG Vulkan SDK at `VULKAN_SDK` | Dynamic | libclang and a Vulkan SDK at build time, and the Slang shared library on the library path at run time |
-| Vendored | The Cargo feature `vendored` | The source tree that `slang-src` obtains, which is always a shallow clone of the recorded commit | Static | libclang, git, CMake, Ninja, a C++ compiler, network access for the first build in a target directory, Python 3 when the build includes slang-glslang, and the development headers of Xlib when the build includes slang-rhi on Linux (Section 7.1 of `docs/design/slang-rhi-sys.md`). No Slang library at run time |
+| Vendored | The Cargo feature `vendored` | The source tree that `slang-src` obtains, which is always a shallow clone of the recorded commit | Static | libclang, git, CMake, Ninja, a C++ compiler, network access for the first build in a target directory, and Python 3 when the build includes slang-glslang. No Slang library at run time |
 
 No environment variable selects a route. Every crate between a user and `slang-compiler-sys` forwards the feature under the same name (Section 19.1). On both routes, the build script generates the bindings from the headers of the Slang that it links (Section 6). SCS-50 of `docs/design/slang-compiler-sys.md` decides the selection and gives the reasons.
 
@@ -300,7 +300,7 @@ docs.rs is not supported, so no build has to work without Slang. CI builds the d
 
 The workspace targets the Slang that ships in the latest stable LunarG Vulkan SDK. Section 14.5 gives the reason for this target.
 
-The recorded Slang is the Slang of Vulkan SDK 1.4.363.1, whose `slangc -version` prints `2026.17-25-gc7954ebd1`, which is 25 commits past the tag `v2026.17`. The recorded commit is therefore a commit, not a Slang tag, and `slang-src` records it with its build tag (Section 7.1 of `docs/design/slang-src.md`).
+The recorded Slang is the Slang of Vulkan SDK 1.4.370.0, whose `slangc -version` prints `2026.23.1`, the tagged release `v2026.23.1`. The Slang of an SDK can also lie past a tag, so `slang-src` records the full commit with its build tag (Section 7.1 of `docs/design/slang-src.md`).
 
 This command prints the Slang version of the installed SDK:
 
@@ -334,7 +334,7 @@ Another Slang version, from another SDK or from a fork of `slang-src` that the u
 
 `slang-compiler-sys` contains the build script of Section 4, which generates the bindings into `OUT_DIR` in every build, the inclusion of those bindings, the build information, and its crate-level documentation, with no other hand-written API, as FFI-1 of the coding standard requires. No generated code is in the repository or the published package. Its manifest declares `links = "slang-compiler"` and the one feature `vendored`, and its build script emits every link directive (FFI-2).
 
-The build information `BUILD_INFO` records the build tag of the Slang of the build, its full commit on the vendored route, its linkage, and a full version whose build metadata names both, such as `0.1.0-alpha.1+slang.2026.17.0.25.gc7954ebd1.vendored` (SCS-53 of `docs/design/slang-compiler-sys.md`). The build script also exports the include directory, the library directory, the linkage, and the build tag as `links` metadata, which a later `-sys` crate that builds against the same Slang reads (SCS-54).
+The build information `BUILD_INFO` records the build tag of the Slang of the build, its full commit on the vendored route, its linkage, and a full version whose build metadata names the Slang version and the route, such as `0.2.0-alpha.2+slang.2026.23.1.0.vendored` (SCS-53 of `docs/design/slang-compiler-sys.md`). The build script also exports the include directory, the library directory, the linkage, and the build tag as `links` metadata, which a later `-sys` crate that builds against the same Slang reads (SCS-54).
 
 The generated code consists of these items:
 
@@ -956,13 +956,13 @@ Several milestones replace requirements of this document that the code satisfies
     - On PTX and host-callable, the walk of `slango` takes every binding as used (SLO-61 of that design), and a `bool` of one byte is supported (SLO-62).
     - The instance record follows the device type, and a CUDA device waits for the builds before it reads their handles (RHI-47 of `docs/design/slang-rhi.md`).
     - CI builds the three features on Linux and Windows and runs the tests of the CPU device there (TOOL-60 of `docs/design/tooling.md`).
-    - The defects that the probe met are recorded and not guarded against, under Hard Rule 14 of `AGENTS.md`: KB-8 of `docs/design/slang-compiler.md` and RKB-15 to RKB-17 of `docs/design/slang-rhi.md`, each with its entry in `docs/upstream-reports.md`.
+    - The defects that the probe met are recorded and not guarded against, under Hard Rule 14 of `AGENTS.md`. Those that the recorded Slang still has are RKB-15 and RKB-17 of `docs/design/slang-rhi.md`, each with its entry in `docs/upstream-reports.md`.
 - Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
-  1. The twelfth required submodule `external/optix-dev` of `slang-src` and its clone entry `c7954ebd1f1984ad2bfde15-70906f6fa2790ba0` (Section 3.4 of `docs/design/slang-src.md`).
+  1. The twelfth required submodule `external/optix-dev` of `slang-src` and its new clone entry (Section 3.4 of `docs/design/slang-src.md`).
   2. `TargetFormat::Ptx`, `TargetFormat::HostCallable`, and `CompilerOptions::downstream_args` of `slang-compiler` (SLC-42 and SLC-43 of `docs/design/slang-compiler.md`), which are additive.
   3. The features of `slang-rhi-sys` with the options of its wrapper project, its entry key, and its crate documentation (RSYS-20 to RSYS-22 of `docs/design/slang-rhi-sys.md`), and the commands of TOOL-60 for `slang-rhi-sys` and `slang-rhi`. These commands pass the features in the form `slang-rhi-sys/<feature>`, because `slang-rhi` has no features before step 4. Its CI run on Windows confirmed the former assumption RSA-10 of `docs/design/slang-rhi-sys.md` (Section 7.3 of that design).
   4. The device types of `slang-rhi` without the instance record of OptiX: the features, the targets of the sessions, the option of the OptiX headers, the reading of a limit of 0, and the refusals (RHI-42 to RHI-46 of `docs/design/slang-rhi.md`), with the tests of the CPU device and of the compute path of the CUDA device, the helper of RHI-48, and the override of TOOL-61. The step reports the three features of RHI-31 as false on CUDA, even with `optix`, because without the record of RHI-47 a build of instances on OptiX reads records of the wrong size. The step switches the commands of TOOL-60 to the form `slang-rhi/<feature>` and makes `test-rhi` set `SLANG_RUST_OPTIX_INCLUDE_DIR`.
-  5. Ray tracing on OptiX in `slang-rhi`: the instance record of OptiX and the wait before the handles (RHI-47 of that design), the report of the features of RHI-31 on CUDA with `optix` that RHI-46 states, the crate documentation of the wait and of the differences of Section 11.6.5 of that design with RKB-16, and the tests of OptiX.
+  5. Ray tracing on OptiX in `slang-rhi`: the instance record of OptiX and the wait before the handles (RHI-47 of that design), the report of the features of RHI-31 on CUDA with `optix` that RHI-46 states, the crate documentation of the wait and of the differences of Section 11.6.5 of that design, and the tests of OptiX.
   6. The device types of `slango`: the features, `DeviceType`, the refusals, the walk on PTX and host-callable, the `bool` of one byte, and the tests (SLO-58 to SLO-63 of `docs/design/slango.md`), with the commands of TOOL-60 for `slango` and the change of TOOL-48.
   7. The crate documentation of `slang-rhi-sys`, `slang-rhi`, and `slango`, the crate READMEs, the root `README.md`, and the documents that the exit criteria name, which close the milestone.
 

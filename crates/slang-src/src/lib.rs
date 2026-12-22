@@ -149,12 +149,13 @@
 //!   `src/<commit>-<submodules>/tree` of the shared folder, in which
 //!   `<commit>` is the first 23 digits of the commit hash and `<submodules>`
 //!   is the 16 lowercase hexadecimal digits of the 64-bit FNV-1a hash of the
-//!   paths of the required submodules below, each followed by a NUL byte, in
-//!   the order of the list. The name has 40 characters, as many as a full
-//!   commit hash, because every path in the tree grows with it and Windows
-//!   limits a path to 260 characters. The build checks the full commit of the
-//!   tree, not the name. A change of the list makes a new clone next to the
-//!   old one, and a clone entry of an earlier version of this crate, such as
+//!   paths of the required submodules below, in the order of the list, and
+//!   then the commit of `external/optix-dev` below, each followed by a NUL
+//!   byte. The name has 40 characters, as many as a full commit hash, because
+//!   every path in the tree grows with it and Windows limits a path to 260
+//!   characters. The build checks the full commit of the tree, not the name. A
+//!   change of the list or of the commit of `external/optix-dev` makes a new
+//!   clone next to the old one, and a clone entry of an earlier version of this crate, such as
 //!   `src/<full commit hash>`, stays unused. Every build in the target directory reads the same tree, so
 //!   a dependent treats it as read-only. A build that writes into its source
 //!   tree, as the build of Slang does, runs on a copy of the tree, and any
@@ -196,8 +197,8 @@
 //! For `external/optix-dev`, it fetches the commit of the OptiX 9.0 headers
 //! instead, by its full hash.
 //! It fetches no tags and no history. git verifies the object ID of every
-//! object that it receives, so the commit hash identifies the content of the
-//! whole tree.
+//! object that it receives, so the recorded commit and the commit of
+//! `external/optix-dev` together identify the content of the whole tree.
 //!
 //! Every git command that reaches the network runs with these git settings,
 //! so that only HTTPS can carry the clone, git never asks for credentials, and
