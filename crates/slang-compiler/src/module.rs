@@ -4,8 +4,8 @@ use std::path::Path;
 use std::ptr::{self, NonNull};
 
 use slang_compiler_sys::{
-    IEntryPoint, IModule, ISession, ISlangBlob, SlangInt32, SlangReflectionFunction,
-    slang_createBlob,
+    IEntryPoint, IModule, ISession, ISlangBlob, SlangInt32, SlangReflectionDecl,
+    SlangReflectionFunction, slang_createBlob,
 };
 
 use crate::blob::{self, Blob};
@@ -16,7 +16,7 @@ use crate::guard;
 use crate::mapping;
 use crate::options::CompilerOptions;
 use crate::owned::Owned;
-use crate::reflection::{Function, ProgramLayout};
+use crate::reflection::{Decl, Function, ProgramLayout};
 use crate::session::{Session, TargetIndex};
 use crate::strings::{borrowed_str, c_string, path_c_string};
 
@@ -793,6 +793,37 @@ impl Module {
                 back: count,
             })
         })
+    }
+
+    /// Returns the declaration of the module, which holds every declaration
+    /// of its file and of the files that it includes with `__include`, or
+    /// `None` when Slang returns none.
+    ///
+    /// The declaration borrows the module, so it cannot outlive it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Decl`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    #[must_use]
+    pub fn module_reflection(&self) -> Option<Decl<'_>> {
+        let raw = guard::call("Module::module_reflection", || {
+            // SAFETY: as in `name`.
+            unsafe {
+                guard::abort_on_exception("IModule::getModuleReflection", || {
+                    IModule::getModuleReflection(self.raw.as_ptr())
+                })
+            }
+        });
+        // SAFETY: `getModuleReflection` returns a pointer that is not counted
+        // to the declaration of the module, which lives in the syntax trees
+        // that the session keeps, and `self` holds the session for the borrow.
+        unsafe { Decl::from_output(raw.cast::<SlangReflectionDecl>(), &self.session) }
     }
 
     /// Returns the module in Slang's intermediate representation (IR), its
@@ -1681,6 +1712,7 @@ impl FusedIterator for DependencyFilePaths<'_> {}
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::path::Path;
 
@@ -2175,6 +2207,43 @@ mod tests {
         .expect_err("a reentrant call panics");
         assert!(
             panic_message(&*panic).starts_with("reentrant call: EntryPoint::function"),
+            "{}",
+            panic_message(&*panic)
+        );
+    }
+
+    #[test]
+    fn module_reflection_is_none_for_null_and_compares_by_the_declaration() {
+        let log = Log::new();
+        let global = fake::global_session(&log);
+        let session = fake::session(&global, 1);
+        let module = load(&session);
+        let other = session
+            .load_module_from_source("other", "other.slang", SOURCE)
+            .expect("the fake loads the module")
+            .into_value();
+        assert!(module.module_reflection().is_none());
+        // SAFETY: `session` keeps the fake session alive while the script
+        // is used.
+        unsafe { FakeSession::script(session.as_raw()) }
+            .declaration
+            .set(true);
+        let clone = module.clone();
+        let declarations = [&module, &clone, &other].map(|module| {
+            module
+                .module_reflection()
+                .expect("the fake returns a declaration")
+        });
+        assert_eq!(declarations[0], declarations[1]);
+        assert_ne!(declarations[0], declarations[2]);
+        assert_eq!(HashSet::from(declarations).len(), 2);
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            let _raised = guard::raise();
+            let _declaration = module.module_reflection();
+        }))
+        .expect_err("a reentrant call panics");
+        assert!(
+            panic_message(&*panic).starts_with("reentrant call: Module::module_reflection"),
             "{}",
             panic_message(&*panic)
         );

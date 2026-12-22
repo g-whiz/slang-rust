@@ -569,9 +569,10 @@ impl ModifierId {
     }
 }
 
-/// The kind of the declaration inside a generic, such as a function or a
-/// structure, which [`Generic::inner_kind`](super::Generic::inner_kind)
-/// returns.
+/// The kind of a declaration, such as a function or a structure, which
+/// [`Decl::kind`](super::Decl::kind) returns, and
+/// [`Generic::inner_kind`](super::Generic::inner_kind) for the declaration
+/// inside a generic.
 ///
 /// Slang calls it `SlangDeclKind`. The enumeration is non-exhaustive, so a
 /// later version can add kinds, and a `match` on it needs a wildcard arm.
@@ -582,7 +583,8 @@ impl ModifierId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DeclKind {
-    /// A declaration that reflection does not describe, as Slang's
+    /// A declaration that reflection does not describe, such as an
+    /// `extension` or an `interface`, as Slang's
     /// `SLANG_DECL_KIND_UNSUPPORTED_FOR_REFLECTION`.
     Unsupported,
     /// A structure, as Slang's `SLANG_DECL_KIND_STRUCT`.

@@ -509,10 +509,17 @@ Slang and the generated module:
 - `import` does not reach a function of a module that the imported module imports itself, which gives `error[E30015]`. It reaches what the imported file includes with `__include`.
 - The import works beside entry points in the user's module, and with functions in a namespace and static methods. A function that reads global parameters of its module works, and the walk reports them under their own names. A global of the user's module with the name of a generated one gives `ambiguous reference`.
 - A method that is not static fails to compile in a generated kernel, although reflection finds it.
-- The name of the imported module is taken literally: a backslash needs no escape, and an escaped one names another module.
+- The name of the imported module is taken literally: a backslash needs no escape, and an escaped one names another module. A backslash at the end is the exception, because Slang reads `\"` as an escaped quote when it looks for the end of the string, so no import can write such a name.
 - A session returns the loaded module for the same name and source. The same name with another source gives `error[E38202]`, and another name with the same path fails an assertion of Slang.
-- Reflection gives the name, the types, the modifiers `in`, `out`, `inout`, and `no_diff`, and the modifier `Differentiable` of a function. It does not show `__ref` and `__constref`, a default value, a `no_diff` on the return value, the access, or that a function has a forward derivative only. A generic function must be specialized before its parameter types are known.
+- Reflection gives the name, the types, the modifiers `in`, `out`, `inout`, and `no_diff`, and the modifier `Differentiable` of a function. It reports `inout` as the modifier `InOut`, and `in out`, which means the same, as the two modifiers `In` and `Out`.
+- Reflection does not show `__ref` and `__constref`, a default value, a `no_diff` on the return value, the access, or that a function has a forward derivative only. A generic function must be specialized before its parameter types are known.
 - The functions of Slang's core module, such as `step`, `lerp`, and `sign`, count as overloads of a user's function of the same name, and a generated kernel calls the user's function. The declarations of reflection show which module declares each candidate (Section 3.9 of `docs/design/slang-compiler.md`).
+- The declaration directly around a function has the kind `Module` or `Namespace` for a free function and `Struct` for a member of a structure. It has the kind `Unsupported` for a member of an `extension`, an `interface`, or a class, and for a free function directly in an included file.
+- A lookup finds a member of a type only through the name of the type, such as `Shape::area`, and a free function directly in an included file by one identifier, so the name tells the cases of `Unsupported` apart. Tests confirm this for structures, nested structures, interfaces, and extensions of a structure and of an enumeration, in the module, in a namespace, and in an included file. Classes were only probed.
+- A declaration without a body and the definition of the same function are two candidates.
+- Reflection gives an array parameter without a length, such as `float x[]`, the length 0.
+- A function marked only `[numthreads]` is among the entry points of its module.
+- The global parameters of a program include those of the modules that it imports, and a `cbuffer` appears under its own name.
 - Every layout of the shape and stride data in uniform memory works.
 - The GLSL route works with the slang-glslang of the Vulkan SDK and in a build with the feature `vendored`, where Slang reaches it through the loader of `slang-glslang-sys`.
 
@@ -1122,7 +1129,7 @@ The callers in the workspace change in these ways:
 
 ### 6.1. One Backend for Each Build
 
-SLO-34. `slango` MUST hold the objects and calls of each backend in one private backend module, compiled only under the `cfg` of its feature, and MUST compile the shared modules in every build. Each public type that holds a GPU object, which are `Device`, `Module`, `Kernel`, `Buffer<T>`, `Texture`, `Sampler`, and `RenderPipeline`, MUST hold the objects of the build's backend through a crate-private type of that backend module with the same name in each module, where that backend keeps objects for the type. The public `Module` holds a `backend::Module` in both builds, so that its field needs no `cfg`: on the backend `wgpu` it is a unit struct, because a module there keeps only shared records, and on the backend `rhi` it keeps the Slang session of its load. `slango` MUST NOT add a public trait or a private enumeration over the backends. `Call` and `Draw` MUST keep the arguments that a caller gives them in the backend-neutral form of Section 9.1 and pass them to the backend only when they submit.
+SLO-34. `slango` MUST hold the objects and calls of each backend in one private backend module, compiled only under the `cfg` of its feature, and MUST compile the shared modules in every build. Each public type that holds a GPU object, which are `Device`, `Module`, `Kernel`, `Buffer<T>`, `Texture`, `Sampler`, and `RenderPipeline`, MUST hold the objects of the build's backend through a crate-private type of that backend module with the same name in each module, where that backend keeps objects for the type. The public `Module` holds a `backend::Module` in both builds, so that its field needs no `cfg`: on the backend `wgpu` it keeps the source of the module and the Slang module that the first lookup of a function compiles from it (SLO-66), and on the backend `rhi` it keeps the Slang session and the Slang module of its load. On both, it also keeps the program that the first lookup links from the Slang module. `slango` MUST NOT add a public trait or a private enumeration over the backends. `Call` and `Draw` MUST keep the arguments that a caller gives them in the backend-neutral form of Section 9.1 and pass them to the backend only when they submit.
 
 A build has exactly one backend (SLO-29), so nothing chooses between backends while the program runs, and neither a trait nor an enumeration has a second case to serve. The public API stays one set of concrete types, so a program written for one backend compiles on the other, apart from the module `slango::wgpu`.
 
@@ -1138,6 +1145,7 @@ The crate root declares the backend module of the enabled feature under one name
 | Checks of a call and a draw | Every check of SLO-14, SLO-26, and SLO-44, before any work of the backend | The workgroup and buffer limits of wgpu | The thread group and buffer limits of `slang-rhi` |
 | Encoding, `encoding` | The encoded snapshot of `slango-macros`, version 3 (Section 7.1) | Decodes it for `load_embedded` | Does not read it (Section 7.6), so the decoder is dead code in this build, which an `expect(dead_code)` on the module at the crate root records |
 | Hidden module, `__private` | `precompile_file`, the interface description, `StructElement` with `StructField`, `EmbeddedSource`, and the helper macros of SLM-25 of `docs/design/slango-macros.md` | `Embedded` holds the encoded snapshot, and `load_embedded` decodes and loads it | `Embedded` holds the embedded sources, and `load_embedded` compiles them (SLM-24 of `docs/design/slango-macros.md`) |
+| Functions, `function` | `Module::function`, its checks, and the signature that it reads by reflection (SLO-67) | Compiles the kept source at the first lookup, and keeps the module and its linked program (SLO-66) | Gives the module of the load, and keeps its linked program |
 | Errors, `error` | `Error` and `ErrorKind` (Section 10) | Maps the errors of wgpu | Maps the errors of `slang-rhi` (SLO-42) |
 
 Each public type holds these objects of the build's backend:
@@ -1145,7 +1153,7 @@ Each public type holds these objects of the build's backend:
 | Type | Backend `wgpu` | Backend `rhi` |
 | --- | --- | --- |
 | `Device` | `wgpu::Device` and `wgpu::Queue` | `slang_rhi::Device`, its `slang_rhi::Queue`, the `slang_compiler::GlobalSession` of SLO-37, and the buffer of 16 zero bytes of Section 7.7, which the first draw that needs it creates, together in one `Rc` that the clones of the device share |
-| `Module` | The kernels and the render records of the snapshot, and the unit struct `backend::Module` | The kernels, the render records, and a `backend::Module` that keeps the `slang_rhi::CompileSession` of its load, the `slang_compiler::Module` of that session, and a render entry point for each usable vertex and fragment record, with its name, stage, `slang_compiler::EntryPoint`, places, and semantics (SLO-37) |
+| `Module` | The kernels and the render records of the snapshot, and a `backend::Module` that keeps the source, unless the module was embedded, the `slang_compiler::Module` that the first lookup of a function compiles from it, and the `slang_compiler::LinkedProgram` that this lookup links, all shared by the clones of the module (SLO-66) | The kernels, the render records, and a `backend::Module` that keeps the name of the load, its `slang_rhi::CompileSession`, the `slang_compiler::Module` of that session, the `slang_compiler::LinkedProgram` that the first lookup of a function links from it (SLO-66), and a render entry point for each usable vertex and fragment record, with its name, stage, `slang_compiler::EntryPoint`, places, and semantics (SLO-37) |
 | `Kernel` | Its layout snapshot, bind group layouts, and compute pipeline | Its layout snapshot and its `slang_rhi::ComputePipeline` |
 | `Buffer<T>` | `wgpu::Buffer` | `slang_rhi::Buffer`, or none for a buffer of length zero (SLO-40) |
 | `Texture` | `wgpu::Texture` and its view | A `slang_rhi::Texture`, whose default view slang-rhi keeps (Section 8.3) |
@@ -1159,7 +1167,7 @@ The shared modules call each backend type only through these functions, which bo
 | Backend type | What the shared modules call |
 | --- | --- |
 | `backend::Device` | `new` with the `DeviceOptions`, `adapter_name`, `max_buffer_size`, `max_texture_dimension`, `max_workgroups`, which returns the limit of each axis, `check_rendering` and `check_textures`, which fail with the refusals of SLO-60 on the backend `rhi` and succeed on the backend `wgpu`, and `clone` |
-| `backend::Module` | `load` with the source of a module and `load_embedded` with the `Embedded` of the backend (SLM-24 of `docs/design/slango-macros.md`), which both return the kernels and the render records of the load (Section 7.6), and `clone`. The backend `wgpu` keeps its `load_compiled`, which loads a decoded snapshot, private |
+| `backend::Module` | `load` with the source of a module and `load_embedded` with the `Embedded` of the backend (SLM-24 of `docs/design/slango-macros.md`), which both return the kernels and the render records of the load (Section 7.6), `functions`, which returns the name of the module and the compiled module for a lookup (Section 7.10), and `clone`. The backend `wgpu` keeps its `load_compiled`, which loads a decoded snapshot, private |
 | `backend::Kernel` | `dispatch` with the device, the layout snapshot of the kernel, the plan of the call, the arguments, and the workgroup counts, and `clone` |
 | `backend::Buffer` | `from_elements`, `zeroed` with the size and the element size, `read_bytes`, and `clone` |
 | `backend::Texture` | `from_pixels`, `zeroed`, `read_pixels` with the device and the size, which returns the pixels without the padding of the rows, `can_copy_from`, `is_sampleable`, and `is_attachable` |
@@ -1650,7 +1658,11 @@ A generated kernel is a second Slang module that imports the user's module, so b
 
 SLO-66. On the backend `wgpu`, a `Module` MUST keep its source text, name, path, and search path, and MUST create the global session and the session of its functions only at the first `Module::function`. A module whose functions nobody asks for then loads as Section 7.1 states, at the same cost, and keeps no Slang object.
 
-That first lookup loads the user's module again from the kept text, with the settings of Section 7.1. The first `backward` creates a second session from the same global session, with the option of SLO-65, and loads the module there once more.
+The load makes the kept path and search path absolute, so that a later change of the working directory does not change the files that the lookup reads. When either cannot be made absolute or is not UTF-8, such as when the working directory cannot be read, both stay as the load got them.
+
+On the backend `wgpu`, the first lookup loads the user's module again from the kept text, with the settings of Section 7.1. On both backends, the first lookup that passes the checks of both names in SLO-67 links the module, and every later lookup reuses that program. A load or a link that fails is not kept, so the next lookup tries again.
+
+The first `backward` creates a second session from the same global session, with the option of SLO-65, and loads the module there once more.
 
 Slang reads the imported files again at each of the two loads. A file that changed in between gives functions of its new text, or fails the lookup or the first `backward` with `Compile`. The documentation of `Module::function` and of `backward` states this.
 
@@ -1661,9 +1673,28 @@ On the backend `rhi`, a `Module` already keeps its session and its Slang module 
 SLO-67. `Module::function` MUST read the signature by reflection into owned data and MUST refuse, before any code is generated, a function that no call could serve. It fails with `ErrorKind::InvalidArgument` for the name of the function or of the module and with `ErrorKind::UnsupportedParameter` for a type:
 
 - The name is one or more identifiers joined by `::`, such as `energy` or `Noise::value`. It names a function of the module itself, which is its file and what the file includes with `__include`.
-- Exactly one candidate for the name belongs to the module itself. It is not generic, not an entry point, and not a method without `static` (SOA-27). A candidate belongs to the module when the outermost parent of its declaration is the declaration of the module, compared by identity and not by name (SLC-44 of `docs/design/slang-compiler.md`).
+- Exactly one candidate for the name belongs to the module itself. It is not generic, not an entry point, and not a member of a type without the modifier `Static`. A candidate belongs to the module when the outermost parent of its declaration is the declaration of the module, compared by identity and not by name (SLC-44 of `docs/design/slang-compiler.md`).
 - Every parameter, and the return type unless it is `void`, has a type of the table below, and no parameter has the name of a global parameter. The error for such a name has the kind `UnsupportedParameter`, because a call could not tell the two apart.
-- The name of the module holds no double quote and no line break, which would end the string of the import of SLO-69. The message of this error names the module and not the function.
+- Reflection reports a name for every parameter, because a call sets its arguments by name. A parameter without one fails with the kind `UnsupportedParameter`. Slang itself names a parameter that the source leaves unnamed, such as `SLANG_anonymous_0`, so a function with one passes the lookup.
+- A parameter marked `inout`, or both `in` and `out`, is an `inout` parameter.
+- Slang reports a result type for the function. A function without one fails with the kind `UnsupportedParameter`.
+- The name of the module holds no double quote and no line break and does not end in a backslash, because the import of SLO-69 cannot write such a name (Section 3.14). This check runs before that of the function's name, and the message of its error names the module and not the function.
+
+The immediate parent of a function's declaration decides whether the function is a member of a type (Section 3.14):
+
+| Kind of the parent | Function |
+| --- | --- |
+| `Module` or `Namespace` | Free function |
+| `Unsupported`, and the looked-up name is one identifier | Free function directly in an included file |
+| `Unsupported`, and the looked-up name holds `::` | Member of an `extension`, an `interface`, or a class |
+| Any other kind, such as `Struct` | Member of a type |
+
+These consequences follow from what reflection reports (Section 3.14):
+
+- A forward declaration and its definition are two candidates, so the lookup refuses the function.
+- An array of length 0 is refused, because Slang reports that length for `float x[]`.
+- A function marked only `[numthreads]` counts as an entry point.
+- The names of global parameters include those of imported modules, and a `cbuffer` counts under its own name.
 
 Functions of the core module, such as `step`, `lerp`, and `sign`, and functions of imported modules can share the name, and the rule passes over them. A program reaches a function that the rules refuse through a wrapper function in Slang with one signature.
 
@@ -1671,7 +1702,7 @@ Functions of the core module, such as `step`, `lerp`, and `sign`, and functions 
 | --- | --- | --- |
 | `float`, `int`, `uint` | None | Yes |
 | `bool` | No tensor | Yes |
-| A vector of `N` components of `float`, `int`, or `uint` | `[N]` | Yes |
+| A vector of `N` components, from 1 to 4, of `float`, `int`, or `uint` | `[N]` | Yes |
 | A matrix of `R` rows and `C` columns, each from 2 to 4, of `float`, `int`, or `uint` | `[R, C]` | Yes |
 | An array of fixed length `N` of a type above other than `bool` | `[N]`, then those of its element | Yes |
 
@@ -1708,7 +1739,7 @@ SLO-69. Generated code MUST keep these rules, so that it runs on every backend a
 
 - Every name that it declares begins with `slango_`, and it names arguments by position. A user's module MUST NOT declare a name with this prefix, or the generated code can fail with `Compile` as ambiguous.
 - Each generated module has the name `slango_generated_<n>` and the path `slango_generated_<n>.slang`, with a number that the session never uses twice, because Slang refuses a second module of one name with another source and fails an assertion when two modules share a path (Section 3.14).
-- It imports the user's module with the string form, `import "<name>";`, where the name is the one under which the session loaded the module, inserted as it is, because Slang takes a backslash in it literally (Section 3.14). That form also serves a file name that is no identifier.
+- It imports the user's module with the string form, `import "<name>";`, where the name is the one under which the session loaded the module, inserted as it is, because Slang takes a backslash in it literally (Section 3.14). The lookup refuses a name that ends in a backslash (SLO-67). That form also serves a file name that is no identifier.
 - The entry point is `slango_main`, never `main` (RKB-15 of `docs/design/slang-rhi.md`).
 - All its plain data sits in one `ConstantBuffer` of a structure, and it declares no global `uniform`, so its layout does not depend on the global parameters of the user's module.
 - It reads, writes, and adds the elements of an array dimension in a loop, because a statement for each element would make the text grow with the array.
@@ -2508,7 +2539,9 @@ The marker follows CONC-9 of the coding standard, a project-defined rule, which 
 
 A program that used `slango` on several threads moves each device and everything created from it to one thread, and sends results as plain data, such as the `Vec<T>` that `Buffer::read` returns. Section 17.6 states the migration. `Error` stays `Send` and `Sync`, so an error can still cross a thread.
 
-`load_module` uses Slang only on the calling thread. On the backend `wgpu`, its Slang objects never leave the call (SLO-5). On the backend `rhi`, the device and its modules hold Slang objects, and the types that hold them are not `Send`, so they stay on the thread that created them, which keeps every rule of Section 10 of `docs/design/slang-compiler.md`. Several threads that load modules at once on devices of their own each use their own global session, which Slang supports (Section 3.5 of `docs/design/slang-compiler.md`), and the sessions of the loads of one device all stay on its thread. `slango` starts no thread (CONC-4).
+`load_module` uses Slang only on the calling thread. On the backend `wgpu`, the Slang objects of a load never leave the call (SLO-5), and a module holds Slang objects only from its first `Module::function` (SLO-66). On the backend `rhi`, the device and its modules hold Slang objects. On both, the types that hold them are not `Send`, so they stay on the thread that created them, which keeps every rule of Section 10 of `docs/design/slang-compiler.md`.
+
+Several threads that load modules at once on devices of their own each use their own global session, which Slang supports (Section 3.5 of `docs/design/slang-compiler.md`), and the sessions of the loads of one device all stay on its thread. `slango` starts no thread (CONC-4).
 
 ## 12. Device Features
 
@@ -2831,13 +2864,13 @@ Both `gpu` tests take their device through the helper of SLO-56, `common::ray_tr
 
 ### 13.10. Tests of the CUDA and CPU Device Types
 
-The `gpu` tests of the device types sit in the binary `tests/slango/`, in the module `gpu/cpu.rs`, which compiles with the feature `cpu` only, and in the module `gpu/cuda.rs`, which compiles with the feature `cuda` only, with the tests of OptiX in its submodule `gpu/cuda/optix.rs`, which compiles with `optix`. Each creates its device with the `DeviceType` of its module, and the shaders that run on CUDA hold no entry point named `main` (Section 6.5).
+The `gpu` tests of the device types, apart from those that need crate-private functions and sit in the crate (Section 13.11), sit in the binary `tests/slango/`, in the module `gpu/cpu.rs`, which compiles with the feature `cpu` only, and in the module `gpu/cuda.rs`, which compiles with the feature `cuda` only, with the tests of OptiX in its submodule `gpu/cuda/optix.rs`, which compiles with `optix`. Each creates its device with the `DeviceType` of its module, and the shaders that run on CUDA hold no entry point named `main` (Section 6.5).
 
 The tests of the CPU device cover the call with scalars, vectors, matrices, arrays, structures, global uniforms, constant buffers, parameter blocks, the `uniform` parameters of the entry point, and structured buffers, with values read back, `bool` values of one byte as scalars and vectors (SLO-62), a kernel that must set a parameter that it does not read (SLO-61), a module with a vertex and a fragment entry point whose kernel loads and runs while `render_pipeline` returns `Unsupported`, a dispatch that the limits of 0 do not refuse, and the refusals of SLO-60 and of ray tracing, among them a kernel that declares an acceleration structure and a module with a ray generation entry point, which fails to load with `Compile`. They follow ARCH-23 and run in CI on Linux and Windows through `test-rhi`.
 
 The tests of the CUDA device cover the same call without global uniforms, the same module with render entry points, the same kernel with an unread parameter, the limits of the device, the rejection of a kernel that declares an acceleration structure, and the failed load of a module whose kernel calls `TraceRayInline`. With OptiX, they cover a `Tlas` of instances of a `Blas` of triangles and of a `Blas` of boxes traced by a ray tracing pipeline with a ray generation, a closest-hit, and two miss entry points, whose intersection entry point of the boxes calls `ReportHitOptix` with integer attributes, and the update and compaction of a `Blas`. A test of the CPU device also checks that `Device::new` refuses a directory of the OptiX headers with `InvalidArgument` in a build with `optix`, so a test in CI covers the row of SLO-42 for the creation of a device. The tests that both device types share are helpers of `common.rs` that each module calls with its device. Every device of the test binary, of every device type, comes from one helper of `common.rs` that applies the options of its caller, and the skips of a test of ray tracing and of a test of the CUDA device share one helper that fails instead of skipping when the variable of the skip holds `1`.
 
-SLO-63. Every `gpu` test of the CUDA device MUST take its device through one helper of its test binary, which follows RHI-48 of `docs/design/slang-rhi.md`: it skips the test under ARCH-39 of the architecture design when slang-rhi lists no CUDA adapter, unless `SLANG_RUST_REQUIRE_CUDA` holds `1`, fails the test when the device does not open, and passes the directory of `SLANG_RUST_OPTIX_INCLUDE_DIR` as `optix_include_dir` to a test of OptiX, which fails with a message that names the variable when slang-rhi lists a CUDA adapter and the variable is unset.
+SLO-63. Every `gpu` test of the CUDA device in the integration-test binary MUST take its device through one helper of that binary, which follows RHI-48 of `docs/design/slang-rhi.md`: it skips the test under ARCH-39 of the architecture design when slang-rhi lists no CUDA adapter, unless `SLANG_RUST_REQUIRE_CUDA` holds `1`, fails the test when the device does not open, and passes the directory of `SLANG_RUST_OPTIX_INCLUDE_DIR` as `optix_include_dir` to a test of OptiX, which fails with a message that names the variable when slang-rhi lists a CUDA adapter and the variable is unset. A `gpu` test of the CUDA device inside the crate MUST apply the rule of ARCH-39 itself: it skips with one line when slang-rhi lists no CUDA adapter, and fails instead when `SLANG_RUST_REQUIRE_CUDA` holds `1`.
 
 The line of a skip is "slango CUDA test skipped: {test} found no CUDA adapter". The hosted runners of CI have no NVIDIA adapter, so the CUDA tests skip there, and they run in the development container on the NVIDIA RTX 4070 with the variable set (TOOL-60 of `docs/design/tooling.md`). A test of ray tracing on CUDA also takes the features through the helper of SLO-56, so it skips under ARCH-38 as well on a device without them. The override of `.config/nextest.toml` that keeps the output of every `gpu` test of `slango` keeps the line of a skip.
 
@@ -2856,6 +2889,8 @@ The module `gpu/function.rs` runs the cases on the device of the build, and `gpu
 - Two calls with one signature and other sizes and values, after which the cache holds one kernel, and a call with another rank, after which it holds two.
 - `write` and `fill` through a contiguous view and through a permuted one, after which the elements outside the view are unchanged.
 - A function whose name a function of the core module and one of an imported module share, and one of an included file.
+- The lookup of free functions and of static methods, with each refusal of a name of SLO-67, and a function that outlives its module.
+- On the backend `wgpu`, a first lookup that fails on a changed import and a next one that reads the import again and succeeds, and on the backend `rhi`, a lookup that reads no file again (SLO-66).
 - Gradients of a scalar, a vector, a matrix, and an array function, of a function with a loop under `[MaxIters]`, with `no_diff`, `out`, and `inout`, and with an integer `out` that is left out of the derivative, and of two `backward` calls that accumulate.
 - The contended sum: the gradient of a rank-0 scalar, of a vector, and of an array over a call of many thread groups, on both sides of the bound of SLO-76.
 - A loop of gradient descent of `fill`, `backward`, and an update in place, which reaches the parameters that the host computes.
@@ -2863,6 +2898,12 @@ The module `gpu/function.rs` runs the cases on the device of the build, and `gpu
 A test of the gradient of a stretched input uses values whose sum in `f32` is exact in every order, because the order of the additions is not defined.
 
 Pure unit tests cover the call shape and every refusal of Sections 7.10, 9.11, and 9.12, with a product and an offset that overflow, the views and the contiguous runs of Section 8.5, and the grid of Section 9.12. For the key of Section 7.11, they compare pairs of calls that differ only in the state of one output, or only in the rank of a result.
+
+The `ffi` tests of the module `function` read signatures through Slang. They cover each direction and type of a parameter, the refused types, a forward declaration, and the members of interfaces, nested structures, and extensions.
+
+A `gpu` helper of the module `function` links a kernel of a second module that imports the loaded one, whose name holds a space, and compares the result of the dispatch. The unit tests of the module `module` of each backend call it, on the backend `rhi` for the default, the CPU, and the CUDA device. They create the kernel through crate-private functions, so they sit in the crate and not in the integration-test binary.
+
+A unit test of the backend `wgpu` checks that the kept paths of a module are absolute.
 
 `insta` snapshots hold the output of the generator for a primal kernel, for a derivative kernel in each of the three forms of SLO-76, and for one whose first gradient exceeds the bound and whose second takes the merge. An `ffi` test compiles the generated text for SPIR-V, for SPIR-V through the GLSL route, and, where Slang finds the downstream compiler, for the targets of the backend `rhi`.
 
@@ -2886,9 +2927,8 @@ An identifier is never reused.
 | SOA-21 | Generated kernels run on D3D12, with groupshared memory, `InterlockedCompareExchange` on a structured buffer of `uint`, and several modules linked into one program. No probe ran on D3D12 | Sections 7.12 and 9.13 | The tests of Section 13.11 on WARP in the CI job `vendored` |
 | SOA-22 | On the backend `wgpu`, generated kernels run on WARP and on hosted Metal, and the GLSL route gives SPIR-V there that naga accepts. The probes ran on Linux only | Section 6.8 | The tests of Section 13.11 in the CI jobs on Windows and macOS |
 | SOA-24 | naga accepts, through the GLSL route, the derivative kernels that a user writes beyond the cases of Section 3.14 | Section 6.8 | Not confirmable in general. A rejected kernel gives `UnsupportedShader` with the text of naga |
-| SOA-27 | A function is a method that needs a value of its type exactly when the parent of its declaration has the kind `Struct`, and not `Namespace`, and the function lacks the modifier `Static`. For a method in an `extension`, reflection reports the kind of the parent as `Unsupported`, as for a function of an included file (Section 3.9 of `docs/design/slang-compiler.md`), so the lookup may need another sign there | SLO-67 | A test of each shape of function, by the first code step of M16 |
 
-SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-20, SOA-23, SOA-25, and SOA-26 are retired. Section 3.14 confirms SOA-20, SOA-23, SOA-25, and SOA-26. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure. Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
+SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-20, SOA-23, SOA-25, SOA-26, and SOA-27 are retired. Section 3.14 confirms SOA-20, SOA-23, SOA-25, and SOA-26. It corrects SOA-27, because the kind of a parent alone does not tell a member of an `extension` from a function of an included file, and Section 7.10 states the rule. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure. Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
 
 Of the assumptions of the architecture design that name this document, Sections 3.3 to 3.5 confirm A-12, Section 3.7 confirms A-13, and Section 3.2 confirms A-11 for M3. M4 does not need A-11, because it keeps the validated path and defers other shader targets (Section 1.5).
 
@@ -3012,7 +3052,7 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A draw has a wrong name, value, buffer, texture, target, or count (SLO-26) | `InvalidArgument`, naming the entry points and the parameter or target | Fix the draw |
 | A draw samples the texture that it draws into | `Backend`, with the text of wgpu or of `slang-rhi` as the source error | Draw into another texture |
 | A name given to `Module::function` names no function of the module itself, several of them, a generic function, an entry point, or a method without `static` | `InvalidArgument` (SLO-67) | Correct the name, or call a wrapper function in the module that has one signature |
-| `Module::function` on a module whose name holds a double quote or a line break | `InvalidArgument`, naming the module (SLO-67) | Load the module under another name |
+| `Module::function` on a module whose name holds a double quote or a line break or ends in a backslash | `InvalidArgument`, naming the module (SLO-67) | Load the module under another name |
 | A function has a parameter or a result of a type that no tensor or value carries, or a parameter with the name of a global parameter | `UnsupportedParameter` from `Module::function` (SLO-67) | Write a wrapper that takes scalars, vectors, matrices, or arrays, or rename the parameter |
 | A generated kernel cannot reach the function, because its file has a `module` declaration or an access modifier and the function is not `public`, or because an imported module declares a function of the same name and signature | `Compile` at the first call, with Slang's text, such as "declaration not accessible" | Mark the function `public`, or write a wrapper function of another name in the module |
 | A call gives `Compile` although the module loaded | An imported file changed between the load and the first lookup or the first `backward` (Section 7.10) | Load the module again |
@@ -3143,7 +3183,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-60 | 6.7 | Rendering on CUDA and the CPU, textures and samplers on the CPU, and a kernel with an acceleration structure on either give `Unsupported` before any call into `slang-rhi`. |
 | SLO-61 | 7.9 | On CUDA and the CPU, the walk takes every binding as used without metadata, records render entry points as rejections without code, and the CPU load skips ray tracing entry points. |
 | SLO-62 | 9.10 | The marshalling writes a `bool` in the width that the walk records, 1 byte or 4. |
-| SLO-63 | 13.10 | Each `gpu` test of the CUDA device takes its device through one helper that skips without a CUDA adapter under ARCH-39 unless `SLANG_RUST_REQUIRE_CUDA` is `1`, and passes the OptiX headers of `SLANG_RUST_OPTIX_INCLUDE_DIR`. |
+| SLO-63 | 13.10 | Each `gpu` test of the CUDA device in the integration-test binary takes its device through one helper that skips without a CUDA adapter under ARCH-39 unless `SLANG_RUST_REQUIRE_CUDA` is `1`, and passes the OptiX headers of `SLANG_RUST_OPTIX_INCLUDE_DIR`. A `gpu` test of the CUDA device inside the crate applies the same rule for the skip itself. |
 | SLO-64 | 5.7 | `Function`, `FunctionCall`, `Tensor<T>`, and the sealed trait `TensorElement` exist on both backends with the same signatures, and SLO-17 covers the first three. |
 | SLO-65 | 6.8 | On the backend `wgpu`, a `backward` kernel generates SPIR-V through Slang's GLSL route, and every other kernel on the direct route. |
 | SLO-66 | 7.10 | The backend `wgpu` creates the Slang session of functions only at the first `Module::function`, from the source that the module keeps, so a module whose functions nobody asks for keeps no Slang object. |

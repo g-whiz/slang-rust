@@ -7,11 +7,12 @@ use slang_compiler_sys::{
     spReflectionFunction_GetGenericContainer, spReflectionFunction_GetName,
     spReflectionFunction_GetParameter, spReflectionFunction_GetParameterCount,
     spReflectionFunction_GetResultType, spReflectionFunction_GetUserAttributeCount,
-    spReflectionFunction_applySpecializations, spReflectionFunction_getOverload,
-    spReflectionFunction_getOverloadCount, spReflectionFunction_isOverloaded,
-    spReflectionFunction_specializeWithArgTypes, spReflectionType_GetColumnCount,
-    spReflectionType_GetElementCount, spReflectionType_GetElementType,
-    spReflectionType_GetFieldByIndex, spReflectionType_GetFieldCount, spReflectionType_GetFullName,
+    spReflectionFunction_applySpecializations, spReflectionFunction_asDecl,
+    spReflectionFunction_getOverload, spReflectionFunction_getOverloadCount,
+    spReflectionFunction_isOverloaded, spReflectionFunction_specializeWithArgTypes,
+    spReflectionType_GetColumnCount, spReflectionType_GetElementCount,
+    spReflectionType_GetElementType, spReflectionType_GetFieldByIndex,
+    spReflectionType_GetFieldCount, spReflectionType_GetFullName,
     spReflectionType_GetGenericContainer, spReflectionType_GetKind, spReflectionType_GetName,
     spReflectionType_GetResourceAccess, spReflectionType_GetResourceResultType,
     spReflectionType_GetResourceShape, spReflectionType_GetRowCount,
@@ -19,7 +20,7 @@ use slang_compiler_sys::{
 };
 
 use super::{
-    Attribute, Generic, LayoutSize, ModifierId, Positions, ResourceAccess, ResourceShape,
+    Attribute, Decl, Generic, LayoutSize, ModifierId, Positions, ResourceAccess, ResourceShape,
     ScalarType, TypeKind, UserAttributes, Variable, count, index,
 };
 use crate::blob;
@@ -1204,6 +1205,37 @@ impl<'a> Function<'a> {
             }
         });
         !raw.is_null()
+    }
+
+    /// Returns the declaration of the function, whose parents lead to the
+    /// module that declares the function, or `None` for a handle that stands
+    /// for several overloads.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Decl`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    #[must_use]
+    pub fn decl(self) -> Option<Decl<'a>> {
+        let raw = guard::call("Function::decl", || {
+            // SAFETY: as for `name`.
+            unsafe {
+                guard::abort_on_exception("spReflectionFunction_asDecl", || {
+                    #[expect(
+                        ffi_unwind_calls,
+                        reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                    )]
+                    spReflectionFunction_asDecl(self.raw.as_ptr())
+                })
+            }
+        });
+        // SAFETY: Slang returned a declaration of the same session.
+        unsafe { Decl::from_output(raw, self.session) }
     }
 
     /// Returns the innermost generic that the function sits in, such as the

@@ -33,7 +33,9 @@
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Call`], and a [`Draw`] hold
 //! GPU objects, so none of them is [`Send`] or [`Sync`], and each stays on
-//! the thread that created its [`Device`]. A program sends results to other
+//! the thread that created its [`Device`]. A [`Function`], a plain function
+//! that [`Module::function`] looks up with the types of its parameters, stays
+//! on that thread as well. A program sends results to other
 //! threads as plain data. An [`Error`], an [`ErrorKind`], the options
 //! structs, and the enumerations are [`Send`] and [`Sync`], and a [`Device`],
 //! a [`Module`], a [`Kernel`], a [`RenderPipeline`], a [`Buffer`], a
@@ -449,6 +451,11 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   there. A render pipeline whose entry points use an acceleration
 //!   structure fails on both backends with
 //!   [`ErrorKind::UnsupportedParameter`].
+//! - On the backend `wgpu`, [`Module::function`] fails with
+//!   [`ErrorKind::Unsupported`] for a module that `shader!` compiled, and for
+//!   any other module the first lookup compiles the module again, which reads
+//!   its imported and included files again. On the backend `rhi`, it finds
+//!   the functions of both and reads no file.
 //! - A message about a texture that cannot be sampled, drawn into, or read
 //!   names the usages of the backend. Only a texture that the function
 //!   `wgpu::texture_from_view` makes can lack one, so only the backend
@@ -514,9 +521,10 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   avoid it.
 //! - [`ErrorKind`] has the new kind [`ErrorKind::Unsupported`], for a call
 //!   that the backend or the device does not support: on the backend `rhi`,
-//!   when slang-rhi or the device does not support what the call asked, and
-//!   on either backend, for ray tracing where the backend or the device
-//!   offers none. A `match` with a wildcard arm, which the non-exhaustive
+//!   when slang-rhi or the device does not support what the call asked, on
+//!   either backend, for ray tracing where the backend or the device offers
+//!   none, and on the backend `wgpu`, for a function of a module that
+//!   `shader!` compiled, which holds no Slang source. A `match` with a wildcard arm, which the non-exhaustive
 //!   enumeration already requires, needs no change.
 //! - The text of the error of a buffer read whose bytes do not fit its
 //!   elements begins with "the backend read" where it began with "wgpu
@@ -686,6 +694,11 @@ mod error;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod function;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod kernel;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -767,6 +780,11 @@ pub use draw::Draw;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use error::{Error, ErrorKind, Result};
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use function::Function;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
