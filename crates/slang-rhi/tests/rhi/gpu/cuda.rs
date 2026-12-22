@@ -3,9 +3,8 @@
 //!
 //! Each test takes its device through `cuda_device`, so it skips with one
 //! line when slang-rhi lists no CUDA adapter, and fails instead when
-//! `SLANG_RUST_REQUIRE_CUDA` is `1`. No shader here declares a global
-//! `uniform`, which fails on CUDA through a defect of Slang, or names an
-//! entry point `main`, which slang-rhi does not find on CUDA.
+//! `SLANG_RUST_REQUIRE_CUDA` is `1`. No shader here names an entry
+//! point `main`, which slang-rhi does not find on CUDA.
 //!
 //! The submodule `optix`, which compiles with the feature `optix`, tests
 //! the OptiX headers of a device and ray tracing through OptiX.

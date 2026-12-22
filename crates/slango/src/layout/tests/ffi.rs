@@ -840,24 +840,30 @@ fn a_push_constant_block_becomes_the_immediates_and_a_second_block_is_unsupporte
         (
             "[[vk::push_constant]] ConstantBuffer<Push> first;\n\
              [[vk::push_constant]] ConstantBuffer<Push> second;",
-            "first.scale + second.scale",
+            "second.scale",
             "void run()",
             "second",
         ),
         (
             "[[vk::push_constant]] ConstantBuffer<Push> first;",
-            "first.scale + extra",
+            "extra",
             "void run(uniform float extra)",
             "",
         ),
     ];
     for (declarations, read, signature, second) in cases {
-        let source = format!(
-            "struct Push {{ float scale; }};\n{declarations}\n\
-             RWStructuredBuffer<float> output;\n\
-             [shader(\"compute\")] [numthreads(1, 1, 1)] {signature} {{ output[0] = {read}; }}"
-        );
-        let error = compile("two_blocks", &source).expect_err("a second block of immediates");
+        let source = |value: &str| {
+            format!(
+                "struct Push {{ float scale; }};\n{declarations}\n\
+                 RWStructuredBuffer<float> output;\n\
+                 [shader(\"compute\")] [numthreads(1, 1, 1)] {signature} {{ output[0] = {value}; }}"
+            )
+        };
+        let both = compile("both_blocks", &source(&format!("first.scale + {read}")))
+            .expect_err("Slang refuses a kernel that uses two blocks");
+        assert_eq!(both.kind(), ErrorKind::Compile, "{both}");
+        let error = compile("two_blocks", &source("first.scale"))
+            .expect_err("a second block of immediates");
         assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
         assert_eq!(
             error.to_string(),

@@ -4,10 +4,8 @@
 //! device and expect the same results, so the instance record of each device
 //! gives the same identifier, mask, offset of the hit group, and flags.
 //!
-//! The program declares no global `uniform`, names no entry point `main`,
-//! has no callable entry point, and reports the hits of boxes with
-//! `ReportHitOptix` and integer attributes, which every device runs. It reads
-//! the mask and the ray flags of its rays from the buffer `settings`.
+//! The program names no entry point `main` and reports the hits of boxes
+//! with `ReportHitOptix` and integer attributes, which every device runs.
 //!
 //! Each ray writes six values: four values of its hit or miss, the facing of
 //! a triangle hit, 1 for the front and -1 for the back, and 1 when an any-hit
@@ -56,9 +54,10 @@ struct BoxAttributes
 };
 
 StructuredBuffer<float> origins;
-StructuredBuffer<uint> settings;
 RWStructuredBuffer<float> results;
 RaytracingAccelerationStructure scene;
+uniform uint mask;
+uniform uint flags;
 
 [shader("raygeneration")]
 void rayGen()
@@ -73,7 +72,7 @@ void rayGen()
     payload.value = float4(-1.0, -1.0, -1.0, -1.0);
     payload.face = 0.0;
     payload.anyHit = 0.0;
-    TraceRay(scene, settings[1], settings[0], 0, 1, index & 1, ray, payload);
+    TraceRay(scene, flags, mask, 0, 1, index & 1, ray, payload);
     results[index * 6] = payload.value.x;
     results[index * 6 + 1] = payload.value.y;
     results[index * 6 + 2] = payload.value.z;
@@ -211,11 +210,6 @@ pub(crate) fn trace(
         .flat_map(|value| value.to_le_bytes())
         .collect();
     let origin_buffer = shader_buffer(device, &flat);
-    let settings: Vec<u8> = [mask, flags]
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect();
-    let settings = shader_buffer(device, &settings);
     let results = float_buffer(device, &vec![7.0; origins.len() * 6]);
     let count = u32::try_from(origins.len()).expect("a few rays");
     let queue = device.queue().expect("the device has a queue");
@@ -227,8 +221,11 @@ pub(crate) fn trace(
         [count, 1, 1],
         |root| {
             set_buffer(root, "origins", &origin_buffer)?;
-            set_buffer(root, "settings", &settings)?;
             set_buffer(root, "results", &results)?;
+            for (name, value) in [("mask", mask), ("flags", flags)] {
+                let offset = root.offset_of(name)?.expect("the program has the uniform");
+                root.set_data(offset, &value.to_le_bytes())?;
+            }
             set_scene(root, structure)
         },
     );

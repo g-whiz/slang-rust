@@ -153,11 +153,8 @@
 //! A build needs everything that a vendored build of `slang-compiler-sys`
 //! needs, including libclang, with which it generates the bindings, which the
 //! [documentation of slang-src](https://g-whiz.github.io/slang-rust/slang_src/#what-a-vendored-build-needs)
-//! lists. On Linux, it also needs the development headers of Xlib, the C
-//! library of the X Window System, such as those of the Debian package
-//! `libx11-dev`, because the Vulkan backend of slang-rhi includes
-//! `X11/Xlib.h` there. On Windows, it needs an installation of Visual Studio
-//! or its Build Tools with the C++ tools and a Windows SDK. The first build in a
+//! lists. On Windows, it also needs an installation of Visual Studio or its
+//! Build Tools with the C++ tools and a Windows SDK. The first build in a
 //! Cargo target directory clones Slang and builds Slang and slang-rhi from
 //! source, which takes minutes.
 //!
@@ -181,9 +178,8 @@
 //!
 //! When a program of the build cannot start, the build stops with an error
 //! that starts with "cannot start" and says that the build needs `cmake`
-//! 3.22 or later, Ninja, and a C++20 compiler with, on Linux, the development
-//! headers of Xlib, or, on Windows, the Microsoft C++ compiler with the
-//! Windows SDK. On Windows, when no `cl.exe` is found, the error starts with
+//! 3.22 or later, Ninja, and a C++20 compiler or, on Windows, the Microsoft
+//! C++ compiler with the Windows SDK. On Windows, when no `cl.exe` is found, the error starts with
 //! "cannot find the Microsoft C++ compiler cl.exe" and says where the build
 //! script looked. When the configure or build step fails, the error names the
 //! command and the log `build.log` in the output directory of the build script, and
@@ -193,11 +189,6 @@
 //! starts with "cannot generate the slang-rhi bindings from" and holds the
 //! error of the generator. Without libclang, the error ends with the advice
 //! to install libclang or set `LIBCLANG_PATH` to the directory that holds it.
-//!
-//! Without the development headers of Xlib, the configure step fails before
-//! it adds slang-rhi, and the last lines of the log hold the message "The C++
-//! compiler cannot find the header X11/Xlib.h", which names the Debian package
-//! `libx11-dev` as an example.
 //!
 //! # Third-party code in a program
 //!
@@ -441,6 +432,7 @@ use slang_src as _;
     clippy::upper_case_acronyms,
     clippy::too_many_arguments,
     clippy::derivable_impls,
+    clippy::pub_underscore_fields,
     reason = "the generated bindings keep the names and signatures of the slang-rhi headers and leave each item's meaning to the documentation of slang-rhi, their structs mirror C++ structs that slang-rhi reads and fills in, each of their Default implementations states the default member initializers of the header, and the crate documentation states the safety contract that every generated function shares"
 )]
 #[expect(

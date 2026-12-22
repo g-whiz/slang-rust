@@ -158,6 +158,8 @@ impl TextureDesc {
             defaultState: slang_rhi_sys::ResourceState::Undefined,
             optimalClearValue: ptr::null(),
             sampler: ptr::null_mut(),
+            heap: ptr::null_mut(),
+            heapOffset: 0,
             label: ptr::null(),
         })
     }

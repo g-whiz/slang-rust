@@ -324,6 +324,11 @@ fn configure_clones_the_recorded_commit_into_a_new_clone_entry() {
             network_args(&["fetch", "--depth", "1", "origin", RECORDED_COMMIT]),
             args(&["checkout", "--detach", "FETCH_HEAD"]),
             args(&ls_tree),
+            args(&[
+                "update-index",
+                "--cacheinfo",
+                "160000,a1280c1863ff19d87f8e827468a4cc906ba9032a,external/optix-dev"
+            ]),
             network_args(&update),
         ]
         .into_iter()
@@ -334,7 +339,7 @@ fn configure_clones_the_recorded_commit_into_a_new_clone_entry() {
         .collect::<Vec<_>>()
     );
     let dirs: Vec<PathBuf> = host.runs().into_iter().map(|run| run.dir).collect();
-    let (clone_dirs, listed_dirs) = dirs.split_at(6);
+    let (clone_dirs, listed_dirs) = dirs.split_at(7);
     assert!(clone_dirs.iter().all(|dir| *dir == tree));
     assert_eq!(
         listed_dirs,
@@ -364,9 +369,10 @@ fn configure_clones_the_recorded_commit_into_a_new_clone_entry() {
             format!("Run {}", host.runs()[3]),
             format!("Run {}", host.runs()[4]),
             format!("Run {}", host.runs()[5]),
+            format!("Run {}", host.runs()[6]),
         ]
         .into_iter()
-        .chain(host.runs()[6..].iter().map(|run| format!("Run {run}")))
+        .chain(host.runs()[7..].iter().map(|run| format!("Run {run}")))
         .chain([
             format!("Write {}", temporary().join("build-tag").display()),
             format!("text \"{RECORDED_BUILD_TAG}\\n\""),
@@ -1006,7 +1012,7 @@ fn the_recorded_clone_entry_is_the_name_that_the_build_computes() {
     assert_eq!(
         message,
         format!(
-            "the recorded clone entry is \"{stale}\", but the recorded commit and the required submodules name the clone entry \"{}\". Record that name as RECORDED_CLONE_ENTRY in recorded.rs, where the recipes read it",
+            "the recorded clone entry is \"{stale}\", but the recorded commit, the required submodules, and the commit of external/optix-dev name the clone entry \"{}\". Record that name as RECORDED_CLONE_ENTRY in recorded.rs, where the recipes read it",
             clone_entry_name()
         )
     );
@@ -1076,11 +1082,12 @@ fn fnv1a_gives_the_published_values_of_the_64_bit_hash() {
 }
 
 #[test]
-fn clone_entry_name_is_a_commit_prefix_and_the_hash_of_the_required_submodules() {
+fn clone_entry_name_is_a_commit_prefix_and_the_hash_of_the_submodules_and_the_optix_commit() {
     let paths = REQUIRED_SUBMODULES.join("\0") + "\0";
+    let inputs = format!("{paths}{OPTIX_COMMIT}\0");
     let name = clone_entry_name();
     let commit = &RECORDED_COMMIT[..23];
-    assert_eq!(name, format!("{commit}-{}", fnv1a(paths.as_bytes())));
+    assert_eq!(name, format!("{commit}-{}", fnv1a(inputs.as_bytes())));
     let Some(hash) = name.strip_prefix(&format!("{commit}-")) else {
         panic!("{name} does not start with the first 23 digits of the recorded commit");
     };
@@ -1093,7 +1100,11 @@ fn clone_entry_name_is_a_commit_prefix_and_the_hash_of_the_required_submodules()
         .iter()
         .filter(|path| **path != "external/slang-rhi")
         .fold(String::new(), |text, path| text + path + "\0");
-    assert_ne!(hash, fnv1a(without_rhi.as_bytes()));
+    assert_ne!(
+        hash,
+        fnv1a(format!("{without_rhi}{OPTIX_COMMIT}\0").as_bytes())
+    );
+    assert_ne!(hash, fnv1a(paths.as_bytes()));
 }
 
 #[test]
@@ -1150,6 +1161,11 @@ fn crate_documentation_names_every_required_submodule() {
             "{submodule}"
         );
     }
+}
+
+#[test]
+fn crate_documentation_names_the_commit_of_the_optix_headers() {
+    assert!(include_str!("../../src/lib.rs").contains(&format!("`{OPTIX_COMMIT}`")));
 }
 
 #[test]

@@ -3743,7 +3743,7 @@ dependencies = [
 
 [[package]]
 name = "slang-src"
-version = "0.2.0-alpha.2.slang.2026.17.0.25.gc7954ebd1"
+version = "0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213"
 
 [[package]]
 name = "slango"

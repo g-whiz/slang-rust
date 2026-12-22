@@ -242,13 +242,11 @@ pub enum DeviceType {
     /// host until the builds of the [`Blas`](crate::Blas) values of its
     /// instances have run. The [crate documentation of
     /// slang-rhi](slang_rhi#ray-tracing-on-cuda) states the other differences
-    /// of ray tracing on OptiX, among them that a pipeline with a callable
-    /// entry point fails to be created and that OptiX refuses a payload
-    /// larger than the size that the pipeline states.
+    /// of ray tracing on OptiX, among them that OptiX refuses a payload larger
+    /// than the size that the pipeline states.
     ///
-    /// A kernel with a global `uniform` parameter or an entry point named
-    /// `main` fails on this device through defects of Slang and slang-rhi,
-    /// which the crate does not guard against.
+    /// A kernel with an entry point named `main` fails on this device through
+    /// a defect of slang-rhi, which the crate does not guard against.
     #[cfg(feature = "cuda")]
     Cuda,
     /// The central processing unit, which runs kernels on the host, with the

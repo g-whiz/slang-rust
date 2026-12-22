@@ -19,10 +19,10 @@ defaults:
 # The version of the Vulkan SDK that every job except vendored installs, and the SHA-256 checksums of
 # its downloads. They change together, in the change that moves the Slang that slang-src records.
 env:
-  VULKAN_SDK_VERSION: 1.4.363.1
-  VULKAN_SDK_SHA256_LINUX: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
-  VULKAN_SDK_SHA256_MACOS: a65c707cf0a32bf8c2ca6b9af1985b7af61dbadfc19b352dae51a323f3a547a6
-  VULKAN_SDK_SHA256_WINDOWS: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
+  VULKAN_SDK_VERSION: 1.4.370.0
+  VULKAN_SDK_SHA256_LINUX: bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4
+  VULKAN_SDK_SHA256_MACOS: 9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348
+  VULKAN_SDK_SHA256_WINDOWS: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
 
 jobs:
   check:
@@ -40,7 +40,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup toolchain install nightly --profile minimal --component miri,rust-src --allow-downgrade
       - name: Install the check tools
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,shellcheck,typos,taplo,cargo-machete,cargo-deny,cargo-nextest
           fallback: none
@@ -129,7 +129,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal --component clippy
       - name: Install just and cargo-nextest
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-nextest
           fallback: none
@@ -156,7 +156,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Install just and cargo-hack
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-hack
           fallback: none
@@ -178,7 +178,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Install just and cargo-semver-checks
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-semver-checks
           fallback: none
@@ -198,7 +198,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,llvm-tools
       - name: Install just, cargo-nextest, and cargo-llvm-cov
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-nextest,cargo-llvm-cov
           fallback: none
@@ -237,7 +237,7 @@ jobs:
             rustup toolchain install stable --profile minimal
           fi
       - name: Install just and cargo-nextest
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just,cargo-nextest
           fallback: none
@@ -278,12 +278,12 @@ jobs:
           done
           printf '::error::The runner image provides no Python 3 as python3 or python on PATH, which the build of slang-glslang needs, because SPIRV-Tools generates some of its sources with a Python script\n'
           exit 1
-      - name: Install the development headers of Xlib, which the build of slang-rhi includes, and lavapipe and the Vulkan loader, which the tests on slang-rhi use, where the runner image lacks them
+      - name: Install lavapipe and the Vulkan loader, which the tests on slang-rhi use, where the runner image lacks them
         if: runner.os == 'Linux'
         run: |
           missing=()
-          for package in libx11-dev mesa-vulkan-drivers libvulkan1; do
-            if ! dpkg-query --show --showformat='${db:Status-Status}' "${package}" 2>/dev/null | grep -qx installed; then
+          for package in mesa-vulkan-drivers libvulkan1; do
+            if [[ "$(dpkg-query --show --showformat='${db:Status-Status}' "${package}" 2>/dev/null)" != installed ]]; then
               missing+=("${package}")
             fi
           done

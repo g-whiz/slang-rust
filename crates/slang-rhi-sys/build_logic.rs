@@ -250,6 +250,7 @@ impl Platform {
 
 struct Source {
     root: PathBuf,
+    clone: String,
     commit: String,
     build_tag: String,
     shared: PathBuf,
@@ -450,6 +451,16 @@ fn cargo_path(host: &impl Host, name: &str, purpose: &str) -> Result<PathBuf, Bu
 
 fn read_source(host: &impl Host) -> Result<Source, BuildError> {
     let root = metadata_path(host, SRC_ROOT)?;
+    let clone = root
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            metadata_error(&format!(
+                "{SRC_ROOT} is {}, which is not the tree of a clone entry",
+                quoted(root.as_os_str())
+            ))
+        })?;
     let commit = metadata_text(host, SRC_COMMIT)?;
     let build_tag = metadata_text(host, SRC_BUILD_TAG)?;
     let shared = metadata_path(host, SRC_SHARED_DIR)?;
@@ -465,6 +476,7 @@ fn read_source(host: &impl Host) -> Result<Source, BuildError> {
     }
     Ok(Source {
         root,
+        clone,
         commit,
         build_tag,
         shared,
@@ -697,6 +709,7 @@ fn entry_inputs(host: &impl Host, inputs: &EntryInputs<'_>) -> String {
     let mut lines = vec![
         format!("crate={CRATE_NAME} {CRATE_VERSION}"),
         format!("files={}", native_files_hash()),
+        format!("clone={}", inputs.source.clone),
         format!("commit={}", inputs.source.commit),
         format!("build_tag={}", inputs.source.build_tag),
         format!("target={}", inputs.target),
@@ -998,7 +1011,7 @@ fn start_error(invocation: &Invocation, error: &io::Error, platform: &Platform) 
     let needs = if platform.msvc {
         "CMake 3.22 or later, Ninja, and the Microsoft C++ compiler with the Windows SDK"
     } else {
-        "CMake 3.22 or later, Ninja, a C++20 compiler, and the development headers of Xlib, such as those of the Debian package libx11-dev"
+        "CMake 3.22 or later, Ninja, and a C++20 compiler"
     };
     BuildError(format!(
         "cannot start {} for `{invocation}`: {error}. The build of slang-rhi needs {needs}. Install the missing program.",

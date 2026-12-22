@@ -28,7 +28,7 @@ jobs:
       - name: Install the stable Rust toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Install just
-        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: just
           fallback: none
@@ -96,12 +96,12 @@ jobs:
           done
           printf '::error::The runner image provides no Python 3 as python3 or python on PATH, which the build of slang-glslang needs, because SPIRV-Tools generates some of its sources with a Python script\n'
           exit 1
-      - name: Install the development headers of Xlib, which the build of slang-rhi includes, and lavapipe and the Vulkan loader, which the tests on slang-rhi use, where the runner image lacks them
+      - name: Install lavapipe and the Vulkan loader, which the tests on slang-rhi use, where the runner image lacks them
         if: runner.os == 'Linux'
         run: |
           missing=()
-          for package in libx11-dev mesa-vulkan-drivers libvulkan1; do
-            if ! dpkg-query --show --showformat='${db:Status-Status}' "${package}" 2>/dev/null | grep -qx installed; then
+          for package in mesa-vulkan-drivers libvulkan1; do
+            if [[ "$(dpkg-query --show --showformat='${db:Status-Status}' "${package}" 2>/dev/null)" != installed ]]; then
               missing+=("${package}")
             fi
           done

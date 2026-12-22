@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-09 |
+| Date | 2026-12-22 |
 | Applies to | `crates/slang-src` |
 
 ## Abstract
@@ -100,7 +100,7 @@ A build script sets an environment variable for the compilation of its own packa
 
 A pre-release identifier made only of digits compares numerically, and any other identifier compares as ASCII text and ranks above every numeric identifier. A numeric identifier with a leading zero is not valid. A version with a pre-release orders below the same version without one.
 
-A caret requirement on a pre-release version, such as `"0.1.0-alpha.1.slang.2026.17.0.25.gc7954ebd1"`, matches every later pre-release of `0.1.0`, so `cargo update` moves it to a version that carries another Slang. Only the exact requirement `"=0.1.0-alpha.1.slang.2026.17.0.25.gc7954ebd1"` holds one version. A requirement such as `"0.1"` matches no pre-release at all.
+A caret requirement on a pre-release version, such as `"0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213"`, matches every later pre-release of `0.2.0`, so `cargo update` moves it to a version that carries another Slang. Only the exact requirement `"=0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213"` holds one version. A requirement such as `"0.2"` matches no pre-release at all.
 
 Cargo's `[patch]` table replaces a package of a registry with another source, such as a git repository, in the whole build graph of a project. Cargo uses a patch only when its version satisfies the requirements of the packages that depend on it (Section 16, SRCA-8).
 
@@ -163,7 +163,11 @@ These are the required submodules of the recorded Slang:
 
 `external/slang-rhi` joins the list for milestone M9, and `slang-rhi-sys` also reads `external/vulkan` for the Vulkan headers that its build takes from the tree (RSYS-4 of `docs/design/slang-rhi-sys.md`). The submodule holds no submodules of its own, and the builds of `slang-compiler-sys` and `slang-glslang-sys` do not read it, because the vendored route of `slang-compiler-sys` copies only its own list of submodules (Section 9.3 of the sys design). Its addition therefore changes neither build and only what a clone entry holds, which SRC-25 handles.
 
-`external/optix-dev` joins the list for milestone M15, by the owner's decision 2 of Section 15.18 of the architecture design, which makes every clone hold it, whether or not a build enables OptiX. It holds the OptiX 9.0 headers at the commit `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the release v9.0.0-1, which is the commit that slang-rhi downloads for OptiX 9.0, and it holds no submodules of its own. Only the build of `slang-rhi-sys` with its feature `optix` reads it, which redirects the download of slang-rhi to it (RSYS-21 of `docs/design/slang-rhi-sys.md`), and no other build compiles any of its headers. Its headers are under the NVIDIA SDK licence in part, which Section 3.6 of `docs/design/slang-rhi-sys.md` states. A clone with it took about 35 s and occupies 298 MB, of which the submodule is 684 KB, against 297 MB without it.
+`external/optix-dev` joins the list for milestone M15, by the owner's decision 2 of Section 15.18 of the architecture design, which makes every clone hold it, whether or not a build enables OptiX. It holds no submodules of its own.
+
+The recorded commit names the headers of OptiX 9.1 for it, while the slang-rhi of that commit supports OptiX 8.0, 8.1, and 9.0 only and does not compile with the headers of any other version (`external/slang-rhi/src/cuda/optix-api-impl.cpp:32-34`). The clone therefore holds the commit `a1280c1863ff19d87f8e827468a4cc906ba9032a` instead, the release v9.0.0-1 of the OptiX 9.0 headers, which is also the commit that slang-rhi downloads for OptiX 9.0 (SRC-27).
+
+Only the build of `slang-rhi-sys` with its feature `optix` reads it, which redirects the download of slang-rhi to it (RSYS-21 of `docs/design/slang-rhi-sys.md`), and no other build compiles any of its headers. Its headers are under the NVIDIA SDK licence in part, which Section 3.6 of `docs/design/slang-rhi-sys.md` states. The submodule adds less than 1 MB to a clone.
 
 A clone that always holds the submodule keeps one clone entry for every build of a recorded commit, whatever features a build enables. A list that depended on the feature would need a second clone entry and a second clone in a target directory where one build enables `optix` and another does not.
 
@@ -183,7 +187,7 @@ On the hosted Windows runner, the target directory of the vendored CI job is `D:
 
 Clone entries of 40 characters, which were then the full commit hash, have passed the vendored CI job on that runner. A clone entry of 57 characters, the full commit hash followed by a hyphen and the hash of SRC-25, did not: tracked files were absent from its work tree, and the build script of `slang-compiler-sys` failed when it copied one of them with "The system cannot find the file specified. (os error 2)".
 
-The clone entry `c7954ebd1f1984ad2bfde15-70906f6fa2790ba0`, of 40 characters, whose clone holds `external/optix-dev`, also fits. On 2026-12-09, in run 48187963047 for the commit `94d27d1`, which concluded `success`, the job "Test the vendored build on windows-latest" cloned into that entry and passed, so the check of SRC-26 found no tracked file absent from the work tree.
+A clone entry of 40 characters whose clone holds `external/optix-dev` fits as well. The vendored CI job on that runner cloned into one, and the check of SRC-26 found no tracked file absent from the work tree.
 
 ## 4. Crate and Metadata
 
@@ -195,7 +199,7 @@ A dependent build script reads them as `DEP_SLANG_SRC_ROOT`, `DEP_SLANG_SRC_COMM
 | --- | --- |
 | `root` | The absolute path of the top level of the source tree, in UTF-8 without line breaks |
 | `commit` | The full commit hash of the source tree, 40 lowercase hexadecimal digits |
-| `build_tag` | The build tag of the source tree, in the form that SRC-12 defines, such as `2026.17-25-gc7954ebd1` |
+| `build_tag` | The build tag of the source tree, in the form that SRC-12 defines, such as `2026.23.1` |
 | `shared_dir` | The absolute path of the shared folder (Section 9.1), in which each dependent build script keeps its own entries |
 
 The build tag is the value that a dependent build script passes to Slang's CMake as `SLANG_VERSION_FULL`, and the part before its first hyphen is the numeric version (Section 9.3 of the sys design).
@@ -227,6 +231,12 @@ The gitlinks are checked before the update because `git submodule update` stops 
 
 The list of required submodules is a constant of `source.rs`. A change of the native builds that reads another submodule changes this list and Section 3.4 in the same change. A missing gitlink happens only with a commit whose layout differs from the recorded one, such as the commit of a fork patched in through `[patch]`.
 
+SRC-27. After the check of the gitlinks of SRC-4 and before the submodule update, the build script MUST set the gitlink of `external/optix-dev` in the index of the clone to the constant `OPTIX_COMMIT` of `source.rs`, which holds the full hash of the commit of the OptiX 9.0 headers (Section 3.4). It MUST take every other submodule at the commit that the recorded commit names. With the OptiX 9.1 headers that the recorded commit names, a build of `slang-rhi-sys` with its feature `optix` fails to compile.
+
+The update then fetches the headers by their full hash from the address that `.gitmodules` names, so git verifies them like every other submodule (Section 3.3). The check of SRC-4 reads the commit and not the index, so it still reports a commit that lacks the submodule. `HEAD` stays at the recorded commit, so the check of an existing entry (Section 6.1) needs no exception.
+
+The rule applies to a fork patched in through `[patch]` as well. The rule and the constant go when the recorded commit moves to one whose slang-rhi supports the OptiX version that Slang names.
+
 SRC-26. After the checks of SRC-4, the build script MUST run `git ls-files -z --deleted` in the work tree and in each required submodule, and MUST stop the build with the message of Section 11, before it writes the file `build-tag`, when any of these commands lists a path. The message MUST name the longest listed path, the first of them in byte order when several are equally long, with its path in the clone entry and the length of that path in characters. The build script MUST NOT set the git setting `core.longpaths`.
 
 git leaves out a file that it cannot create, most often because its path is longer than the limit of Windows (Section 3.5). A dependent build that reaches such a file fails far from the cause, with an error that names only the file, while this check stops the clone with the length of the path and the advice to use a target directory with a shorter path. The check runs one git command for the tree and one for each required submodule, and none of them reaches the network (Section 3.3).
@@ -243,23 +253,26 @@ SRC-7. The build script MUST clone with these commands, in this order, in an emp
 2. `git fetch --depth 1 origin <commit>`, with the full recorded commit hash.
 3. `git checkout --detach FETCH_HEAD`.
 4. `git ls-tree -z HEAD -- <path>...`, with the paths of the required submodules of Section 3.4, for the check of the gitlinks of SRC-4.
-5. `git submodule update --init --depth 1 -- <path>...`, with the same paths.
+5. `git update-index --cacheinfo 160000,<commit>,external/optix-dev`, with the commit of the OptiX headers of SRC-27.
+6. `git submodule update --init --depth 1 -- <path>...`, with the paths of step 4.
 
 It MUST then check the `.git` entry of each required submodule (SRC-4) and the work tree (SRC-26), write the recorded build tag into the file `build-tag` and then the stamp file, and rename the temporary directory to the clone entry only after every step succeeded, with the entry protocol of SRC-16. A clone entry that exists is therefore complete, and an interrupted clone leaves only a temporary directory, which the next run removes before it clones again.
 
-SRC-25. The clone entry MUST be `src/<prefix>-<submodules>` in the shared folder, where `<prefix>` is the first 23 hexadecimal digits of the recorded commit and `<submodules>` is the 16 lowercase hexadecimal digits of the 64-bit FNV-1a hash of the paths of the required submodules of Section 3.4, each followed by a NUL byte, in the order of the constant of `source.rs`. The name MUST NOT be longer than 40 characters. Its lock is `src/<prefix>-<submodules>.lock`, and its temporary directories are `src/<prefix>-<submodules>.tmp-<process id>`.
+SRC-25. The clone entry MUST be `src/<prefix>-<submodules>` in the shared folder, where `<prefix>` is the first 23 hexadecimal digits of the recorded commit and `<submodules>` is the 16 lowercase hexadecimal digits of the 64-bit FNV-1a hash of the paths of the required submodules of Section 3.4, in the order of the constant of `source.rs`, and then the OptiX commit of SRC-27, each followed by a NUL byte. The name MUST NOT be longer than 40 characters. Its lock is `src/<prefix>-<submodules>.lock`, and its temporary directories are `src/<prefix>-<submodules>.tmp-<process id>`.
 
 A clone entry is never changed after it is complete, and the reuse of an entry checks only its `tree` and its commit. Without the second component, a target directory that holds the clone entry of an earlier version of the crate, made without `external/slang-rhi`, would give a later version a tree without the submodule that it requires, and the build of `slang-rhi-sys` would then fail inside CMake with an error that names no cause. With it, a change of the list makes a new clone entry next to the old one, which costs one clone and keeps every rule of SRC-16.
+
+The hash covers the OptiX commit for the same reason: the check of an entry reads only `HEAD`, so it would accept a clone of the same commit with other OptiX headers.
 
 The old entry stays in the shared folder until `cargo clean` or a removal by hand, which Section 9.3 permits when no build runs. The hash is that of SRC-17, so the crate needs no second hash function.
 
 Every path of the tree, of its temporary directory during the checkout, and of the lock grows with the name. The limit of 40 characters is the length of the clone entries that have passed on the hosted Windows runner, where it leaves 5 characters below the limit of Windows (Section 3.5). A longer name leaves tracked files out of the work tree there, which SRC-26 reports.
 
-The prefix of 92 bits only selects the directory and weakens no check of the commit. The clone fetches the full recorded commit (SRC-7), and the reuse of an entry compares the full commit that git reports with `RECORDED_COMMIT`. The hash keeps its 64 bits, so the name still changes with the list of required submodules.
+The prefix of 92 bits only selects the directory and weakens no check of the commit. The clone fetches the full recorded commit (SRC-7), and the reuse of an entry compares the full commit that git reports with `RECORDED_COMMIT`. The hash keeps its 64 bits, so the name still changes with the list of required submodules and with the OptiX commit.
 
-`recorded.rs` MUST hold the name of the clone entry, `<prefix>-<submodules>`, as the constant `RECORDED_CLONE_ENTRY`. The build script MUST compute the name from `RECORDED_COMMIT` and the list of required submodules, and MUST stop the build with the message of Section 11, before it reads any variable or touches the file system, when the constant differs from the computed name.
+`recorded.rs` MUST hold the name of the clone entry, `<prefix>-<submodules>`, as the constant `RECORDED_CLONE_ENTRY`. The build script MUST compute the name from `RECORDED_COMMIT`, the list of required submodules, and the OptiX commit, and MUST stop the build with the message of Section 11, before it reads any variable or touches the file system, when the constant differs from the computed name.
 
-The constant lets the recipes find the clone entry through `recorded-slang` without computing the hash themselves (SRC-11). The check makes a change of the list of required submodules fail the first build until the constant names the new entry, so the constant and the build cannot name two entries.
+The constant lets the recipes find the clone entry through `recorded-slang` without computing the hash themselves (SRC-11). The check makes a change of the list or of the OptiX commit fail the first build until the constant names the new entry, so the constant and the build cannot name two entries.
 
 Entries named `src/<commit>` or `src/<commit>-<submodules>`, where `<commit>` is the full commit hash, are entries of earlier layouts of the crate, which the build script neither reads nor removes. The recipe `check-vendored-shared-folder` recognizes clone entries of all three layouts and fails while the shared folder holds any entry other than `RECORDED_CLONE_ENTRY`, so a developer removes such an entry when no build runs (Section 3.2 of `docs/design/tooling.md`).
 
@@ -305,9 +318,9 @@ These are the values of the recorded Slang:
 
 | Constant | Value |
 | --- | --- |
-| `RECORDED_COMMIT` | `c7954ebd1f1984ad2bfde15f76248db41dc34aa3` |
-| `RECORDED_BUILD_TAG` | `2026.17-25-gc7954ebd1` |
-| `RECORDED_CLONE_ENTRY` | `c7954ebd1f1984ad2bfde15-70906f6fa2790ba0`, the name for the twelve required submodules of Section 3.4 |
+| `RECORDED_COMMIT` | `2cce5d213fa58ffe76336bd99a29a209e4ad1843` |
+| `RECORDED_BUILD_TAG` | `2026.23.1` |
+| `RECORDED_CLONE_ENTRY` | `2cce5d213fa58ffe76336bd-ef052cee66ee0968`, the name for the twelve required submodules of Section 3.4 and the OptiX commit of SRC-27 |
 
 The recorded commit is the commit of the Slang in the Vulkan SDK version that CI installs, which the CI configuration records (Section 5.1 of the architecture design). The CI check of the installed SDK compares its build tag with `RECORDED_BUILD_TAG` and fails when they differ, so that every job tests one Slang (Section 7.3 of `docs/design/tooling.md`).
 
@@ -319,11 +332,11 @@ SRC-12. A build tag that `slang-src` exports MUST have the form `<major>.<minor>
 
 SRC-13. The manifest version of `slang-src` MUST be the version of the release that it belongs to, with the Slang identifiers `slang.<major>.<minor>.<patch>.<count>.g<hash>` added as the last pre-release identifiers. The Slang identifiers are made from `RECORDED_BUILD_TAG` with a missing patch written as `0`, a missing count written as `0`, and the hash abbreviated to nine digits, taken from `RECORDED_COMMIT` when the build tag has none. The version of the release follows TOOL-37 of `docs/design/tooling.md`, so a new recorded commit and a change of only the crate both come with the next release of the whole set of crates.
 
-The release `0.2.0-alpha.2` and the recorded build tag `2026.17-25-gc7954ebd1` give the version `0.2.0-alpha.2.slang.2026.17.0.25.gc7954ebd1`. A release version without a pre-release, such as `0.1.0`, would give `0.1.0-slang.2026.17.0.25.gc7954ebd1`. The test of the version requires the pre-release to end with the Slang identifiers, after nothing or after identifiers that end with a dot, so it needs no change for the next release (Section 12).
+The release `0.2.0-alpha.2` and the recorded build tag `2026.23.1` give the version `0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213`. The recorded commit is the tagged release, so its build tag has no count and no hash, and the version takes the count `0` and the hash of `RECORDED_COMMIT`. A release version without a pre-release, such as `0.1.0`, would give `0.1.0-slang.2026.23.1.0.g2cce5d213`. The test of the version requires the pre-release to end with the Slang identifiers, after nothing or after identifiers that end with a dot, so it needs no change for the next release (Section 12).
 
 The release identifiers make the version a pre-release in the meaning of SemVer. The Slang identifiers are a deliberate abuse of the notation, because they mark no further stage of the release. In a release, they name the Slang that the crate clones. In a fork that is patched in, they do not (SRC-22).
 
-Numeric identifiers make Slang versions order as numbers, so `2026.17.0.25` orders below `2026.22.0.3`. A build tag written with hyphens, such as `2026.17-25-g...`, would be one identifier compared as text, so `17-25` would order below `17-3`. The patch number is always written, so that a build tag of a patch release, such as `2026.17.1-3-g...`, maps to five numbers like any other.
+Numeric identifiers make Slang versions order as numbers, so `2026.17.0.25` orders below `2026.23.1.0`. A build tag written with hyphens, such as `2026.17-25-g...`, would be one identifier compared as text, so `17-25` would order below `17-3`. The patch number is always written, so that a build tag of a patch release, such as `2026.23.1`, maps to five numbers like any other.
 
 The release identifiers come first, so versions of `slang-src` order by release before Slang. The order never selects a version, because every dependent requires an exact version (SRC-14), and the Slang identifiers tell a reader which Slang a release clones.
 
@@ -333,7 +346,7 @@ This illustration shows the requirement in the manifest of a dependent:
 
 ```toml
 [dependencies]
-slang-src = { version = "=0.2.0-alpha.2.slang.2026.17.0.25.gc7954ebd1", path = "../slang-src" }
+slang-src = { version = "=0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213", path = "../slang-src" }
 ```
 
 ### 7.3. Another Slang Commit
@@ -404,7 +417,7 @@ The shared folder has this layout. Each dependent build script owns the director
 
 | Path | Content | Written by |
 | --- | --- | --- |
-| `src/<prefix>-<submodules>/` | The clone entry of one commit and one list of required submodules, with `tree`, `build-tag`, and `stamp` (Section 6.1) | `slang-src` |
+| `src/<prefix>-<submodules>/` | The clone entry of one commit, one list of required submodules, and one OptiX commit, with `tree`, `build-tag`, and `stamp` (Section 6.1) | `slang-src` |
 | `src/<prefix>-<submodules>.lock` | The lock of that clone entry | `slang-src` |
 | `slang-compiler-sys/<key>/` | The libraries and headers of one build of Slang | `slang-compiler-sys` |
 | `slang-compiler-sys/<key>.lock` | The lock of that entry | `slang-compiler-sys` |
@@ -440,7 +453,7 @@ SRC-17. A dependent build script MUST name each entry of libraries by an entry k
 
 1. `crate`: the name and version of the crate that builds.
 2. `files`: the FNV-1a hash of the content of every file of the crate that the native build reads, such as the wrapper project of `slang-glslang-sys`, in a fixed order.
-3. `commit` and `build_tag`: the values of `slang-src`.
+3. `commit` and `build_tag`: the values of `slang-src`. A dependent whose build reads `external/optix-dev` puts the line `clone` before them, with the name of the clone entry (SRC-25), which is the directory above `tree` in `DEP_SLANG_SRC_ROOT`.
 4. `target`: the value of `TARGET`.
 5. `cmake`: the first line of the output of `cmake --version`.
 6. `configure`: every argument of the configure step that is not a path under `OUT_DIR`, in order, one line each.
@@ -450,6 +463,8 @@ SRC-17. A dependent build script MUST name each entry of libraries by an entry k
 Every input that changes the built libraries changes the key, so an entry is never used for another build. The file `inputs` makes a collision of two keys harmless, because step 2 of SRC-16 compares it in full.
 
 A hash without cryptographic strength is enough, because the comparison of the inputs and not the hash decides a hit, and an attacker who can write into the target directory can write any entry directly (Section 14). The hash needs no dependency.
+
+The Slang commit does not determine the commit of `external/optix-dev`, which `slang-src` sets itself (SRC-27), but the name of the clone entry depends on both. Without the line `clone`, a change of the OptiX commit alone would reuse a library built against other OptiX headers. Only `slang-rhi-sys` has the line. `slang-compiler-sys` and `slang-glslang-sys` do not build from `external/optix-dev`, and the Slang commit determines everything else that they read from the tree.
 
 The Cargo profile is not an input, because the native builds always use the CMake build type `Release`, so every profile shares an entry. The paths of `OUT_DIR` and of the source tree are not inputs, so that the host and target units, whose `OUT_DIR` differ, share an entry. An argument of the configure step that names a directory under `OUT_DIR`, such as `-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=`, is left out for the same reason.
 
@@ -500,8 +515,8 @@ The crate has one integration-test binary, `tests/slang_src/`, whose root `main.
   - Every failure of Section 11 with its message, including each file operation that fails and an `OUT_DIR` that is not UTF-8, on Unix and on Windows.
   - The lookup of the base directory and the shared folder that the build script exports (SRC-23).
   - The forms of the recorded commit and the build tag, and the version identifiers that a build tag gives (SRC-12, SRC-13, SRC-24).
-  - The agreement of the constants with the manifest version and with the crate documentation, and of the crate documentation with the list of required submodules (SRC-11, SRC-20).
-  - The name of the clone entry: the values of the hash, the form of the name and its dependence on the list of required submodules, its length of at most 40 characters and its characters, the equality of `RECORDED_CLONE_ENTRY` with the computed name and the failure for a stale name, and the entries `src/<commit>` and `src/<commit>-<submodules>` of the earlier layouts, which the build script neither reads nor removes (SRC-25).
+  - The agreement of the constants with the manifest version and with the crate documentation, and of the crate documentation with the list of required submodules and with the commit of the OptiX headers (SRC-11, SRC-20, SRC-27).
+  - The name of the clone entry: the values of the hash, the form of the name and its dependence on the list of required submodules and on the OptiX commit, its length of at most 40 characters and its characters, the equality of `RECORDED_CLONE_ENTRY` with the computed name and the failure for a stale name, and the entries `src/<commit>` and `src/<commit>-<submodules>` of the earlier layouts, which the build script neither reads nor removes (SRC-25).
   - The check of the work tree: the message for files missing from the work tree, a missing file of a submodule, which the message names with the path of the submodule, and a failure of `git ls-files` (SRC-26).
 - `build_script::ffi`: The tests of `system.rs` on the real host. They start git and write files under `CARGO_TARGET_TMPDIR`, so they sit in a module named `ffi`, which Miri skips. They cover these parts:
   - The file operations, the stamp time, and the lock, which `System` holds until it is dropped.
@@ -543,7 +558,7 @@ The crate-level documentation also states:
 - How to build another commit through `[patch]`, and that it is best effort (SRC-22).
 - The error for a work tree that git left incomplete, with its advice of a target directory with a shorter path (SRC-26).
 - What the crate fetches and from where, the git settings of SRC-8, that it honours `CARGO_NET_OFFLINE`, and that it runs nothing from the tree (Section 14).
-- What a dependent build script relies on, in a section of its own: that the tree at `root` is shared and read-only, the list of required submodules of SRC-4, that `src/` of the shared folder belongs to `slang-src` and each dependent owns the directory named after its crate (Section 9.2), the entry protocol of SRC-16 in short, and the rerun instruction on the stamp file. A third-party crate that depends on a published `slang-src` sees only the crate documentation, and a change of any of these is a breaking change that no signature shows.
+- What a dependent build script relies on, in a section of its own: that the tree at `root` is shared and read-only, the list of required submodules of SRC-4 with the commit of the OptiX headers of SRC-27, that `src/` of the shared folder belongs to `slang-src` and each dependent owns the directory named after its crate (Section 9.2), the entry protocol of SRC-16 in short, and the rerun instruction on the stamp file. A third-party crate that depends on a published `slang-src` sees only the crate documentation, and a change of any of these is a breaking change that no signature shows.
 - `# Features`: the crate has no Cargo features.
 - `# Platform support`: the crate runs wherever git runs, and the vendored builds that use it are tested on the platforms of the vendored CI jobs (Section 15.3).
 
@@ -561,9 +576,9 @@ Untrusted shader source and file paths. The crate reads no shader source and giv
 
 Unsafe code and foreign function interface (FFI) invariants. The crate has no unsafe code and declares no foreign function (SRC-2).
 
-Build scripts that run native builds. The build script runs git and nothing else. It runs no CMake, no compiler, and no script of the tree. A fetch never brings hooks, and `git init` installs only the hooks of the user's git template, which in git's default template are inactive samples (Section 3.3). It fetches only the recorded commit from `https://github.com/shader-slang/slang.git` and the commits of the required submodules from the HTTPS URLs that `.gitmodules` of that commit names, and SRC-8 forbids every other protocol and every prompt for credentials. It fetches no tags and no history.
+Build scripts that run native builds. The build script runs git and nothing else. It runs no CMake, no compiler, and no script of the tree. A fetch never brings hooks, and `git init` installs only the hooks of the user's git template, which in git's default template are inactive samples (Section 3.3). It fetches only the recorded commit from `https://github.com/shader-slang/slang.git` and the commits of the required submodules, with that of SRC-27 for the OptiX headers, from the HTTPS URLs that `.gitmodules` of that commit names, and SRC-8 forbids every other protocol and every prompt for credentials. It fetches no tags and no history.
 
-It fetches by full commit hash, and git verifies the object ID of every object it receives (Section 3.3). The commit hash therefore identifies the content of the superproject, and its gitlinks identify the content of each submodule, so an attacker on the network or in control of a branch or tag cannot substitute other content for the recorded commit. HTTPS adds confidentiality.
+It fetches by full commit hash, and git verifies the object ID of every object it receives (Section 3.3). The commit hash therefore identifies the content of the superproject, and its gitlinks and the commit hash of SRC-27 identify the content of each submodule, so an attacker on the network or in control of a branch or tag cannot substitute other content for the recorded commit. HTTPS adds confidentiality.
 
 The build script writes only into `OUT_DIR` and into the shared folder in the base directory (SRC-23), which Cargo created for this build. It writes nothing outside them.
 
@@ -668,19 +683,19 @@ The next question takes SRCQ-5.
 
 ## Appendix A. Requirement Summary
 
-This table lists every labelled requirement of this document with a one-line summary. The labels SRC-3, SRC-5, SRC-6, SRC-10, and SRC-15 belonged to requirements that this design removed, and they are not reused. The next requirement takes SRC-27.
+This table lists every labelled requirement of this document with a one-line summary. The labels SRC-3, SRC-5, SRC-6, SRC-10, and SRC-15 belonged to requirements that this design removed, and they are not reused. The next requirement takes SRC-28.
 
 | Label | Section | Summary |
 | --- | --- | --- |
 | SRC-1 | 4 | `links = "slang-src"`, the metadata keys `root`, `commit`, `build_tag`, and `shared_dir`, and direct dependents only. |
 | SRC-2 | 4 | No unsafe code, no dependencies, and the logic behind a host trait in an included file. |
 | SRC-4 | 5 | The required submodules have gitlinks, checked after the checkout, and `.git` entries, checked after the update, or the build stops with the message of Section 11. |
-| SRC-7 | 6.1 | The clone is an init, a depth-1 fetch of the recorded commit, a checkout, a local check of the gitlinks, a depth-1 update of the required submodules, and the checks of SRC-4 and SRC-26, renamed into place in the shared folder when complete. |
+| SRC-7 | 6.1 | The clone is an init, a depth-1 fetch of the recorded commit, a checkout, a local check of the gitlinks, the gitlink of SRC-27, a depth-1 update of the required submodules, and the checks of SRC-4 and SRC-26, renamed into place in the shared folder when complete. |
 | SRC-8 | 6.1 | git runs with HTTPS only, no prompt, no `GIT_ALLOW_PROTOCOL`, a low-speed limit, no optional locks, and no repository variables, which a constant lists and a test checks against the installed git. |
 | SRC-9 | 6.2 | No network access with `CARGO_NET_OFFLINE=true`, and a failed or impossible clone stops the build with the offline advice and never falls back. |
 | SRC-11 | 7.1 | The recorded commit and build tag live in `recorded.rs`, the manifest version, and the crate documentation, tests compare them, and scripts read them and the name of the clone entry through `recorded-slang`. |
 | SRC-12 | 7.2 | A build tag has the form `<major>.<minor>[.<patch>][-<count>-g<hash>]`, or the build stops. |
-| SRC-13 | 7.2 | The version is the version of the release with `slang.<major>.<minor>.<patch>.<count>.g<hash>` as its last pre-release identifiers, such as `0.2.0-alpha.2.slang.2026.17.0.25.gc7954ebd1`. |
+| SRC-13 | 7.2 | The version is the version of the release with `slang.<major>.<minor>.<patch>.<count>.g<hash>` as its last pre-release identifiers, such as `0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213`. |
 | SRC-14 | 7.2 | Every dependent requires the exact version with `=`. |
 | SRC-16 | 9.2 | Every entry is built under an exclusive lock in a temporary directory, gets a stamp file with an old time, is renamed into place when complete, and is watched through its stamp file. |
 | SRC-17 | 9.4 | An entry of libraries is named by the FNV-1a hash of its listed inputs, which the entry holds and a hit compares in full. |
@@ -691,5 +706,6 @@ This table lists every labelled requirement of this document with a one-line sum
 | SRC-22 | 7.3 | Another commit only through `[patch]` with a fork that keeps the manifest version, best effort. |
 | SRC-23 | 9.1 | The shared folder is `slang-src` in the nearest tagged ancestor of `OUT_DIR`, its parent when that ancestor is the directory of `TARGET` under another tag, or `OUT_DIR` without a tag. |
 | SRC-24 | 7.1 | A recorded commit that is not 40 lowercase hexadecimal digits stops the build before anything else. |
-| SRC-25 | 6.1 | The clone entry is named by the first 23 digits of the commit and the hash of the list of required submodules, at most 40 characters, so a change of the list makes a new entry, and `RECORDED_CLONE_ENTRY` records the name, which the build checks before anything else. |
+| SRC-25 | 6.1 | The clone entry is named by the first 23 digits of the commit and the hash of the list of required submodules and the OptiX commit, at most 40 characters, so a change of either makes a new entry, and `RECORDED_CLONE_ENTRY` records the name, which the build checks before anything else. |
 | SRC-26 | 5 | After the clone, `git ls-files -z --deleted` in the tree and in each required submodule lists nothing, or the build stops before the rename with the longest missing path and its length, and `core.longpaths` stays unset. |
+| SRC-27 | 5 | The clone takes `external/optix-dev` at the commit of the OptiX 9.0 headers, set in the index before the update, because the slang-rhi of the recorded commit does not compile with OptiX 9.1, and every other submodule at the commit that the recorded commit names. |

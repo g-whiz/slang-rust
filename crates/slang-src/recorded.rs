@@ -1,3 +1,3 @@
-const RECORDED_COMMIT: &str = "c7954ebd1f1984ad2bfde15f76248db41dc34aa3";
-const RECORDED_BUILD_TAG: &str = "2026.17-25-gc7954ebd1";
-const RECORDED_CLONE_ENTRY: &str = "c7954ebd1f1984ad2bfde15-70906f6fa2790ba0";
+const RECORDED_COMMIT: &str = "2cce5d213fa58ffe76336bd99a29a209e4ad1843";
+const RECORDED_BUILD_TAG: &str = "2026.23.1";
+const RECORDED_CLONE_ENTRY: &str = "2cce5d213fa58ffe76336bd-ef052cee66ee0968";

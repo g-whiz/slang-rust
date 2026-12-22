@@ -3,9 +3,8 @@
 //!
 //! The tests of ray tracing run the portable program of the tests of ray
 //! tracing pipelines and expect the results that Vulkan and Direct3D 12
-//! give. No program here holds a callable entry point, which OptiX fails
-//! through a defect of slang-rhi, or calls `ReportHit`, which Slang does not
-//! offer for CUDA.
+//! give. No program here calls `ReportHit`, which Slang does not offer for
+//! CUDA.
 
 use std::path::Path;
 

@@ -38,7 +38,7 @@ The [crate documentation](https://g-whiz.github.io/slang-rust/slang_rhi/) shows 
 
 ## Requirements
 
-The crate always builds Slang and slang-rhi from source and never uses the Slang of a Vulkan SDK, so building it needs the tools that the [slang-src documentation](https://g-whiz.github.io/slang-rust/slang_src/#what-a-vendored-build-needs) lists, and on Linux also the development headers of Xlib, as the [slang-rhi-sys documentation](https://g-whiz.github.io/slang-rust/slang_rhi_sys/) describes.
+The crate always builds Slang and slang-rhi from source and never uses the Slang of a Vulkan SDK, so building it needs the tools that the [slang-src documentation](https://g-whiz.github.io/slang-rust/slang_src/#what-a-vendored-build-needs) lists, and on Windows a Windows SDK, as the [slang-rhi-sys documentation](https://g-whiz.github.io/slang-rust/slang_rhi_sys/) describes.
 
 The crate builds on Linux with the GNU C library and on x86_64 Windows with the Microsoft toolchain, and not on macOS. A program needs a Vulkan driver on Linux, and `dxcompiler.dll` on Windows when it creates a pipeline, as the [crate documentation](https://g-whiz.github.io/slang-rust/slang_rhi/) describes together with what the crate does not cover. A CUDA device needs the NVIDIA driver and the CUDA toolkit, and a CPU device a C++ compiler, when a program runs, as [CUDA and CPU devices](https://g-whiz.github.io/slang-rust/slang_rhi/#cuda-and-cpu-devices) describes. A program built with OptiX contains code under a licence agreement of NVIDIA, whose terms the [slang-rhi-sys documentation](https://g-whiz.github.io/slang-rust/slang_rhi_sys/#the-optix-headers) states.
 

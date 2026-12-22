@@ -209,11 +209,15 @@ fn root() -> PathBuf {
     std::env::temp_dir().join("rhi-fake")
 }
 
+fn clone_name() -> String {
+    format!("{COMMIT}-0123456789abcdef")
+}
+
 fn source_root() -> PathBuf {
     root()
         .join("shared")
         .join("src")
-        .join(format!("{COMMIT}-0123456789abcdef"))
+        .join(clone_name())
         .join("tree")
 }
 
@@ -375,6 +379,7 @@ fn expected_inputs(triple: &str, variables: &[(&str, &str)], compiler: &str) -> 
     let mut lines = vec![
         format!("crate={CRATE_NAME} {CRATE_VERSION}"),
         format!("files={}", native_files_hash()),
+        format!("clone={}", clone_name()),
         format!("commit={COMMIT}"),
         format!("build_tag={BUILD_TAG}"),
         format!("target={triple}"),
@@ -1023,6 +1028,12 @@ fn configure_without_the_metadata_of_its_dependencies_says_to_depend_on_them_dir
         &host,
         &["DEP_SLANG_SRC_COMMIT is \"two\\nlines\", which is not one line of UTF-8 text"],
     );
+    let mut host = linux_host();
+    let bare = root().ancestors().last().map(Path::to_path_buf);
+    host.vars.retain(|(name, _)| *name != SRC_ROOT);
+    host.vars
+        .extend(bare.map(|path| (SRC_ROOT, path.into_os_string())));
+    failure(&host, &["which is not the tree of a clone entry", advice]);
 }
 
 #[test]
@@ -1089,7 +1100,7 @@ fn configure_names_the_program_that_cannot_start_and_every_build_requirement() {
             &host,
             &[
                 &format!("cannot start {program} for `{program} --version`"),
-                "CMake 3.22 or later, Ninja, a C++20 compiler, and the development headers of Xlib",
+                "CMake 3.22 or later, Ninja, and a C++20 compiler",
             ],
         );
     }
@@ -1161,7 +1172,7 @@ fn configure_keys_the_entry_by_no_path_of_the_build() {
     let mut host = linux_host();
     for (name, path) in [
         (OUT_DIR, out.clone()),
-        (SRC_ROOT, elsewhere.join("tree")),
+        (SRC_ROOT, elsewhere.join(clone_name()).join("tree")),
         (SLANG_INCLUDE, elsewhere.join("include")),
     ] {
         host.vars.retain(|(key, _)| *key != name);
@@ -1176,6 +1187,28 @@ fn configure_keys_the_entry_by_no_path_of_the_build() {
     let (directives, result) = run(&host);
     result.expect("the build succeeds");
     assert_eq!(directives, expected_directives(&entry_for(&linux_inputs())));
+}
+
+#[test]
+fn configure_keys_the_entry_by_the_name_of_the_clone_of_the_same_commit() {
+    let other = format!("{COMMIT}-fedcba9876543210");
+    let tree = root().join("shared").join("src").join(&other).join("tree");
+    let mut host = linux_host();
+    let stale = complete_entry(&mut host, &linux_inputs());
+    host.vars.retain(|(name, _)| *name != SRC_ROOT);
+    host.vars.push((SRC_ROOT, tree.into_os_string()));
+    let (directives, result) = run(&host);
+    result.expect("the build succeeds");
+    let inputs = linux_inputs().replace(&clone_name(), &other);
+    let entry = entry_for(&inputs);
+    assert_ne!(entry, stale);
+    assert_eq!(directives, expected_directives(&entry));
+    assert!(
+        host.events
+            .borrow()
+            .iter()
+            .any(|event| event.starts_with("Run cmake --build"))
+    );
 }
 
 const FEATURE_VARIABLES: [&str; 3] = [

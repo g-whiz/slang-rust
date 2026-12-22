@@ -1101,15 +1101,15 @@ mod tests {
 
     #[test]
     fn option_name_accepts_every_stored_option_below_the_sentinel() {
-        for value in [0, 1, 78, 80, 110, 112, 158] {
+        for value in [0, 1, 78, 80, 110, 112, 158, 160, 165] {
             assert!(OptionName::new(value).is_ok(), "{value}");
         }
-        assert_eq!(CompilerOptionName::CountOf.0, 160);
+        assert_eq!(CompilerOptionName::CountOf.0, 166);
     }
 
     #[test]
     fn option_name_rejects_the_sentinel_values_above_and_negatives() {
-        for value in [-1, i32::MIN, 79, 111, 159, 160, 161, i32::MAX] {
+        for value in [-1, i32::MIN, 79, 111, 159, 166, 167, i32::MAX] {
             let error = OptionName::new(value).expect_err("the number names no stored option");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{value}");
             assert_eq!(error.operation(), Operation::CreateOptionName);

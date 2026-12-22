@@ -626,15 +626,7 @@ impl<'a> TriangleGeometry<'a> {
     }
 
     /// Returns a copy with `index_count` indices at the start of `indices`,
-    /// a multiple of 3.
-    ///
-    /// On Vulkan, slang-rhi builds as many triangles as the larger of the
-    /// vertex count and the index count makes, divided by 3, so a geometry
-    /// with more vertices than indices makes the device read indices past
-    /// `index_count`, beyond the end of the indices, which is not valid use
-    /// of Vulkan. The crate does not refuse such a geometry, so keep the
-    /// vertex count at most the index count. Direct3D 12 builds
-    /// `index_count / 3` triangles.
+    /// a multiple of 3, which make `index_count / 3` triangles.
     ///
     /// # Examples
     ///

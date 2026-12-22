@@ -23,27 +23,27 @@
 //!   tree.
 //! - `DEP_SLANG_SRC_COMMIT`: the full hash of its commit.
 //! - `DEP_SLANG_SRC_BUILD_TAG`: its build tag, the version string of that
-//!   Slang build, such as `2026.17-25-gc7954ebd1`.
+//!   Slang build, such as `2026.23.1`.
 //! - `DEP_SLANG_SRC_SHARED_DIR`: the absolute path of the shared folder,
 //!   which [The shared folder](#the-shared-folder) describes.
 //!
 //! # The recorded commit
 //!
 //! The source tree is always a shallow clone of one Slang commit, the
-//! recorded commit `c7954ebd1f1984ad2bfde15f76248db41dc34aa3`, whose build tag
-//! is `2026.17-25-gc7954ebd1`. It is the Slang that ships in the Vulkan
-//! software development kit (SDK) that the crates are tested with.
+//! recorded commit `2cce5d213fa58ffe76336bd99a29a209e4ad1843`, whose build tag
+//! is `2026.23.1`. It is the Slang that ships in the Vulkan software
+//! development kit (SDK) that the crates are tested with.
 //!
 //! The version of a release of this crate names the release and the Slang
 //! that it clones. Its pre-release identifiers start with those of the
 //! release, such as `alpha.2` for an alpha release, and end with `slang` and
 //! the numbers of the build tag, with a missing patch number or commit count
 //! written as `0`, followed by `g` and the first nine digits of the commit
-//! hash. The version `0.2.0-alpha.2.slang.2026.17.0.25.gc7954ebd1` therefore
+//! hash. The version `0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213` therefore
 //! belongs to the release `0.2.0-alpha.2` and names the build tag
-//! `2026.17-25-gc7954ebd1`. The identifiers from `slang` on name the Slang
-//! and do not change the release, and their numbers are numeric identifiers
-//! so that versions order by the numbers of the build tag.
+//! `2026.23.1`. The identifiers from `slang` on name the Slang and do not
+//! change the release, and their numbers are numeric identifiers so that
+//! versions order by the numbers of the build tag.
 //!
 //! Every crate that depends on this crate requires its exact version, with
 //! `=`, because a caret requirement on a pre-release would let
@@ -149,12 +149,13 @@
 //!   `src/<commit>-<submodules>/tree` of the shared folder, in which
 //!   `<commit>` is the first 23 digits of the commit hash and `<submodules>`
 //!   is the 16 lowercase hexadecimal digits of the 64-bit FNV-1a hash of the
-//!   paths of the required submodules below, each followed by a NUL byte, in
-//!   the order of the list. The name has 40 characters, as many as a full
-//!   commit hash, because every path in the tree grows with it and Windows
-//!   limits a path to 260 characters. The build checks the full commit of the
-//!   tree, not the name. A change of the list makes a new clone next to the
-//!   old one, and a clone entry of an earlier version of this crate, such as
+//!   paths of the required submodules below, in the order of the list, and
+//!   then the commit of `external/optix-dev` below, each followed by a NUL
+//!   byte. The name has 40 characters, as many as a full commit hash, because
+//!   every path in the tree grows with it and Windows limits a path to 260
+//!   characters. The build checks the full commit of the tree, not the name. A
+//!   change of the list or of the commit of `external/optix-dev` makes a new
+//!   clone next to the old one, and a clone entry of an earlier version of this crate, such as
 //!   `src/<full commit hash>`, stays unused. Every build in the target directory reads the same tree, so
 //!   a dependent treats it as read-only. A build that writes into its source
 //!   tree, as the build of Slang does, runs on a copy of the tree, and any
@@ -164,7 +165,11 @@
 //!   `external/lz4`, `external/miniz`, `external/spirv-headers`,
 //!   `external/unordered_dense`, `external/vulkan`, `external/glslang`,
 //!   `external/spirv-tools`, `external/slang-rhi`, and `external/optix-dev`.
-//!   A build that needs another submodule fails.
+//!   A build that needs another submodule fails. Each submodule is at the
+//!   commit that the recorded commit names, except `external/optix-dev`,
+//!   which is at `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the headers of
+//!   OptiX 9.0, because the slang-rhi of the recorded commit does not compile
+//!   with the OptiX 9.1 headers that the recorded commit names.
 //! - In the shared folder, the directory `src` belongs to this crate. Each
 //!   dependent owns the directory named after its crate, such as
 //!   `slang-compiler-sys`, keeps its entries there, and writes nowhere else
@@ -189,9 +194,11 @@
 //! `https://github.com/shader-slang/slang.git` with a depth of one, and then
 //! the commits that the gitlinks of that commit record for the submodules that
 //! the vendored builds need, from the addresses that its `.gitmodules` names.
+//! For `external/optix-dev`, it fetches the commit of the OptiX 9.0 headers
+//! instead, by its full hash.
 //! It fetches no tags and no history. git verifies the object ID of every
-//! object that it receives, so the commit hash identifies the content of the
-//! whole tree.
+//! object that it receives, so the recorded commit and the commit of
+//! `external/optix-dev` together identify the content of the whole tree.
 //!
 //! Every git command that reaches the network runs with these git settings,
 //! so that only HTTPS can carry the clone, git never asks for credentials, and

@@ -51,7 +51,7 @@ slang-glslang-sys = { path = "crates/slang-glslang-sys", version = "=0.2.0-alpha
 slang-rhi = { path = "crates/slang-rhi", version = "=0.2.0-alpha.2" }
 slang-rhi-sys = { path = "crates/slang-rhi-sys", version = "=0.2.0-alpha.2" }
 slang-slint = { path = "crates/slang-slint", version = "=0.2.0-alpha.2" }
-slang-src = { path = "crates/slang-src", version = "=0.2.0-alpha.2.slang.2026.17.0.25.gc7954ebd1" }
+slang-src = { path = "crates/slang-src", version = "=0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213" }
 slango = { path = "crates/slango", version = "=0.2.0-alpha.2" }
 slango-codegen = { path = "crates/slango-codegen", version = "=0.2.0-alpha.2" }
 slango-macros = { path = "crates/slango-macros", version = "=0.2.0-alpha.2" }

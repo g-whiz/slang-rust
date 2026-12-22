@@ -16,6 +16,7 @@ extern "C"
         int contentsSize,
         char** outString);
     void glslang_freeDisassembly(char* disassembly);
+    void glslang_freeLinkResult(const uint32_t* linkResult);
     int glslang_linkSPIRV(glslang_LinkRequest* request);
     bool glslang_validateSPIRV(const uint32_t* contents, int contentsSize);
 }
@@ -38,6 +39,7 @@ const Symbol symbols[] = {
     {"glslang_disassembleSPIRVWithResult",
      reinterpret_cast<void*>(&glslang_disassembleSPIRVWithResult)},
     {"glslang_freeDisassembly", reinterpret_cast<void*>(&glslang_freeDisassembly)},
+    {"glslang_freeLinkResult", reinterpret_cast<void*>(&glslang_freeLinkResult)},
     {"glslang_linkSPIRV", reinterpret_cast<void*>(&glslang_linkSPIRV)},
     {"glslang_validateSPIRV", reinterpret_cast<void*>(&glslang_validateSPIRV)},
 };
