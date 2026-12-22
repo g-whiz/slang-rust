@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+
 use slang_compiler::{Target, TargetFormat};
 
 use super::super::{Direction, FunctionModule, Parameter, Signature, ValueType};
@@ -19,6 +21,7 @@ fn signature(source: &str, name: &str) -> Result<Signature> {
     FunctionModule {
         name: "functions",
         module: &module,
+        linked: &OnceCell::new(),
     }
     .signature(name)
 }
@@ -39,7 +42,8 @@ fn a_signature_holds_the_name_the_direction_and_the_type_of_each_parameter() {
             typealias Point = float3;
             float2x3 all(
                 float a, in int b, uint c, bool d, Point e, inout int2 f, out int3x4 g,
-                float h[3], uint4 i[2][5], no_diff float j, float k = 1.0)
+                float h[3], uint4 i[2][5], no_diff float j, in out float k,
+                float l = 1.0)
             {
                 g = {};
                 return {};
@@ -94,7 +98,8 @@ fn a_signature_holds_the_name_the_direction_and_the_type_of_each_parameter() {
             ),
         ),
         ("j", Direction::In, FLOAT),
-        ("k", Direction::In, FLOAT),
+        ("k", Direction::InOut, FLOAT),
+        ("l", Direction::In, FLOAT),
     ]
     .map(|(name, direction, ty)| Parameter {
         name: name.to_owned(),
@@ -129,12 +134,26 @@ fn a_function_without_a_result_or_parameters_has_neither() {
 }
 
 #[test]
+fn slang_names_a_parameter_that_the_source_leaves_unnamed() {
+    let found = signature("float f(float) { return 1.0; }", "f").expect("the function is found");
+    let [parameter] = found.parameters.as_slice() else {
+        panic!("the function has one parameter: {found:?}");
+    };
+    assert_eq!(
+        (parameter.name.as_str(), &parameter.ty),
+        ("SLANG_anonymous_0", &FLOAT)
+    );
+}
+
+#[test]
 fn a_parameter_or_a_result_of_another_type_is_unsupported() {
     for (source, ty) in [
         ("void f(double x) {}", "double"),
         ("void f(half x) {}", "half"),
         ("void f(bool2 x) {}", "vector<bool,2>"),
         ("void f(float1x4 x) {}", "matrix<float,1,4>"),
+        ("void f(float4x1 x) {}", "matrix<float,4,1>"),
+        ("void f(vector<float, 8> x) {}", "vector<float,8>"),
         ("void f(bool x[2]) {}", "bool[2]"),
         ("void f(float x[]) {}", "float["),
         ("enum E { A }; void f(E x) {}", "E"),

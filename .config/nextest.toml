@@ -19,9 +19,11 @@ default-filter = "not test(/(^|::)(ffi|gpu|hw_gpu)::/)"
 
 # The tests of the GPU tier of slango print the adapter that they ran on, and
 # this keeps that output in the log of every run that selects them, including
-# CI, where it records which adapter each runner provides.
+# CI, where it records which adapter each runner provides. Its unit tests on a
+# CUDA device sit in modules named `gpu` inside the crate and print the line of
+# a skip.
 [[profile.default.overrides]]
-filter = "package(slango) & test(/^gpu::/)"
+filter = "package(slango) & test(/(^|::)gpu::/)"
 success-output = "final"
 
 # A test of ray tracing of slang-rhi-sys that finds no ray tracing on its

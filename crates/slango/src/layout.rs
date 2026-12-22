@@ -189,6 +189,20 @@ pub(crate) enum Scalar {
     Float32,
 }
 
+impl Scalar {
+    /// Returns the scalar that Slang calls `scalar`, or `None` for one that
+    /// the crate cannot carry.
+    pub(crate) fn from_slang(scalar: ScalarType) -> Option<Self> {
+        match scalar {
+            ScalarType::Bool => Some(Self::Bool),
+            ScalarType::Int32 => Some(Self::Int32),
+            ScalarType::Uint32 => Some(Self::Uint32),
+            ScalarType::Float32 => Some(Self::Float32),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn slang_scalar_name(scalar: Scalar) -> &'static str {
     match scalar {
         Scalar::Bool => "bool",
@@ -1136,12 +1150,7 @@ fn spirv(
 /// whose type has the scalar type `scalar` and `components` components, or
 /// `None` when no vertex format holds it.
 pub(crate) fn attribute_type(scalar: ScalarType, components: u64) -> Option<(Scalar, u32)> {
-    let scalar = match scalar {
-        ScalarType::Int32 => Scalar::Int32,
-        ScalarType::Uint32 => Scalar::Uint32,
-        ScalarType::Float32 => Scalar::Float32,
-        _ => return None,
-    };
+    let scalar = Scalar::from_slang(scalar).filter(|scalar| *scalar != Scalar::Bool)?;
     let components = u32::try_from(components)
         .ok()
         .filter(|components| (1..=4).contains(components))?;
@@ -1370,15 +1379,9 @@ impl Walk<'_> {
         } else {
             1
         };
-        let scalar = match ty.scalar_type().map_err(Error::compile)? {
-            ScalarType::Bool => Scalar::Bool,
-            ScalarType::Int32 => Scalar::Int32,
-            ScalarType::Uint32 => Scalar::Uint32,
-            ScalarType::Float32 => Scalar::Float32,
-            _ => {
-                let name = ty.full_name().map_err(Error::compile)?;
-                return Ok(ElementType::OtherPlain { name });
-            }
+        let Some(scalar) = Scalar::from_slang(ty.scalar_type().map_err(Error::compile)?) else {
+            let name = ty.full_name().map_err(Error::compile)?;
+            return Ok(ElementType::OtherPlain { name });
         };
         Ok(ElementType::Plain { scalar, components })
     }
@@ -1636,17 +1639,13 @@ impl Walk<'_> {
                 );
             }
         };
-        let scalar = match ty.scalar_type().map_err(Error::compile)? {
-            ScalarType::Bool => Scalar::Bool,
-            ScalarType::Int32 => Scalar::Int32,
-            ScalarType::Uint32 => Scalar::Uint32,
-            ScalarType::Float32 => Scalar::Float32,
-            other => {
-                return Err(
-                    self.unsupported(path, &format!("a plain value of scalar type {other:?}"))
-                );
-            }
-        };
+        let slang_scalar = ty.scalar_type().map_err(Error::compile)?;
+        let scalar = Scalar::from_slang(slang_scalar).ok_or_else(|| {
+            self.unsupported(
+                path,
+                &format!("a plain value of scalar type {slang_scalar:?}"),
+            )
+        })?;
         Ok((scalar, shape))
     }
 

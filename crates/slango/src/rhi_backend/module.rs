@@ -1,7 +1,8 @@
+use std::cell::OnceCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use slang_compiler::EntryPoint;
+use slang_compiler::{EntryPoint, LinkedProgram};
 use slang_rhi::CompileSession;
 
 use super::device::Device;
@@ -38,8 +39,9 @@ pub struct Embedded<'a> {
 /// The Slang objects of one load of a [`crate::Module`]: the compile
 /// session of the load, the modules that it loaded before the module, the
 /// module that it compiled, its vertex and fragment entry points, from
-/// which a render pipeline is created after the load, and its entry points
-/// of ray tracing stages, from which a ray tracing pipeline is created.
+/// which a render pipeline is created after the load, its entry points of
+/// ray tracing stages, from which a ray tracing pipeline is created, and the
+/// program that the first lookup of a function links from the module.
 #[derive(Clone)]
 pub(crate) struct Module {
     objects: Rc<Objects>,
@@ -50,6 +52,7 @@ struct Objects {
     /// the session imports it.
     name: String,
     module: slang_compiler::Module,
+    linked: OnceCell<LinkedProgram>,
     _imports: Vec<slang_compiler::Module>,
     render: Vec<RenderEntryPoint>,
     ray_tracing: Vec<RayTracingEntryPoint>,
@@ -228,6 +231,7 @@ impl Module {
                 objects: Rc::new(Objects {
                     name: source.name.to_owned(),
                     module,
+                    linked: OnceCell::new(),
                     _imports: imports,
                     render,
                     ray_tracing: traced,
@@ -253,6 +257,7 @@ impl Module {
         Ok(FunctionModule {
             name: &self.objects.name,
             module: &self.objects.module,
+            linked: &self.objects.linked,
         })
     }
 
@@ -286,7 +291,7 @@ impl Module {
         &self.objects.module
     }
 
-    pub(crate) fn compile_session(&self) -> &CompileSession {
+    pub(super) fn compile_session(&self) -> &CompileSession {
         &self.objects.session
     }
 }
@@ -394,3 +399,6 @@ fn session(device: &Device, search_paths: &[&Path]) -> Result<CompileSession> {
         .create_slang_session(search_paths)
         .map_err(|error| from_rhi(LOAD, Call::Other, error))
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,14 +1,14 @@
 use std::cell::OnceCell;
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::rc::Rc;
 
-use slang_compiler::{Target, TargetFormat};
+use slang_compiler::{LinkedProgram, Target, TargetFormat};
 
 use super::device::Device;
 use super::kernel::Kernel;
 use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
-use crate::function::{FIND, FunctionModule};
+use crate::function::{FIND, FunctionModule, get_or_try_init};
 use crate::layout::{self, Compiled, CompiledKernel, Rejection, Source};
 use crate::module::{Loaded, RejectedKernel};
 
@@ -27,7 +27,8 @@ pub struct Embedded<'a> {
 
 /// What the backend wgpu keeps for a [`crate::Module`] beside its kernels,
 /// which hold everything that they run with: the source of the module and,
-/// from the first lookup of a function, the module compiled from it.
+/// from the first lookup of a function, the module compiled from it and the
+/// program linked from that module.
 #[derive(Clone)]
 pub(crate) struct Module {
     functions: Rc<Functions>,
@@ -41,9 +42,12 @@ struct Functions {
     /// holds none.
     source: Option<OwnedSource>,
     module: OnceCell<slang_compiler::Module>,
+    linked: OnceCell<LinkedProgram>,
 }
 
-/// The parts of a [`Source`], kept after its load.
+/// The parts of a [`Source`], kept after its load. Its paths are absolute, so
+/// that a later compile reads the files that the load read when the program
+/// has changed its working directory since.
 struct OwnedSource {
     name: String,
     path: String,
@@ -52,6 +56,9 @@ struct OwnedSource {
 }
 
 impl OwnedSource {
+    /// Copies `source` with its paths made absolute. It keeps both paths as
+    /// they are when the system cannot name the working directory or its name
+    /// is not text, which Slang needs.
     fn new(source: &Source<'_>) -> Self {
         let Source {
             name,
@@ -59,11 +66,26 @@ impl OwnedSource {
             text,
             search_path,
         } = *source;
+        let absolute = |path: &Path| {
+            path::absolute(path)
+                .ok()?
+                .into_os_string()
+                .into_string()
+                .ok()
+        };
+        let paths = match search_path {
+            None => absolute(Path::new(path)).map(|path| (path, None)),
+            Some(search_path) => absolute(Path::new(path))
+                .zip(absolute(search_path))
+                .map(|(path, search_path)| (path, Some(search_path.into()))),
+        };
+        let (path, search_path) =
+            paths.unwrap_or_else(|| (path.to_owned(), search_path.map(Path::to_path_buf)));
         Self {
             name: name.to_owned(),
-            path: path.to_owned(),
+            path,
             text: text.to_owned(),
-            search_path: search_path.map(Path::to_path_buf),
+            search_path,
         }
     }
 
@@ -130,6 +152,7 @@ impl Module {
                 functions: Rc::new(Functions {
                     source,
                     module: OnceCell::new(),
+                    linked: OnceCell::new(),
                 }),
             },
             kernels,
@@ -142,22 +165,26 @@ impl Module {
     /// Returns the module compiled from the kept source, which the first
     /// call compiles in a session of its own with the settings of the load.
     pub(crate) fn functions(&self) -> Result<FunctionModule<'_>> {
-        let Functions { source, module } = &*self.functions;
+        let Functions {
+            source,
+            module,
+            linked,
+        } = &*self.functions;
         let Some(source) = source else {
             return Err(Error::new(ErrorKind::Unsupported, FIND).with_detail(
                 "the module was compiled when the program was built and holds no Slang source, which its functions need with the feature `wgpu` of slango".to_owned(),
             ));
         };
-        let module = if let Some(module) = module.get() {
-            module
-        } else {
-            let loaded =
-                layout::load_module(&source.source(), Target::new(TargetFormat::Spirv), None)?;
-            module.get_or_init(|| loaded)
-        };
+        let module = get_or_try_init(module, || {
+            layout::load_module(&source.source(), Target::new(TargetFormat::Spirv), None)
+        })?;
         Ok(FunctionModule {
             name: &source.name,
             module,
+            linked,
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,7 +1,10 @@
+use std::cell::OnceCell;
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
+use slang_compiler::LinkedProgram;
 use slang_compiler::reflection::{
     self, Decl, DeclKind, LayoutSize, ModifierId, ProgramLayout, ScalarType, Type, TypeKind,
     Variable,
@@ -84,7 +87,8 @@ impl Module {
     /// of them other than `bool`, or `void`:
     ///
     /// - `float`, `int`, `uint`, or `bool`.
-    /// - A vector or a matrix of `float`, `int`, or `uint`.
+    /// - A vector of `float`, `int`, or `uint`, or a matrix of them with 2 to
+    ///   4 rows and 2 to 4 columns.
     /// - An array of fixed length of these types other than `bool`, or of
     ///   such arrays. A kernel for a function with a large array, such as one
     ///   of 512 elements, takes seconds to compile.
@@ -106,13 +110,6 @@ impl Module {
     ///   takes for an `in` parameter, so what the function writes to it is
     ///   lost.
     /// - The default value of a parameter, so every parameter needs a value.
-    ///
-    /// With the feature `wgpu`, the first lookup compiles the module again,
-    /// from the source text that the load read, and the module then keeps the
-    /// Slang session alive. Slang reads the imported and included files again
-    /// at that time. When one of them changed since the load, the functions
-    /// are those of its new text, or the lookup fails with
-    /// [`ErrorKind::Compile`].
     ///
     /// # Examples
     ///
@@ -143,7 +140,8 @@ impl Module {
     ///   declaration without a body counts as well, or when the function is
     ///   generic, an entry point, or a method without `static`. It is also
     ///   the kind when the name of the module holds a double quote or a line
-    ///   break, with which no other Slang module can import it.
+    ///   break or ends in a backslash, with which no other Slang module can
+    ///   import it.
     /// - [`ErrorKind::UnsupportedParameter`] when a parameter or the result
     ///   has another type than those above, such as a structure, a texture,
     ///   or a buffer, or when a parameter has the name of a global parameter,
@@ -153,6 +151,19 @@ impl Module {
     /// - [`ErrorKind::Unsupported`], with the feature `wgpu` only, for a
     ///   module that the macro `shader!` of the crate `slango-macros`
     ///   compiled, which holds no Slang source.
+    ///
+    /// # Platform support
+    ///
+    /// With the feature `wgpu`, the first lookup compiles the module again,
+    /// from the source text that the load read, and the module then keeps the
+    /// Slang session alive. Slang reads the imported and included files again
+    /// at that time. When one of them changed since the load, the functions
+    /// are those of its new text, or the lookup fails with
+    /// [`ErrorKind::Compile`]. A module that `shader!` compiled has no
+    /// functions there.
+    ///
+    /// With the feature `rhi`, a lookup uses the module of the load and reads
+    /// no file, also for a module that `shader!` compiled.
     pub fn function(&self, name: &str) -> Result<Function> {
         let signature = self.inner.functions()?.signature(name)?;
         Ok(Function {
@@ -163,11 +174,26 @@ impl Module {
 }
 
 /// A compiled module whose functions a lookup reads, with the name that it
-/// was loaded under, by which another module of its session imports it.
+/// was loaded under, by which another module of its session imports it, and
+/// the program that the first lookup links from it.
 #[derive(Clone, Copy)]
 pub(crate) struct FunctionModule<'a> {
     pub(crate) name: &'a str,
     pub(crate) module: &'a slang_compiler::Module,
+    pub(crate) linked: &'a OnceCell<LinkedProgram>,
+}
+
+/// Returns the value of `cell`, which the first call that succeeds makes. A
+/// call that fails leaves the cell empty.
+pub(crate) fn get_or_try_init<T>(
+    cell: &OnceCell<T>,
+    make: impl FnOnce() -> Result<T>,
+) -> Result<&T> {
+    if let Some(value) = cell.get() {
+        return Ok(value);
+    }
+    let value = make()?;
+    Ok(cell.get_or_init(|| value))
 }
 
 /// The name of a function with the types of its parameters, in their order,
@@ -201,12 +227,12 @@ enum ValueType {
     Scalar(Scalar),
     Vector {
         scalar: Scalar,
-        length: u64,
+        length: u32,
     },
     Matrix {
         scalar: Scalar,
-        rows: usize,
-        columns: usize,
+        rows: u32,
+        columns: u32,
     },
     Array {
         length: u64,
@@ -229,7 +255,9 @@ impl FunctionModule<'_> {
     pub(crate) fn signature(&self, name: &str) -> Result<Signature> {
         check_module_name(self.name)?;
         check_name(name)?;
-        let program = self.module.link().map_err(Error::compile)?.into_value();
+        let program = get_or_try_init(self.linked, || {
+            Ok(self.module.link().map_err(Error::compile)?.into_value())
+        })?;
         let target = self
             .module
             .session()
@@ -320,11 +348,12 @@ fn in_type(parent: Option<DeclKind>, name: &str) -> bool {
 }
 
 /// Checks that another Slang module can import a module loaded under `name`,
-/// which an import writes between double quotes on one line.
+/// which an import writes between double quotes on one line. A backslash at
+/// the end would keep Slang from seeing the closing quote.
 fn check_module_name(name: &str) -> Result<()> {
-    if name.contains(['"', '\n', '\r']) {
+    if name.contains(['"', '\n', '\r']) || name.ends_with('\\') {
         return Err(invalid(format!(
-            "the module is named {name:?}, and a kernel that calls its functions cannot import a module whose name holds a double quote or a line break, so load it under another name"
+            "the module is named {name:?}, and a kernel that calls its functions cannot import a module whose name holds a double quote or a line break or ends in a backslash, so load it under another name"
         )));
     }
     Ok(())
@@ -371,15 +400,15 @@ fn read_signature(
         .enumerate()
         .map(|(position, parameter)| read_parameter(parameter, position, name, globals))
         .collect::<Result<_>>()?;
-    let result = function
-        .return_type()
-        .map(|ty| read_result(ty, name))
-        .transpose()?
-        .flatten();
+    let result = function.return_type().ok_or_else(|| {
+        unsupported(format!(
+            "Slang reports no result type for the function `{name}`"
+        ))
+    })?;
     Ok(Signature {
         name: name.to_owned(),
         parameters,
-        result,
+        result: read_result(result, name)?,
     })
 }
 
@@ -411,18 +440,25 @@ fn read_parameter(
             ty.full_name().map_err(Error::compile)?
         )));
     };
-    let direction = if variable.has_modifier(ModifierId::InOut) {
+    Ok(Parameter {
+        name: name.to_owned(),
+        direction: direction_of(variable),
+        ty: value,
+    })
+}
+
+/// Returns the direction of a parameter. Slang reports `inout` as one
+/// modifier and `in out`, which means the same, as the two modifiers `in`
+/// and `out`.
+fn direction_of(parameter: Variable<'_>) -> Direction {
+    let has = |modifier| parameter.has_modifier(modifier);
+    if has(ModifierId::InOut) || (has(ModifierId::In) && has(ModifierId::Out)) {
         Direction::InOut
-    } else if variable.has_modifier(ModifierId::Out) {
+    } else if has(ModifierId::Out) {
         Direction::Out
     } else {
         Direction::In
-    };
-    Ok(Parameter {
-        name: name.to_owned(),
-        direction,
-        ty: value,
-    })
+    }
 }
 
 /// Returns the type of a result, or `None` for `void`.
@@ -446,30 +482,28 @@ fn read_result(ty: Type<'_>, function: &str) -> Result<Option<ValueType>> {
 /// length 0 for the array of a parameter such as `float values[]`, which has
 /// no fixed length.
 fn value_type(ty: Type<'_>) -> Result<Option<ValueType>> {
-    let numeric = || -> Result<Option<Scalar>> {
-        Ok(match ty.scalar_type().map_err(Error::compile)? {
-            ScalarType::Int32 => Some(Scalar::Int32),
-            ScalarType::Uint32 => Some(Scalar::Uint32),
-            ScalarType::Float32 => Some(Scalar::Float32),
-            _ => None,
-        })
+    let scalar = || -> Result<Option<Scalar>> {
+        Ok(Scalar::from_slang(
+            ty.scalar_type().map_err(Error::compile)?,
+        ))
     };
+    let numeric = || Ok(scalar()?.filter(|scalar| *scalar != Scalar::Bool));
     Ok(match ty.kind().map_err(Error::compile)? {
-        TypeKind::Scalar if ty.scalar_type().map_err(Error::compile)? == ScalarType::Bool => {
-            Some(ValueType::Scalar(Scalar::Bool))
-        }
-        TypeKind::Scalar => numeric()?.map(ValueType::Scalar),
-        TypeKind::Vector => match (numeric()?, ty.element_count()) {
-            (Some(scalar), LayoutSize::Finite(length)) => {
-                Some(ValueType::Vector { scalar, length })
-            }
-            _ => None,
-        },
-        TypeKind::Matrix => {
-            let (rows, columns) = (ty.row_count(), ty.column_count());
+        TypeKind::Scalar => scalar()?.map(ValueType::Scalar),
+        TypeKind::Vector => {
+            let length = match ty.element_count() {
+                LayoutSize::Finite(length) => within(length, 1..=4),
+                _ => None,
+            };
             numeric()?
-                .filter(|_| (2..=4).contains(&rows) && (2..=4).contains(&columns))
-                .map(|scalar| ValueType::Matrix {
+                .zip(length)
+                .map(|(scalar, length)| ValueType::Vector { scalar, length })
+        }
+        TypeKind::Matrix => {
+            let shape = within(ty.row_count(), 2..=4).zip(within(ty.column_count(), 2..=4));
+            numeric()?
+                .zip(shape)
+                .map(|(scalar, (rows, columns))| ValueType::Matrix {
                     scalar,
                     rows,
                     columns,
@@ -492,5 +526,10 @@ fn value_type(ty: Type<'_>) -> Result<Option<ValueType>> {
     })
 }
 
+/// Returns `count` when it lies in `range`.
+fn within(count: impl TryInto<u32>, range: RangeInclusive<u32>) -> Option<u32> {
+    count.try_into().ok().filter(|count| range.contains(count))
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,52 +1,23 @@
-use slang_compiler::LinkedProgram;
+use slang_compiler::{EntryPoint, LinkedProgram};
 
 use crate::layout::{self, KernelLayout, Place, UsageSource};
-use crate::{Buffer, Device, DeviceOptions, Kernel, Module, backend};
+use crate::{Buffer, Device, Kernel, Module, backend};
 
-/// Creates the kernel of the backend from `program`, whose first entry point
-/// is `entry_point`, a program linked from `modules`.
-#[cfg(feature = "wgpu")]
-fn create(
+/// Checks on `device` that a kernel of a second module calls a function of a
+/// loaded module, with the usage of the bindings from `usage`. `create`
+/// creates the kernel of the backend from the loaded module, the program
+/// linked from both modules with the kernel, the modules with the entry point
+/// of the kernel, and its layout with the place of each binding.
+pub(crate) fn assert_a_second_module_calls_a_function_of_the_loaded_one(
     device: &Device,
-    _module: &Module,
-    program: &LinkedProgram,
-    _modules: &[&slang_compiler::Module],
-    _entry_point: &slang_compiler::EntryPoint,
-    (layout, _places): (&KernelLayout, &[Place]),
-) -> backend::Kernel {
-    let code = program
-        .entry_point_code(0, program.session().target_index(0).expect("the target"))
-        .expect("the code")
-        .into_value();
-    let spirv = code.as_spirv_words().expect("SPIR-V words").to_vec();
-    backend::Kernel::create(device.backend(), layout, spirv).expect("the kernel")
-}
-
-/// Creates the kernel `entry_point` of the backend from `modules`, which
-/// belong to the session of `module`.
-#[cfg(feature = "rhi")]
-fn create(
-    device: &Device,
-    module: &Module,
-    _program: &LinkedProgram,
-    modules: &[&slang_compiler::Module],
-    entry_point: &slang_compiler::EntryPoint,
-    (layout, places): (&KernelLayout, &[Place]),
-) -> backend::Kernel {
-    backend::Kernel::create(
-        device.backend(),
-        module.inner.compile_session(),
-        modules,
-        entry_point,
-        layout,
-        places,
-    )
-    .expect("the kernel")
-}
-
-#[test]
-fn a_kernel_of_a_second_module_calls_a_function_of_the_loaded_module() {
-    let device = Device::new(&DeviceOptions::default()).expect("a device");
+    usage: UsageSource,
+    create: impl FnOnce(
+        &Module,
+        &LinkedProgram,
+        (&[&slang_compiler::Module], &EntryPoint),
+        (&KernelLayout, &[Place]),
+    ) -> backend::Kernel,
+) {
     let module = device
         .load_module_from_source(
             "two words",
@@ -76,7 +47,7 @@ fn a_kernel_of_a_second_module_calls_a_function_of_the_loaded_module() {
     let (mut kernels, _) = layout::walk_program(
         &program,
         session.target_index(0).expect("the target"),
-        UsageSource::Metadata,
+        usage,
         |_, layout, places| Ok((layout, places)),
         |_, _, _| (),
         None,
@@ -84,16 +55,14 @@ fn a_kernel_of_a_second_module_calls_a_function_of_the_loaded_module() {
     .expect("the walk");
     let (layout, places) = kernels.pop().expect("one kernel");
     let inner = create(
-        &device,
         &module,
         &program,
-        &modules,
-        &entry_point,
+        (&modules, &entry_point),
         (&layout, &places),
     );
-    let offsets = Buffer::from_slice(&device, &[10.0_f32]).expect("the offsets");
-    let results = Buffer::<f32>::zeroed(&device, 3).expect("the results");
-    Kernel::from_backend(&device, layout, inner)
+    let offsets = Buffer::from_slice(device, &[10.0_f32]).expect("the offsets");
+    let results = Buffer::<f32>::zeroed(device, 3).expect("the results");
+    Kernel::from_backend(device, layout, inner)
         .call()
         .bind("offsets", &offsets)
         .bind("results", &results)
