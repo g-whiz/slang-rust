@@ -197,8 +197,8 @@
 //! For `external/optix-dev`, it fetches the commit of the OptiX 9.0 headers
 //! instead, by its full hash.
 //! It fetches no tags and no history. git verifies the object ID of every
-//! object that it receives, so the commit hash identifies the content of the
-//! whole tree.
+//! object that it receives, so the recorded commit and the commit of
+//! `external/optix-dev` together identify the content of the whole tree.
 //!
 //! Every git command that reaches the network runs with these git settings,
 //! so that only HTTPS can carry the clone, git never asks for credentials, and
