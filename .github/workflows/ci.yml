@@ -19,10 +19,10 @@ defaults:
 # The version of the Vulkan SDK that every job except vendored installs, and the SHA-256 checksums of
 # its downloads. They change together, in the change that moves the Slang that slang-src records.
 env:
-  VULKAN_SDK_VERSION: 1.4.363.1
-  VULKAN_SDK_SHA256_LINUX: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
-  VULKAN_SDK_SHA256_MACOS: a65c707cf0a32bf8c2ca6b9af1985b7af61dbadfc19b352dae51a323f3a547a6
-  VULKAN_SDK_SHA256_WINDOWS: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
+  VULKAN_SDK_VERSION: 1.4.370.0
+  VULKAN_SDK_SHA256_LINUX: bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4
+  VULKAN_SDK_SHA256_MACOS: 9129b49478ec1712354b67b48bc862875cde6616eb8477a994c41b3d8aac8348
+  VULKAN_SDK_SHA256_WINDOWS: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
 
 jobs:
   check:

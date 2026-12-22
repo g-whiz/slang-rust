@@ -23,27 +23,27 @@
 //!   tree.
 //! - `DEP_SLANG_SRC_COMMIT`: the full hash of its commit.
 //! - `DEP_SLANG_SRC_BUILD_TAG`: its build tag, the version string of that
-//!   Slang build, such as `2026.17-25-gc7954ebd1`.
+//!   Slang build, such as `2026.23.1`.
 //! - `DEP_SLANG_SRC_SHARED_DIR`: the absolute path of the shared folder,
 //!   which [The shared folder](#the-shared-folder) describes.
 //!
 //! # The recorded commit
 //!
 //! The source tree is always a shallow clone of one Slang commit, the
-//! recorded commit `c7954ebd1f1984ad2bfde15f76248db41dc34aa3`, whose build tag
-//! is `2026.17-25-gc7954ebd1`. It is the Slang that ships in the Vulkan
-//! software development kit (SDK) that the crates are tested with.
+//! recorded commit `2cce5d213fa58ffe76336bd99a29a209e4ad1843`, whose build tag
+//! is `2026.23.1`. It is the Slang that ships in the Vulkan software
+//! development kit (SDK) that the crates are tested with.
 //!
 //! The version of a release of this crate names the release and the Slang
 //! that it clones. Its pre-release identifiers start with those of the
 //! release, such as `alpha.2` for an alpha release, and end with `slang` and
 //! the numbers of the build tag, with a missing patch number or commit count
 //! written as `0`, followed by `g` and the first nine digits of the commit
-//! hash. The version `0.2.0-alpha.2.slang.2026.17.0.25.gc7954ebd1` therefore
+//! hash. The version `0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213` therefore
 //! belongs to the release `0.2.0-alpha.2` and names the build tag
-//! `2026.17-25-gc7954ebd1`. The identifiers from `slang` on name the Slang
-//! and do not change the release, and their numbers are numeric identifiers
-//! so that versions order by the numbers of the build tag.
+//! `2026.23.1`. The identifiers from `slang` on name the Slang and do not
+//! change the release, and their numbers are numeric identifiers so that
+//! versions order by the numbers of the build tag.
 //!
 //! Every crate that depends on this crate requires its exact version, with
 //! `=`, because a caret requirement on a pre-release would let

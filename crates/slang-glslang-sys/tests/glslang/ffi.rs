@@ -7,7 +7,7 @@ use slang_compiler_sys::{
 };
 use slang_glslang_sys::slang_glslang_sys_loader;
 
-const FUNCTIONS: [&CStr; 9] = [
+const FUNCTIONS: [&CStr; 10] = [
     c"glslang_compile",
     c"glslang_compile_1_1",
     c"glslang_compile_1_2",
@@ -15,6 +15,7 @@ const FUNCTIONS: [&CStr; 9] = [
     c"glslang_disassembleSPIRV",
     c"glslang_disassembleSPIRVWithResult",
     c"glslang_freeDisassembly",
+    c"glslang_freeLinkResult",
     c"glslang_linkSPIRV",
     c"glslang_validateSPIRV",
 ];
@@ -47,7 +48,7 @@ fn numeric_version() -> &'static str {
 }
 
 #[test]
-fn the_loader_answers_slang_glslang_with_the_nine_linked_functions() {
+fn the_loader_answers_slang_glslang_with_the_ten_linked_functions() {
     let names = [
         format!("slang-glslang-{}", numeric_version()),
         format!("libslang-glslang-{}", numeric_version()),

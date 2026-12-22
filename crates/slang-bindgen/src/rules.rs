@@ -530,6 +530,7 @@ const SLANG_RHI_MEMBERS: &[NameRule] = &[
     member("rhi::HeapAlloc::getHostPtr", RECORD_MEMBER),
     member("rhi::HeapAlloc::isValid", RECORD_MEMBER),
     member("rhi::HeapAlloc::operator bool", RECORD_MEMBER),
+    member("rhi::ICommandEncoder::aliasResources", INTERFACE_HELPER),
     member("rhi::ICommandEncoder::clearBuffer", INTERFACE_HELPER),
     member("rhi::ICommandEncoder::finish", INTERFACE_HELPER),
     member("rhi::ICommandEncoder::setTextureState", INTERFACE_HELPER),
@@ -541,6 +542,7 @@ const SLANG_RHI_MEMBERS: &[NameRule] = &[
     member("rhi::IDevice::createInputLayout", INTERFACE_HELPER),
     member("rhi::IDevice::createRayTracingPipeline", INTERFACE_HELPER),
     member("rhi::IDevice::createRenderPipeline", INTERFACE_HELPER),
+    member("rhi::IDevice::createResourceHeap", INTERFACE_HELPER),
     member("rhi::IDevice::createRootShaderObject", INTERFACE_HELPER),
     member("rhi::IDevice::createSampler", INTERFACE_HELPER),
     member("rhi::IDevice::createShaderObject", INTERFACE_HELPER),
@@ -581,9 +583,11 @@ const SLANG_RHI_MEMBERS: &[NameRule] = &[
     member("rhi::WindowHandle::fromAndroidWindow", RECORD_MEMBER),
     member("rhi::WindowHandle::fromHwnd", RECORD_MEMBER),
     member("rhi::WindowHandle::fromNSWindow", RECORD_MEMBER),
+    member("rhi::WindowHandle::fromWaylandSurface", RECORD_MEMBER),
     member("rhi::WindowHandle::fromXlibWindow", RECORD_MEMBER),
     member("rhi::TextureDesc::getLayerCount", RECORD_MEMBER),
     member("rhi::TextureDesc::getSubresourceCount", RECORD_MEMBER),
+    member("rhi::*::kStructType", STATIC_MEMBER),
 ];
 
 pub(crate) const SLANG_RHI: RuleSet = RuleSet {
@@ -850,6 +854,7 @@ pub(crate) const SLANG_RHI: RuleSet = RuleSet {
         placeholder("rhi::IHeap::free"),
         placeholder("rhi::ICommandEncoder::setTextureState"),
         placeholder("rhi::ICommandEncoder::buildAccelerationStructure"),
+        placeholder("rhi::ICommandEncoder::buildMicromap"),
         placeholder("rhi::ICommandEncoder::clearTextureDepthStencil"),
         placeholder("rhi::ICommandEncoder::clearTextureSint"),
         placeholder("rhi::ICommandEncoder::clearTextureUint"),

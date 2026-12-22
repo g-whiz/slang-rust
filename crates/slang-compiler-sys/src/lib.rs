@@ -21,7 +21,7 @@
 //! The items keep the names of the C++ header without its namespace, so
 //! `slang::IGlobalSession` is [`IGlobalSession`], and their meaning is the
 //! one that Slang documents in its
-//! [user guide](https://github.com/shader-slang/slang/tree/c7954ebd1f1984ad2bfde15f76248db41dc34aa3/docs/user-guide)
+//! [user guide](https://github.com/shader-slang/slang/tree/2cce5d213fa58ffe76336bd99a29a209e4ad1843/docs/user-guide)
 //! and in the comments of `slang.h`. These are the forms that the C++
 //! declarations take in Rust:
 //!
@@ -57,7 +57,7 @@
 //! records which Slang the build used and how it links it. The crate is
 //! written and tested against the Slang that the version of `slang-src` that
 //! it requires records, which is the Slang of the Vulkan software development
-//! kit (SDK) 1.4.363.1. Another Slang is best effort: its headers generate
+//! kit (SDK) 1.4.370.0. Another Slang is best effort: its headers generate
 //! bindings that match it, but the binding generator refuses headers that
 //! hold a declaration or a construct that its rules do not cover, and the
 //! crates built on this one can depend on a behaviour of the recorded Slang.
@@ -544,12 +544,12 @@ use slang_src as _;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct BuildInfo {
-    /// The build tag of the Slang of the build, such as
-    /// `2026.17-25-gc7954ebd1`.
+    /// The build tag of the Slang of the build, such as `2026.23.1`.
     ///
     /// A build tag is the output of `git describe` on the Slang commit: the
-    /// nearest release tag, the number of commits after it, and `g` followed
-    /// by the abbreviated commit hash. It is the value that
+    /// nearest release tag and, unless the commit is the one of that tag, the
+    /// number of commits after it and `g` followed by the abbreviated commit
+    /// hash, such as `2026.17-25-gc7954ebd1`. It is the value that
     /// `SLANG_TAG_VERSION` defines in `slang-tag-version.h` of the Vulkan SDK
     /// that the build used, or the build tag of the source tree that a build
     /// with the feature `vendored` built. The Slang library returns the same string from
@@ -568,13 +568,12 @@ pub struct BuildInfo {
     /// [Platform support](crate#platform-support) lists.
     pub tested_target: bool,
     /// The full version of the build, which names the Slang and the way the
-    /// build obtained it, such as
-    /// `0.2.0-alpha.2+slang.2026.17.0.25.gc7954ebd1.dynamic`.
+    /// build obtained it, such as `0.2.0-alpha.2+slang.2026.23.1.0.dynamic`.
     ///
     /// It is the version of this crate, a plus sign, and build metadata made
     /// of `slang`, the numbers of the build tag with a missing patch or
     /// commit count written as `0`, `g` followed by the abbreviated commit
-    /// hash of the build tag, and `dynamic` for a build that links the Slang
+    /// hash when the build tag has one, and `dynamic` for a build that links the Slang
     /// of a Vulkan SDK or `vendored` for a build with the feature `vendored`. A build tag of another form appears with every
     /// character other than an ASCII letter, a digit, or a hyphen replaced by
     /// a hyphen.

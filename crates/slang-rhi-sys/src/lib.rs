@@ -432,6 +432,7 @@ use slang_src as _;
 #[expect(
     missing_docs,
     non_snake_case,
+    clippy::pub_underscore_fields,
     non_upper_case_globals,
     non_camel_case_types,
     clippy::exhaustive_structs,

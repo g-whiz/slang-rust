@@ -105,7 +105,7 @@ impl GlobalSession {
     }
 
     /// Returns the build tag of the Slang library, which is the version
-    /// string of that Slang build, such as `2026.17-25-gc7954ebd1`.
+    /// string of that Slang build, such as `2026.23.1`.
     ///
     /// Use it to report which Slang a program runs with. Creating the global
     /// session checked that the loaded library has the build tag that the
