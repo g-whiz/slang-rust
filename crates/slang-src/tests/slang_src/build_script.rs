@@ -324,6 +324,11 @@ fn configure_clones_the_recorded_commit_into_a_new_clone_entry() {
             network_args(&["fetch", "--depth", "1", "origin", RECORDED_COMMIT]),
             args(&["checkout", "--detach", "FETCH_HEAD"]),
             args(&ls_tree),
+            args(&[
+                "update-index",
+                "--cacheinfo",
+                "160000,a1280c1863ff19d87f8e827468a4cc906ba9032a,external/optix-dev"
+            ]),
             network_args(&update),
         ]
         .into_iter()
@@ -334,7 +339,7 @@ fn configure_clones_the_recorded_commit_into_a_new_clone_entry() {
         .collect::<Vec<_>>()
     );
     let dirs: Vec<PathBuf> = host.runs().into_iter().map(|run| run.dir).collect();
-    let (clone_dirs, listed_dirs) = dirs.split_at(6);
+    let (clone_dirs, listed_dirs) = dirs.split_at(7);
     assert!(clone_dirs.iter().all(|dir| *dir == tree));
     assert_eq!(
         listed_dirs,
@@ -364,9 +369,10 @@ fn configure_clones_the_recorded_commit_into_a_new_clone_entry() {
             format!("Run {}", host.runs()[3]),
             format!("Run {}", host.runs()[4]),
             format!("Run {}", host.runs()[5]),
+            format!("Run {}", host.runs()[6]),
         ]
         .into_iter()
-        .chain(host.runs()[6..].iter().map(|run| format!("Run {run}")))
+        .chain(host.runs()[7..].iter().map(|run| format!("Run {run}")))
         .chain([
             format!("Write {}", temporary().join("build-tag").display()),
             format!("text \"{RECORDED_BUILD_TAG}\\n\""),
@@ -1150,6 +1156,16 @@ fn crate_documentation_names_every_required_submodule() {
             "{submodule}"
         );
     }
+}
+
+#[test]
+fn crate_documentation_names_the_commit_of_the_optix_headers() {
+    let commit = OPTIX_GITLINK
+        .strip_prefix("160000,")
+        .and_then(|rest| rest.strip_suffix(",external/optix-dev"));
+    assert!(commit.is_some_and(|commit| {
+        include_str!("../../src/lib.rs").contains(&format!("`{commit}`"))
+    }));
 }
 
 #[test]

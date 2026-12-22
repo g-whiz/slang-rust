@@ -164,7 +164,11 @@
 //!   `external/lz4`, `external/miniz`, `external/spirv-headers`,
 //!   `external/unordered_dense`, `external/vulkan`, `external/glslang`,
 //!   `external/spirv-tools`, `external/slang-rhi`, and `external/optix-dev`.
-//!   A build that needs another submodule fails.
+//!   A build that needs another submodule fails. Each submodule is at the
+//!   commit that the recorded commit names, except `external/optix-dev`,
+//!   which is at `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the headers of
+//!   OptiX 9.0, because the slang-rhi of the recorded commit does not compile
+//!   with the OptiX 9.1 headers that the recorded commit names.
 //! - In the shared folder, the directory `src` belongs to this crate. Each
 //!   dependent owns the directory named after its crate, such as
 //!   `slang-compiler-sys`, keeps its entries there, and writes nowhere else
@@ -189,6 +193,8 @@
 //! `https://github.com/shader-slang/slang.git` with a depth of one, and then
 //! the commits that the gitlinks of that commit record for the submodules that
 //! the vendored builds need, from the addresses that its `.gitmodules` names.
+//! For `external/optix-dev`, it fetches the commit of the OptiX 9.0 headers
+//! instead, by its full hash.
 //! It fetches no tags and no history. git verifies the object ID of every
 //! object that it receives, so the commit hash identifies the content of the
 //! whole tree.

@@ -25,6 +25,8 @@ const REQUIRED_SUBMODULES: [&str; 12] = [
     "external/optix-dev",
 ];
 
+const OPTIX_GITLINK: &str = "160000,a1280c1863ff19d87f8e827468a4cc906ba9032a,external/optix-dev";
+
 const NETWORK_SETTINGS: [&str; 8] = [
     "-c",
     "protocol.allow=never",
@@ -345,6 +347,13 @@ fn clone_entry(host: &impl Host, shared: &Path, name: &str) -> Result<(), BuildE
         &git(tree.clone(), &["checkout", "--detach", "FETCH_HEAD"]),
     )?;
     check_gitlinks(host, &tree)?;
+    succeed(
+        host,
+        &git(
+            tree.clone(),
+            &["update-index", "--cacheinfo", OPTIX_GITLINK],
+        ),
+    )?;
     let mut update = vec!["submodule", "update", "--init", "--depth", "1", "--"];
     update.extend(REQUIRED_SUBMODULES);
     succeed(host, &network_git(tree.clone(), &update))?;
