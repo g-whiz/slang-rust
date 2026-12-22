@@ -216,6 +216,14 @@ A mistake in a pipeline shows itself at these points when a program uses the run
 
 An expansion written by hand in the form of Section 7.8 rendered the scene of the example `path-tracer` at 256 by 256 pixels with 64 samples. Its image equalled that of the runtime API exactly on the three devices, and that of a typed kernel with ray queries exactly on both Vulkan adapters (run).
 
+A prototype of the changes to `slango` and `slango-codegen` gave these results:
+
+- Typed traces gave equal values on Vulkan on both adapters and on CUDA with OptiX (run). Their arguments held structured buffers of a structure, a `cbuffer`, a texture, a sampler, a parameter of an imported module, and a parameter block with a nested constant buffer, and their pipelines had any-hit and callable entry points.
+- The embedded load on the backend `wgpu` rejected only the kernel that uses the acceleration structure, with `ErrorKind::Unsupported`, and the other kernel of the module ran (run).
+- With a global buffer of the shader record or a global push-constant buffer that no ray tracing entry point uses, the load on Vulkan made the entry point a rejected record, and `build` failed with `ErrorKind::UnsupportedParameter`. The load on CUDA accepted the same file (run).
+- A buffer of a generated struct whose layout differs on CUDA failed to bind there with `ErrorKind::InvalidArgument` (run, Section 3.13 of `docs/design/slango.md`).
+- Rustdoc and Clippy accepted the generated code on both backends, apart from the lints that Section 7.8 names (run).
+
 In a build with `wgpu`, rustc reports a use of an item that only `rhi_only!` holds as `error[E0432]: unresolved import` or `error[E0599]: no method named ray_tracing_pipeline found for struct Shader in the current scope`, and neither message names the feature `rhi` (run).
 
 ## 4. Crate Structure and Dependencies
@@ -396,7 +404,7 @@ Because `VertexElement` is a supertrait of `Element`, the blanket implementation
 
 ### 5.5. Ray Tracing in the Interface Description
 
-SLM-27. `precompile_file` MUST describe the ray tracing entry points of the shader and the global parameters that they share, and MUST describe a parameter of an acceleration structure instead of refusing it, because the generator reads nothing but the interface description. The description of a module without a ray tracing entry point holds empty lists.
+SLM-27. `precompile_file` MUST describe the ray tracing entry points of the shader and the global parameters that they share, and MUST describe a parameter of an acceleration structure instead of refusing it, because the generator reads nothing but the interface description. The description of a module without a ray tracing entry point holds empty lists, and SLM-28 states what that of a module without a ray generation entry point holds.
 
 These types of `__private` change or are new. The new ones derive what the existing types of the description derive and carry the same lint exceptions:
 
@@ -432,20 +440,29 @@ pub enum ParameterKind {
 }
 ```
 
-- `entry_points` follows the order of the module, and the generated code keeps that order within each stage.
+- `entry_points` follows the order of the module, and the generated code keeps that order within each stage. It also lists the entry points of a module without a ray generation entry point, from which the generator emits nothing.
 - `parameters` and `structures` have the meaning and the order of the fields of the same names of `KernelInterface`. One list serves the module, because every ray tracing entry point gives the same list when every binding counts as used (Section 3.11).
 - `used` states, for a kernel, whether the compiled code uses the structure, from the metadata of the first compile. For the ray tracing parameters it is always `true`.
 - `RayTracingStage` mirrors the crate-private type of `layout.rs`, as the other types of the description do.
 
 `precompile_file` walks the ray tracing entry points in both of its compiles with every binding taken as used, so neither walk generates code for them. The first gives the std430 layout of each element structure and the second its packed layout, which `packed_structures` finds by the path of the ray tracing parameter, as it finds that of a kernel by the name of the kernel and the path. The walk of the kernels keeps its metadata.
 
-Only the paths, kinds, and types of the ray tracing parameters reach the generated code, and they were equal on every target (Section 3.11, SLMA-8). The offsets come from the walk of the load, as for a kernel (Section 7.1).
+For this, `layout::walk_program` takes the usage source of the ray tracing entry points apart from that of the kernels, and `RayTracingLayout` keeps the uniform structures of the walk beside its bindings. `Compilation` holds the ray tracing records, and `packed_structures` returns one more list for them.
 
-The encoded snapshot holds no ray tracing entry point, because the backend `wgpu` offers none. It can now hold a kernel with a binding of an acceleration structure, for which the encoding already has a tag, so `ENCODING_VERSION` does not change (Section 9.9 of `docs/design/slango.md`). The load from the snapshot on the backend `wgpu` rejects a kernel that uses the structure and loads the others, as `Device::load_module` does.
+Only the paths, kinds, and types of the ray tracing parameters reach the generated code, and they were equal on every target that was compared (Section 3.11, SLMA-8). The offsets come from the walk of the load, as for a kernel (Section 7.1).
 
-SLM-28. `precompile_file` MUST fail for a ray tracing entry point that the load of the backend `rhi` would reject because of its own parameters, or because of a global buffer of the shader record or a global push-constant buffer (Section 7.8 of `docs/design/slango.md`). It returns the kind and the text of the rejection, so the user reads at build time the reason that `build` would give at run time.
+The encoded snapshot holds no ray tracing entry point, because the backend `wgpu` offers none. It can now hold a kernel with a binding of an acceleration structure, for which the encoding already has a tag, so `ENCODING_VERSION` does not change (Section 9.9 of `docs/design/slango.md`). The load from the snapshot on the backend `wgpu` rejects a kernel that uses the structure and loads the others, as `Device::load_module` does (Section 3.11).
 
-Every global binding counts as used in this walk, so a global buffer of the shader record or a global push-constant buffer refuses the file even when no ray tracing entry point uses it. The load on Vulkan accepts such a file. The stricter rule needs no code generation in the macro, and it equals the rule of a CUDA device.
+SLM-28. For a module with a ray generation entry point, `precompile_file` MUST fail when the walk of any ray tracing entry point yields a rejection, whatever its cause (Section 7.8 of `docs/design/slango.md`). It returns the kind and the text of the rejection, so the user reads at build time the reason that `build` would give at run time. For a module without a ray generation entry point, which gets no ray tracing item (SLM-30), it MUST NOT fail for such a record, because no generated item depends on it, and `parameters` and `structures` are empty.
+
+These are the causes of a rejection:
+
+- A `uniform` parameter of the entry point itself.
+- A global buffer of the shader record.
+- A global push-constant buffer.
+- A global parameter of a type that `slango` does not support, also when only another stage uses it, because every binding counts as used.
+
+The walk reads reflection alone, so a global buffer of the shader record or a global push-constant buffer refuses the file even when no ray tracing entry point uses it. The load on Vulkan makes the same entry point a rejected record, for which `build` fails with `UnsupportedParameter`, so the macro reports at build time what a program on Vulkan would meet at run time. The load on CUDA accepts such a file, and a program for CUDA alone uses the runtime API for it (Section 3.11).
 
 ## 6. The Macro
 
@@ -540,7 +557,7 @@ has elements of the structure `<S>`, and the bound buffer has elements of the Ru
 
 A field of a nested structure is named "the structure `<name>`" in place of "the Slang type `<t>`".
 
-A build has one backend, so a generated struct has one layout in the program, that of its backend, and its bytes are what the shader reads. The packed layout comes from the scalar layout of SPIR-V, which the macro can compile on any machine, while the layout of DXIL would need `dxcompiler` at build time. The two agree for every structure that was measured (Section 3.11 of `docs/design/slango.md`) and for every type tested by reflection, and the generated structs of the tests run on WARP (Section 3.9). That they agree for every structure that a generated struct may hold is SLMA-7. On both backends, the offsets and the stride that the program uses come from the reflection of its own load, and the full check of SLM-26 makes a mismatch, such as one that SLMA-7 would miss on D3D12, fail at the call instead of corrupting the elements.
+A build has one backend, so a generated struct has one layout in the program, that of its backend. Its bytes are what the shader reads, except for a structure that has another layout on a CUDA device, whose buffer the check refuses there (Section 14.6). The packed layout comes from the scalar layout of SPIR-V, which the macro can compile on any machine, while the layout of DXIL would need `dxcompiler` at build time. The two agree for every structure that was measured (Section 3.11 of `docs/design/slango.md`) and for every type tested by reflection, and the generated structs of the tests run on WARP (Section 3.9). That they agree for every structure that a generated struct may hold is SLMA-7. On both backends, the offsets and the stride that the program uses come from the reflection of its own load, and the full check of SLM-26 makes a mismatch, such as one that SLMA-7 would miss on D3D12, fail at the call instead of corrupting the elements.
 
 The second compile of `precompile_file` reads only type layouts, so it generates no code and needs no `dxcompiler`. It costs one more compile of the module in each expansion of the macro, about 0.2 s (Section 3.10). It does not define the preprocessor macros that a device defines for its graphics API, such as `__VULKAN__` or `__D3D12__`. Where the structures or the kernels of a file depend on them, the generated bindings can differ from what the load reflects, and the load or the check of this requirement fails with an error of `slango` instead of running with a wrong layout (Section 14.6).
 
@@ -639,7 +656,7 @@ The generator reports each of these as an error of the kind `Unsupported` (SLM-2
 
 A module with render entry points compiles, and the generated code offers nothing for them. A user reaches them through `Shader::module`.
 
-The message names the parameter by its path and the kernel, or `the ray tracing entry points` in place of the kernel for a parameter of Section 7.8, and gives the reason. For an unsupported field, it also names the field and the structure that holds the field, which is the nested structure for a field of one. The `Display` text of the error puts `cannot generate the bindings: ` before it:
+The message names the parameter by its path and the kernel, or `the ray tracing entry points` in place of the kernel for a parameter of Section 7.8, and gives the reason. The functions of `emit.rs` and `emit/structs.rs` that write these messages therefore take the owner of the parameter as an argument instead of naming a kernel in their text. For an unsupported field, it also names the field and the structure that holds the field, which is the nested structure for a field of one. The `Display` text of the error puts `cannot generate the bindings: ` before it:
 
 ```text
 the parameter `cells` of the kernel `grow` is not supported, because the field `alive` of the structure `Cell` is a `bool`, which a generated struct does not support
@@ -667,7 +684,7 @@ fn run(device: &slango::Device) -> slango::Result<Vec<f32>> {
 
 SLM-29. For a kernel with a parameter of an acceleration structure, used or not, the macro MUST generate a method of `Shader` that looks the kernel up and returns `slango::Result` of the kernel struct, and no field, because such a kernel can be rejected on one device while the rest of the module works (Section 3.11). Every other kernel MUST stay a field, so that no program that compiled before changes.
 
-A global acceleration structure is a parameter of every kernel of its module, so every kernel of such a module has a method. A module without one keeps the form of SLM-15.
+A global acceleration structure is a parameter of every kernel of its module, so every kernel of such a module has a method. A module in which no kernel has such a parameter keeps the form of SLM-15.
 
 The two cases differ in where the items sit and in the field:
 
@@ -683,7 +700,7 @@ The kernel struct and the arguments struct have the form of SLM-16. The method h
 ```rust
 impl Shader {
     /// The kernel `traceQueries`, looked up when this method is called, because
-    /// a device can reject a kernel whose module declares an acceleration
+    /// a device can reject a kernel with a parameter of an acceleration
     /// structure while it runs the rest of the module.
     ///
     /// # Errors
@@ -732,7 +749,12 @@ The Slang module of the bindings, compiled when the crate was built, with a type
 The items for its ray tracing pipelines, such as `ray_tracing_pipeline` and `RayTracingDesc`, exist only when `slango` is built with its feature `rhi`.
 ```
 
-A module with a kernel that uses an acceleration structure gets the second paragraph too, with the text "The kernel `<name>` uses an acceleration structure, so its method exists only when `slango` is built with its feature `rhi`." for each such kernel.
+For each kernel that uses an acceleration structure, the documentation of `Shader` gets one more paragraph: "The kernel `<name>` uses an acceleration structure, so its method exists only when `slango` is built with its feature `rhi`." A module with ray tracing items and such a kernel gets both kinds of paragraph.
+
+The generated items meet these Clippy lints in a crate that enables them, and the section `# Lints` of the crate documentation of `slango-macros` states them:
+
+- `clippy::partial_pub_fields` fires where a struct mixes private and public fields. A module whose kernels are all methods, and whose generated structs have no private field, has no such mix, so it takes no `#[expect]` of that lint.
+- `clippy::exhaustive_structs` and `clippy::exhaustive_enums` fire for the generated items of a public module.
 
 SLM-31. The enumeration of each stage MUST have one variant for each entry point of the stage and a method `name` that returns the Slang name, so that a misspelled entry point or one of another stage does not compile:
 
@@ -758,7 +780,7 @@ impl ClosestHit {
 }
 ```
 
-The documentation of the other enumerations is the same sentence with the name of the stage: ray generation, miss, any-hit, intersection, and callable. The enumerations are not `#[non_exhaustive]`, because they live in the user's crate, where the attribute has no effect.
+The documentation of the other enumerations is the same sentence with the name of the stage: ray generation, miss, any-hit, intersection, and callable. The enumerations are not `#[non_exhaustive]`, because they live in the user's crate, where the attribute has no effect. A user who exports the module therefore exports exhaustive enumerations, to which a new entry point is a breaking change.
 
 SLM-32. `HitGroup` and `RayTracingDesc` MUST hold the whole statement of a pipeline as public fields with no default, so that a program cannot forget a size, and `Shader::ray_tracing_pipeline` MUST pass each field to the builder of `slango` unchanged:
 
@@ -812,7 +834,7 @@ The documentation of the elided fields MUST state these facts, which are those o
 
 The generated code offers no lookup of the position of a hit group. The one order of `hit_groups` is the order of the shader table, which the user also writes into the instances.
 
-SLM-33. `RayTracingArgs` MUST have one public field for every global parameter of the module, by the table of SLM-17 and the naming rules of Section 7.4, whether an entry point uses the parameter or not, because a trace on CUDA fails when an unused parameter is missing, and Vulkan accepts an argument for one (Section 3.11). It derives what an arguments struct of a kernel derives, and its documentation is "The arguments of a trace, one field for each global parameter of the module."
+SLM-33. `RayTracingArgs` MUST have one public field for every global parameter of the module, by the table of SLM-17 and the naming rules of Section 7.4, whether an entry point uses the parameter or not, because a trace on CUDA fails when an unused parameter is missing, and Vulkan accepts an argument for one (Section 3.11). It derives what an arguments struct of a kernel derives, and its documentation is "The arguments of a trace, one field for each global parameter of the module." The documentation of a field says `a ray tracing entry point` where that of a kernel says `the kernel`.
 
 SLM-34. `RayTracingPipeline` MUST hold the `slango::RayTracingPipeline` and offer `trace`, which sets every argument with the public setter and its literal path and dispatches, and `pipeline`, which returns the pipeline of `slango` for what the typed form does not offer:
 
@@ -826,14 +848,18 @@ pub struct RayTracingPipeline {
 impl RayTracingPipeline {
     /// Traces `size[0]` by `size[1]` by `size[2]` rays from a ray generation
     /// entry point of the pipeline, without waiting for the device to finish.
+    /// An extent of 0 along any axis runs nothing.
     ///
     /// # Errors
     ///
-    /// Returns an error of the kind
-    /// [`InvalidArgument`](::slango::ErrorKind::InvalidArgument) when the
-    /// pipeline does not name the entry point, when an argument does not suit
-    /// its parameter, or when the size exceeds a limit, and one of the kind
-    /// [`Backend`](::slango::ErrorKind::Backend) when the backend fails.
+    /// Returns an error of one of these kinds:
+    ///
+    /// - [`InvalidArgument`](::slango::ErrorKind::InvalidArgument) when the
+    ///   pipeline does not name the entry point, when an argument does not
+    ///   suit its parameter, or when the size exceeds a limit.
+    /// - [`UnsupportedParameter`](::slango::ErrorKind::UnsupportedParameter)
+    ///   when the reflected layout of a plain value does not hold the value.
+    /// - [`Backend`](::slango::ErrorKind::Backend) when the backend fails.
     pub fn trace(
         &self,
         ray_generation: RayGeneration,
@@ -895,7 +921,7 @@ impl Shader {
 
 The samples of this section show the generated form and are not complete. A comment `// ...` or a documentation comment `/// ...` stands for what the text states, and each field and loop of a stage that the module lacks is absent.
 
-These mistakes stay errors at run time, because the types do not express them: an empty list of ray generation entry points, an empty hit group, two groups of one name, a group named like an entry point, an entry point given twice, a size of 0, and a trace from an entry point that the pipeline does not name. A payload size or a recursion that is too small, and hit groups in another order than the offsets of the instances, can pass with no error, as with the runtime API.
+These mistakes stay errors at run time, because the types do not express them: an empty list of ray generation entry points, an empty hit group, two groups of one name, a group named like an entry point, an entry point given twice, one name given in two stages, a size of 0, and a trace from an entry point that the pipeline does not name. A payload size or a recursion that is too small, and hit groups in another order than the offsets of the instances, can pass with no error, as with the runtime API.
 
 An element structure that only the ray tracing parameters use gets its two forms by SLM-26 like any other, so its struct exists on both backends.
 
@@ -1067,13 +1093,13 @@ So they are the compiled example of the same use that the writing guide asks for
 
 The ray tracing bindings and the kernels of Section 7.7 have these tests:
 
-- `ffi` tests of `slango` check the interface description of a module with every stage and a kernel, of a module without some stages, and of a kernel that uses an acceleration structure and one that does not. They check the refusal of each entry point of SLM-28 with its text.
-- One more `ffi` test of `slango` compares the paths, kinds, and types of the ray tracing parameters with those of the walks on SPIR-V with the scalar layout, DXIL, and PTX. Its shaders hold a parameter block, a nested constant buffer, and a parameter of an imported module, which SLMA-8 leaves open. Reflection alone needs neither DXC nor NVRTC.
+- `ffi` tests of `slango` check the interface description of a module with every stage and a kernel, of a module without some stages, and of a kernel that uses an acceleration structure and one that does not. They check the refusal for each cause of SLM-28 with its text, and that a module without a ray generation entry point is described with each of them.
+- One more `ffi` test of `slango` compares the paths, kinds, and types of the ray tracing parameters with those of the walks on SPIR-V with the scalar layout, DXIL, and PTX. Its shaders hold a parameter block, a nested constant buffer, and a parameter of an imported module, which SLMA-8 leaves open on DXIL. Reflection alone needs neither DXC nor NVRTC.
 - Unit tests of `slango-codegen` check the names of Section 7.8, each new conflict of Section 7.4, a stage that is absent, a module without a ray generation entry point, the parameter of an acceleration structure, both cases of SLM-29, and that no ray tracing item sits outside `rhi_only!`. `insta` snapshots cover the shader of `path-tracer` and a file that has only ray tracing entry points.
 - trybuild cases of `slango-macros` cover a ray tracing entry point with a `uniform` parameter of its own and a name conflict with a ray tracing item.
-- A `gpu` test of `slango-macros` on the backend `wgpu` loads a file with ray tracing entry points and a global acceleration structure and runs a kernel that does not use the structure.
+- A `gpu` test of `slango-macros` on the backend `wgpu` loads a file with ray tracing entry points and a global acceleration structure and runs a kernel that does not use the structure. It also checks that `Module::kernel` returns `Unsupported` for the kernel that uses it.
 - `gpu` tests in `examples/tests/examples/gpu/generated.rs` on the backend `rhi` take their device through the helper `ray_tracing_device` (SLO-56 of `docs/design/slango.md`). They compare a typed trace with the same trace through the runtime API, with a hit group for triangles, one for boxes, an any-hit entry point, and a callable entry point. The arguments hold a structured buffer of a structure, a `cbuffer`, a texture, a sampler, and a parameter of an imported module. The shader with the `cbuffer` has no other global uniform, because slang-rhi fails for the two together on Direct3D 12 (RKB-2 of `docs/design/slang-rhi.md`). They also run a typed kernel with ray queries.
-- A `gpu` test there with the feature `optix` checks on a CUDA device that `Shader::load` and a typed trace work for a module whose kernel method returns `Unsupported`. It skips and fails as the tests of SLO-63 of that design do.
+- A `gpu` test there with the feature `optix` checks on a CUDA device that `Shader::load` and a typed trace work for a module whose kernel method returns `Unsupported`. Its structured buffer has a structure with the same layout on CUDA as in the generated struct. A second test checks that a buffer of a structure with another layout there fails to bind with `InvalidArgument` (Section 14.6). Both skip and fail as the tests of SLO-63 of that design do.
 - Compile-time assertions in the examples package check, in the form that the module `bindings` uses, that the generated `RayTracingPipeline` and `RayTracingArgs` are neither `Send` nor `Sync`.
 - The example `path-tracer` uses the typed bindings in both modes, so its `gpu` tests run them on lavapipe and on WARP in CI, where they confirm SLMA-9. `check-rhi` runs Clippy on its expansion, and gains a documentation build of the examples package with warnings denied, which covers the generated documentation because `cargo doc` documents the private items of a binary.
 
@@ -1098,7 +1124,7 @@ The change that confirms or corrects it states the result in Section 3 and in th
 | SLMA-3 | An exact version requirement on `slango` makes Cargo resolve the user's `slango` to the same version | SLM-2 | A build of a crate that depends on `slango-macros` and `slango` from crates.io, once crates.io holds a second version of `slango` |
 | SLMA-5 | The rpath alone, without `DYLD_LIBRARY_PATH`, lets the macro library load on macOS | SLM-12 on macOS | A macOS build with no library path set, which CI does not run |
 | SLMA-7 | For every element structure that a generated struct supports, whose fields are 32-bit scalars, vectors, arrays whose stride equals the size of their element, and such structures (Section 7.3), the layout of DXIL equals the scalar layout of SPIR-V in size and in every field offset, beyond the structures that were tested. The structures of the tests and every type compared by reflection agree, and their `gpu` tests passed on WARP (Section 3.9) | SLM-26 on D3D12 for an untested structure | A `gpu` test on WARP of each new shape of structure, where the check of SLM-26 fails a mismatch. If a structure differs, the macro reflects the packed layout from a session with the DXIL target where `dxcompiler` is available, or the design records the structures that bind on Vulkan only |
-| SLMA-8 | The paths, kinds, and types of the global parameters are equal on every target for shapes beyond those of Section 3.11, which are a parameter block, a nested constant buffer, and a parameter of an imported module | SLM-27 and SLM-33 for such a parameter | The `ffi` test of `slango` that compares the walks (Section 10), in the first code step of M18 |
+| SLMA-8 | The paths, kinds, and types of the global parameters are the same on DXIL as on SPIR-V for a parameter block, a nested constant buffer, and a parameter of an imported module, for which typed traces ran on Vulkan and on CUDA only (Section 3.11) | SLM-27 and SLM-33 for such a parameter on D3D12 | The `ffi` test of `slango` that compares the walks (Section 10), in the first code step of M18 |
 | SLMA-9 | A typed trace and a typed kernel with ray queries work on Direct3D 12 as on Vulkan | Sections 7.7 and 7.8 on D3D12 | The `gpu` tests of the examples package on WARP in CI (Section 10), in the fourth code step of M18 |
 
 ## 12. Open Questions
@@ -1154,7 +1180,8 @@ CI builds and tests both crates on Linux, Windows, and macOS. On macOS, the CI j
 | A generated struct does not match the layout that the load reflects | `InvalidArgument` at the dispatch or the draw, with a message such as "the parameter `particles` of the kernel `advance` has elements of the structure `Particle` with the field `position` of the Slang type `float3`, and the bound buffer has elements of the Rust struct `Particle` with that field of the Slang type `int3`" (SLM-26) | Bind a buffer of the struct that the macro generated for that shader. Otherwise report it, because it means that SLMA-7, the device macros of Section 7.1, or the versions do not hold |
 | A shader with `#include` loads on the backend `rhi` on a machine without the included files | `Compile` at `Shader::load`, with Slang's text | Replace the `#include` with an `import`, or run where the files are (SLM-24) |
 | A program on the backend `wgpu` names a ray tracing item or the method of a kernel that uses an acceleration structure | `E0432` or `E0599` from rustc, which does not name the cause (Section 3.11) | Build `slango` with the feature `rhi` instead of `wgpu` |
-| The device rejects a kernel whose module declares an acceleration structure | `Unsupported` from the method of the kernel (SLM-29) | Use a device with ray queries, or trace through the ray tracing pipeline |
+| A buffer of a generated struct on a CUDA device, where the structure has another layout | `InvalidArgument` at the dispatch or the trace (Section 14.6) | Declare the components as separate scalars, or order the fields so that each vector starts at a multiple of its own size |
+| The device rejects a kernel with a parameter of an acceleration structure | `Unsupported` from the method of the kernel (SLM-29) | Use a device with ray queries, or trace through the ray tracing pipeline |
 | The bindings do not support a ray tracing entry point or a global parameter, or a name conflicts with a ray tracing item | A compile error at the path literal that names it (SLM-28, Sections 7.4 and 7.5) | Change the shader, or load it with `Device::load_module` |
 | The program's dependencies give `slango` both backend features | The compile error of SLO-29 of `docs/design/slango.md` | Ask every crate of the graph for the same backend |
 
@@ -1183,7 +1210,10 @@ These are properties of the design, recorded and not guarded against:
 - A buffer of a built-in `Element` binds to a structure by its stride alone (SLMQ-5).
 - The ray tracing items exist on the backend `rhi` only, and rustc's message for a missing one does not say so (Section 7.8).
 - A payload size or a recursion that is too small, and hit groups in another order than the offsets of the instances, are not detected (SLM-32).
-- A global buffer of the shader record or a global push-constant buffer refuses a file with ray tracing entry points, also when no entry point uses it (SLM-28).
+- A global buffer of the shader record or a global push-constant buffer refuses a file with a ray generation entry point, also when no ray tracing entry point uses it, as the load on Vulkan rejects those entry points, although the load on CUDA accepts them (SLM-28).
+- On a CUDA device, a structure can have another layout than the generated struct, which has the scalar layout (Section 3.13 of `docs/design/slango.md`). A buffer of such a struct fails to bind there with `InvalidArgument`, so no wrong data is read. The user declares the components as separate scalars, or orders the fields so that each vector starts at a multiple of its own size.
+
+The last limit concerns every program that binds a buffer of a generated struct on a CUDA device, with or without ray tracing. The section `# Limits` of the crate documentation of `slango-macros` MUST state it with both remedies, because the error at the call does not give them.
 
 These are not determined: the macro in rust-analyzer and in a cross build that links, and the rpath alone on macOS without `DYLD_LIBRARY_PATH` (SLMA-5).
 
@@ -1193,8 +1223,9 @@ cargo-semver-checks treats the hidden module `__private` of `slango` as outside 
 
 The ray tracing bindings change these things for a program that already calls the macro. The crate documentation of `slango-macros` MUST state them in a section "Changes from 0.2.0-alpha.1", so that a user who meets the new error finds its cause:
 
-- A file with a global acceleration structure and a kernel, which did not compile, now compiles, and its kernels are methods of `Shader`.
-- A file with ray tracing entry points that compiled before can fail now, for three reasons. An entry point is one that the load on the backend `rhi` rejects (SLM-28), a global parameter has a type that the bindings do not support (Section 7.5), or a name conflicts with a ray tracing item (Section 7.4). Such a file still loads with `Device::load_module`.
+- A file with a kernel that has a parameter of an acceleration structure, which did not compile, now compiles, and every such kernel is a method of `Shader`.
+- A file with a ray generation entry point that compiled before can fail now, for three reasons. The walk rejects a ray tracing entry point (SLM-28), a global parameter has a type that the bindings do not support (Section 7.5), or a name conflicts with a ray tracing item (Section 7.4). Such a file still loads with `Device::load_module`.
+- A file whose kernels use a global push-constant buffer beside a ray generation entry point no longer compiles. Move its ray tracing entry points to a file of their own.
 - Every kernel that was a field of `Shader` stays one.
 
 ## 15. References
@@ -1236,7 +1267,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-25 | 7.1 | The hidden macros `wgpu_only!` and `rhi_only!` of `slango` keep the items of the backend of the program's `slango` and drop the others. |
 | SLM-26 | 7.1 | Each element struct is emitted in the std430 layout for `wgpu` and in the packed layout for `rhi`, and `bind` checks its stride and the path, offset, and type of each field against reflection. |
 | SLM-27 | 5.5 | The interface description holds the ray tracing entry points, their shared global parameters, and acceleration structures. |
-| SLM-28 | 5.5 | A ray tracing entry point that the load on `rhi` rejects for its parameters, or for a global buffer of the shader record or push constants, is an error at build time. |
+| SLM-28 | 5.5 | In a module with a ray generation entry point, every rejection of a ray tracing entry point by the walk is an error at build time, and in any other module none is. |
 | SLM-29 | 7.7 | A kernel with a parameter of an acceleration structure is reached through a method of `Shader` that returns `Result`, and every other kernel through a field. |
 | SLM-30 | 7.8 | The ray tracing items sit at the top level inside `rhi_only!`, only for a module with a ray generation entry point, and the documentation names the feature `rhi`. |
 | SLM-31 | 7.8 | Each ray tracing stage of the module has an enumeration of its entry points with `name`. |
