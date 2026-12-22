@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX.
+This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer.
 
 ## 1. Introduction
 
@@ -28,7 +28,7 @@ The primary readers are the coding agents that implement the crate and the `rhi`
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, and of the CUDA and CPU device types of M15, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, and of the upload into a buffer of M16, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
@@ -725,9 +725,9 @@ In CI run 44474920321 of 2026-11-19, for the rendering step of `slango`, `test-r
 
 On D3D12 on WARP, a ray tracing pipeline with the hit groups of triangles and of boxes, its shader table with several ray generation, miss, and callable records, the masks and offsets of the instances, a trace at the depth 2, and the refusals of RHI-38 to RHI-40 behave as on Vulkan.
 
-## 11. Additions for M10, M14, and M15
+## 11. Additions for M10 and M14 to M16
 
-Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, and Section 11.6 those of M15.
+Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, and Section 11.7 the one of M16.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -1095,6 +1095,22 @@ RHI-48. Every `gpu` test of the CUDA device MUST take its device through one hel
 
 The hosted runners of CI have no NVIDIA adapter, so their list of CUDA adapters is empty and the tests skip there with the line of ARCH-39. In the development container, the recipe `test-rhi` sets `SLANG_RUST_OPTIX_INCLUDE_DIR` to the include directory of `external/optix-dev` in the clone of the shared folder, and a developer sets `SLANG_RUST_REQUIRE_CUDA=1` so that the tests run on the NVIDIA RTX 4070 and a lost adapter fails them (TOOL-60 of `docs/design/tooling.md`). The test shaders that run on CUDA hold no entry point named `main` (RKB-15), and no test covers a callable record on CUDA.
 
+### 11.7. The Upload into a Buffer for M16
+
+`slango` writes into the storage of a tensor that already exists (SLO-79 of `docs/design/slango.md`), while `create_buffer` takes data only when it creates a buffer.
+
+RHI-49. `CommandEncoder::upload_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8])` MUST record a copy of `data` into the buffer through `ICommandEncoder::uploadBufferData`. It MUST fail with `ErrorKind::InvalidArgument` before the native call in these cases, because slang-rhi checks them only with its debug device on (RHI-20):
+
+- The buffer belongs to another device, or lacks the usage `COPY_DESTINATION`.
+- The range is empty, or it exceeds the buffer, computed with checked arithmetic.
+- The offset or the length is not a multiple of 4, which slang-rhi requires of the offsets of a buffer copy.
+
+slang-rhi copies the data into its staging memory during the call and keeps that memory until the commands have run (`src/command-buffer.cpp`, read), so the borrow of `data` ends with the call. The encoder keeps a reference to the buffer until the submission. The copy runs in the order of the recorded commands on every device type.
+
+`ICommandEncoder::clearBuffer` would set a range to zero without staging memory. It takes its range by value, so it needs a generated wrapper function (Section 6.5 of `docs/design/slang-rhi-sys.md`), and `upload_buffer` serves every value, so the crate leaves it out.
+
+Unit tests cover each refusal against the fake, and `gpu` tests upload into a part of a buffer and read the whole buffer back on every device type.
+
 ## 12. Crate Documentation
 
 RHI-17. The crate-level documentation MUST state the compute path with a runnable example of the `gpu` tier marked `no_run`, that the crate always builds Slang and slang-rhi from source and what that build needs, the platforms of Section 7 of the sys design with the need of a program on Windows for `dxcompiler.dll`, that no type that holds a native object is `Send` or `Sync` and why, that the debug callback object of a device is never freed, that a panic in the debug callback or a C++ exception that escapes slang-rhi aborts the process, and a `# Features` section that names the Cargo features of the crate with their defaults. The methods of the compute path point to that example instead of repeating it.
@@ -1333,3 +1349,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-46 | 11.6.4 | Rendering on CUDA and the CPU, textures and samplers on the CPU, and ray tracing on the CPU or on CUDA without `optix` fail with `Unsupported` before any native call. |
 | RHI-47 | 11.6.5 | On CUDA, an instance buffer holds records of 80 bytes in the layout of OptiX, and its creation waits for the queue before it reads the handles. A handle of 0 fails on every device type. |
 | RHI-48 | 11.6.6 | Each `gpu` test of the CUDA device takes its device through one helper that skips without a CUDA adapter under ARCH-39 unless `SLANG_RUST_REQUIRE_CUDA` is `1`, and a test of OptiX takes the headers from `SLANG_RUST_OPTIX_INCLUDE_DIR`. |
+| RHI-49 | 11.7 | `CommandEncoder::upload_buffer` copies bytes into a range of an existing buffer, after checks of its device, usage, range, and alignment. |
