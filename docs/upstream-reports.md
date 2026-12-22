@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-08 |
+| Date | 2026-12-22 |
 | Applies to | Every defect of an upstream project that this repository records and that should be reported to that project, and every request to an upstream project that the owner decided to make |
 
 ## 1. Introduction
@@ -16,7 +16,7 @@ The list exists so that a defect that should be reported is not lost between the
 
 An agent that records a defect of an upstream project that should be reported adds its entry to Section 3 in the same change, as Hard Rule 14 of `AGENTS.md` requires. An agent that cannot tell whether a defect should be reported adds the entry with the status "Owner to decide" and says why in one sentence, so that the owner decides instead of the agent.
 
-An entry cites the record of the defect by its identifier and does not repeat its input, outcome, or source location, because a second copy diverges from the first (Hard Rule 1 of `AGENTS.md`). The record of a defect is its row in the list of known upstream bugs for its project, which is Section 3.12 of `docs/design/slang-compiler.md` for Slang and Section 3.1 of `docs/design/slang-rhi.md` for slang-rhi. The identifiers in Section 3 are the identifiers of those rows. A request to an upstream project that is not a defect, such as a request to update a submodule, also gets an entry when the owner decided to make it, with an identifier of the form `REQ-<n>` and the section of the design document that states its facts as its record.
+An entry cites the record of the defect by its identifier and does not repeat its input, outcome, or source location, because a second copy diverges from the first (Hard Rule 1 of `AGENTS.md`). The record of a defect is its row in the list of known upstream bugs for its project, which is Section 3.12 of `docs/design/slang-compiler.md` for Slang and Section 3.1 of `docs/design/slang-rhi.md` for slang-rhi. For naga, which is part of the wgpu repository, it is the item in Section 3.5 of `docs/design/slango.md`. The identifiers in Section 3 are the identifiers of those records. A request to an upstream project that is not a defect, such as a request to update a submodule, also gets an entry when the owner decided to make it, with an identifier of the form `REQ-<n>` and the section of the design document that states its facts as its record.
 
 A draft is the one exception, because an issue has to state the facts itself. A draft states what the row and the API documentation of the affected call record as observed, and flags anything that it reconstructs in a note for the owner. A change to the row updates the draft in the same change.
 
@@ -40,6 +40,9 @@ Each identifier is a row of the list that Section 2 names for the entry's upstre
 | KB-6 | Slang, `shader-slang/slang` | `spReflectionType_GetElementCount` returns 0 instead of `SLANG_UNBOUNDED_SIZE` for an array without a length | Draft not written |
 | KB-7 | Slang, `shader-slang/slang` | `spReflection_getGlobalConstantBufferBinding` returns 0 on SPIR-V when the global constant buffer is at another binding | Draft written in Section 4, not posted |
 | KB-8 | Slang, `shader-slang/slang` | The CUDA code of a global `uniform` reads it with `__ldg` from an immediate address, so `ptxas` and the driver reject the PTX | Draft not written. The defect is reproduced with `slangc` of the Vulkan SDK 1.4.363.1 and through slang-rhi on CUDA |
+| KB-9 | Slang, `shader-slang/slang` | `bwd_diff` gives a wrong derivative without a diagnostic for a function with a `return` inside a `while` loop | Draft not written. The defect is reproduced on Vulkan, CUDA, and the CPU |
+| NKB-1 | wgpu, `gfx-rs/wgpu` | A compute shader from Slang's SPIR-V with a `continue` in a `for` loop passes naga and never finishes | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` and reduced before a report. Draft not written |
+| NKB-2 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of a backward derivative with a loop with "Expression can't be introduced - it's already in scope" | Owner to decide, for the same reason as NKB-1. Draft not written |
 | RKB-1 | slang-rhi, `shader-slang/slang-rhi` | The range check of `readBuffer` can overflow, so a range past the end of a buffer passes it | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-2 | slang-rhi, `shader-slang/slang-rhi` | `createComputePipeline` and `createRenderPipeline` fail on D3D12 with `SLANG_FAIL` and no diagnostics for a program with a `ConstantBuffer` and a global uniform | Draft not written. Before a draft, the failing `HRESULT` of the creation of the D3D12 pipeline and the message of the D3D12 debug layer have to be captured on Windows, because the row records neither. One report covers both kinds of pipeline, which share the root signature of the program |
 | RKB-3 | slang-rhi, `shader-slang/slang-rhi` | An exhausted GPU descriptor heap on D3D12 gives out null descriptor handles and then aborts the process in an assertion | Draft not written. The defect was read in the source and is not reproduced yet |

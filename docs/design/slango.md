@@ -3,12 +3,12 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-09 |
+| Date | 2026-12-22 |
 | Applies to | `crates/slango`, the compute kernel example, the windowed renderer example, and the path tracer example |
 
 ## Abstract
 
-This document specifies `slango`, the high-level library for running Slang code on a GPU from Rust, as milestones M3 and M4 define it, with the compute kernel example and the windowed renderer example. `slango` calls the existing compute entry points of a Slang module on wgpu, with bindings built from Slang's reflection alone, and draws with existing vertex and fragment entry points into a texture. The design rests on the facts about Slang's SPIR-V on wgpu's validated shader path, loads a module into an owned layout snapshot that frees every Slang object, and uses no unsafe code. For the first release, it also specifies a small forward-compatibility pass: wgpu moves behind a default Cargo feature, the functions that return a raw wgpu object return an option, and every public option struct and enumeration stays non-exhaustive, so that a second backend can be added later without a breaking change where that is cheap. For M10, it specifies that second backend: slang-rhi behind the opt-in Cargo feature `rhi`, which excludes the feature `wgpu`, so that each build has exactly one backend, at parity with wgpu for compute kernels and for vertex and fragment pipelines, with every public type that holds a GPU object neither `Send` nor `Sync` in version 0.2. For M14, it specifies ray tracing on the backend `rhi`: bottom-level structures of triangles and boxes, top-level structures of instances with their update and compaction, ray tracing pipelines whose hit groups a program names in a builder, the dispatch of rays with parameters set by name, ray queries from compute kernels, and the headless path tracer example, while the backend `wgpu` reports ray tracing as unsupported. For M15, it specifies the opt-in device types CUDA, with ray tracing through OptiX, and the CPU on the backend `rhi`, chosen through an option of the device, with the walk and the marshalling that their targets need and the calls that each type refuses.
+This document specifies `slango`, the high-level library for running Slang code on a GPU from Rust, as milestones M3 and M4 define it, with the compute kernel example and the windowed renderer example. `slango` calls the existing compute entry points of a Slang module on wgpu, with bindings built from Slang's reflection alone, and draws with existing vertex and fragment entry points into a texture. The design rests on the facts about Slang's SPIR-V on wgpu's validated shader path, loads a module into an owned layout snapshot that frees every Slang object, and uses no unsafe code. For the first release, it also specifies a small forward-compatibility pass: wgpu moves behind a default Cargo feature, the functions that return a raw wgpu object return an option, and every public option struct and enumeration stays non-exhaustive, so that a second backend can be added later without a breaking change where that is cheap. For M10, it specifies that second backend: slang-rhi behind the opt-in Cargo feature `rhi`, which excludes the feature `wgpu`, so that each build has exactly one backend, at parity with wgpu for compute kernels and for vertex and fragment pipelines, with every public type that holds a GPU object neither `Send` nor `Sync` in version 0.2. For M14, it specifies ray tracing on the backend `rhi`: bottom-level structures of triangles and boxes, top-level structures of instances with their update and compaction, ray tracing pipelines whose hit groups a program names in a builder, the dispatch of rays with parameters set by name, ray queries from compute kernels, and the headless path tracer example, while the backend `wgpu` reports ray tracing as unsupported. For M15, it specifies the opt-in device types CUDA, with ray tracing through OptiX, and the CPU on the backend `rhi`, chosen through an option of the device, with the walk and the marshalling that their targets need and the calls that each type refuses. For M16, it specifies calls of plain Slang functions on both backends: a kernel that `slango` generates and caches for each signature, tensors with views, broadcasting, and reverse-mode gradients that accumulate without an optional device feature.
 
 ## 1. Introduction
 
@@ -23,6 +23,8 @@ This document specifies `slango`, the high-level library for running Slang code 
 For M8, it settles the forward-compatibility pass that Section 15.11 of the architecture design records as the owner's decision, so that the opt-in backend `rhi` of M10 is an additive change where that is cheap (Sections 4.3, 5.5, and 6).
 
 For M10, it lets a program run the same kernels and draws on slang-rhi, which M12 to M18 extend with pipeline kinds that wgpu does not offer (Section 14.4 of the architecture design).
+
+For M16, it lets a program call a plain Slang function over whole tensors and get the gradients of the call, without an entry point in the shader.
 
 This document implements Section 8 and milestones M3 and M4 (Sections 15.6 and 15.7) of `docs/design/architecture.md`, the pass of `slango` in milestone M8 (Section 15.11), and the backend `rhi` of milestone M10 (Section 15.13), and meets ARCH-15 to ARCH-19. It answers the questions and assumptions of that design that name this document, as Sections 14 and 15 record.
 
@@ -44,9 +46,13 @@ For M10, it covers the backend `rhi`: the facts it relies on, the owner's decisi
 
 For M14, it covers ray tracing on the backend `rhi` and example 6, in Sections 3.12, 4.8, 5.6, 6.6, 7.8, 8.4, 9.8, 9.9, 13.8, and 13.9, and it changes the other sections where they name M14. The additions to `slang-rhi` are in Section 11.5 of `docs/design/slang-rhi.md`. M14 leaves out motion blur, spheres and swept spheres, shader records with local parameters, several shader tables for one pipeline, geometries from GPU buffers (SOQ-14), ray queries in render pipelines, and ray tracing on the backend `wgpu`.
 
+For M15, it covers the CUDA and CPU device types, in Sections 3.13, 4.9, 6.7, 7.9, 9.10, and 13.10.
+
+For M16, it covers calls of plain Slang functions through generated kernels, tensors, broadcasting, and reverse-mode gradients on both backends, and the extension of the compute kernel example. The design is in Sections 3.14, 4.10, 5.7, 6.8, 7.10 to 7.12, 8.5, 9.11 to 9.13, 13.3, and 13.11, and it changes the other sections where they name M16.
+
 ### 1.5. Non-Goals
 
-This document designs nothing beyond M3, M4, and the pass of M8. For M8, it designs no `rhi` backend, no backend trait, and no other abstraction over backends, which M10 designs (Section 4.3). These belong to later milestones: kernels generated around a plain Slang function with a positional call, broadcasting over array arguments, a tensor type with a shape, differentiation driven from Rust, and the unchecked shader passthrough path.
+This document designs nothing beyond the milestones that Section 1.4 names. For M8, it designs no `rhi` backend, no backend trait, and no other abstraction over backends, which M10 designs (Section 4.3). The unchecked shader passthrough path belongs to a later milestone.
 
 M4 leaves out these features:
 
@@ -64,6 +70,15 @@ M10 leaves out these features:
 - A public module `slango::rhi` that returns the objects of slang-rhi (SLO-36).
 - Pipeline kinds other than compute and vertex plus fragment, which M12 to M14 add on the backend `rhi` only.
 - A device backend of slang-rhi other than Vulkan on Linux and D3D12 on x86_64 Windows (Section 7 of `docs/design/slang-rhi-sys.md`).
+
+M16 leaves out these features:
+
+- Typed bindings of plain functions in `slango-macros`. Functions have the run-time API only.
+- Forward-mode derivatives, derivatives of the second order, and a tape across several calls. A program chains `backward` calls itself.
+- Arithmetic on tensors on the host, and element types other than `f32`, `i32`, and `u32`.
+- Structures, textures, buffers, and whole tensors as parameters of a function (SOQ-16), generic functions, and the choice among several functions of one name (SOQ-17).
+- Float atomics as a faster accumulation of gradients (Section 9.13).
+- Trainable parameters, optimizers, and cooperative vectors, which belong to M17.
 
 A shader target configurable per backend of wgpu is deferred with no milestone assigned. The backend `rhi` compiles to the target that slang-rhi chooses for its device (SLO-37). Slang's SPIR-V loads and runs through wgpu's validated path on Vulkan, Direct3D 12, and Metal (Section 3.8), and a second target would need the passthrough path and unsafe code (SLO-2).
 
@@ -127,6 +142,19 @@ For M14, it adds these terms of ray tracing:
 - shader table: The table of a ray tracing pipeline that holds its ray generation, miss, hit group, and callable shaders in order, through which a trace selects the shader of each event.
 - compaction: A copy of a built structure into a smaller one of the size that a query reports.
 
+For M16, it adds these terms of functions and tensors:
+
+- argument rank: The number of dimensions of a tensor argument that take part in the call, which is its rank minus its trailing dimensions.
+- broadcasting: Running a function once for each element of a shape that follows from the shapes of its arguments, where a dimension of size 1 or a missing one is stretched.
+- call shape: The shape over which a function call runs. Its number of dimensions is the call rank.
+- cotangent: The derivative of a final value with respect to an output of a function, from which the backward derivative computes the gradients of the inputs.
+- generated kernel: A compute kernel whose Slang text `slango` writes around a plain function.
+- GLSL route: The way in which Slang generates GLSL and compiles it to SPIR-V with slang-glslang, instead of generating SPIR-V directly.
+- plain function: A Slang function that is no entry point.
+- primal: The ordinary values and evaluation of a function, as opposed to its derivative.
+- stride of a tensor: The distance in elements between two neighbours along one dimension.
+- trailing dimensions: The last dimensions of a tensor, which one value of the parameter type consumes, such as one of size 3 for a `float3`.
+
 ## 3. Facts the Design Relies On
 
 This section is non-normative. It states each fact about Slang, naga, wgpu, and the platforms that a later section relies on, once, with its consequence for the design.
@@ -145,8 +173,8 @@ Slang's SPIR-V of compute kernels loads and runs through the validated path, wit
 
 naga also accepts these constructs on the validated path:
 
-- Control flow of every kind, and generics with interface constraints.
-- `[Differentiable]` functions with `bwd_diff` and `fwd_diff`.
+- Control flow other than `continue` in a `for` (NKB-1 in Section 3.5), and generics with interface constraints.
+- `[Differentiable]` functions with `bwd_diff` and `fwd_diff`, apart from most with a loop (NKB-2 in Section 3.5).
 - Atomics, matrices, uniform arrays, and `static const` tables.
 - `inout` and `out` parameters, `bool` fields, `cbuffer`, and nested parameter blocks.
 
@@ -213,8 +241,29 @@ naga rejects these valid Slang constructs, with the same text on every adapter. 
 | `RWTexture2D<float4>` without a `[format(...)]` | `parsing error: UnsupportedCapability(StorageImageReadWithoutFormat)` |
 | A subscript of a `Texture2D` | `Cannot textureLoad from a mipmapped image without specifying a level.` |
 | A matrix whose rows have two components, such as `float2x2`, in a uniform buffer, where its rows are 16 bytes apart | `UnsupportedMatrixStride { stride: 16, columns: 2, rows: 2, width: 4 }` for a `float2x2`, which the load returns as `ErrorKind::UnsupportedShader` |
+| `dot` of integer vectors, such as of two `uint3` | `parsing error: UnsupportedCapability(DotProduct)` |
 
-The last row was observed in the development container, on the NVIDIA adapter and on lavapipe, and not on the adapters of Section 3.8. Such a matrix loads among the immediates, where its rows are 8 bytes apart.
+The last two rows were observed in the development container, on the NVIDIA adapter and on lavapipe, and not on the adapters of Section 3.8. A matrix with rows of two components loads among the immediates, where its rows are 8 bytes apart.
+
+Two limits of the validated path look like defects, in naga or in the SPIR-V of Slang. The backend `rhi` runs both constructs, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. They have identifiers, because `docs/upstream-reports.md` cites them:
+
+- NKB-1. A kernel with a `continue` in a `for` loop loads and never finishes, so the next read of a buffer blocks forever. The smallest known input is the function `f` below, called as `r[0] = f(x[0]);` from a kernel. The same loop with `if (i != 1) { s = s * x; }` runs.
+
+  ```slang
+  float f(float x)
+  {
+      float s = x;
+      for (int i = 0; i < 4; i++)
+      {
+          if (i == 1)
+              continue;
+          s = s * x;
+      }
+      return s;
+  }
+  ```
+
+- NKB-2. naga rejects most kernels that call `bwd_diff` on a function with a loop, with the text `Expression [31] can't be introduced - it's already in scope`, whose number varies. The SPIR-V of Slang 2026.17 passed, and that of Slang 2026.23.1 does not. Every rejected case that was tried again through the GLSL route gave the right values.
 
 `double`, `int64_t`, and `half` load only on a device with the matching feature. naga otherwise names the missing capability, such as `Using 'f64' values requires the 'naga::valid::Capabilities::FLOAT64' flag`.
 
@@ -231,7 +280,7 @@ The global session dominates the cost of a load, which is why Section 7.2 bounds
 
 ### 3.7. Versions and Prior Art
 
-Slint 1.18.1 declares the features `unstable-wgpu-29` and `unstable-wgpu-30`, and wgpu 30.0.1 declares `rust-version` 1.87 (read, `cargo info`). SlangPy's documentation shows kernels generated around plain functions, broadcasting with `map()`, tensors, and differentiation through `bwds` [SLANGPY] (read). Its kernel cache and device layer were not read in its source.
+Slint 1.18.1 declares the features `unstable-wgpu-29` and `unstable-wgpu-30`, and wgpu 30.0.1 declares `rust-version` 1.87 (read, `cargo info`). SlangPy's documentation shows kernels generated around plain functions, broadcasting with `map()`, tensors, and differentiation through `bwds` [SLANGPY] (read). Section 3.14 states what its source shows of the kernel cache, broadcasting, and gradients. Its device layer was not read.
 
 vulkano uses `Arc` ownership with children that hold their parents, structs of creation options, and validated calls with named unchecked variants. A maintainer describes `GpuFuture` as hard to chain correctly while building an experimental replacement [VULKANO-2540] (read).
 
@@ -448,6 +497,68 @@ The code that implements SLO-58 to SLO-63 confirmed or corrected these facts on 
 - The walk of a `bool` with uniform data on PTX and on host-callable gives a scalar of 1 byte, in a constant buffer, among the global uniforms, and among the `uniform` parameters of the entry point, for a scalar, a `bool2`, and a `bool3`. On SPIR-V with the scalar layout, it gives 4 bytes. A `bool` vertex attribute has no uniform data, so the walk does not measure it (SLO-62).
 - slang-rhi reports a CUDA device with 65535 thread groups of a dispatch along y and z, and the check of SLO-40 refuses 70000 there. A CPU device reports 0 for every limit, and a dispatch of 70000 thread groups along y ran on it.
 
+### 3.14. Facts for Functions, Tensors, and Gradients
+
+These facts concern M16. They come from probes in the development container with Slang 2026.23.1, on the backend `wgpu` and on the backend `rhi` with Vulkan, CUDA, and the CPU, on the NVIDIA RTX 4070 Laptop GPU and on lavapipe. The backend `rhi` used the slang-rhi of the same Slang tree. No probe ran on D3D12 or on macOS (SOA-21 and SOA-22).
+
+Slang and the generated module:
+
+- A module loaded with `load_module_from_source` can import another one that the session already holds, by the name of that module in quotation marks, also when the name holds a hyphen, a space, or parentheses. The linked program compiles to SPIR-V, PTX, and host-callable code.
+- `import` reaches each function of a file that has no `module` declaration and no access modifier. In another file, a function that is not `public` gives `error[E30600]: declaration not accessible`.
+- `import` does not reach a function of a module that the imported module imports itself, which gives `error[E30015]`. It reaches what the imported file includes with `__include`.
+- The import works beside entry points in the user's module, and with functions in a namespace and static methods. A function that reads global parameters of its module works, and the walk reports them under their own names. A global of the user's module with the name of a generated one gives `ambiguous reference`.
+- A method that is not static fails to compile in a generated kernel, although reflection finds it.
+- The name of the imported module is taken literally: a backslash needs no escape, and an escaped one names another module.
+- A session returns the loaded module for the same name and source. The same name with another source gives `error[E38202]`, and another name with the same path fails an assertion of Slang.
+- Reflection gives the name, the types, the modifiers `in`, `out`, `inout`, and `no_diff`, and the modifier `Differentiable` of a function. It does not show `__ref` and `__constref`, a default value, a `no_diff` on the return value, the access, or that a function has a forward derivative only. A generic function must be specialized before its parameter types are known.
+- The functions of Slang's core module, such as `step`, `lerp`, and `sign`, count as overloads of a user's function of the same name, and a generated kernel calls the user's function. The declarations of reflection show which module declares each candidate (Section 3.9 of `docs/design/slang-compiler.md`).
+- Every layout of the shape and stride data in uniform memory works.
+- The GLSL route works with the slang-glslang of the Vulkan SDK and in a build with the feature `vendored`, where Slang reaches it through the loader of `slang-glslang-sys`.
+
+Gradients:
+
+- `bwd_diff` gives exact values for scalars, vectors, matrices, arrays, structures, `out` and `inout` parameters, and `no_diff` parameters on every tested backend, apart from the loops of NKB-2. No API of Slang returns a derivative, which confirms A-24 of the architecture design.
+- A loop needs `[MaxIters(n)]` or `[ForceUnroll]`. A loop that runs longer than `n` gives a wrong derivative without a message.
+- A `return` inside a `while` gives a wrong derivative (KB-9 of `docs/design/slang-compiler.md`).
+- An atomic addition of `float` needs `SHADER_FLOAT32_ATOMIC` on wgpu and fails on the CPU. A compare-exchange loop on `uint`, with a plain addition for the target `cpp`, gives exact sums on every tested backend, and so do two passes.
+- Slang refuses groupshared memory on host-callable code with `error[E36107]`.
+- On wgpu, a binding of a storage buffer above the limit of the device, 128 MiB by default, fails at the dispatch with `Backend`. The adapter of lavapipe offers no more than 128 MiB, and without a larger `max_buffer_size`, the creation of a buffer stops at 256 MiB.
+
+Costs, once a session holds the user's module:
+
+- The load and link of one more generated kernel takes 2 to 6 ms.
+- Its SPIR-V takes 5 to 9 ms for a primal kernel and 25 to 29 ms for a derivative.
+- PTX and host-callable code take 60 to 320 ms.
+- A kernel for a parameter that is an array of 512 `float` elements, which it reads and adds in loops, takes 0.7 to 3.2 s for the primal and 1.8 to 5.2 s for the derivative.
+
+The accumulation of the gradient of one scalar that 1,048,576 elements of a call read, with an exact sum in every case, takes these times:
+
+| Accumulation | wgpu | Vulkan | CUDA |
+| --- | --- | --- | --- |
+| The compare-exchange loop alone | 3.3 s | 6.2 s | 9.6 s |
+| A merge within each group of 64 threads, then the loop | 9 ms | 12 ms | 123 ms |
+
+For a `float3` that as many elements read, the loop takes 5.2 s on wgpu, 4.7 s on Vulkan, and 9.2 s on CUDA, and the merge 9 ms, 12 ms, and 110 ms.
+
+The default limit of wgpu for the storage of a workgroup is 16384 bytes. Near it, for an array of 60 `float` values that 17,476 elements read, the two take these times. The columns for wgpu, Vulkan, and CUDA are from the NVIDIA adapter:
+
+| Accumulation | wgpu | Vulkan | CUDA | lavapipe |
+| --- | --- | --- | --- | --- |
+| The compare-exchange loop alone | 48 ms | 65 ms | 150 ms | 136 ms |
+| The merge, then the loop | 9 ms | 5 ms | 265 ms | 177 ms |
+
+A call of 1,048,576 elements in which no input is stretched takes 110 to 115 ms.
+
+SlangPy 0.43.1 was read in its source and not run [SLANGPY-SRC] (read):
+
+- It generates one kernel as text for each signature, which holds the types, ranks, and usages of the arguments, the name, the options, and the mapping, and no size or value.
+- It aligns the leading dimensions of the arguments at the end, stretches a size of 1, adds missing dimensions unless `strict_broadcasting` is set, and takes another alignment from `map()`. Its main branch rejects a mismatch of the trailing dimensions.
+- Its `Tensor` is one storage buffer with a type, a shape, strides, and an offset, has views and no arithmetic on the host, and takes its gradients from `with_grads`.
+- `bwds` runs the backward derivative only, with no tape. Gradients accumulate, and the caller clears them.
+- It accumulates with float atomics only, which gives wrong results without an error on a device that lacks them [SLANGPY-222].
+
+This confirms A-9 of the architecture design, that broadcasting and gradients can be had from generated Slang text and reflection.
+
 ## 4. Crate Structure and Dependencies
 
 ### 4.1. Package and Dependencies
@@ -640,6 +751,15 @@ SLO-58. The manifest of `slango` MUST declare `cuda = ["rhi", "slang-rhi/cuda"]`
 Each feature implies `rhi`, because only the backend `rhi` runs on slang-rhi, so a program that enables one of them turns the default features off, as for `rhi`, or the build stops with the error of SLO-29. The features add device types to the backend `rhi` and keep Vulkan and D3D12 as the device types of the platforms, by decision 1. They do not exclude each other or `rhi`, so two crates of one build graph that ask for different device types get both, and the error of SLO-29 stays the only stop of a combination. The second exception of DEP-1 of the coding standard covers the features `wgpu` and `rhi` only, and these features need no exception, because they exclude nothing.
 
 The `# Features` section describes each of the three in one line, with its default, its implication of `rhi`, and, for `optix`, the licence of the OptiX headers that a program then takes on, with a link to the crate documentation of `slang-rhi-sys` (RSYS-22 of `docs/design/slang-rhi-sys.md`). The section "Choosing a backend" of the crate-level documentation states how a program chooses a device type (Section 6.7) and points to the documentation of `DeviceType`. That documentation states once what each type needs at run time and the differences of Section 6.5 for that type, and links the crate documentation of `slang-rhi` for the differences of ray tracing on OptiX that `slango` passes through.
+
+### 4.10. Owner Decisions for M16
+
+Section 15.19 of the architecture design records the owner's decisions of 2026-12-22. Two of them bind this design, which cites them by these numbers:
+
+1. M16 comes before M17 and M18, and the third release follows M18.
+2. Generated kernels, broadcasting, tensors, and gradients work on both backends, and on every device type of the backend `rhi`. On the backend `wgpu`, only the kernels that hold a derivative generate SPIR-V through Slang's GLSL route (SLO-65).
+
+M16 adds no dependency and no Cargo feature.
 
 ## 5. Public Types and Ownership
 
@@ -875,6 +995,94 @@ let pipeline = module
 pipeline.trace("rayGen").tlas("scene", &tlas).bind("image", &image).dispatch([64, 64, 1])?;
 ```
 
+### 5.7. Types for Functions and Tensors
+
+SLO-64. `slango` MUST provide `Function`, `FunctionCall`, `Tensor<T>`, and the sealed trait `TensorElement` on both backends, with the same signatures, so that a program with functions and gradients compiles on either. SLO-17 covers the first three.
+
+These are the signatures, where `'a` is the lifetime of a borrowed name or argument:
+
+```rust
+impl Module {
+    pub fn function(&self, name: &str) -> Result<Function>;
+}
+
+impl Function {
+    pub fn name(&self) -> &str;
+    pub fn call(&self) -> FunctionCall<'_>;
+}
+
+impl<'a> FunctionCall<'a> {
+    pub fn set(&mut self, name: &'a str, value: impl Value) -> &mut Self;
+    pub fn tensor<T: TensorElement>(&mut self, name: &'a str, tensor: &'a Tensor<T>) -> &mut Self;
+    pub fn map(&mut self, name: &'a str, dims: &[usize]) -> &mut Self;
+    pub fn result<T: TensorElement>(&mut self, tensor: &'a Tensor<T>) -> &mut Self;
+    pub fn cotangent(&mut self, tensor: &'a Tensor<f32>) -> &mut Self;
+    pub fn bind<T: Element>(&mut self, path: &'a str, buffer: &'a Buffer<T>) -> &mut Self;
+    pub fn texture(&mut self, path: &'a str, texture: &'a Texture) -> &mut Self;
+    pub fn sampler(&mut self, path: &'a str, sampler: &'a Sampler) -> &mut Self;
+
+    pub fn run(&self) -> Result<()>;
+    pub fn evaluate<T: TensorElement>(&self) -> Result<Tensor<T>>;
+    pub fn backward(&self) -> Result<()>;
+}
+
+impl<T: TensorElement> Tensor<T> {
+    pub fn from_slice(device: &Device, shape: &[usize], data: &[T]) -> Result<Self>;
+    pub fn zeroed(device: &Device, shape: &[usize]) -> Result<Self>;
+    pub fn from_buffer(buffer: &Buffer<T>, shape: &[usize]) -> Result<Self>;
+
+    pub fn slice(&self, dim: usize, range: Range<usize>) -> Result<Self>;
+    pub fn permute(&self, dims: &[usize]) -> Result<Self>;
+    pub fn reshape(&self, shape: &[usize]) -> Result<Self>;
+    pub fn broadcast_to(&self, shape: &[usize]) -> Result<Self>;
+
+    pub fn shape(&self) -> &[usize];
+    pub fn strides(&self) -> &[usize];
+    pub fn offset(&self) -> usize;
+    pub fn buffer(&self) -> &Buffer<T>;
+    pub fn read(&self) -> Result<Vec<T>>;
+    pub fn write(&self, data: &[T]) -> Result<()>;
+    pub fn fill(&self, value: T) -> Result<()>;
+}
+
+impl Tensor<f32> {
+    pub fn with_grad(&self, grad: &Tensor<f32>) -> Result<Self>;
+    pub fn grad(&self) -> Option<&Tensor<f32>>;
+}
+```
+
+The setters return no error, as those of a `Call` (Section 9.1), and the three runners report every mistake. `Function` and `Tensor<T>` are cheap to clone and hold their parents (SLO-3). No existing item changes, so the types are an additive change.
+
+This illustration runs the function `energy` of Section 13.3 and its gradients:
+
+```rust
+let module = device.load_module("shaders/energy.slang")?;
+let energy = module.function("energy")?;
+
+let v = Tensor::from_slice(&device, &[2, 3], &[1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0])?;
+let weight = Tensor::from_slice(&device, &[3, 1], &[1.0_f32, 2.0, 3.0])?;
+let result = energy.call().tensor("v", &v).tensor("weight", &weight).evaluate::<f32>()?;
+assert_eq!(result.shape(), [3, 2]);
+
+let gradient = Tensor::zeroed(&device, &[2, 3])?;
+let v = v.with_grad(&gradient)?;
+let one = Tensor::from_slice(&device, &[], &[1.0_f32])?;
+energy.call().tensor("v", &v).tensor("weight", &weight).cotangent(&one).backward()?;
+let values = gradient.read()?;
+```
+
+This illustration is a loop of gradient descent that creates no tensor in its body. `descend` is the `Function` of `void descend(inout float p, float g, float rate)`, which subtracts `rate * g` from `p`:
+
+```rust
+for _ in 0..100 {
+    gradient.fill(0.0)?;
+    energy.call().tensor("v", &v).tensor("weight", &weight).cotangent(&one).backward()?;
+    descend.call().tensor("p", &v).tensor("g", &gradient).set("rate", 0.01_f32).run()?;
+}
+```
+
+Arguments by name, and not by position as in SlangPy, keep one call style in the crate. Rust has no variadic functions, so a positional call would need a builder as well.
+
 ## 6. Backend Boundary
 
 SLO-4. Every public item of `slango` that names a wgpu type MUST be in the public module `slango::wgpu`, which exists only with the feature `wgpu` (SLO-28) and holds the constructors from wgpu objects and the accessors that return them. Every other use of wgpu MUST stay private, because a later backend then changes no other part of the public API (ARCH-15).
@@ -1026,7 +1234,11 @@ The crate documentation states these differences, and this list is their one pla
 - Ray tracing exists on the backend `rhi` only, and there only on a device whose features of slang-rhi offer it. On the backend `wgpu`, every call of Section 6.6 returns `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that uses an acceleration structure among its parameters. The module of such a kernel still loads with its other kernels, and the backend `rhi` runs the kernel. On the backend `rhi`, a ray tracing pipeline takes any maximum recursion unchecked, and a depth above the limit of the device is not valid use of the graphics API (SLO-53).
 - On a device of the type `Cuda` or `Cpu` (Section 6.7), every parameter that a kernel declares counts as used, so a call sets every one of them, and a parameter of the two shapes of the third item of this list gives `UnsupportedParameter` also when the kernel does not use it (SLO-61). A `bool` takes 1 byte there, which the marshalling writes as such (SLO-62), and a structured buffer of `bool` takes elements of 1 byte, so the check of the stride refuses a buffer of the Rust `bool`, `u32`, or `i32` for it. The uniform data of a module has the layout of the target, which the walk reads (Section 3.13). A device of either type reports no limit that is 0, and `slango` checks nothing against such a limit.
 - On those device types, a render entry point never loads, and `render_pipeline` returns `ErrorKind::Unsupported` for it. On the CPU device, `Texture::new`, `Texture::from_pixels`, and `Sampler::new` return `Unsupported`, and so does every call of ray tracing. On the CUDA device, ray tracing pipelines run through OptiX with the feature `optix`, an intersection entry point reports a hit with `ReportHitOptix` and integer attributes, and a kernel that declares an acceleration structure is a rejected kernel of the kind `Unsupported`, because CUDA has no ray queries (Section 6.7). On both device types, a module whose kernel calls `TraceRayInline`, and on the CPU device a module whose ray generation entry point calls `TraceRay`, fails to load with `ErrorKind::Compile`, because Slang refuses its code for the target when it loads the module (Section 3.13).
-- On the CUDA device, a global `uniform` and an entry point named `main` fail (KB-8 of `docs/design/slang-compiler.md`, RKB-15 of `docs/design/slang-rhi.md`), and a callable record of a ray tracing pipeline fails (RKB-16 of that design). `slango` does not guard against them (Section 1.6).
+- On the CUDA device, an entry point named `main` fails (RKB-15 of `docs/design/slang-rhi.md`), and a callable record of a ray tracing pipeline fails (RKB-16 of that design). `slango` does not guard against them (Section 1.6).
+- `Module::function` works on a module that `slango-macros` embedded on the backend `rhi` only, because the snapshot of the backend `wgpu` holds no source (Section 7.10).
+- A function call checks the count and the size of its storage buffers on the backend `wgpu` only, against the limits of the device (SLO-74).
+- A generated kernel holds a constant buffer, so on D3D12 it fails for a module with a global `uniform` (RKB-2 of `docs/design/slang-rhi.md`). A module of functions that runs everywhere puts its global values in a `ConstantBuffer` of its own.
+- A `continue` in a `for` loop never finishes on the backend `wgpu` and runs on the backend `rhi` (NKB-1 in Section 3.5).
 
 An attribute that the vertex entry point declares and does not use needs no buffer on either backend, by the owner's decision 7 of Section 4.6, and a buffer that a draw gives for it is ignored on both (Section 7.7).
 
@@ -1084,6 +1296,33 @@ SLO-60. On a device of the type `Cuda` or `Cpu`, `slango` MUST return `ErrorKind
 These are the refusals of RHI-46 of `docs/design/slang-rhi.md`, stated by `slango` itself, so that the kind and the text are those of `slango`, as for the features of ray tracing (Section 6.6). The calls of ray tracing need no rule here: `Device::ray_tracing_support` reports what `DeviceInfo` reports, which is no feature on the CPU device, and acceleration structures and ray tracing pipelines without ray queries on the CUDA device with `optix`, so the checks of Section 6.6 refuse the rest. The records of Section 7.9 make a render entry point a rejection of the kind `Unsupported`, which `render_pipeline` reports.
 
 On the CUDA device, a `Tlas` is built from instances that `slang-rhi` writes in the record of OptiX, after a wait for the queue (RHI-47 of `docs/design/slang-rhi.md`), so `Device::build_tlas` pauses the host until the builds of its `Blas` values have run. Every other call of Section 6.6 works as on Vulkan and D3D12. The crate documentation states the differences of Section 6.5 for ray tracing on CUDA.
+
+### 6.8. Functions and Gradients on Each Backend
+
+Functions, tensors, and gradients are shared code on both backends. The shared modules hold the types, the reflection of a signature, the call shape, the generator, and the cache key, and a backend adds only these parts under the names of Section 6.1:
+
+| Part | Backend `wgpu` | Backend `rhi` |
+| --- | --- | --- |
+| The session of functions | Created at the first lookup, and a second one for derivatives (Section 7.10) | The session of the module |
+| The creation of a generated kernel | Links the generated module, generates SPIR-V, and creates the kernel as a load does | Creates the shader program from the generated module and its entry point in the `CompileSession`, as a load does |
+| The limits of storage buffers | `max_storage_buffers_per_shader_stage` and `max_storage_buffer_binding_size` of the device | None |
+| The limit of groupshared memory (SLO-76) | `max_compute_workgroup_storage_size` of the device | None |
+| A write into a tensor (SLO-79) | `Queue::write_buffer` | The upload of RHI-49 of `docs/design/slang-rhi.md`, in an encoder of its own |
+
+SLO-65. On the backend `wgpu`, `slango` MUST generate the SPIR-V of a kernel that holds a derivative through Slang's GLSL route, with `CompilerOptions::emit_spirv_directly(Toggle::Off)`, and MUST generate every other kernel on the direct route. naga rejects most derivative kernels with a loop on the direct route (NKB-2 in Section 3.5), and the direct route is the one that every load of the crate uses and that needs no slang-glslang for its code.
+
+This is the owner's decision 2 of Section 4.10. The backend `rhi` keeps the direct route for all kernels, because the driver runs its SPIR-V.
+
+The choice depends on the mode of the call only. A primal call of a function that itself calls `bwd_diff` or `fwd_diff` takes the direct route, as does a kernel of the user that does so, and naga can reject both.
+
+SLO-78. The crate-level documentation of `slango` MUST have a section on functions and gradients that states the failures which give no error or a surprising one, because a program cannot find their cause from a message:
+
+- A `continue` in a `for` loop hangs on the backend `wgpu`, with the rewritten condition of NKB-1.
+- A loop that runs longer than its `[MaxIters]` bound, and a `return` inside a `while`, give a wrong gradient.
+- naga can reject a kernel that calls `bwd_diff` itself on the backend `wgpu`.
+- A module with a global `uniform` fails on D3D12 (Section 6.5).
+
+The GLSL route needs slang-glslang, which the Vulkan SDK ships as a library beside Slang and which the feature `vendored` links with its loader. The route works in both builds (Section 3.14).
 
 ## 7. Loading a Module
 
@@ -1406,6 +1645,251 @@ Without the metadata, the walk generates no code at load on these device types, 
 
 The walk of a program takes where it reads the usage as an argument, the metadata or nowhere, and the load of the backend `rhi` chooses it from the device type. A kernel that declares an acceleration structure becomes a rejected kernel by its bindings, before the creation of its pipeline (SLO-60), because neither device type offers ray queries, and every binding counts as used. Its record comes from reflection, which needs no code generation. A kernel that calls `TraceRayInline` never reaches the walk, because Slang refuses the module at its load (Section 3.13).
 
+### 7.10. Functions of a Module
+
+A generated kernel is a second Slang module that imports the user's module, so both must be in one Slang session that lives as long as the module.
+
+SLO-66. On the backend `wgpu`, a `Module` MUST keep its source text, name, path, and search path, and MUST create the global session and the session of its functions only at the first `Module::function`. A module whose functions nobody asks for then loads as Section 7.1 states, at the same cost, and keeps no Slang object.
+
+That first lookup loads the user's module again from the kept text, with the settings of Section 7.1. The first `backward` creates a second session from the same global session, with the option of SLO-65, and loads the module there once more.
+
+Slang reads the imported files again at each of the two loads. A file that changed in between gives functions of its new text, or fails the lookup or the first `backward` with `Compile`. The documentation of `Module::function` and of `backward` states this.
+
+The option belongs to a session, and one session for both routes would send primal kernels through slang-glslang as well.
+
+On the backend `rhi`, a `Module` already keeps its session and its Slang module (SLO-37), and functions use both. This includes a module whose source `slango-macros` embedded. On the backend `wgpu`, such a module holds an encoded snapshot and no source, so `Module::function` fails with `ErrorKind::Unsupported`.
+
+SLO-67. `Module::function` MUST read the signature by reflection into owned data and MUST refuse, before any code is generated, a function that no call could serve. It fails with `ErrorKind::InvalidArgument` for the name and with `ErrorKind::UnsupportedParameter` for a type:
+
+- The name is one or more identifiers joined by `::`, such as `energy` or `Noise::value`. It names a function of the module itself, which is its file and what the file includes with `__include`.
+- Exactly one candidate for the name belongs to the module itself. It is not generic, not an entry point, and not a method without `static` (SOA-27). A candidate belongs to the module when the outermost parent of its declaration is the declaration of the module, compared by identity and not by name (SLC-44 of `docs/design/slang-compiler.md`).
+- Every parameter, and the return type unless it is `void`, has a type of the table below, and no parameter has the name of a global parameter. The error for such a name has the kind `UnsupportedParameter`, because a call could not tell the two apart.
+- The name of the module holds no double quote and no line break, which would end the string of the import of SLO-69.
+
+Functions of the core module, such as `step`, `lerp`, and `sign`, and functions of imported modules can share the name, and the rule passes over them. A program reaches a function that the rules refuse through a wrapper function in Slang with one signature.
+
+| Slang type | Trailing dimensions of a tensor | Plain value |
+| --- | --- | --- |
+| `float`, `int`, `uint` | None | Yes |
+| `bool` | No tensor | Yes |
+| A vector of `N` components of `float`, `int`, or `uint` | `[N]` | Yes |
+| A matrix of `R` rows and `C` columns, each from 2 to 4, of `float`, `int`, or `uint` | `[R, C]` | Yes |
+| An array of fixed length `N` of a type above other than `bool` | `[N]`, then those of its element | Yes |
+
+A `bool` therefore cannot be a result. Structures, textures, samplers, buffers, and tensors as parameters are refused, and a function reaches such data through the global parameters of its module.
+
+An array has no maximum length, but a kernel with a large one compiles slowly (Section 3.14).
+
+Two kinds of function pass the lookup, and their first call fails with `Compile` and the diagnostics of Slang:
+
+- A function that is not `public`, in a file with a `module` declaration or an access modifier. In any other file, `import` reaches every function.
+- A function whose name and signature a function of an imported module shares, when that makes the call of the generated kernel ambiguous.
+
+Reflection does not report a parameter marked `__ref` or `__constref` either. `slango` passes such an argument as an `in` argument, so what the function writes to a `__ref` parameter is lost. The documentation of `Module::function` states the two cases above, the cost of large arrays, `__ref`, and the default values, which reflection does not report, so a call sets every parameter.
+
+### 7.11. The Kernel Cache
+
+SLO-68. A module MUST keep each generated kernel in a cache under its signature and MUST reuse it for every call with an equal signature. The signature MUST hold everything that the generated text depends on and nothing else, because a missing part would run the wrong kernel and an extra part would compile without need. It holds these parts:
+
+- The name of the function.
+- The mode, primal or backward.
+- For each `in` parameter, whether it is a tensor or a plain value, the argument rank of the tensor, its mapping to the dimensions of the call, and in `backward` whether a gradient is bound.
+- For each `out` or `inout` parameter, one of three states: absent, a tensor without a gradient, or a tensor with a gradient. A tensor adds its argument rank and its mapping. Outside `backward`, a gradient counts as absent. In `backward`, an `out` tensor without a gradient counts as absent, although it still shapes the call.
+- The call rank, and whether a result or, in `backward`, a cotangent is bound.
+
+The rank of a result or a cotangent is not in the signature, because the host pads its strides with 0 up to the call rank. Sizes, strides, offsets, and values travel in the constant buffer, so a loop over data of changing size compiles once. The types of the parameters follow from the function and need no part of their own.
+
+The cache belongs to the module and is shared by the `Function` values from it, which hold the module. It drops no kernel before that. A generation that fails enters nothing, so the next call tries again and reports the same error.
+
+### 7.12. Generated Code
+
+The generator is a pure function from the signature, the reflected function, and whether the target is host-callable code to Slang text. It uses no Slang object, so unit tests cover it without a device.
+
+SLO-69. Generated code MUST keep these rules, so that it runs on every backend and never collides with the user's module:
+
+- Every name that it declares begins with `slango_`, and it names arguments by position. A user's module MUST NOT declare a name with this prefix, or the generated code can fail with `Compile` as ambiguous.
+- Each generated module has the name `slango_generated_<n>` and the path `slango_generated_<n>.slang`, with a number that the session never uses twice, because Slang refuses a second module of one name with another source and fails an assertion when two modules share a path (Section 3.14).
+- It imports the user's module with the string form, `import "<name>";`, where the name is the one under which the session loaded the module, inserted as it is. That form also serves a file name that is no identifier, and Slang takes a backslash in it literally, so an escaped one names another module.
+- The entry point is `slango_main`, never `main` (RKB-15 of `docs/design/slang-rhi.md`).
+- All its plain data sits in one `ConstantBuffer` of a structure, and it declares no global `uniform`, so its layout does not depend on the global parameters of the user's module.
+- It reads, writes, and adds the elements of an array dimension in a loop, because a statement for each element would make the text grow with the array.
+- It contains no `continue` and no `dot` of integers, which the validated path does not run (Section 3.5).
+
+A `bool` travels as a `uint` that the kernel compares with 0, and a matrix as an array of its rows, because naga rejects a matrix whose rows have two components in a uniform buffer (Section 3.5). The structure is written with the offsets of the walk (SLO-13), so the layout of each target needs no rule.
+
+This illustration is the primal kernel for `energy(float3 v, float weight)` of Section 13.3 in a call of rank 2, with both arguments as tensors and a result. The one leading dimension of `v` aligns with the last dimension of the call:
+
+```slang
+import "energy";
+
+struct slango_Arguments
+{
+    uint count;
+    uint row;
+    uint shape[2];
+    uint a0_offset;
+    uint a0_strides[2];
+    uint a1_offset;
+    uint a1_strides[2];
+    uint r_offset;
+    uint r_strides[2];
+};
+
+ConstantBuffer<slango_Arguments> slango_arguments;
+StructuredBuffer<float> slango_a0;
+StructuredBuffer<float> slango_a1;
+RWStructuredBuffer<float> slango_r;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void slango_main(uint3 slango_id : SV_DispatchThreadID)
+{
+    uint slango_rest = slango_id.y * slango_arguments.row + slango_id.x;
+    if (slango_rest >= slango_arguments.count)
+        return;
+    uint slango_i1 = slango_rest % slango_arguments.shape[1];
+    uint slango_i0 = slango_rest / slango_arguments.shape[1];
+
+    uint slango_p0 = slango_arguments.a0_offset + slango_i1 * slango_arguments.a0_strides[0];
+    uint slango_s0 = slango_arguments.a0_strides[1];
+    float3 slango_v0 = float3(slango_a0[slango_p0], slango_a0[slango_p0 + slango_s0], slango_a0[slango_p0 + 2 * slango_s0]);
+
+    uint slango_p1 = slango_arguments.a1_offset + slango_i0 * slango_arguments.a1_strides[0] + slango_i1 * slango_arguments.a1_strides[1];
+    float slango_v1 = slango_a1[slango_p1];
+
+    uint slango_pr = slango_arguments.r_offset + slango_i0 * slango_arguments.r_strides[0] + slango_i1 * slango_arguments.r_strides[1];
+    slango_r[slango_pr] = energy(slango_v0, slango_v1);
+}
+```
+
+The strides of a tensor cover its leading and then its trailing dimensions. The host writes the stride 0 for a leading dimension of size 1, so a stretched dimension needs no code of its own and no part of the signature.
+
+The second illustration is the whole backward kernel, on a GPU target, for this function of the module `blend`:
+
+```slang
+[Differentiable]
+float blend(float w, inout float y, out int n)
+{
+    n = int(y);
+    float mixed = w * y;
+    y = y * y;
+    return mixed;
+}
+```
+
+The call has the rank 1. `w` is a tensor of rank 0 with a gradient, `y` is a tensor of rank 1 with a gradient, `n` is unset, and `cotangent` is set:
+
+```slang
+import "blend";
+
+struct slango_Arguments
+{
+    uint count;
+    uint row;
+    uint shape[1];
+    uint a0_offset;
+    uint g0_offset;
+    uint a1_offset;
+    uint a1_strides[1];
+    uint g1_offset;
+    uint g1_strides[1];
+    uint r_offset;
+    uint r_strides[1];
+};
+
+ConstantBuffer<slango_Arguments> slango_arguments;
+StructuredBuffer<float> slango_a0;
+RWStructuredBuffer<uint> slango_g0;
+StructuredBuffer<float> slango_a1;
+RWStructuredBuffer<float> slango_g1;
+StructuredBuffer<float> slango_gr;
+
+groupshared uint slango_at_g0[64];
+groupshared float slango_sum_g0[64];
+
+void slango_add_g0(uint slango_at, float slango_value)
+{
+    uint slango_old = slango_g0[slango_at];
+    for (;;)
+    {
+        uint slango_seen;
+        InterlockedCompareExchange(slango_g0[slango_at], slango_old, asuint(asfloat(slango_old) + slango_value), slango_seen);
+        if (slango_seen == slango_old)
+            break;
+        slango_old = slango_seen;
+    }
+}
+
+void slango_merge_g0(uint slango_l)
+{
+    uint slango_at = slango_at_g0[slango_l];
+    if (slango_at == 0xffffffff)
+        return;
+    for (uint slango_k = 0; slango_k < slango_l; slango_k++)
+        if (slango_at_g0[slango_k] == slango_at)
+            return;
+    float slango_sum = 0;
+    for (uint slango_k = slango_l; slango_k < 64; slango_k++)
+        if (slango_at_g0[slango_k] == slango_at)
+            slango_sum += slango_sum_g0[slango_k];
+    slango_add_g0(slango_at, slango_sum);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void slango_main(uint3 slango_id : SV_DispatchThreadID, uint slango_l : SV_GroupIndex)
+{
+    uint slango_rest = slango_id.y * slango_arguments.row + slango_id.x;
+    slango_at_g0[slango_l] = 0xffffffff;
+    if (slango_rest < slango_arguments.count)
+    {
+        uint slango_i0 = slango_rest;
+
+        uint slango_pa0 = slango_arguments.a0_offset;
+        uint slango_pg0 = slango_arguments.g0_offset;
+        float slango_v0 = slango_a0[slango_pa0];
+        float slango_z0 = (float)0;
+        var slango_d0 = diffPair(slango_v0, slango_z0);
+
+        uint slango_pa1 = slango_arguments.a1_offset + slango_i0 * slango_arguments.a1_strides[0];
+        uint slango_pg1 = slango_arguments.g1_offset + slango_i0 * slango_arguments.g1_strides[0];
+        float slango_v1 = slango_a1[slango_pa1];
+        float slango_z1 = slango_g1[slango_pg1];
+        var slango_d1 = diffPair(slango_v1, slango_z1);
+
+        uint slango_pr = slango_arguments.r_offset + slango_i0 * slango_arguments.r_strides[0];
+        float slango_c = slango_gr[slango_pr];
+
+        bwd_diff(blend)(slango_d0, slango_d1, slango_c);
+
+        slango_g1[slango_pg1] = slango_d1.d;
+        slango_sum_g0[slango_l] = slango_d0.d;
+        slango_at_g0[slango_l] = slango_pg0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    slango_merge_g0(slango_l);
+}
+```
+
+The parts of the kernel follow these rules:
+
+- A gradient and a cotangent have an offset and strides of their own, because each is a tensor of its own. An argument tensor of rank 0 and its gradient have no strides. The strides of a result or a cotangent always cover the call rank, then the trailing dimensions.
+- The groupshared values of a gradient that is not a scalar have a second dimension, and the merge function adds each of them (SLO-76).
+- The position 0xffffffff marks an invocation past the end of the call. No element has it, because a buffer holds at most 2^32 - 1 elements (Section 8.5).
+- The pair of an `inout` argument starts with the cotangent as its derivative and ends with the gradient, which replaces the cotangent. The primal value is not written.
+- The derivative takes no argument for an `out` parameter of an integer type, such as `n`, nor a cotangent for a return value of such a type. An argument without a derivative, such as a `no_diff` one, goes in as its value. A differentiable `out` parameter takes its cotangent instead of a pair, and a differentiable plain value gets a pair whose derivative the kernel discards.
+- The zero of a scalar, a vector, or a matrix is the cast of 0 to its type, such as `(matrix<float, 2, 3>)0`, and the zero of an array is its empty initializer, `{}`.
+
+On host-callable code, the kernel has no groupshared memory, no barrier, and no merge. It calls `slango_add_g0` directly after the derivative, and the function holds one plain addition. The device of a module is fixed, so the choice needs no part in the signature.
+
+A generated kernel takes the path of a kernel of the user from there: the walk of Section 7.1, or of Section 7.6 on the backend `rhi`, reads its bindings, and the call writes them with the marshalling of Section 9.2. The binding of a gradient has the element `uint` over a buffer of `f32`, so the call skips the element check of Section 9.3 for the bindings that the generator wrote.
+
+These alternatives were considered:
+
+- Text that includes or repeats the user's source puts two entry points or helpers of one name into one module, which Slang refuses.
+- Slang's generics and a fixed library of kernels would generate less text, but they give one kernel no list of buffers whose number depends on the call.
+- Offsets and strides as constants in the text would give faster kernels, and one compile for each size.
+
 ## 8. Buffers
 
 SLO-10. A call MUST accept as the element type `T` of a bound `Buffer<T>` only the types of a sealed trait whose byte representation equals the std430 layout of the matching Slang element type without padding. Each such type MUST have a test that checks its size against the stride that reflection reports, because a Rust type with another layout would place every element after the first at a wrong offset (Section 3.4).
@@ -1556,6 +2040,41 @@ A `Blas` or a `Tlas` that a compaction returned has its own query of the compact
 An update keeps the handle of a structure, so a `Tlas` that names a `Blas` sees the refitted geometry after it updates or builds again. Both graphics APIs allow an update only with the shape of the build, so the check of the shape keeps the native call valid, and `slango` keeps the shape of each build for it. A compaction returns a new value and leaves the original as it is, because a `Tlas` built from the original still names it, so a program rebuilds the top-level structure from the compacted `Blas` values to save their memory.
 
 A refit is valid only while no dispatch that reads the structure runs on the GPU, which the queue order of `slango` ensures, because every call submits to the one queue of the device and an update follows every earlier dispatch there (Section 3 of `docs/design/slang-rhi.md`).
+
+### 8.5. Tensors
+
+A `Tensor<T>` is a view of one `Buffer<T>`: a shape, a stride for each dimension, and an offset, all counted in elements, and an optional gradient. It has no arithmetic on the host. A clone shares the buffer and the gradient.
+
+SLO-70. Every element that a `Tensor<T>` can address MUST lie in its buffer, and two different indexes MUST address one element only through a dimension of stride 0. The indexes of a generated kernel are then in bounds without a check on the GPU, and SLO-73 can find an overlap from the strides alone.
+
+These functions create a tensor and keep that rule, so no function takes strides from the caller:
+
+- `from_slice` copies a slice whose length is the product of the shape, and `zeroed` creates a tensor of zeros.
+- `from_buffer` views a whole buffer, whose length is the product of the shape, without a copy.
+- `slice(dim, range)` keeps the indexes of `range`, which is not empty and lies in the dimension.
+- `permute(dims)` reorders the dimensions. `dims` names each one once.
+- `reshape(shape)` gives another shape with the same number of elements. It fails on a tensor whose elements are not contiguous in row-major order, because it never copies.
+- `broadcast_to(shape)` stretches dimensions of size 1 and adds leading ones, all with the stride 0.
+
+Each returns `ErrorKind::InvalidArgument` when a condition fails, when a size is 0, when the product of a shape overflows, or when the buffer holds more than 2^32 - 1 elements, because the kernels index with `uint`. A size of 0 has no use in a call, and a `Buffer<T>` of length 0 cannot be bound. An empty shape is a tensor of rank 0 with one element.
+
+`read` returns the elements in row-major order of the shape. It reads the buffer as `Buffer::read` does (SLO-11) and gathers the elements on the host. The returned vector has the full shape, so a read of a broadcast view allocates every repeated element. `buffer` returns the buffer, so a kernel can use the storage of a tensor.
+
+SLO-79. `Tensor::write` MUST replace the elements of the tensor by a slice in row-major order of the shape, and `Tensor::fill` by one value. Both MUST change only the elements that the view addresses, after every dispatch submitted before and before every later one, and MUST create no `Tensor<T>` and no `Buffer<T>`, so that a loop can clear its gradients and load new inputs in the storage that it has. Neither touches the gradient of the tensor.
+
+`write` fails with `ErrorKind::InvalidArgument` when the length of the slice is not the product of the shape, or when a dimension has the stride 0 and a size above 1, because two values would go to one element. `fill` accepts such a view.
+
+Both copy each contiguous run of the view with one write of the backend: `Queue::write_buffer` on the backend `wgpu`, and the upload of RHI-49 of `docs/design/slang-rhi.md` on the backend `rhi`, whose staging memory belongs to the backend. `fill` ignores the order of the dimensions: it skips those of stride 0 and sorts the others by stride before it looks for runs, so a permuted view of a contiguous tensor takes one write.
+
+`write` through a view whose elements lie apart needs one write for each run, which can be one for each element. The documentation states this.
+
+`TensorElement` is sealed and holds `f32`, `i32`, and `u32`. A vector, a matrix, or an array is a trailing dimension instead of an element type, so one tensor of `f32` serves `float`, `float3`, and `float3x3` parameters, and the padding of a `float3` in std430 never appears. The types `f16` and `f64` need device features that `slango` does not request (Section 12) and wait for SOQ-16.
+
+SLO-71. `Tensor<f32>::with_grad` MUST return a tensor of the same storage with the given gradient, and MUST fail with `ErrorKind::InvalidArgument` when the gradient has another shape, belongs to another device, or shares the buffer of the tensor. Each of the four views MUST apply to the gradient as well, so that a slice of a tensor collects its gradient in the matching slice.
+
+A `reshape` whose gradient is not contiguous fails for that reason. The gradient of a gradient tensor is dropped, because `backward` has no second order.
+
+A separate gradient tensor, instead of one that the tensor allocates, lets a program share, clear, and read gradients with the functions of this section. SlangPy attaches gradients in the same way (Section 3.14).
 
 ## 9. The Call
 
@@ -1769,6 +2288,136 @@ On PTX and host-callable, a `bool` takes 1 byte (Section 3.13), and the walk rec
 
 The other differences of layout on these targets, such as the sizes of constant buffers and parameter blocks and the one block of global uniforms, need no rule, because `slango` writes every plain value at the offset that the walk reads from the target (SLO-13). The element structures of buffers have the scalar layout of SPIR-V on both targets for the tested structures (Section 3.13), so a generated struct of `slango-macros` binds there under the check of Section 9.3, which refuses a struct whose fields differ in path, offset, or type.
 
+### 9.11. The Call Shape and Broadcasting
+
+A function call runs the function once for each element of its call shape. The argument rank of a tensor is its rank minus the trailing dimensions that the parameter type consumes, which Section 7.10 gives, and its leading dimensions are the ones that take part in the call.
+
+SLO-72. A function call MUST derive the call shape by these rules, before it generates a kernel, and MUST fail with `ErrorKind::InvalidArgument` where a rule is broken, because a wrong shape would index past a tensor:
+
+1. The trailing dimensions of a tensor equal those of the parameter type exactly. They never stretch.
+2. Without a mapping, the leading dimensions of a tensor align with the last dimensions of the call, so a tensor of a smaller argument rank lacks the first ones.
+3. With `map`, the leading dimension at position `i` is the dimension `dims[i]` of the call. The list has one entry for each leading dimension, and its entries are distinct.
+4. The call rank is the smallest rank that holds every leading dimension, and at most 8. Every dimension of the call has a tensor that takes part in it.
+5. The sizes that the tensors give to one dimension of the call are equal, or 1. The size of the dimension is the one that is not 1, or 1.
+6. A plain value takes part in no dimension.
+7. The tensors of these rules are those of the parameters, `out` and `inout` included. A result takes part in none of them: its shape is the call shape followed by the trailing dimensions of the return type, where it may lack first dimensions of size 1. `map` does not apply to it.
+
+A tensor of size 1 in a dimension, or without it, is stretched: every element of the call along that dimension reads the same element. A call without a tensor has the rank 0 and one element.
+
+This table gives an example of each rule. `scalar` and `float3` are the types of the parameters `a` and `b`.
+
+| Types | Shape of `a` | Shape of `b` | Call shape |
+| --- | --- | --- | --- |
+| `scalar`, `scalar` | `[4]` | `[4]` | `[4]` |
+| `scalar`, `scalar` | `[3, 1]` | `[4]` | `[3, 4]` |
+| `scalar`, `scalar` | `[]` | `[2, 4]` | `[2, 4]` |
+| `scalar`, `float3` | `[5]` | `[5, 3]` | `[5]` |
+| `scalar`, `float3` | `[5]` | `[3]` | `[5]` |
+| `scalar`, `scalar` with `map("a", &[0])` | `[3]` | `[3, 4]` | `[3, 4]` |
+| `scalar`, `scalar` with `map("a", &[1])` and `map("b", &[0])` | `[4]` | `[3]` | `[3, 4]` |
+| `scalar`, `scalar` | `[3]` | `[4]` | Error of rule 5 |
+| `scalar`, `float3` | `[5]` | `[5, 4]` | Error of rule 1 |
+
+SLO-73. A tensor that a call writes, which is the result, an `out` or `inout` argument, or in `backward` the gradient of an `inout` argument, MUST take part in every dimension of the call whose size is above 1, with that size, and MUST have no dimension of stride 0 and a size above 1. Otherwise the call MUST fail with `ErrorKind::InvalidArgument`, because two elements of the call would write one element of the tensor in no defined order.
+
+The gradient of an `in` argument is no written tensor under this rule, because the call adds to it atomically (SLO-76), so a stretched input gets the sum of the gradients of all elements that read it.
+
+The rules are those of SlangPy (Section 3.14), with one choice of its own: a mismatch of a trailing dimension is an error. Padding of missing dimensions is always on, and `map` states another alignment where padding would hide a mistake.
+
+### 9.12. The Function Call
+
+A `FunctionCall` sets the arguments by the names of the parameters, as a `Call` does. A name that no parameter has can name a global parameter of the user's module, which `set`, `bind`, `texture`, and `sampler` set under the rules of Section 9.1. No name is both, because SLO-67 refuses such a function.
+
+A function that reads a global parameter which the call does not set fails as a used parameter of a kernel does (SLO-14). On the CUDA and CPU device types, that covers every global parameter that the module declares (SLO-61).
+
+A `FunctionCall` borrows its tensors, so a program builds a new one in each iteration of a loop whose body creates a tensor for it.
+
+SLO-74. A function call MUST make these checks in this order, before it generates a kernel, and MUST report each failure with `ErrorKind::InvalidArgument` and the name of the argument. A call that fails them costs no compile:
+
+1. Every name is known, no name is set twice in two ways, such as by `set` and `tensor`, and every parameter is set. In `backward`, an `out` parameter may stay unset.
+2. An `out` or `inout` parameter has a tensor, and every `map` names a tensor argument. `result` is set only for `run`, on a function that does not return `void`, and `cotangent` only for `backward`.
+3. Every tensor belongs to the device, and its element type is the scalar type of the parameter. Every plain value matches its parameter under Section 9.2. No value is converted.
+4. The shapes keep SLO-72 and SLO-73, and in `backward` the gradients and the cotangent keep SLO-75.
+5. The call has at most 2^31 elements, and its dispatch grid fits the limit of the device.
+6. The storage buffers that the generated kernel declares, with those of the global parameters that the call binds, are at most as many as the device allows for a shader stage, where the backend reports that limit.
+7. Each of those buffers is at most as large as the device can bind as a storage buffer, where the backend reports that limit. The size is that of the whole buffer, because a binding covers it whole.
+8. No buffer that the kernel writes is bound to a second parameter of the kernel, global parameters included.
+
+Every product and sum of sizes, strides, and offsets in these checks and in Section 8.5 MUST be computed with checked arithmetic, and an overflow MUST fail as the check that needs the number does. A wrapped number would pass a check and index outside a tensor.
+
+The checks of SLO-14 on the global parameters that the function reads need the generated kernel, so they run after its generation and before the dispatch. No failed check reaches the device, so each leaves every tensor unchanged.
+
+The generated kernel declares one storage buffer for each argument tensor that it reads or writes, for the result or the cotangent, and for each bound gradient. On a device with the default limit of wgpu, 8, a `backward` call with three `in` tensors that have gradients and a cotangent takes 7 and fits, and one with four takes 9 and fails. `Device::new` requests the limits of the adapter instead, and a device that the caller supplies keeps its own (Section 12). The backend `rhi` reports neither limit, so checks 6 and 7 do not run there.
+
+Check 8 is stricter than SLO-44, which lets two read-write parameters share a buffer, because the code of Slang promises the driver nothing about two aliased bindings, and both would write. Two views of one buffer count as the same buffer, with these consequences:
+
+- `f(x, x)` with a gradient needs one gradient tensor for each argument, whose sum the caller takes.
+- A program that packs its parameters into one buffer can pass slices of it as inputs of one call, but the gradient of each slice needs a buffer of its own. A call that updates the packed parameters takes them as one tensor, not as several slices.
+
+The dispatch has the size `[64, 1, 1]` for each group. With `g` groups needed and a limit of `m` groups along the first axis, the grid is `[g, 1, 1]` when `g` is at most `m` or the device reports no limit, and otherwise `[m, ceil(g / m), 1]`. The `row` of the generated kernel is 64 times the first count. The bound of 2^31 elements keeps the flat index within `uint` for the unused invocations of the last row.
+
+`run` executes the call and discards the return value unless `result` names a tensor for it. `evaluate` allocates a tensor of the call shape followed by the trailing dimensions of the return type, runs the call into it, and returns it. It fails with `InvalidArgument` when `T` is not the scalar type of the return type, when the function returns `void`, or when `result` is also set. Both ignore the gradients of their tensors, so a program can pass one tensor to a primal call and to `backward`.
+
+An `inout` argument has one binding, which each element reads and then writes. A `FunctionCall` keeps its arguments after a run, as a `Call` does, so a program can run it again.
+
+### 9.13. Gradients
+
+`backward` runs the backward derivative of the function, the vector-Jacobian product, for every element of the call. Forward mode is not offered (Section 1.5).
+
+SLO-75. `backward` MUST treat the gradients of the arguments by the table after this paragraph, MUST take the cotangent of the return value from `cotangent`, MUST write no primal value, and MUST never set a gradient to zero by itself. A caller can then sum the gradients of several calls, as an optimizer needs, and clears them with `Tensor::fill`.
+
+| Argument | Primal tensor | Gradient tensor |
+| --- | --- | --- |
+| `in`, differentiable | Read | The call adds the gradient to it. Without one, the gradient is discarded |
+| `in`, a plain value | Read | None. Its gradient needs a tensor of rank 0 instead of the value |
+| `in`, `no_diff` or of an integer or `bool` type | Read | An attached gradient is an error |
+| `out` | Not read and not bound | Read as the cotangent. Without one, the cotangent is zero |
+| `inout` | Read, as the value before the call | Read as the cotangent of the output, then replaced by the gradient with respect to the input. Without one, the cotangent is zero |
+| `out` or `inout` of an integer or `bool` type | As in the two rows above | None. The derivative leaves an `out` argument of such a type out |
+
+The return value has no argument, so `cotangent` gives its cotangent directly, and a program needs no tensor for a result that `backward` does not write. Without it, the cotangent of a differentiable return value is zero.
+
+A cotangent is only read, so it stretches: each of its leading dimensions aligns as in rule 2 of SLO-72 and has the size of the dimension of the call or the size 1. It does not shape the call. A tensor of rank 0 that holds 1 therefore gives the gradient of the sum of a scalar result.
+
+`backward` MUST fail with `ErrorKind::InvalidArgument` in these cases, because the call would have no meaning or no effect:
+
+- The function lacks the modifier `Differentiable` in reflection.
+- Every cotangent would be zero, because `cotangent` is not set and no `out` or `inout` argument has a gradient.
+- `cotangent` is set, and the return type is `void` or holds integers.
+- The cotangent has more leading dimensions than the call.
+- No `in` or `inout` argument has a gradient.
+- A parameter to which the table gives no gradient has one attached.
+
+Reflection reports a function with only a forward derivative as differentiable (Section 3.14), so `backward` on one fails with `ErrorKind::Compile` and the text of Slang.
+
+A program that calls `run` and then `backward` on a function with an `inout` parameter passes the value from before the `run`, because `run` has replaced it. The documentation of `backward` states this.
+
+SLO-76. The generated kernel MUST add to the gradient of an `in` argument without an optional feature of the device, because a device without float atomics would otherwise give no gradients, or wrong ones as SlangPy does (Section 3.14). It MUST use one of these forms:
+
+- On a GPU target, each invocation stores its values and their position in groupshared memory. After a barrier, the first invocation of each distinct position sums the values of that position and adds the sum to the gradient through a compare-exchange loop on a `RWStructuredBuffer<uint>` over the storage of the gradient.
+- On a GPU target, for a gradient whose groupshared memory would exceed the bound, each invocation runs the compare-exchange loop for each of its values.
+- On host-callable code, each invocation adds with a plain addition. Slang refuses groupshared memory for that target.
+
+A gradient of `E` values for each element of the call takes `256 * (E + 1)` bytes of groupshared memory: 64 positions, and `64 * E` values. All values of one element share a position, the one of the first value, because two elements of the call read either the same trailing values or none in common (SLO-70).
+
+The values are declared as `groupshared float slango_sum_g<i>[64][E]`, in row-major order of the trailing dimensions, and never as vectors or matrices, whose alignment would take more. A scalar has no second dimension. The merge function finds the first invocation of a position once, and then sums and adds each of the `E` values at the position plus its trailing offset.
+
+The generator goes through the gradients in the order of the parameters and gives each one the merge if the total with it stays within the bound. A gradient that does not fit uses the plain loop, and the later ones are still tried. The bound is 16384 bytes, the default limit of wgpu for the storage of a workgroup, or the limit of the device where the backend reports a smaller one. The device of a module is fixed, so the choice follows from the signature.
+
+Near the bound, the merge is faster than the loop on wgpu and Vulkan and somewhat slower on CUDA and lavapipe (Section 3.14). One bound serves all of them, because the loss there is small against what the merge saves for a small parameter.
+
+Without the merge, a weight that every element of the call reads makes all invocations retry on one location, and the call takes seconds where the merged kernel takes milliseconds (Section 3.14).
+
+The order of the additions is not defined, so the sum of a stretched gradient can differ in its last bits between two runs.
+
+These alternatives were considered:
+
+- Float atomics are one instruction, but they need the device feature `SHADER_FLOAT32_ATOMIC` on wgpu and fail on the CPU device type. They can replace the loop later on a device that has them, with the same results up to the order.
+- Two passes, which store one gradient for each element of the call and then sum them, need storage of the size of the call and a second kernel for each signature.
+- A plain addition where no input is stretched would save the merge and the loop in that case. It needs one more form of the code and a proof that no two elements share a location, so it waits for a measured need.
+
+Two behaviours of Slang reach the caller, and SLO-78 documents both. A loop needs `[MaxIters(n)]` or `[ForceUnroll]`, and a loop that runs longer than its bound gives a wrong derivative silently. A `return` inside a `while` loses part of the derivative (KB-9 of `docs/design/slang-compiler.md`).
+
 ## 10. Errors
 
 SLO-16. `slango` MUST have one public error type as ERR-1 defines, with these kinds of `ErrorKind`, because callers match on the kind (ERR-1):
@@ -1834,11 +2483,13 @@ The documentation of `ErrorKind::Unsupported` and the bullet of the kind in the 
 
 Ray tracing adds no other kind. A check of the arguments of a structure, an instance, a builder, or a dispatch of rays gives `InvalidArgument`, a rejected ray tracing entry point and a parameter of an acceleration structure in a render pipeline give `UnsupportedParameter`, a failure to create a ray tracing pipeline gives `Compile` by the table of SLO-42, and every other failure of `slang-rhi` gives `Backend`.
 
+Functions, tensors, and gradients add no kind either. Sections 7.10, 8.5, and 9.11 to 9.13 give each refusal its kind, and a generated kernel fails as a kernel of the user does at load: `Compile` when Slang refuses it, `UnsupportedShader` when naga or wgpu does, `MissingFeature` for a device feature that the user's function needs, and `Backend` otherwise. The message names the user's function and never a name of the generated code, and the source error keeps the text of Slang or of the backend.
+
 `slango` returns no warning of Slang on success, on either backend, so the backend `rhi` needs none from `slang-rhi` (RHQ-4 of `docs/design/slang-rhi.md`, which Section 6.5 of that design answers).
 
 ## 11. Threading
 
-SLO-17. `Device`, `Module`, `Kernel`, `Buffer<T>`, `RenderPipeline`, `Texture`, `Sampler`, `Call`, and `Draw`, and from M14 `Blas`, `Tlas`, `RayTracingPipeline`, and `Trace`, MUST be neither `Send` nor `Sync` in the build of either backend, and each MUST hold a private marker field of the type `PhantomData<*const ()>` that makes it so. `Error`, `ErrorKind`, every options type, and every enumeration MUST be `Send` and `Sync`. `slango` MUST implement neither trait by hand. Each auto trait that a type implements gets a compile-time assertion test, and each that it lacks gets a `compile_fail` doctest (CONC-1, CONC-9).
+SLO-17. `Device`, `Module`, `Kernel`, `Buffer<T>`, `RenderPipeline`, `Texture`, `Sampler`, `Call`, and `Draw`, from M14 `Blas`, `Tlas`, `RayTracingPipeline`, and `Trace`, and from M16 `Function`, `FunctionCall`, and `Tensor<T>`, MUST be neither `Send` nor `Sync` in the build of either backend, and each MUST hold a private marker field of the type `PhantomData<*const ()>` that makes it so. `Error`, `ErrorKind`, every options type, and every enumeration MUST be `Send` and `Sync`. `slango` MUST implement neither trait by hand. Each auto trait that a type implements gets a compile-time assertion test, and each that it lacks gets a `compile_fail` doctest (CONC-1, CONC-9).
 
 This is the owner's decision 1 of Section 4.6, with the types that it covers as the design reads it there. The objects of `slang-rhi` are neither `Send` nor `Sync` (Section 3.11), and FFI-9 of the coding standard forbids an `unsafe impl` without a threading rule of slang-rhi. A type whose auto traits followed its backend would be `Send` in a build with `wgpu` and not in a build with `rhi`, so a program that compiles on one backend could fail to compile on the other. The marker makes the traits one fact of the API in both builds.
 
@@ -1850,13 +2501,15 @@ A program that used `slango` on several threads moves each device and everything
 
 ## 12. Device Features
 
-SLO-18. On the backend `wgpu`, `Device::new` MUST request `Features::IMMEDIATES` with the adapter's maximum immediate size when the adapter offers the feature. The load MUST fail with `ErrorKind::MissingFeature` when a kernel has `uniform` parameters of its entry point and the device lacks the feature or a large enough immediate size.
+SLO-18. On the backend `wgpu`, `Device::new` MUST request `Features::IMMEDIATES` with the adapter's maximum immediate size when the adapter offers the feature, and MUST request the adapter's own values of `max_storage_buffers_per_shader_stage`, `max_storage_buffer_binding_size`, and `max_buffer_size`. The load MUST fail with `ErrorKind::MissingFeature` when a kernel has `uniform` parameters of its entry point and the device lacks the feature or a large enough immediate size.
 
 Without the feature, naga rejects the module with a message about `entryPointParams` that does not name the cause, `Capability Capabilities(IMMEDIATES) is not supported`.
 
 The default immediate size of wgpu is 0, and the adapters of the CI runners offer 128 or 256 bytes (Section 3.8). `Device::new` requests no other optional feature, such as the ones that `double`, `int64_t`, and `half` need (Section 3.5). `DeviceOptions` has no field for them, because a field of type `wgpu::Features` would name a wgpu type outside the module of SLO-4.
 
-A caller who needs another feature creates the wgpu device with it and passes the device and its queue to `slango::wgpu::from_device_and_queue`. A `Device` built that way uses the features that its device has. Rendering needs no optional feature, because a render pipeline has no immediates (SLO-23) and the formats of Section 8.1 need none (Section 3.9).
+The defaults of wgpu, 8 storage buffers for each stage, 128 MiB for each binding, and 256 MiB for each buffer, are too small for the generated kernels of M16, which bind a whole buffer for each tensor and each gradient. A larger limit of the binding alone would not help, because the creation of a buffer would still stop at 256 MiB. Every other limit keeps its default, so a program that runs on one adapter seldom fails on another.
+
+A caller who needs another feature creates the wgpu device with it and passes the device and its queue to `slango::wgpu::from_device_and_queue`. A `Device` built that way uses the features and the limits that its device has. Rendering needs no optional feature, because a render pipeline has no immediates (SLO-23) and the formats of Section 8.1 need none (Section 3.9).
 
 ## 13. Tests, CI, and the Example
 
@@ -1892,7 +2545,29 @@ cargo run -p slang-rust-examples --bin compute-kernel -- examples/shaders/saxpy.
 
 Its `gpu` tests sit in the integration-test binary `examples/tests/examples/`, so they run on any adapter, on lavapipe in CI (ARCH-21). One compares standard output with an `insta` snapshot, and the others check that a compile error and a missing file fail with the error on standard error. The error tests need an adapter too, because the example creates the device before it loads the file.
 
-The tests in `ffi/compute_kernel.rs` check `--help` and a wrong number of arguments, which fail before the example creates the device, so they need no adapter. The example needs no differentiable function, and the broadcasting case of example 2 waits for the milestone that adds broadcasting.
+The tests in `ffi/compute_kernel.rs` check `--help` and a wrong number of arguments, which fail before the example creates the device, so they need no adapter.
+
+From M16, the example also calls a plain function after its kernel, with broadcasting and then for its gradients. The function sits in a file of its own, `examples/shaders/energy.slang`, which the program embeds with `include_str!` and loads with `Device::load_module_from_source`, so the command above does not change:
+
+```slang
+[Differentiable]
+float energy(float3 v, float weight)
+{
+    return weight * dot(v, v);
+}
+```
+
+The function cannot sit in `saxpy.slang`, because the global `uniform` values of that file would fail beside the constant buffer of a generated kernel on D3D12 (RKB-2 of `docs/design/slang-rhi.md`).
+
+This table gives the values, all exact in `f32`, which the example prints and compares exactly. The cotangent is a tensor of rank 0 that holds 1, which stretches over the call. The `insta` snapshot of standard output covers them on both backends.
+
+| Tensor | Shape | Values |
+| --- | --- | --- |
+| `v` | `[2, 3]` | 1, 2, 3 and 4, 5, 6 |
+| `weight` | `[3, 1]` | 1, 2, 3 |
+| Result | `[3, 2]` | 14, 77 and 28, 154 and 42, 231 |
+| Gradient of `v` | `[2, 3]` | 12, 24, 36 and 48, 60, 72 |
+| Gradient of `weight` | `[3, 1]` | 91, 91, 91 |
 
 ### 13.4. Tests of Rendering
 
@@ -2157,6 +2832,29 @@ The examples package gains no feature of a device type, and example 6 stays on V
 
 Unit tests cover the reading of usage of SLO-61 on a snapshot of each target, the width of a `bool` of SLO-62 in the walk, for scalars, vectors, arrays, and matrices, in the check of its size, in the marshalling, and in the encoding, the refusals of SLO-60 in `rhi_backend/device/tests.rs`, and the mapping of an `InvalidArgument` of slang-rhi from the creation of a device in `rhi_backend/error/tests/ffi.rs`. The `insta` snapshots `targets_ptx` and `targets_host_callable` of `layout::tests::ffi::targets` hold the walk of the test shader of every kind of parameter on PTX and on host-callable without the metadata, which show the layouts of Section 3.13.
 
+### 13.11. Tests of Functions, Tensors, and Gradients
+
+SLO-77. The `gpu` tests of functions, broadcasting, and gradients MUST live in helpers that each backend and device type calls with its device, and MUST compare every result with a value computed by hand or on the host. One set of cases then shows that the backends agree, and a wrong derivative fails a test instead of passing unseen.
+
+The module `gpu/function.rs` runs the cases on the device of the build, and `gpu/cpu.rs` and `gpu/cuda.rs` call the same helpers. The cases are these:
+
+- Scalars, vectors, matrices, and arrays as values and as tensors, results by `evaluate` and by `result`, `out` and `inout` parameters, a rank-0 call, a call of more elements than one row of the dispatch grid holds, and a function that reads a global buffer of its module.
+- Each row of the table of Section 9.11, a mapping that transposes, a view with an offset, and a stretched view as an input.
+- Two calls with one signature and other sizes and values, after which the cache holds one kernel, and a call with another rank, after which it holds two.
+- `write` and `fill` through a contiguous view and through a permuted one, after which the elements outside the view are unchanged.
+- A function whose name a function of the core module and one of an imported module share, and one of an included file.
+- Gradients of a scalar, a vector, a matrix, and an array function, of a function with a loop under `[MaxIters]`, with `no_diff`, `out`, and `inout`, and with an integer `out` that is left out of the derivative, and of two `backward` calls that accumulate.
+- The contended sum: the gradient of a rank-0 scalar, of a vector, and of an array over a call of many thread groups, on both sides of the bound of SLO-76.
+- A loop of gradient descent of `fill`, `backward`, and an update in place, which reaches the parameters that the host computes.
+
+A test of the gradient of a stretched input uses values whose sum in `f32` is exact in every order, because the order of the additions is not defined.
+
+Pure unit tests cover the call shape and every refusal of Sections 7.10, 9.11, and 9.12, with a product and an offset that overflow, the views and the contiguous runs of Section 8.5, and the grid of Section 9.12. For the key of Section 7.11, they compare pairs of calls that differ only in the state of one output, or only in the rank of a result. The generator is a pure function from a signature to text, and `insta` snapshots hold its output for a primal kernel, for a derivative kernel of each of the two forms of SLO-76, for one above the bound, and for one whose first gradient exceeds the bound and whose second takes the merge. An `ffi` test compiles the generated text for SPIR-V, for SPIR-V through the GLSL route, and, where Slang finds the downstream compiler, for the targets of the backend `rhi`.
+
+No test covers NKB-1, NKB-2, KB-9, or a loop that passes its `[MaxIters]` bound. The first three are defects of other projects, and the fourth is behaviour of Slang (Hard Rule 14 of `AGENTS.md`).
+
+The integration tests of `compute-kernel` run on every backend that Sections 13.3 and 13.7 name for it.
+
 ## 14. Assumptions to Confirm
 
 Each row is a statement that this design relies on and that no test or source establishes. A section that relies on one cites its identifier. The change in the last column confirms or corrects it, states the result in Section 3 and in the section that relies on it, and removes the row.
@@ -2170,12 +2868,16 @@ An identifier is never reused.
 | SOA-14 | On a device of the backend `rhi` without `RayQuery`, the load of a kernel that uses a ray query reaches the check of Section 6.6 and fails with `ErrorKind::Unsupported`, unless Slang refuses its code first for a missing capability of the device session, which gives `ErrorKind::Compile`. Which of the two a device without the feature gives is not known, because both adapters of the development container and the adapters of CI offer it | Section 6.6 | A device without `RayQuery`, if one becomes available. The documentation of the load names both kinds until then |
 | SOA-16 | A box of a `Blas` with a coordinate that is not a number is valid use of Vulkan and of D3D12. A reviewer recalls that Vulkan treats a box whose `minX` is not a number as an inactive primitive, and no specification text was read for it. The check of SLO-48 therefore lets such a box pass and refuses only a `min` above its `max` | SLO-48 | A reading of the Vulkan specification and of the D3D12 ray tracing specification on inactive primitives, by the change that first needs it. A rule that such a box breaks valid use makes SLO-48 refuse it |
 | SOA-19 | The element structures that `slango-macros` generates have the same layout on PTX and host-callable as in the scalar layout of SPIR-V, beyond the structures that the probe compared (Section 3.13) | Section 9.10 | The `gpu` tests of the generated structs of the examples package, if a later change runs them on these device types. Until then, the check of Section 9.3 refuses a mismatch |
+| SOA-21 | Generated kernels run on D3D12, with groupshared memory, `InterlockedCompareExchange` on a structured buffer of `uint`, and several modules linked into one program. No probe ran on D3D12 | Sections 7.12 and 9.13 | The same tests on WARP in the CI job `vendored` |
+| SOA-22 | On the backend `wgpu`, generated kernels run on WARP and on hosted Metal, and the GLSL route gives SPIR-V there that naga accepts. The probes ran on Linux only | Section 6.8 | The same tests in the CI jobs on Windows and macOS |
+| SOA-24 | naga accepts, through the GLSL route, the derivative kernels that a user writes beyond the cases of Section 3.14 | Section 6.8 | Not confirmable in general. A rejected kernel gives `UnsupportedShader` with the text of naga |
+| SOA-27 | A function is a method that needs a value of its type exactly when the parent of its declaration has the kind `Struct`, and not `Namespace`, and the function lacks the modifier `Static`. For a method in an `extension`, reflection reports the kind of the parent as `Unsupported`, as for a function of an included file (Section 3.9 of `docs/design/slang-compiler.md`), so the lookup may need another sign there | SLO-67 | A test of each shape of function, by the first code step of M16 |
 
-SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, and SOA-18 are retired. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure. Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
+SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-20, SOA-23, SOA-25, and SOA-26 are retired. Section 3.14 confirms SOA-20, SOA-23, SOA-25, and SOA-26. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure. Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
 
 Of the assumptions of the architecture design that name this document, Sections 3.3 to 3.5 confirm A-12, Section 3.7 confirms A-13, and Section 3.2 confirms A-11 for M3. M4 does not need A-11, because it keeps the validated path and defers other shader targets (Section 1.5).
 
-Section 3.7 confirms A-10 in part, for the first three patterns of Section 8.3 of that design and the description of `GpuFuture`, with "replacing" read as "building an experimental replacement". A-10 stays for typed shader interfaces generated from reflection. A-9 holds as far as SlangPy's documentation states (Section 3.7), and `slango` does not depend on it.
+Section 3.7 confirms A-10 in part, for the first three patterns of Section 8.3 of that design and the description of `GpuFuture`, with "replacing" read as "building an experimental replacement". A-10 stays for typed shader interfaces generated from reflection. Section 3.14 confirms A-9 from SlangPy's source, and A-24 by probes.
 
 ## 15. Open Questions
 
@@ -2208,6 +2910,8 @@ SOQ-5 to SOQ-8 come from the review of the public API before the first release (
 | SOQ-8 | `Device` has an identity that its clones share and that the crate compares for every check of another device, but implements no `PartialEq`, `Eq`, or `Hash`, which API-7 asks for (Section 9.3). The options are to implement them by hand through the identity before the release, documenting that two `Device` values built separately from one wgpu device are unequal, or to defer them, which is additive | The owner of the project, by a decision | Before the first release that is not an alpha |
 | SOQ-11 | On the backend `rhi`, a load refuses a used resource inside a structure that is not the element of a constant buffer or a parameter block, and a used constant buffer whose element is not a structure, both of which the backend `wgpu` runs (Section 6.5). Closing the difference needs `slang-rhi` to address a resource inside such a structure and to write the whole uniform data of a sub-object, which RHQ-11 of `docs/design/slang-rhi.md` asks about. Should `slango` close it once `slang-rhi` can, or keep the difference? | The owner of the project, by a decision | Not assigned |
 | SOQ-14 | Should a `Blas` also take its geometries from a `Buffer<T>`, so that a kernel can move vertices on the GPU before a refit? A `Buffer<T>` with the usage of a shader resource is already a valid build input on both backends: slang-rhi adds the usage of a build input to every such buffer on a Vulkan device with acceleration structures, and D3D12 has no such usage (Section 3 of `docs/design/slang-rhi.md`). Only the usage check of RHI-33 of that design blocks it, so the option is that `slang-rhi` accepts a buffer with `SHADER_RESOURCE` as a build input on a device with `acceleration_structures`, and that `slango` checks the indices of such a buffer by other means or leaves them to RHQ-21 of that design. The owner deferred the option by decision 9 of Section 4.8 (Section 8.4) | The owner of the project, by a decision | Not assigned |
+| SOQ-16 | Which parameter types of a function come after those of Section 7.10? The candidates are structures, a tensor passed whole, which a layer of a neural network needs, textures and buffers, and the element types `f16` and `f64`, which need device features | The design of M17, for a whole tensor and structures. The owner of the project, by a decision, for the others | M17 for the first two. The others are not assigned |
+| SOQ-17 | Should `Module::function` accept a generic function with its arguments written out, such as `lerp<float3>`, and choose among several functions of one name in the module by the types of the arguments, as SlangPy does? A wrapper function serves both today | The owner of the project, by a decision | Not assigned |
 
 Of the questions of the architecture design that name this document, these sections answer or defer each:
 
@@ -2237,6 +2941,8 @@ These attacks are out of scope, because a program that loads them has already ch
 Rendering adds textures, samplers, and vertex and index buffers, whose sizes and formats the draw checks (SLO-26). The draw does not read the values of an index buffer, so an index past the end of a vertex buffer reaches the backend, and what a vertex fetch then reads rests on wgpu and the driver (SOA-6).
 
 On the backend `rhi`, no naga validation and no bounds checks of wgpu run, and slang-rhi checks nothing unless its debug device is on (Section 3 of `docs/design/slang-rhi.md`). `slango` keeps every check of SLO-14 and SLO-26 on that backend, and `slang-rhi` checks every condition of valid use of the graphics API that it can check before each native call (RHI-20 of that design). The memory accesses of a shader then rest on the driver, so a kernel that indexes past the end of a buffer on the backend `rhi` reads or writes what the driver lets it, which the shader's author chose to run.
+
+Generated kernels add no untrusted text. The generator writes the name of the module, which `Module::function` refuses when it could end the string of the import (SLO-67), the name of the function, which reflection has resolved, and numbers and names of its own, and every value of a call travels in a buffer. Its indexes stay inside each tensor by SLO-70, SLO-72, and SLO-74, on the backend `rhi` as well, where no bounds check of wgpu runs. The code of the user's function keeps the risks above.
 
 The residual risk is a defect of naga, wgpu, slang-rhi, or a GPU driver that lets a kernel or a draw read or write outside its buffers and textures, and on the backend `rhi` a shader that indexes out of bounds. A crash that a defect of Slang causes is also residual, and Section 3.12 of `docs/design/slang-compiler.md` records each such defect.
 
@@ -2288,6 +2994,17 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | naga or the backend rejects a render pipeline, such as for `SV_VertexID` or varyings in another order | `UnsupportedShader`, with the backend's text as the source error (Section 10) | Avoid the construct (Section 3.9), or declare the varyings in one order |
 | A draw has a wrong name, value, buffer, texture, target, or count (SLO-26) | `InvalidArgument`, naming the entry points and the parameter or target | Fix the draw |
 | A draw samples the texture that it draws into | `Backend`, with the text of wgpu or of `slang-rhi` as the source error | Draw into another texture |
+| A name given to `Module::function` names no function of the module itself, several of them, a generic function, an entry point, or a method without `static` | `InvalidArgument` (SLO-67) | Correct the name, or call a wrapper function in the module that has one signature |
+| A function has a parameter or a result of a type that no tensor or value carries, or a parameter with the name of a global parameter | `UnsupportedParameter` from `Module::function` (SLO-67) | Write a wrapper that takes scalars, vectors, matrices, or arrays, or rename the parameter |
+| A generated kernel cannot reach the function, because its file has a `module` declaration or an access modifier and the function is not `public`, or because an imported module declares a function of the same name and signature | `Compile` at the first call, with Slang's text, such as "declaration not accessible" | Mark the function `public`, or write a wrapper function of another name in the module |
+| A call gives `Compile` although the module loaded | An imported file changed between the load and the first lookup or the first `backward` (Section 7.10) | Load the module again |
+| `Module::function` on the backend `wgpu` on a module loaded from an encoded snapshot | `Unsupported` (Section 7.10) | Load the shader with `Device::load_module` |
+| Shapes do not broadcast, or a written tensor does not have the shape of the call | `InvalidArgument`, naming the argument, the dimension, and both sizes (Section 9.11) | Reshape or map the argument |
+| A call needs more storage buffers than the device allows for a shader stage, or a buffer larger than it can bind | `InvalidArgument`, with both numbers (SLO-74) | Pass fewer or smaller tensors, or create the wgpu device with higher limits |
+| Two arguments of a call share a buffer that the call writes | `InvalidArgument` (SLO-74) | Give each written argument and each gradient a buffer of its own |
+| `backward` on a function without `[Differentiable]`, without a cotangent, with one that has more leading dimensions than the call, or without an input that has a gradient | `InvalidArgument` (SLO-75) | Add the attribute, set or reshape the cotangent, or attach the gradients |
+| A gradient is wrong although every call succeeds | Not reported. Slang ends a loop silently at its `[MaxIters]` bound, and KB-9 of `docs/design/slang-compiler.md` drops part of a derivative | Raise the bound, and replace a `return` inside a `while` by a flag |
+| A kernel with `continue` in a `for` never finishes on the backend `wgpu` | Not reported. The next read of a buffer blocks (NKB-1 in Section 3.5) | Put the rest of the loop body under the opposite condition |
 | wgpu reports a validation or out-of-memory error (Section 10), or an error while a buffer, texture, or sampler is created or read | `Backend` | Report a validation error as a defect of `slango` |
 
 ### 17.4. Costs
@@ -2295,6 +3012,8 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 Each load of a module pays for its own global session, well over 100 ms, plus about 10 ms for a small module (Sections 3.6 and 7.2). A program that reloads a shader therefore waits on the order of 150 ms for each reload.
 
 On the backend `rhi`, a device creates its global session once, and each load costs a new session and the compile, code generation, and reflection of the module without a new global session. The cost of a load on the backend `rhi` has not been measured, apart from the second compile to SPIR-V of a load on D3D12, about 11 ms in a debug build (Section 7.6). Each load keeps its session until its module, kernels, and render pipelines are dropped (Section 7.6).
+
+The first call of a function with a new signature pays for its generated kernel, which Section 3.14 measures, and every later call with that signature pays for the dispatch only. An array parameter of hundreds of elements raises that first cost to seconds. On the backend `wgpu`, the first `Module::function` also pays for a global session and a second compile of the module, and the first `backward` for one more compile (Section 7.10). The cache never drops a kernel before its module, so a program that calls functions with an unbounded number of signatures grows its memory.
 
 ### 17.5. Logs
 
@@ -2332,6 +3051,8 @@ A program that matched `UnsupportedParameter` for such a kernel matches `Unsuppo
 
 - [SLANG-SPIRV] The Slang project, "SPIR-V specific functionalities", `docs/user-guide/a2-01-spirv-target-specific.md` in Slang's source tree at the recorded commit, read on 2026-11-11.
 - [SLANGPY] The Slang project, "SlangPy documentation", <https://slangpy.shader-slang.org/en/latest/>, read on 2026-11-11.
+- [SLANGPY-SRC] The Slang project, "SlangPy" source code at version 0.43.1, `slangpy/core/function.py`, `slangpy/core/calldata.py`, `slangpy/core/generator.py`, `slangpy/slang/callshape.slang`, and `src/slangpy_ext/utils/slangpy.cpp`, <https://github.com/shader-slang/slangpy/tree/v0.43.1>, read on 2026-12-22.
+- [SLANGPY-222] Issue 222 of the shader-slang/slangpy repository on GitHub, <https://github.com/shader-slang/slangpy/issues/222>, read on 2026-12-22.
 - [VULKANO-2540] Pull request 2540 of the vulkano-rs/vulkano repository on GitHub, <https://github.com/vulkano-rs/vulkano/pull/2540>, read on 2026-11-11.
 - [WGPU-CHANGELOG] The wgpu project, "Changelog", <https://raw.githubusercontent.com/gfx-rs/wgpu/trunk/CHANGELOG.md>, read on 2026-11-11.
 
@@ -2358,7 +3079,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-15 | 9.3 | Remaining wgpu validation errors are caught in an error scope and returned as `Backend`. |
 | SLO-16 | 10 | One `Error` type with the nine kinds of Section 10. |
 | SLO-17 | 11 | The types that hold GPU objects, with those of ray tracing, `Call`, `Draw`, and `Trace` are neither `Send` nor `Sync` on every backend through a marker field, the other public types are both, and each trait is asserted. |
-| SLO-18 | 12 | On the backend `wgpu`, request immediates when offered, and fail the load with `MissingFeature` when a kernel needs them. |
+| SLO-18 | 12 | On the backend `wgpu`, request immediates when offered and the adapter's own limits of storage buffers and of the size of a buffer, and fail the load with `MissingFeature` when a kernel needs immediates that the device lacks. |
 | SLO-19 | 5.3 | `RenderPipeline`, `Texture`, and `Sampler`, cheap to clone, holding their device, with options for pipelines and samplers. |
 | SLO-20 | 7.4 | The load records vertex and fragment entry points without creating their shader modules or failing on them. |
 | SLO-21 | 7.4 | The walk records each vertex attribute with its path, location, type, and usage. |
@@ -2403,3 +3124,19 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-61 | 7.9 | On CUDA and the CPU, the walk takes every binding as used without metadata, records render entry points as rejections without code, and the CPU load skips ray tracing entry points. |
 | SLO-62 | 9.10 | The marshalling writes a `bool` in the width that the walk records, 1 byte or 4. |
 | SLO-63 | 13.10 | Each `gpu` test of the CUDA device takes its device through one helper that skips without a CUDA adapter under ARCH-39 unless `SLANG_RUST_REQUIRE_CUDA` is `1`, and passes the OptiX headers of `SLANG_RUST_OPTIX_INCLUDE_DIR`. |
+| SLO-64 | 5.7 | `Function`, `FunctionCall`, and `Tensor<T>` exist on both backends, and SLO-17 covers them. |
+| SLO-65 | 6.8 | On the backend `wgpu`, a generated kernel that holds a derivative, and no other code, generates SPIR-V through Slang's GLSL route. |
+| SLO-66 | 7.10 | The backend `wgpu` creates the Slang session of functions at the first `Module::function`, so a module without one loads as before. |
+| SLO-67 | 7.10 | `Module::function` finds the only candidate for a name that the module itself declares, by the identity of its declaration, checks its whole signature by reflection, and refuses what no call could serve. |
+| SLO-68 | 7.11 | A module caches one generated kernel for each signature, whose key holds the state of every output that the kernel binds and no size, value, or rank of a result or cotangent. |
+| SLO-69 | 7.12 | Generated code keeps to the reserved prefix `slango_` and to the constructs that its target runs, with loops for array dimensions. |
+| SLO-70 | 8.5 | Every element that a `Tensor<T>` can address lies in its buffer, and only a dimension of stride 0 repeats an element. |
+| SLO-71 | 8.5 | A gradient has the shape and device of its tensor and another buffer, and a view applies to both. |
+| SLO-72 | 9.11 | The call shape follows from the leading dimensions of the argument tensors by the broadcasting rules, before any code is generated, and a result matches it. |
+| SLO-73 | 9.11 | A tensor that a call writes holds one distinct element for each element of the call. |
+| SLO-74 | 9.12 | A function call checks its arguments, shapes, and limits before it generates a kernel, with checked arithmetic. |
+| SLO-75 | 9.13 | `backward` reads the cotangents that the caller gives, which do not shape the call, adds to the gradients of inputs, and writes no primal value. |
+| SLO-76 | 9.13 | Gradients accumulate without an optional device feature, through a merge within each thread group, for each gradient that fits the bound on groupshared memory, and a compare-exchange loop. |
+| SLO-77 | 13.11 | One set of `gpu` tests with checked values covers functions, broadcasting, and gradients on every backend and device type. |
+| SLO-78 | 6.8 | The crate-level documentation states the failures of functions and gradients that give no error or a surprising one. |
+| SLO-79 | 8.5 | `Tensor::write` and `Tensor::fill` change the elements of a view in place, in queue order, with one write for each contiguous run, and create no tensor and no buffer. |

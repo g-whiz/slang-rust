@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-09 |
+| Date | 2026-12-22 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -383,9 +383,9 @@ A crate above `slang-compiler` that compiles untrusted source and must survive s
 
 ### 8.1. Purpose and Feature Set
 
-`slango` makes calling Slang code from Rust simple, in the way that SlangPy does for Python. SlangPy's portable core is reported to consist of kernels generated from Slang reflection and cached per call signature, automatic broadcasting of arguments with an explicit `map()`, a unified tensor type, automatic differentiation through Slang's `bwds`, and a device layer (Section 16, A-9).
+`slango` makes calling Slang code from Rust simple, in the way that SlangPy does for Python. SlangPy's portable core consists of kernels generated from Slang reflection and cached per call signature, automatic broadcasting of arguments with an explicit `map()`, a unified tensor type, automatic differentiation through its call `bwds`, and a device layer (Section 3.14 of `docs/design/slango.md`).
 
-`slango` calls existing compute entry points only, which are functions marked `[shader("compute")]`, on the one backend of the build, with bindings built from reflection. It does not generate a kernel around a plain Slang function. Generated kernels, broadcasting over array arguments, and differentiable functions belong to later milestones, whose designs decide which parts of SlangPy's core `slango` provides.
+`slango` calls existing compute entry points, which are functions marked `[shader("compute")]`, on the one backend of the build, with bindings built from reflection. M16 adds calls of plain Slang functions through generated kernels, with broadcasting, tensors, and gradients (Section 15.19).
 
 The wrappers of `slang-compiler` stay on the thread that created them, and its reflection handles borrow the program they came from (Section 7). A load of `slango` therefore compiles on the calling thread, copies what the kernels need into a private, owned layout snapshot, and, on the backend `wgpu`, releases every Slang object before it returns.
 
@@ -628,7 +628,7 @@ The macro generates code that calls the runtime core (ARCH-17), so the core has 
 
 The first `slango` milestone covers compute kernels, and rendering follows. The alternative was to start with rendering, or to do both at once.
 
-Compute kernels run headless, so the milestone is tested on lavapipe in CI, which keeps every milestone up to M3 headless. Compute also needs fewer GPU concepts than a render pipeline, and it is the core of what SlangPy is reported to offer (Section 16, A-9).
+Compute kernels run headless, so the milestone is tested on lavapipe in CI, which keeps every milestone up to M3 headless. Compute also needs fewer GPU concepts than a render pipeline, and it is the core of what SlangPy offers (Section 8.1).
 
 ### 14.9. SPIR-V First
 
@@ -672,7 +672,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M15 | The opt-in slang-rhi backends CUDA with OptiX, and CPU | M14 | Designs in `docs/design/slang-rhi-sys.md`, `docs/design/slang-rhi.md`, and `docs/design/slango.md`, with revisions of `docs/design/slang-src.md`, `docs/design/slang-compiler.md`, and `docs/design/tooling.md` |
 | M16 | Generated kernels with broadcasting, automatic differentiation, and tensors, and the new cases of example 2 | M9, M10 | A design in `docs/design/slango.md` |
 | M17 | Neural primitives and example 9 | M16 | A design in `docs/design/slango.md` |
-| M18 | Typed bindings of `slango-macros` for the new pipeline kinds | M12, M13, M14 | `docs/design/slango-macros.md`, revised |
+| M18 | Typed bindings of `slango-macros` for ray tracing pipelines | M14 | `docs/design/slango-macros.md`, revised |
 
 ### 15.3. M0: Tooling and Skeleton
 
@@ -975,25 +975,47 @@ Several milestones replace requirements of this document that the code satisfies
 
 - Deliverables: kernels that `slango` generates around plain Slang functions, with broadcasting over array arguments, automatic differentiation, and tensors. Example 2 gains its broadcasting case and its differentiable function (Section 10).
 
-  Slang is reported to offer no API that returns a derivative, so a derivative comes from compiling `bwd_diff(f)` or `fwd_diff(f)` in Slang source (Section 16, A-24). The design uses the reflection of functions that M9 adds.
-- Owner decisions that bind it: none specific to this milestone. Which backends offer the feature is open (Section 17, Q-37).
+  Slang offers no API that returns a derivative, so a generated kernel calls `bwd_diff(f)` in Slang source. The design uses the reflection of functions that M9 adds.
+- Owner decisions that bind it:
+  - On 2026-12-22, the owner decided four points on M16 to M18. This section is their one place, and other documents cite them by number:
+    1. The order is M16, M17, M18, and then the third release. M18 delivers the typed bindings of ray tracing pipelines and does not wait for the deferred M12 and M13.
+    2. Generated kernels, broadcasting, tensors, and gradients work on both backends of `slango`: on wgpu, and on slang-rhi with Vulkan, D3D12, CUDA, and the CPU. On wgpu, only the kernels that hold a derivative generate SPIR-V through Slang's GLSL route, because naga rejects most derivative kernels with loops on the direct route.
+    3. In M17, trainable parameters and the optimizer work wherever the gradients of M16 do. Cooperative vectors and `slang.neural` exist on the backend `rhi` only.
+    4. A test of cooperative vectors skips with a printed line on a device that does not support them, and fails instead when an environment variable requires them, as ARCH-39 allows for the CUDA device. The design of M17 names the variable and states the exception to ARCH-23.
+  - Within these decisions, the design makes these choices, each stated with its reason in the section of `docs/design/slango.md` that its item names:
+    - A plain function has a run-time API only, whose call sets its arguments by name (Sections 1.5 and 5.7).
+    - A module caches one kernel for each signature, which holds no size and no value (SLO-68).
+    - Tensors hold `f32`, `i32`, or `u32`, and the parameters of a function are scalars, vectors, matrices, and arrays of them (Sections 7.10 and 8.5).
+    - Gradients are reverse mode only and accumulate without an optional feature of the device, through a merge within each thread group on a GPU (SLO-75 and SLO-76).
+    - A loop of gradient descent creates no tensor: a program sets the cotangent directly and writes into the tensors that it has (SLO-75 and SLO-79). `slang-rhi` gains an upload into a buffer for it (RHI-49 of `docs/design/slang-rhi.md`).
+    - The defects that the probes met are recorded and not guarded against: KB-9 of `docs/design/slang-compiler.md`, and NKB-1 and NKB-2 of Section 3.5 of `docs/design/slango.md`.
+- Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
+  1. The declarations of reflection in `slang-compiler` (SLC-44), and then the lookup: `Module::function` with its checks (SLO-67), the session of functions on the backend `wgpu` (SLO-66), and the composition of a program from several modules on both backends. This step settles SOA-27.
+  2. The generator with its snapshots, the kernel cache, the limits that `Device::new` requests (SLO-18), and calls in which every argument is a plain value or a tensor without leading dimensions, with `evaluate` and `result` (SLO-64, SLO-68 to SLO-70, SLO-74). This step adds `Tensor<T>` without its views, and its tests on WARP settle the part of SOA-21 on linked modules.
+  3. The upload into a buffer of `slang-rhi` (RHI-49), and then the views of `Tensor<T>`, `write` and `fill`, the call shape, broadcasting, `map`, and the dispatch grid (SLO-72, SLO-73, SLO-79).
+  4. Gradients: `with_grad`, `cotangent`, `backward`, the accumulation in its forms with the contended tests, and the GLSL route on the backend `wgpu` (SLO-65, SLO-71, SLO-75, SLO-76). This step settles SOA-22 and the rest of SOA-21.
+  5. The new cases of example 2, the crate documentation with SLO-78, the README of `slango`, the root `README.md`, and the documents that the exit criteria name, which close the milestone.
+
+  Each step adds its tests of SLO-77 for the backend `wgpu`, for the backend `rhi`, and for the CPU and CUDA device types. The tests of the CUDA device run in the development container with `SLANG_RUST_REQUIRE_CUDA=1`.
 - Depends on: M9 and M10. The roadmap places M16 after M15.
-- Design document, which exists before any code of the milestone: a design in `docs/design/slango.md`, which confirms or corrects A-9.
-- Exit criteria: every check passes, including the GPU tier tests of the new cases of example 2. `AGENTS.md`, `README.md`, and this document are updated.
+- Design document, which exists before any code of the milestone: Sections 3.14, 4.10, 5.7, 6.8, 7.10 to 7.12, 8.5, 9.11 to 9.13, 13.3, and 13.11 of `docs/design/slango.md`, with SLO-64 to SLO-79, Section 11.7 of `docs/design/slang-rhi.md`, and SLC-44 in Section 9.6 of `docs/design/slang-compiler.md`.
+- Exit criteria: every check passes, including the GPU tier tests of the new cases of example 2 on both backends, and the tests of the CUDA device in the development container. SOA-21, SOA-22, and SOA-27 of `docs/design/slango.md` are settled. `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.20. M17: Neural Primitives
 
-- Deliverables: cooperative vectors, the `slang.neural` module of Slang, and trainable primitives, with example 9, a training example. wgpu 30 is reported to offer no cooperative vectors (Section 16, A-22), and which backends offer the rest is open (Section 17, Q-37).
-- Owner decisions that bind it: the neural scope is cooperative vectors (Slang's `CoopVec`), trainable primitives with a SlangPy-style interface of tensors, gradients of Slang functions, and an optimizer loop, and Slang's own `slang.neural` module. The recorded Slang marks `slang.neural` experimental (Section 16, A-26).
+- Deliverables: cooperative vectors, the `slang.neural` module of Slang, and trainable primitives, with example 9, a training example. wgpu 30 is reported to offer no cooperative vectors (Section 16, A-22).
+- Owner decisions that bind it:
+  - The neural scope is cooperative vectors (Slang's `CoopVec`), trainable primitives with a SlangPy-style interface of tensors, gradients of Slang functions, and an optimizer loop, and Slang's own `slang.neural` module. The recorded Slang marks `slang.neural` experimental (Section 16, A-26).
+  - Decisions 3 and 4 of 2026-12-22 (Section 15.19), on the backends and on the tests of cooperative vectors.
 - Depends on: M16, and M9 for the metadata of cooperative types.
 - Design document, which exists before any code of the milestone: a design in `docs/design/slango.md`.
 - Exit criteria: every check passes, including the automated check of example 9 (ARCH-21). `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.21. M18: Typed Bindings for the New Pipeline Kinds
 
-- Deliverables: typed bindings of `slango-macros` for render pipelines with hull, domain, and geometry stages, for mesh shading pipelines, and for ray tracing pipelines.
-- Owner decisions that bind it: the new pipeline kinds exist on the slang-rhi backend only, so their typed bindings do too.
-- Depends on: M12, M13, and M14. While M12 and M13 are deferred (Sections 15.15 and 15.16), whether M18 waits for them is Q-40 (Section 17).
+- Deliverables: typed bindings of `slango-macros` for ray tracing pipelines. Those for render pipelines with hull, domain, and geometry stages and for mesh shading pipelines follow M12 and M13, with no milestone assigned.
+- Owner decisions that bind it: the new pipeline kinds exist on the slang-rhi backend only, so their typed bindings do too. By decision 1 of 2026-12-22 (Section 15.19), M18 does not wait for M12 and M13, and the third release follows it.
+- Depends on: M14.
 - Design document, which exists before any code of the milestone: `docs/design/slango-macros.md`, revised.
 - Exit criteria: every check passes, including the tests that the design names for each pipeline kind. `AGENTS.md`, `README.md`, and this document are updated.
 
@@ -1021,7 +1043,7 @@ wgpu staying the default backend is what lets `slango` and its macro crates ship
 
 M9 and M10 add slang-rhi and the feature `rhi` of `slango` and its macro crates, so they precede the second release in M11. The reflection of M9 is additive, but M16 and M17 depend on it.
 
-M12 to M18 add pipeline kinds, backends, and features without breaking the released API. M15 follows M14 because OptiX runs the ray tracing interface of M14, and comes before M16 because training workloads commonly run on CUDA. M18 comes last, because its typed bindings wrap the pipeline kinds of M12 to M14.
+M12 to M18 add pipeline kinds, backends, and features without breaking the released API. M15 follows M14 because OptiX runs the ray tracing interface of M14, and comes before M16 because training workloads commonly run on CUDA. M18 comes last before the third release, by the owner's decision 1 of 2026-12-22 (Section 15.19), and its typed bindings wrap the ray tracing pipelines of M14.
 
 On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
 
@@ -1034,11 +1056,9 @@ The design document or milestone in the last column confirms or corrects it, and
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
 | A-6 | The build script of a dependency cannot set the rpath of the final binary | Section 4.4 | Section 10 of `docs/design/slang-compiler-sys.md`, if a change of it proposes an rpath. The recipes put the library path on the command line instead (SCS-32), which does not rely on A-6 |
-| A-9 | SlangPy's portable core is kernels generated from reflection and cached per call signature, broadcasting with an explicit `map()`, a unified tensor type, automatic differentiation through `bwds`, and a device layer | Sections 8.1 and 14.8 | The design of M16, which adds generated kernels. Section 3.7 of `docs/design/slango.md` finds it consistent with SlangPy's documentation |
 | A-11 | wgpu offers a shader passthrough path for targets other than SPIR-V | Section 8.5 | The design of the configurable shader target. Section 3.2 of `docs/design/slango.md` confirms the path for SPIR-V |
 | A-14 | Slint has no public Vulkan hook, and its wgpu API can change in minor releases | Section 9 | The design of a change that widens the Slint range of SLS-1 of `docs/design/slang-slint.md` or needs a Vulkan hook |
 | A-22 | wgpu 30 offers no tessellation, geometry stage, or cooperative vectors, and offers ray tracing pipelines and mesh shaders only as experimental features | Sections 14.4 and 15.20 | The designs of M12, M13, and M17, each for the pipeline kind or feature that it adds. The design of M10 adds only compute and vertex plus fragment pipelines, which wgpu 30 offers, and the design of M14 adds ray tracing on the backend `rhi` only, so neither needs the assumption |
-| A-24 | Slang offers no API that returns a derivative, so a derivative comes from compiling `bwd_diff(f)` or `fwd_diff(f)` in Slang source | Section 15.19 | The design of M16 |
 | A-26 | The recorded Slang holds the module `slang.neural` under `source/standard-modules/neural`, marks it experimental, and needs the experimental feature flag to use it | Section 15.20 | The design of M17 |
 | A-28 | On Windows and macOS, the build script of `slang-src` also finds the shared folder under `--target` and with a separate build directory, and every host and target unit of a project share one native build | Section 4.3 | A vendored build on Windows and macOS with `--target` and with a native build (SRCA-9 of `docs/design/slang-src.md`) |
 | A-29 | slang-rhi offers a geometry stage on D3D12, although its headers name no such stage or feature, and its cooperative vectors on D3D12 need no NVAPI, which the tree does not settle. A probe of 2026-11-22 found the geometry stage working on Vulkan and the hull and domain stages broken on Vulkan and, by a reading, on D3D12 (Section 15.15) | Section 14.4 | The designs of M12 and M17 |
@@ -1046,6 +1066,8 @@ The design document or milestone in the last column confirms or corrects it, and
 A-25, that docs.rs builds crates without network access, is confirmed by the documentation of docs.rs (Section 9.4 of `docs/design/tooling.md`).
 
 A-23, that Slang offers no reflection of hit groups, is confirmed (Section 15.17).
+
+A-9, on SlangPy's portable core, is confirmed by its source for generated kernels, their cache, broadcasting, tensors, and gradients. A-24, that a derivative comes from compiling `bwd_diff(f)` or `fwd_diff(f)` in Slang source, is confirmed by probes (Section 3.14 of `docs/design/slango.md`).
 
 Section 3 of `docs/design/slang-rhi-sys.md` confirms A-15, A-16, A-19, and A-20, extends A-20 by the downloads of a prebuilt Slang, WinPixEventRuntime, the Vulkan headers, Aftermath, and GLFW, and corrects A-21: ray queries exist on D3D12, Metal, and Vulkan, not only on Metal, and the rest of A-21 that the tree does not settle is A-29.
 
@@ -1059,8 +1081,6 @@ Each row is a question that this document leaves open. The design document in th
 | Q-19 | Which unsafe code would `slango` need for shader passthrough or another later feature, and why? | The design of the configurable shader target | The milestone of that target |
 | Q-23 | How is the shader target configured per backend? | The design of the configurable shader target | Deferred with no milestone assigned (Section 15.22) |
 | Q-24 | Can the windows of examples 3 and 4 be checked headless, and how? | A design document, written when a CI runner can show a window | Not scheduled |
-| Q-37 | Which backends of `slango` offer generated kernels, automatic differentiation, tensors, and the neural primitives? | `docs/design/slango.md` | M16 and M17 |
-| Q-40 | While M12 and M13 are deferred (Sections 15.15 and 15.16), does M18 wait for them, or does it deliver the typed bindings of ray tracing first and those of the deferred pipeline kinds after M12 and M13? The owner decides | This document | M18 |
 
 SLO-37 of `docs/design/slango.md` answers Q-36: the slang-rhi backend of `slango` compiles to the target that slang-rhi chooses for each device backend, SPIR-V on Vulkan and DXIL on D3D12, because each load compiles in a session that reproduces the device's own session (RHI-30 of `docs/design/slang-rhi.md`). The answer does not settle Q-23, which concerns the backend `wgpu`.
 
@@ -1069,6 +1089,8 @@ Q-39 is answered by the owner's decision of 2026-11-17: `slang-rhi-sys` always u
 Q-29, the design of the path-tracing demo, is answered by the owner's decision of 2026-11-28 that example 6 is headless, which Section 15.17 states. The design of M14 designs the rest of the demo.
 
 Q-41, whether the owner accepts the exception of ARCH-39 for the tests of the CUDA device, is answered by the owner's decision 3 of 2026-12-08 (Section 15.18).
+
+Q-37 and Q-40 are answered by the owner's decisions of 2026-12-22 (Section 15.19). Decisions 2 and 3 give the backends of generated kernels, gradients, tensors, and the neural primitives, and by decision 1, M18 does not wait for M12 and M13.
 
 Q-32, whether the in-process loader of `slang-glslang-sys` gives a vendored build optimized SPIR-V on Linux, Windows, and macOS, is answered yes for the hosted runners of the three platforms by the vendored tests of `slang-compiler` and `slang-glslang-sys` (Section 9 of `docs/design/slang-glslang-sys.md`).
 

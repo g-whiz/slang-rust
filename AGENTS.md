@@ -88,7 +88,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-As of 2026-12-09, the repository is at a very early stage. The agent updates this section, and its date, in the same change that alters what exists. Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria.
+As of 2026-12-22, the repository is at a very early stage. The agent updates this section, and its date, in the same change that alters what exists. Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria.
 
 - M0, tooling and skeleton, is complete.
 - M1, the binding generator and `slang-compiler-sys`, is complete. It delivered the pin file, the binding generator, the checked-in bindings, the build script with its dynamic and static routes, the installation of the pinned Vulkan SDK in every CI job, and the CI job `coverage`. What stays open after M1 is in the rows of Sections 15 and 16 of `docs/design/slang-compiler-sys.md`.
@@ -1183,6 +1183,8 @@ These open questions, unverified assumptions, and recorded upstream defects stay
 - The defects KB-8 of `docs/design/slang-compiler.md` and RKB-15 to RKB-17 of `docs/design/slang-rhi.md`, which M15 recorded.
 - A CUDA device on x86_64 Windows, the CUDA part of the former assumption RHA-17 of `docs/design/slang-rhi.md`, which no Windows machine with an NVIDIA adapter has run (Section 10.4 of that design).
 - Every question, assumption, and defect that the list after M14 names. No defect of slang-rhi and none of Slang apart from KB-1 is reported upstream (`docs/upstream-reports.md`).
+
+The design of M16, generated kernels, automatic differentiation, and tensors in `slango`, exists since 2026-12-22, and no code of it does. It is in the sections of `docs/design/slango.md`, `docs/design/slang-rhi.md`, and `docs/design/slang-compiler.md` that Section 15.19 of `docs/design/architecture.md` names, with SLO-64 to SLO-79, RHI-49, and SLC-44, and that section also holds the owner's decisions of that day, which answer Q-37 and Q-40, and the order of the five code steps. SOA-21, SOA-22, SOA-24, SOA-27, SOQ-16, and SOQ-17 of the `slango` design are open, and the design recorded the defects KB-9 of `docs/design/slang-compiler.md` and NKB-1 and NKB-2 of Section 3.5 of `docs/design/slango.md`.
 
 On 2026-11-17, the advisory database gained RUSTSEC-2026-0543, which reports `chrono` as unmaintained, with no upgrade available. In CI run 44090478850, on a branch that changed no dependency, `check-deny` failed with it in the job "Run every check on Linux", and `check-deny` failed the same way on `main`. The owner decided that day to ignore the advisory in `deny.toml`, and Section 8 of `docs/design/tooling.md` records the reason.
 

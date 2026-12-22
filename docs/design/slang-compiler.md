@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-09 |
+| Date | 2026-12-22 |
 | Applies to | `crates/slang-compiler` and the compile-and-reflect example |
 
 ## Abstract
@@ -534,6 +534,12 @@ The functions of `spReflectionGeneric_` that take a parameter do not check that 
 
 Slang returned the same pointer for a parameter of a generic on every call (run), so a comparison by pointer identifies the parameters of a generic.
 
+`spReflectionFunction_asDecl` returns the declaration of a function, and null for a handle that stands for several overloads (implementation `source/slang/slang-reflection-api.cpp:4524-4531`). `spReflectionDecl_getParent` returns the declaration around another one, and null for that of a module (`:4893-4902`). `IModule::getModuleReflection` returns the declaration of the module (implementation `source/slang/slang-module.cpp:45-48`). Each returns the pointer of the node in the syntax tree, so two pointers are equal exactly when they name one declaration.
+
+The outermost parent of a function of a module, or of a file that it includes with `__include`, is the pointer that `getModuleReflection` returns for the module, and for a function of an imported module or of the core module it is another one (run). The name of the module does not serve for the comparison, because a file that starts with `module other;` reports `other` whatever name the load gave it (run).
+
+`spReflectionDecl_getKind` returns the kind of a structure, a namespace, and a module, and `SLANG_DECL_KIND_UNSUPPORTED_FOR_REFLECTION` for an extension and for an included file (implementation `source/slang/slang-reflection-api.cpp:4806-4839`).
+
 `SlangTypeKind` has no kind for a cooperative matrix or a cooperative vector (header `slang.h:2137`). The cooperative types that code generation used for a target are metadata of the interface `ICooperativeTypesMetadata` (header `slang.h:5342`), which derives from `ISlangCastable` and which the documentation of the header says a caller reaches from an `IMetadata` through `castAs` (header `slang.h:5340`). Its eight methods return four counts and four records by position, each record through an out-parameter with a result code (header `slang.h:5350-5364`), and the lists are empty on a target that lowers cooperative types to arrays (header `slang.h:5333-5336`). The metadata object answers `castAs` for that UUID with a pointer to itself and adds no reference (implementation `source/compiler-core/slang-artifact-associated-impl.cpp:283-305`, `:316-319`).
 
 A SPIR-V program that calls `coopVecMatMul`, compiled with the profile `spirv_1_6` and the capability `spvCooperativeVectorNV`, has target metadata and entry point metadata that answer `castAs` for `ICooperativeTypesMetadata`. Both list the cooperative vector types `Int32` and `Int8` with the size 4, and one cooperative vector combination, on the dynamic route and on the vendored route (run). The metadata of a program without cooperative types also answers `castAs`, with four empty lists (run).
@@ -597,6 +603,7 @@ An agent that meets a new defect adds a row with the next identifier and investi
 | KB-6 | The element count of an array declared without a length is 0, while the header documents `SLANG_UNBOUNDED_SIZE` for it (`slang.h`, `TypeReflection::getElementCount`). A module with `struct U { float b; float a[]; };`, whose field `a` is reached through `findTypeByName("U")`. `float a[0]` gives the same 0, and `float a[3]` gives 3 | `spReflectionType_GetElementCount` | 0, which the crate returns as `LayoutSize::Finite(0)`, so a zero-length array and an array without a length cannot be told apart. Observed on x86_64 Linux on the dynamic route | `return isUnsized ? 0 : ...` (`slang/slang-reflection-api.cpp:653-655`) | Not reported |
 | KB-7 | On SPIR-V, the binding of the global constant buffer that Slang reports was 0 in the program below, where the buffer is at binding 2, and was also 0 when the program has none. On the target SPIR-V: `[[vk::binding(0)]] RWStructuredBuffer<float> data : register(u0); [[vk::binding(1)]] RWStructuredBuffer<float> more : register(u1); uniform float k;` with a compute entry point `main` that reads `k` | `spReflection_getGlobalConstantBufferBinding` | 0, while the generated SPIR-V has `OpDecorate %globalParams Binding 2`. The one public call observed to give 2 is `global_params_var_layout()` and then `offset(ParameterCategory::DescriptorTableSlot)`. For a program without global uniform data, the binding is also 0, that offset is 0 as well, and only the kind of the scope's type layout, which is `TypeKind::ConstantBuffer` when the buffer exists, shows whether there is one. Observed on x86_64 Linux on the dynamic route | The function looks for the resource kind `ConstantBuffer` and returns 0 when it finds none (`slang/slang-reflection-api.cpp:5514-5523`), while the allocation for a Vulkan target records the kind `DescriptorTableSlot` (`slang/slang-parameter-binding.cpp:3271-3292`) | Not reported |
 | KB-8 | The CUDA code of a global `uniform` reads it with a non-coherent load from an immediate address, which PTX does not allow, so a kernel with a global uniform does not run on CUDA. The smallest input is `RWStructuredBuffer<float> values; uniform float factor; [shader("compute")] [numthreads(4, 1, 1)] void computeMain(uint3 t : SV_DispatchThreadID) { values[t.x] = values[t.x] * factor; }` | `slangc k.slang -target ptx` with the `slangc` of the Vulkan SDK 1.4.363.1, or `IDevice::createComputePipeline` of slang-rhi on a CUDA device, through `Device::create_compute_pipeline` of `slang-rhi` | Slang emits `__ldg(&globalParams_0->factor_0)` on the `__constant__` variable `SLANG_globalParams`, and the PTX holds `ld.global.nc.f32 %f2, [0+16];`. `ptxas` rejects it with "Immediate addresses allowed only for .local state space", and the JIT compiler of the driver returns `CUDA_ERROR_INVALID_PTX`. `nvcc` gives the same PTX from the CUDA source of Slang. Uniforms of an entry point, `ConstantBuffer` parameters, and reads of buffers work. Observed on x86_64 Linux with the CUDA 13.5 toolkit on an NVIDIA RTX 4070 Laptop GPU, on the dynamic route with `slangc` and on the vendored route through slang-rhi | Not established | Not reported |
+| KB-9 | The backward derivative of a function with a `return` inside a `while` loop is wrong. The smallest input is `[Differentiable] float f(float x) { float s = x; [MaxIters(20)] while (s < 100) { if (s > 60) return s * s; s = s * 2; } return s; }`, called in a kernel as `var a = diffPair(x[0], 0.0); bwd_diff(f)(a, 1.0); r[0] = a.d;` with `x[0]` = 2 | `IComponentType::getEntryPointCode` of the kernel, which reports no diagnostic | The kernel writes 32, while the derivative is 4096, which `fwd_diff` gives. A flag that ends the loop, with the `return` after it, gives the right value. Observed with Slang 2026.23.1 on x86_64 Linux, on Vulkan, CUDA, and the CPU | Not established | Not reported |
 
 ## 4. Crate Structure
 
@@ -927,6 +934,7 @@ The documentation of each load method states both cases and the recovery, which 
 - `entry_point_with_stage(&self, name: &str, stage: Stage) -> Result<Compiled<EntryPoint>>`, which wraps `findAndCheckEntryPoint`.
 - `dependency_file_paths(&self)`, which returns the named iterator `DependencyFilePaths`.
 - `serialize(&self) -> Result<Blob>`, which serializes the module.
+- `module_reflection(&self)`, which returns the declaration of the module (SLC-44).
 
 `findAndCheckEntryPoint` also accepts a function without a `[shader]` attribute. `entry_point_with_stage` fails with kind `Compile` and the diagnostics when Slang reports them, such as for a name that the module does not define. It fails with kind `NotFound` when Slang fails without diagnostics, and with kind `InvalidArgument` for a NUL byte in the name.
 
@@ -1458,9 +1466,9 @@ SLC-19. Every reflection handle MUST be a `Copy` value that holds a non-null poi
 
 A handle is not counted and stays valid only while the component type and the session that own its target live (Section 3.9). A lifetime is the only way to make the compiler enforce that at no run-time cost (OWN-3, OWN-4).
 
-The handle types are `ProgramLayout`, `EntryPointLayout`, `VariableLayout`, `TypeLayout`, `Variable`, `Type`, `Function`, `Generic`, and `Attribute`, in the module `reflection`. They drop the `Reflection` suffix of Slang's C++ wrapper classes and otherwise keep Slang's names (API-3). The records `BindingRange`, `DescriptorSet`, and `DescriptorRange` are `Copy` values that hold a `TypeLayout` and a position, and each of their methods wraps one function of Section 9.3, so SLC-19 covers them as well.
+The handle types are `ProgramLayout`, `EntryPointLayout`, `VariableLayout`, `TypeLayout`, `Variable`, `Type`, `Function`, `Generic`, `Decl`, and `Attribute`, in the module `reflection`. They drop the `Reflection` suffix of Slang's C++ wrapper classes and otherwise keep Slang's names (API-3). The records `BindingRange`, `DescriptorSet`, and `DescriptorRange` are `Copy` values that hold a `TypeLayout` and a position, and each of their methods wraps one function of Section 9.3, so SLC-19 covers them as well.
 
-Each handle and record borrows the session field of the wrapper whose `layout` or `function` returned it, which keeps every owner of Section 3.9 alive, and a handle reached from another carries the same lifetime. `compile_fail` doctests show that a handle cannot outlive its wrapper (Section 13.5).
+Each handle and record borrows the session field of the wrapper whose `layout`, `function`, or `module_reflection` returned it, which keeps every owner of Section 3.9 alive, and a handle reached from another carries the same lifetime. `compile_fail` doctests show that a handle cannot outlive its wrapper (Section 13.5).
 
 The safe source of a `Type` is `ProgramLayout::find_type_by_name`, together with every type that a layout reaches, so a program gets the types that `specialize` and `type_conformance` take from the layout of a module. `Type::from_raw(raw, session)` stays as the raw escape for a type that a function the crate does not wrap returned (SLC-4), and its lifetime borrows the session, which keeps the syntax trees of the type alive (Sections 3.3 and 3.9).
 
@@ -1515,7 +1523,8 @@ The additions of Section 9.6 wrap these functions as well:
 | Handle | Family | Functions wrapped |
 | --- | --- | --- |
 | `ProgramLayout` | `spReflection_` | `FindFunctionByName`, `FindFunctionByNameInType` |
-| `Function` | `spReflectionFunction_` | `GetUserAttributeCount`, `GetUserAttribute`, `FindUserAttributeByName`, `FindModifier`, `GetGenericContainer`, `applySpecializations`, `specializeWithArgTypes`, `isOverloaded`, `getOverloadCount`, `getOverload` |
+| `Function` | `spReflectionFunction_` | `GetUserAttributeCount`, `GetUserAttribute`, `FindUserAttributeByName`, `FindModifier`, `GetGenericContainer`, `applySpecializations`, `specializeWithArgTypes`, `isOverloaded`, `getOverloadCount`, `getOverload`, `asDecl` |
+| `Decl` | `spReflectionDecl_` | `getParent`, `getKind` |
 | `Variable` | `spReflectionVariable_` | `FindModifier` |
 | `Type` | `spReflectionType_` | `GetGenericContainer`, `applySpecializations` |
 | `Generic` | `spReflectionGeneric_` | `GetName`, `GetTypeParameterCount`, `GetTypeParameter`, `GetValueParameterCount`, `GetValueParameter`, `GetTypeParameterConstraintCount`, `GetTypeParameterConstraintType`, `GetInnerKind`, `GetOuterGenericContainer`, `GetConcreteType`, `GetConcreteIntVal`, `applySpecializations` |
@@ -1539,11 +1548,11 @@ Several functions index without a check or dereference without a null check (Sec
 
 ### 9.5. Left Out of Reflection
 
-The crate leaves out the declaration and type parameter families, `IModule::getModuleReflection`, `spReflectionFunction_asDecl`, `spReflectionGeneric_asDecl` and `GetInnerDecl`, the specialization helpers `specializeType` and `specializeGeneric`, `spReflection_TryResolveOverloadedFunction`, `FindVarByNameInType`, the user attributes and the generic container of a variable other than its modifiers, pending-data layouts, sub-object ranges, `isSubType`, hashed strings, the deprecated default values of a variable, and the image format of a variable layout and of a binding range. `VariableReflection::getDefaultValueBlob` and `spReflection_GetSession` are absent from the generated bindings of `slang-compiler-sys`, so they are unreachable from Rust. A user reaches the other functions through `as_raw` on a handle and the functions of `slang-compiler-sys` (Section 5.4).
+The crate leaves out the type parameter family, the functions of the declaration family other than those of SLC-44, `spReflectionGeneric_asDecl` and `GetInnerDecl`, the specialization helpers `specializeType` and `specializeGeneric`, `spReflection_TryResolveOverloadedFunction`, `FindVarByNameInType`, the user attributes and the generic container of a variable other than its modifiers, pending-data layouts, sub-object ranges, `isSubType`, hashed strings, the deprecated default values of a variable, and the image format of a variable layout and of a binding range. `VariableReflection::getDefaultValueBlob` and `spReflection_GetSession` are absent from the generated bindings of `slang-compiler-sys`, so they are unreachable from Rust. A user reaches the other functions through `as_raw` on a handle and the functions of `slang-compiler-sys` (Section 5.4).
 
 ### 9.6. Functions, Modifiers, Generics, and Specialization
 
-This section designs the additive reflection of milestone M9. Each addition is a new method, a new handle, or a new enumeration, and every rule of Sections 9.1 to 9.4 applies to it. Every new handle and iterator is neither `Send` nor `Sync` (SLC-21), and every new enumeration and record is `Send` and `Sync` with its assertion test (SLC-22).
+This section designs the additive reflection of milestone M9 and, in SLC-44, that of M16. Each addition is a new method, a new handle, or a new enumeration, and every rule of Sections 9.1 to 9.4 applies to it. Every new handle and iterator is neither `Send` nor `Sync` (SLC-21), and every new enumeration and record is `Send` and `Sync` with its assertion test (SLC-22).
 
 SLC-35. `ProgramLayout` MUST offer `find_function_by_name(self, name: &str) -> Result<Option<Function<'a>>>` and `find_function_by_name_in_type(self, ty: Type<'a>, name: &str) -> Result<Option<Function<'a>>>`, which pass the name as a `CString` (SLC-15), check that `ty` belongs to the session of the layout (SLC-7), and return `None` for null. `Function` MUST offer `is_overloaded(self) -> bool` and `overloads(self) -> Overloads<'a>`, an iterator of `Function<'a>` over `getOverloadCount` and `getOverload` with the properties of Section 9.2.
 
@@ -1572,11 +1581,23 @@ The functions that take a parameter treat it as a parameter of the generic witho
 
 A parameter of an enclosing generic is not a parameter of an inner generic, so `concrete_type` of the inner generic fails for it with the kind `InvalidArgument`. A caller reads such a parameter through `outer_generic_container`.
 
-`asDecl` and `getInnerDecl` return a declaration handle, whose family the crate leaves out (Section 9.5), so `inner_kind` gives the kind alone.
+The crate leaves out `asDecl` and `getInnerDecl` of a generic (Section 9.5), so `inner_kind` gives the kind alone.
 
 SLC-38. `Function::specialize_with_arg_types(self, argument_types: &[Type<'a>]) -> Result<Option<Function<'a>>>` MUST check that every type belongs to the session of the function (SLC-7), convert the length to `SlangInt` with `try_from` (SLC-12), pass an array of the raw pointers that lives until the call returns, and return `None` when Slang returns null.
 
 This is the specialization with argument types of M9: it resolves an overloaded or generic function for the types of a call, which the generated kernels of M16 need (Section 15.19 of the architecture design). The specialization of a component type with types and expressions stays `ComponentType::specialize` (Section 6.6).
+
+SLC-44. `reflection::Decl<'a>` MUST be a handle of SLC-19 over `DeclReflection`, so that a caller can find which module declares a function, which no other handle shows. It MUST have these sources and methods:
+
+- `Function::decl(self) -> Option<Decl<'a>>`, which is `None` for a handle that stands for several overloads.
+- `Module::module_reflection(&self) -> Option<Decl<'_>>`, the declaration of the module.
+- `Decl::parent(self) -> Option<Decl<'a>>`, the declaration around this one, which is `None` for a module.
+- `Decl::kind(self) -> Result<DeclKind>`, converted under SLC-14.
+- `PartialEq`, `Eq`, and `Hash` on `Decl`, by the pointer, because the pointer is the identity of a declaration (Section 3.9).
+
+A caller follows `parent` to its end and compares the result with `module_reflection`. `slango` finds the functions of a module in this way (SLO-67 of `docs/design/slango.md`).
+
+The method is named `decl` and not `as_decl` after Slang's `asDecl`, because a Rust method with the prefix `as_` borrows its receiver, and the methods of a handle take it by value. The names and the children of a declaration stay left out (Section 9.5), because the name of a module does not identify it (Section 3.9).
 
 Section 3.9 records what Slang does for the additions where neither the header nor the user guide states it. The documentation of `concrete_int_val` states that a result of 0 does not tell whether the parameter is filled in.
 
@@ -1983,6 +2004,7 @@ The additions of Sections 6.7, 9.6, and 9.7 get `ffi` tests in `ffi/reflection.r
 - A module with an overloaded function, a generic function with a type parameter, a constraint, and a value parameter, a function marked `[Differentiable]`, and a function with a user attribute with arguments. The tests find each by name, also inside a type, list the overloads, read the attributes and the modifiers, walk the generic container, and specialize with argument types, including types that match no overload, which give `None`.
 - A type or a parameter of another session, and a parameter that does not belong to the generic, which fail with kind `InvalidArgument` before any call.
 - The metadata of a program that uses `CoopVec` for SPIR-V, whose cooperative vector types the test reads, and the metadata of a program without cooperative types, whose lists are empty (Section 3.9).
+- The declarations of SLC-44: the outermost parent of a function of the module, of a file that it includes, and of a namespace and a structure in it equals `module_reflection`, also in a file with a `module` declaration of another name. That of a function of an imported module and of the core module differs. The kinds of the parents are checked, and an overloaded handle gives `None`.
 - `session` of each wrapper of SLC-40 returns the session that created it, and a method of the crate called inside `with_slang_call_guard` panics without calling Slang, which a unit test on the fake also shows under Miri.
 
 Tests of reflection output and of diagnostics text use `insta` snapshots of `ProgramLayout::to_json` and of a printed layout, which are deterministic for a given source and contain no path (TEST-2). `insta` is a development dependency, declared in `[workspace.dependencies]` (DEP-2). Snapshots of diagnostics avoid absolute paths, which differ between machines and platforms.
@@ -2381,3 +2403,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLC-41 | 9.7 | `with_slang_call_guard` raises the Slang call guard of the thread around a call into Slang through another library. |
 | SLC-42 | 6.10 | `TargetFormat` offers `Ptx` and `HostCallable`, documented with the downstream compiler that each needs. |
 | SLC-43 | 7.2 | `CompilerOptions::downstream_args` adds the option `DownstreamArgs` with the name of a downstream compiler and its arguments, one per item and each followed by a newline, and a newline in an argument fails with `InvalidArgument`. |
+| SLC-44 | 9.6 | The handle `Decl` gives the declaration of a function or a module, its parent, and its kind, and compares by identity. |
