@@ -380,9 +380,10 @@ The library `slang-rhi-sys-abi-probe`, which the wrapper project builds from the
 
 RSYS-7. The build script MUST keep the libraries of RSYS-6, RSYS-9, and RSYS-19, under `lib`, and the configured header `slang-rhi-config.h`, under `include`, in an entry of the directory `slang-rhi-sys` of the shared folder that `DEP_SLANG_SRC_SHARED_DIR` names, with the entry protocol of SRC-16 and the entry key of SRC-17 of the `slang-src` design, and MUST use a complete entry whose inputs equal those of the current build instead of building.
 
-The inputs of the key follow SRC-17, with these values, and end with two lines of their own:
+The inputs of the key follow SRC-17, with these values, and end with the three lines `config`, `probe`, and `wrappers` of their own:
 
 - `files` is the FNV-1a hash of the name and content of `native/CMakeLists.txt`, as SGL-6 hashes its native files.
+- `clone` is the name of the clone entry, which SRC-17 requires because a build with `optix` reads `external/optix-dev`. Every build writes the line, whatever its features. A `DEP_SLANG_SRC_ROOT` without a named directory above it stops the build (RSYS-15).
 - `configure` holds the lines `-DCMAKE_BUILD_TYPE=Release`, `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`, and `-DFETCHCONTENT_SOURCE_DIR_VULKAN_HEADERS=external/vulkan`, with the path of the Vulkan headers relative to the root of the tree, so that the path of the tree stays out of the key, and the three options of the features of RSYS-21 as the build passes them. On Windows, it also holds `-DFETCHCONTENT_SOURCE_DIR_WINPIX=<empty directory>` as that fixed text, because the directory lies under `OUT_DIR`, and the option `CMAKE_MSVC_RUNTIME_LIBRARY` of the build.
 - `compiler` is found as SCS-56 of the sys design states, which with the Microsoft toolchain is the path of `cl.exe` that the lookup of Section 7.3 finds.
 - `config` is the FNV-1a hash of the configured header `slang-rhi-config.h` that the configure step of this build wrote.
@@ -617,6 +618,7 @@ RSYS-15. The build script MUST keep its logic in `build_logic.rs` behind the tra
 | Failure | The error contains |
 | --- | --- |
 | `DEP_SLANG_SRC_*` or `DEP_SLANG_COMPILER_*` missing, or `DEP_SLANG_COMPILER_LINKAGE` not `static` | The variable, and that the crate depends on `slang-src` and on the vendored `slang-compiler-sys` directly |
+| `DEP_SLANG_SRC_ROOT` has no named directory above it, so it gives no name of a clone entry (Section 5.5) | The variable with its value, "which is not the tree of a clone entry", and the same statement on the dependencies of the crate |
 | The target is neither Linux with the GNU C library nor x86_64 Windows with the Microsoft toolchain, or differs from the host | RSYS-13 |
 | `cmake`, `ninja`, or the compiler probe cannot start | The program, the command, the reason, and that the build needs CMake 3.22 or later, Ninja, and on Linux a C++20 compiler or on Windows the Microsoft C++ compiler with the Windows SDK |
 | With the Microsoft toolchain, no `cl.exe` is found | "cannot find the Microsoft C++ compiler cl.exe", the target, where the build script looked with the values of `VCINSTALLDIR` and `VCToolsVersion`, and the advice to install Visual Studio or its Build Tools with the workload for desktop development with C++ |
@@ -639,7 +641,7 @@ The build script exports no `links` metadata, because no crate builds native cod
 
 The crate has one integration-test binary, `tests/rhi_sys/`, which carries the `unsafe_code` expectation on its modules `ffi`, `gpu`, and `symbols`. It has these modules:
 
-- `build_script`: pure tests of `build_logic.rs` against a fake host. They cover the arguments and the environment of each CMake run on Linux and on Windows, the build and the link instructions on Windows for both runtime libraries, the lookup of `cl.exe` and its failure, the empty directory of RSYS-18 and its failures, the order of the link instructions, the instruction of the probe archive, the wrapper library and its place before slang-rhi, the key of the entry with its inputs `config`, `probe`, and `wrappers`, the three options of the features of RSYS-21 in the configure step and in the line `configure` of the key for each feature alone, for all three, and for none, its use and replacement, the order of the steps of Section 5.5 with the lock after the generation and before any access to the shared folder, the stop for each target of RSYS-13 before any metadata is read or any program runs, and every failure of RSYS-15 with its message.
+- `build_script`: pure tests of `build_logic.rs` against a fake host. They cover the arguments and the environment of each CMake run on Linux and on Windows, the build and the link instructions on Windows for both runtime libraries, the lookup of `cl.exe` and its failure, the empty directory of RSYS-18 and its failures, the order of the link instructions, the instruction of the probe archive, the wrapper library and its place before slang-rhi, the key of the entry with its inputs `clone`, `config`, `probe`, and `wrappers`, the three options of the features of RSYS-21 in the configure step and in the line `configure` of the key for each feature alone, for all three, and for none, its use and replacement, the order of the steps of Section 5.5 with the lock after the generation and before any access to the shared folder, the stop for each target of RSYS-13 before any metadata is read or any program runs, and every failure of RSYS-15 with its message.
 - `build_script::ffi`: tests of `system.rs`, which start processes and write files, as for `slang-glslang-sys`, compare the lookup of `cl.exe` with `find-msvc-tools`, create directories, and map a failure of the generator with its causes.
 - `defaults`: pure tests that `kInvalidCUDAStream` has the address with every bit set and that the `Default` of `SubmitDesc` and of `HeapAllocDesc` has the values of the header. These defaults equal, byte for byte, what the C++ value initialization `T{}` writes into a zeroed buffer.
 - `ffi`: the native-symbol test, which references every C function of `symbols.rs`, the two of slang-rhi and the two wrapper functions of RSYS-19, the comparison of every slot offset of the ABI probe with `VTABLE_SLOTS` (RSYS-11), and a smoke test that calls `rhiGetInstance` and then `IRHI::getDeviceTypeName` for the device type of the platform through the generated thunk and checks that the result names it, `Vulkan` on Linux and `D3D12` on Windows. These tests open no device.
@@ -650,7 +652,7 @@ The crate has one integration-test binary, `tests/rhi_sys/`, which carries the `
 
 No recipe runs Miri on the crate. Its unsafe code is the generated bindings, which only the tests in `ffi` and `gpu` execute, so the pure tests of `build_script` and `defaults` give Miri no unsafe code to check (TEST-12 of the coding standard). The tests of the safe crate exercise the rest of the compute path (`docs/design/slang-rhi.md`).
 
-The binary holds 55 tests, of which 37 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 3 in `gpu`, and the same 55 run on Linux and on Windows. The third `gpu` test is the call test of the wrappers of Section 6.5, and the tests of the build script cover RSYS-19 as well.
+The binary holds 56 tests, of which 38 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 3 in `gpu`, and the same 56 run on Linux and on Windows. The third `gpu` test is the call test of the wrappers of Section 6.5, and the tests of the build script cover RSYS-19 as well.
 
 The features of Section 5.7 add pure tests to `build_script` and no `gpu` test. The tests of devices of the CUDA and CPU backends belong to the safe crate (Section 11.6.6 of `docs/design/slang-rhi.md`), and the `gpu` tests of this crate run unchanged in a build with the features, on the device type of the platform. The recipe `test-rhi` runs the binary with the three features on, and `check-rhi` lints the crate with and without them (TOOL-60 of `docs/design/tooling.md`).
 
@@ -721,7 +723,7 @@ This table lists every environment variable that the build script reads or sets,
 
 | Variable | Read by | Default and behaviour when absent |
 | --- | --- | --- |
-| `DEP_SLANG_SRC_ROOT`, `DEP_SLANG_SRC_COMMIT`, `DEP_SLANG_SRC_BUILD_TAG`, `DEP_SLANG_SRC_SHARED_DIR` | The build script | Set by Cargo from the metadata of `slang-src`. Absence stops the build (RSYS-15) |
+| `DEP_SLANG_SRC_ROOT`, `DEP_SLANG_SRC_COMMIT`, `DEP_SLANG_SRC_BUILD_TAG`, `DEP_SLANG_SRC_SHARED_DIR` | The build script | Set by Cargo from the metadata of `slang-src`. Absence, or a root without a named directory above it, stops the build (RSYS-15) |
 | `DEP_SLANG_COMPILER_INCLUDE`, `DEP_SLANG_COMPILER_LIB`, `DEP_SLANG_COMPILER_LINKAGE`, `DEP_SLANG_COMPILER_BUILD_TAG` | The build script | Set by Cargo from the metadata of `slang-compiler-sys` (SCS-54 of the sys design). Absence, or a linkage other than `static`, stops the build |
 | `OUT_DIR`, `CARGO_MANIFEST_DIR`, `TARGET`, `HOST`, `NUM_JOBS` | The build script | Set by Cargo, as for `slang-glslang-sys` (Section 12.2 of that design) |
 | `CARGO_CFG_TARGET_OS`, `CARGO_CFG_TARGET_ENV`, `CARGO_CFG_TARGET_ARCH` | The build script | Set by Cargo. They select the platform or the stop of RSYS-13 |

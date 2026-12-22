@@ -453,7 +453,7 @@ SRC-17. A dependent build script MUST name each entry of libraries by an entry k
 
 1. `crate`: the name and version of the crate that builds.
 2. `files`: the FNV-1a hash of the content of every file of the crate that the native build reads, such as the wrapper project of `slang-glslang-sys`, in a fixed order.
-3. `commit` and `build_tag`: the values of `slang-src`.
+3. `commit` and `build_tag`: the values of `slang-src`. A dependent whose build reads `external/optix-dev` puts the line `clone` before them, with the name of the clone entry (SRC-25), which is the directory above `tree` in `DEP_SLANG_SRC_ROOT`.
 4. `target`: the value of `TARGET`.
 5. `cmake`: the first line of the output of `cmake --version`.
 6. `configure`: every argument of the configure step that is not a path under `OUT_DIR`, in order, one line each.
@@ -463,6 +463,8 @@ SRC-17. A dependent build script MUST name each entry of libraries by an entry k
 Every input that changes the built libraries changes the key, so an entry is never used for another build. The file `inputs` makes a collision of two keys harmless, because step 2 of SRC-16 compares it in full.
 
 A hash without cryptographic strength is enough, because the comparison of the inputs and not the hash decides a hit, and an attacker who can write into the target directory can write any entry directly (Section 14). The hash needs no dependency.
+
+The Slang commit does not determine the commit of `external/optix-dev`, which `slang-src` sets itself (SRC-27), but the name of the clone entry depends on both. Without the line `clone`, a change of the OptiX commit alone would reuse a library built against other OptiX headers. Only `slang-rhi-sys` has the line. `slang-compiler-sys` and `slang-glslang-sys` do not build from `external/optix-dev`, and the Slang commit determines everything else that they read from the tree.
 
 The Cargo profile is not an input, because the native builds always use the CMake build type `Release`, so every profile shares an entry. The paths of `OUT_DIR` and of the source tree are not inputs, so that the host and target units, whose `OUT_DIR` differ, share an entry. An argument of the configure step that names a directory under `OUT_DIR`, such as `-DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=`, is left out for the same reason.
 
