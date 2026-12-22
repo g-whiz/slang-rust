@@ -403,8 +403,7 @@ pub(crate) fn sampler(device: &Device, filter: FilterMode) -> Sampler {
     Sampler::new(device, &options).expect("a sampler")
 }
 
-/// A kernel without a global `uniform`, which a CUDA device cannot run, that
-/// takes a constant buffer with a matrix, an array, and `bool` values, a
+/// A kernel that takes a constant buffer with a matrix, an array, and `bool` values, a
 /// parameter block with a value and a buffer, structured buffers, and
 /// `uniform` parameters of its entry point, among them a `bool`.
 #[cfg(any(feature = "cuda", feature = "cpu"))]

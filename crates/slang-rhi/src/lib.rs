@@ -241,9 +241,8 @@
 //!   as `ConstantBuffer<Params> constants[3];`, as if it had one element, so
 //!   every element after the first holds wrong values in the kernel.
 //! - Push-constant buffers, which a kernel declares with
-//!   `[vk::push_constant]`, are not supported. On Vulkan, slang-rhi aborts
-//!   the process at the dispatch of a kernel that declares one, whether or
-//!   not the program sets it.
+//!   `[vk::push_constant]`, are not supported, because the crate offers no
+//!   call that sets their values.
 //! - A compute pipeline takes a program with exactly one compute entry point,
 //!   a render pipeline one with exactly one vertex and one fragment entry
 //!   point, and both no specialization parameter left.
@@ -252,10 +251,6 @@
 //! - A build of an acceleration structure does not read its indices, so an
 //!   index past the vertex count of its geometry reaches the device, which is
 //!   not valid use of the graphics API.
-//! - On Vulkan, slang-rhi builds an indexed geometry of triangles as if it
-//!   had as many indices as the larger of its vertex count and its index
-//!   count, so a geometry with more vertices than indices makes the device
-//!   read past its indices. The crate does not refuse such a geometry.
 //! - On Vulkan, slang-rhi orders no two builds of acceleration structures in
 //!   one command buffer that share a scratch buffer, so give each build of a
 //!   command encoder its own scratch buffer. The crate does not refuse a
@@ -317,14 +312,11 @@
 //! `optix`. A CPU device offers none of these and no textures or samplers
 //! either. A call that needs one returns an error of kind
 //! [`ErrorKind::Unsupported`]. The CPU device reports every limit of
-//! [`DeviceInfo`] as 0, which the crate reads as a limit that the device does
-//! not report.
+//! [`DeviceInfo`] as 0 except the largest count of thread groups, and the
+//! crate reads a 0 as a limit that the device does not report.
 //!
-//! On CUDA, a kernel or a ray tracing program with a global `uniform`
-//! parameter fails, through a defect of Slang, so a program takes such values
-//! from a `ConstantBuffer`, from a buffer, or from the `uniform` parameters of
-//! a compute entry point. On CUDA and the CPU, an entry point named `main`
-//! fails, because slang-rhi looks it up under a name that Slang changes.
+//! On CUDA and the CPU, an entry point named `main` fails, because slang-rhi
+//! looks it up under a name that Slang changes.
 //!
 //! # Ray tracing on CUDA
 //!
@@ -342,9 +334,6 @@
 //!   attributes. A program that needs a float attribute stores its bits in
 //!   an integer, with `asuint` and `asfloat`. `ReportHitOptix` works on
 //!   Vulkan and Direct3D 12 as well, so one program serves every device.
-//! - A ray tracing pipeline whose table holds a callable record fails to
-//!   create, through a defect of slang-rhi, which names the callable program
-//!   of OptiX with a different prefix from the one that Slang writes.
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the
 //!   payload size of its [`RayTracingPipelineDesc`], with the kind
 //!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload

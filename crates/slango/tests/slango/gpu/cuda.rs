@@ -1,7 +1,7 @@
 //! The tests of the device type `DeviceType::Cuda`, which take their device
 //! through `cuda_device` and skip, with one line, when slang-rhi lists no
-//! CUDA adapter. Their shaders hold no global `uniform` and no entry point
-//! named `main`, which fail on CUDA through defects of Slang and slang-rhi.
+//! CUDA adapter. Their shaders hold no entry point named `main`, which fails
+//! on CUDA through a defect of slang-rhi.
 
 use slango::{Buffer, ErrorKind};
 

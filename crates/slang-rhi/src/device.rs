@@ -1086,7 +1086,7 @@ impl Device {
 ///
 /// No device can run a thread group of no threads or hold a texture of no
 /// texels, so a limit of 0 carries no information, and the CPU backend of
-/// slang-rhi reports every limit as 0.
+/// slang-rhi reports most limits as 0.
 pub(crate) fn within_limit(value: u64, limit: u64) -> bool {
     limit == 0 || value <= limit
 }
