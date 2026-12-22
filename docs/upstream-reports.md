@@ -28,7 +28,7 @@ An entry stays in the list after its report is posted. The entry and its row are
 
 ## 3. Entries
 
-Each identifier is a row of the list that Section 2 names for the entry's upstream project, or a request of Section 2, and the column "Upstream project" names the project's repository on GitHub.
+Each identifier is a record that Section 2 names for the entry's upstream project, or a request of Section 2, and the column "Upstream project" names the project's repository on GitHub.
 
 | Identifier | Upstream project | Title | Status |
 | --- | --- | --- | --- |

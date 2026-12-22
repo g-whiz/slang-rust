@@ -383,7 +383,7 @@ A crate above `slang-compiler` that compiles untrusted source and must survive s
 
 ### 8.1. Purpose and Feature Set
 
-`slango` makes calling Slang code from Rust simple, in the way that SlangPy does for Python. SlangPy's portable core consists of kernels generated from Slang reflection and cached per call signature, automatic broadcasting of arguments with an explicit `map()`, a unified tensor type, automatic differentiation through its call `bwds`, and a device layer (Section 3.14 of `docs/design/slango.md`).
+`slango` makes calling Slang code from Rust simple, in the way that SlangPy does for Python. SlangPy's portable core consists of kernels generated from Slang reflection and cached per call signature, automatic broadcasting of arguments with an explicit `map()`, a unified tensor type, and automatic differentiation through its call `bwds` (Section 3.14 of `docs/design/slango.md`).
 
 `slango` calls existing compute entry points, which are functions marked `[shader("compute")]`, on the one backend of the build, with bindings built from reflection. M16 adds calls of plain Slang functions through generated kernels, with broadcasting, tensors, and gradients (Section 15.19).
 
@@ -979,10 +979,10 @@ Several milestones replace requirements of this document that the code satisfies
 - Owner decisions that bind it:
   - On 2026-12-22, the owner decided four points on M16 to M18. This section is their one place, and other documents cite them by number:
     1. The order is M16, M17, M18, and then the third release. M18 delivers the typed bindings of ray tracing pipelines and does not wait for the deferred M12 and M13.
-    2. Generated kernels, broadcasting, tensors, and gradients work on both backends of `slango`: on wgpu, and on slang-rhi with Vulkan, D3D12, CUDA, and the CPU. On wgpu, only the kernels that hold a derivative generate SPIR-V through Slang's GLSL route, because naga rejects most derivative kernels with loops on the direct route.
+    2. Generated kernels, broadcasting, tensors, and gradients work on both backends of `slango`: on wgpu, and on slang-rhi with Vulkan, D3D12, CUDA, and the CPU. On wgpu, only the kernels that hold a derivative generate SPIR-V through Slang's GLSL route, because naga rejects most derivative kernels with loops on the direct route. The design applies this to the kernels of `backward` (SLO-65 of `docs/design/slango.md`).
     3. In M17, trainable parameters and the optimizer work wherever the gradients of M16 do. Cooperative vectors and `slang.neural` exist on the backend `rhi` only.
     4. A test of cooperative vectors skips with a printed line on a device that does not support them, and fails instead when an environment variable requires them, as ARCH-39 allows for the CUDA device. The design of M17 names the variable and states the exception to ARCH-23.
-  - Within these decisions, the design makes these choices, each stated with its reason in the section of `docs/design/slango.md` that its item names:
+  - Within these decisions, the design makes these choices, each stated with its reason in the section or rule that its item names, of `docs/design/slango.md` unless the item names another document:
     - A plain function has a run-time API only, whose call sets its arguments by name (Sections 1.5 and 5.7).
     - A module caches one kernel for each signature, which holds no size and no value (SLO-68).
     - Tensors hold `f32`, `i32`, or `u32`, and the parameters of a function are scalars, vectors, matrices, and arrays of them (Sections 7.10 and 8.5).
