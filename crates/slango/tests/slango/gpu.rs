@@ -12,6 +12,7 @@ mod cpu;
 #[cfg(feature = "cuda")]
 #[cfg(test)]
 mod cuda;
+mod function;
 mod load;
 mod precompiled;
 #[cfg(test)]

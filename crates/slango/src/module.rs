@@ -27,8 +27,9 @@ const LOAD: &str = "load a Slang module";
 ///
 /// Cloning a module is cheap and returns another handle to the same module.
 /// A module keeps its [`Device`] alive. With the feature `wgpu`, it holds no
-/// object of the Slang compiler, and with the feature `rhi`, it keeps the
-/// Slang session of its load alive.
+/// object of the Slang compiler until the first lookup of a function with
+/// [`Module::function`], and with the feature `rhi`, it keeps the Slang
+/// session of its load alive.
 ///
 /// A module is neither [`Send`] nor [`Sync`]: it stays on the thread that
 /// created its [`Device`], because the crate keeps all the GPU objects of a
@@ -59,7 +60,7 @@ pub struct Module {
     rejected: Arc<[RejectedKernel]>,
     render: Arc<[CompiledRender]>,
     ray_tracing: Arc<[CompiledRayTracing]>,
-    inner: backend::Module,
+    pub(crate) inner: backend::Module,
     thread_bound: PhantomData<*const ()>,
 }
 

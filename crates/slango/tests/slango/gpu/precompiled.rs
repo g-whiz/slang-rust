@@ -448,3 +448,21 @@ fn embedded_sources_load_under_their_module_names_from_paths_that_do_not_exist()
     assert_eq!(data.read()?, [2.0, 4.0, 6.0]);
     Ok(())
 }
+
+#[test]
+fn a_precompiled_module_has_functions_only_where_it_embeds_its_source() -> slango::Result<()> {
+    let device = device();
+    let precompiled = precompile_file(&shader("functions.slang"))?;
+    let found = load_precompiled(&device, &precompiled)?.function("noise::value");
+    if cfg!(feature = "rhi") {
+        assert_eq!(found?.name(), "noise::value");
+    } else {
+        let error = found.expect_err("an encoded snapshot holds no source");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(
+            error.to_string().contains("holds no Slang source"),
+            "{error}"
+        );
+    }
+    Ok(())
+}

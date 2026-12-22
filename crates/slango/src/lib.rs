@@ -33,7 +33,9 @@
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Call`], and a [`Draw`] hold
 //! GPU objects, so none of them is [`Send`] or [`Sync`], and each stays on
-//! the thread that created its [`Device`]. A program sends results to other
+//! the thread that created its [`Device`]. A [`Function`], a plain function
+//! that [`Module::function`] looks up with the types of its parameters, stays
+//! on that thread as well. A program sends results to other
 //! threads as plain data. An [`Error`], an [`ErrorKind`], the options
 //! structs, and the enumerations are [`Send`] and [`Sync`], and a [`Device`],
 //! a [`Module`], a [`Kernel`], a [`RenderPipeline`], a [`Buffer`], a
@@ -686,6 +688,11 @@ mod error;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod function;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod kernel;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -767,6 +774,11 @@ pub use draw::Draw;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use error::{Error, ErrorKind, Result};
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use function::Function;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

@@ -611,44 +611,22 @@ struct Linked {
     modules: Vec<SessionModule>,
 }
 
-/// Compiles, composes, and links the module of `source` with all its entry
-/// points in a session of its own with `target` and, when given, the matrix
-/// layout `matrix_layout`.
+/// Compiles the module of `source` as [`load_module`] does and links it with
+/// all its entry points.
 fn link(
     source: &Source<'_>,
     target: Target,
     matrix_layout: Option<MatrixLayout>,
 ) -> Result<Linked> {
-    let global = GlobalSession::new().map_err(Error::compile)?;
-    let mut options = CompilerOptions::default();
-    options.vulkan_use_entry_point_name(Toggle::On);
-    let mut builder = Session::builder(&global).target(target).options(options);
-    if let Some(matrix_layout) = matrix_layout {
-        builder = builder.matrix_layout(matrix_layout);
-    }
-    if let Some(search_path) = source.search_path {
-        builder = builder.search_path(search_path);
-    }
-    let session = builder.build().map_err(Error::compile)?;
+    let module = load_module(source, target, matrix_layout)?;
+    let session = module.session();
     let target = session.target_index(0).map_err(Error::compile)?;
-    let module = session
-        .load_module_from_source(source.name, source.path, source.text)
-        .map_err(Error::compile)?
-        .into_value();
     let entry_points = module
         .entry_points()
         .map_err(Error::compile)?
         .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
         .map_err(Error::compile)?;
-    let mut components = vec![Component::Module(&module)];
-    components.extend(entry_points.iter().map(Component::EntryPoint));
-    let program = session
-        .compose(&components)
-        .map_err(Error::compile)?
-        .into_value()
-        .link()
-        .map_err(Error::compile)?
-        .into_value();
+    let program = link_program(session, &[&module], &entry_points)?;
     let dependencies = dependencies(&module)?;
     let modules = session
         .loaded_modules()
@@ -661,6 +639,53 @@ fn link(
         dependencies,
         modules,
     })
+}
+
+/// Composes `modules`, which all belong to `session`, with `entry_points` of
+/// them, and links the program.
+pub(crate) fn link_program<'e>(
+    session: &Session,
+    modules: &[&'e slang_compiler::Module],
+    entry_points: impl IntoIterator<Item = &'e EntryPoint>,
+) -> Result<LinkedProgram> {
+    let components: Vec<Component<'_>> = modules
+        .iter()
+        .copied()
+        .map(Component::Module)
+        .chain(entry_points.into_iter().map(Component::EntryPoint))
+        .collect();
+    Ok(session
+        .compose(&components)
+        .map_err(Error::compile)?
+        .into_value()
+        .link()
+        .map_err(Error::compile)?
+        .into_value())
+}
+
+/// Compiles the module of `source` in a session of its own with `target`
+/// and, when given, the matrix layout `matrix_layout`. The module keeps its
+/// session alive.
+pub(crate) fn load_module(
+    source: &Source<'_>,
+    target: Target,
+    matrix_layout: Option<MatrixLayout>,
+) -> Result<slang_compiler::Module> {
+    let global = GlobalSession::new().map_err(Error::compile)?;
+    let mut options = CompilerOptions::default();
+    options.vulkan_use_entry_point_name(Toggle::On);
+    let mut builder = Session::builder(&global).target(target).options(options);
+    if let Some(matrix_layout) = matrix_layout {
+        builder = builder.matrix_layout(matrix_layout);
+    }
+    if let Some(search_path) = source.search_path {
+        builder = builder.search_path(search_path);
+    }
+    let session = builder.build().map_err(Error::compile)?;
+    Ok(session
+        .load_module_from_source(source.name, source.path, source.text)
+        .map_err(Error::compile)?
+        .into_value())
 }
 
 /// Returns the record of one module that a session holds.

@@ -1,7 +1,14 @@
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use slang_compiler::{Target, TargetFormat};
+
 use super::device::Device;
 use super::kernel::Kernel;
 use crate::encoding;
-use crate::error::{ErrorKind, Result};
+use crate::error::{Error, ErrorKind, Result};
+use crate::function::{FIND, FunctionModule};
 use crate::layout::{self, Compiled, CompiledKernel, Rejection, Source};
 use crate::module::{Loaded, RejectedKernel};
 
@@ -18,29 +25,85 @@ pub struct Embedded<'a> {
     pub encoded: &'a [u8],
 }
 
-/// The objects that the backend wgpu keeps for a [`crate::Module`], which
-/// are none, because its kernels hold everything that they run with.
+/// What the backend wgpu keeps for a [`crate::Module`] beside its kernels,
+/// which hold everything that they run with: the source of the module and,
+/// from the first lookup of a function, the module compiled from it.
 #[derive(Clone)]
-pub(crate) struct Module;
+pub(crate) struct Module {
+    functions: Rc<Functions>,
+}
+
+/// The module that the lookup of a function reads, compiled at the first
+/// lookup, so that a program that looks up no function keeps no Slang
+/// object.
+struct Functions {
+    /// The source of the module, or `None` for an embedded snapshot, which
+    /// holds none.
+    source: Option<OwnedSource>,
+    module: OnceCell<slang_compiler::Module>,
+}
+
+/// The parts of a [`Source`], kept after its load.
+struct OwnedSource {
+    name: String,
+    path: String,
+    text: String,
+    search_path: Option<PathBuf>,
+}
+
+impl OwnedSource {
+    fn new(source: &Source<'_>) -> Self {
+        let Source {
+            name,
+            path,
+            text,
+            search_path,
+        } = *source;
+        Self {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            text: text.to_owned(),
+            search_path: search_path.map(Path::to_path_buf),
+        }
+    }
+
+    fn source(&self) -> Source<'_> {
+        Source {
+            name: &self.name,
+            path: &self.path,
+            text: &self.text,
+            search_path: self.search_path.as_deref(),
+        }
+    }
+}
 
 impl Module {
     /// Compiles the module of `source` to SPIR-V and creates every kernel of
     /// it on the device.
     pub(crate) fn load(device: &Device, source: &Source<'_>) -> Result<Loaded> {
-        Self::load_compiled(device, layout::compile(source)?.compiled)
+        Self::load_compiled(
+            device,
+            layout::compile(source)?.compiled,
+            Some(OwnedSource::new(source)),
+        )
     }
 
     /// Decodes the encoded snapshot of an embedded module and creates every
     /// kernel of it on the device, with no call into Slang.
     pub(crate) fn load_embedded(device: &Device, embedded: &Embedded<'_>) -> Result<Loaded> {
-        Self::load_compiled(device, encoding::decode(embedded.encoded)?)
+        Self::load_compiled(device, encoding::decode(embedded.encoded)?, None)
     }
 
     /// Creates every kernel of the snapshot of a compilation on the device,
     /// with no call into Slang, except each kernel that uses an acceleration
     /// structure, which wgpu runs only behind an experimental feature, and
-    /// which the module keeps as a rejection.
-    fn load_compiled(device: &Device, compiled: Compiled) -> Result<Loaded> {
+    /// which the module keeps as a rejection. The module keeps `source` for
+    /// its functions.
+    fn load_compiled(
+        device: &Device,
+        compiled: Compiled,
+        source: Option<OwnedSource>,
+    ) -> Result<Loaded> {
         let mut kernels = Vec::new();
         let mut rejected = Vec::new();
         for CompiledKernel { layout, spirv } in compiled.kernels {
@@ -63,11 +126,38 @@ impl Module {
             kernels.push((layout, kernel));
         }
         Ok(Loaded {
-            module: Self,
+            module: Self {
+                functions: Rc::new(Functions {
+                    source,
+                    module: OnceCell::new(),
+                }),
+            },
             kernels,
             rejected,
             render: compiled.render,
             ray_tracing: Vec::new(),
+        })
+    }
+
+    /// Returns the module compiled from the kept source, which the first
+    /// call compiles in a session of its own with the settings of the load.
+    pub(crate) fn functions(&self) -> Result<FunctionModule<'_>> {
+        let Functions { source, module } = &*self.functions;
+        let Some(source) = source else {
+            return Err(Error::new(ErrorKind::Unsupported, FIND).with_detail(
+                "the module was compiled when the program was built and holds no Slang source, which its functions need with the feature `wgpu` of slango".to_owned(),
+            ));
+        };
+        let module = if let Some(module) = module.get() {
+            module
+        } else {
+            let loaded =
+                layout::load_module(&source.source(), Target::new(TargetFormat::Spirv), None)?;
+            module.get_or_init(|| loaded)
+        };
+        Ok(FunctionModule {
+            name: &source.name,
+            module,
         })
     }
 }

@@ -4,16 +4,20 @@
 //! another session, including those of `ProgramLayout::type_layout`, and the
 //! lifetime of the handles.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::fs;
 
 use slang_compiler::reflection::{
-    BindingType, DeclKind, EntryPointLayout, Function, LayoutSize, ModifierId, ProgramLayout,
+    BindingType, Decl, DeclKind, EntryPointLayout, Function, LayoutSize, ModifierId, ProgramLayout,
     ScalarType, Type, TypeKind, TypeLayout, Variable, VariableLayout,
 };
 use slang_compiler::{
     BindingIndex, BindingSpace, Component, ErrorKind, GlobalSession, LinkedProgram, MatrixLayout,
     Operation, ParameterCategory, Session, Stage, Target, TargetFormat,
 };
+
+use super::support::scratch_dir;
 
 /// The compute shader of the usage flow of the crate-level example.
 const SCALE: &str = r#"
@@ -1618,5 +1622,152 @@ fn functions_and_generics_reject_handles_of_another_session_before_any_call() {
     assert_eq!(
         error.to_string(),
         "cannot read reflection: argument type 1 belongs to another session, and Slang resolves it only in its own session"
+    );
+}
+
+/// A file whose `module` declaration names it `other`, which includes a
+/// file, imports a module, and declares a function in each kind of
+/// declaration that can hold one.
+const DECLARATIONS: &str = r"
+module other;
+__include part;
+import imported;
+
+float top(float x) { return x; }
+float shared(float x) { return x; }
+
+namespace space
+{
+    float inside(float x) { return x; }
+}
+
+struct Shape
+{
+    float area() { return 1.0; }
+    static float unit(float x) { return x; }
+}
+
+extension Shape
+{
+    float perimeter() { return 4.0; }
+    static float corner(float x) { return x; }
+}
+
+T same<T>(T x) { return x; }
+";
+
+/// The file that [`DECLARATIONS`] includes.
+const PART: &str = r"
+implementing other;
+
+float part(float x) { return x; }
+
+namespace part_space
+{
+    float inside(float x) { return x; }
+}
+
+struct PartShape
+{
+    static float unit(float x) { return x; }
+}
+";
+
+/// The module that [`DECLARATIONS`] imports.
+const IMPORTED: &str = r"
+float foreign(float x) { return x; }
+float shared(float x) { return x; }
+";
+
+/// Returns the declarations around `function`, from the innermost out.
+fn parents(function: Function<'_>) -> Vec<Decl<'_>> {
+    std::iter::successors(function.decl().and_then(Decl::parent), |decl| decl.parent()).collect()
+}
+
+fn kinds(decls: &[Decl<'_>]) -> Vec<DeclKind> {
+    decls
+        .iter()
+        .map(|decl| decl.kind().expect("a known kind"))
+        .collect()
+}
+
+#[test]
+fn the_parents_of_a_function_lead_to_the_declaration_of_its_module() {
+    let dir = scratch_dir("declarations");
+    fs::write(dir.join("part.slang"), PART).expect("the included file is written");
+    fs::write(dir.join("imported.slang"), IMPORTED).expect("the imported file is written");
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = Session::builder(&global)
+        .target(Target::new(TargetFormat::Spirv))
+        .search_path(&dir)
+        .build()
+        .expect("Slang creates the session");
+    let module = session
+        .load_module_from_source("declarations", dir.join("declarations.slang"), DECLARATIONS)
+        .expect("the source compiles")
+        .into_value();
+    let imported = session
+        .load_module("imported")
+        .expect("the session holds the imported module")
+        .into_value();
+    let own = module.module_reflection().expect("a declaration");
+    assert_eq!(own.kind().expect("a known kind"), DeclKind::Module);
+    assert_eq!(own.parent(), None);
+    let layout = module
+        .layout(session.target_index(0).expect("a target"))
+        .expect("Slang lays out the module")
+        .into_value();
+
+    for (name, expected) in [
+        ("top", &[DeclKind::Module][..]),
+        ("space::inside", &[DeclKind::Namespace, DeclKind::Module]),
+        ("Shape::area", &[DeclKind::Struct, DeclKind::Module]),
+        ("Shape::unit", &[DeclKind::Struct, DeclKind::Module]),
+        (
+            "Shape::perimeter",
+            &[DeclKind::Unsupported, DeclKind::Module],
+        ),
+        ("Shape::corner", &[DeclKind::Unsupported, DeclKind::Module]),
+        ("same", &[DeclKind::Generic, DeclKind::Module]),
+        ("part", &[DeclKind::Unsupported, DeclKind::Module]),
+        (
+            "part_space::inside",
+            &[DeclKind::Namespace, DeclKind::Unsupported, DeclKind::Module],
+        ),
+        (
+            "PartShape::unit",
+            &[DeclKind::Struct, DeclKind::Unsupported, DeclKind::Module],
+        ),
+    ] {
+        let function = function(layout, name);
+        let decl = function.decl().expect("a declaration");
+        assert_eq!(decl.kind().expect("a known kind"), DeclKind::Func, "{name}");
+        let parents = parents(function);
+        assert_eq!(kinds(&parents), expected, "{name}");
+        assert_eq!(parents.last(), Some(&own), "{name}");
+    }
+
+    let foreign = parents(function(layout, "foreign"));
+    assert_eq!(kinds(&foreign), [DeclKind::Module]);
+    assert_eq!(foreign.last(), imported.module_reflection().as_ref());
+    assert_ne!(foreign.last(), Some(&own));
+
+    let lerp = function(layout, "lerp");
+    assert!(lerp.is_overloaded());
+    for overload in lerp.overloads() {
+        let core = parents(overload);
+        assert_eq!(kinds(&core).last(), Some(&DeclKind::Module));
+        assert_ne!(core.last(), Some(&own));
+    }
+
+    let shared = function(layout, "shared");
+    assert_eq!(shared.decl(), None);
+    let modules = shared
+        .overloads()
+        .filter_map(|overload| parents(overload).last().copied())
+        .collect::<HashSet<_>>();
+    assert_eq!(
+        modules,
+        [own, imported.module_reflection().expect("a declaration")].into()
     );
 }
