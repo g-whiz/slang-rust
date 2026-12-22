@@ -25,7 +25,7 @@ const REQUIRED_SUBMODULES: [&str; 12] = [
     "external/optix-dev",
 ];
 
-const OPTIX_GITLINK: &str = "160000,a1280c1863ff19d87f8e827468a4cc906ba9032a,external/optix-dev";
+const OPTIX_COMMIT: &str = "a1280c1863ff19d87f8e827468a4cc906ba9032a";
 
 const NETWORK_SETTINGS: [&str; 8] = [
     "-c",
@@ -180,7 +180,7 @@ fn check_recorded(commit: &str, build_tag: &str, clone_entry: &str) -> Result<()
     let computed = clone_entry_name();
     if clone_entry != computed {
         return Err(BuildError(format!(
-            "the recorded clone entry is {}, but the recorded commit and the required submodules name the clone entry {}. Record that name as RECORDED_CLONE_ENTRY in recorded.rs, where the recipes read it",
+            "the recorded clone entry is {}, but the recorded commit, the required submodules, and the commit of external/optix-dev name the clone entry {}. Record that name as RECORDED_CLONE_ENTRY in recorded.rs, where the recipes read it",
             quoted(OsStr::new(clone_entry)),
             quoted(OsStr::new(&computed))
         )));
@@ -289,15 +289,15 @@ fn verify_entry(host: &impl Host, entry: &Path) -> Result<(), BuildError> {
 }
 
 fn clone_entry_name() -> String {
-    let mut paths = Vec::new();
-    for submodule in REQUIRED_SUBMODULES {
-        paths.extend_from_slice(submodule.as_bytes());
-        paths.push(0);
+    let mut inputs = Vec::new();
+    for input in REQUIRED_SUBMODULES.into_iter().chain([OPTIX_COMMIT]) {
+        inputs.extend_from_slice(input.as_bytes());
+        inputs.push(0);
     }
     let commit = RECORDED_COMMIT
         .get(..CLONE_ENTRY_COMMIT_DIGITS)
         .unwrap_or(RECORDED_COMMIT);
-    format!("{commit}-{}", fnv1a(&paths))
+    format!("{commit}-{}", fnv1a(&inputs))
 }
 
 fn fnv1a(bytes: &[u8]) -> String {
@@ -351,7 +351,11 @@ fn clone_entry(host: &impl Host, shared: &Path, name: &str) -> Result<(), BuildE
         host,
         &git(
             tree.clone(),
-            &["update-index", "--cacheinfo", OPTIX_GITLINK],
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("160000,{OPTIX_COMMIT},external/optix-dev"),
+            ],
         ),
     )?;
     let mut update = vec!["submodule", "update", "--init", "--depth", "1", "--"];
