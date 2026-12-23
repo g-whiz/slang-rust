@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-22 |
+| Date | 2026-12-23 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -1045,7 +1045,7 @@ Several milestones replace requirements of this document that the code satisfies
 - Depends on: M14.
 - Design document, which exists before any code of the milestone: `docs/design/slango-macros.md`, revised, in its Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 with SLM-27 to SLM-34.
 - Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified. Each step corrects the documentation, the migration text, and the sections `# Lints` and `# Limits` of the crate documentation of `slango-macros` that it makes false:
-  1. The interface description of `slango`: the ray tracing entry points with their shared global parameters, the parameter kind of an acceleration structure, the walk that takes every binding as used, the errors for refused entry points, and the `ffi` tests of `slango` (SLM-27, SLM-28). It replaces the test `a_kernel_with_an_acceleration_structure_has_no_description` of `slango`, whose statement it makes false. It confirms SLMA-8 of `docs/design/slango-macros.md` by an `ffi` test that compares the interface on DXIL, from reflection alone. It also states the limit of generated structs on a CUDA device in `# Limits` (Section 14.6 of `docs/design/slango-macros.md`).
+  1. The interface description of `slango`: the ray tracing entry points with their shared global parameters, the parameter kind of an acceleration structure, the walk that takes every binding as used, the errors for refused entry points, and the `ffi` tests of `slango` (SLM-27, SLM-28). It replaces the test `a_kernel_with_an_acceleration_structure_has_no_description` of `slango`, whose statement it makes false. An `ffi` test that compares the interface on DXIL, from reflection alone, confirms the former assumption SLMA-8 of `docs/design/slango-macros.md`. The step also states the limit of generated structs on a CUDA device in `# Limits` (Section 14.6 of `docs/design/slango-macros.md`).
 
      The step also changes `slango-codegen`, which names every field and variant of the description: its exhaustive `let Interface { .. }`, its matches on `ParameterKind`, two literals of its tests, and the doctest of `generate_precompiled` in `src/lib.rs`. Until the second step, `slango-codegen` refuses the new parameter kind with the kind `Unsupported`, so a file with an acceleration structure and a kernel still fails, with another text, and a file that SLM-28 refuses fails from this step on.
   2. The kernels of files with an acceleration structure in `slango-codegen`: the parameter, the method of `Shader`, and their unit tests, with the `gpu` test of `slango-macros` on the backend `wgpu` (SLM-29). This step alone makes a file with both kinds of entry points usable.
