@@ -1,8 +1,10 @@
 use std::borrow::Cow;
 use std::fmt;
+use std::iter;
 use std::marker::PhantomData;
 
-use super::generate::{COUNT, Form, GROUP_SIZE, Key, Parts, ROW, Slot, generate};
+use super::generate::{self, COUNT, Form, Key, Parts, ROW, Slot, generate};
+use super::shape::{CallShape, Grid, Participant};
 use super::{Direction, Function, Signature};
 use crate::backend;
 use crate::buffer::{self, Buffer};
@@ -15,7 +17,7 @@ use crate::marshal::{
     self, Element, Marshalled, TensorElement, Value, ValueType, marshal, scalar_type,
 };
 use crate::sampler::Sampler;
-use crate::tensor::{Tensor, row_major};
+use crate::tensor::{Strided, Tensor};
 use crate::texture::Texture;
 
 /// One run of a [`Function`] on the GPU, as the arguments of its parameters.
@@ -30,14 +32,47 @@ use crate::texture::Texture;
 ///   parameter reads it, an `out` parameter writes it, and an `inout`
 ///   parameter reads and then writes it.
 ///
-/// The shape of a tensor is exactly that of the type of its parameter:
+/// The last dimensions of a tensor are exactly those of the type of its
+/// parameter:
 ///
-/// | Slang type | Shape |
+/// | Slang type | Last dimensions |
 /// | --- | --- |
 /// | `float`, `int`, `uint` | `[]` |
 /// | A vector of `N` components, such as `float3` | `[N]` |
 /// | A matrix of `R` rows and `C` columns, such as `float2x3` | `[R, C]` |
 /// | An array of the length `N` | `[N]`, then the shape of its element |
+///
+/// The dimensions before them are the leading dimensions of the tensor. They
+/// give the shape of the call, and the function runs once for each element of
+/// that shape. A tensor of the shape `[5, 3]` for a `float3` parameter
+/// therefore makes a call of the shape `[5]`, which runs the function five
+/// times. A call whose tensors have no leading dimension runs it once.
+///
+/// The leading dimensions of several tensors combine by broadcasting:
+///
+/// - The last leading dimension of each tensor is the last dimension of the
+///   call, the one before it is the one before, and so on. The call has as
+///   many dimensions as the tensor with the most leading ones, at most 8.
+///   [`FunctionCall::map`] states other dimensions for one tensor.
+/// - Along one dimension of the call, all sizes other than 1 are equal. A
+///   tensor of size 1, or without the dimension, is stretched: every element
+///   of the call along the dimension reads the same element of it. A plain
+///   value reaches every element.
+/// - A tensor that the call writes, for an `out` or `inout` parameter or for
+///   the result, is never stretched.
+///
+/// This table shows the shape of a call of a function with two parameters:
+///
+/// | Types | First tensor | Second tensor | Call |
+/// | --- | --- | --- | --- |
+/// | `float`, `float` | `[4]` | `[4]` | `[4]` |
+/// | `float`, `float` | `[3, 1]` | `[4]` | `[3, 4]` |
+/// | `float`, `float3` | `[5]` | `[5, 3]` | `[5]` |
+/// | `float`, `float3` | `[5]` | `[3]` | `[5]` |
+/// | `float`, `float` | `[3]` | `[4]` | An error |
+///
+/// The result has the shape of the call, then the dimensions of the return
+/// type. The order in which the elements of a call run is not defined.
 ///
 /// A `bool` parameter is always an `in` parameter and takes a plain value
 /// only.
@@ -50,9 +85,18 @@ use crate::texture::Texture;
 ///
 /// [`FunctionCall::run`] and [`FunctionCall::evaluate`] check every argument
 /// before any work reaches the GPU, and then run the function. The first
-/// call of a function compiles its kernel, and the [`Module`] keeps it. A later call compiles another one only when it gives a
-/// tensor where the earlier calls gave a plain value or the reverse, or when
-/// it keeps the return value where they discarded it or the reverse.
+/// call of a function compiles its kernel, and the [`Module`] keeps it. A
+/// later call compiles another one only when it differs from every earlier
+/// one in one of these points:
+///
+/// - Which parameters have a tensor, and which a plain value.
+/// - The number of leading dimensions of a tensor, or the dimensions of the
+///   call that they are.
+/// - The number of dimensions of the call.
+/// - Whether the call keeps the return value.
+///
+/// Sizes and values do not matter, so a loop over data of changing length
+/// compiles once.
 ///
 /// Every setter always succeeds, and a later use of the same setter for the
 /// same name replaces the earlier one. A call keeps its arguments, so it can
@@ -114,7 +158,8 @@ use crate::texture::Texture;
 pub struct FunctionCall<'a> {
     function: &'a Function,
     given: Vec<Given<'a, &'a backend::Buffer, CallArgument<'a>>>,
-    result: Option<View<'a, &'a backend::Buffer>>,
+    maps: Vec<Map<'a>>,
+    result: Option<View<&'a backend::Buffer>>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -123,17 +168,25 @@ pub struct FunctionCall<'a> {
 #[derive(Debug)]
 struct Given<'a, B, G> {
     name: &'a str,
-    argument: Setting<'a, B, G>,
+    argument: Setting<B, G>,
+}
+
+/// The dimensions of the call that the leading dimensions of the tensor for
+/// the parameter `name` are.
+#[derive(Debug)]
+struct Map<'a> {
+    name: &'a str,
+    dims: Vec<usize>,
 }
 
 #[derive(Debug)]
-enum Setting<'a, B, G> {
+enum Setting<B, G> {
     /// What a call of a kernel takes as well.
     Shared(G),
-    Tensor(View<'a, B>),
+    Tensor(View<B>),
 }
 
-impl<B, C, V, S, A> Setting<'_, B, Argument<C, V, S, A>> {
+impl<B, C, V, S, A> Setting<B, Argument<C, V, S, A>> {
     fn setter(&self) -> Setter {
         match self {
             Self::Tensor(_) => Setter::Tensor,
@@ -172,28 +225,35 @@ impl fmt::Display for Setter {
 
 /// A tensor of a call.
 #[derive(Clone, Debug)]
-struct View<'a, B> {
+struct View<B> {
     bound: Bound<B>,
-    shape: &'a [usize],
-    strides: &'a [u32],
-    offset: u32,
+    strided: Strided,
 }
 
-impl<'a, B> View<'a, B> {
+impl<B> View<B> {
     /// Returns the tensor without the handle of its buffer, for a check.
-    fn facts(&self) -> View<'a, ()> {
+    fn facts(&self) -> View<()> {
         View {
             bound: self.bound.facts(),
-            shape: self.shape,
-            strides: self.strides,
-            offset: self.offset,
+            strided: self.strided.clone(),
         }
     }
+}
+
+/// The shape of a call that passed the checks of its arguments.
+#[derive(Debug)]
+struct Shaped {
+    /// The size of each dimension.
+    sizes: Vec<usize>,
+    /// The form of the argument of each parameter.
+    forms: Vec<Form>,
+    grid: Grid,
 }
 
 /// A call that passed every check, without the buffer of its result.
 struct Prepared<'a> {
     kernel: Kernel,
+    groups: [u32; 3],
     /// What the dispatch binds, where the buffer of the result follows
     /// `arguments`.
     plan: Plan,
@@ -204,16 +264,10 @@ struct Prepared<'a> {
 #[derive(Debug)]
 enum ParameterArgument<'g, B> {
     Value(&'g Marshalled),
-    Tensor(&'g View<'g, B>),
-}
-
-impl<B> ParameterArgument<'_, B> {
-    fn form(&self) -> Form {
-        match self {
-            Self::Value(_) => Form::Value,
-            Self::Tensor(_) => Form::Tensor,
-        }
-    }
+    Tensor {
+        tensor: &'g View<B>,
+        map: Option<&'g [usize]>,
+    },
 }
 
 impl Function {
@@ -248,6 +302,7 @@ impl Function {
         FunctionCall {
             function: self,
             given: Vec::new(),
+            maps: Vec::new(),
             result: None,
             thread_bound: PhantomData,
         }
@@ -272,8 +327,9 @@ impl<'a> FunctionCall<'a> {
     /// both.
     ///
     /// The elements of the tensor have the scalar type of the parameter, and
-    /// its shape is the one that the table of [`FunctionCall`] lists for the
-    /// type of the parameter.
+    /// its last dimensions are those that the table of [`FunctionCall`] lists
+    /// for the type of the parameter. The dimensions before them take part in
+    /// the shape of the call.
     ///
     /// # Examples
     ///
@@ -283,8 +339,68 @@ impl<'a> FunctionCall<'a> {
         self.give(name, Setting::Tensor(view))
     }
 
+    /// Makes the leading dimension at the position `i` of the tensor for the
+    /// parameter `name` the dimension `dims[i]` of the call, where the first
+    /// dimension of the call is 0.
+    ///
+    /// The leading dimensions are those before the dimensions of the type of
+    /// the parameter. Without this method, the last one of them is the last
+    /// dimension of the call. A later use for the same name replaces the
+    /// earlier one, and the tensor can be given before or after it.
+    ///
+    /// # Examples
+    ///
+    /// This example adds a weight for each row to a matrix, and multiplies
+    /// each number of one list by each of another. It needs a GPU driver or a
+    /// software driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, Tensor};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let module = device.load_module_from_source(
+    ///     "arithmetic",
+    ///     "float add(float x, float y) { return x + y; }\nfloat mul(float x, float y) { return x * y; }",
+    /// )?;
+    /// let matrix = Tensor::from_slice(&device, &[2, 3], &[1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0])?;
+    /// let rows = Tensor::from_slice(&device, &[2], &[10.0_f32, 20.0])?;
+    /// let columns = Tensor::from_slice(&device, &[3], &[1.0_f32, 2.0, 3.0])?;
+    ///
+    /// let add = module.function("add")?;
+    /// let sums =
+    ///     add.call().tensor("x", &matrix).tensor("y", &rows).map("y", &[0]).evaluate::<f32>()?;
+    /// assert_eq!(sums.read()?, [11.0, 12.0, 13.0, 24.0, 25.0, 26.0]);
+    ///
+    /// let mul = module.function("mul")?;
+    /// let products = mul
+    ///     .call()
+    ///     .tensor("x", &rows)
+    ///     .map("x", &[0])
+    ///     .tensor("y", &columns)
+    ///     .map("y", &[1])
+    ///     .evaluate::<f32>()?;
+    /// assert_eq!(products.shape(), [2, 3]);
+    /// assert_eq!(products.read()?, [10.0, 20.0, 30.0, 20.0, 40.0, 60.0]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    pub fn map(&mut self, name: &'a str, dims: &[usize]) -> &mut Self {
+        let map = Map {
+            name,
+            dims: dims.to_vec(),
+        };
+        match self.maps.iter_mut().find(|earlier| earlier.name == name) {
+            Some(earlier) => *earlier = map,
+            None => self.maps.push(map),
+        }
+        self
+    }
+
     /// Makes [`FunctionCall::run`] write the return value of the function
     /// into `tensor`, in place of the tensor of an earlier use.
+    ///
+    /// The shape of the tensor is the shape of the call, then the dimensions
+    /// of the return type. First dimensions of size 1 may be missing. The
+    /// tensor does not take part in the shape of the call.
     ///
     /// # Examples
     ///
@@ -388,9 +504,9 @@ impl<'a> FunctionCall<'a> {
         self.give(path, Setting::Shared(argument))
     }
 
-    /// Checks every argument and runs the function, and writes its return
-    /// value into the tensor that [`FunctionCall::result`] gave, or discards
-    /// it without one.
+    /// Checks every argument and runs the function once for each element of
+    /// the shape of the call, and writes its return values into the tensor
+    /// that [`FunctionCall::result`] gave, or discards them without one.
     ///
     /// The call returns when the work is submitted. [`Tensor::read`] waits
     /// for it.
@@ -407,9 +523,14 @@ impl<'a> FunctionCall<'a> {
     ///   of the function nor a global parameter of its module, when two
     ///   different setters set one name, when a parameter of the function or a
     ///   global parameter that it uses is not set, when an `out` or `inout`
-    ///   parameter has no tensor, when a type or a shape does not match, when
+    ///   parameter has no tensor, when [`FunctionCall::map`] names a parameter
+    ///   without a tensor, when a type does not match, when
     ///   an argument belongs to another device, or when a tensor for the
     ///   result is given to a function that returns `void`. It is also the
+    ///   kind when the shapes of the tensors do not combine by the rules of
+    ///   [`FunctionCall`], when the call has more than 2^31 elements or more
+    ///   than the device can run at once, or when a tensor that the call
+    ///   writes is stretched or repeats its elements. It is also the
     ///   kind when a buffer that the call writes is given to it twice, and,
     ///   with the feature `wgpu`, when the call needs more storage buffers or
     ///   a larger one than the device allows. A storage buffer is a buffer
@@ -436,22 +557,25 @@ impl<'a> FunctionCall<'a> {
     /// [`ErrorKind::Backend`]: crate::ErrorKind::Backend
     pub fn run(&self) -> Result<()> {
         let signature = &*self.function.signature;
-        let arguments = parameter_arguments(signature, &self.given)?;
+        let arguments = parameter_arguments(signature, &self.given, &self.maps)?;
         if self.result.is_some() {
             returned(signature)?;
         }
         let result = self.result.as_ref().map(View::facts);
-        check_types(signature, &arguments, result.as_ref())?;
-        let prepared = self.prepare(&arguments, result.as_ref())?;
+        let limits = self.device().backend().max_workgroups();
+        let shaped = check_arguments(signature, &arguments, result.as_ref(), limits)?;
+        let prepared = self.prepare(shaped, &arguments, result.as_ref())?;
         self.submit(
             &prepared,
             self.result.as_ref().map(|view| view.bound.clone()),
         )
     }
 
-    /// Checks every argument, runs the function, and returns its return
-    /// value in a new tensor, whose shape is the one that the table of
-    /// [`FunctionCall`] lists for the return type.
+    /// Checks every argument, runs the function once for each element of the
+    /// shape of the call, and returns its return values in a new tensor.
+    ///
+    /// The shape of the tensor is the shape of the call, then the dimensions
+    /// that the table of [`FunctionCall`] lists for the return type.
     ///
     /// # Examples
     ///
@@ -464,23 +588,25 @@ impl<'a> FunctionCall<'a> {
     /// The kind is also
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
     /// `T` does not stand for the scalar type of the return type, when the
-    /// function returns `void`, or when [`FunctionCall::result`] gave a
-    /// tensor as well.
+    /// function returns `void`, when [`FunctionCall::result`] gave a tensor as
+    /// well, or when the new tensor would have more elements than
+    /// [`Tensor::zeroed`] allows.
     pub fn evaluate<T: TensorElement>(&self) -> Result<Tensor<T>> {
         let signature = &*self.function.signature;
         let subject = Subject::Function(&signature.name);
-        let arguments = parameter_arguments(signature, &self.given)?;
+        let arguments = parameter_arguments(signature, &self.given, &self.maps)?;
         let ty = returned(signature)?;
         if self.result.is_some() {
             return Err(subject.invalid(format!(
                 "`evaluate` returns the result of {subject} in a new tensor, and the call also gives a tensor for it, which only `run` takes"
             )));
         }
-        check_types(signature, &arguments, None)?;
         check_element(subject, "the result", &T::value_type(), &ty)?;
         let device = self.device();
-        let shape = ty.dims();
-        let (len, strides) = row_major(&shape)?;
+        let limits = device.backend().max_workgroups();
+        let shaped = check_arguments(signature, &arguments, None, limits)?;
+        let strided = Strided::whole(&[&*shaped.sizes, &ty.dims()].concat())?;
+        let len = strided.count();
         let result = View {
             bound: Bound {
                 handle: (),
@@ -491,12 +617,10 @@ impl<'a> FunctionCall<'a> {
                 on_device: true,
                 identity: NEW_BUFFER,
             },
-            shape: &shape,
-            strides: &strides,
-            offset: 0,
+            strided,
         };
-        let prepared = self.prepare(&arguments, Some(&result))?;
-        let tensor = Tensor::zeroed(device, &shape)?;
+        let prepared = self.prepare(shaped, &arguments, Some(&result))?;
+        let tensor = Tensor::zeroed(device, &result.strided.shape)?;
         self.submit(&prepared, Some(call::bound(tensor.buffer(), device)))?;
         Ok(tensor)
     }
@@ -511,7 +635,7 @@ impl<'a> FunctionCall<'a> {
     fn give(
         &mut self,
         name: &'a str,
-        argument: Setting<'a, &'a backend::Buffer, CallArgument<'a>>,
+        argument: Setting<&'a backend::Buffer, CallArgument<'a>>,
     ) -> &mut Self {
         let setter = argument.setter();
         let given = Given { name, argument };
@@ -526,13 +650,14 @@ impl<'a> FunctionCall<'a> {
         self
     }
 
-    /// Makes the checks that follow those of [`check_types`], creates the
-    /// generated kernel, and plans its dispatch. `result` is the tensor for
-    /// the return value.
+    /// Makes the checks that follow those of [`check_arguments`], which gave
+    /// `shaped`, creates the generated kernel, and plans its dispatch.
+    /// `result` is the tensor for the return value.
     fn prepare(
         &self,
+        shaped: Shaped,
         arguments: &[ParameterArgument<'_, &'a backend::Buffer>],
-        result: Option<&View<'_, ()>>,
+        result: Option<&View<()>>,
     ) -> Result<Prepared<'a>> {
         let Function {
             module, signature, ..
@@ -556,25 +681,26 @@ impl<'a> FunctionCall<'a> {
             device.max_storage_buffer_size(),
         )?;
         check_written_once(subject, &buffers)?;
+        let given = kernel_arguments(signature, arguments, result, &shaped);
         let key = Key {
             function: signature.name.clone(),
-            arguments: arguments.iter().map(ParameterArgument::form).collect(),
+            arguments: shaped.forms,
+            rank: shaped.sizes.len(),
             result: result.is_some(),
         };
         let kernel = module
             .generated
             .get_or_create(key, |key, name| self.create(key, name))?;
         check_written_once(subject, &with_access(buffers, &kernel.layout.bindings))?;
-        let given: Vec<(Cow<'a, str>, CallArgument<'a>)> =
-            kernel_arguments(signature, arguments, result)
-                .into_iter()
-                .map(|(path, argument)| (Cow::Owned(path), argument))
-                .chain(
-                    globals
-                        .into_iter()
-                        .map(|(path, argument)| (Cow::Borrowed(path), argument.clone())),
-                )
-                .collect();
+        let given: Vec<(Cow<'a, str>, CallArgument<'a>)> = given
+            .into_iter()
+            .map(|(path, argument)| (Cow::Owned(path), argument))
+            .chain(
+                globals
+                    .into_iter()
+                    .map(|(path, argument)| (Cow::Borrowed(path), argument.clone())),
+            )
+            .collect();
         let name = Slot::Result.buffer();
         let facts: Vec<_> = given
             .iter()
@@ -584,6 +710,7 @@ impl<'a> FunctionCall<'a> {
         let plan = call::plan(subject, &kernel.layout, &facts)?;
         Ok(Prepared {
             kernel,
+            groups: shaped.grid.groups,
             plan,
             arguments: given,
         })
@@ -608,7 +735,7 @@ impl<'a> FunctionCall<'a> {
             &prepared.kernel,
             &prepared.plan,
             &arguments,
-            [1, 1, 1],
+            prepared.groups,
         )
     }
 
@@ -644,15 +771,10 @@ impl fmt::Debug for FunctionCall<'_> {
     }
 }
 
-fn view<'a, T: TensorElement>(
-    tensor: &'a Tensor<T>,
-    device: &Device,
-) -> View<'a, &'a backend::Buffer> {
+fn view<'a, T: TensorElement>(tensor: &'a Tensor<T>, device: &Device) -> View<&'a backend::Buffer> {
     View {
         bound: call::bound(tensor.buffer(), device),
-        shape: tensor.shape(),
-        strides: tensor.strides(),
-        offset: tensor.offset(),
+        strided: tensor.strided().clone(),
     }
 }
 
@@ -667,20 +789,25 @@ type KernelArgument<B, V, S, A> = (String, Argument<B, V, S, A>);
 
 /// Returns the argument of each parameter of the function, in the order of
 /// the parameters, once every name is known and set in one way, every
-/// parameter is set, and each has an argument of the kind that its direction
-/// takes.
+/// parameter is set, each has an argument of the kind that its direction
+/// takes, and each of `maps` is for a tensor.
 fn parameter_arguments<'g, B, V, S, A>(
     signature: &Signature,
     given: &'g [GivenArgument<'_, B, V, S, A>],
+    maps: &'g [Map<'_>],
 ) -> Result<Vec<ParameterArgument<'g, B>>> {
     let subject = Subject::Function(&signature.name);
+    let names = given.iter().map(|given| given.name);
+    if let Some(name) = names
+        .chain(maps.iter().map(|map| map.name))
+        .find(|name| !signature.has_parameter(name) && !signature.has_global(name))
+    {
+        return Err(subject.invalid(format!(
+            "{subject} has no parameter `{name}`, and its module has no global parameter at that path"
+        )));
+    }
     for (position, argument) in given.iter().enumerate() {
         let name = argument.name;
-        if !signature.has_parameter(name) && !signature.has_global(name) {
-            return Err(subject.invalid(format!(
-                "{subject} has no parameter `{name}`, and its module has no global parameter at that path"
-            )));
-        }
         if let Some(other) = given
             .iter()
             .skip(position + 1)
@@ -717,13 +844,29 @@ fn parameter_arguments<'g, B, V, S, A>(
             global.name
         )));
     }
+    if let Some(map) = maps.iter().find(|map| {
+        !given
+            .iter()
+            .any(|given| given.name == map.name && matches!(given.argument, Setting::Tensor(_)))
+    }) {
+        return Err(subject.invalid(format!(
+            "the call of {subject} maps the dimensions of `{}`, which has no tensor",
+            map.name
+        )));
+    }
     signature
         .parameters
         .iter()
         .zip(settings)
         .map(
             |(parameter, setting)| match (parameter.direction, setting) {
-                (_, Setting::Tensor(tensor)) => Ok(ParameterArgument::Tensor(tensor)),
+                (_, Setting::Tensor(tensor)) => Ok(ParameterArgument::Tensor {
+                    tensor,
+                    map: maps
+                        .iter()
+                        .find(|map| map.name == parameter.name)
+                        .map(|map| &*map.dims),
+                }),
                 (Direction::In, Setting::Shared(Argument::Value(value))) => {
                     Ok(ParameterArgument::Value(value))
                 }
@@ -750,47 +893,124 @@ fn returned(signature: &Signature) -> Result<Parts> {
     })
 }
 
-/// Checks that each argument and the tensor of the result fit the type of
-/// their parameter or of the return value: first that every tensor belongs to
-/// the device and every element or value has the right type, then the shape
-/// of every tensor.
-fn check_types<B>(
+/// A tensor for the parameter that `what` names.
+struct ParameterTensor<'g> {
+    what: String,
+    strided: &'g Strided,
+    /// The dimensions of the tensor before those of the type.
+    leading: &'g [usize],
+    map: Option<&'g [usize]>,
+    written: bool,
+}
+
+/// Returns the shape of the call once each argument and the tensor of the
+/// result fit it and the type of their parameter or of the return value. It
+/// checks first that every tensor belongs to the device and every element or
+/// value has the right type, then the shape of every tensor, and then that a
+/// device that takes at most `limits` thread groups along each axis can run
+/// the call.
+fn check_arguments<B>(
     signature: &Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<'_, ()>>,
-) -> Result<()> {
+    result: Option<&View<()>>,
+    limits: [u32; 3],
+) -> Result<Shaped> {
     let subject = Subject::Function(&signature.name);
-    let mut tensors = Vec::new();
-    for (parameter, argument) in signature.parameters.iter().zip(arguments) {
-        let ty = Parts::of(&parameter.ty);
-        let what = format!("the parameter `{}`", parameter.name);
+    let result = result.zip(signature.result.as_ref().map(Parts::of));
+    let parameters = || {
+        signature
+            .parameters
+            .iter()
+            .zip(arguments)
+            .map(|(parameter, argument)| {
+                let what = format!("the parameter `{}`", parameter.name);
+                (what, parameter, argument, Parts::of(&parameter.ty))
+            })
+    };
+    for (what, _, argument, ty) in parameters() {
         match argument {
             ParameterArgument::Value(value) => check_value(subject, &what, &value.ty, &ty)?,
-            ParameterArgument::Tensor(tensor) => tensors.push((what, tensor.facts(), ty)),
+            ParameterArgument::Tensor { tensor, .. } => {
+                check_tensor(subject, &what, &tensor.bound, &ty)?;
+            }
         }
     }
-    if let Some((tensor, ty)) = result.zip(signature.result.as_ref()) {
-        tensors.push(("the result".to_owned(), tensor.clone(), Parts::of(ty)));
+    if let Some((tensor, ty)) = &result {
+        check_tensor(subject, "the result", &tensor.bound, ty)?;
     }
-    for (what, tensor, ty) in &tensors {
-        if !tensor.bound.on_device {
-            return Err(subject.invalid(format!(
-                "the tensor for {what} of {subject} belongs to another device"
-            )));
+    let tensors = parameters()
+        .filter_map(|(what, parameter, argument, ty)| match argument {
+            ParameterArgument::Value(_) => None,
+            ParameterArgument::Tensor { tensor, map } => {
+                let strided = &tensor.strided;
+                let leading = leading(subject, &what, &strided.shape, &ty);
+                Some(leading.map(|leading| ParameterTensor {
+                    what,
+                    strided,
+                    leading,
+                    map: *map,
+                    written: parameter.direction != Direction::In,
+                }))
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let participants: Vec<Participant<'_>> = tensors
+        .iter()
+        .map(|tensor| Participant {
+            what: &tensor.what,
+            leading: tensor.leading,
+            map: tensor.map,
+        })
+        .collect();
+    let shape = CallShape::of(subject, &participants)?;
+    for (tensor, leading) in tensors.iter().zip(&shape.leading) {
+        if tensor.written {
+            shape.check_written(subject, &tensor.what, tensor.strided, leading)?;
         }
-        check_element(subject, what, &tensor.bound.element, ty)?;
     }
-    for (what, tensor, ty) in &tensors {
-        let dims = ty.dims();
-        if tensor.shape != dims {
-            return Err(subject.invalid(format!(
-                "{what} of {subject} has the Slang type `{}`, which takes a tensor of the shape {dims:?}, and the tensor has the shape {:?}",
-                ty.name(),
-                tensor.shape
-            )));
-        }
+    if let Some((tensor, ty)) = &result {
+        shape.check_result(subject, &ty.name(), &tensor.strided, &ty.dims())?;
     }
-    Ok(())
+    let grid = Grid::of(subject, &shape.sizes, limits)?;
+    let mut leading = shape.leading.into_iter();
+    let forms = arguments
+        .iter()
+        .map(|argument| match argument {
+            ParameterArgument::Value(_) => Form::Value,
+            ParameterArgument::Tensor { .. } => Form::Tensor(leading.next().unwrap_or_default()),
+        })
+        .collect();
+    Ok(Shaped {
+        sizes: shape.sizes,
+        forms,
+        grid,
+    })
+}
+
+/// Returns the sizes of the dimensions of a tensor of the shape `shape` for
+/// `what` before those of the type `ty`.
+fn leading<'s>(
+    subject: Subject<'_>,
+    what: &str,
+    shape: &'s [usize],
+    ty: &Parts,
+) -> Result<&'s [usize]> {
+    let dims = ty.dims();
+    shape.strip_suffix(&*dims).ok_or_else(|| {
+        subject.invalid(format!(
+            "{what} of {subject} has the Slang type `{}`, which takes a tensor whose last dimensions are {dims:?}, and the tensor has the shape {shape:?}",
+            ty.name()
+        ))
+    })
+}
+
+fn check_tensor<B>(subject: Subject<'_>, what: &str, bound: &Bound<B>, ty: &Parts) -> Result<()> {
+    if !bound.on_device {
+        return Err(subject.invalid(format!(
+            "the tensor for {what} of {subject} belongs to another device"
+        )));
+    }
+    check_element(subject, what, &bound.element, ty)
 }
 
 fn check_value(subject: Subject<'_>, what: &str, value: &ValueType, ty: &Parts) -> Result<()> {
@@ -867,14 +1087,14 @@ impl<'a> Storage<'a> {
 fn storage<'a, B, V, S, A>(
     signature: &'a Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<'_, ()>>,
+    result: Option<&View<()>>,
     globals: &[GlobalArgument<'a, '_, B, V, S, A>],
 ) -> Vec<Storage<'a>> {
     let tensors =
         signature.parameters.iter().zip(arguments).filter_map(
             |(parameter, argument)| match argument {
                 ParameterArgument::Value(_) => None,
-                ParameterArgument::Tensor(tensor) => Some(Storage::new(
+                ParameterArgument::Tensor { tensor, .. } => Some(Storage::new(
                     Place::Parameter(&parameter.name),
                     &tensor.bound,
                     parameter.direction != Direction::In,
@@ -956,25 +1176,27 @@ fn check_written_once(subject: Subject<'_>, buffers: &[Storage<'_>]) -> Result<(
 }
 
 /// Returns the arguments of the parameters that a generated kernel declares,
-/// with their paths, for a call of one element, apart from the buffer of the
-/// result.
+/// with their paths, for a call of the shape `shaped`, apart from the buffer
+/// of the result.
 fn kernel_arguments<B: Clone, V, S, A>(
     signature: &Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<'_, ()>>,
+    result: Option<&View<()>>,
+    shaped: &Shaped,
 ) -> Vec<KernelArgument<B, V, S, A>> {
-    let uint = |value: u32| Argument::Value(marshal(&value));
+    let rank = shaped.sizes.len();
     let mut given = vec![
-        (COUNT.to_owned(), uint(1)),
-        (ROW.to_owned(), uint(GROUP_SIZE)),
+        uint(COUNT.to_owned(), shaped.grid.count),
+        uint(ROW.to_owned(), shaped.grid.row),
     ];
-    let place = |given: &mut Vec<_>, slot: Slot, offset: u32, strides: &[u32]| {
-        given.push((slot.offset(), uint(offset)));
-        for (dimension, stride) in strides.iter().enumerate() {
-            given.push((slot.stride(dimension), uint(*stride)));
-        }
-    };
-    for (position, (parameter, argument)) in signature.parameters.iter().zip(arguments).enumerate()
+    let sizes = shaped.grid.sizes.iter().enumerate();
+    given.extend(sizes.map(|(dimension, &size)| uint(generate::size(dimension), size)));
+    for (position, ((parameter, argument), form)) in signature
+        .parameters
+        .iter()
+        .zip(arguments)
+        .zip(&shaped.forms)
+        .enumerate()
     {
         let slot = Slot::Argument(position);
         match argument {
@@ -982,16 +1204,48 @@ fn kernel_arguments<B: Clone, V, S, A>(
                 let value = Parts::of(&parameter.ty).field_value(value);
                 given.push((slot.value(), Argument::Value(value)));
             }
-            ParameterArgument::Tensor(tensor) => {
-                place(&mut given, slot, tensor.offset, tensor.strides);
+            ParameterArgument::Tensor { tensor, .. } => {
+                let leading = form.leading().len();
+                given.extend(places(slot, &tensor.strided, leading, 0));
                 given.push((slot.buffer(), Argument::Buffer(tensor.bound.clone())));
             }
         }
     }
-    if let Some(tensor) = result {
-        place(&mut given, Slot::Result, tensor.offset, tensor.strides);
+    if let Some((tensor, ty)) = result.zip(signature.result.as_ref()) {
+        let strided = &tensor.strided;
+        let leading = strided.shape.len() - Parts::of(ty).dims().len();
+        given.extend(places(Slot::Result, strided, leading, rank - leading));
     }
     given
+}
+
+/// Returns the offset and the strides of the tensor of `slot`, whose first
+/// `leading` dimensions take part in the shape of the call, after `missing`
+/// dimensions that the tensor lacks. A dimension that is missing or stretched
+/// has the stride 0, so that every element of the call reads the same place.
+fn places<B, V, S, A>(
+    slot: Slot,
+    strided: &Strided,
+    leading: usize,
+    missing: usize,
+) -> Vec<KernelArgument<B, V, S, A>> {
+    let own = strided.shape.iter().zip(&*strided.strides).enumerate().map(
+        |(dimension, (&size, &stride))| {
+            if dimension < leading && size == 1 {
+                0
+            } else {
+                stride
+            }
+        },
+    );
+    let steps = iter::repeat_n(0, missing).chain(own).enumerate();
+    iter::once(uint(slot.offset(), strided.offset))
+        .chain(steps.map(|(dimension, stride)| uint(slot.stride(dimension), stride)))
+        .collect()
+}
+
+fn uint<B, V, S, A>(path: String, value: u32) -> KernelArgument<B, V, S, A> {
+    (path, Argument::Value(marshal(&value)))
 }
 
 #[cfg(test)]

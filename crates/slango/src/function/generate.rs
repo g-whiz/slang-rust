@@ -10,6 +10,11 @@ pub(super) const ENTRY_POINT: &str = "slango_main";
 /// The path of the number of elements that a call runs.
 pub(super) const COUNT: &str = "slango_arguments.count";
 
+/// Returns the path of the size of the dimension `dimension` of a call.
+pub(super) fn size(dimension: usize) -> String {
+    format!("slango_arguments.shape{dimension}")
+}
+
 /// The path of the number of threads along the first axis of the dispatch.
 pub(super) const ROW: &str = "slango_arguments.row";
 
@@ -18,10 +23,22 @@ pub(super) const ROW: &str = "slango_arguments.row";
 pub(super) const GROUP_SIZE: u32 = 64;
 
 /// How a call gives a parameter its argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Form {
     Value,
-    Tensor,
+    /// A tensor, with the dimension of the call that each of its leading
+    /// dimensions is.
+    Tensor(Vec<usize>),
+}
+
+impl Form {
+    /// Returns the dimension of the call that each leading dimension is.
+    pub(super) fn leading(&self) -> &[usize] {
+        match self {
+            Self::Value => &[],
+            Self::Tensor(leading) => leading,
+        }
+    }
 }
 
 /// Everything that the text of a generated kernel depends on and that can
@@ -34,6 +51,8 @@ pub(super) struct Key {
     /// The form of the argument of each parameter, in the order of the
     /// parameters.
     pub(super) arguments: Vec<Form>,
+    /// The number of dimensions of the call.
+    pub(super) rank: usize,
     /// Whether the call keeps the return value.
     pub(super) result: bool,
 }
@@ -353,17 +372,23 @@ impl Parts {
         }
     }
 
-    /// Declares the position of the first scalar of the tensor of `slot` and
-    /// the strides of its vector or matrix.
-    fn declare_position(&self, text: &mut Text, slot: Slot) {
+    /// Declares the position of the first scalar that one element of the call
+    /// uses in the tensor of `slot`, whose leading dimensions are the
+    /// dimensions `leading` of the call, and the strides of its vector or
+    /// matrix.
+    fn declare_position(&self, text: &mut Text, slot: Slot, leading: &[usize]) {
         let suffix = slot.suffix();
-        text.line(&format!("uint slango_p{suffix} = {};", slot.offset()));
+        let steps = leading.iter().enumerate().map(|(position, dimension)| {
+            format!("{} * {}", index(*dimension), slot.stride(position))
+        });
+        let terms: Vec<String> = iter::once(slot.offset()).chain(steps).collect();
+        text.line(&format!("uint slango_p{suffix} = {};", terms.join(" + ")));
         let strides: &[&str] = match self.leaf {
             Leaf::Scalar => &[],
             Leaf::Vector(_) => &["s"],
             Leaf::Matrix(..) => &["w", "s"],
         };
-        for (dimension, stride) in (self.lengths.len()..).zip(strides) {
+        for (dimension, stride) in (leading.len() + self.lengths.len()..).zip(strides) {
             text.line(&format!(
                 "uint slango_{stride}{suffix} = {};",
                 slot.stride(dimension)
@@ -373,15 +398,16 @@ impl Parts {
 
     /// Returns the name of the position of the first scalar of the array
     /// element of the loops of [`Parts::each_element`], which it declares, or
-    /// that of the whole value when the type is no array.
-    fn element_position(&self, text: &mut Text, slot: Slot) -> String {
+    /// that of the whole value when the type is no array. The tensor of
+    /// `slot` has `leading` leading dimensions.
+    fn element_position(&self, text: &mut Text, slot: Slot, leading: usize) -> String {
         let suffix = slot.suffix();
         let start = format!("slango_p{suffix}");
         if self.lengths.is_empty() {
             return start;
         }
         let terms: Vec<String> = (0..self.lengths.len())
-            .map(|dimension| format!("slango_k{dimension} * {}", slot.stride(dimension)))
+            .map(|dimension| format!("slango_k{dimension} * {}", slot.stride(leading + dimension)))
             .collect();
         let name = format!("slango_e{suffix}");
         text.line(&format!("uint {name} = {start} + {};", terms.join(" + ")));
@@ -390,7 +416,7 @@ impl Parts {
 
     /// Declares the variable of `slot` with the value of its argument, which
     /// has the form `form`.
-    fn read(&self, text: &mut Text, slot: Slot, form: Form) {
+    fn read(&self, text: &mut Text, slot: Slot, form: &Form) {
         let variable = slot.variable();
         let mut declared = self.declaration(&variable);
         if !self.lengths.is_empty() {
@@ -399,8 +425,8 @@ impl Parts {
         self.each_element(text, |text, subscripts| {
             let value = match form {
                 Form::Value => self.expression_of_field(&format!("{}{subscripts}", slot.value())),
-                Form::Tensor => {
-                    let base = self.element_position(text, slot);
+                Form::Tensor(leading) => {
+                    let base = self.element_position(text, slot, leading.len());
                     self.expression_of_tensor(slot, &base)
                 }
             };
@@ -411,11 +437,12 @@ impl Parts {
         });
     }
 
-    /// Writes `value` into the tensor of `slot`.
-    fn write(&self, text: &mut Text, slot: Slot, value: &str) {
+    /// Writes `value` into the tensor of `slot`, which has `leading` leading
+    /// dimensions.
+    fn write(&self, text: &mut Text, slot: Slot, leading: usize, value: &str) {
         let buffer = slot.buffer();
         self.each_element(text, |text, subscripts| {
-            let base = self.element_position(text, slot);
+            let base = self.element_position(text, slot, leading);
             for (component, position) in self.components(slot, &base) {
                 text.line(&format!(
                     "{buffer}[{position}] = {value}{subscripts}{component};"
@@ -425,11 +452,31 @@ impl Parts {
     }
 }
 
+/// Returns the name of the index of an element along the dimension `dimension`
+/// of the call.
+fn index(dimension: usize) -> String {
+    format!("slango_i{dimension}")
+}
+
+/// Declares the index along each of the `rank` dimensions of the call, of
+/// which the last varies fastest.
+fn declare_indexes(text: &mut Text, rank: usize) {
+    let mut rest = "slango_rest".to_owned();
+    for dimension in (0..rank).rev() {
+        let wrap = match dimension {
+            0 => String::new(),
+            _ => format!(" % {}", size(dimension)),
+        };
+        text.line(&format!("uint {} = {rest}{wrap};", index(dimension)));
+        rest = format!("{rest} / {}", size(dimension));
+    }
+}
+
 /// Returns the Slang text of the kernel that calls the function of
 /// `signature`, which the module named `module` declares, for the calls of
 /// `key`.
 pub(super) fn generate(module: &str, signature: &Signature, key: &Key) -> String {
-    let parameters: Vec<(Slot, Direction, Form, Parts)> = signature
+    let parameters: Vec<(Slot, Direction, &Form, Parts)> = signature
         .parameters
         .iter()
         .zip(&key.arguments)
@@ -438,7 +485,7 @@ pub(super) fn generate(module: &str, signature: &Signature, key: &Key) -> String
             (
                 Slot::Argument(position),
                 parameter.direction,
-                *form,
+                form,
                 Parts::of(&parameter.ty),
             )
         })
@@ -448,26 +495,32 @@ pub(super) fn generate(module: &str, signature: &Signature, key: &Key) -> String
         .as_ref()
         .filter(|_| key.result)
         .map(Parts::of);
+    let whole_call: Vec<usize> = (0..key.rank).collect();
     let mut text = Text::default();
     text.line(&format!("import \"{module}\";"));
     text.line("");
     text.open("struct slango_Arguments");
     text.line("uint count;");
     text.line("uint row;");
+    for dimension in 0..key.rank {
+        text.line(&format!("uint shape{dimension};"));
+    }
     for (slot, _, form, parts) in &parameters {
         match form {
             Form::Value => text.line(&format!("{};", parts.field(&slot.field()))),
-            Form::Tensor => declare_tensor_fields(&mut text, *slot, parts),
+            Form::Tensor(leading) => {
+                declare_tensor_fields(&mut text, *slot, leading.len(), parts);
+            }
         }
     }
     if let Some(parts) = &result {
-        declare_tensor_fields(&mut text, Slot::Result, parts);
+        declare_tensor_fields(&mut text, Slot::Result, key.rank, parts);
     }
     text.close("};");
     text.line("");
     text.line("ConstantBuffer<slango_Arguments> slango_arguments;");
     for (slot, direction, form, parts) in &parameters {
-        if *form == Form::Tensor {
+        if let Form::Tensor(_) = form {
             declare_buffer(&mut text, *slot, parts, *direction != Direction::In);
         }
     }
@@ -485,15 +538,16 @@ pub(super) fn generate(module: &str, signature: &Signature, key: &Key) -> String
     ));
     text.line(&format!("if (slango_rest >= {COUNT})"));
     text.line("    return;");
+    declare_indexes(&mut text, key.rank);
     for (slot, direction, form, parts) in &parameters {
         text.line("");
-        if *form == Form::Tensor {
-            parts.declare_position(&mut text, *slot);
+        if let Form::Tensor(leading) = form {
+            parts.declare_position(&mut text, *slot, leading);
         }
         if *direction == Direction::Out {
             text.line(&format!("{};", parts.declaration(&slot.variable())));
         } else {
-            parts.read(&mut text, *slot, *form);
+            parts.read(&mut text, *slot, form);
         }
     }
     text.line("");
@@ -505,29 +559,31 @@ pub(super) fn generate(module: &str, signature: &Signature, key: &Key) -> String
     match &result {
         None => text.line(&format!("{call};")),
         Some(parts) => {
-            parts.declare_position(&mut text, Slot::Result);
+            parts.declare_position(&mut text, Slot::Result, &whole_call);
             if parts.lengths.is_empty() && matches!(parts.leaf, Leaf::Scalar) {
-                parts.write(&mut text, Slot::Result, &call);
+                parts.write(&mut text, Slot::Result, key.rank, &call);
             } else {
                 let variable = Slot::Result.variable();
                 text.line(&format!("{} = {call};", parts.declaration(&variable)));
-                parts.write(&mut text, Slot::Result, &variable);
+                parts.write(&mut text, Slot::Result, key.rank, &variable);
             }
         }
     }
-    for (slot, direction, _, parts) in &parameters {
+    for (slot, direction, form, parts) in &parameters {
         if *direction != Direction::In {
-            parts.write(&mut text, *slot, &slot.variable());
+            parts.write(&mut text, *slot, form.leading().len(), &slot.variable());
         }
     }
     text.close("}");
     text.lines
 }
 
-fn declare_tensor_fields(text: &mut Text, slot: Slot, parts: &Parts) {
+/// Declares the offset and the strides of the tensor of `slot`, which has
+/// `leading` leading dimensions and then those of `parts`.
+fn declare_tensor_fields(text: &mut Text, slot: Slot, leading: usize, parts: &Parts) {
     let field = slot.field();
     text.line(&format!("uint {field}_offset;"));
-    for dimension in 0..parts.dims().len() {
+    for dimension in 0..leading + parts.dims().len() {
         text.line(&format!("uint {field}_stride{dimension};"));
     }
 }
