@@ -1020,7 +1020,7 @@ Several milestones replace requirements of this document that the code satisfies
     - `slango` refuses a combination of cooperative vectors that the device does not list, because the driver can end the process for one, and also a training layout on a device without training and cooperative vectors in render and ray tracing pipelines (Section 6.9, SLO-83). `slang-rhi` only reports the combinations of the device (RHI-51 of `docs/design/slang-rhi.md`).
     - `slang.neural` is embedded from the clone of `slang-src` by a build script, and an option of the device turns it on (SLO-85 and SLO-86).
     - A call can bind a buffer to a pointer parameter on Vulkan, CUDA, and the CPU, which the layers of `slang.neural` need and which does not depend on the feature `neural` (SLO-87).
-    - The defects that the probes met are recorded and not guarded against: KB-10 to KB-13 of `docs/design/slang-compiler.md` and RKB-18 and RKB-19 of `docs/design/slang-rhi.md`.
+    - The defects that the probes and the code steps of the milestone met are recorded and not guarded against: KB-10 to KB-13 of `docs/design/slang-compiler.md`, RKB-18 and RKB-19 of `docs/design/slang-rhi.md`, and NKB-4 and NKB-5 of Section 3.5 of `docs/design/slango.md`.
 - Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
   1. `Adam` on both backends and every device type, with `Call::gradient` (SLO-80 to SLO-82, for the parts without cooperative vectors).
   2. Example 9 in its mode `plain`, with its shader, its automated check on both backends (SLO-88), and the override of TOOL-62 for `gpu::fit_function`. Its CI run, with that of step 1, settles SOA-31.
