@@ -1236,11 +1236,17 @@ The design of M17, neural primitives, exists since 2026-12-22, and the first thr
 
 The first code step of M17, done on 2026-12-23 on the branch `feature/m17-adam`, added the optimizer `Adam` with `AdamOptions` and the setter `Call::gradient` to `slango`, on both backends and every device type (SLO-80 to SLO-82 of `docs/design/slango.md`, without cooperative vectors). SOA-31 of that design stays open until the tests of `Adam` and the example of the second step have passed in CI.
 
-The step recorded two defects of naga, NKB-4 and NKB-5 of Section 3.5 of that design, neither of which is reported upstream. In CI run 51298034254, NKB-4 made one test of `Call::gradient` fail on WARP and on hosted Metal, so the loop of that test and of the example of the setter now reads the old value again in each round. When this was written, the new form had not passed on WARP or Metal. NKB-5 was read in the source of naga and not observed.
+The step recorded two defects of naga, NKB-4 and NKB-5 of Section 3.5 of that design, neither of which is reported upstream. In CI run 51298034254, NKB-4 made one test of `Call::gradient` fail on WARP and on hosted Metal, so the loop of that test and of the example of the setter now reads the old value again in each round. In run 51308264299, the tests with the new form passed on both. NKB-5 was read in the source of naga and not observed.
 
 The second code step of M17, done on 2026-12-23 on the branch `feature/m17-example`, added the example `fit-function` with its mode `plain`, which trains a network of 321 parameters with `Adam` and checks its last losses (SLO-88 and Section 13.12 of `docs/design/slango.md`). The mode `cooperative` comes with the fourth step.
 
-On 2026-12-23 in the development container, the example passed its check on both backends, on the NVIDIA adapter and on lavapipe. When this was written, it had not run on WARP or on hosted Metal.
+On 2026-12-23 in the development container, the example passed its check on both backends, on the NVIDIA adapter and on lavapipe.
+
+In CI run 51310139180, the example passed on WARP on the backend `rhi`. On the backend `wgpu`, it printed wrong losses there and failed. The cause is NKB-6 of Section 3.5 of `docs/design/slango.md`, a defect of naga that the step recorded: on the backend `wgpu` on D3D12 and, by tests of the code that naga writes, on Metal, a plain variable that a loop computes from something else that the loop changes can get a wrong value without an error. The shader of the example now keeps its sums in array elements, which avoids it. In CI run 51400835599, that form passed on WARP on both backends. The job "Test on macos-latest" was cancelled in both runs, so the example has not run on hosted Metal.
+
+NKB-6 does not come from M17. It exists on `main`, and the kernels of the published releases take the same route through naga, so they should have it as well, which nobody has tested. The crate documentation of `slango` warns of it and names a form of the loop that was right in every test.
+
+SOQ-19 of that design asks the owner how the kernels on the backend `wgpu` should avoid the defect: through Slang's GLSL route, on every adapter or only on D3D12 and Metal, or through a rewrite of their SPIR-V in `slango`. Issue 4558 of `gfx-rs/wgpu` describes the fault, and `docs/upstream-reports.md` holds the draft of a comment on it, which is not posted.
 
 The third code step of M17, done on 2026-12-23 on the branch `feature/m17-rhi-coopvec`, added cooperative vectors to `slang-rhi`, and changed no other crate (RHI-50 to RHI-53 and RHI-57 of `docs/design/slang-rhi.md`). On a Vulkan device that offers them, a program can list the combinations of component types, ask for the size of a matrix, and convert matrices between the plain layouts and those of the driver, on the host or in a command encoder. Every other device refuses these calls with `ErrorKind::Unsupported`.
 

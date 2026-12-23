@@ -267,9 +267,9 @@ naga rejects these valid Slang constructs, with the same text on every adapter. 
 
 The last two rows were observed in the development container, on the NVIDIA adapter and on lavapipe, and not on the adapters of Section 3.8. A matrix with rows of two components loads among the immediates, where its rows are 8 bytes apart.
 
-Five limits of the validated path are defects or look like them: NKB-1 and NKB-2 in naga or in the SPIR-V of Slang, and NKB-3 to NKB-5 in naga. The backend `rhi` runs the constructs of NKB-1, NKB-2, and NKB-4, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. The limits have identifiers, because `docs/upstream-reports.md` cites them:
+Six limits of the validated path are defects or look like them: NKB-1 and NKB-2 in naga or in the SPIR-V of Slang, and NKB-3 to NKB-6 in naga. NKB-6 is the most serious, because it gives a wrong value without an error for common loops. The backend `rhi` runs the constructs of NKB-1, NKB-2, NKB-4, and NKB-6, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. The limits have identifiers, because `docs/upstream-reports.md` cites them:
 
-- NKB-1. A kernel with a `continue` in a `for` loop loads and never finishes, so the next read of a buffer blocks forever. The smallest known input is the function `f` below, called as `r[0] = f(x[0]);` from a kernel. The same loop with `if (i != 1) { s = s * x; }` runs.
+- NKB-1. A kernel with a `continue` in a `for` loop loads and never finishes, so the next read of a buffer blocks forever. The smallest known input is the function `f` below, called as `r[0] = f(x[0]);` from a kernel.
 
   ```slang
   float f(float x)
@@ -284,6 +284,8 @@ Five limits of the validated path are defects or look like them: NKB-1 and NKB-2
       return s;
   }
   ```
+
+  The same loop with `if (i != 1) { s = s * x; }` runs and gives the right value. When the loop also changes a sum outside the `if`, that form gives a wrong value through NKB-6. With `float s[1]`, the form `if (i != 1) { s[0] = s[0] * x; }` avoids both defects.
 
 - NKB-2. naga rejects most kernels that call `bwd_diff` on a function with a loop, with the text `Expression [31] can't be introduced - it's already in scope`, whose number varies. The SPIR-V of Slang 2026.17 passed, and that of Slang 2026.23.1 does not. Every rejected case that was tried again through the GLSL route gave the right values.
 - NKB-3. On Metal, a kernel reads wrong values, without an error, from an array of scalars in a constant buffer. naga 30.0.1 ignores the stride of an array when it writes Metal code (`src/back/msl/writer.rs`, line 4745, `stride: _`). The stride is 16 bytes in the SPIR-V, and Metal reads the array with a stride of 4, so every element after the first and every field after the array is misplaced.
@@ -322,7 +324,9 @@ Five limits of the validated path are defects or look like them: NKB-1 and NKB-2
   }
   ```
 
-  The direct SPIR-V of Slang turns `old` into a phi, and the SPIR-V reader of naga stores the next value in the `continuing` block of the loop. The HLSL and MSL writers print that block before the body, where the result of the atomic operation has no name yet. In naga 30.0.1, the code is in `src/back/hlsl/writer.rs`, lines 2610 to 2625 and 4649 to 4654, and in `src/back/msl/writer.rs`, lines 4100 to 4114 and 3031. naga 30.0.2 has the same code.
+  The direct SPIR-V of Slang turns `old` into a phi, and the SPIR-V reader of naga stores the next value in the `continuing` block of the loop. The HLSL and MSL writers print that block before the body, where the result of the atomic operation has no name yet. In naga 30.0.1, the code is in `src/back/hlsl/writer.rs`, lines 2610 to 2625 and 4649 to 4654, and in `src/back/msl/writer.rs`, lines 4100 to 4114 and 3031. naga 30.0.2 has the same code. NKB-6 has the same root cause. The result of an atomic operation cannot be printed a second time as an expression, so NKB-4 fails with an error where NKB-6 gives a wrong value.
+
+  naga 31.0.1 has the defect in HLSL only. Its MSL for a compare-exchange loop that carries the returned value is right, and DXC refuses its HLSL for the same loop. NKB-6 names the change.
 
   The defect was observed in CI on WARP and on hosted Metal with a compare-exchange loop. The kernel above reproduces it with the writers of naga 30.0.1 and DXC alone. Vulkan is not affected, the validator of naga accepts the module, and the WGSL that naga writes for it is right.
 
@@ -333,6 +337,53 @@ Five limits of the validated path are defects or look like them: NKB-1 and NKB-2
   Metal allows that call to fail although the values are equal. The returned value then equals the expected one, so a loop that ends when `seen == old` would end without its addition. The smallest known input is the function `accumulate` of Section 13.12.
 
   This concerns every accumulation by compare-exchange on the backend `wgpu` on macOS, including that of the generated kernels of `backward` (SLO-76). `slango` does not guard against it.
+
+- NKB-6. On D3D12 and on Metal, a plain variable that a loop carries into its next round can get a wrong value, without an error, when its new value is computed from something else that the loop changes. That is one of these:
+
+  - Another such variable, the loop counter included.
+  - An element of a buffer, a `groupshared` variable, or an element of a local array that the loop writes after it reads it.
+
+  naga computes the new value only at the start of the next round, when those may have changed already. Some loops of this kind come out right. In the smallest known input, naga writes the sum of `a[1]` to `a[4]` instead of `a[0]` to `a[3]`:
+
+  ```slang
+  StructuredBuffer<float> a;
+  RWStructuredBuffer<float> r;
+  [shader("compute")]
+  [numthreads(1, 1, 1)]
+  void main()
+  {
+      float s = 0;
+      for (int j = 0; j < 4; ++j) s += a[j];
+      r[0] = s;
+  }
+  ```
+
+  The direct SPIR-V of Slang turns `s` and `j` into phis. The SPIR-V reader of naga stores their next values in the `continuing` block of the loop, which is correct (`src/front/spv/function.rs`, lines 204 to 298).
+
+  The HLSL and MSL writers print that block before the body, where a value that the body computes has no name yet. They therefore print its expression again, and the shader evaluates it after an earlier store of the same block. Here, `a[j]` is read after `j` has its next value. In naga 30.0.1, the code is in `src/back/hlsl/writer.rs`, lines 2588 to 2633, and in `src/back/msl/writer.rs`, lines 4079 to 4118. naga 30.0.2 has the same code.
+
+  naga 31.0.1 has the defect in HLSL only, in `src/back/hlsl/writer.rs`, lines 2834 to 2879. Pull request 10459 of `gfx-rs/wgpu`, merged on 2026-10-27, changed the MSL writer and says that it fixes issue 4558 partially. wgpu 31.0.0 of 2026-12-04 takes naga 31.
+
+  The defect was observed in CI on WARP, in the first form of example 9 (Section 3.15). A test of 113 loops in the development container, at the default optimization level of Slang, which is the only one that `slango` uses, ran each loop in these ways:
+
+  - Natively on Vulkan on the NVIDIA adapter, where every loop was right.
+  - Through the HLSL of naga and DXC to SPIR-V on the same adapter, which is not a D3D12 device. With naga 30.0.1 and with naga 31.0.1, the same 26 loops gave the same wrong values. DXC refused the HLSL of three more loops, because of NKB-4, so these have no result.
+  - Through the MSL of naga, compiled with clang++ and a stand-in for the Metal library, on the CPU, for 106 of the 113 loops. naga 30.0.1 gave wrong values for 19 of them, and 13 gave no result. naga 31.0.1 was right for all 106. Nothing ran on Metal.
+
+  It affects every shader that takes the direct route on the backend `wgpu`: the kernels and the vertex and fragment entry points of a user, the kernels that `shader!` embeds, and the functions that `run` and `evaluate` call. Vulkan is not affected, and neither are the kernels of `backward`, whose GLSL route writes no phis, and the kernel of `Adam`. A scan of the 353 SPIR-V modules of the test suite that naga parses found no wrong value besides that of the example.
+
+  One form of the loop was right in every tested case. Every value that the loop carries sits in an array element that is assigned on its own, as in `t[0] += a[j];`, and the only plain variable that the loop carries is one counter that changes by a constant. The function `linear` of Section 13.12 has this form. Some loops that keep the sum in a plain variable were right as well, but the tests gave no rule that tells them from the wrong ones.
+
+  These forms gave wrong values:
+
+  - One sum in an array and a second in a plain variable.
+  - A counter in an array with the sum in a plain variable.
+  - Two counters where one adds the other.
+  - An assignment of the whole array, with a value from a buffer element that the loop then writes.
+  - A whole vector, as in `float4 t; t += a[j]`.
+  - `[ForceUnroll]` on an inner loop when the loop around it carries the same sum. The loop `for (i < 2) { [ForceUnroll] for (j < 4) t += a[i*4+j]; }` gave 11110000 instead of 11111111. Without a loop around it, the unrolled loop was right.
+
+  `slango` does not guard against the defect, and SOQ-19 asks how its kernels should avoid it.
 
 `double`, `int64_t`, and `half` load only on a device with the matching feature. naga otherwise names the missing capability, such as `Using 'f64' values requires the 'naga::valid::Capabilities::FLOAT64' flag`.
 
@@ -656,7 +707,7 @@ This confirms A-9 of the architecture design for generated kernels, their cache,
 
 These facts concern M17. They come from probes in the development container with Slang 2026.23.1 on the adapters and device types of Section 3.14. A fact marked "(run)" was executed, and one marked "(read)" was only read in a source.
 
-No probe ran on D3D12, on Windows, or on macOS, apart from compiles with DXC on Linux. Section 3.3 of `docs/design/slang-rhi.md` states the facts about slang-rhi, Vulkan, and CUDA that this section builds on.
+No probe ran on D3D12, on Windows, or on macOS, apart from compiles with DXC on Linux. One item below states what CI observed on WARP. Section 3.3 of `docs/design/slang-rhi.md` states the facts about slang-rhi, Vulkan, and CUDA that this section builds on.
 
 Adam and layers, with a network of the sizes 1, 16, 16, and 1, the activation `tanh`, 321 parameters, a batch of 256 points of sin(3x), and the rate 0.01:
 
@@ -666,7 +717,8 @@ Adam and layers, with a network of the sizes 1, 16, 16, and 1, the activation `t
 - The gradient differed by at most 9e-6 from central differences at six of the parameters (run).
 - A layer whose derivative is written by hand with `[BackwardDerivative]`, which reads its weights from a global buffer and adds its gradients to a global `RWStructuredBuffer<uint>`, works on every backend and device type of the probes, and naga accepts its direct SPIR-V on Vulkan (run). The loop of the probes carried `seen` into its next round, which fails on the backend `wgpu` on D3D12 and on Metal (NKB-4). The shader of Section 13.12 reads the old value again instead.
 - The program of Section 13.12, with that loop, lowered the mean loss from about 0.809 at the first step to between 1.5323e-5 and 1.5324e-5, the lowest of the last 10 of 500 steps, on both backends on the NVIDIA adapter and on lavapipe (run).
-- naga writes HLSL and MSL for the kernel of Adam and for the kernel of Section 13.12 with that loop, and DXC compiles the HLSL (run).
+- naga writes HLSL and MSL for the kernel of Adam and for the kernel of Section 13.12 with that loop, and DXC compiles the HLSL (run). That code compiles also where NKB-6 makes its values wrong.
+- In CI on WARP, a first form of the example, whose `linear` summed in a scalar, printed the first loss 7.1714854e-1 on the backend `wgpu` instead of 8.0919755e-1, because of NKB-6 (run). A model on the CPU that shifts the index of each inner sum by one gives 0.71714882. The same shader, taken through the HLSL of naga and DXC to SPIR-V, gives the same wrong loss on the NVIDIA adapter. On the backend `rhi`, the example was right on WARP in the same CI run. The form of Section 13.12, which sums in an array element, was then right on WARP on both backends (run).
 - The start of the parameters decides whether 500 steps are enough. A plain Rust program without Slang trained the network from 100 seeds for each of four starts (run). With weights and biases uniform within `1 / sqrt(inputs)` of 0, the median of the lowest loss of the last 10 steps was 2.6e-5 and the maximum 1.14e-4. With three variants of the Glorot initialization, 12 to 18 of the 100 seeds ended above 0.001.
 - A derivative that Slang generates for one structure of all parameters gives the same loss. naga rejects its direct SPIR-V (NKB-2), so on wgpu it runs on the GLSL route only (run).
 
@@ -1508,6 +1560,7 @@ The crate documentation states these differences, and this list is their one pla
 - A `continue` in a `for` loop never finishes on the backend `wgpu` and runs on the backend `rhi` (NKB-1 in Section 3.5).
 - On the backend `wgpu` on macOS, a kernel reads wrong values, without an error, from an array in a constant buffer whose elements are smaller than 16 bytes, and from the fields after it (NKB-3 in Section 3.5). `slango` does not guard against it.
 - On the backend `wgpu`, a loop that carries the result of an atomic operation into its next round fails to load on D3D12 and panics on Metal (NKB-4 in Section 3.5). The backend `rhi` runs it. On Metal, a compare-exchange loop could also lose an addition, which was read in the source of naga and not observed (NKB-5).
+- On the backend `wgpu` on D3D12 and on Metal, a plain variable that a loop carries into its next round can get a wrong value, without an error, when its new value is computed from something else that the loop changes, such as the loop counter (NKB-6 in Section 3.5). The backend `rhi` runs such a loop correctly.
 - Cooperative vectors work on the backend `rhi` on Vulkan only, on a device that offers them, and pointer parameters on that backend on every device type but D3D12. Elsewhere, the calls of Section 6.9 return `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that needs either, unless Slang refuses the code of the module first, which fails the load with `ErrorKind::Compile`. On D3D12, a pointer parameter counts also when the entry point declares it and does not use it, and a pipeline with a vertex, fragment, or ray tracing entry point that declares one fails with `ErrorKind::UnsupportedParameter`.
 - The layers of `slang.neural` need pointer parameters, and their backward pass fails to compile on the CPU device with `ErrorKind::Compile` (KB-11 of `docs/design/slang-compiler.md`).
 
@@ -1586,15 +1639,18 @@ This is the owner's decision 2 (Section 4.10). The backend `rhi` keeps the direc
 
 The mode of the call alone decides. A primal call of a function that itself calls `bwd_diff` or `fwd_diff` takes the direct route, as does a kernel of the user that does so, and naga can reject both (NKB-2).
 
+The direct route also exposes every kernel other than those of `backward` to NKB-1, NKB-4, and NKB-6. SOQ-19 asks whether they should take the GLSL route as well, or whether `slango` should rewrite their SPIR-V.
+
 The GLSL route needs slang-glslang, which the Vulkan SDK ships as a library beside Slang and which the feature `vendored` links with its loader. The route works in both builds, and naga accepts its SPIR-V on Vulkan, on WARP, and on hosted Metal (Section 3.14).
 
 SLO-78. The crate-level documentation of `slango` MUST have a section on functions and gradients that states the failures that give no error or a surprising one, because a program cannot find their cause from a message:
 
-- A `continue` in a `for` loop hangs on the backend `wgpu`. The section shows the rewritten condition of NKB-1, which runs.
+- A `continue` in a `for` loop hangs on the backend `wgpu`. The section shows the form of NKB-1 with the opposite condition and an array element, which avoids NKB-6 as well.
 - A loop that runs longer than its `[MaxIters]` bound, and a `return` inside a `while`, give a wrong gradient.
 - naga can reject a kernel that calls `bwd_diff` itself on the backend `wgpu`.
 - A module with a global `uniform` fails on D3D12 (Section 6.5).
 - On the backend `wgpu` on macOS, a constant buffer with an array of elements smaller than 16 bytes reads wrong values (NKB-3).
+- On the backend `wgpu` on D3D12 and on Metal, a plain variable that a loop computes from something else that the loop changes can get a wrong value (NKB-6). The section "Choosing a backend" MUST hold this warning, because it concerns every entry point and not only functions, and the section on functions links it. The warning names the condition, the platforms, that no error appears, and the one form of the loop that was right in every test.
 
 ### 6.9. Training on Each Backend
 
@@ -3538,7 +3594,7 @@ The `ffi` tests of the module `function::generate` compile the generated text, o
 
 The tests for PTX, host-callable code, and DXIL print a line and return when Slang finds no downstream compiler for the target. In a build with `vendored`, the test for host-callable code does not skip, because that build needs a C++ compiler anyway.
 
-No test covers NKB-1 to NKB-5, KB-9, or a loop that passes its `[MaxIters]` bound. The last is behaviour of Slang, and the others are defects of other projects (Hard Rule 14 of `AGENTS.md`).
+No test covers NKB-1 to NKB-6, KB-9, or a loop that passes its `[MaxIters]` bound. The last is behaviour of Slang, and the others are defects of other projects (Hard Rule 14 of `AGENTS.md`).
 
 The integration tests of `compute-kernel` run on every backend that Sections 13.3 and 13.7 name for it.
 
@@ -3559,6 +3615,8 @@ The program prints the mean loss of the first step and of every 100th step, and 
 The last digits of the losses vary from run to run, because the order of the additions to a gradient does (Section 3.15). The program reads the losses back only in the steps that it prints or checks.
 
 A layer is a function of plain Slang with a derivative written by hand. It reads its weights from a global buffer and adds its gradients to another, which a function under `bwd_diff` can do without any support of `slango` beyond the setter of SLO-82. In the probes, this form loaded about 3 to 24 times faster than a derivative that Slang generates for a structure of all parameters, on a machine that carried other work, so the ratio is rough. naga accepts this form on Vulkan (Section 3.15), and the loop of `accumulate` below carries no result of an atomic operation into its next round, because of NKB-4 (Section 9.15). `slango` therefore has no library of layers.
+
+The function `linear` below adds into the array element `y.v[i]`, because a scalar sum that its inner loop carries beside the counter gives wrong values on the backend `wgpu` on D3D12 and on Metal (NKB-6).
 
 The shader `examples/shaders/fit-function.slang` holds the mode `plain`:
 
@@ -3599,9 +3657,8 @@ Vec<M> linear<int N, int M>(Vec<N> x, int offset)
     Vec<M> y;
     for (int i = 0; i < M; ++i)
     {
-        float sum = parameters[offset + M * N + i];
-        for (int j = 0; j < N; ++j) sum += parameters[offset + i * N + j] * x.v[j];
-        y.v[i] = sum;
+        y.v[i] = parameters[offset + M * N + i];
+        for (int j = 0; j < N; ++j) y.v[i] += parameters[offset + i * N + j] * x.v[j];
     }
     return y;
 }
@@ -3774,7 +3831,7 @@ An identifier is never reused.
 | SOA-14 | On a device of the backend `rhi` without `RayQuery`, the load of a kernel that uses a ray query reaches the check of Section 6.6 and fails with `ErrorKind::Unsupported`, unless Slang refuses its code first for a missing capability of the device session, which gives `ErrorKind::Compile`. Which of the two a device without the feature gives is not known, because both adapters of the development container and the adapters of CI offer it | Section 6.6 | A device without `RayQuery`, if one becomes available. The documentation of the load names both kinds until then |
 | SOA-16 | A box of a `Blas` with a coordinate that is not a number is valid use of Vulkan and of D3D12. A reviewer recalls that Vulkan treats a box whose `minX` is not a number as an inactive primitive, and no specification text was read for it. The check of SLO-48 therefore lets such a box pass and refuses only a `min` above its `max` | SLO-48 | A reading of the Vulkan specification and of the D3D12 ray tracing specification on inactive primitives, by the change that first needs it. A rule that such a box breaks valid use makes SLO-48 refuse it |
 | SOA-24 | naga accepts, through the GLSL route, the derivative kernels that a user writes beyond the cases of Section 3.14 | Section 6.8 | Not confirmable in general. A rejected kernel gives `UnsupportedShader` with the text of naga |
-| SOA-31 | The kernel of Adam, the setter `gradient`, and the layers of example 9 run on WARP through D3D12, on WARP through wgpu, and on hosted Metal. The probes and the example ran on Linux only, where naga writes HLSL and MSL for both kernels and DXC compiles the HLSL (Section 3.15) | Sections 9.14, 9.15, and 13.12 | The tests of Sections 13.12 and 13.13 in CI, by the first two code steps of M17 |
+| SOA-31 | The kernel of Adam, the setter `gradient`, and the layers of example 9 run on WARP through D3D12, on WARP through wgpu, and on hosted Metal. On WARP, the example of Section 13.12 was right through both in CI (Section 3.15). Hosted Metal has not run it, and that run decides the row | Sections 9.14, 9.15, and 13.12 | The tests of Sections 13.12 and 13.13 in CI, by the first two code steps of M17 |
 | SOA-33 | The load order of SLO-86, the embedded text first and the user's module second in one session, works through `slang-rhi` on Windows as on Linux, with a clone whose files keep LF line endings | SLO-85 and SLO-86 | The build with the feature `neural` in the CI job `vendored` on Windows, by the fifth code step of M17. D3D12 refuses the option, so only the CPU device shows it there |
 
 SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-19, SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, SOA-26, SOA-27, SOA-28, SOA-29, SOA-30, and SOA-32 are retired. Section 3.15 confirms SOA-28, SOA-29, SOA-30, and SOA-32. Section 3.14 confirms SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, and SOA-26. It corrects SOA-27, because the kind of a parent alone does not tell a member of an `extension` from a function of an included file, and Section 7.10 states the rule. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure, and a run on CUDA refuted SOA-19 (Section 3.13). Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
@@ -3817,6 +3874,7 @@ SOQ-5 to SOQ-8 come from the review of the public API before the first release (
 | SOQ-16 | Which parameter types of a function come after those of Section 7.10? The candidates are structures, a tensor passed whole, textures and buffers, and the element types `f16` and `f64`, which need device features. M17 needs none of them, because a layer reads its weights from a global buffer (Section 13.12) | The owner of the project, by a decision | Not assigned |
 | SOQ-17 | Should `Module::function` accept a generic function with its arguments written out, such as `lerp<float3>`, and choose among several functions of one name in the module by the types of the arguments, as SlangPy does? A wrapper function serves both today | The owner of the project, by a decision | Not assigned |
 | SOQ-18 | Should a program be able to read and restore the moments and the step count of an `Adam`, so that a training run can stop and resume exactly (Section 9.14)? Without it, a program saves the parameters only and starts the moments anew | The owner of the project, by a decision | Not assigned |
+| SOQ-19 | How should every kernel and every render entry point on the backend `wgpu` avoid NKB-6 of Section 3.5, which gives wrong values without an error? Three ways are open: Slang's GLSL route on every adapter, the GLSL route only on D3D12 and Metal, or a rewrite in `slango` that turns the phis of the SPIR-V into variables before it hands the module to wgpu. The GLSL route would also avoid NKB-1, NKB-2, and NKB-4, and it would change decision 2 of 2026-12-22, by which only the kernels of `backward` take that route (SLO-65). The cost of each way and its effect on the other kernels have to be measured first. A move to wgpu 31 is no fourth way, because naga 31.0.1 is right for MSL only. Slint 1.19.1, the latest, also offers wgpu 29 and 30 only, so `slang-slint` cannot follow yet | The owner of the project, by a decision | Not assigned |
 
 Of the questions of the architecture design that name this document, these sections answer or defer each:
 
@@ -3915,10 +3973,11 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | `backward` on a function without `[Differentiable]`, without a cotangent, with one that does not stretch to the call, without an input that has a gradient, or with `result` set, and `run` or `evaluate` with `cotangent` set | `InvalidArgument` (SLO-75) | Add the attribute, set or reshape the cotangent, attach the gradients, or leave out the setter that the call does not take |
 | A module with a differentiable function fails to load with E30510 | `Compile`, with Slang's text (Section 3.14) | Add `[MaxIters(n)]` or `[ForceUnroll]` to the loop |
 | A gradient is wrong although every call succeeds | Not reported. Slang ends a loop silently at its `[MaxIters]` bound, and KB-9 of `docs/design/slang-compiler.md` drops part of a derivative | Raise the bound, and replace a `return` inside a `while` by a flag |
-| A kernel with `continue` in a `for` never finishes on the backend `wgpu` | Not reported. The next read of a buffer blocks (NKB-1 in Section 3.5) | Put the rest of the loop body under the opposite condition |
+| A kernel with `continue` in a `for` never finishes on the backend `wgpu` | Not reported. The next read of a buffer blocks (NKB-1 in Section 3.5) | Put the rest of the loop body under the opposite condition, and keep each value that the loop carries in an array element, because of NKB-6 |
 | A kernel reads wrong values from an array in a constant buffer, or from the fields after it, on the backend `wgpu` on macOS | Not reported (NKB-3 in Section 3.5) | Make the elements four-component vectors, or move the array to a structured buffer |
 | A kernel with a loop that carries the result of an atomic operation into its next round, on the backend `wgpu` on D3D12 or on Metal | `UnsupportedShader` from the load on D3D12, with the text of DXC, and a panic of naga on Metal (NKB-4 in Section 3.5) | Read the old value again in each round with `InterlockedAdd(x, 0, old)` (Section 9.15) |
 | A gradient could lack an addition on the backend `wgpu` on macOS, which was read in the source of naga and not observed (NKB-5 in Section 3.5) | Not reported | None is known on that backend |
+| A plain variable that a loop computes from something else that the loop changes, such as a sum of `a[j]` over the counter `j`, gets a wrong value on the backend `wgpu` on D3D12 or on Metal | Not reported (NKB-6 in Section 3.5) | Keep every value that the loop carries in an array element that is assigned on its own, apart from one counter that changes by a constant |
 | `Adam::new` gets a tensor without a gradient, one that is not contiguous, or two that share elements | `InvalidArgument`, naming the tensor as `parameters[i]` (Section 9.14) | Attach a gradient, or train the whole tensor instead of its views |
 | A cooperative matrix, or a kernel that uses one, on the backend `wgpu` or on a device without the feature | `Unsupported` from `CooperativeMatrix::zeroed` and `Module::kernel`, or `Compile` from the load when Slang refuses the code first (Section 6.9) | Ask `Device::cooperative_vector_support` first, and use a plain layer without it |
 | A kernel multiplies with types that the device does not list, such as a matrix of `float` | `Unsupported` from `Module::kernel` (SLO-83) | Use `half` for the matrix and the vectors |

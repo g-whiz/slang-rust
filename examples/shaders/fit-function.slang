@@ -34,9 +34,8 @@ Vec<M> linear<int N, int M>(Vec<N> x, int offset)
     Vec<M> y;
     for (int i = 0; i < M; ++i)
     {
-        float sum = parameters[offset + M * N + i];
-        for (int j = 0; j < N; ++j) sum += parameters[offset + i * N + j] * x.v[j];
-        y.v[i] = sum;
+        y.v[i] = parameters[offset + M * N + i];
+        for (int j = 0; j < N; ++j) y.v[i] += parameters[offset + i * N + j] * x.v[j];
     }
     return y;
 }
