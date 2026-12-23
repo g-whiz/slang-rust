@@ -160,7 +160,10 @@ fn assert_a_typed_trace_equals_the_runtime_api(
             .iter()
             .zip(value)
             .all(|(actual, expected)| (actual - expected).abs() < 0.01);
-        assert!(near && output.id == id, "a ray wrote {output:?}, expected {value:?} and {id}");
+        assert!(
+            near && output.id == id,
+            "a ray wrote {output:?}, expected {value:?} and {id}"
+        );
     }
 
     let runtime = Buffer::<RayOutput>::zeroed(device, EXPECTED.len())?;
