@@ -379,18 +379,15 @@ impl CommandEncoder {
     ///
     /// The call copies `data` into memory of slang-rhi, so the program can
     /// change or free it as soon as the call returns. The buffer changes when
-    /// the queue runs the command buffer, in the order of the recorded
-    /// commands, so a dispatch that the encoder records after the upload reads
-    /// the new bytes. The bytes of the buffer outside the range stay as they
+    /// the queue runs the command buffer. A dispatch that the encoder records
+    /// after the upload reads the new bytes, and a dispatch that it recorded
+    /// before the upload reads the old ones. The section "Platform
+    /// support" states the order of two uploads with no other use of the buffer
+    /// between them. The bytes of the buffer outside the range stay as they
     /// are.
     ///
     /// The buffer needs the use [`BufferUsage::COPY_DESTINATION`] and
     /// [`MemoryType::DeviceLocal`] memory.
-    ///
-    /// On Vulkan, slang-rhi orders no two uploads into one buffer that follow
-    /// each other with no other use of the buffer between them. When their
-    /// ranges overlap, the bytes of the overlap are undefined. This method does
-    /// not refuse such an upload.
     ///
     /// # Examples
     ///
@@ -428,6 +425,13 @@ impl CommandEncoder {
     /// length of `data` is not a multiple of 4, or when the range ends past
     /// the end of the buffer. Returns the error that slang-rhi reports for the
     /// upload, such as when it has no memory for the copy of `data`.
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, slang-rhi orders no two uploads into one buffer that follow
+    /// each other with no other use of the buffer between them. When their
+    /// ranges overlap, the bytes of the overlap are undefined. This method does
+    /// not refuse such an upload.
     pub fn upload_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
         // SAFETY: the encoder is live while `self` lives and belongs to
         // `self.device`, no pass of it is open, because every pass ends before
@@ -1076,7 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_passes_its_buffer_offset_and_data_to_the_encoder_which_keeps_the_buffer() {
+    fn an_upload_passes_its_buffer_offset_and_data_to_the_encoder() {
         let log = Log::new();
         let encoder = FakeEncoder::create(&log, "encoder");
         let buffer = FakeBuffer::create(&log, "buffer");
@@ -1093,11 +1097,8 @@ mod tests {
         assert_eq!(
             log.events(),
             [
-                Event::add_ref("buffer", 2),
                 Event::upload_buffer("encoder", "buffer", 0, &[1; 16]),
-                Event::add_ref("buffer", 3),
                 Event::upload_buffer("encoder", "buffer", 4, &[1, 2, 3, 4, 5, 6, 7, 8]),
-                Event::add_ref("buffer", 4),
                 Event::upload_buffer("encoder", "buffer", 12, &[9; 4]),
             ]
         );
@@ -1106,7 +1107,6 @@ mod tests {
         unsafe { FakeBuffer::release_raw(buffer) };
         // SAFETY: as above.
         unsafe { FakeEncoder::release_raw(encoder) };
-        assert_eq!(log.events().last(), Some(&Event::freed("buffer")));
     }
 
     #[test]

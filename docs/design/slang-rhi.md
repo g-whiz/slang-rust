@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-22 |
+| Date | 2026-12-23 |
 | Applies to | `crates/slang-rhi` |
 
 ## Abstract
@@ -222,7 +222,7 @@ Under the Khronos validation layer with its synchronization validation, two buil
 
 This is the one list of the known defects of the recorded slang-rhi. It has the columns of Section 3.12 of the `slang-compiler` design and follows the rules stated there, and every path in the column "Source" is in the slang-rhi tree.
 
-The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The next defect takes RKB-18.
+The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The next defect takes RKB-21.
 
 The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` requires for Slang. The checks of RHI-8, RHI-11, and RHI-20 are not guards, because a safe interface checks the bounds of an index and the valid use of the graphics API whatever slang-rhi does (Section 9.1).
 
@@ -242,6 +242,7 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-14 | On Vulkan, the barrier that slang-rhi records before a build for its scratch buffer covers the shader stages and shader accesses only, so two builds in one command buffer that share a scratch buffer are not ordered. The smallest input is two calls of `CommandEncoder::build_acceleration_structure` in one encoder with the same scratch buffer, such as two builds of bottom-level structures of one triangle | `ICommandEncoder::buildAccelerationStructure`, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` for `vkCmdBuildAccelerationStructuresKHR` on the NVIDIA RTX 4070 Laptop GPU and on lavapipe on 2026-11-29. No wrong result was observed. The crate does not guard against it, and its documentation tells a program to give each build of one encoder its own scratch buffer | `requireBufferState(scratchBuffer, ResourceState::UnorderedAccess)` at `src/vulkan/vk-command.cpp:1267`, whose barrier takes its accesses and stages from `src/vulkan/vk-utils.cpp:382-383` and `:432-433` | Not reported |
 | RKB-15 | On the CUDA and CPU device types, a compute entry point named `main` cannot be found after compilation. Slang renames it, and slang-rhi looks it up under its original name. The smallest known input is any compute entry point named `main`, such as one with `[shader("compute")]` and `[numthreads(4, 1, 1)]` that writes a `RWStructuredBuffer<float>` | `IDevice::createComputePipeline`, through `Device::create_compute_pipeline`, on a device of the type `Cuda` or `Cpu` | Slang reports `warning[E40100]: entry point 'main' has been renamed to 'main_0'`. On CUDA, `cuModuleGetFunction` returns `CUDA_ERROR_NOT_FOUND`, and on the CPU the lookup of the symbol returns null, so the creation fails and the crate reports the kind `Compile`. Observed on the NVIDIA RTX 4070 Laptop GPU and on the CPU of the development container. The same entry point works on Vulkan and D3D12 | The name that slang-rhi keeps at `src/shader.cpp:161`, the lookups by that name at `src/cuda/cuda-pipeline.cpp:85` and `src/cpu/cpu-pipeline.cpp:44`, and the renaming in `source/slang/emission/slang-emit-c-like.cpp:1130` of Slang, read | Not reported |
 | RKB-17 | The CPU backend sets only the largest counts of thread groups of a dispatch in `DeviceLimits` and reports every other field as 0, among them the size of a thread group, the number of threads of a group, the size of a buffer, the dimensions of textures, and the vertex streams. The smallest input is any device of the type `Cpu` | `IDevice::getInfo`, which `Device::new` reads for `DeviceInfo` (RHI-29) | Every limit of `DeviceInfo` other than the largest counts of thread groups, which are 4294967295 along each axis, is 0 on the CPU, by a reading. A check that took 0 as a limit would refuse every kernel, with "the thread group of the kernel has 4 threads along the axis x, more than the 0 that the device allows". The crate reads a limit of 0 as one that the device does not report (RHI-45), which keeps the checks on the devices that report their limits and is not a guard against this defect | `src/cpu/cpu-device.cpp:35-38`, read | Not reported |
+| RKB-20 | On Vulkan, slang-rhi records no barrier between two consecutive uploads of one command encoder into one buffer, so uploads whose ranges overlap are not ordered. The smallest input is two calls of `CommandEncoder::upload_buffer` in one encoder with overlapping ranges of one buffer and no other use of the buffer between them | `ICommandEncoder::uploadBufferData`, through `CommandEncoder::upload_buffer`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` for `vkCmdCopyBuffer` on the NVIDIA adapter and on lavapipe. The probe read the expected bytes on both. The crate does not guard against it, and the documentation of `upload_buffer` states the limit | `StateTracking::setBufferState` at `src/state-tracking.h:53`, which adds a barrier only when the state of the buffer changes or is `UnorderedAccess`, while each upload requires the state `CopyDestination` (`src/vulkan/vk-command.cpp:244`) | Not reported |
 
 ### 3.2. Facts for the CUDA and CPU Device Types
 
@@ -607,6 +608,8 @@ The checks of this kind are the usage checks of RHI-8 and RHI-11, the size 0 of 
 
 The ray tracing of M14 adds the checks of Section 11.5: the features of a device (RHI-31), the sizes, usages, bounds, kinds, and shapes of a build and the built state of what it reads (RHI-32, RHI-33), the fields of an instance (RHI-34), the sizes of a copy (RHI-35), the binding of a top-level structure (RHI-36), the hit groups and sizes of a ray tracing pipeline (RHI-38), the names of a shader table (RHI-39), and the limits of a dispatch of rays (RHI-40). The indices of a build and a payload larger than its stated size are not checked (RHQ-21, Section 3). The recursion of a ray tracing pipeline is not checked either, which is the one departure from this rule that the owner chose (RHI-38).
 
+The upload of M16 adds the checks of RHI-49: the device, usage, and memory type of the buffer, data that is not empty, and the alignment and bounds of the range.
+
 Conditions that the crate does not check yet are RHQ-7, RHQ-8, and RHQ-12. The crate also does not refuse a buffer that a draw both reads as a vertex or index buffer and writes through a read-write parameter, whose contents that draw reads are undefined. The higher crate `slango` refuses that case itself (SLO-44 of `docs/design/slango.md`). The documentation of `set_buffer`, `set_vertex_buffers`, and `set_index_buffer` states this.
 
 ### 9.2. Invariants
@@ -617,7 +620,7 @@ These are the invariants on which the unsafe code of the crate relies, each with
 | --- | --- |
 | Every interface pointer that the crate dereferences points to a live object | The owning interface pointer (RHI-3) and the borrows of the unowned pointers (RHI-4) |
 | No pass encoder or root object is used after its owner ends or rebinds it | The mutable borrows of `ComputePass`, `RenderPass`, and `ShaderObject`, and the closures of RHI-9 and RHI-27 |
-| Every pointer and length passed to slang-rhi is in bounds | RHI-8, RHI-11, RHI-23, and RHI-28 |
+| Every pointer and length passed to slang-rhi is in bounds | RHI-8, RHI-11, RHI-23, RHI-28, and RHI-49 |
 | Every object that a `Binding` names lives through the call | The borrow of the `Buffer`, `Texture`, or `Sampler` in `set_buffer`, `set_texture`, or `set_sampler`, and the default view that each `Texture` holds |
 | Every vertex buffer, index buffer, and pipeline of a draw lives until slang-rhi retains it in `setRenderState` | The references that `RenderPass` holds (RHI-27) |
 | No pass samples a texture that it draws into | The record of the textures of a pass (RHI-27) |
@@ -639,15 +642,18 @@ The crate has unit tests in its modules and one integration-test binary, `tests/
 
 ### 10.2. The Fake for Miri
 
-RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, and RHI-23 to RHI-28, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`.
+RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, and RHI-49, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the ten interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`.
 
-TEST-7 of the coding standard asks for a fake of the interfaces, and the fake of `slang-compiler` is the model (SLC-25 of the `slang-compiler` design). The fake covers the interfaces whose counting and borrowing the unsafe code relies on. Its queue records the command buffers of each submission and holds a reference to each until it is freed, as slang-rhi does. Its shader object answers `getObject` from a list of objects keyed by binding range and array index, holds a reference to each, and writes null with `SLANG_OK` for a missing entry, as slang-rhi does. Its render pass records the binds, the render states, and the draws, shares its log with its root objects, and creates a new root object on each `bindPipeline`, as slang-rhi does (Section 3), so a unit test checks that a texture bound on a root object stays in the record of the pass after a rebind and that a draw then refuses it as a target. Its render pipeline exists because a bind holds an owned pipeline. A fake of `IDevice`, `IRHI`, and `ICommandEncoder` would need a function for each of their many slots and would test only that the crate passes descriptors, which the `gpu` tests do on a real device. The bounds checks are pure functions over the numbers that the reflection calls return, so they run under Miri without the reflection of Slang (UNS-2).
+TEST-7 of the coding standard asks for a fake of the interfaces, and the fake of `slang-compiler` is the model (SLC-25 of the `slang-compiler` design). The fake covers the interfaces whose counting and borrowing the unsafe code relies on. Its queue records the command buffers of each submission and holds a reference to each until it is freed, as slang-rhi does. Its shader object answers `getObject` from a list of objects keyed by binding range and array index, holds a reference to each, and writes null with `SLANG_OK` for a missing entry, as slang-rhi does. Its render pass records the binds, the render states, and the draws, shares its log with its root objects, and creates a new root object on each `bindPipeline`, as slang-rhi does (Section 3), so a unit test checks that a texture bound on a root object stays in the record of the pass after a rebind and that a draw then refuses it as a target. Its render pipeline exists because a bind holds an owned pipeline.
+
+The command encoder of the fake records uploads only and aborts the process on any other call. With it, a unit test shows that a refused upload reaches no native call, and that the offset and the bytes of an accepted one reach slang-rhi unchanged.
+A fake of `IDevice` and `IRHI` would need a function for each of their many slots and would test only that the crate passes descriptors, which the `gpu` tests do on a real device. The bounds checks are pure functions over the numbers that the reflection calls return, so they run under Miri without the reflection of Slang (UNS-2).
 
 The `Clone` of the handle types of Section 6.4 is tested at `Owned`, which each derived `Clone` calls. A unit test clones an `Owned` of the fakes of `IBuffer`, `ICommandQueue`, `IRenderPipeline`, and `IAccelerationStructure`, and checks that the clone adds a reference, that dropping the original releases one, and that the object is freed only when the clone drops. The handle types themselves hold a `Device`, which no fake provides, so two `gpu` tests of Section 10.3 cover their clones on a real device.
 
 ### 10.3. GPU Tests
 
-The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skip is that of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41). The module holds 82 tests, 21 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 6 in `gpu/compile_session.rs`, 13 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, and 2 in `gpu/ray_tracing/portable.rs`. The 19 of ray tracing and its pipelines cover the cases of Section 11.5.2, and the 2 of the portable program those of Section 11.6.6. The other 61 cover:
+The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skip is that of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41). Without the tests of the CUDA and CPU devices, the module holds 87 tests, 21 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 6 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 13 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, and 2 in `gpu/ray_tracing/portable.rs`. The 19 of ray tracing and its pipelines cover the cases of Section 11.5.2, the 2 of the portable program those of Section 11.6.6, and those of `gpu/upload.rs` the cases of Section 11.7. The other 61 cover:
 
 - `adapters` for the device type of the platform returns at least one adapter, and a device opens on each. An adapter of another device type than the options is refused.
 - A device of the type `Default` opens on the graphics API of the platform.
@@ -709,6 +715,7 @@ These are not verified:
 - A device whose Vulkan driver lacks `nullDescriptor` (RHQ-7).
 - What slang-rhi and a driver do with a buffer larger than the device allows (RHQ-8).
 - Arrays of `ParameterBlock` parameters.
+- Two consecutive uploads of one encoder into overlapping ranges, which no test records (RKB-20).
 - The path of a failed rebind, after which slang-rhi returns no root object, which was read in the source and not run.
 - A message of the debug callback from a thread of the driver.
 - That the SPIR-V that the device runs is optimized, beyond the absence of a message about `spirv-opt`.
@@ -1080,9 +1087,9 @@ The bounds of 32 bytes of hit attributes of RHI-38 and of 2^26 rays of RHI-40 co
 
 The unit tests cover the reading of a limit of 0 of RHI-45 for each check, the refusals of RHI-46 for each device type, the targets of RHI-43, and the entry of RHI-44 with its refusals and the same entry in the options of a compile session (RHI-43). They also cover the OptiX record of RHI-47 with its size, its alignment, the offset of each field, and the bytes of a record with distinct values in each field, the stride that a build of instances passes for each layout of records, and the wait of RHI-47 before the handles are read, which runs for the layout of OptiX only and whose error stops the call. They run under Miri, as those of RHI-11 do, with the features of TOOL-60 of `docs/design/tooling.md`, so that the code that only `optix` compiles runs there as well.
 
-The `gpu` tests of the CPU device sit in the module `gpu/cpu.rs` of the binary `tests/rhi/`, which compiles with the feature `cpu` only. A CPU device needs no hardware, so these tests follow ARCH-23 and fail when no adapter of the type is found or the device does not open, and they run in CI on Linux and Windows. They cover the compute path with a global uniform, a constant buffer, a parameter block, and nested objects, a dispatch that the limits of 0 do not refuse, the session of RHI-43 with its layouts and its macro, the features of RHI-31 reported as false, and the refusals of RHI-46, among them those of the calls of RHI-31 through those features.
+The `gpu` tests of the CPU device sit in the module `gpu/cpu.rs` of the binary `tests/rhi/`, which compiles with the feature `cpu` only. A CPU device needs no hardware, so these tests follow ARCH-23 and fail when no adapter of the type is found or the device does not open, and they run in CI on Linux and Windows. They cover the compute path with a global uniform, a constant buffer, a parameter block, and nested objects, a dispatch that the limits of 0 do not refuse, the session of RHI-43 with its layouts and its macro, the features of RHI-31 reported as false, the uploads of Section 11.7, and the refusals of RHI-46, among them those of the calls of RHI-31 through those features.
 
-The `gpu` tests of the CUDA device sit in the module `gpu/cuda.rs`, which compiles with the feature `cuda`, with those of OptiX in its submodule `gpu/cuda/optix.rs`, which compiles with `optix`. They cover the compute path with a constant buffer and a `uniform` parameter of the entry point, the session of RHI-43 with its layouts, code, and macro, the limits of the device with the checks of a thread group and of a dispatch against them, the three features of RHI-31, which are false without `optix`, a texture that a compute kernel samples and `read_texture` reads back, and the refusals of RHI-46. In `gpu/cuda/optix.rs`, a device with the option of RHI-44 and its compile session give the same layouts and code, and the device reports acceleration structures and ray tracing and no ray queries.
+The `gpu` tests of the CUDA device sit in the module `gpu/cuda.rs`, which compiles with the feature `cuda`, with those of OptiX in its submodule `gpu/cuda/optix.rs`, which compiles with `optix`. They cover the compute path with a constant buffer and a `uniform` parameter of the entry point, the session of RHI-43 with its layouts, code, and macro, the limits of the device with the checks of a thread group and of a dispatch against them, the three features of RHI-31, which are false without `optix`, a texture that a compute kernel samples and `read_texture` reads back, the uploads of Section 11.7, and the refusals of RHI-46. In `gpu/cuda/optix.rs`, a device with the option of RHI-44 and its compile session give the same layouts and code, and the device reports acceleration structures and ray tracing and no ray queries.
 
 The tests of ray tracing on OptiX run a portable program, which the submodule `gpu/ray_tracing/portable.rs` holds together with two tests that run it on Vulkan and D3D12 through the helper of RHI-41. The program names no entry point `main` and has no callable entry point, and its intersection entry point calls `ReportHitOptix` with eight integer attributes, 32 bytes. It takes the mask and the ray flags of its rays from two global `uniform` values. Its ray generation entry point writes the hit or miss of each ray, the facing that `HitKind()` reports, and whether an any-hit entry point ran, and two miss entry points write their own values. The functions of the module return the results of two scenes, and each test, on any device, asserts the same values:
 
@@ -1099,17 +1106,29 @@ The hosted runners of CI have no NVIDIA adapter, so their list of CUDA adapters 
 
 `slango` writes into the storage of a tensor that already exists (SLO-79 of `docs/design/slango.md`), while `create_buffer` takes data only when it creates a buffer.
 
-RHI-49. `CommandEncoder::upload_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8])` MUST record a copy of `data` into the buffer through `ICommandEncoder::uploadBufferData`. It MUST fail with `ErrorKind::InvalidArgument` before the native call in these cases, because slang-rhi checks them only with its debug device on (RHI-20):
+RHI-49. `CommandEncoder::upload_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()>` MUST record a copy of `data` into the buffer through `ICommandEncoder::uploadBufferData`. It MUST fail with `ErrorKind::InvalidArgument` before the native call in these cases, because slang-rhi checks them only with its debug device on (RHI-20):
 
 - The buffer belongs to another device, or lacks the usage `COPY_DESTINATION`.
-- The range is empty, or it exceeds the buffer, computed with checked arithmetic.
+- The memory type of the buffer is not `DeviceLocal`.
+- `data` is empty.
+- The range exceeds the buffer, computed with checked arithmetic.
 - The offset or the length is not a multiple of 4, which slang-rhi requires of the offsets of a buffer copy.
 
-slang-rhi copies the data into its staging memory during the call and keeps that memory until the commands have run (`src/command-buffer.cpp`, read), so the borrow of `data` ends with the call. The encoder keeps a reference to the buffer until the submission. The copy runs in the order of the recorded commands on every device type.
+D3D12 allows no copy into `Upload` memory. slang-rhi records no barrier for a buffer in `Upload` or `ReadBack` memory (`src/state-tracking.h:47`, read), so a later command would race with the copy. The crate refuses both memory types on every device type, so that a program behaves the same on each.
+
+slang-rhi copies the data into its staging memory during the call and keeps that memory until the commands have run (`src/command-buffer.cpp:684-702`, read), so the borrow of `data` ends with the call. Its command list keeps a reference to the destination buffer until the submitted command buffer has run (`src/command-list.cpp:25-28`, read). The crate therefore keeps none, and a program can drop the buffer before the submission.
+
+The copy runs in the order of the recorded commands on every device type, with one exception. On Vulkan, two consecutive uploads into one buffer with no other use of it between them are not ordered, so the bytes where their ranges overlap are undefined (RKB-20). The crate does not refuse such an upload, as Hard Rule 14 of `AGENTS.md` requires, and its documentation states the limit.
 
 `ICommandEncoder::clearBuffer` would set a range to zero without staging memory. It takes its range by value, so it needs a generated wrapper function (Section 6.5 of `docs/design/slang-rhi-sys.md`), and `upload_buffer` serves every value, so the crate leaves it out.
 
-Unit tests cover each refusal against the fake, and `gpu` tests upload into a part of a buffer and read the whole buffer back on every device type.
+Unit tests cover each refusal, an accepted upload, and an error of slang-rhi against the fake of `ICommandEncoder` (Section 10.2). The `gpu` tests sit in the module `gpu/upload.rs`, and the tests of the CPU and CUDA devices call its functions for these three cases, which therefore run on every device type:
+
+- An upload into a part of a buffer leaves the other bytes unchanged, and a change of `data` after the call does not reach the buffer.
+- Two uploads and the dispatches around them in one encoder apply in their order.
+- An upload reaches a later dispatch after the program drops the buffer before the submission.
+
+On Vulkan and D3D12, the tests also check that an encoder keeps working after it refuses an empty upload, and that a buffer of another device, without `COPY_DESTINATION`, or in `ReadBack` memory is refused.
 
 ## 12. Crate Documentation
 
@@ -1120,6 +1139,8 @@ From the rendering phase, the crate-level documentation also states the path of 
 From M14, the crate-level documentation also states the path of a ray query and of a dispatch of rays, the three features of RHI-31 and the kind `Unsupported`, that a structure counts as built only once a submitted command buffer has built it, that a top-level structure keeps the bottom-level structures of its last build alive (RHI-37), and the limits that it does not check: the indices of a build (RHQ-21), a payload larger than the stated size, and a recursion above the limit of the device (RHI-38).
 
 From M15, the crate-level documentation also states for the CUDA and CPU device types the run-time needs of Section 11.6.2, the option of RHI-44 with the fallbacks of Slang that it does not rely on, the reading of a limit of 0 (RHI-45), the calls that each type refuses (RHI-46), the wait of RHI-47, and the differences of Section 11.6.5 with RKB-15. It states, with a link to the crate documentation of `slang-rhi-sys`, that the feature `optix` links code under the NVIDIA SDK licence into the program (RSYS-22 of the sys design).
+
+From M16, the crate-level documentation also states the limit on overlapping uploads on Vulkan (RKB-20).
 
 ## 13. Security Considerations
 
@@ -1189,6 +1210,7 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | A buffer of size 0, without a usage, or with an unknown usage | `ErrorKind::InvalidArgument` from `create_buffer` | Give a size and the usage flags of each use |
 | `UNORDERED_ACCESS` in `Upload` or `ReadBack` memory, or initial data for `ReadBack` memory | `ErrorKind::InvalidArgument` from `create_buffer` | Use `DeviceLocal` memory for a buffer that a shader writes, and `Upload` or `DeviceLocal` memory for initial data |
 | A read of a buffer without `COPY_SOURCE` | `ErrorKind::InvalidArgument` from `read_buffer` | Create the buffer with `COPY_SOURCE` |
+| An upload into a buffer of another device, without `COPY_DESTINATION`, or outside `DeviceLocal` memory, or of empty data, or of a range that is not aligned to 4 bytes or exceeds the buffer | `ErrorKind::InvalidArgument` from `upload_buffer` (RHI-49) | Create the buffer on the device in `DeviceLocal` memory with `COPY_DESTINATION`, and upload a range of whole 4-byte units inside it |
 | A buffer without the usage that its range needs, a typed buffer range, a parameter without a binding range, or a structure of several resources | `ErrorKind::InvalidArgument` from `set_buffer` | Add `UNORDERED_ACCESS` or `SHADER_RESOURCE`, declare a structured or raw buffer, use the offset of a buffer parameter, or declare each resource as a parameter of its own or inside a `ConstantBuffer` or `ParameterBlock` |
 | A parameter that is not a `ConstantBuffer`, `cbuffer`, or `ParameterBlock`, an array index past its range, or a structure of several resources | `ErrorKind::InvalidArgument` from `object` | Use the offset of a constant buffer or parameter block within its array |
 | A device that is neither Vulkan nor D3D12 of shader model 6.0 or later | `ErrorKind::Unsupported` from `create_slang_session` | Use the device session through `Device::slang_session` |
@@ -1316,7 +1338,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-13 | 7 | Types that hold native objects are neither `Send` nor `Sync`, and value types are both, with assertion tests. |
 | RHI-14 | 7 | Every call through `IRHI` holds one crate-private lock, taken after the per-thread guard, and the crate never destroys the instance. |
 | RHI-15 | 8.1 | Every native call runs in the per-thread guard, the Slang call guard of `slang-compiler`, and the crate's abort guard, innermost. |
-| RHI-16 | 10.2 | Miri tests the counting, the pass closures, the guards, the checks, `Binding`, `submit`, and the result mapping against a fake of nine interfaces. |
+| RHI-16 | 10.2 | Miri tests the counting, the pass closures, the guards, the checks, `Binding`, `submit`, and the result mapping against a fake of ten interfaces. |
 | RHI-17 | 12 | The crate documentation states the path, the build, the platforms, the threading, the leaked callback, the aborts, and the features. |
 | RHI-18 | 8.2 | A per-thread mark makes a reentrant call into slang-rhi panic before it starts. |
 | RHI-19 | 8.3 | A per-thread collector returns the messages of Slang with the call of the same thread that caused them. |
@@ -1349,4 +1371,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-46 | 11.6.4 | Rendering on CUDA and the CPU, textures and samplers on the CPU, and ray tracing on the CPU or on CUDA without `optix` fail with `Unsupported` before any native call. |
 | RHI-47 | 11.6.5 | On CUDA, an instance buffer holds records of 80 bytes in the layout of OptiX, and its creation waits for the queue before it reads the handles. A handle of 0 fails on every device type. |
 | RHI-48 | 11.6.6 | Each `gpu` test of the CUDA device takes its device through one helper that skips without a CUDA adapter under ARCH-39 unless `SLANG_RUST_REQUIRE_CUDA` is `1`, and a test of OptiX takes the headers from `SLANG_RUST_OPTIX_INCLUDE_DIR`. |
-| RHI-49 | 11.7 | `CommandEncoder::upload_buffer` copies bytes into a range of an existing buffer, after checks of its device, usage, range, and alignment. |
+| RHI-49 | 11.7 | `CommandEncoder::upload_buffer` copies bytes into a range of an existing buffer, after checks of its device, usage, memory type, range, and alignment, and refuses empty data. |

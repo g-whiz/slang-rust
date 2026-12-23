@@ -937,23 +937,10 @@ impl FakeCommandBuffer {
     }
 }
 
-/// The state of a fake command encoder: the buffers that its uploads name,
-/// each with a reference that the encoder owns, as slang-rhi keeps one until
-/// the command buffer has run, and whether an upload fails.
+/// The state of a fake command encoder: whether an upload fails.
 #[derive(Default)]
 struct EncoderState {
-    held: RefCell<Vec<NonNull<IBuffer>>>,
     fail_uploads: Cell<bool>,
-}
-
-impl Drop for EncoderState {
-    fn drop(&mut self) {
-        for buffer in self.held.take() {
-            // SAFETY: the encoder owns one reference to each buffer that an
-            // upload named, and releases it once, here.
-            unsafe { IBuffer::release(buffer.as_ptr()) };
-        }
-    }
 }
 
 /// A fake `ICommandEncoder`, which records uploads only.
@@ -1014,18 +1001,11 @@ unsafe extern "system" fn encoder_upload_buffer_data(
             .push(Event::call(object.header.name, "uploadBufferData"));
         return SlangResult::SLANG_E_OUT_OF_MEMORY;
     }
-    let Some(destination) = NonNull::new(destination) else {
-        return SlangResult::SLANG_E_INVALID_ARG;
-    };
-    // SAFETY: the crate passes a live fake buffer, and the reference that this
-    // adds is the one that the encoder holds, as slang-rhi does.
-    unsafe { IBuffer::addRef(destination.as_ptr()) };
-    object.state.held.borrow_mut().push(destination);
     // SAFETY: the crate passes `size` readable bytes at `data`, as the
     // contract of `uploadBufferData` requires.
     let data = unsafe { slice::from_raw_parts(data.cast::<u8>(), size) };
-    // SAFETY: the buffer is a live fake object.
-    let buffer = unsafe { header(destination.as_ptr()) };
+    // SAFETY: the crate passes a live fake buffer.
+    let buffer = unsafe { header(destination) };
     object.header.log.push(Event::upload_buffer(
         object.header.name,
         buffer.name,

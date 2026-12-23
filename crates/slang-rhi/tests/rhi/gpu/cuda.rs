@@ -225,25 +225,13 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
 }
 
 #[test]
-fn uploads_into_a_buffer_apply_in_order_on_cuda_and_an_empty_one_is_refused() {
-    let Some((device, messages)) = cuda_device(
-        "gpu::cuda::uploads_into_a_buffer_apply_in_order_on_cuda_and_an_empty_one_is_refused",
-    ) else {
+fn uploads_into_a_buffer_apply_in_order_on_cuda() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::uploads_into_a_buffer_apply_in_order_on_cuda")
+    else {
         return;
     };
-    assert_eq!(
-        upload::upload_at_an_offset(&device),
-        [1.0, 2.0, 20.0, 30.0, 5.0, 6.0]
-    );
-    assert_eq!(
-        upload::upload_before_a_dispatch(&device),
-        [2.0, 4.0, 6.0, 8.0]
-    );
-    assert_eq!(
-        upload::two_uploads_around_a_dispatch(&device),
-        [4.0, 20.0, 40.0, 16.0]
-    );
-    assert_eq!(upload::upload_after_an_empty_one(&device), [1.0, 7.0]);
+    upload::check_uploads(&device);
     assert_eq!(messages.errors(), []);
 }
 
