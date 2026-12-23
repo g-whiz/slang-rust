@@ -516,22 +516,21 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
 "#;
     let pipeline = pipeline_entry(device, "increment", INCREMENT, "computeMain");
     let values = float_buffer(device, &[4.0]);
-    let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-    encoder
-        .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            set_buffer(&mut root, "values", &values)?;
-            drop(root);
-            for groups in [[0, 1, 1], [1, 0, 1], [1, 1, 0], [1, 1, 1]] {
-                pass.dispatch(groups)?;
-            }
-            Ok(())
-        })
-        .expect("the pass records");
-    queue
-        .submit([encoder.finish().expect("the encoder finishes")])
-        .expect("the queue receives the work");
-    queue.wait_on_host().expect("the queue finishes the work");
+    submit(
+        &device.queue().expect("the device has a queue"),
+        |encoder| {
+            encoder
+                .compute_pass(|pass| {
+                    let mut root = pass.bind_pipeline(&pipeline)?;
+                    set_buffer(&mut root, "values", &values)?;
+                    drop(root);
+                    for groups in [[0, 1, 1], [1, 0, 1], [1, 1, 0], [1, 1, 1]] {
+                        pass.dispatch(groups)?;
+                    }
+                    Ok(())
+                })
+                .expect("the pass records");
+        },
+    );
     assert_eq!(read(device, &values), [5.0]);
 }
