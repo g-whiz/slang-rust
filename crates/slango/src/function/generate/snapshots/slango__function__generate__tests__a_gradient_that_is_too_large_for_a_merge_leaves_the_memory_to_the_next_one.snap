@@ -71,17 +71,30 @@ void slango_merge_g1(uint slango_l)
     for (uint slango_k = 0; slango_k < slango_l; slango_k++)
         if (slango_at_g1[slango_k] == slango_at)
             return;
+    float slango_sum[12] = {};
+    for (uint slango_k = slango_l; slango_k < 64; slango_k++)
+    {
+        if (slango_at_g1[slango_k] == slango_at)
+        {
+            for (uint slango_k0 = 0; slango_k0 < 2; slango_k0++)
+            {
+                for (uint slango_k1 = 0; slango_k1 < 2; slango_k1++)
+                {
+                    for (uint slango_k2 = 0; slango_k2 < 3; slango_k2++)
+                    {
+                        slango_sum[(slango_k0 * 2 + slango_k1) * 3 + slango_k2] += slango_sum_g1[slango_k][(slango_k0 * 2 + slango_k1) * 3 + slango_k2];
+                    }
+                }
+            }
+        }
+    }
     for (uint slango_k0 = 0; slango_k0 < 2; slango_k0++)
     {
         for (uint slango_k1 = 0; slango_k1 < 2; slango_k1++)
         {
             for (uint slango_k2 = 0; slango_k2 < 3; slango_k2++)
             {
-                float slango_sum = 0;
-                for (uint slango_k = slango_l; slango_k < 64; slango_k++)
-                    if (slango_at_g1[slango_k] == slango_at)
-                        slango_sum += slango_sum_g1[slango_k][(slango_k0 * 2 + slango_k1) * 3 + slango_k2];
-                slango_add_g1(slango_at + slango_k0 * slango_arguments.g1_stride1 + slango_k1 * slango_arguments.g1_stride2 + slango_k2 * slango_arguments.g1_stride3, slango_sum);
+                slango_add_g1(slango_at + slango_k0 * slango_arguments.g1_stride1 + slango_k1 * slango_arguments.g1_stride2 + slango_k2 * slango_arguments.g1_stride3, slango_sum[(slango_k0 * 2 + slango_k1) * 3 + slango_k2]);
             }
         }
     }
@@ -97,28 +110,28 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID, uint slango_l : SV_Group
     {
         uint slango_i0 = slango_rest;
 
-        uint slango_pa0 = slango_arguments.a0_offset;
+        uint slango_p0 = slango_arguments.a0_offset;
         uint slango_pg0 = slango_arguments.g0_offset;
         float slango_v0[64];
         for (uint slango_k0 = 0; slango_k0 < 64; slango_k0++)
         {
-            uint slango_ea0 = slango_pa0 + slango_k0 * slango_arguments.a0_stride0;
-            slango_v0[slango_k0] = slango_a0[slango_ea0];
+            uint slango_e0 = slango_p0 + slango_k0 * slango_arguments.a0_stride0;
+            slango_v0[slango_k0] = slango_a0[slango_e0];
         }
         float slango_z0[64] = {};
         var slango_d0 = diffPair(slango_v0, slango_z0);
 
-        uint slango_pa1 = slango_arguments.a1_offset + slango_i0 * slango_arguments.a1_stride0;
-        uint slango_wa1 = slango_arguments.a1_stride2;
-        uint slango_sa1 = slango_arguments.a1_stride3;
+        uint slango_p1 = slango_arguments.a1_offset + slango_i0 * slango_arguments.a1_stride0;
+        uint slango_w1 = slango_arguments.a1_stride2;
+        uint slango_s1 = slango_arguments.a1_stride3;
         uint slango_pg1 = slango_arguments.g1_offset + slango_i0 * slango_arguments.g1_stride0;
         uint slango_wg1 = slango_arguments.g1_stride2;
         uint slango_sg1 = slango_arguments.g1_stride3;
         float2x3 slango_v1[2];
         for (uint slango_k0 = 0; slango_k0 < 2; slango_k0++)
         {
-            uint slango_ea1 = slango_pa1 + slango_k0 * slango_arguments.a1_stride1;
-            slango_v1[slango_k0] = float2x3(slango_a1[slango_ea1], slango_a1[slango_ea1 + slango_sa1], slango_a1[slango_ea1 + 2 * slango_sa1], slango_a1[slango_ea1 + slango_wa1], slango_a1[slango_ea1 + slango_wa1 + slango_sa1], slango_a1[slango_ea1 + slango_wa1 + 2 * slango_sa1]);
+            uint slango_e1 = slango_p1 + slango_k0 * slango_arguments.a1_stride1;
+            slango_v1[slango_k0] = float2x3(slango_a1[slango_e1], slango_a1[slango_e1 + slango_s1], slango_a1[slango_e1 + 2 * slango_s1], slango_a1[slango_e1 + slango_w1], slango_a1[slango_e1 + slango_w1 + slango_s1], slango_a1[slango_e1 + slango_w1 + 2 * slango_s1]);
         }
         float2x3 slango_z1[2] = {};
         var slango_d1 = diffPair(slango_v1, slango_z1);
