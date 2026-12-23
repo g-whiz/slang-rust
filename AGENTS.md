@@ -1236,7 +1236,7 @@ The design of M17, neural primitives, exists since 2026-12-22, and the first two
 
 The first code step of M17, done on 2026-12-23 on the branch `feature/m17-adam`, added the optimizer `Adam` with `AdamOptions` and the setter `Call::gradient` to `slango`, on both backends and every device type (SLO-80 to SLO-82 of `docs/design/slango.md`, without cooperative vectors). SOA-31 of that design stays open until the tests of `Adam` and the example of the second step have passed in CI.
 
-The step recorded two defects of naga, NKB-4 and NKB-5 of Section 3.5 of that design, neither of which is reported upstream. In CI run 51298034254, NKB-4 made one test of `Call::gradient` fail on WARP and on hosted Metal, so the loop of that test and of the example of the setter now reads the old value again in each round. When this was written, the new form had not passed on WARP or Metal. NKB-5 was read in the source of naga and not observed.
+The step recorded two defects of naga, NKB-4 and NKB-5 of Section 3.5 of that design, neither of which is reported upstream. In CI run 51298034254, NKB-4 made one test of `Call::gradient` fail on WARP and on hosted Metal, so the loop of that test and of the example of the setter now reads the old value again in each round. In run 51308264299, the tests with the new form passed on both. NKB-5 was read in the source of naga and not observed.
 
 The second code step of M17, done on 2026-12-23 on the branch `feature/m17-example`, added the example `fit-function` with its mode `plain`, which trains a network of 321 parameters with `Adam` and checks its last losses (SLO-88 and Section 13.12 of `docs/design/slango.md`). The mode `cooperative` comes with the fourth step.
 
