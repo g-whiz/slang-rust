@@ -257,7 +257,7 @@ check-vendored:
     {{ vendored_environment }} cargo doc "${packages[@]}" --features "{{ vendored_features }}" --no-deps
     {{ vendored_environment }} cargo clippy -p slang-slint --features slang-slint/vendored
 
-# Run the tests of the packages of rhi_packages with the gpu profile, and their doctests, with the features of rhi_device_features, then the tests of slango with the features of rhi_device_features, which imply rhi, in place of wgpu, and its doctests, then the tests of the examples package with its features rhi and vendored, which run compute-kernel, typed-kernel, the code of slango-macros, and the scenes of both windowed examples on that backend, in target/vendored, without VULKAN_SDK and without a loader path, on Linux and on x86_64 Windows, where the crates build. Each command runs all its tests after a failure, so that it reports every failing test, and the recipe runs every command after a failing one and then fails, naming each failed command. On Windows, the tests compile shaders with dxcompiler.dll, which has to be on PATH. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes. A test of ray tracing on a device without the feature that it needs skips with one line that names the test, the feature, and the adapter, and fails instead when SLANG_RUST_REQUIRE_RAY_TRACING is 1, which the CI job vendored sets. A test of the CUDA device skips with one line when slang-rhi lists no CUDA adapter, and fails instead when SLANG_RUST_REQUIRE_CUDA is 1, which no recipe sets. The tests of OptiX read the directory of the OptiX headers from SLANG_RUST_OPTIX_INCLUDE_DIR, which the recipe sets, when it is unset, to the headers in the Slang clone of target/vendored
+# Run the tests of the packages of rhi_packages with the gpu profile, and their doctests, with the features of rhi_device_features, then the tests of slango with the features of rhi_device_features, which imply rhi, in place of wgpu, and its doctests, then the tests of the examples package with its features optix, which implies rhi, and vendored, which run compute-kernel, typed-kernel, path-tracer, the code of slango-macros, and the scenes of both windowed examples on that backend, in target/vendored, without VULKAN_SDK and without a loader path, on Linux and on x86_64 Windows, where the crates build. Each command runs all its tests after a failure, so that it reports every failing test, and the recipe runs every command after a failing one and then fails, naming each failed command. On Windows, the tests compile shaders with dxcompiler.dll, which has to be on PATH. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes. A test of ray tracing on a device without the feature that it needs skips with one line that names the test, the feature, and the adapter, and fails instead when SLANG_RUST_REQUIRE_RAY_TRACING is 1, which the CI job vendored sets. A test of the CUDA device skips with one line when slang-rhi lists no CUDA adapter, and fails instead when SLANG_RUST_REQUIRE_CUDA is 1, which no recipe sets. The tests of OptiX read the directory of the OptiX headers from SLANG_RUST_OPTIX_INCLUDE_DIR, which the recipe sets, when it is unset, to the headers in the Slang clone of target/vendored
 [group('rust')]
 test-rhi:
     #!/usr/bin/env bash
@@ -298,13 +298,13 @@ test-rhi:
     run test --doc "${packages[@]}" --features "${device_features}" --no-fail-fast
     run nextest run -p slango --no-default-features --features "{{ rhi_device_features }}" --profile gpu --no-tests=fail --no-fail-fast
     run test --doc -p slango --no-default-features --features "{{ rhi_device_features }}" --no-fail-fast
-    run nextest run -p slang-rust-examples --no-default-features --features rhi,vendored --profile gpu --no-tests=fail --no-fail-fast
+    run nextest run -p slang-rust-examples --no-default-features --features optix,vendored --profile gpu --no-tests=fail --no-fail-fast
     if ((${#failed[@]} > 0)); then
         printf 'test-rhi: this command failed: %s\n' "${failed[@]}" >&2
         exit 1
     fi
 
-# Run Clippy and build the API documentation of the packages of rhi_packages and of slango with its feature rhi in place of wgpu, run Clippy on the examples package with its features rhi and vendored, and then run Clippy and build the API documentation of the packages of rhi_packages and of slango once more with the features of rhi_device_features. It builds in target/vendored, without VULKAN_SDK and without a loader path, fails on any warning, and runs on Linux and on x86_64 Windows, where the crates build. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes
+# Run Clippy and build the API documentation of the packages of rhi_packages and of slango with its feature rhi in place of wgpu, run Clippy and build the documentation of the examples package with its features rhi and vendored, then run Clippy and build the API documentation of the packages of rhi_packages and of slango once more with the features of rhi_device_features, and then run Clippy on the examples package once more with its features optix and vendored. It builds in target/vendored, without VULKAN_SDK and without a loader path, fails on any warning, and runs on Linux and on x86_64 Windows, where the crates build. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes
 [group('checks')]
 check-rhi:
     #!/usr/bin/env bash
@@ -326,10 +326,12 @@ check-rhi:
     {{ vendored_environment }} cargo clippy -p slango --no-default-features --features rhi --all-targets
     {{ vendored_environment }} cargo doc -p slango --no-deps --no-default-features --features rhi
     {{ vendored_environment }} cargo clippy -p slang-rust-examples --no-default-features --features rhi,vendored --all-targets
+    {{ vendored_environment }} cargo doc -p slang-rust-examples --no-deps --no-default-features --features rhi,vendored
     {{ vendored_environment }} cargo clippy "${packages[@]}" --features "slang-rhi/{{ replace(rhi_device_features, ",", ",slang-rhi/") }}" --all-targets
     {{ vendored_environment }} cargo clippy -p slango --no-default-features --features "{{ rhi_device_features }}" --all-targets
     {{ vendored_environment }} cargo doc "${packages[@]}" --no-deps --features "slang-rhi/{{ replace(rhi_device_features, ",", ",slang-rhi/") }}"
     {{ vendored_environment }} cargo doc -p slango --no-deps --no-default-features --features "{{ rhi_device_features }}"
+    {{ vendored_environment }} cargo clippy -p slang-rust-examples --no-default-features --features optix,vendored --all-targets
 
 # Run the tests of slang-rhi under Miri on the nightly toolchain, with the features of rhi_device_features, without VULKAN_SDK and without a loader path, in target/miri-rhi, on Linux only, where the crate builds. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source for the build scripts, which takes several minutes
 [group('checks')]

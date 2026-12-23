@@ -1,11 +1,79 @@
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
-use slango::__private::{Scalar, Shape, ValueType};
+use slango::__private::{
+    KernelInterface, Parameter, RayTracingInterface, Scalar, Shape, UniformStructure, ValueType,
+};
+use std::fmt;
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::names::ident;
 
 pub(super) const GENERATE: &str = "generate the bindings";
+
+/// What takes a parameter. Its `Display` text names the owner in an error.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Owner<'a> {
+    /// The kernel of this name.
+    Kernel(&'a str),
+    /// The ray tracing entry points of the module, which share its global
+    /// parameters.
+    RayTracing,
+}
+
+impl Owner<'_> {
+    /// Returns the words that stand for the owner in the documentation of
+    /// an argument.
+    pub(super) fn reader(self) -> &'static str {
+        match self {
+            Self::Kernel(_) => "the kernel",
+            Self::RayTracing => "a ray tracing entry point",
+        }
+    }
+
+    /// Returns the words that stand for what takes a value in the
+    /// documentation of a generated struct.
+    pub(super) fn taker(self) -> &'static str {
+        match self {
+            Self::Kernel(_) => "a kernel",
+            Self::RayTracing => "a trace",
+        }
+    }
+}
+
+impl fmt::Display for Owner<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kernel(name) => write!(f, "the kernel `{name}`"),
+            Self::RayTracing => f.write_str("the ray tracing entry points"),
+        }
+    }
+}
+
+/// The parameters of one owner and the structures among its plain values.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Inputs<'a> {
+    pub(super) owner: Owner<'a>,
+    pub(super) parameters: &'a [Parameter],
+    pub(super) structures: &'a [UniformStructure],
+}
+
+impl<'a> Inputs<'a> {
+    pub(super) fn of_kernel(kernel: &'a KernelInterface) -> Self {
+        Self {
+            owner: Owner::Kernel(&kernel.name),
+            parameters: &kernel.parameters,
+            structures: &kernel.structures,
+        }
+    }
+
+    pub(super) fn of_ray_tracing(ray_tracing: &'a RayTracingInterface) -> Self {
+        Self {
+            owner: Owner::RayTracing,
+            parameters: &ray_tracing.parameters,
+            structures: &ray_tracing.structures,
+        }
+    }
+}
 
 pub(super) fn scalar_type(scalar: Scalar) -> TokenStream {
     match scalar {
@@ -48,10 +116,10 @@ pub(super) fn struct_type(name: &str) -> Result<TokenStream> {
     Ok(quote!(#ty))
 }
 
-/// Returns the error for a parameter of a kernel that the generator does not
+/// Returns the error for a parameter that the generator does not
 /// support, with the reason.
-pub(super) fn unsupported(kernel: &str, path: &str, reason: &str) -> Error {
+pub(super) fn unsupported(owner: Owner<'_>, path: &str, reason: &str) -> Error {
     Error::new(ErrorKind::Unsupported, GENERATE).with_detail(format!(
-        "the parameter `{path}` of the kernel `{kernel}` is not supported, because {reason}"
+        "the parameter `{path}` of {owner} is not supported, because {reason}"
     ))
 }

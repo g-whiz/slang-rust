@@ -132,6 +132,18 @@ fn a_kernel_with_an_acceleration_structure_is_a_method_and_binds_the_structure_t
 }
 
 #[test]
+fn a_file_with_only_ray_tracing_entry_points_gives_the_items_of_its_pipelines() {
+    insta::assert_snapshot!(bindings("ray_tracing.slang"));
+}
+
+#[test]
+fn the_shader_of_the_path_tracer_gives_its_kernel_and_the_items_of_its_pipelines() {
+    insta::assert_snapshot!(bindings(
+        "../../../../../examples/shaders/path-tracer.slang"
+    ));
+}
+
+#[test]
 fn a_64_bit_scalar_is_unsupported() {
     let (kind, text, causes) = failure("double.slang");
     assert_eq!(kind, ErrorKind::Unsupported);

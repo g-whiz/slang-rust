@@ -1,0 +1,5 @@
+error: cannot name an item of the bindings: the enumeration `Miss` of the miss entry points and the kernel `miss` both become the Rust name `Miss`
+ --> tests/macros/ui/ray_tracing_conflict.rs:1:24
+  |
+1 | slango_macros::shader!("item_conflict.slang");
+  |                        ^^^^^^^^^^^^^^^^^^^^^

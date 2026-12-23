@@ -1,0 +1,430 @@
+---
+source: crates/slango-codegen/tests/codegen/ffi.rs
+expression: "bindings(\"../../../../../examples/shaders/path-tracer.slang\")"
+---
+const _: &str = ::core::include_str!("<shaders>/path-tracer.slang");
+::slango::__private::wgpu_only! {
+    const _: () = ::core::assert!(
+        ::slango::__private::ENCODING_VERSION == 3,
+        "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
+    );
+    /// The module of the bindings for slango with the feature `wgpu`:
+    /// its layout snapshot with its SPIR-V, encoded when the crate
+    /// was built.
+    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+        encoded: b"<encoded snapshot>",
+    };
+}
+::slango::__private::rhi_only! {
+    /// The module of the bindings for slango with the feature `rhi`:
+    /// the Slang source of the module and of each module that it
+    /// imports, each after the modules that it imports, which a load
+    /// compiles for the device.
+    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+        sources: &[
+            ::slango::__private::EmbeddedSource {
+                name: "path-tracer",
+                path: "<shaders>/path-tracer.slang",
+                text: ::core::include_str!("<shaders>/path-tracer.slang"),
+            },
+        ],
+    };
+}
+::slango::__private::rhi_only! {
+    /// The arguments of the kernel `traceQueries`, one field for each parameter.
+    ///
+    /// Each field holds the value or the resource that the call gives the
+    /// parameter of the same name. A parameter that the compiled kernel
+    /// does not use has a field too, so the fields do not change when the
+    /// compiler drops a parameter.
+    #[derive(Clone, Copy, Debug)]
+    pub struct TraceQueriesArgs<'a> {
+        /// The value of the parameter `width`.
+        pub width: u32,
+        /// The value of the parameter `height`.
+        pub height: u32,
+        /// The value of the parameter `sampleIndex`.
+        pub sample_index: u32,
+        /// The value of the parameter `sphereRadius`.
+        pub sphere_radius: f32,
+        /// The buffer bound to the parameter `accumulation`, which the kernel reads and writes.
+        pub accumulation: &'a ::slango::Buffer<[f32; 4]>,
+        /// The acceleration structure bound to the parameter `scene`, through which the kernel traces rays.
+        pub scene: &'a ::slango::Tlas,
+    }
+    /// The kernel `traceQueries` of the module, which [`TraceQueriesArgs`] gives its arguments.
+    ///
+    /// A kernel is a function of the module that runs on many threads of
+    /// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+    #[derive(Clone, Debug)]
+    pub struct TraceQueries {
+        kernel: ::slango::Kernel,
+    }
+    impl TraceQueries {
+        /// The number of threads in each thread group, a set of threads
+        /// that run together on the GPU, along x, y, and z, which the
+        /// `[numthreads]` attribute of the kernel sets.
+        pub const THREAD_GROUP_SIZE: [u32; 3] = [8, 8, 1];
+        /// Runs the kernel with `args` on at least `elements` threads
+        /// along x, y, and z, in as many thread groups as that needs.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch`] gives, such as a buffer of another
+        /// device.
+        pub fn dispatch(
+            &self,
+            args: &TraceQueriesArgs<'_>,
+            elements: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .set("width", args.width)
+                .set("height", args.height)
+                .set("sampleIndex", args.sample_index)
+                .set("sphereRadius", args.sphere_radius)
+                .bind("accumulation", args.accumulation)
+                .tlas("scene", args.scene)
+                .dispatch(elements)
+        }
+        /// Runs the kernel with `args` on `groups` thread groups, sets of
+        /// [`Self::THREAD_GROUP_SIZE`] threads that run together, along
+        /// x, y, and z.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch_groups`] gives, such as a buffer of
+        /// another device.
+        pub fn dispatch_groups(
+            &self,
+            args: &TraceQueriesArgs<'_>,
+            groups: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .set("width", args.width)
+                .set("height", args.height)
+                .set("sampleIndex", args.sample_index)
+                .set("sphereRadius", args.sphere_radius)
+                .bind("accumulation", args.accumulation)
+                .tlas("scene", args.scene)
+                .dispatch_groups(groups)
+        }
+        /// Returns the kernel, for a call that sets its parameters by
+        /// name.
+        #[must_use]
+        pub fn kernel(&self) -> &::slango::Kernel {
+            &self.kernel
+        }
+    }
+    impl Shader {
+        /// The kernel `traceQueries`, looked up when this method is called, because
+        /// a device can reject a kernel with a parameter of an acceleration
+        /// structure while it runs the rest of the module.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error of the kind
+        /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+        /// device cannot run the kernel.
+        pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {
+            ::core::result::Result::Ok(TraceQueries {
+                kernel: self.module.kernel("traceQueries")?.clone(),
+            })
+        }
+    }
+}
+::slango::__private::rhi_only! {
+    /// The ray generation entry points of the module.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum RayGeneration {
+        /// The entry point `tracePaths`.
+        TracePaths,
+    }
+    impl RayGeneration {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::TracePaths => "tracePaths",
+            }
+        }
+    }
+    /// The miss entry points of the module.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Miss {
+        /// The entry point `missBlack`.
+        MissBlack,
+    }
+    impl Miss {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::MissBlack => "missBlack",
+            }
+        }
+    }
+    /// The closest-hit entry points of the module.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum ClosestHit {
+        /// The entry point `roomHit`.
+        RoomHit,
+        /// The entry point `sphereClosestHit`.
+        SphereClosestHit,
+    }
+    impl ClosestHit {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::RoomHit => "roomHit",
+                Self::SphereClosestHit => "sphereClosestHit",
+            }
+        }
+    }
+    /// The intersection entry points of the module.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Intersection {
+        /// The entry point `sphereIntersect`.
+        SphereIntersect,
+    }
+    impl Intersection {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::SphereIntersect => "sphereIntersect",
+            }
+        }
+    }
+    /// The callable entry points of the module.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Callable {
+        /// The entry point `shadeSurface`.
+        ShadeSurface,
+    }
+    impl Callable {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::ShadeSurface => "shadeSurface",
+            }
+        }
+    }
+    /// A hit group of a ray tracing pipeline.
+    ///
+    /// A group names at least one entry point. A group for triangles
+    /// names a closest-hit entry point, an any-hit entry point, or
+    /// both, and a group for axis-aligned boxes also names an
+    /// intersection entry point.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct HitGroup<'a> {
+        /// The name of the group, which differs from the name of
+        /// every other group and of every entry point of the
+        /// pipeline.
+        pub name: &'a str,
+        /// The entry point that runs for the closest hit of a ray.
+        pub closest_hit: ::core::option::Option<ClosestHit>,
+        /// The entry point that finds the hits of a ray with a box.
+        pub intersection: ::core::option::Option<Intersection>,
+    }
+    /// The entry points, hit groups, and limits of a ray tracing
+    /// pipeline.
+    #[derive(Clone, Copy, Debug)]
+    pub struct RayTracingDesc<'a> {
+        /// The ray generation entry points, at least one.
+        pub ray_generation: &'a [RayGeneration],
+        /// The miss entry points. The position of an entry point, from
+        /// 0, is the index that `TraceRay` takes as `MissShaderIndex`.
+        pub miss: &'a [Miss],
+        /// The callable entry points. The position of an entry point,
+        /// from 0, is the index that `CallShader` takes.
+        pub callable: &'a [Callable],
+        /// The hit groups, in the order of the shader table.
+        ///
+        /// The position of a group, from 0, is the index of its record
+        /// in the shader table. The offset of the hit group of an
+        /// instance counts in this order, and to it a ray adds
+        /// `RayContributionToHitGroupIndex` and the index of the
+        /// geometry times
+        /// `MultiplierForGeometryContributionToHitGroupIndex`. An order
+        /// that does not match the offsets of the instances is not
+        /// detected and gives a wrong image.
+        pub hit_groups: &'a [HitGroup<'a>],
+        /// The size in bytes of the largest ray payload, at least 4 and
+        /// a multiple of 4.
+        ///
+        /// Slang reports no size that could check it, and a value that
+        /// is too small is not valid use of the graphics API and can
+        /// pass without an error. On Direct3D 12, a payload structure
+        /// carries `[raypayload]` and an access qualifier on each field.
+        pub max_payload_size: u32,
+        /// The size in bytes of the largest hit attributes, from 4 to 32
+        /// and a multiple of 4.
+        ///
+        /// The barycentric coordinates of a triangle take 8 bytes. A
+        /// value that is too small is not detected.
+        pub max_attribute_size: u32,
+        /// The depth of `TraceRay` calls.
+        ///
+        /// With 1, only the ray generation entry point traces rays, and
+        /// with 2, an entry point that such a ray runs can trace one
+        /// more. The value is not checked against the device. Every
+        /// Vulkan device allows at least 1, and Direct3D 12 allows 31.
+        pub max_recursion: u32,
+    }
+    /// The arguments of a trace, one field for each global parameter of
+    /// the module.
+    #[derive(Clone, Copy, Debug)]
+    pub struct RayTracingArgs<'a> {
+        /// The value of the parameter `width`.
+        pub width: u32,
+        /// The value of the parameter `height`.
+        pub height: u32,
+        /// The value of the parameter `sampleIndex`.
+        pub sample_index: u32,
+        /// The value of the parameter `sphereRadius`.
+        pub sphere_radius: f32,
+        /// The buffer bound to the parameter `accumulation`, which a ray tracing entry point reads and writes.
+        pub accumulation: &'a ::slango::Buffer<[f32; 4]>,
+        /// The acceleration structure bound to the parameter `scene`, through which a ray tracing entry point traces rays.
+        pub scene: &'a ::slango::Tlas,
+    }
+    /// A ray tracing pipeline of the module, created by
+    /// [`Shader::ray_tracing_pipeline`].
+    #[derive(Clone, Debug)]
+    pub struct RayTracingPipeline {
+        pipeline: ::slango::RayTracingPipeline,
+    }
+    impl RayTracingPipeline {
+        /// Traces `size[0]` by `size[1]` by `size[2]` rays from a ray
+        /// generation entry point of the pipeline, without waiting for
+        /// the device to finish. An extent of 0 along any axis runs
+        /// nothing.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error of one of these kinds:
+        ///
+        /// - [`InvalidArgument`](::slango::ErrorKind::InvalidArgument)
+        ///   when the pipeline does not name the entry point, when an
+        ///   argument does not suit its parameter, or when the size
+        ///   exceeds a limit.
+        /// - [`UnsupportedParameter`](::slango::ErrorKind::UnsupportedParameter)
+        ///   when the reflected layout of a plain value does not hold
+        ///   the value.
+        /// - [`Backend`](::slango::ErrorKind::Backend) when the backend
+        ///   fails.
+        pub fn trace(
+            &self,
+            ray_generation: RayGeneration,
+            args: &RayTracingArgs<'_>,
+            size: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.pipeline
+                .trace(ray_generation.name())
+                .set("width", args.width)
+                .set("height", args.height)
+                .set("sampleIndex", args.sample_index)
+                .set("sphereRadius", args.sphere_radius)
+                .bind("accumulation", args.accumulation)
+                .tlas("scene", args.scene)
+                .dispatch(size)
+        }
+        /// Returns the pipeline of `slango`, for a trace that sets its
+        /// parameters by name.
+        #[must_use]
+        pub fn pipeline(&self) -> &::slango::RayTracingPipeline {
+            &self.pipeline
+        }
+    }
+    impl Shader {
+        /// Creates a ray tracing pipeline and its shader table.
+        ///
+        /// # Errors
+        ///
+        /// Returns the errors of
+        /// [`RayTracingPipelineBuilder::build`](::slango::RayTracingPipelineBuilder::build),
+        /// such as one of the kind
+        /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+        /// device offers no ray tracing pipelines.
+        pub fn ray_tracing_pipeline(
+            &self,
+            desc: &RayTracingDesc<'_>,
+        ) -> ::slango::Result<RayTracingPipeline> {
+            let mut builder = self.module.ray_tracing_pipeline();
+            for entry in desc.ray_generation {
+                builder = builder.ray_generation(entry.name());
+            }
+            for entry in desc.miss {
+                builder = builder.miss(entry.name());
+            }
+            for entry in desc.callable {
+                builder = builder.callable(entry.name());
+            }
+            for group in desc.hit_groups {
+                let mut hit_group = ::slango::HitGroup::new(group.name);
+                if let ::core::option::Option::Some(entry) = group.closest_hit {
+                    hit_group = hit_group.with_closest_hit(entry.name());
+                }
+                if let ::core::option::Option::Some(entry) = group.intersection {
+                    hit_group = hit_group.with_intersection(entry.name());
+                }
+                builder = builder.hit_group(hit_group);
+            }
+            let pipeline = builder
+                .max_payload_size(desc.max_payload_size)
+                .max_attribute_size(desc.max_attribute_size)
+                .max_recursion(desc.max_recursion)
+                .build()?;
+            ::core::result::Result::Ok(RayTracingPipeline { pipeline })
+        }
+    }
+}
+/// The Slang module of the bindings, compiled when the crate was
+/// built, with a typed kernel for each of its compute entry points.
+///
+/// A kernel is a function of the module that runs on many threads of
+/// the GPU at once. [`Shader::load`] creates the module on a device,
+/// and each kernel of the module runs with typed arguments.
+///
+/// The method `trace_queries` returns the kernel `traceQueries`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`.
+///
+/// The items for its ray tracing pipelines, such as
+/// `ray_tracing_pipeline` and `RayTracingDesc`, exist only when
+/// `slango` is built with its feature `rhi`.
+#[derive(Clone, Debug)]
+pub struct Shader {
+    module: ::slango::Module,
+}
+impl Shader {
+    /// Loads the module on `device` and looks up each kernel that is a
+    /// field of `Shader`.
+    ///
+    /// With the feature `wgpu` of `slango`, the load creates the code
+    /// that was compiled when the crate was built, with no call into
+    /// Slang. With the feature `rhi`, it compiles the Slang source of
+    /// the module and of the modules that it imports, embedded when
+    /// the crate was built, for the device.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] when `slango` cannot load the
+    /// module on the device, for the reasons that
+    /// [`slango::Device::load_module`] gives, or when the version of
+    /// `slango` differs from the one that generated the bindings.
+    pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
+        let module = ::slango::__private::load_embedded(device, &EMBEDDED)?;
+        ::core::result::Result::Ok(Self { module })
+    }
+    /// Returns the module, for what the typed kernels do not offer,
+    /// such as its render pipelines.
+    #[must_use]
+    pub fn module(&self) -> &::slango::Module {
+        &self.module
+    }
+}

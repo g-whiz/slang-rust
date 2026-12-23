@@ -23,7 +23,8 @@ pub(super) const ROW: &str = "slango_arguments.row";
 pub(super) const GROUP_SIZE: u32 = 64;
 
 /// The most bytes of groupshared memory, which the threads of a group share,
-/// that a generated kernel uses. It is what every device of wgpu allows.
+/// that a generated kernel uses. It is the default limit of wgpu, and a device
+/// can allow less.
 const GROUPSHARED_SIZE: u32 = 16_384;
 
 /// The number of bytes of a `float` or a `uint`.
@@ -70,10 +71,8 @@ pub(super) struct Key {
 /// What a generated kernel holds data for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Slot {
-    /// The parameter at a position, in a kernel that runs the function.
+    /// The parameter at a position.
     Argument(usize),
-    /// The parameter at a position, in a derivative.
-    Primal(usize),
     /// The gradient of the parameter at a position.
     Gradient(usize),
     /// The return value.
@@ -94,7 +93,7 @@ impl Slot {
     /// Returns the name of the slot in the structure of the plain data.
     fn field(self) -> String {
         match self {
-            Self::Argument(position) | Self::Primal(position) => format!("a{position}"),
+            Self::Argument(position) => format!("a{position}"),
             Self::Gradient(position) => format!("g{position}"),
             Self::Result | Self::Cotangent => "r".to_owned(),
         }
@@ -128,7 +127,7 @@ impl Slot {
     /// slot for one element of the call.
     fn variable(self) -> String {
         match self {
-            Self::Argument(position) | Self::Primal(position) => format!("slango_v{position}"),
+            Self::Argument(position) => format!("slango_v{position}"),
             Self::Gradient(position) => format!("slango_z{position}"),
             Self::Result => "slango_vr".to_owned(),
             Self::Cotangent => "slango_c".to_owned(),
@@ -685,7 +684,7 @@ fn write_primal(text: &mut Text, signature: &Signature, key: &Key, arguments: &[
         tensor: Some((key.rank, Access::ReadWrite)),
     }));
     declare_data(text, key.rank, &data);
-    open_entry_point(text, "");
+    open_entry_point(text, GroupIndex::Unused);
     text.line(&format!("if (slango_rest >= {COUNT})"));
     text.line("    return;");
     declare_indexes(text, key.rank);
@@ -798,11 +797,14 @@ fn write_backward(
     }));
     declare_data(text, key.rank, &data);
     let accumulated = accumulated(arguments, groupshared);
-    let merged = || accumulated.iter().filter(|gradient| gradient.merged);
-    if merged().next().is_some() {
+    let merged: Vec<&Accumulated<'_>> = accumulated
+        .iter()
+        .filter(|gradient| gradient.merged)
+        .collect();
+    if !merged.is_empty() {
         text.line("");
     }
-    for gradient in merged() {
+    for gradient in &merged {
         gradient.declare_groupshared(text);
     }
     for gradient in &accumulated {
@@ -811,28 +813,53 @@ fn write_backward(
             gradient.write_merge(text);
         }
     }
-    open_entry_point(
-        text,
-        if merged().next().is_some() {
-            ", uint slango_l : SV_GroupIndex"
-        } else {
-            ""
-        },
-    );
-    for gradient in merged() {
+    let group_index = if merged.is_empty() {
+        GroupIndex::Unused
+    } else {
+        GroupIndex::Used
+    };
+    open_entry_point(text, group_index);
+    for gradient in &merged {
         text.line(&format!(
             "slango_at_{}[slango_l] = {NO_POSITION};",
             gradient.slot.field()
         ));
     }
     text.open(&format!("if (slango_rest < {COUNT})"));
+    write_derivative(text, signature, key, arguments, result.as_ref());
+    for gradient in &accumulated {
+        gradient.write_contribution(text);
+    }
+    text.close("}");
+    if !merged.is_empty() {
+        text.line("GroupMemoryBarrierWithGroupSync();");
+    }
+    for gradient in &merged {
+        text.line(&format!(
+            "slango_merge_{}(slango_l);",
+            gradient.slot.field()
+        ));
+    }
+    text.close("}");
+}
+
+/// Writes the statements that run the derivative for one element of the call,
+/// where `result` is the return type when it is differentiable, and that
+/// replace the gradients of the `inout` parameters.
+fn write_derivative(
+    text: &mut Text,
+    signature: &Signature,
+    key: &Key,
+    arguments: &[Argument<'_>],
+    result: Option<&Parts>,
+) {
     declare_indexes(text, key.rank);
     let mut variables: Vec<String> = arguments
         .iter()
         .filter_map(|argument| argument.declare_for_a_derivative(text))
         .collect();
     text.line("");
-    if let Some(parts) = &result {
+    if let Some(parts) = result {
         if key.result {
             let whole_call: Vec<usize> = (0..key.rank).collect();
             parts.declare_position(text, Slot::Cotangent, &whole_call);
@@ -857,20 +884,6 @@ fn write_backward(
             argument.parts.write(text, slot, leading.len(), &value);
         }
     }
-    for gradient in &accumulated {
-        gradient.write_contribution(text);
-    }
-    text.close("}");
-    if merged().next().is_some() {
-        text.line("GroupMemoryBarrierWithGroupSync();");
-    }
-    for gradient in merged() {
-        text.line(&format!(
-            "slango_merge_{}(slango_l);",
-            gradient.slot.field()
-        ));
-    }
-    text.close("}");
 }
 
 /// Returns what a derivative declares for `argument`: its value, unless the
@@ -885,7 +898,7 @@ fn data_of_a_derivative<'a>(argument: &'a Argument<'_>) -> impl Iterator<Item = 
         let tensor = argument
             .leading()
             .map(|leading| (leading.len(), Access::Read));
-        data(Slot::Primal(argument.position), tensor)
+        data(Slot::Argument(argument.position), tensor)
     });
     let gradient = argument.gradient_leading().map(|leading| {
         let access = match argument.direction {
@@ -907,7 +920,7 @@ impl Argument<'_> {
     /// takes nothing for an `out` parameter without one.
     fn declare_for_a_derivative(&self, text: &mut Text) -> Option<String> {
         let parts = &self.parts;
-        let [primal, gradient] = [Slot::Primal, Slot::Gradient].map(|slot| slot(self.position));
+        let [primal, gradient] = [Slot::Argument, Slot::Gradient].map(|slot| slot(self.position));
         let is_out = self.direction == Direction::Out;
         if is_out && !self.differentiable {
             return None;
@@ -945,15 +958,21 @@ impl Argument<'_> {
 }
 
 impl Accumulated<'_> {
-    /// Declares the position and the values that each thread of a group adds.
-    fn declare_groupshared(&self, text: &mut Text) {
-        let field = self.slot.field();
+    /// Returns the subscript that declares an array of the values of one
+    /// element in row-major order, which is empty for a scalar.
+    fn values(&self) -> String {
         let dims = self.parts.dims();
-        let values = if dims.is_empty() {
+        if dims.is_empty() {
             String::new()
         } else {
             format!("[{}]", dims.iter().product::<usize>())
-        };
+        }
+    }
+
+    /// Declares the position and the values that each thread of a group adds.
+    fn declare_groupshared(&self, text: &mut Text) {
+        let field = self.slot.field();
+        let values = self.values();
         text.line(&format!(
             "groupshared uint slango_at_{field}[{GROUP_SIZE}];"
         ));
@@ -1005,6 +1024,21 @@ impl Accumulated<'_> {
             "    if (slango_at_{field}[slango_k] == slango_at)"
         ));
         text.line("        return;");
+        let values = self.values();
+        let zero = if values.is_empty() { "0" } else { "{}" };
+        text.line(&format!("float slango_sum{values} = {zero};"));
+        text.open(&format!(
+            "for (uint slango_k = slango_l; slango_k < {GROUP_SIZE}; slango_k++)"
+        ));
+        text.open(&format!("if (slango_at_{field}[slango_k] == slango_at)"));
+        each_index(text, &dims, |text, indexes| {
+            let value = flat_subscript(indexes, &dims);
+            text.line(&format!(
+                "slango_sum{value} += slango_sum_{field}[slango_k]{value};"
+            ));
+        });
+        text.close("}");
+        text.close("}");
         each_index(text, &dims, |text, indexes| {
             let value = flat_subscript(indexes, &dims);
             let steps = indexes.iter().enumerate().map(|(dimension, index)| {
@@ -1012,17 +1046,9 @@ impl Accumulated<'_> {
                 format!(" + {index} * {stride}")
             });
             let position: String = iter::once("slango_at".to_owned()).chain(steps).collect();
-            text.line("float slango_sum = 0;");
             text.line(&format!(
-                "for (uint slango_k = slango_l; slango_k < {GROUP_SIZE}; slango_k++)"
+                "slango_add_{field}({position}, slango_sum{value});"
             ));
-            text.line(&format!(
-                "    if (slango_at_{field}[slango_k] == slango_at)"
-            ));
-            text.line(&format!(
-                "        slango_sum += slango_sum_{field}[slango_k]{value};"
-            ));
-            text.line(&format!("slango_add_{field}({position}, slango_sum);"));
         });
         text.close("}");
     }
@@ -1104,14 +1130,26 @@ fn declare_data(text: &mut Text, rank: usize, data: &[Data<'_>]) {
     }
 }
 
-/// Opens the entry point, which also has the parameters `parameters`, and
-/// declares the number of the element of the call that a thread runs.
-fn open_entry_point(text: &mut Text, parameters: &str) {
+/// Whether a generated kernel uses `slango_l`, the number of a thread in its
+/// group.
+#[derive(Clone, Copy)]
+enum GroupIndex {
+    Used,
+    Unused,
+}
+
+/// Opens the entry point, which declares `slango_l` as `group_index` states,
+/// and declares the number of the element of the call that a thread runs.
+fn open_entry_point(text: &mut Text, group_index: GroupIndex) {
+    let group_index = match group_index {
+        GroupIndex::Used => ", uint slango_l : SV_GroupIndex",
+        GroupIndex::Unused => "",
+    };
     text.line("");
     text.line("[shader(\"compute\")]");
     text.line(&format!("[numthreads({GROUP_SIZE}, 1, 1)]"));
     text.open(&format!(
-        "void {ENTRY_POINT}(uint3 slango_id : SV_DispatchThreadID{parameters})"
+        "void {ENTRY_POINT}(uint3 slango_id : SV_DispatchThreadID{group_index})"
     ));
     text.line(&format!(
         "uint slango_rest = slango_id.y * {ROW} + slango_id.x;"

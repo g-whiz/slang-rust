@@ -640,9 +640,12 @@ impl<'a> FunctionCall<'a> {
     /// replaces that value, calls `backward` first or keeps a copy.
     ///
     /// The function has the attribute `[Differentiable]` in its Slang source.
-    /// A loop in it needs the attribute `[MaxIters(n)]` or `[ForceUnroll]`,
-    /// without which the module does not load. A loop that runs more often than
-    /// `n` times, and a `return` inside a `while` loop, give wrong derivatives
+    /// A `for` loop in it with constant bounds that steps by a constant with
+    /// `++`, `--`, `+=`, or `-=` needs no other attribute. Any other loop, such
+    /// as a `while` loop, a `for` loop up to a parameter, or one that steps with
+    /// `*=`, needs the attribute `[MaxIters(n)]` or `[ForceUnroll]`, without
+    /// which the module does not load. A loop that runs more often than `n`
+    /// times, and a `return` inside a `while` loop, give wrong derivatives
     /// without an error.
     ///
     /// The call returns when the work is submitted. [`Tensor::read`] waits
