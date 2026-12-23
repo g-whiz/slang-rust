@@ -429,11 +429,11 @@ TOOL-12. The recipes `test`, `test-gpu`, and `test-hw-gpu` MUST pass when their 
 
 Every nextest command of Section 4.8 of the coding standard therefore passes `--no-tests=warn`, with which an empty run passes and nextest still prints that no test ran. A recipe keeps that option, except in the departures that TOOL-7, TOOL-52, and TOOL-55 permit.
 
-Each `gpu` test of `slango` prints the adapter that it ran on. This override in the `default` profile keeps that output in the log, so that the log of a CI run records the adapter of each runner. It changes no filter:
+Each `gpu` test of the integration-test binary of `slango` prints the adapter that it ran on. This override in the `default` profile keeps that output in the log, so that the log of a CI run records the adapter of each runner. It also covers the modules named `gpu` inside the crate, whose test on a CUDA device prints the line of a skip, and it changes no filter:
 
 ```toml
 [[profile.default.overrides]]
-filter = "package(slango) & test(/^gpu::/)"
+filter = "package(slango) & test(/(^|::)gpu::/)"
 success-output = "final"
 ```
 
