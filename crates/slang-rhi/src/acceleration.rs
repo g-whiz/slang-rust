@@ -12,7 +12,7 @@ use slang_rhi_sys::{
     IAccelerationStructure, ICommandEncoder, IDevice, IQueryPool, QueryResultState,
 };
 
-use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region};
+use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region, check_region};
 use crate::command::CommandEncoder;
 use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
@@ -1471,24 +1471,19 @@ fn check_geometry_flags(flags: GeometryFlags, operation: Operation) -> Result<()
 
 /// Checks that a buffer of a geometry belongs to `device` and has the use of
 /// a build input.
-fn check_region(
+fn check_input_buffer(
     region: &Region,
     device: NonNull<IDevice>,
     what: &str,
     operation: Operation,
 ) -> Result<()> {
-    check_device(region.device, device, what, operation)?;
-    if region
-        .usage
-        .contains(BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT)
-    {
-        Ok(())
-    } else {
-        Err(Error::invalid(
-            operation,
-            format!("{what} does not have the use ACCELERATION_STRUCTURE_BUILD_INPUT"),
-        ))
-    }
+    check_region(
+        region,
+        device,
+        BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
+        what,
+        operation,
+    )
 }
 
 /// Checks that elements of `element` bytes, `stride` bytes apart from
@@ -1559,7 +1554,7 @@ fn check_triangles(
         return Err(Error::invalid(operation, "a geometry has no vertices"));
     }
     check_geometry_flags(facts.flags, operation)?;
-    check_region(&facts.vertices, device, "the vertex buffer", operation)?;
+    check_input_buffer(&facts.vertices, device, "the vertex buffer", operation)?;
     check_layout(
         facts.offset,
         facts.stride,
@@ -1584,7 +1579,7 @@ fn check_triangles(
                 format!("the index count {count} is not a multiple of 3 above 0"),
             ));
         }
-        check_region(indices, device, "the index buffer", operation)?;
+        check_input_buffer(indices, device, "the index buffer", operation)?;
         check_span(
             0,
             *count,
@@ -1612,7 +1607,7 @@ fn check_aabbs(
         return Err(Error::invalid(operation, "a geometry has no boxes"));
     }
     check_geometry_flags(facts.flags, operation)?;
-    check_region(&facts.boxes, device, "the box buffer", operation)?;
+    check_input_buffer(&facts.boxes, device, "the box buffer", operation)?;
     check_layout(
         facts.offset,
         facts.stride,

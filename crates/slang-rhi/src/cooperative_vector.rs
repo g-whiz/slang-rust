@@ -3,10 +3,10 @@ use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{IBuffer, ICommandEncoder, IDevice};
 
-use crate::buffer::{Buffer, BufferUsage, Region, check_range};
+use crate::buffer::{Buffer, BufferUsage, Region, check_range, check_region};
 use crate::command::CommandEncoder;
 use crate::device::Device;
-use crate::error::{self, Error, Operation, Result, check_device, check_feature};
+use crate::error::{self, Error, Operation, Result, check_feature};
 use crate::guard;
 
 /// The largest count of rows or columns of a matrix that slang-rhi accepts.
@@ -374,8 +374,8 @@ impl CooperativeVectorMatrixDesc {
     /// `components` components each, and returns it, or their length when the
     /// caller gave none.
     ///
-    /// The size of the matrix must not overflow, because slang-rhi computes it
-    /// from the stride without a check.
+    /// The size of the matrix must not overflow, because slang-rhi hands the
+    /// stride to the driver, which returns the size, without a check.
     fn line_stride(
         self,
         count: u32,
@@ -423,8 +423,8 @@ fn check_pair(
     destination: &CooperativeVectorMatrixDesc,
     source: &CooperativeVectorMatrixDesc,
     offered: &[CooperativeVectorProperties],
-    operation: Operation,
 ) -> Result<()> {
+    let operation = Operation::ConvertCooperativeVectorMatrix;
     if (destination.rows, destination.columns) != (source.rows, source.columns) {
         return Err(Error::invalid(
             operation,
@@ -473,8 +473,8 @@ fn check_fits(
     matrix: &slang_rhi_sys::CooperativeVectorMatrixDesc,
     size: u64,
     what: &str,
-    operation: Operation,
 ) -> Result<()> {
+    let operation = Operation::ConvertCooperativeVectorMatrix;
     u64::try_from(matrix.offset)
         .ok()
         .and_then(|offset| check_range(offset, matrix.size, size, operation).ok())
@@ -511,27 +511,15 @@ impl Side {
 /// records.
 fn check_buffers(device: NonNull<IDevice>, destination: &Side, source: &Side) -> Result<()> {
     let operation = Operation::ConvertCooperativeVectorMatrix;
-    for (side, what, usage, name) in [
+    for (side, usage, what) in [
         (
             destination,
-            "the destination buffer",
             BufferUsage::UNORDERED_ACCESS,
-            "UNORDERED_ACCESS",
+            "the destination buffer",
         ),
-        (
-            source,
-            "the source buffer",
-            BufferUsage::SHADER_RESOURCE,
-            "SHADER_RESOURCE",
-        ),
+        (source, BufferUsage::SHADER_RESOURCE, "the source buffer"),
     ] {
-        check_device(side.region.device, device, what, operation)?;
-        if !side.region.usage.contains(usage) {
-            return Err(Error::invalid(
-                operation,
-                format!("{what} does not have the use {name}"),
-            ));
-        }
+        check_region(&side.region, device, usage, what, operation)?;
     }
     if destination.buffer == source.buffer {
         return Err(Error::invalid(
@@ -561,7 +549,7 @@ fn check_places<'m>(
         ));
     }
     for matrix in matrices {
-        check_fits(matrix, size, what, operation)?;
+        check_fits(matrix, size, what)?;
         if !u64::try_from(matrix.offset).is_ok_and(|offset| offset.is_multiple_of(MATRIX_ALIGNMENT))
         {
             return Err(Error::invalid(
@@ -577,8 +565,14 @@ fn check_places<'m>(
 }
 
 /// Checks that no two of `matrices`, each of which lies inside its buffer,
-/// overlap.
-fn check_disjoint(matrices: &[slang_rhi_sys::CooperativeVectorMatrixDesc]) -> Result<()> {
+/// the `what` of the conversion, overlap.
+///
+/// Vulkan forbids an overlap of any memory that the conversions of one
+/// command access, so also one of two matrices that they only read.
+fn check_disjoint(
+    matrices: &[slang_rhi_sys::CooperativeVectorMatrixDesc],
+    what: &str,
+) -> Result<()> {
     let mut ranges: Vec<_> = matrices
         .iter()
         .map(|matrix| (matrix.offset, matrix.size))
@@ -590,7 +584,7 @@ fn check_disjoint(matrices: &[slang_rhi_sys::CooperativeVectorMatrixDesc]) -> Re
         {
             return Err(Error::invalid(
                 Operation::ConvertCooperativeVectorMatrix,
-                format!("the destination matrices at the offsets {offset} and {next} overlap"),
+                format!("the {what} matrices at the offsets {offset} and {next} overlap"),
             ));
         }
     }
@@ -647,6 +641,12 @@ fn device_address(buffer: &Buffer) -> Result<u64> {
         // SAFETY: `raw` is live while `buffer` lives.
         unsafe { IBuffer::getDeviceAddress(raw) }
     });
+    check_address(address)
+}
+
+/// Returns `address`, which slang-rhi returned for a buffer and which is 0
+/// only when the buffer has none.
+fn check_address(address: u64) -> Result<u64> {
     if address == 0 {
         return Err(Error::failed(
             Operation::ConvertCooperativeVectorMatrix,
@@ -836,15 +836,14 @@ impl Device {
     ) -> Result<()> {
         let operation = Operation::ConvertCooperativeVectorMatrix;
         let offered = self.offered_combinations(operation)?;
-        let (mut to, from) =
-            self.sized_pair(destination_matrix, source_matrix, &offered, operation)?;
+        let (mut to, from) = self.sized_pair(destination_matrix, source_matrix, &offered)?;
         for (matrix, len, what) in [
             (&to, destination.len(), "destination"),
             (&from, source.len(), "source"),
         ] {
             let len = u64::try_from(len)
                 .map_err(|_overflow| Error::invalid(operation, "a slice is too long"))?;
-            check_fits(matrix, len, what, operation)?;
+            check_fits(matrix, len, what)?;
         }
         let device = self.as_ptr();
         let (to_bytes, to_len) = (destination.as_mut_ptr().cast::<c_void>(), destination.len());
@@ -913,11 +912,11 @@ impl Device {
             // SAFETY: the device is live while `self` lives, `entries` points
             // to `count` writable entries, and `count` is a live pointer,
             // through which slang-rhi reads that count and writes the count
-            // of the entries that it filled.
+            // of the entries that it filled. It succeeds only when the two
+            // are equal, so the check below leaves no entry unfilled.
             unsafe { IDevice::getCooperativeVectorProperties(device, entries, &raw mut count) }
         });
         error::check(operation, result, None)?;
-        list.truncate(usize::try_from(count).unwrap_or(len));
         list.iter()
             .map(|raw| CooperativeVectorProperties::from_raw(raw, operation))
             .collect()
@@ -959,13 +958,13 @@ impl Device {
         destination: &CooperativeVectorMatrixDesc,
         source: &CooperativeVectorMatrixDesc,
         offered: &[CooperativeVectorProperties],
-        operation: Operation,
     ) -> Result<(
         slang_rhi_sys::CooperativeVectorMatrixDesc,
         slang_rhi_sys::CooperativeVectorMatrixDesc,
     )> {
+        let operation = Operation::ConvertCooperativeVectorMatrix;
         let (to, from) = (destination.to_raw(operation)?, source.to_raw(operation)?);
-        check_pair(destination, source, offered, operation)?;
+        check_pair(destination, source, offered)?;
         Ok((self.sized(to, operation)?, self.sized(from, operation)?))
     }
 }
@@ -996,6 +995,10 @@ impl CommandEncoder {
     /// [`Device::convert_cooperative_vector_matrix`]. The bytes of
     /// `destination` before, between, and after the matrices stay as they are,
     /// and the driver may overwrite the padding inside a matrix.
+    ///
+    /// One call reads each matrix in `source` once, because Vulkan forbids any
+    /// overlap of the memory of one call. To convert one matrix into two
+    /// layouts, record two calls.
     ///
     /// `destination` needs the use [`BufferUsage::UNORDERED_ACCESS`], and
     /// `source` the use [`BufferUsage::SHADER_RESOURCE`].
@@ -1063,7 +1066,8 @@ impl CommandEncoder {
     ///   same buffer, and have the uses that this method needs.
     /// - Each matrix has an offset and a device address that are multiples of
     ///   64.
-    /// - No two matrices in `destination` overlap.
+    /// - No two matrices in `destination` overlap, and no two matrices in
+    ///   `source` do.
     ///
     /// Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
@@ -1093,7 +1097,7 @@ impl CommandEncoder {
         check_buffers(device.as_non_null(), &to, &from)?;
         let (destinations, sources): (Vec<_>, Vec<_>) = matrices
             .iter()
-            .map(|(to, from)| device.sized_pair(to, from, &offered, operation))
+            .map(|(to, from)| device.sized_pair(to, from, &offered))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .unzip();
@@ -1109,7 +1113,8 @@ impl CommandEncoder {
             from.region.size,
             "source",
         )?;
-        check_disjoint(&destinations)?;
+        check_disjoint(&destinations, "destination")?;
+        check_disjoint(&sources, "source")?;
         // SAFETY: the encoder is live while `self` lives, and no pass of it is
         // open, because every pass ends before its method returns or unwinds.
         // Its device offers cooperative vectors, which only a Vulkan device
@@ -1131,12 +1136,12 @@ impl CommandEncoder {
 mod tests {
     use std::ptr::NonNull;
 
-    use slang_rhi_sys::IDevice;
+    use slang_rhi_sys::{CooperativeVectorMatrixLayout as RawLayout, IDevice};
 
     use super::{
         CooperativeVectorComponentType as Component, CooperativeVectorMatrixDesc as Matrix,
-        CooperativeVectorMatrixLayout as Layout, CooperativeVectorProperties, Side, check_buffers,
-        check_disjoint, check_fits, check_pair, check_places, record, with_size,
+        CooperativeVectorMatrixLayout as Layout, CooperativeVectorProperties, Side, check_address,
+        check_buffers, check_disjoint, check_fits, check_pair, check_places, record, with_size,
     };
     use crate::buffer::{BufferUsage, MemoryType, Region};
     use crate::error::{Error, ErrorKind, Operation};
@@ -1227,16 +1232,56 @@ mod tests {
 
     #[test]
     fn a_matrix_gets_the_stride_of_its_rows_or_columns_and_none_in_a_layout_of_the_driver() {
-        for (matrix, stride) in [
-            (half(16, 12, Layout::RowMajor), 24),
-            (half(16, 12, Layout::ColumnMajor), 32),
-            (half(16, 12, Layout::RowMajor).with_stride(26), 26),
-            (half(16, 12, Layout::ColumnMajor).with_stride(64), 64),
-            (half(1, 128, Layout::InferencingOptimal), 0),
-            (half(128, 1, Layout::TrainingOptimal), 0),
-            (Matrix::new(2, 3, Component::Float32, Layout::RowMajor), 12),
+        for (matrix, layout, stride) in [
+            (half(16, 12, Layout::RowMajor), RawLayout::RowMajor, 24),
+            (
+                half(16, 12, Layout::ColumnMajor),
+                RawLayout::ColumnMajor,
+                32,
+            ),
+            (
+                half(16, 12, Layout::RowMajor).with_stride(26),
+                RawLayout::RowMajor,
+                26,
+            ),
+            (
+                half(16, 12, Layout::ColumnMajor).with_stride(64),
+                RawLayout::ColumnMajor,
+                64,
+            ),
+            (
+                half(1, 128, Layout::InferencingOptimal),
+                RawLayout::InferencingOptimal,
+                0,
+            ),
+            (
+                half(128, 1, Layout::TrainingOptimal),
+                RawLayout::TrainingOptimal,
+                0,
+            ),
+            (
+                Matrix::new(3, 5, Component::Sint8, Layout::RowMajor),
+                RawLayout::RowMajor,
+                5,
+            ),
+            (
+                Matrix::new(3, 5, Component::Uint8Packed, Layout::ColumnMajor),
+                RawLayout::ColumnMajor,
+                3,
+            ),
+            (
+                Matrix::new(2, 3, Component::Float32, Layout::RowMajor),
+                RawLayout::RowMajor,
+                12,
+            ),
+            (
+                Matrix::new(3, 5, Component::Float64, Layout::ColumnMajor),
+                RawLayout::ColumnMajor,
+                24,
+            ),
             (
                 Matrix::new(2, 3, Component::FloatE4M3, Layout::InferencingOptimal),
+                RawLayout::InferencingOptimal,
                 0,
             ),
         ] {
@@ -1247,7 +1292,7 @@ mod tests {
             assert_eq!(raw.rowColumnStride, stride, "{matrix:?}");
             assert_eq!([raw.rowCount, raw.colCount], [matrix.rows, matrix.columns]);
             assert_eq!(raw.componentType, matrix.component_type.to_raw());
-            assert_eq!(raw.layout, matrix.layout.to_raw());
+            assert_eq!(raw.layout, layout, "{matrix:?}");
             assert_eq!(raw.offset, 192);
         }
     }
@@ -1313,6 +1358,14 @@ mod tests {
     }
 
     #[test]
+    fn a_device_address_of_0_is_a_failure() {
+        assert_eq!(check_address(64).expect("the buffer has an address"), 64);
+        let error = check_address(0).expect_err("no buffer has the address 0");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_eq!(error.operation(), OPERATION);
+    }
+
+    #[test]
     fn a_pair_converts_between_equal_types_and_from_or_to_one_of_lower_precision() {
         let offered = [
             Component::Float16,
@@ -1332,7 +1385,7 @@ mod tests {
             (Component::Float16, Component::FloatE5M2),
         ] {
             for (to, from) in [(one, other), (other, one)] {
-                check_pair(&matrix(to), &matrix(from), &offered, OPERATION)
+                check_pair(&matrix(to), &matrix(from), &offered)
                     .unwrap_or_else(|error| panic!("{from:?} to {to:?}: {error}"));
             }
         }
@@ -1380,14 +1433,14 @@ mod tests {
             ),
         ];
         for (to, from, reason) in cases {
-            let error = check_pair(&to, &from, &offered, OPERATION).expect_err(reason);
+            let error = check_pair(&to, &from, &offered).expect_err(reason);
             assert_refused(&error, reason);
         }
     }
 
     #[test]
     fn a_matrix_fits_up_to_the_last_byte_and_not_past_it() {
-        check_fits(&placed(64, 128), 192, "source", OPERATION).expect("it fits");
+        check_fits(&placed(64, 128), 192, "source").expect("it fits");
         for (offset, size, reason) in [
             (
                 64,
@@ -1400,8 +1453,8 @@ mod tests {
                 "the source matrix of 128 bytes at the offset 18446744073709551552 does not fit the 192 bytes of the source",
             ),
         ] {
-            let error = check_fits(&placed(offset, 128), size, "source", OPERATION)
-                .expect_err("it does not fit");
+            let error =
+                check_fits(&placed(offset, 128), size, "source").expect_err("it does not fit");
             assert_refused(&error, reason);
         }
     }
@@ -1440,23 +1493,27 @@ mod tests {
     }
 
     #[test]
-    fn destination_matrices_may_touch_and_not_overlap_in_any_order() {
-        check_disjoint(&[placed(256, 64), placed(0, 128), placed(128, 128)])
-            .expect("the matrices only touch");
+    fn matrices_of_one_side_may_touch_and_not_overlap_in_any_order() {
+        check_disjoint(
+            &[placed(256, 64), placed(0, 128), placed(128, 128)],
+            "destination",
+        )
+        .expect("the matrices only touch");
         for matrices in [
             [placed(128, 64), placed(0, 192), placed(256, 64)],
             [placed(256, 64), placed(128, 64), placed(0, 129)],
         ] {
-            let error = check_disjoint(&matrices).expect_err("two matrices overlap");
+            let error = check_disjoint(&matrices, "destination").expect_err("two matrices overlap");
             assert_refused(
                 &error,
                 "the destination matrices at the offsets 0 and 128 overlap",
             );
         }
-        let error = check_disjoint(&[placed(64, 64), placed(64, 64)]).expect_err("they are one");
+        let error =
+            check_disjoint(&[placed(64, 64), placed(64, 64)], "source").expect_err("they are one");
         assert_refused(
             &error,
-            "the destination matrices at the offsets 64 and 64 overlap",
+            "the source matrices at the offsets 64 and 64 overlap",
         );
     }
 

@@ -4,7 +4,7 @@ use std::ptr::{self, NonNull};
 use slang_rhi_sys::{IBuffer, IDevice};
 
 use crate::device::Device;
-use crate::error::{self, Error, Operation, Result};
+use crate::error::{self, Error, Operation, Result, check_device};
 use crate::guard;
 use crate::owned::Owned;
 
@@ -394,6 +394,26 @@ impl Region {
     }
 }
 
+/// Checks that the buffer of `region`, which an error calls `what`, belongs
+/// to `device` and has the use `needed`.
+pub(crate) fn check_region(
+    region: &Region,
+    device: NonNull<IDevice>,
+    needed: BufferUsage,
+    what: &str,
+    operation: Operation,
+) -> Result<()> {
+    check_device(region.device, device, what, operation)?;
+    if region.usage.contains(needed) {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            operation,
+            format!("{what} does not have the use {}", needed.0),
+        ))
+    }
+}
+
 impl Device {
     /// Creates a buffer with the description `desc`, filled with `initial`
     /// when it is given.
@@ -516,9 +536,13 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr::NonNull;
+
+    use slang_rhi_sys::IDevice;
+
     use super::{
-        BufferDesc, BufferUsage, MemoryType, check_build_input, check_desc, check_initial,
-        check_initial_memory, check_range, check_readable,
+        BufferDesc, BufferUsage, MemoryType, Region, check_build_input, check_desc, check_initial,
+        check_initial_memory, check_range, check_readable, check_region,
     };
     use crate::error::Operation;
     use crate::{ErrorKind, ShaderOffset};
@@ -621,6 +645,48 @@ mod tests {
             .expect_err("it cannot be copied");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(error.operation(), Operation::ReadBuffer);
+    }
+
+    #[test]
+    fn check_region_requires_the_device_and_the_use() {
+        let device = |address| {
+            NonNull::<IDevice>::new(std::ptr::without_provenance_mut(address)).expect("non-zero")
+        };
+        let region = |address, usage| Region {
+            device: device(address),
+            size: 16,
+            usage,
+            memory: MemoryType::DeviceLocal,
+        };
+        let check = |region: &Region| {
+            check_region(
+                region,
+                device(8),
+                BufferUsage::VERTEX_BUFFER,
+                "the buffer",
+                Operation::SetVertexBuffers,
+            )
+        };
+        check(&region(
+            8,
+            BufferUsage::VERTEX_BUFFER | BufferUsage::COPY_SOURCE,
+        ))
+        .expect("valid");
+        for (region, reason) in [
+            (
+                region(16, BufferUsage::VERTEX_BUFFER),
+                "the buffer belongs to another device",
+            ),
+            (
+                region(8, BufferUsage::INDEX_BUFFER),
+                "the buffer does not have the use VERTEX_BUFFER",
+            ),
+        ] {
+            let error = check(&region).expect_err(reason);
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::SetVertexBuffers);
+            assert!(error.to_string().ends_with(reason), "{error}");
+        }
     }
 
     #[test]

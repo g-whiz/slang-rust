@@ -1183,14 +1183,11 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
             unsafe { IDevice::hasCapability(device, capability) }
         })
     };
-    let cooperative_vectors =
-        if device_type != DeviceType::Vulkan || !has_feature(Feature::CooperativeVector) {
-            CooperativeVectorSupport::None
-        } else if has_capability(Capability::spvCooperativeVectorTrainingNV) {
-            CooperativeVectorSupport::Training
-        } else {
-            CooperativeVectorSupport::Inference
-        };
+    let cooperative_vectors = cooperative_vector_support(
+        device_type,
+        has_feature(Feature::CooperativeVector),
+        has_capability(Capability::spvCooperativeVectorTrainingNV),
+    );
     Ok(DeviceInfo {
         device_type,
         // SAFETY: as stated above for the names.
@@ -1221,6 +1218,26 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
 /// `optix` replaces with a stub.
 fn offers_ray_tracing(device_type: DeviceType, optix: bool) -> bool {
     device_type != DeviceType::Cpu && (device_type != DeviceType::Cuda || optix)
+}
+
+/// Returns what a device of the type `device_type` offers of cooperative
+/// vectors. `feature` is whether slang-rhi reports them, and `training`
+/// whether it reports the capability of SPIR-V for their training.
+///
+/// A CUDA device also reports the feature, but it runs only loops there, which
+/// give wrong values for a matrix in a layout of the driver.
+fn cooperative_vector_support(
+    device_type: DeviceType,
+    feature: bool,
+    training: bool,
+) -> CooperativeVectorSupport {
+    if device_type != DeviceType::Vulkan || !feature {
+        CooperativeVectorSupport::None
+    } else if training {
+        CooperativeVectorSupport::Training
+    } else {
+        CooperativeVectorSupport::Inference
+    }
 }
 
 /// The name of NVRTC as a downstream compiler of Slang.
@@ -1337,8 +1354,8 @@ mod tests {
     #[cfg(feature = "optix")]
     use super::optix_argument;
     use super::{
-        Adapter, AdapterType, DeviceInfo, DeviceType, name_from_array, offers_ray_tracing,
-        within_limit,
+        Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, name_from_array,
+        offers_ray_tracing, within_limit,
     };
     use crate::ErrorKind;
     use crate::error::Operation;
@@ -1414,6 +1431,43 @@ mod tests {
         }
         assert!(offers_ray_tracing(DeviceType::Cuda, true));
         assert!(!offers_ray_tracing(DeviceType::Cuda, false));
+    }
+
+    #[test]
+    fn only_vulkan_offers_cooperative_vectors_and_their_training_needs_both_reports() {
+        for (device_type, feature, training, expected) in [
+            (DeviceType::Vulkan, false, false, [false, false]),
+            (DeviceType::Vulkan, false, true, [false, false]),
+            (DeviceType::Vulkan, true, false, [true, false]),
+            (DeviceType::Vulkan, true, true, [true, true]),
+            (DeviceType::Cuda, true, true, [false, false]),
+            (DeviceType::D3d12, true, true, [false, false]),
+        ] {
+            let info = DeviceInfo {
+                device_type,
+                api_name: String::new(),
+                adapter_name: String::new(),
+                max_compute_dispatch_thread_groups: [0; 3],
+                max_compute_thread_group_size: [0; 3],
+                max_compute_threads_per_group: 0,
+                max_buffer_size: 0,
+                max_texture_dimension_2d: 0,
+                max_vertex_streams: 0,
+                max_vertex_input_elements: 0,
+                acceleration_structures: false,
+                ray_tracing: false,
+                ray_queries: false,
+                cooperative_vectors: cooperative_vector_support(device_type, feature, training),
+            };
+            assert_eq!(
+                [
+                    info.cooperative_vectors(),
+                    info.cooperative_vector_training()
+                ],
+                expected,
+                "{device_type:?} {feature} {training}"
+            );
+        }
     }
 
     #[cfg(feature = "optix")]

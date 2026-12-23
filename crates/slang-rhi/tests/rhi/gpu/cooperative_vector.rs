@@ -15,8 +15,8 @@ use slang_rhi::{
 };
 
 use crate::common::{
-    DEVICE_TYPE, bytes, cooperative_vector_device, float_buffer, floats, options, pipeline_entry,
-    read, run, set_buffer, submit,
+    DEVICE_TYPE, bytes, cooperative_vector_device, float_buffer, options, pipeline_entry, read,
+    read_bytes, run, set_buffer, submit,
 };
 
 /// The count of rows of the matrix of [`weights`].
@@ -95,6 +95,11 @@ fn half_matrix(layout: CooperativeVectorMatrixLayout) -> CooperativeVectorMatrix
     matrix(CooperativeVectorComponentType::Float16, layout)
 }
 
+/// Returns `matrix` at `offset`.
+fn at(matrix: CooperativeVectorMatrixDesc, offset: usize) -> CooperativeVectorMatrixDesc {
+    matrix.with_offset(u64::try_from(offset).expect("the offset fits"))
+}
+
 fn size_of(device: &Device, matrix: &CooperativeVectorMatrixDesc) -> usize {
     let size = device
         .cooperative_vector_matrix_size(matrix)
@@ -131,14 +136,6 @@ fn matrix_buffer(device: &Device, data: &[u8]) -> Buffer {
     device
         .create_buffer(&BufferDesc::new(size, usage), Some(data))
         .expect("slang-rhi creates the buffer")
-}
-
-fn read_bytes(device: &Device, buffer: &Buffer) -> Vec<u8> {
-    let mut data = vec![0; usize::try_from(buffer.size()).expect("the size fits")];
-    device
-        .read_buffer(buffer, 0, &mut data)
-        .expect("slang-rhi reads the buffer");
-    data
 }
 
 #[test]
@@ -304,7 +301,7 @@ fn a_matrix_of_32_bit_numbers_is_rounded_to_16_bits_and_back_in_one_submission()
                 .expect("the second conversion records");
         },
     );
-    assert_eq!(floats(&read_bytes(&device, &destination)), expected);
+    assert_eq!(read(&device, &destination), expected);
     assert_eq!(messages.errors(), []);
 }
 
@@ -324,9 +321,6 @@ fn one_call_converts_two_matrices_at_offsets_of_64_bytes() {
     let size = size_of(&device, &optimal);
     let gap = size.next_multiple_of(64) + 64;
     let destination = matrix_buffer(&device, &vec![0xab; gap + size]);
-    let at = |matrix: CooperativeVectorMatrixDesc, offset| {
-        matrix.with_offset(u64::try_from(offset).expect("the offset fits"))
-    };
     submit(
         &device.queue().expect("the device has a queue"),
         |encoder| {
@@ -352,10 +346,18 @@ fn one_call_converts_two_matrices_at_offsets_of_64_bytes() {
     assert_eq!(messages.errors(), []);
 }
 
+/// Checks that `error` is a refusal of an argument of `operation` with the
+/// reason `reason`.
+fn assert_refused(error: &Error, operation: Operation, reason: &str) {
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+    assert_eq!(error.operation(), operation, "{error}");
+    assert!(error.to_string().ends_with(reason), "{error}, not {reason}");
+}
+
 #[test]
-fn a_call_with_a_wrong_matrix_or_place_is_refused_and_the_encoder_stays_usable() {
+fn a_size_or_host_conversion_with_a_wrong_matrix_or_a_short_slice_is_refused() {
     let Some((device, messages)) = cooperative_vector_device(
-        "gpu::cooperative_vector::a_call_with_a_wrong_matrix_or_place_is_refused_and_the_encoder_stays_usable",
+        "gpu::cooperative_vector::a_size_or_host_conversion_with_a_wrong_matrix_or_a_short_slice_is_refused",
     ) else {
         return;
     };
@@ -365,23 +367,34 @@ fn a_call_with_a_wrong_matrix_or_place_is_refused_and_the_encoder_stays_usable()
         CooperativeVectorComponentType::Float64,
         CooperativeVectorMatrixLayout::InferencingOptimal,
     );
-    let refused = |error: Error, operation| {
-        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
-        assert_eq!(error.operation(), operation, "{error}");
-    };
-    refused(
-        device
+    assert_refused(
+        &device
             .cooperative_vector_matrix_size(&double)
             .expect_err("no combination has the type"),
         Operation::CooperativeVectorMatrixSize,
+        "the device takes no matrix of Float64",
     );
 
     let rows = halves(&weights());
     let size = size_of(&device, &optimal);
-    let convert_operation = Operation::ConvertCooperativeVectorMatrix;
-    for (destination, source) in [(size - 1, rows.len()), (size, rows.len() - 1)] {
-        refused(
-            device
+    for (destination, source, reason) in [
+        (
+            size - 1,
+            rows.len(),
+            format!(
+                "the destination matrix of {size} bytes at the offset 0 does not fit the {} bytes of the destination",
+                size - 1
+            ),
+        ),
+        (
+            size,
+            rows.len() - 1,
+            "the source matrix of 64 bytes at the offset 0 does not fit the 63 bytes of the source"
+                .to_owned(),
+        ),
+    ] {
+        assert_refused(
+            &device
                 .convert_cooperative_vector_matrix(
                     &mut vec![0; destination],
                     &optimal,
@@ -389,26 +402,60 @@ fn a_call_with_a_wrong_matrix_or_place_is_refused_and_the_encoder_stays_usable()
                     &row_major,
                 )
                 .expect_err("a matrix does not fit"),
-            convert_operation,
+            Operation::ConvertCooperativeVectorMatrix,
+            &reason,
         );
     }
 
-    let source = matrix_buffer(&device, &rows);
-    let destination = matrix_buffer(&device, &vec![0; size]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_encoder_refuses_a_wrong_list_or_place_and_stays_usable() {
+    let Some((device, messages)) = cooperative_vector_device(
+        "gpu::cooperative_vector::an_encoder_refuses_a_wrong_list_or_place_and_stays_usable",
+    ) else {
+        return;
+    };
+    let row_major = half_matrix(CooperativeVectorMatrixLayout::RowMajor);
+    let optimal = half_matrix(CooperativeVectorMatrixLayout::InferencingOptimal);
+    let rows = halves(&weights());
+    let size = size_of(&device, &optimal);
+    let source = matrix_buffer(&device, &rows.repeat(2));
+    let next = size.next_multiple_of(64);
+    let destination = matrix_buffer(&device, &vec![0; next + size]);
     submit(
         &device.queue().expect("the device has a queue"),
         |encoder| {
-            for matrices in [
-                &[][..],
-                &[(optimal.with_offset(64), row_major)],
-                &[(optimal, row_major.with_offset(32))],
-                &[(optimal, row_major), (optimal, row_major)],
+            for (matrices, reason) in [
+                (&[][..], "the list of matrices is empty".to_owned()),
+                (
+                    &[(at(optimal, next + 64), row_major)],
+                    format!(
+                        "the destination matrix of {size} bytes at the offset {} does not fit the {} bytes of the destination",
+                        next + 64,
+                        next + size
+                    ),
+                ),
+                (
+                    &[(optimal, at(row_major, 32))],
+                    "the offset 32 of the source matrix is not a multiple of 64".to_owned(),
+                ),
+                (
+                    &[(optimal, row_major), (optimal, at(row_major, 64))],
+                    "the destination matrices at the offsets 0 and 0 overlap".to_owned(),
+                ),
+                (
+                    &[(optimal, row_major), (at(optimal, next), row_major)],
+                    "the source matrices at the offsets 0 and 0 overlap".to_owned(),
+                ),
             ] {
-                refused(
-                    encoder
+                assert_refused(
+                    &encoder
                         .convert_cooperative_vector_matrices(&destination, &source, matrices)
                         .expect_err("the list is wrong"),
-                    convert_operation,
+                    Operation::ConvertCooperativeVectorMatrix,
+                    &reason,
                 );
             }
             encoder
@@ -417,7 +464,7 @@ fn a_call_with_a_wrong_matrix_or_place_is_refused_and_the_encoder_stays_usable()
         },
     );
     assert_eq!(
-        read_bytes(&device, &destination),
+        read_bytes(&device, &destination)[..size],
         convert(&device, &optimal, &rows, &row_major)
     );
     assert_eq!(messages.errors(), []);
@@ -474,14 +521,26 @@ pub(crate) fn check_refusals(device: &Device) {
 fn every_adapter_without_cooperative_vectors_refuses_their_calls() {
     let adapters = slang_rhi::adapters(DEVICE_TYPE).expect("slang-rhi lists the adapters");
     assert!(!adapters.is_empty(), "slang-rhi finds no adapter");
+    let mut refusing = 0;
     for adapter in &adapters {
         let (mut options, messages) = options(Toggle::Off);
         let device = Device::new(options.adapter(adapter)).expect("a device opens on the adapter");
         let offered = device.info().cooperative_vectors();
         eprintln!("{} offers cooperative vectors: {offered}", adapter.name());
-        if !offered {
+        if offered {
+            let combinations = device
+                .cooperative_vector_properties()
+                .expect("the device lists its combinations");
+            assert!(!combinations.is_empty(), "{} lists none", adapter.name());
+        } else {
             check_refusals(&device);
+            refusing += 1;
         }
         assert_eq!(messages.errors(), []);
+    }
+    if refusing == 0 {
+        eprintln!(
+            "slang-rhi cooperative vector test skipped: gpu::cooperative_vector::every_adapter_without_cooperative_vectors_refuses_their_calls checked no refusal, because every adapter offers cooperative vectors"
+        );
     }
 }
