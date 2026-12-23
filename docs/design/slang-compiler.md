@@ -1577,7 +1577,7 @@ SLC-37. `reflection::Generic<'a>` MUST be a handle of SLC-19 over `GenericReflec
 - `name(self) -> Result<Option<&'a str>>`, as Section 6.11 reads a name.
 - `type_parameters(self) -> TypeParameters<'a>` and `value_parameters(self) -> ValueParameters<'a>`, iterators of `Variable<'a>` with the properties of Section 9.2.
 - `type_parameter_constraints(self, parameter: Variable<'a>) -> Result<TypeParameterConstraints<'a>>`, an iterator of `Type<'a>`, which fails with the kind `InvalidArgument` unless `parameter` is one of the type parameters of this generic, by pointer.
-- `inner_kind(self) -> Result<DeclKind>`, where `reflection::DeclKind` mirrors `SlangDeclKind` under SLC-14 with the variants `Unsupported`, `Struct`, `Func`, `Module`, `Generic`, `Variable`, `Namespace`, and `Enum`.
+- `inner_kind(self) -> Result<DeclKind>`, where `reflection::DeclKind` mirrors `SlangDeclKind` under SLC-14 with the variants `Unsupported`, `Struct`, `Func`, `Module`, `Generic`, `Variable`, `Namespace`, and `Enum`. `Decl::kind` returns it as well (SLC-44).
 - `concrete_type(self, parameter: Variable<'a>) -> Result<Option<Type<'a>>>` and `concrete_int_val(self, parameter: Variable<'a>) -> Result<i64>`, which check `parameter` as `type_parameter_constraints` does, against the type parameters for the first and the value parameters for the second.
 - `apply_specializations(self, generic: Generic<'a>) -> Result<Option<Generic<'a>>>`.
 
@@ -1601,6 +1601,7 @@ SLC-44. `reflection::Decl<'a>` MUST be a handle of SLC-19 over `DeclReflection`,
 - `Module::module_reflection(&self) -> Option<Decl<'_>>`, the declaration of the module.
 - `Decl::parent(self) -> Option<Decl<'a>>`, the declaration around this one, which is `None` for a module.
 - `Decl::kind(self) -> Result<DeclKind>`, converted under SLC-14.
+- `Decl::as_raw(&self) -> NonNull<SlangReflectionDecl>`, the raw escape function that every handle has (Section 5.4).
 - `PartialEq`, `Eq`, and `Hash` on `Decl`, by the pointer, because the pointer is the identity of a declaration (Section 3.9).
 
 A caller follows `parent` to its end and compares the result with `module_reflection`. `slango` finds the functions of a module in this way (SLO-67 of `docs/design/slango.md`).

@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use slang_compiler::Component;
 use slang_rhi::{
     HitGroupDesc, RayTracingPipelineDesc, ShaderProgram, ShaderTable, ShaderTableDesc,
 };
@@ -12,7 +11,7 @@ use super::module::{Module, RayTracingEntryPoint};
 use super::render::BindingKey;
 use crate::call::{CallArgument, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{Binding, RayTracingLayout, RayTracingStage};
+use crate::layout::{self, Binding, RayTracingLayout, RayTracingStage};
 use crate::ray_tracing::{CREATE, HitGroup, RayTracingSnapshot};
 
 /// The shader program, ray tracing pipeline, and shader table of slang-rhi
@@ -57,21 +56,12 @@ impl RayTracingPipeline {
             .map(|((stage, name), layout)| Ok((entry_point(module, *stage, name)?, *layout)))
             .collect::<Result<Vec<_>>>()?;
         check_addressable(&entries)?;
-        let mut components = vec![Component::Module(module.slang_module())];
-        components.extend(
-            entries
-                .iter()
-                .map(|(entry, _)| Component::EntryPoint(&entry.entry_point)),
-        );
         let session = module.compile_session();
-        let linked = session
-            .session()
-            .compose(&components)
-            .map_err(Error::compile)?
-            .into_value()
-            .link()
-            .map_err(Error::compile)?
-            .into_value();
+        let linked = layout::link_program(
+            session.session(),
+            &[module.slang_module()],
+            entries.iter().map(|(entry, _)| &entry.entry_point),
+        )?;
         let failed = |error| {
             from_rhi(CREATE, Call::Other, error)
                 .with_detail("slang-rhi cannot create the ray tracing pipeline".to_owned())

@@ -1,12 +1,13 @@
 use std::fmt::Write as _;
 
 use slang_compiler::{
-    CompilerOptions, Component, EntryPoint, GlobalSession, LinkedProgram, MatrixLayout, Session,
-    Target, TargetFormat, TargetIndex, Toggle,
+    CompilerOptions, EntryPoint, GlobalSession, LinkedProgram, MatrixLayout, Session, Target,
+    TargetFormat, TargetIndex, Toggle,
 };
 
 use super::super::super::{
-    Binding, KernelLayout, Resource, Scalar, Usage, UsageSource, render_entry, walk_program,
+    Binding, KernelLayout, Resource, Scalar, Usage, UsageSource, link_program, render_entry,
+    walk_program,
 };
 use super::{kernels, render, render_bindings};
 use crate::ErrorKind;
@@ -65,15 +66,7 @@ fn link_in(
         .expect("the entry points")
         .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
         .expect("each entry point");
-    let mut components = vec![Component::Module(&module)];
-    components.extend(entry_points.iter().map(Component::EntryPoint));
-    let program = session
-        .compose(&components)
-        .expect("the composition")
-        .into_value()
-        .link()
-        .expect("the link")
-        .into_value();
+    let program = link_program(&session, &[&module], &entry_points).expect("the program");
     (program, session.target_index(0).expect("the target"))
 }
 

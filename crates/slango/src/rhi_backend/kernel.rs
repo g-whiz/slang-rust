@@ -1,13 +1,13 @@
 use std::rc::Rc;
 
-use slang_compiler::{Component, EntryPoint};
+use slang_compiler::EntryPoint;
 use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, ShaderProgram};
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
 use crate::call::{Argument, CallArgument, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{Binding, KernelLayout, Place, Resource, UniformBlock, Usage};
+use crate::layout::{self, Binding, KernelLayout, Place, Resource, UniformBlock, Usage};
 
 const LOAD: &str = "load a Slang module";
 
@@ -93,31 +93,22 @@ pub(super) fn mismatch(subject: Subject<'_>, text: &str) -> Error {
 }
 
 impl Kernel {
-    /// Links the kernel `entry_point` of `module`, a module of the session of
-    /// `compile`, alone, and creates its shader program and compute pipeline
-    /// on the device, for the kernel of `layout`, whose bindings sit at
+    /// Links `modules`, which belong to the session of `compile`, with the
+    /// kernel `entry_point` of one of them and no other entry point, and
+    /// creates the shader program and the compute pipeline of the kernel on
+    /// the device, for the kernel of `layout`, whose bindings sit at
     /// `places`.
     pub(crate) fn create(
         device: &Device,
         compile: &CompileSession,
-        module: &slang_compiler::Module,
+        modules: &[&slang_compiler::Module],
         entry_point: &EntryPoint,
         layout: &KernelLayout,
         places: &[Place],
     ) -> Result<Self> {
         check_addressable(layout, places)?;
         let name = layout.name.as_str();
-        let linked = compile
-            .session()
-            .compose(&[
-                Component::Module(module),
-                Component::EntryPoint(entry_point),
-            ])
-            .map_err(Error::compile)?
-            .into_value()
-            .link()
-            .map_err(Error::compile)?
-            .into_value();
+        let linked = layout::link_program(compile.session(), modules, [entry_point])?;
         let failed = |error| {
             from_rhi(LOAD, Call::Other, error).with_detail(format!(
                 "slang-rhi cannot create the pipeline of the kernel `{name}`"

@@ -1,7 +1,8 @@
+use std::cell::OnceCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use slang_compiler::{Component, EntryPoint};
+use slang_compiler::{EntryPoint, LinkedProgram};
 use slang_rhi::CompileSession;
 
 use super::device::Device;
@@ -12,6 +13,7 @@ use super::varying::{self, LoadSource};
 use crate::__private::EmbeddedSource;
 use crate::device::DeviceType;
 use crate::error::{Error, ErrorKind, Result};
+use crate::function::FunctionModule;
 use crate::layout::{
     self, CompiledRayTracing, CompiledRender, KernelLayout, Place, RayTracingEntry,
     RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource,
@@ -37,15 +39,20 @@ pub struct Embedded<'a> {
 /// The Slang objects of one load of a [`crate::Module`]: the compile
 /// session of the load, the modules that it loaded before the module, the
 /// module that it compiled, its vertex and fragment entry points, from
-/// which a render pipeline is created after the load, and its entry points
-/// of ray tracing stages, from which a ray tracing pipeline is created.
+/// which a render pipeline is created after the load, its entry points of
+/// ray tracing stages, from which a ray tracing pipeline is created, and the
+/// program that the first lookup of a function links from the module.
 #[derive(Clone)]
 pub(crate) struct Module {
     objects: Rc<Objects>,
 }
 
 struct Objects {
+    /// The name that the module was loaded under, by which another module of
+    /// the session imports it.
+    name: String,
     module: slang_compiler::Module,
+    linked: OnceCell<LinkedProgram>,
     _imports: Vec<slang_compiler::Module>,
     render: Vec<RenderEntryPoint>,
     ray_tracing: Vec<RayTracingEntryPoint>,
@@ -153,15 +160,7 @@ impl Module {
             .map_err(Error::compile)?
             .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
             .map_err(Error::compile)?;
-        let mut components = vec![Component::Module(&module)];
-        components.extend(entry_points.iter().map(Component::EntryPoint));
-        let program = session
-            .compose(&components)
-            .map_err(Error::compile)?
-            .into_value()
-            .link()
-            .map_err(Error::compile)?
-            .into_value();
+        let program = layout::link_program(session, &[&module], &entry_points)?;
         let device_type = device.device_type();
         let mut facts = Vec::new();
         let mut walked = Vec::new();
@@ -217,14 +216,22 @@ impl Module {
                     snapshot.name
                 ))
             })?;
-            let kernel =
-                Kernel::create(device, &compile, &module, entry_point, &snapshot, &places)?;
+            let kernel = Kernel::create(
+                device,
+                &compile,
+                &[&module],
+                entry_point,
+                &snapshot,
+                &places,
+            )?;
             created.push((snapshot, kernel));
         }
         Ok(Loaded {
             module: Self {
                 objects: Rc::new(Objects {
+                    name: source.name.to_owned(),
                     module,
+                    linked: OnceCell::new(),
                     _imports: imports,
                     render,
                     ray_tracing: traced,
@@ -240,6 +247,20 @@ impl Module {
 }
 
 impl Module {
+    /// Returns the module of the load, whose session also takes the modules
+    /// that call its functions.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the backend wgpu compiles the module at this call, which can fail, and shared code calls both"
+    )]
+    pub(crate) fn functions(&self) -> Result<FunctionModule<'_>> {
+        Ok(FunctionModule {
+            name: &self.objects.name,
+            module: &self.objects.module,
+            linked: &self.objects.linked,
+        })
+    }
+
     /// Returns the usable vertex or fragment entry point of the stage
     /// `stage` named `name`.
     pub(super) fn render_entry_point(
@@ -378,3 +399,6 @@ fn session(device: &Device, search_paths: &[&Path]) -> Result<CompileSession> {
         .create_slang_session(search_paths)
         .map_err(|error| from_rhi(LOAD, Call::Other, error))
 }
+
+#[cfg(test)]
+mod tests;
