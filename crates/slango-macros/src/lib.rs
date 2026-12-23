@@ -128,10 +128,16 @@
 //!   or place each vector of two 32-bit components at a multiple of 8 bytes
 //!   and each vector of four at a multiple of 16 bytes, and keep the size of
 //!   the structure a multiple of the largest of these.
-//! - The macro refuses a file with a ray generation entry point that also
-//!   holds a global buffer of the shader record or a global push-constant
-//!   buffer, even when no ray tracing entry point uses the buffer and
-//!   although a CUDA device can load the file with
+//! - The macro refuses a file with a ray generation entry point, a function
+//!   marked `[shader("raygeneration")]` that starts the tracing of rays, when
+//!   the file also holds one of two global buffers. One is a buffer of the
+//!   shader record, marked `[[vk::shader_record]]`, whose values belong to
+//!   one entry of the table of functions that a ray can run. The other is a
+//!   push-constant buffer, marked `[[vk::push_constant]]`, a small block of
+//!   values that a program passes with each run. The macro refuses the file
+//!   even when no ray tracing entry point, a function that a ray tracing
+//!   pipeline runs, uses the buffer, and although a CUDA device can load the
+//!   file with
 //!   [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module).
 //!
 //! # Features
@@ -225,14 +231,20 @@
 //! - A ray tracing entry point has a `uniform` parameter of its own. Declare
 //!   it as a global parameter.
 //! - The file has a global buffer of the shader record, which `slango` does
-//!   not support.
+//!   not support. The macro also refuses a file with a kernel and such a
+//!   buffer when the file has no ray generation entry point. Move the kernels
+//!   to a file without the buffer.
 //! - The file has a global push-constant buffer, even when only its kernels
 //!   use it. Move the ray tracing entry points to a file of their own.
 //! - The file has a global parameter of a type that `slango` does not
 //!   support, even when no ray tracing entry point uses it.
 //!
-//! Such a file still loads with
-//! [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module).
+//! A file that the published release accepted still loads with
+//! [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module),
+//! except a file with a kernel and a global buffer of the shader record.
+//! `load_module` refuses that file too, even when the kernel does not use the
+//! buffer, on every device for which Slang reports the buffer as one of the
+//! shader record. A CUDA device still loads it.
 
 use proc_macro::TokenStream;
 use syn::LitStr;
@@ -350,10 +362,16 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// - Input other than one string literal.
 /// - A Slang file that cannot be read or compiled.
 /// - A parameter for which the macro has no Rust type, such as a structured
-///   buffer of `float3`, a 64-bit scalar, or an acceleration structure.
-/// - In a file with a ray generation entry point, a ray tracing entry point
-///   or a global parameter that `slango` does not support, as the
-///   [changes from the last release](crate#changes-from-020-alpha1) list.
+///   buffer of `float3`, a 64-bit scalar, or a
+///   `RaytracingAccelerationStructure`, which holds the geometry that rays
+///   are traced against.
+/// - A global buffer of the shader record, marked `[[vk::shader_record]]`, in
+///   a file with a kernel or a ray generation entry point, a function marked
+///   `[shader("raygeneration")]` that starts the tracing of rays.
+/// - In a file with a ray generation entry point, a global push-constant
+///   buffer, marked `[[vk::push_constant]]`, a global parameter of a type that
+///   `slango` does not support, or a `uniform` parameter of a ray tracing
+///   entry point, a function that a ray tracing pipeline runs.
 /// - A field of a structure in a structured buffer that a Rust struct cannot
 ///   lay out as Slang does, such as a `bool`, a matrix, or a `float3[2]`.
 /// - Two Slang names that give the same Rust name, such as two different

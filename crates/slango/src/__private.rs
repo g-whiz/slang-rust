@@ -11,7 +11,7 @@ use std::path::Path;
 pub use crate::backend::Embedded;
 use crate::device::Device;
 use crate::error::Result;
-use crate::layout::{Source, UsageSource};
+use crate::layout::{RayTracingRecords, Source};
 use crate::module::{Module, SourceFile};
 use crate::{encoding, layout};
 pub use crate::{rhi_only, wgpu_only};
@@ -139,8 +139,8 @@ pub trait StructElement: Copy + Send + Sync + 'static {
 }
 
 /// A Slang module compiled ahead of time: the description of its kernels and
-/// its ray tracing entry points for the generator, and the encoded snapshot that the generated code embeds for
-/// a build with the feature `wgpu`.
+/// its ray tracing entry points for the generator, and the encoded snapshot
+/// that the generated code embeds for a build with the feature `wgpu`.
 #[expect(
     clippy::exhaustive_structs,
     reason = "the module has no stability promise, and its users read every field"
@@ -151,8 +151,8 @@ pub struct Precompiled {
     /// the module, and of the files that Slang read for it.
     pub interface: Interface,
     /// The layout snapshot of the module, with the SPIR-V of each compute,
-    /// vertex, and fragment entry point, encoded for [`load_embedded`] in a build with the feature
-    /// `wgpu`.
+    /// vertex, and fragment entry point, encoded for [`load_embedded`] in a
+    /// build with the feature `wgpu`.
     pub encoded: Vec<u8>,
 }
 
@@ -219,7 +219,7 @@ pub fn precompile_file(path: &Path) -> Result<Precompiled> {
 
 /// Compiles the module of `source` as [`precompile_file`] does for a file.
 fn precompile(source: &Source<'_>) -> Result<Precompiled> {
-    let compilation = layout::compile(source, Some(UsageSource::AllUsed))?;
+    let compilation = layout::compile(source, Some(RayTracingRecords))?;
     let packed = layout::packed_structures(source)?;
     let encoded = encoding::encode(&compilation.compiled)?;
     Ok(Precompiled {
