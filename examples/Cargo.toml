@@ -11,6 +11,7 @@ repository.workspace = true
 
 [features]
 default = ["wgpu"]
+optix = ["rhi", "slango/optix"]
 rhi = ["dep:png", "slango/rhi"]
 vendored = [
     "slang-compiler/vendored",

@@ -106,9 +106,10 @@ const COMPILE: &str = "generate the bindings of the Slang file";
 /// - [`ErrorKind::Unsupported`] when a kernel has a parameter for which the
 ///   generator has no Rust type, or the path of a file that Slang read is
 ///   not valid UTF-8. In a file with a ray generation entry point, a function
-///   marked `[shader("raygeneration")]`, it is also the kind when `slango`
-///   does not support a ray tracing entry point or a global parameter of the
-///   file.
+///   marked `[shader("raygeneration")]`, it is also the kind when the
+///   generator has no Rust type for a global parameter, even one that no
+///   kernel takes, or when `slango` does not support a ray tracing entry
+///   point or a global parameter of the file.
 /// - [`ErrorKind::NameConflict`] when two names of the module give the same
 ///   Rust name, or a name gives a Rust name that cannot be used.
 pub fn generate(path: impl AsRef<Path>) -> Result<TokenStream> {
@@ -178,8 +179,9 @@ fn generate_file(path: &Path) -> Result<TokenStream> {
 ///
 /// Returns an [`Error`] of these kinds:
 ///
-/// - [`ErrorKind::Unsupported`] when a kernel has a parameter for which the
-///   generator has no Rust type, or the path of a file that Slang read is
+/// - [`ErrorKind::Unsupported`] when a kernel, or the ray tracing interface
+///   of a module with a ray generation entry point, has a parameter for which
+///   the generator has no Rust type, or the path of a file that Slang read is
 ///   not valid UTF-8.
 /// - [`ErrorKind::NameConflict`] when two names of the module give the same
 ///   Rust name, or a name gives a Rust name that cannot be used.

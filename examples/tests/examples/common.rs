@@ -87,16 +87,34 @@ const BACKEND: &str = "wgpu";
 const BACKEND: &str = "rhi";
 
 /// Creates a device of the backend of the build on the adapter that the
-/// backend chooses, and prints the backend and the adapter, which the output
-/// of a failed test then shows.
+/// backend chooses, as [`opened`] returns it.
 pub(crate) fn device() -> Device {
-    let device = Device::new(&DeviceOptions::default())
-        .unwrap_or_else(|error| panic!("a device of the backend {BACKEND}: {error:?}"));
+    opened(Device::new(&DeviceOptions::default()), "platform")
+}
+
+/// Returns the device of `result`, whose device type `device_type` names,
+/// and prints the backend, the device type, and the adapter, which the
+/// output of a failed test then shows.
+fn opened(result: slango::Result<Device>, device_type: &str) -> Device {
+    let device = result.unwrap_or_else(|error| {
+        panic!("a device of the backend {BACKEND} and the type {device_type}: {error:?}")
+    });
     println!(
-        "slango gpu test backend: {BACKEND}, adapter: {}",
+        "slango gpu test backend: {BACKEND}, device type: {device_type}, adapter: {}",
         device.adapter_name()
     );
     device
+}
+
+/// Prints `line`, the line of a skipped test, or fails the test with it when
+/// the environment variable `require` is `1`.
+#[cfg(feature = "rhi")]
+fn skip_unless_required(require: &str, line: &str) {
+    assert!(
+        std::env::var_os(require).is_none_or(|value| value != "1"),
+        "{line}, and {require} is 1"
+    );
+    println!("{line}");
 }
 
 /// The environment variable that makes a test of ray tracing fail instead of
@@ -141,22 +159,74 @@ impl RayTracingFeature {
 /// the tier does when it finds no adapter or the device does not open.
 #[cfg(feature = "rhi")]
 pub(crate) fn ray_tracing_device(test: &str, needs: &[RayTracingFeature]) -> Option<Device> {
-    let device = device();
+    with_ray_tracing(test, device(), needs)
+}
+
+/// Returns `device` for the test of ray tracing `test`, or prints the line
+/// of a skip and returns `None` when the device lacks a feature of `needs`,
+/// as [`ray_tracing_device`] does.
+#[cfg(feature = "rhi")]
+fn with_ray_tracing(test: &str, device: Device, needs: &[RayTracingFeature]) -> Option<Device> {
     let support = device.ray_tracing_support();
     let Some(missing) = needs.iter().find(|feature| !feature.offered_by(support)) else {
         return Some(device);
     };
-    let line = format!(
-        "slango ray tracing test skipped: {test} needs {}, which {} lacks",
-        missing.name(),
-        device.adapter_name()
+    skip_unless_required(
+        REQUIRE_RAY_TRACING,
+        &format!(
+            "slango ray tracing test skipped: {test} needs {}, which {} lacks",
+            missing.name(),
+            device.adapter_name()
+        ),
     );
-    assert!(
-        std::env::var_os(REQUIRE_RAY_TRACING).is_none_or(|value| value != "1"),
-        "{line}, and {REQUIRE_RAY_TRACING} is 1"
-    );
-    println!("{line}");
     None
+}
+
+/// The environment variable that makes a test of the CUDA device fail
+/// instead of skipping when slang-rhi lists no CUDA adapter.
+#[cfg(feature = "optix")]
+const REQUIRE_CUDA: &str = "SLANG_RUST_REQUIRE_CUDA";
+
+/// The environment variable that names the directory of the OptiX headers
+/// of the tests of OptiX, which the recipe `test-rhi` sets.
+#[cfg(feature = "optix")]
+const OPTIX_INCLUDE_DIR: &str = "SLANG_RUST_OPTIX_INCLUDE_DIR";
+
+/// Creates a device of the type `DeviceType::Cuda` with the OptiX headers
+/// that `SLANG_RUST_OPTIX_INCLUDE_DIR` names for the test `test`, or prints
+/// the line of a skip and returns `None` when slang-rhi lists no CUDA
+/// adapter, or when the device lacks a feature of `needs`, as
+/// [`ray_tracing_device`] does.
+///
+/// Without a CUDA adapter, the test fails instead of skipping when
+/// `SLANG_RUST_REQUIRE_CUDA` is `1`. The device is selected by an empty
+/// name, which the first adapter of the list matches, so an empty list is
+/// the only error of the kind `NoAdapter` that has no source. The test fails
+/// when slang-rhi cannot list the adapters, when the device of a listed
+/// adapter does not open, and when slang-rhi lists a CUDA adapter and
+/// `SLANG_RUST_OPTIX_INCLUDE_DIR` is unset.
+#[cfg(feature = "optix")]
+pub(crate) fn optix_device(test: &str, needs: &[RayTracingFeature]) -> Option<Device> {
+    let mut options = DeviceOptions::default();
+    options.device_type = slango::DeviceType::Cuda;
+    options.adapter = slango::AdapterSelection::Name(String::new());
+    options.optix_include_dir = std::env::var_os(OPTIX_INCLUDE_DIR).map(PathBuf::from);
+    let result = Device::new(&options);
+    if result.as_ref().is_err_and(|error| {
+        error.kind() == slango::ErrorKind::NoAdapter && std::error::Error::source(error).is_none()
+    }) {
+        skip_unless_required(
+            REQUIRE_CUDA,
+            &format!("slango CUDA test skipped: {test} found no CUDA adapter"),
+        );
+        return None;
+    }
+    let device = opened(result, "CUDA");
+    assert!(
+        options.optix_include_dir.is_some(),
+        "{OPTIX_INCLUDE_DIR} is not set, so the test has no directory of the OptiX headers"
+    );
+    with_ray_tracing(test, device, needs)
 }
 
 /// Returns the path of the shader `file` under `examples/shaders/`.

@@ -6,7 +6,7 @@ use std::fs;
 use slango::{AdapterSelection, Device, ErrorKind, Function, Tensor};
 
 use super::function::{assert_invalid, counting, importing_module};
-use crate::common::{device_on, load};
+use crate::common::{buffer, device_on, load};
 
 const BY_HAND: &str = r"
 [Differentiable]
@@ -84,7 +84,7 @@ pub(super) fn assert_gradients_match_values_by_hand(device: &Device) -> slango::
 
 /// Checks the derivatives of `advance`, first with cotangents for both outputs
 /// of type `float`, then without one for the `out` parameter and with a tensor
-/// for that of type `int`.
+/// for that of type `int`, and then without one for the `inout` parameter.
 fn assert_gradients_of_outputs_match_values_by_hand(
     device: &Device,
     advance: &Function,
@@ -119,12 +119,53 @@ fn assert_gradients_of_outputs_match_values_by_hand(
     assert_eq!(of_w.read()?, [29.0]);
     assert_eq!(of_y.read()?, [12.0, 30.0]);
     assert_eq!(n.read()?, [0, 0]);
+
+    of_w.fill(0.0)?;
+    advance
+        .call()
+        .tensor("w", &w)
+        .tensor("y", &y)
+        .tensor("s", &s.with_grad(&of_s)?)
+        .backward()?;
+    assert_eq!(of_w.read()?, [7.0 * 2.0 + 100.0 + 1000.0]);
+    assert_eq!(y.read()?, [2.0, 5.0]);
     Ok(())
 }
 
 #[test]
 fn gradients_match_values_by_hand() -> slango::Result<()> {
     assert_gradients_match_values_by_hand(&device_on(AdapterSelection::Default))
+}
+
+const GLOBALS: &str = r"
+StructuredBuffer<float> table;
+cbuffer settings { float scale; }
+[Differentiable]
+float looked_up(float x, int i) { return x * no_diff(table[i]) * scale; }
+";
+
+/// Checks on `device` the derivative of a function that reads a global buffer
+/// and a field of a global `cbuffer`.
+pub(super) fn assert_a_derivative_reads_global_parameters(device: &Device) -> slango::Result<()> {
+    let looked_up = load(device, GLOBALS).function("looked_up")?;
+    let [x, gradient] = with_gradient(device, &[3], &[1.0, 1.0, 1.0])?;
+    let i = Tensor::from_slice(device, &[3], &[2_i32, 0, 1])?;
+    let one = Tensor::from_slice(device, &[], &[1.0_f32])?;
+    looked_up
+        .call()
+        .tensor("x", &x)
+        .tensor("i", &i)
+        .bind("table", &buffer(device, &[2.0_f32, 3.0, 4.0]))
+        .set("settings.scale", 5.0_f32)
+        .cotangent(&one)
+        .backward()?;
+    assert_eq!(gradient.read()?, [20.0, 10.0, 15.0]);
+    Ok(())
+}
+
+#[test]
+fn a_derivative_reads_global_parameters() -> slango::Result<()> {
+    assert_a_derivative_reads_global_parameters(&device_on(AdapterSelection::Default))
 }
 
 const CONTENDED: &str = r"
@@ -252,6 +293,52 @@ fn a_view_of_a_tensor_writes_into_the_same_view_of_its_gradient() -> slango::Res
     Ok(())
 }
 
+#[test]
+fn a_gradient_of_another_layout_gets_each_derivative_at_its_own_place() -> slango::Result<()> {
+    let device = &device_on(AdapterSelection::Default);
+    let weighed = load(device, CONTENDED).function("weighed")?;
+    let one = Tensor::from_slice(device, &[], &[1.0_f32])?;
+    let whole = Tensor::zeroed(device, &[4, 2])?;
+    let transposed = whole.slice(0, 1..4)?.permute(&[1, 0])?;
+    let w = counting(device, &[2, 3])?.with_grad(&transposed)?;
+    weighed
+        .call()
+        .tensor("w", &w)
+        .tensor("x", &counting(device, &[2, 3])?)
+        .cotangent(&one)
+        .backward()?;
+    assert_eq!(whole.read()?, [0.0, 0.0, 1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+    Ok(())
+}
+
+#[test]
+fn a_reshaped_or_stretched_view_writes_into_the_gradient_of_its_tensor() -> slango::Result<()> {
+    let device = &device_on(AdapterSelection::Default);
+    let weighed = load(device, CONTENDED).function("weighed")?;
+    let one = Tensor::from_slice(device, &[], &[1.0_f32])?;
+    let x = counting(device, &[4, 3])?;
+    let run = |w: &Tensor<f32>, x: &Tensor<f32>| {
+        weighed
+            .call()
+            .tensor("w", w)
+            .tensor("x", x)
+            .cotangent(&one)
+            .backward()
+    };
+
+    let whole = Tensor::zeroed(device, &[8])?;
+    let flat = counting(device, &[6])?.with_grad(&whole.slice(0, 1..7)?)?;
+    run(&flat.reshape(&[2, 3])?, &x.slice(0, 1..3)?)?;
+    assert_eq!(whole.read()?, [0.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.0]);
+
+    let whole = Tensor::zeroed(device, &[3, 2])?;
+    let column = whole.permute(&[1, 0])?.slice(0, 1..2)?;
+    let row = counting(device, &[1, 3])?.with_grad(&column)?;
+    run(&row.broadcast_to(&[4, 3])?, &x)?;
+    assert_eq!(whole.read()?, [0.0, 22.0, 0.0, 26.0, 0.0, 30.0]);
+    Ok(())
+}
+
 const SMOOTH: &str = r"
 [Differentiable]
 float smooth(float3 x)
@@ -314,10 +401,13 @@ float error(float slope, float x, float y)
 void descend(inout float value, float gradient, float rate) { value -= rate * gradient; }
 ";
 
-#[test]
-fn a_loop_of_gradient_descent_matches_the_same_loop_on_the_host() -> slango::Result<()> {
+/// Checks on `device` that repeated runs of `fill`, `backward`, and an update
+/// in place over the same buffers reach the parameter that the host computes
+/// in each step.
+pub(super) fn assert_a_loop_of_gradient_descent_matches_the_same_loop_on_the_host(
+    device: &Device,
+) -> slango::Result<()> {
     const RATE: f32 = 1.0 / 64.0;
-    let device = &device_on(AdapterSelection::Default);
     let module = load(device, DESCENT);
     let [error, descend] = [module.function("error")?, module.function("descend")?];
     let points = [(1.0_f32, 2.0_f32), (2.0, 5.0), (3.0, 5.0)];
@@ -353,6 +443,13 @@ fn a_loop_of_gradient_descent_matches_the_same_loop_on_the_host() -> slango::Res
         );
     }
     Ok(())
+}
+
+#[test]
+fn a_loop_of_gradient_descent_matches_the_same_loop_on_the_host() -> slango::Result<()> {
+    assert_a_loop_of_gradient_descent_matches_the_same_loop_on_the_host(&device_on(
+        AdapterSelection::Default,
+    ))
 }
 
 #[test]
@@ -465,7 +562,9 @@ fn a_derivative_that_no_call_can_compute_is_refused() -> slango::Result<()> {
     Ok(())
 }
 
-/// A run of the function itself needs no import after the lookup.
+/// A run of the function itself needs no import after the lookup, and neither
+/// does a derivative after the first one, which the shape `[2]` gives a kernel
+/// of its own.
 #[test]
 fn the_first_derivative_reads_the_imported_files_again_with_wgpu_only() -> slango::Result<()> {
     let device = &device_on(AdapterSelection::Default);
@@ -496,8 +595,11 @@ fn the_first_derivative_reads_the_imported_files_again_with_wgpu_only() -> slang
     } else {
         outcome?;
     }
+    assert_eq!(gradient.read()?, [3.0]);
+
     fs::remove_file(&dependency).expect("the import is removed");
-    call.backward()?;
-    assert_eq!(gradient.read()?, [6.0]);
+    let [x, gradient] = with_gradient(device, &[2], &[1.0, 2.0])?;
+    outer.call().tensor("x", &x).cotangent(&one).backward()?;
+    assert_eq!(gradient.read()?, [3.0, 3.0]);
     Ok(())
 }

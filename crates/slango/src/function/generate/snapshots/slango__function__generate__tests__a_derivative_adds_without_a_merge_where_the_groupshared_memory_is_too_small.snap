@@ -48,15 +48,15 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID)
     {
         uint slango_i0 = slango_rest;
 
-        uint slango_pa0 = slango_arguments.a0_offset;
+        uint slango_p0 = slango_arguments.a0_offset;
         uint slango_pg0 = slango_arguments.g0_offset;
-        float slango_v0 = slango_a0[slango_pa0];
+        float slango_v0 = slango_a0[slango_p0];
         float slango_z0 = (float)0;
         var slango_d0 = diffPair(slango_v0, slango_z0);
 
-        uint slango_pa1 = slango_arguments.a1_offset + slango_i0 * slango_arguments.a1_stride0;
+        uint slango_p1 = slango_arguments.a1_offset + slango_i0 * slango_arguments.a1_stride0;
         uint slango_pg1 = slango_arguments.g1_offset + slango_i0 * slango_arguments.g1_stride0;
-        float slango_v1 = slango_a1[slango_pa1];
+        float slango_v1 = slango_a1[slango_p1];
         float slango_z1 = slango_g1[slango_pg1];
         var slango_d1 = diffPair(slango_v1, slango_z1);
 

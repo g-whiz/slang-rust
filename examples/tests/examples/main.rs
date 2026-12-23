@@ -1,5 +1,8 @@
 //! The integration tests of the examples, which run each example binary.
 
+#[cfg(all(test, feature = "rhi"))]
+#[path = "../../../crates/slango-macros/tests/macros/assert_not_impl.rs"]
+mod assert_not_impl;
 #[cfg(all(test, feature = "wgpu"))]
 mod colour_format;
 #[cfg(test)]

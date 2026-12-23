@@ -476,6 +476,11 @@ fn a_derivative_uses_the_gradients_and_no_out_tensor_without_one() {
     given.push(tensor("c", with_gradient(&[2], 3)));
     let shaped = derived(&signature, &given, None).expect("`c` has a cotangent");
     assert_eq!(shaped.forms, forms(leads(&[0], true)));
+
+    given[2] = tensor("d", floats(&[2, 3], 4));
+    let shaped = derived(&signature, &given, None).expect("`d` needs no gradient");
+    let [a, b, c, _] = forms(leads(&[0], true));
+    assert_eq!(shaped.forms, [a, b, c, leads(&[0], false)]);
 }
 
 #[test]
@@ -492,6 +497,24 @@ fn a_cotangent_stretches_to_the_call_and_does_not_shape_it() {
             &error,
             &format!(
                 "the cotangent of the function `f` has the Slang type `float`, which takes a tensor that stretches to the shape [2] in this call, and the tensor has the shape {shape:?}"
+            ),
+        );
+    }
+
+    let vector = Signature {
+        result: Some(FLOAT3),
+        ..signature
+    };
+    for shape in [&[3][..], &[1, 3], &[2, 3]] {
+        let shaped = derived(&vector, &given, Some(&floats(shape, 6))).expect("a cotangent");
+        assert_eq!(shaped.sizes, [2]);
+    }
+    for shape in [&[][..], &[1], &[2]] {
+        let error = derived(&vector, &given, Some(&floats(shape, 6))).expect_err("no fit");
+        assert_refused(
+            &error,
+            &format!(
+                "the cotangent of the function `f` has the Slang type `float3`, which takes a tensor that stretches to the shape [2, 3] in this call, and the tensor has the shape {shape:?}"
             ),
         );
     }

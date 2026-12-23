@@ -535,6 +535,12 @@ impl Tensor<f32> {
 
     /// Returns the gradient of the tensor, or `None` when it has none.
     ///
+    /// The gradient is the tensor that [`Tensor::with_grad`] attached, or the
+    /// same view of it when this tensor is a view. It holds the derivatives
+    /// that [`FunctionCall::backward`] writes. Use this method to read or clear
+    /// the gradient of a view. The returned tensor shares its elements with the
+    /// attached one, so [`Tensor::fill`] on it clears the gradient there too.
+    ///
     /// # Examples
     ///
     /// This example shows that a view of a tensor has the same view of its
@@ -553,6 +559,8 @@ impl Tensor<f32> {
     /// assert_eq!(values, Some(vec![3.0, 4.0]));
     /// # Ok::<(), slango::Error>(())
     /// ```
+    ///
+    /// [`FunctionCall::backward`]: crate::FunctionCall::backward
     #[must_use]
     pub fn grad(&self) -> Option<&Self> {
         self.gradient()
