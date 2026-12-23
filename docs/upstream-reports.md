@@ -10,7 +10,7 @@
 
 This document is the one to-do list of the bug reports that the project should make to upstream projects. An upstream project is a project whose code the crates build on, such as Slang, and a report is an issue in that project's public tracker. The list treats WARP, the software adapter of Direct3D 12 from Microsoft, as an upstream project as well, although its source is closed.
 
-The list exists so that a defect that should be reported is not lost between the change that records it and the owner's decision to report it. Section 2 states the rules for an entry, Section 3 lists the entries, and Sections 4 to 8 hold the drafts written so far.
+The list exists so that a defect that should be reported is not lost between the change that records it and the owner's decision to report it. Section 2 states the rules for an entry, Section 3 lists the entries, and Sections 4 to 9 hold the drafts written so far.
 
 ## 2. Rules for Entries
 
@@ -50,8 +50,9 @@ Each identifier is a record that Section 2 names for the entry's upstream projec
 | NKB-1 | wgpu, `gfx-rs/wgpu` | A compute shader from Slang's SPIR-V with a `continue` in a `for` loop passes naga and never finishes | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` and reduced before a report. Draft not written |
 | NKB-2 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of a backward derivative with a loop with "Expression can't be introduced - it's already in scope" | Owner to decide, for the same reason as NKB-1. Draft not written |
 | NKB-3 | wgpu, `gfx-rs/wgpu` | naga ignores the stride of an array in a uniform buffer when it writes Metal code, so a shader reads wrong values | Draft not written. The smallest input of the record has to be run on Metal before a report, because the defect was observed in a larger kernel and its cause was read in the source |
-| NKB-4 | wgpu, `gfx-rs/wgpu` | The HLSL and MSL writers of naga fail on a loop whose `continuing` block uses the result of an atomic operation of the body | Draft written in Section 7, not posted |
+| NKB-4 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, fails on a loop whose `continuing` block uses the result of an atomic operation of the body | Draft written in Section 7, not posted |
 | NKB-5 | wgpu, `gfx-rs/wgpu` | naga writes the strong compare-exchange of SPIR-V as `atomic_compare_exchange_weak_explicit` in Metal code, which can fail spuriously | Draft written in Section 8, not posted. The defect was read in the source and not observed |
+| NKB-6 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, computes a wrong value for a loop whose `continuing` block stores a value that depends on something else that the loop changes | Draft written in Section 9, not posted. It is a comment on issue <https://github.com/gfx-rs/wgpu/issues/4558>, which describes the fault and which pull request 10459 fixed for MSL only |
 | RKB-1 | slang-rhi, `shader-slang/slang-rhi` | The range check of `readBuffer` can overflow, so a range past the end of a buffer passes it | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-2 | slang-rhi, `shader-slang/slang-rhi` | `createComputePipeline` and `createRenderPipeline` fail on D3D12 with `SLANG_FAIL` and no diagnostics for a program with a `ConstantBuffer` and a global uniform | Draft not written. Before a draft, the failing `HRESULT` of the creation of the D3D12 pipeline and the message of the D3D12 debug layer have to be captured on Windows, because the row records neither. One report covers both kinds of pipeline, which share the root signature of the program |
 | RKB-3 | slang-rhi, `shader-slang/slang-rhi` | An exhausted GPU descriptor heap on D3D12 leaves an empty chunk in the arena of a command buffer, whose reset then aborts the process in an assertion | Draft not written. The defect was read in the source and is not reproduced yet |
@@ -247,17 +248,17 @@ The record of NKB-4 holds the kernel, the outcomes, and the source locations. Se
 
 Before posting, the owner or an agent with the owner's go-ahead does the following:
 
-1. Check that Section 7.4 reproduces the outcome of Section 7.6 with the current naga.
+1. Check that Section 7.4 reproduces the HLSL of Section 7.6 with the current naga. On 2026-12-23, naga 31.0.1 wrote the same faulty assignment for this kernel, and its MSL assigned the result of the atomic operation, which was read and not run.
 2. Attach the SPIR-V that step 1 of Section 7.4 writes, so that a reader needs no Slang.
-3. Search the tracker for an existing issue.
+3. Decide whether to add this report to issue 4558 of `gfx-rs/wgpu` instead of a new issue, because NKB-6 has the same root cause and its draft in Section 9 is a comment on that issue.
 
 ### 7.2. Title
 
-The HLSL and MSL writers of naga fail on a loop whose `continuing` block uses the result of an atomic operation of the body
+The HLSL writer of naga fails on a loop whose `continuing` block uses the result of an atomic operation of the body
 
 ### 7.3. Version and Platform
 
-The naga is version 30.0.1, and version 30.0.2 has the same code. The kernel below fails with the writers of naga alone, on x86_64 Linux. A larger kernel with a compare-exchange loop of the same shape fails through wgpu 30.0.1, on D3D12 with WARP and on Metal. The SPIR-V comes from Slang `v2026.23.1`.
+The naga is version 30.0.1, and version 30.0.2 has the same code. In version 31.0.1, the HLSL writer still fails, and the MSL writer, which pull request 10459 changed, writes the kernel correctly. The kernel below fails with the writers of naga alone, on x86_64 Linux. A larger kernel with a compare-exchange loop of the same shape fails through wgpu 30.0.1, on D3D12 with WARP and on Metal. The SPIR-V comes from Slang `v2026.23.1`.
 
 ### 7.4. Steps to Reproduce
 
@@ -281,11 +282,11 @@ The naga is version 30.0.1, and version 30.0.2 has the same code. The kernel bel
    ```
 
 2. Read the SPIR-V with `naga::front::spv`, and validate the module.
-3. Write the module with `naga::back::hlsl` for shader model 6.0 and with `naga::back::msl` for version 2.4, with the default options otherwise.
+3. Write the module with `naga::back::hlsl` for shader model 6.0, with the default options otherwise. For the failure of the MSL writer of 30.0.1, write it with `naga::back::msl` for version 2.4.
 
 ### 7.5. Expected Result
 
-Both writers produce valid code, as `naga::back::wgsl` does for the same module.
+The writer produces valid code, as `naga::back::wgsl` does for the same module.
 
 ### 7.6. Observed Result
 
@@ -300,13 +301,13 @@ uint _e6 = phi_17_;
 uint _e9; r.InterlockedAdd(int(0)*4+0, _e6, _e9);
 ```
 
-The MSL writer panics at `src/back/msl/writer.rs`, line 3031, with "internal error: entered unreachable code".
+The MSL writer of 30.0.1 panics at `src/back/msl/writer.rs`, line 3031, with "internal error: entered unreachable code".
 
 Through wgpu, the creation of the compute pipeline fails with "DXC compile error" on D3D12, and the process gets the same panic on Metal.
 
 ### 7.7. Suspected Cause
 
-The SPIR-V reader stores the next value of the phi in the `continuing` block of the loop. Both writers print that block at the start of the loop, behind a flag, and so before the body: `src/back/hlsl/writer.rs`, lines 2610 to 2625, and `src/back/msl/writer.rs`, lines 4100 to 4114.
+The SPIR-V reader stores the next value of the phi in the `continuing` block of the loop. In 30.0.1, both writers print that block at the start of the loop, behind a flag, and so before the body: `src/back/hlsl/writer.rs`, lines 2610 to 2625, and `src/back/msl/writer.rs`, lines 4100 to 4114.
 
 An `AtomicResult` expression gets its name only when its statement in the body is written. In the `continuing` block it has none yet, so the HLSL writer prints nothing for it (lines 4649 to 4654), and the MSL writer reaches `unreachable!()`. The line numbers are those of naga 30.0.1.
 
@@ -375,3 +376,52 @@ Metal allows the weak function to fail although the values are equal. The return
 ### 8.6. Suspected Cause
 
 The SPIR-V reader gives `OpAtomicCompareExchange` the result type `AtomicCompareExchangeWeakResult`, in `src/front/spv/next_block.rs`, line 3005, and SPIR-V code reads only the value of that result. The MSL writer implements the operation with one call of `atomic_compare_exchange_weak_explicit`, in `src/back/msl/writer.rs`, line 4900. The line numbers are those of naga 30.0.1.
+
+## 9. Draft Comment for NKB-6
+
+This draft is a comment on issue 4558 of `gfx-rs/wgpu`, "Mistranslation of `loop` with `continuing` block", which dates from 2023. Pull request 10459, merged on 2026-10-27, says that it fixes the issue partially. It changed the MSL writer, and a comment of that day by its author says that the issue still tracks the HLSL and GLSL writers. Section 9.1 lists what the owner checks before posting, and is not part of the comment. Section 9.2 is the text of the comment.
+
+### 9.1. Checks Before Posting
+
+The record of NKB-6 holds the kernel, the outcomes, and the source locations. On 2026-12-23, the steps in Section 9.2 gave the stated HLSL and MSL with naga 30.0.1. With naga 31.0.1, the HLSL was the same, and the MSL was right. The record also states how the 113 loops of the last paragraph were tested.
+
+Before posting, the owner or an agent with the owner's go-ahead does the following:
+
+1. Read the issue and pull request 10459 again, and check that the issue is still open, that no later change fixes the HLSL writer, and that no comment already reports the same input.
+2. Check that the steps in Section 9.2 reproduce the outcome with the current naga.
+3. Attach the SPIR-V and the HLSL that naga writes for it, so that a reader needs no Slang.
+
+### 9.2. Text of the Comment
+
+The HLSL writer still has this fault in naga 31.0.1, after #10459 fixed the MSL writer. It gives wrong results, without an error, for simple loops in SPIR-V from the Slang compiler. This kernel should write the sum of `a[0]` to `a[3]`. The HLSL that naga writes for it computes the sum of `a[1]` to `a[4]`:
+
+```slang
+StructuredBuffer<float> a;
+RWStructuredBuffer<float> r;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main()
+{
+    float s = 0;
+    for (int j = 0; j < 4; ++j) s += a[j];
+    r[0] = s;
+}
+```
+
+To reproduce it, compile the kernel with `slangc sum.slang -target spirv -o sum.spv` from Slang `v2026.23.1`, read the SPIR-V with `naga::front::spv`, and write it with `naga::back::hlsl`. The HLSL holds this at the start of the loop, where `phi_16_` is `j` and `phi_20_` is `s`:
+
+```hlsl
+if (!loop_init) {
+    phi_16_ = asint(asuint(phi_16_) + asuint(int(1)));
+    phi_20_ = (phi_20_ + asfloat(a.Load(phi_16_*4+0)));
+}
+```
+
+Slang turns `s` and `j` into `OpPhi` instructions. The SPIR-V reader stores their next values in the `continuing` block, which is correct (`src/front/spv/function.rs`, lines 204 to 298 in 30.0.1).
+
+The HLSL writer prints that block at the start of the loop, before the body (`src/back/hlsl/writer.rs`, lines 2834 to 2879 in 31.0.1, and lines 2588 to 2633 in 30.0.1). The values that the body computes have no name there yet, so the writer prints their expressions again. The shader then evaluates them after an earlier store of the same block, and here it reads `a[j]` with the next `j`.
+
+The same happens when the body writes memory after it reads it, such as an element of a buffer or a `groupshared` variable: the expression printed again reads the new contents.
+
+We saw the wrong values at run time through wgpu 30.0.1 on D3D12 with WARP, in a larger kernel with such a sum. We also ran 113 small loops through the HLSL of naga and DXC to SPIR-V on Vulkan. With 30.0.1 and with 31.0.1, the same 26 of them gave wrong values, and DXC refused the HLSL of three more, whose `continuing` block uses the result of an atomic operation. The MSL of 31.0.1 was right for all 106 loops that we compiled for the CPU, with a stand-in for the Metal library.

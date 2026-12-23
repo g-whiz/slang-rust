@@ -59,7 +59,7 @@ The program prints this line:
 
 Building needs Slang, from an installed Vulkan SDK or built from source with the feature `vendored`, and libclang, as the [slang-compiler-sys documentation](https://g-whiz.github.io/slang-rust/slang_compiler_sys/) describes. The [features of this crate](https://g-whiz.github.io/slang-rust/slango/#features) say what its features do.
 
-The feature `rhi` builds Slang and slang-rhi from source, on fewer platforms than the default backend, as [choosing a backend](https://g-whiz.github.io/slang-rust/slango/#choosing-a-backend) in the API documentation describes.
+The feature `rhi` builds Slang and slang-rhi from source, on fewer platforms than the default backend, as [choosing a backend](https://g-whiz.github.io/slang-rust/slango/#choosing-a-backend) in the API documentation describes. With the default backend on Direct3D 12 or Metal, a plain variable that a shader loop computes from something else that the loop changes, such as a sum of `a[j]` over the counter `j`, can get a wrong value without an error. The same section shows a way around it.
 
 Running a kernel or a draw needs a GPU adapter, which a GPU or a software driver provides, as the [platform support](https://g-whiz.github.io/slang-rust/slango/#platform-support) of the API documentation describes. A device on CUDA needs the NVIDIA driver and the CUDA toolkit, and a device on the CPU a C++ compiler, when a program runs, as [`DeviceType`](https://g-whiz.github.io/slang-rust/slango/enum.DeviceType.html) describes.
 

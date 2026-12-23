@@ -1240,7 +1240,13 @@ The step recorded two defects of naga, NKB-4 and NKB-5 of Section 3.5 of that de
 
 The second code step of M17, done on 2026-12-23 on the branch `feature/m17-example`, added the example `fit-function` with its mode `plain`, which trains a network of 321 parameters with `Adam` and checks its last losses (SLO-88 and Section 13.12 of `docs/design/slango.md`). The mode `cooperative` comes with the fourth step.
 
-On 2026-12-23 in the development container, the example passed its check on both backends, on the NVIDIA adapter and on lavapipe. When this was written, it had not run on WARP or on hosted Metal.
+On 2026-12-23 in the development container, the example passed its check on both backends, on the NVIDIA adapter and on lavapipe.
+
+In CI run 51310139180, the example passed on WARP on the backend `rhi`. On the backend `wgpu`, it printed wrong losses there and failed. The cause is NKB-6 of Section 3.5 of `docs/design/slango.md`, a defect of naga that the step recorded: on the backend `wgpu` on D3D12 and, by tests of the code that naga writes, on Metal, a plain variable that a loop computes from something else that the loop changes can get a wrong value without an error. The shader of the example now keeps its sums in array elements, which avoids it. In CI run 51400835599, that form passed on WARP on both backends. The job "Test on macos-latest" was cancelled in both runs, so the example has not run on hosted Metal.
+
+NKB-6 does not come from M17. It exists on `main`, and the kernels of the published releases take the same route through naga, so they should have it as well, which nobody has tested. The crate documentation of `slango` warns of it and names a form of the loop that was right in every test.
+
+SOQ-19 of that design asks the owner how the kernels on the backend `wgpu` should avoid the defect: through Slang's GLSL route, on every adapter or only on D3D12 and Metal, or through a rewrite of their SPIR-V in `slango`. Issue 4558 of `gfx-rs/wgpu` describes the fault, and `docs/upstream-reports.md` holds the draft of a comment on it, which is not posted.
 
 The design of M18, typed bindings of `slango-macros` for ray tracing pipelines, exists since 2026-12-22, and all five of its code steps are done. It consists of Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 of `docs/design/slango-macros.md` with SLM-27 to SLM-34, and Section 15.21 of `docs/design/architecture.md` orders the steps. The fourth step settled the former assumption SLMA-9 of the first design, and a run on a CUDA device refuted the former assumption SOA-19 of `docs/design/slango.md`, whose Section 3.13 states the result.
 
