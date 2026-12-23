@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-22 |
+| Date | 2026-12-23 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -994,12 +994,12 @@ Several milestones replace requirements of this document that the code satisfies
     - Tensors hold `f32`, `i32`, or `u32`, and the parameters of a function are scalars, vectors, matrices, and arrays of them (Sections 7.10 and 8.5).
     - Gradients are reverse mode only and accumulate without an optional feature of the device, through a merge within each thread group on a GPU (SLO-75 and SLO-76).
     - A loop of gradient descent creates no tensor: a program sets the cotangent directly and writes into the tensors that it has (SLO-75 and SLO-79). `slang-rhi` gains an upload into a buffer for it (RHI-49 of `docs/design/slang-rhi.md`).
-    - The defects that the probes met are recorded and not guarded against: KB-9 of `docs/design/slang-compiler.md`, and NKB-1 and NKB-2 of Section 3.5 of `docs/design/slango.md`.
+    - The defects that the probes and the tests of the milestone met are recorded and not guarded against: KB-9 of `docs/design/slang-compiler.md`, and NKB-1 to NKB-3 of Section 3.5 of `docs/design/slango.md`.
 - Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
   1. The declarations of reflection in `slang-compiler` (SLC-44), and then the lookup: `Module::function` with its checks (SLO-67), the session of functions on the backend `wgpu` (SLO-66), and the composition of a program from several modules on both backends.
-  2. The generator with its snapshots, the kernel cache, the limits that `Device::new` requests (SLO-18), and calls in which every argument is a plain value or a tensor without leading dimensions, with `evaluate` and `result` (SLO-64, SLO-68 to SLO-70, SLO-74). This step adds `Tensor<T>` without its views, and its tests on WARP settle the part of SOA-21 on linked modules.
+  2. The generator with its snapshots, the kernel cache, the limits that `Device::new` requests (SLO-18), and calls in which every argument is a plain value or a tensor without leading dimensions, with `evaluate` and `result` (SLO-64, SLO-68 to SLO-70, SLO-74). This step adds `Tensor<T>` without its views, and its tests on WARP show that generated kernels, each linked from two modules, run on D3D12 and on the backend `wgpu`.
   3. The upload into a buffer of `slang-rhi` (RHI-49), and then the views of `Tensor<T>`, `write` and `fill`, the call shape, broadcasting, `map`, and the dispatch grid (SLO-72, SLO-73, SLO-79).
-  4. Gradients: `with_grad`, `cotangent`, `backward`, the accumulation in its forms with the contended tests, and the GLSL route on the backend `wgpu` (SLO-65, SLO-71, SLO-75, SLO-76). This step settles SOA-22 and the rest of SOA-21.
+  4. Gradients: `with_grad`, `cotangent`, `backward`, the accumulation in its forms with the contended tests, and the GLSL route on the backend `wgpu` (SLO-65, SLO-71, SLO-75, SLO-76). This step settles SOA-21 and SOA-22.
   5. The new cases of example 2, the crate documentation with SLO-78, the README of `slango`, the root `README.md`, and the documents that the exit criteria name, which close the milestone.
 
   Each step adds its tests of SLO-77 for the backend `wgpu`, for the backend `rhi`, and for the CPU and CUDA device types. The tests of the CUDA device run in the development container with `SLANG_RUST_REQUIRE_CUDA=1`.
@@ -1045,7 +1045,7 @@ Several milestones replace requirements of this document that the code satisfies
 - Depends on: M14.
 - Design document, which exists before any code of the milestone: `docs/design/slango-macros.md`, revised, in its Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 with SLM-27 to SLM-34.
 - Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified. Each step corrects the documentation, the migration text, and the sections `# Lints` and `# Limits` of the crate documentation of `slango-macros` that it makes false:
-  1. The interface description of `slango`: the ray tracing entry points with their shared global parameters, the parameter kind of an acceleration structure, the walk that takes every binding as used, the errors for refused entry points, and the `ffi` tests of `slango` (SLM-27, SLM-28). It replaces the test `a_kernel_with_an_acceleration_structure_has_no_description` of `slango`, whose statement it makes false. It confirms SLMA-8 of `docs/design/slango-macros.md` by an `ffi` test that compares the interface on DXIL, from reflection alone. It also states the limit of generated structs on a CUDA device in `# Limits` (Section 14.6 of `docs/design/slango-macros.md`).
+  1. The interface description of `slango`: the ray tracing entry points with their shared global parameters, the parameter kind of an acceleration structure, the walk that takes every binding as used, the errors for refused entry points, and the `ffi` tests of `slango` (SLM-27, SLM-28). It replaces the test `a_kernel_with_an_acceleration_structure_has_no_description` of `slango`, whose statement it makes false. An `ffi` test that compares the interface on DXIL, from reflection alone, confirms the former assumption SLMA-8 of `docs/design/slango-macros.md`. The step also states the limit of generated structs on a CUDA device in `# Limits` (Section 14.6 of `docs/design/slango-macros.md`).
 
      The step also changes `slango-codegen`, which names every field and variant of the description: its exhaustive `let Interface { .. }`, its matches on `ParameterKind`, two literals of its tests, and the doctest of `generate_precompiled` in `src/lib.rs`. Until the second step, `slango-codegen` refuses the new parameter kind with the kind `Unsupported`, so a file with an acceleration structure and a kernel still fails, with another text, and a file that SLM-28 refuses fails from this step on.
   2. The kernels of files with an acceleration structure in `slango-codegen`: the parameter, the method of `Shader`, and their unit tests, with the `gpu` test of `slango-macros` on the backend `wgpu` (SLM-29). This step alone makes a file with both kinds of entry points usable.

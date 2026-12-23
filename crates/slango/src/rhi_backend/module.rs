@@ -261,6 +261,27 @@ impl Module {
         })
     }
 
+    /// Creates the kernel of the Slang source `text`, which calls a function
+    /// of the module, from a module named `name`, and returns it with its
+    /// layout snapshot.
+    pub(crate) fn generated_kernel(
+        &self,
+        device: &Device,
+        name: &str,
+        text: &str,
+    ) -> Result<(KernelLayout, Kernel)> {
+        let generated = self.functions()?.generated(name, text)?;
+        let (layout, places) = generated.walk(usage_source(device.device_type()))?;
+        let kernel = Kernel::from_program(
+            device,
+            &self.objects.session,
+            &generated.program,
+            &layout,
+            &places,
+        )?;
+        Ok((layout, kernel))
+    }
+
     /// Returns the usable vertex or fragment entry point of the stage
     /// `stage` named `name`.
     pub(super) fn render_entry_point(
@@ -399,6 +420,3 @@ fn session(device: &Device, search_paths: &[&Path]) -> Result<CompileSession> {
         .create_slang_session(search_paths)
         .map_err(|error| from_rhi(LOAD, Call::Other, error))
 }
-
-#[cfg(test)]
-mod tests;

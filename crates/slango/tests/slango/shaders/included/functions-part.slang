@@ -1,6 +1,6 @@
 implementing field_functions;
 
-public float included(float x) { return x; }
+public float included(float x) { return 5.0 * x; }
 
 public struct PartShape
 {

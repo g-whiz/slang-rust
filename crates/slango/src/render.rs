@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::Device;
 use crate::backend;
-use crate::error::{Error, ErrorKind, Result, SourceText};
+use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
     self, Attribute, Binding, CompiledRender, RenderStage, Scalar, UsableRender, Usage,
 };
@@ -367,11 +367,7 @@ fn select<'a>(
     let fragment = find(names.fragment, RenderStage::Fragment)?;
     let usable = |record: &'a CompiledRender| {
         record.usable.as_ref().map_err(|rejection| {
-            let error = names.error(rejection.kind, &rejection.detail);
-            match &rejection.source {
-                Some(text) => error.with_source(SourceText(text.clone())),
-                None => error,
-            }
+            rejection.with_source(names.error(rejection.kind, &rejection.detail))
         })
     };
     Ok((usable(vertex)?, usable(fragment)?))

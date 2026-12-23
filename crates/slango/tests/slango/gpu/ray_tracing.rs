@@ -9,7 +9,7 @@ use crate::common::{RayTracingFeature, kernel, ray_tracing_device, rhi_device_in
 use crate::common::{device_on, load};
 
 #[cfg(feature = "rhi")]
-mod pipeline;
+pub(super) mod pipeline;
 
 /// A kernel that traces one ray along the z axis from each origin of
 /// `origins` against `scene` with the mask `mask`, commits every box that a
@@ -83,7 +83,7 @@ void fill() { values[0] = 7.0; }
 /// The unit triangle at the depth `z`, over the lower left half of the
 /// square from (0, 0) to (1, 1).
 #[cfg(feature = "rhi")]
-fn triangle(x: f32, z: f32) -> [[f32; 3]; 3] {
+pub(super) fn triangle(x: f32, z: f32) -> [[f32; 3]; 3] {
     [[x, 0.0, z], [x + 1.0, 0.0, z], [x, 1.0, z]]
 }
 

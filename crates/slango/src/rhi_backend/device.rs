@@ -110,6 +110,26 @@ impl Device {
         }
     }
 
+    /// Returns the largest number of storage buffers that the device binds
+    /// to one kernel, which slang-rhi does not report.
+    #[expect(
+        clippy::unused_self,
+        reason = "the device of the backend wgpu reads its limits, and both backends offer the same method"
+    )]
+    pub(crate) fn max_storage_buffers(&self) -> u32 {
+        u32::MAX
+    }
+
+    /// Returns the size in bytes of the largest storage buffer that the
+    /// device binds, which slang-rhi does not report.
+    #[expect(
+        clippy::unused_self,
+        reason = "the device of the backend wgpu reads its limits, and both backends offer the same method"
+    )]
+    pub(crate) fn max_storage_buffer_size(&self) -> u64 {
+        u64::MAX
+    }
+
     /// Returns the largest number of thread groups of one dispatch along
     /// each axis that the device allows, or the largest number along an axis
     /// for which the device reports none.

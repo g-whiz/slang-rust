@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-22 |
+| Date | 2026-12-23 |
 | Applies to | The repository's configuration, recipes, hooks, and continuous integration |
 
 ## Abstract
@@ -305,7 +305,7 @@ This table lists every recipe, what it runs, and whether `check` runs it. The co
 | `check-miri-rhi` | `checks` | `env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH CARGO_TARGET_DIR=target/miri-rhi cargo +nightly miri nextest run -p slang-rhi --features optix,cpu --no-tests=fail`, on Linux only (TOOL-52, TOOL-60). Under Miri, nextest selects the profile `default-miri`. The build scripts run natively, so its first run in `target/miri-rhi` clones Slang into `target/miri-rhi/miri/slang-src` and builds Slang, slang-glslang, and slang-rhi from source, and it needs the tools of a vendored build and the nightly toolchain | No, because it builds Slang and slang-rhi from source. CI does not run it (RHQ-9 of `docs/design/slang-rhi.md`) |
 | `check-features` | `checks` | The two cargo hack commands of Section 4.8 for the feature powerset, which includes each single feature and leaves out `vendored` (TOOL-32, TOOL-48). The first checks every package except `slango` and the examples package, and the second checks those with `--exclude-features vendored,rhi,cuda,optix,cpu` and `--exclude-no-default-features`, which leaves out their combination without `wgpu` (TOOL-48) | No, the CI job `ci-only` runs it |
 | `check-msrv` | `checks` | The MSRV command of Section 4.8, which checks the workspace with `cargo hack check` and the toolchain that `rust-version` names | No, the CI job `ci-only` runs it, and its first local run downloads that toolchain (Section 14.3) |
-| `check-semver` | `checks` | cargo semver-checks with `--workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features`, against the last release of each crate on crates.io (TOOL-38). It checks only the crates with a library target and skips the members with `publish = false` by itself, so it checks `slang-bindgen`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, and `slang-slint` (Section 9.10.5), and while the releases are alphas it runs none of the tool's checks of the API (Section 9.3) | No, because it fetches each baseline from crates.io and builds every crate twice. The CI job `semver` runs it |
+| `check-semver` | `checks` | cargo semver-checks with `--workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features`, against the last release of each crate on crates.io (TOOL-38). It skips the members with `publish = false` by itself, so it checks `slang-bindgen`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, `slango-macros`, and `slang-slint` (Section 9.10.5), and while the releases are alphas it runs none of the tool's checks of the API (Section 9.3) | No, because it fetches each baseline from crates.io and builds every crate twice. The CI job `semver` runs it |
 | `check-package` | `checks` | `scripts/check-package` with `documentation_site` and the crates of `release_packages`, which compares `release_packages` with the members without `publish = false`, checks the `documentation` field of each crate, prints `cargo package --list` and runs `cargo package --no-verify` for each crate of `release_packages`, and checks each `.crate` file (TOOL-45). Available on Linux and macOS only, and only on a committed tree (Section 9.6) | No, the release procedure runs it |
 | `check-release` | `checks` | `scripts/check-release` with `documentation_site` and the crates of `release_packages`, which reads each crate from crates.io and checks its version, its `documentation` field, and that the address answers (Section 9.6) | No, it checks a release after the publish |
 | `doc-site` | `release` | The documentation command of Section 4.8 on the vendored route for the crates of `release_packages`, with the feature `vendored` of each of them that declares one, which it reads from `cargo metadata`, and then `scripts/check-doc-site`, which checks that each crate has its index page, writes the index page of the site, and checks the site (TOOL-41). Its first run in `target/vendored` clones Slang and builds Slang and slang-glslang | No, the release procedure and the documentation workflow run it |
@@ -429,11 +429,11 @@ TOOL-12. The recipes `test`, `test-gpu`, and `test-hw-gpu` MUST pass when their 
 
 Every nextest command of Section 4.8 of the coding standard therefore passes `--no-tests=warn`, with which an empty run passes and nextest still prints that no test ran. A recipe keeps that option, except in the departures that TOOL-7, TOOL-52, and TOOL-55 permit.
 
-Each `gpu` test of the integration-test binary of `slango` prints the adapter that it ran on. This override in the `default` profile keeps that output in the log, so that the log of a CI run records the adapter of each runner. It also covers the modules named `gpu` inside the crate, whose test on a CUDA device prints the line of a skip, and it changes no filter:
+Each `gpu` test of the integration-test binary of `slango` prints the adapter that it ran on. This override in the `default` profile changes no filter and keeps that output, so that the log of a CI run records the adapter of each runner. It also covers the module named `gpu` inside the crate and the tests in `function::generate::tests::ffi`, which print the line of a skip when Slang finds no downstream compiler for a target:
 
 ```toml
 [[profile.default.overrides]]
-filter = "package(slango) & test(/(^|::)gpu::/)"
+filter = "package(slango) & test(/(^|::)gpu::|^function::generate::tests::ffi::/)"
 success-output = "final"
 ```
 
@@ -1478,7 +1478,7 @@ The open questions that the review of Section 9.5 defers MUST be decided before 
 
 ### 9.3. The Check for Breaking Changes
 
-TOOL-38. The recipe `check-semver` MUST run cargo-semver-checks on every crate of `release_packages` that has a library target, except `slang-src` and `slang-glslang-sys`, against the last release on crates.io, with the default features of each crate and no other feature. Without an explicit choice, the tool enables every feature whose name does not look unstable [CSC-README], which would turn on `vendored` and clone and build Slang from source for each crate and again for each baseline.
+TOOL-38. The recipe `check-semver` MUST run cargo-semver-checks on every crate of `release_packages`, except `slang-src`, `slang-glslang-sys`, and the slang-rhi crates of TOOL-32, against the last release on crates.io, with the default features of each crate and no other feature. Without an explicit choice, the tool enables every feature whose name does not look unstable [CSC-README], which would turn on `vendored` and clone and build Slang from source for each crate and again for each baseline.
 
 The recipe runs this command, which Section 4.8 of the coding standard, the owner of the command lines, also records (TOOL-7):
 
@@ -1490,7 +1490,7 @@ The recipe MUST also exclude each crate of `release_packages` of which crates.io
 
 The command selects the crates in this way:
 
-- In a workspace, the tool skips every member with `publish = false` unless a command names it [CSC-SRC], and every member without a library target. `--workspace` therefore selects the crates of `release_packages` that have a library target (TOOL-35). The exclusions are those of TOOL-32.
+- In a workspace, the tool skips every member with `publish = false` unless a command names it [CSC-SRC], and every member with neither a library nor a procedural macro target. `--workspace` therefore selects the crates of `release_packages` (TOOL-35). The exclusions are those of TOOL-32.
 - The baseline of each crate is the newest version on crates.io that is neither a pre-release nor yanked, and otherwise the newest version [CSC-SRC].
 - With the default features, `slango` builds with its feature `wgpu` (SLO-28 of `docs/design/slango.md`), and no crate enables `vendored`. Every build takes the dynamic route, so the recipe needs `VULKAN_SDK` and libclang for the current crates and for the baselines.
 
@@ -1512,7 +1512,7 @@ The tool runs its checks only on a step that it takes to be minor or patch. Its 
 
 The check also cannot detect a change of the generated bindings that a new recorded Slang causes. The current `slang-compiler-sys` and its baseline both generate their bindings from the headers of the same installed Slang, so both sides show the same bindings. Whether a move of the recorded Slang is breaking stays with ARCH-32 and the change that moves it (Section 8.2 of `docs/design/slang-compiler-sys.md`).
 
-The tool checks only crates with a library target, so it does not check `slango-macros`, a procedural macro crate. Under `--workspace` it skips the crate, and a command that names the crate alone fails with "no crates with library targets selected, nothing to semver-check" and exit status 101. No check therefore sees the macro `shader!`, the grammar of its input, or the shape of the generated code.
+Version 0.52.0 of the tool also checks `slango-macros`, a procedural macro crate, which version 0.51.0 skipped. No check sees the grammar of the input of `shader!` or the shape of the generated code, because neither is an item of the crate's API.
 
 The generated code calls the hidden module `__private` of `slango`, which is exempt from semantic versioning (SLM-6 of `docs/design/slango-macros.md`), and the exact requirements of TOOL-36 tie the three crates together. `slango-codegen` is a library, and the tool checks it like any other.
 
@@ -1643,7 +1643,7 @@ These tools already cover API hygiene, so the review does not repeat them:
 | The rustdoc lints | Broken intra-doc links and other faults of the documentation |
 | `clippy::cargo_common_metadata` | The metadata of each manifest (C-METADATA) |
 | `check-doc-headings`, `check-feature-docs`, `check-doctest-attributes`, `check-prose` | The headings of item documentation, the `# Features` section, `ignore` in doctests, and the prose of API documentation |
-| `check-semver` | Breaking changes against the last release, in the crates with a library target. While the releases are alphas, it runs none of its checks (Section 9.3) |
+| `check-semver` | Breaking changes against the last release, in the crates that TOOL-38 names. While the releases are alphas, it runs none of its checks (Section 9.3) |
 
 The agent runs the review once for each crate. The `review` skill reviews the diff of a branch, so it does not fit a review of a whole surface. The agent therefore gives each reviewer the crate's documentation as `doc-site` writes it, the sources of the crate's public items, and the list of rules above, and the reviewer cites the rule identifier or checklist item of each finding, as in a review of a diff.
 
@@ -1996,15 +1996,15 @@ Run 44961161884, for the commit `b510a42` of that branch, concluded `success` an
 
 #### 9.10.5. The Check for Breaking Changes
 
-`check-semver` selects the crates of `release_packages` that have a library target and that TOOL-32 does not exclude, which are `slang-bindgen`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, and `slang-slint`. crates.io held no version of `slang-slint` until the release, so the recipe passed `--exclude slang-slint` from the preparation step until the change that follows the publication (TOOL-38). Section 4.8 of the coding standard records the command, with or without the option, in the same change, as TOOL-7 requires.
+`check-semver` selects the crates of `release_packages` that TOOL-32 does not exclude, which are `slang-bindgen`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, `slango-macros`, and `slang-slint`. crates.io held no version of `slang-slint` until the release, so the recipe passed `--exclude slang-slint` from the preparation step until the change that follows the publication (TOOL-38). Section 4.8 of the coding standard records the command, with or without the option, in the same change, as TOOL-7 requires.
 
-`slango-macros` stays unchecked, because it has no library target (Section 9.3). `slang-rhi-sys` and `slang-rhi` stay excluded under TOOL-32, by a choice of the design. Checking them would build Slang and slang-rhi on the vendored route for each crate and for each baseline, in a job that has none of the tools of a vendored build, while their API is checked by no rule that the alpha releases enforce (Section 9.3). Among the new crates, the check for breaking changes therefore covers `slang-slint` alone, since the change that follows the publication removed its exclusion. It covers no build of `slango` with `rhi`, because the recipe passes the default features (TOOL-38).
+`slang-rhi-sys` and `slang-rhi` stay excluded under TOOL-32, by a choice of the design. Checking them would build Slang and slang-rhi on the vendored route for each crate and for each baseline, in a job that has none of the tools of a vendored build, while their API is checked by no rule that the alpha releases enforce (Section 9.3). Among the new crates, the check for breaking changes therefore covers `slang-slint` alone, since the change that follows the publication removed its exclusion. It covers no build of `slango` with `rhi`, because the recipe passes the default features (TOOL-38).
 
 Between `0.1.0-alpha.1` and `0.2.0-alpha.1`, cargo-semver-checks takes the raise of the minor number of a version below 1.0 as a major change, runs none of its checks, and exits with status 0 for each crate, as it did between two alphas of one minor number. This confirmed the former assumption TA-27 in the development container: `check-semver` exited with status 0 after 114 s, and printed for each of `slang-bindgen`, `slang-compiler`, `slang-compiler-sys`, `slango`, and `slango-codegen` "Checking <crate> v0.1.0-alpha.1 -> v0.2.0-alpha.1 (major change)", "0 checks: 0 pass, 260 skip", and "no semver update required". A report of a breaking change, with exit status 100, would stop a release, and the agent brings the result to the owner, because TQ-17, whether such a report fails the job, is undecided.
 
 The change that follows the publication removed `--exclude slang-slint`, so `check-semver` compares `slang-slint` with `0.2.0-alpha.1`. That change also made the CI job `semver` install fontconfig, because the build of `slang-slint` builds Slint, which links fontconfig on Linux (Section 7.1).
 
-In the development container, on that change at `0.2.0-alpha.2`, `check-semver` exited with status 0 after 112 s. It checked `slang-bindgen`, `slang-compiler`, `slang-compiler-sys`, `slang-slint`, `slango`, and `slango-codegen`, and printed for each "Checking <crate> v0.2.0-alpha.1 -> v0.2.0-alpha.2 (major change)", "0 checks: 0 pass, 260 skip", and "no semver update required". So crates.io serves the baseline of `slang-slint`, whose build with its default features and that of its baseline succeeded.
+In the development container, on that change at `0.2.0-alpha.2`, `check-semver` exited with status 0 after 112 s. It checked `slang-bindgen`, `slang-compiler`, `slang-compiler-sys`, `slang-slint`, `slango`, and `slango-codegen`, and printed for each "Checking <crate> v0.2.0-alpha.1 -> v0.2.0-alpha.2 (major change)", "0 checks: 0 pass, 260 skip", and "no semver update required". So crates.io serves the baseline of `slang-slint`, whose build with its default features and that of its baseline succeeded. The version of the tool in that run still skipped `slango-macros` (Section 9.3).
 
 #### 9.10.6. Licences in the Second Release
 
@@ -2413,7 +2413,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | TOOL-35 | 9.2 | The `justfile` holds the crates of the next release once, in `release_packages`, and every other member sets `publish = false`. |
 | TOOL-36 | 9.2 | Every release publishes every crate of `release_packages`, all but `slang-src` at the shared workspace version, and `slang-src` at the version that SRC-13 derives from it. |
 | TOOL-37 | 9.2 | Every release is `0.<M>.0-alpha.<N>` until the owner decides otherwise, a release that breaks a public API raises `<M>` and restarts `<N>` at 1, any other raises `<N>`, members require each other exactly, a replaced provisional version is never published, and a failed or wrong release is followed by the next alpha. |
-| TOOL-38 | 9.3 | `check-semver` checks the crates of the release with a library target, except `slang-src` and `slang-glslang-sys`, against crates.io, with the default features only, and excludes a crate that crates.io does not hold yet. |
+| TOOL-38 | 9.3 | `check-semver` checks the crates of the release, except `slang-src`, `slang-glslang-sys`, `slang-rhi-sys`, and `slang-rhi`, against crates.io, with the default features only, and excludes a crate that crates.io does not hold yet. |
 | TOOL-39 | 9.3 | The CI job `semver` runs `check-semver` in every run of the workflow, outside `check`. |
 | TOOL-40 | 9.4 | The `documentation` field of each released crate is its address on the hosted site. |
 | TOOL-41 | 9.4 | `doc-site` builds the site on the vendored route for every crate of the release, checks the page of each crate, writes the index page, and checks for links and the size limit. |

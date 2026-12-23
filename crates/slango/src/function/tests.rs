@@ -6,7 +6,7 @@ use super::{FIND, check_module_name, check_name, get_or_try_init, in_type};
 use crate::error::{Error, ErrorKind};
 
 mod ffi;
-pub(crate) mod gpu;
+mod gpu;
 
 #[test]
 fn a_function_name_is_one_or_more_identifiers_joined_by_two_colons() {

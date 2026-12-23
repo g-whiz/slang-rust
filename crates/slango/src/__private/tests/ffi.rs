@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use slang_compiler::{CompilerOptions, Target, TargetFormat, Toggle};
+use slang_compiler::{CompilerOptions, EntryPoint, MatrixLayout, Target, TargetFormat, Toggle};
 
 use super::super::interface::describe;
 use super::super::{
@@ -10,7 +10,9 @@ use super::super::{
 };
 use crate::encoding::decode;
 use crate::error::{ErrorKind, Result};
-use crate::layout::{self, Compilation, Compiled, PackedStructures, Source, UsageSource};
+use crate::layout::{
+    self, Compilation, Compiled, PackedStructures, RayTracingRecords, Source, UsageSource,
+};
 use crate::module::SourceFile;
 
 fn shaders() -> PathBuf {
@@ -45,7 +47,7 @@ fn every_test_shader_precompiles_to_the_snapshot_and_description_that_a_load_com
     for path in paths {
         let file = SourceFile::read(&path).expect("the shader is read");
         let loaded = layout::compile(&file.source(), None).expect("the shader compiles");
-        let compilation = layout::compile(&file.source(), Some(UsageSource::AllUsed))
+        let compilation = layout::compile(&file.source(), Some(RayTracingRecords))
             .expect("the shader compiles for its description");
         let packed =
             layout::packed_structures(&file.source()).expect("the packed structures are read");
@@ -411,12 +413,19 @@ fn a_module_with_two_stages_lists_only_their_entry_points() {
 [raypayload]
 struct Payload { float value : read(caller) : write(caller, miss); };
 RWStructuredBuffer<float> results;
+RaytracingAccelerationStructure scene;
 
 [shader("miss")]
 void missFirst(inout Payload payload) { payload.value = 1.0; }
 
 [shader("raygeneration")]
-void castRays() { results[0] = 1.0; }
+void castRays()
+{
+    RayDesc ray = { float3(0.0, 0.0, 0.0), 0.0, float3(0.0, 0.0, 1.0), 1.0 };
+    Payload payload = { 0.0 };
+    TraceRay(scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, payload);
+    results[0] = payload.value;
+}
 "#,
     )
     .expect("the module precompiles")
@@ -430,7 +439,10 @@ void castRays() { results[0] = 1.0; }
     );
     assert_eq!(
         parameter_texts(&interface.ray_tracing.parameters),
-        ["results: ReadWrite buffer of float"]
+        [
+            "results: ReadWrite buffer of float",
+            "scene: acceleration structure, used: true",
+        ]
     );
 }
 
@@ -521,6 +533,34 @@ fn a_refused_ray_tracing_entry_point_fails_a_module_with_a_ray_generation_entry_
 }
 
 #[test]
+fn the_first_refused_entry_point_in_module_order_fails_a_module_whose_first_entry_point_is_usable()
+{
+    let error = precompile_text(
+        r#"
+[raypayload]
+struct Payload { float value : read(caller) : write(caller, miss); };
+RWStructuredBuffer<float> results;
+
+[shader("raygeneration")]
+void castRays() { results[0] = 1.0; }
+
+[shader("miss")]
+void missScaled(inout Payload payload, uniform float scale) { payload.value = scale; }
+
+[shader("miss")]
+void missBiased(inout Payload payload, uniform float bias) { payload.value = bias; }
+"#,
+    )
+    .expect_err("the walk refuses two entry points");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
+    let text = error.to_string();
+    assert!(
+        text.contains("the parameter `scale` of the miss entry point `missScaled`"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_generation_entry_point() {
     for refusal in &REFUSALS {
         let interface = precompile_text(&refusal.source(""))
@@ -548,7 +588,26 @@ fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_genera
 fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
     let path = shaders().join(name);
     let file = SourceFile::read(&path).expect("the shader is read");
-    let (_, ray_tracing) = layout::walk_types(&file.source(), target).expect("the walk");
+    let module = layout::load_module(&file.source(), target, Some(MatrixLayout::RowMajor))
+        .expect("the shader compiles");
+    let entry_points = module
+        .entry_points()
+        .expect("the entry points")
+        .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
+        .expect("each entry point");
+    let program = layout::link_program(module.session(), &[&module], &entry_points)
+        .expect("the program links");
+    let mut walked = Vec::new();
+    layout::walk_program(
+        &program,
+        module.session().target_index(0).expect("the target"),
+        UsageSource::AllUsed,
+        |_, _, _| Ok(()),
+        |_, _, _| (),
+        Some((UsageSource::AllUsed, &mut walked)),
+    )
+    .expect("the walk");
+    let ray_tracing: Vec<_> = walked.into_iter().map(|(_, record, _)| record).collect();
     let first = ray_tracing.first().expect("a ray tracing entry point");
     for record in &ray_tracing {
         assert_eq!(record.usable, first.usable, "{}", record.name);

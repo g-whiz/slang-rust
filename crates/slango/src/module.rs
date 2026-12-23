@@ -1,11 +1,13 @@
 use std::fmt;
 use std::marker::PhantomData;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
+use crate::function::Cache;
 use crate::kernel::Kernel;
 use crate::layout::{CompiledRayTracing, CompiledRender, KernelLayout, Rejection, Source};
 use crate::ray_tracing::RayTracingPipelineBuilder;
@@ -55,12 +57,14 @@ const LOAD: &str = "load a Slang module";
 /// See the example of [`Module::kernel`].
 #[derive(Clone)]
 pub struct Module {
-    device: Device,
+    pub(crate) device: Device,
     kernels: Arc<[Kernel]>,
     rejected: Arc<[RejectedKernel]>,
     render: Arc<[CompiledRender]>,
     ray_tracing: Arc<[CompiledRayTracing]>,
     pub(crate) inner: backend::Module,
+    /// The kernels that calls of the functions of the module generated.
+    pub(crate) generated: Rc<Cache<Kernel>>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -410,6 +414,7 @@ impl Device {
             render: render.into(),
             ray_tracing: ray_tracing.into(),
             inner: module,
+            generated: Rc::default(),
             thread_bound: PhantomData,
         }
     }

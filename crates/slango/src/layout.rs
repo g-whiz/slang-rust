@@ -215,12 +215,37 @@ pub(crate) fn slang_scalar_name(scalar: Scalar) -> &'static str {
 /// Returns the name of the Slang type of `components` scalars of the type
 /// `scalar`, such as `float2`, or `uint` for one component.
 pub(crate) fn slang_type(scalar: Scalar, components: u32) -> String {
+    let vector = [components];
+    slang_type_name::<_, u64>(scalar, if components == 1 { &[] } else { &vector }, &[])
+}
+
+/// Returns the name of a Slang type, such as `float3[4]` or `float2x3[2][5]`:
+/// a scalar, vector, or matrix of the scalar type `scalar`, whose dimensions
+/// have the sizes `components`, none for a scalar, in nested arrays of the
+/// lengths `lengths`, from the outermost to the innermost.
+///
+/// A vector of one component is `vector<float, 1>`, because Slang has no
+/// shorter name for it.
+pub(crate) fn slang_type_name<N, L>(scalar: Scalar, components: &[N], lengths: &[L]) -> String
+where
+    N: fmt::Display + PartialEq + From<u8>,
+    L: fmt::Display,
+{
     let name = slang_scalar_name(scalar);
-    if components == 1 {
-        name.to_owned()
-    } else {
-        format!("{name}{components}")
+    let lengths = subscripts(lengths);
+    match components {
+        [length] if *length == N::from(1) => format!("vector<{name}, 1>{lengths}"),
+        _ => {
+            let sizes: Vec<String> = components.iter().map(ToString::to_string).collect();
+            format!("{name}{}{lengths}", sizes.join("x"))
+        }
     }
+}
+
+/// Returns `indexes` as Slang subscripts, such as `[2][3]`.
+pub(crate) fn subscripts<T: fmt::Display>(indexes: &[T]) -> String {
+    let subscripts: Vec<String> = indexes.iter().map(|index| format!("[{index}]")).collect();
+    subscripts.concat()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -453,7 +478,12 @@ impl Rejection {
     /// Returns the rejection as the error of `operation`, with the text of
     /// its source, if any, as the source of the error.
     pub(crate) fn error(&self, operation: &'static str) -> Error {
-        let error = Error::new(self.kind, operation).with_detail(self.detail.clone());
+        self.with_source(Error::new(self.kind, operation).with_detail(self.detail.clone()))
+    }
+
+    /// Returns `error` with the text of the source of the rejection, if any,
+    /// as its source.
+    pub(crate) fn with_source(&self, error: Error) -> Error {
         match &self.source {
             Some(text) => error.with_source(SourceText(text.clone())),
             None => error,
@@ -540,13 +570,19 @@ impl Role {
     }
 }
 
+/// Asks [`compile`] for the records of the entry points of the ray tracing
+/// stages, with every binding taken as used, so that it generates no code for
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RayTracingRecords;
+
 /// Compiles Slang source for SPIR-V and returns the layout snapshot and the
 /// SPIR-V of each compute, vertex, and fragment entry point, with the paths
 /// of the files that Slang read, releasing every Slang object before it
 /// returns.
 ///
 /// With `ray_tracing`, it also returns the record of each entry point of a
-/// ray tracing stage, with the usage of its bindings from that source.
+/// ray tracing stage. Without it, it ignores those entry points.
 ///
 /// A failure that belongs to one kernel fails the compilation. A failure that
 /// belongs to one vertex or fragment entry point, in its metadata, its walk,
@@ -554,7 +590,7 @@ impl Role {
 /// rejection of its record.
 pub(crate) fn compile(
     source: &Source<'_>,
-    ray_tracing: Option<UsageSource>,
+    ray_tracing: Option<RayTracingRecords>,
 ) -> Result<Compilation> {
     let Linked {
         program,
@@ -572,7 +608,7 @@ pub(crate) fn compile(
             Ok(CompiledKernel { layout, spirv })
         },
         |at, name, stage| render_entry(at, name, stage, None, entry_point_spirv).0,
-        ray_tracing.map(|usage| (usage, &mut traced)),
+        ray_tracing.map(|RayTracingRecords| (UsageSource::AllUsed, &mut traced)),
     )?;
     Ok(Compilation {
         compiled: Compiled { kernels, render },
@@ -602,33 +638,13 @@ pub(crate) struct PackedStructures {
 /// the row-major matrix layout, as slang-rhi compiles for Vulkan, and
 /// returns the structures that are the elements of its structured buffers
 /// with that layout.
+///
+/// It reads the layouts of types only, and generates no code, so it reaches
+/// no downstream compiler.
 pub(crate) fn packed_structures(source: &Source<'_>) -> Result<PackedStructures> {
     let mut options = CompilerOptions::default();
     options.glsl_force_scalar_layout(Toggle::On);
     let target = Target::new(TargetFormat::Spirv).options(options);
-    let (kernels, ray_tracing) = walk_types(source, target)?;
-    Ok(PackedStructures {
-        kernels: kernels
-            .into_iter()
-            .map(|kernel| (kernel.name, element_structures(kernel.bindings)))
-            .collect(),
-        ray_tracing: ray_tracing
-            .into_iter()
-            .find_map(|record| record.usable.ok())
-            .map_or_else(Vec::new, |layout| element_structures(layout.bindings)),
-    })
-}
-
-/// Compiles Slang source for `target` with the row-major matrix layout and
-/// returns the layout snapshot of each kernel and the record of each entry
-/// point of a ray tracing stage.
-///
-/// It reads the layouts of types only, and generates no code, so it reaches
-/// no downstream compiler. Every binding therefore counts as used.
-pub(crate) fn walk_types(
-    source: &Source<'_>,
-    target: Target,
-) -> Result<(Vec<KernelLayout>, Vec<CompiledRayTracing>)> {
     let linked = link(source, target, Some(MatrixLayout::RowMajor))?;
     let mut traced = Vec::new();
     let (kernels, _) = walk_program(
@@ -639,7 +655,16 @@ pub(crate) fn walk_types(
         |_, _, _| (),
         Some((UsageSource::AllUsed, &mut traced)),
     )?;
-    Ok((kernels, records(traced)))
+    Ok(PackedStructures {
+        kernels: kernels
+            .into_iter()
+            .map(|kernel| (kernel.name, element_structures(kernel.bindings)))
+            .collect(),
+        ray_tracing: records(traced)
+            .into_iter()
+            .find_map(|record| record.usable.ok())
+            .map_or_else(Vec::new, |layout| element_structures(layout.bindings)),
+    })
 }
 
 /// Returns the structure that is the element of each structured buffer of
@@ -1189,7 +1214,7 @@ fn walk<'a>(
 }
 
 /// Returns the SPIR-V words of the entry point at `index`.
-fn spirv(
+pub(crate) fn spirv(
     program: &LinkedProgram,
     index: usize,
     target: TargetIndex,
