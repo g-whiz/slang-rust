@@ -1,6 +1,6 @@
 [package]
 name = "slango-codegen"
-description = "The generator of slango-macros: typed Rust bindings to the compute kernels of a Slang file, for slango."
+description = "The generator of slango-macros: typed Rust bindings to the compute kernels and ray tracing pipelines of a Slang file, for slango."
 keywords = ["slang", "shader", "gpu", "codegen", "compute"]
 categories = ["graphics", "development-tools::procedural-macro-helpers"]
 documentation = "https://g-whiz.github.io/slang-rust/slango_codegen/"

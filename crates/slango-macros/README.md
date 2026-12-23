@@ -1,6 +1,6 @@
 # slango-macros
 
-slango-macros provides the procedural macro `shader!`, which compiles a [Slang](https://shader-slang.org) file while a crate builds and generates typed Rust bindings to its compute kernels for [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md), on whichever backend of slango the program uses. Use it when the Slang file is part of the crate, and the runtime API of slango when a program chooses its shaders while it runs.
+slango-macros provides the procedural macro `shader!`, which compiles a [Slang](https://shader-slang.org) file while a crate builds and generates typed Rust bindings to its compute kernels and ray tracing pipelines for [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md). The kernels run on whichever backend of slango the program uses, and ray tracing needs its feature `rhi`. Use the macro when the Slang file is part of the crate, and the runtime API of slango when a program chooses its shaders while it runs.
 
 > [!WARNING]
 > This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
@@ -41,6 +41,8 @@ The program prints this line:
 ```text
 [3.0, 5.0, 7.0, 9.0]
 ```
+
+The [ray tracing section](https://g-whiz.github.io/slang-rust/slango_macros/#ray-tracing) of the API documentation shows a typed ray tracing pipeline, and the example program [`path-tracer`](https://github.com/g-whiz/slang-rust/blob/main/examples/src/bin/path-tracer/main.rs) renders a scene with one.
 
 ## Requirements
 
