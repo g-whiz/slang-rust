@@ -499,14 +499,13 @@ impl<'a> Call<'a> {
     ///   buffer parameter or a sampler for a texture, a buffer, texture,
     ///   sampler, or acceleration structure belongs to another device, a
     ///   buffer is empty, has elements of another size than the parameter,
-    ///   or has elements of another
-    ///   scalar type or number of components than the scalars or vectors of
-    ///   the parameter, a tensor whose gradient is bound belongs to another
-    ///   device, has no gradient, or has one that [`Call::gradient`] does not
-    ///   take, one buffer is bound to a parameter that the kernel
-    ///   only reads and to one that it writes, a texture has the depth
-    ///   format or cannot be sampled, or the number of thread groups along
-    ///   an axis exceeds the limit of the device.
+    ///   or has elements of another scalar type or number of components than
+    ///   the scalars or vectors of the parameter, a tensor whose gradient is
+    ///   bound belongs to another device, has no gradient, or has one that
+    ///   [`Call::gradient`] does not take, one buffer is bound to a parameter
+    ///   that the kernel only reads and to one that it writes, a texture has
+    ///   the depth format or cannot be sampled, or the number of thread
+    ///   groups along an axis exceeds the limit of the device.
     /// - [`ErrorKind::UnsupportedParameter`] when the reflected layout of a
     ///   plain value does not hold the value.
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
@@ -697,6 +696,22 @@ pub(crate) fn workgroup_counts(elements: [u32; 3], group_size: [u32; 3]) -> Opti
         };
     }
     Some(groups)
+}
+
+/// Checks that a device that binds storage buffers of at most `max_size` bytes
+/// can bind the buffer of `size` bytes for `place`, a part of `subject`.
+pub(crate) fn check_storage_size(
+    subject: Subject<'_>,
+    place: impl fmt::Display,
+    size: u64,
+    max_size: u64,
+) -> Result<()> {
+    if size > max_size {
+        return Err(subject.invalid(format!(
+            "the buffer for {place} of {subject} has {size} bytes, and the device can bind at most {max_size} bytes"
+        )));
+    }
+    Ok(())
 }
 
 /// Fails with [`ErrorKind::InvalidArgument`] when the number of thread

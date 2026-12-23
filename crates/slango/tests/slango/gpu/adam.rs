@@ -131,8 +131,8 @@ fn the_first_steps_match_values_by_hand() -> slango::Result<()> {
     assert_near([0.82, 1.18, 0.82, 1.0])
 }
 
-/// The tensor has more elements than 65535 thread groups cover, the most that many devices take along one axis of a
-/// dispatch.
+/// The tensor has more elements than 65535 thread groups cover, the most that
+/// many devices take along one axis of a dispatch.
 #[test]
 fn a_step_covers_more_elements_than_one_axis_holds() -> slango::Result<()> {
     const LEN: usize = 64 * 65_535 + 65;
@@ -271,7 +271,7 @@ fn a_gradient_that_a_kernel_cannot_take_is_refused() -> slango::Result<()> {
     let device = &device_on(AdapterSelection::Default);
     let squares = kernel(device, BY_HAND, "squares");
     let [weights, gradient] = with_gradient(device, &[3], &[1.0; 3])?;
-    let [longer, _] = with_gradient(device, &[4, 2], &[1.0; 8])?;
+    let [longer, of_longer] = with_gradient(device, &[4, 2], &[1.0; 8])?;
     let [count, _] = with_gradient(device, &[1], &[0.0])?;
     let refused = |tensor: &Tensor<f32>, text| {
         let error = squares
@@ -300,6 +300,7 @@ fn a_gradient_that_a_kernel_cannot_take_is_refused() -> slango::Result<()> {
         .dispatch([64, 1, 1])
         .expect_err("the weights are no buffer of uint");
     assert_invalid(&error, "is not an `RWStructuredBuffer<uint>`");
+    assert_eq!(gradient.read()?, [0.0; 3]);
 
     squares
         .call()
@@ -307,7 +308,10 @@ fn a_gradient_that_a_kernel_cannot_take_is_refused() -> slango::Result<()> {
         .gradient("gradients", &longer.slice(0, 0..2)?)
         .gradient("count", &count)
         .dispatch([64, 1, 1])?;
-    assert_eq!(gradient.read()?, [0.0; 3]);
+    assert_eq!(
+        of_longer.read()?,
+        [44.0, 42.0, 42.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
     Ok(())
 }
 
@@ -366,6 +370,28 @@ fn a_parameter_that_adam_cannot_step_is_refused() -> slango::Result<()> {
         AdamOptions::default(),
     )?
     .step()
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_failed_step_names_the_tensor_and_is_not_counted() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let [x, _] = with_gradient(&device, &[2], &[1.0; 2])?;
+    let mut adam = Adam::new(&device, &[&x], AdamOptions::default())?;
+    adam.step()?;
+    slango::wgpu::device(&device)
+        .expect("the wgpu device of a device")
+        .destroy();
+    let error = adam.step().expect_err("the device is destroyed");
+    assert_eq!(error.kind(), slango::ErrorKind::Backend, "{error}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("cannot step an optimizer: the tensor `parameters[0]`: "),
+        "{error}"
+    );
+    assert_eq!(adam.steps(), 1);
+    Ok(())
 }
 
 #[test]
