@@ -1,5 +1,5 @@
 use proc_macro2::{Ident, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 use slango::__private::{RayTracingEntryPoint, RayTracingInterface, RayTracingStage};
 
 use super::types::Inputs;
@@ -7,24 +7,41 @@ use super::{Plan, plan_arguments};
 use crate::error::Result;
 use crate::names::{Scope, upper_camel_case};
 
-/// Each stage with the name of its enumeration and the words that name it
-/// in the documentation and in an error.
-const STAGES: [(RayTracingStage, &str, &str); 6] = [
-    (
-        RayTracingStage::RayGeneration,
-        "RayGeneration",
-        "ray generation",
-    ),
-    (RayTracingStage::Miss, "Miss", "miss"),
-    (RayTracingStage::ClosestHit, "ClosestHit", "closest-hit"),
-    (RayTracingStage::AnyHit, "AnyHit", "any-hit"),
-    (
-        RayTracingStage::Intersection,
-        "Intersection",
-        "intersection",
-    ),
-    (RayTracingStage::Callable, "Callable", "callable"),
+const STAGES: [RayTracingStage; 6] = [
+    RayTracingStage::RayGeneration,
+    RayTracingStage::Miss,
+    RayTracingStage::ClosestHit,
+    RayTracingStage::AnyHit,
+    RayTracingStage::Intersection,
+    RayTracingStage::Callable,
 ];
+
+/// Returns the name of the enumeration of a stage and the words that name the
+/// stage in the documentation and in an error.
+const fn names(stage: RayTracingStage) -> (&'static str, &'static str) {
+    match stage {
+        RayTracingStage::RayGeneration => ("RayGeneration", "ray generation"),
+        RayTracingStage::Miss => ("Miss", "miss"),
+        RayTracingStage::ClosestHit => ("ClosestHit", "closest-hit"),
+        RayTracingStage::AnyHit => ("AnyHit", "any-hit"),
+        RayTracingStage::Intersection => ("Intersection", "intersection"),
+        RayTracingStage::Callable => ("Callable", "callable"),
+    }
+}
+
+/// Returns the type of the enumeration of a stage.
+fn type_of(stage: RayTracingStage) -> Ident {
+    format_ident!("{}", names(stage).0)
+}
+
+/// Returns the type of the enumeration of a stage, or `None` for a module
+/// with no entry point of the stage, which gets no enumeration.
+fn type_if_present(entry_points: &[RayTracingEntryPoint], stage: RayTracingStage) -> Option<Ident> {
+    entry_points
+        .iter()
+        .any(|entry_point| entry_point.stage == stage)
+        .then(|| type_of(stage))
+}
 
 /// Returns the items for the ray tracing pipelines of a module with a ray
 /// generation entry point, all inside the helper macro of the backend rhi,
@@ -37,7 +54,8 @@ pub(super) fn items(
 ) -> Result<TokenStream> {
     let entry_points = &ray_tracing.entry_points;
     let mut enumerations = Vec::new();
-    for (stage, name, words) in STAGES {
+    for stage in STAGES {
+        let (name, words) = names(stage);
         let of_stage: Vec<&RayTracingEntryPoint> = entry_points
             .iter()
             .filter(|entry_point| entry_point.stage == stage)
@@ -67,12 +85,13 @@ pub(super) fn items(
     )?;
 
     let hit_group_struct = hit_group.as_ref().map(HitGroupParts::declaration);
-    let desc = desc(entry_points, hit_group.is_some());
+    let desc_parts = DescParts::of(entry_points, hit_group.as_ref());
+    let desc = desc(&desc_parts.fields);
     let pipeline = pipeline(
         &args_name,
         &plan_arguments(Inputs::of_ray_tracing(ray_tracing))?,
     );
-    let method = pipeline_method(entry_points, hit_group.as_ref());
+    let method = pipeline_method(&desc_parts.calls);
     Ok(quote! {
         ::slango::__private::rhi_only! {
             #(#enumerations)*
@@ -86,12 +105,6 @@ pub(super) fn items(
             #method
         }
     })
-}
-
-fn has(entry_points: &[RayTracingEntryPoint], stage: RayTracingStage) -> bool {
-    entry_points
-        .iter()
-        .any(|entry_point| entry_point.stage == stage)
 }
 
 fn enumeration(
@@ -150,10 +163,10 @@ impl HitGroupParts {
             fields: Vec::new(),
             calls: Vec::new(),
         };
-        if has(entry_points, RayTracingStage::ClosestHit) {
+        if let Some(closest_hit) = type_if_present(entry_points, RayTracingStage::ClosestHit) {
             parts.fields.push(quote! {
                 /// The entry point that runs for the closest hit of a ray.
-                pub closest_hit: ::core::option::Option<ClosestHit>,
+                pub closest_hit: ::core::option::Option<#closest_hit>,
             });
             parts.calls.push(quote! {
                 if let ::core::option::Option::Some(entry) = group.closest_hit {
@@ -161,11 +174,11 @@ impl HitGroupParts {
                 }
             });
         }
-        if has(entry_points, RayTracingStage::AnyHit) {
+        if let Some(any_hit) = type_if_present(entry_points, RayTracingStage::AnyHit) {
             parts.fields.push(quote! {
                 /// The entry point that runs for each possible hit of a ray
                 /// and can reject it.
-                pub any_hit: ::core::option::Option<AnyHit>,
+                pub any_hit: ::core::option::Option<#any_hit>,
             });
             parts.calls.push(quote! {
                 if let ::core::option::Option::Some(entry) = group.any_hit {
@@ -173,10 +186,10 @@ impl HitGroupParts {
                 }
             });
         }
-        if has(entry_points, RayTracingStage::Intersection) {
+        if let Some(intersection) = type_if_present(entry_points, RayTracingStage::Intersection) {
             parts.fields.push(quote! {
                 /// The entry point that finds the hits of a ray with a box.
-                pub intersection: ::core::option::Option<Intersection>,
+                pub intersection: ::core::option::Option<#intersection>,
             });
             parts.calls.push(quote! {
                 if let ::core::option::Option::Some(entry) = group.intersection {
@@ -219,48 +232,75 @@ impl HitGroupParts {
     }
 }
 
+/// The fields of `RayTracingDesc` that only some modules have, and the
+/// statements that pass each to the builder of `slango`.
+struct DescParts {
+    fields: Vec<TokenStream>,
+    calls: Vec<TokenStream>,
+}
+
+impl DescParts {
+    fn of(entry_points: &[RayTracingEntryPoint], hit_group: Option<&HitGroupParts>) -> Self {
+        let mut parts = Self {
+            fields: Vec::new(),
+            calls: Vec::new(),
+        };
+        if let Some(miss) = type_if_present(entry_points, RayTracingStage::Miss) {
+            parts.fields.push(quote! {
+                /// The miss entry points. The position of an entry point, from
+                /// 0, is the index that `TraceRay` takes as `MissShaderIndex`.
+                pub miss: &'a [#miss],
+            });
+            parts.calls.push(quote! {
+                for entry in desc.miss {
+                    builder = builder.miss(entry.name());
+                }
+            });
+        }
+        if let Some(callable) = type_if_present(entry_points, RayTracingStage::Callable) {
+            parts.fields.push(quote! {
+                /// The callable entry points. The position of an entry point,
+                /// from 0, is the index that `CallShader` takes.
+                pub callable: &'a [#callable],
+            });
+            parts.calls.push(quote! {
+                for entry in desc.callable {
+                    builder = builder.callable(entry.name());
+                }
+            });
+        }
+        if let Some(hit_group) = hit_group {
+            parts.fields.push(quote! {
+                /// The hit groups, in the order of the shader table.
+                ///
+                /// The position of a group, from 0, is the index of its record
+                /// in the shader table. The offset of the hit group of an
+                /// instance counts in this order, and to it a ray adds
+                /// `RayContributionToHitGroupIndex` and the index of the
+                /// geometry times
+                /// `MultiplierForGeometryContributionToHitGroupIndex`. An order
+                /// that does not match the offsets of the instances is not
+                /// detected and gives a wrong image.
+                pub hit_groups: &'a [HitGroup<'a>],
+            });
+            parts.calls.push(hit_group.statements());
+        }
+        parts
+    }
+}
+
 /// Returns the struct `RayTracingDesc`, whose documentation states what
 /// neither the types nor `slango` check.
-fn desc(entry_points: &[RayTracingEntryPoint], hit_groups: bool) -> TokenStream {
-    let miss = has(entry_points, RayTracingStage::Miss).then(|| {
-        quote! {
-            /// The miss entry points. The position of an entry point, from
-            /// 0, is the index that `TraceRay` takes as `MissShaderIndex`.
-            pub miss: &'a [Miss],
-        }
-    });
-    let callable = has(entry_points, RayTracingStage::Callable).then(|| {
-        quote! {
-            /// The callable entry points. The position of an entry point,
-            /// from 0, is the index that `CallShader` takes.
-            pub callable: &'a [Callable],
-        }
-    });
-    let hit_groups = hit_groups.then(|| {
-        quote! {
-            /// The hit groups, in the order of the shader table.
-            ///
-            /// The position of a group, from 0, is the index of its record
-            /// in the shader table. The offset of the hit group of an
-            /// instance counts in this order, and to it a ray adds
-            /// `RayContributionToHitGroupIndex` and the index of the
-            /// geometry times
-            /// `MultiplierForGeometryContributionToHitGroupIndex`. An order
-            /// that does not match the offsets of the instances is not
-            /// detected and gives a wrong image.
-            pub hit_groups: &'a [HitGroup<'a>],
-        }
-    });
+fn desc(fields: &[TokenStream]) -> TokenStream {
+    let ray_generation = type_of(RayTracingStage::RayGeneration);
     quote! {
         /// The entry points, hit groups, and limits of a ray tracing
         /// pipeline.
         #[derive(Clone, Copy, Debug)]
         pub struct RayTracingDesc<'a> {
             /// The ray generation entry points, at least one.
-            pub ray_generation: &'a [RayGeneration],
-            #miss
-            #callable
-            #hit_groups
+            pub ray_generation: &'a [#ray_generation],
+            #(#fields)*
             /// The size in bytes of the largest ray payload, at least 4 and
             /// a multiple of 4.
             ///
@@ -294,6 +334,7 @@ fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
     let elided = plan.elided();
     let use_args = plan.use_args(args_name);
     let calls = &plan.calls;
+    let ray_generation = type_of(RayTracingStage::RayGeneration);
     quote! {
         /// The arguments of a trace, one field for each global parameter of
         /// the module.
@@ -330,7 +371,7 @@ fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
             ///   fails.
             pub fn trace(
                 &self,
-                ray_generation: RayGeneration,
+                ray_generation: #ray_generation,
                 args: &#args_name #elided,
                 size: [u32; 3],
             ) -> ::slango::Result<()> {
@@ -350,25 +391,7 @@ fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
 
 /// Returns the method of `Shader` that passes each field of a
 /// `RayTracingDesc` to the builder of `slango`.
-fn pipeline_method(
-    entry_points: &[RayTracingEntryPoint],
-    hit_group: Option<&HitGroupParts>,
-) -> TokenStream {
-    let miss = has(entry_points, RayTracingStage::Miss).then(|| {
-        quote! {
-            for entry in desc.miss {
-                builder = builder.miss(entry.name());
-            }
-        }
-    });
-    let callable = has(entry_points, RayTracingStage::Callable).then(|| {
-        quote! {
-            for entry in desc.callable {
-                builder = builder.callable(entry.name());
-            }
-        }
-    });
-    let hit_groups = hit_group.map(HitGroupParts::statements);
+fn pipeline_method(calls: &[TokenStream]) -> TokenStream {
     quote! {
         impl Shader {
             /// Creates a ray tracing pipeline and its shader table.
@@ -388,9 +411,7 @@ fn pipeline_method(
                 for entry in desc.ray_generation {
                     builder = builder.ray_generation(entry.name());
                 }
-                #miss
-                #callable
-                #hit_groups
+                #(#calls)*
                 let pipeline = builder
                     .max_payload_size(desc.max_payload_size)
                     .max_attribute_size(desc.max_attribute_size)

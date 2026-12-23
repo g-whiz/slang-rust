@@ -855,6 +855,10 @@ fn the_names_of_the_ray_tracing_items_take_part_in_the_search_for_conflicts() {
             "the struct `RayTracingPipeline` of the ray tracing pipelines and the kernel `ray_tracing_pipeline` both become the Rust name `RayTracingPipeline`",
         ),
         (
+            with_kernel("RAY_TRACING_PIPELINE"),
+            "the method `ray_tracing_pipeline` of `Shader` and the kernel `RAY_TRACING_PIPELINE` both become the Rust name `ray_tracing_pipeline`",
+        ),
+        (
             ray_tracing(
                 &[
                     (RayTracingStage::RayGeneration, "castRays"),
