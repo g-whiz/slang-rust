@@ -845,7 +845,7 @@ The section "Choosing a backend" of the crate-level documentation states the res
 - The consequences of the exclusion above, among them that `slang-slint` cannot sit in a program on `rhi`.
 - That every public item apart from `slango::wgpu` exists on both backends, and each difference of Section 6.5 in plain words, including the defect RKB-2 of `docs/design/slang-rhi.md` on D3D12 of Section 6.4.
 
-The section "Changes from 0.1.0-alpha.1" of the crate-level documentation states every row of Section 17.6, measured against the published release `0.1.0-alpha.1`, and names no other version, because the version that carries the changes is chosen by the release procedure (TOOL-37 of `docs/design/tooling.md`).
+The crate-level documentation has one section of changes for each published release that a program can come from. "Changes from 0.1.0-alpha.1" states every row of the table of Section 17.6, which the release `0.2.0-alpha.1` carries. "Changes from 0.2.0-alpha.1" states what came after that release, which the paragraphs after the table hold. It does not name the version that carries these changes, because the release procedure chooses it (TOOL-37 of `docs/design/tooling.md`).
 
 ### 4.8. Owner Decisions for M14
 
@@ -3061,7 +3061,7 @@ The mappings from the kinds `Compile`, `Unsupported`, and `NoDevice` of `slang-r
 - An error of the kind `Unsupported` of `slang-rhi`, which the table maps to it on the backend `rhi`, such as a device or graphics API that does not support an operation. No test produces one.
 - M12 to M14 add pipeline kinds on the backend `rhi` only and report them with this kind on the backend `wgpu` (Section 15.13 of the architecture design). The typed bindings of M18 do not exist on the backend `wgpu`, so they report nothing there (SLM-30 of `docs/design/slango-macros.md`).
 
-The documentation of `ErrorKind::Unsupported` and the bullet of the kind in the section "Changes from 0.1.0-alpha.1" of the crate-level documentation state both cases. They give the first with the example of a Direct3D 12 device below shader model 6.0 and advise another adapter or avoiding what the call asked for. For the second, ray tracing, they state that every call of Section 6.6 returns the kind on the backend `wgpu`, and on the backend `rhi` on a device without the feature that the call needs, which `Device::ray_tracing_support` reports beforehand.
+The documentation of `ErrorKind::Unsupported` states both cases, and the crate-level documentation states in which release each began (Section 4.7). The documentation of the kind gives the first with the example of a Direct3D 12 device below shader model 6.0 and advises another adapter or avoiding what the call asked for. For the second, ray tracing, it states that every call of Section 6.6 returns the kind on the backend `wgpu`, and on the backend `rhi` on a device without the feature that the call needs, which `Device::ray_tracing_support` reports beforehand.
 
 Ray tracing adds no other kind. A check of the arguments of a structure, an instance, a builder, or a dispatch of rays gives `InvalidArgument`, a rejected ray tracing entry point and a parameter of an acceleration structure in a render pipeline give `UnsupportedParameter`, a failure to create a ray tracing pipeline gives `Compile` by the table of SLO-42, and every other failure of `slang-rhi` gives `Backend`.
 
@@ -3131,11 +3131,11 @@ It exits with a failure status on a mismatch or an error, and on an error it pri
 cargo run -p slang-rust-examples --bin compute-kernel -- examples/shaders/saxpy.slang
 ```
 
-Its `gpu` tests sit in the integration-test binary `examples/tests/examples/`, so they run on any adapter, on lavapipe in CI (ARCH-21). One compares standard output with an `insta` snapshot, and the others check that a compile error and a missing file fail with the error on standard error. The error tests need an adapter too, because the example creates the device before it loads the file.
+Its `gpu` tests sit in the integration-test binary `examples/tests/examples/`, so they run on any adapter, on lavapipe in CI (ARCH-21). One runs the program on `saxpy.slang` and compares its whole standard output, of the kernel and of the function call below, with one `insta` snapshot, which is the same on both backends. The others check that a compile error and a missing file fail with the error on standard error. The error tests need an adapter too, because the example creates the device before it loads the file.
 
 The tests in `ffi/compute_kernel.rs` check `--help` and a wrong number of arguments, which fail before the example creates the device, so they need no adapter.
 
-From M16, the example also calls a plain function after its kernel, with broadcasting and then for its gradients. The function sits in a file of its own, `examples/shaders/energy.slang`, which the program embeds with `include_str!` and loads with `Device::load_module_from_source`, so the command above does not change:
+After its kernel, the example calls a plain function with broadcasting, and then computes the gradients of the call. The function sits in a file of its own, `examples/shaders/energy.slang`, which the program embeds with `include_str!` and loads with `Device::load_module_from_source`, so the command above does not change:
 
 ```slang
 [Differentiable]
@@ -3147,7 +3147,7 @@ float energy(float3 v, float weight)
 
 The function cannot sit in `saxpy.slang`, because the global `uniform` values of that file would fail beside the constant buffer of a generated kernel on D3D12 (RKB-2 of `docs/design/slang-rhi.md`).
 
-This table gives the values, all exact in `f32`, which the example prints and compares exactly. The cotangent is a tensor of rank 0 that holds 1, which stretches over the call. The `insta` snapshot of standard output covers them on both backends.
+This table gives the values, all exact in `f32`, which the example prints and compares exactly. The cotangent is a tensor of rank 0 that holds 1, which stretches over the call.
 
 | Tensor | Shape | Values |
 | --- | --- | --- |
@@ -3885,7 +3885,7 @@ Each `Adam::new` loads one small module, which on the backend `wgpu` includes a 
 
 ### 17.6. Migration to Version 0.2
 
-This section is non-normative. It lists the changes of M10 that break a program written for version 0.1, so that the crate documentation and the notes of the release that M11 publishes can state them. The version number that carries them is chosen by the release procedure of M11 (TOOL-37 of `docs/design/tooling.md`).
+This section is non-normative. The table lists the changes of M10 that break a program written for version 0.1, which the release `0.2.0-alpha.1` carries. The paragraphs after the table state what M14 to M17 add or change after that release. The release procedure chooses the version that carries them (TOOL-37 of `docs/design/tooling.md`). Section 4.7 names the section of the crate documentation that states each part.
 
 | Change | What a program does |
 | --- | --- |
@@ -3900,9 +3900,15 @@ This section is non-normative. It lists the changes of M10 that break a program 
 
 A program that only uses `slango` on one thread with its default features needs no change of its code.
 
-The ray tracing of M14 adds public items and breaks no program of version 0.2 (SLO-47). One behaviour changes for a module with a kernel that uses a `RaytracingAccelerationStructure`, whose load failed with `ErrorKind::UnsupportedParameter` in version 0.2. On the backend `wgpu`, and on the backend `rhi` on a device without ray queries, the load succeeds and `Module::kernel` returns `ErrorKind::Unsupported` for that kernel, and on such a device of the backend `rhi` the load can fail with `ErrorKind::Compile` first (SOA-14, Section 6.6).
+The ray tracing of M14 adds public items and changes no signature of the release `0.2.0-alpha.1` (SLO-47). The load of a module with a kernel and a global buffer of the shader record now fails with `ErrorKind::UnsupportedParameter`, where such a module could load in the release. A module with a kernel that uses a `RaytracingAccelerationStructure` failed to load with that kind in the release. On the backend `wgpu`, and on the backend `rhi` on a device without ray queries, the load succeeds and `Module::kernel` returns `ErrorKind::Unsupported` for that kernel, and on such a device of the backend `rhi` the load can fail with `ErrorKind::Compile` first (SOA-14, Section 6.6).
 
-A program that matched `UnsupportedParameter` for such a kernel matches `Unsupported`, and `Compile` on the backend `rhi`. The crate documentation states this beside the section "Changes from 0.1.0-alpha.1", and the release procedure decides the version that carries the additions (TOOL-37 of `docs/design/tooling.md`).
+A program that matched `UnsupportedParameter` for such a kernel matches `Unsupported`, and `Compile` on the backend `rhi`. M14 also changed the texts of two errors of a dispatch on the backend `rhi`, the rejection by slang-rhi and the missing parameter.
+
+M15 adds the features `cuda`, `optix`, and `cpu` with `DeviceType` and `DeviceOptions::device_type`. A program that enables none of them needs no change (SLO-58 and SLO-59).
+
+M16 adds calls of plain functions, tensors, and gradients (Section 5.7), which need no change of a program. One behaviour changes on the backend `wgpu`: `Device::new` requests the adapter's limits on the size of a buffer, on the size of a storage buffer, and on the number of storage buffers of one kernel, where the device had the defaults of wgpu (SLO-18). A program can then create buffers that failed with `InvalidArgument` before. On the backend `wgpu`, `Module::function` returns `Unsupported` for a module that `shader!` compiled (SLO-66).
+
+The recorded Slang moved to `2026.23.1` after the release, so a build with `vendored` or `rhi` compiles a newer Slang, and a build with `rhi` on Linux no longer needs the Xlib headers.
 
 M17 adds public items only. A module whose kernel uses a `ByteAddressBuffer` or a pointer failed to load with `UnsupportedParameter` before. It now loads where the device runs such a kernel, and elsewhere `Module::kernel` returns `Unsupported` for it.
 
