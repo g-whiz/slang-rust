@@ -1179,7 +1179,7 @@ When this was written, the step had no CI run, and Hard Rule 11 lets it reach `m
 
 These open questions, unverified assumptions, and recorded upstream defects stay open after M15, with no milestone assigned unless one is named:
 
-- SOA-19 of `docs/design/slango.md`, RHQ-24 of `docs/design/slang-rhi.md`, and TA-36 of `docs/design/tooling.md`, which M15 raised.
+- RHQ-24 of `docs/design/slang-rhi.md` and TA-36 of `docs/design/tooling.md`, which M15 raised.
 - The defects KB-8 of `docs/design/slang-compiler.md` and RKB-15 to RKB-17 of `docs/design/slang-rhi.md`, which M15 recorded.
 - A CUDA device on x86_64 Windows, the CUDA part of the former assumption RHA-17 of `docs/design/slang-rhi.md`, which no Windows machine with an NVIDIA adapter has run (Section 10.4 of that design).
 - Every question, assumption, and defect that the list after M14 names. No defect of slang-rhi and none of Slang apart from KB-1 is reported upstream (`docs/upstream-reports.md`).
@@ -1199,6 +1199,8 @@ The code review of the step made a module keep its linked program and, on the ba
 On 2026-12-22 in the development container, with Rust 1.100.1, `just check` printed "1207 tests run: 1207 passed (1 slow), 0 skipped" and, under Miri, "209 tests run: 209 passed, 97 skipped". `test-rhi` ran 338 tests of the slang-rhi crates, 503 of `slango` with 1 skipped, and 58 of the examples package, on the NVIDIA adapter with `SLANG_RUST_REQUIRE_RAY_TRACING=1` and `SLANG_RUST_REQUIRE_CUDA=1`, and again on lavapipe.
 
 `test-vendored` ran 462 tests and then 4 with 12 skipped, and `check-rhi`, `check-vendored`, `check-features`, `check-msrv`, and `check-semver` passed. When this was written, the step had not run on Windows, on D3D12, or on macOS.
+
+The design of M18, typed bindings of `slango-macros` for ray tracing pipelines, exists since 2026-12-22, and no code of it does. It consists of Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 of `docs/design/slango-macros.md` with SLM-27 to SLM-34, and Section 15.21 of `docs/design/architecture.md` orders its five code steps. It raises the assumptions SLMA-8 and SLMA-9 of the first design, and a run on a CUDA device refuted the former assumption SOA-19 of `docs/design/slango.md`, whose Section 3.13 states the result.
 
 On 2026-11-17, the advisory database gained RUSTSEC-2026-0543, which reports `chrono` as unmaintained, with no upgrade available. In CI run 44090478850, on a branch that changed no dependency, `check-deny` failed with it in the job "Run every check on Linux", and `check-deny` failed the same way on `main`. The owner decided that day to ignore the advisory in `deny.toml`, and Section 8 of `docs/design/tooling.md` records the reason.
 
