@@ -1393,7 +1393,7 @@ The shared modules call each backend type only through these functions, which bo
 
 | Backend type | What the shared modules call |
 | --- | --- |
-| `backend::Device` | `new` with the `DeviceOptions`, `adapter_name`, `max_buffer_size`, `max_storage_buffers` and `max_storage_buffer_size` for a function call (SLO-74), `max_groupshared_size`, which returns `None` on a device whose target has no groupshared memory (SLO-76), `max_texture_dimension`, `max_workgroups`, which returns the limit of each axis, `check_rendering` and `check_textures`, which fail with the refusals of SLO-60 on the backend `rhi` and succeed on the backend `wgpu`, and `clone` |
+| `backend::Device` | `new` with the `DeviceOptions`, `adapter_name`, `max_buffer_size`, `max_storage_buffers` for a function call (SLO-74), `max_storage_buffer_size` for a function call and for `Adam::new` (Section 9.14), `max_groupshared_size`, which returns `None` on a device whose target has no groupshared memory (SLO-76), `max_texture_dimension`, `max_workgroups`, which returns the limit of each axis, `check_rendering` and `check_textures`, which fail with the refusals of SLO-60 on the backend `rhi` and succeed on the backend `wgpu`, and `clone` |
 | `backend::Module` | `load` with the source of a module and `load_embedded` with the `Embedded` of the backend (SLM-24 of `docs/design/slango-macros.md`), which both return the kernels and the render records of the load (Section 7.6), `functions`, which returns the name of the module and the compiled module for a lookup (Section 7.10), `generated_kernel` with the device, the mode of the call, and the name and the text of a generated module, which returns the layout snapshot and the `backend::Kernel`, and `clone`. The backend `wgpu` keeps its `load_compiled`, which loads a decoded snapshot, private |
 | `backend::Kernel` | `dispatch` with the device, the layout snapshot of the kernel, the plan of the call, the arguments, and the workgroup counts, and `clone` |
 | `backend::Buffer` | `from_elements`, `zeroed` with the size and the element size, `read_bytes` with the device, an offset, and a size, `write` with the device, the operation that an error names, and the offset and the bytes of each run (SLO-79), and `clone` |
@@ -2907,9 +2907,11 @@ Two behaviours of Slang reach the caller, and SLO-78 documents both. A loop that
 2. The list is empty.
 3. A tensor belongs to another device or has no gradient, or its elements or those of its gradient are not contiguous in row-major order. A view with an offset is allowed. The check takes the tensors in the order of the list.
 4. Two of the ranges that `step` writes, which are the values and the gradients of all parameters, overlap in one buffer. A shared element would be stepped twice, or lose its gradient before its second use.
-5. A tensor has more than 2^31 elements or needs more thread groups than the device allows, by check 5 of Section 9.12, or its moments exceed the largest buffer of the device.
+5. A tensor has more than 2^31 elements or needs more thread groups than the device allows, by check 5 of Section 9.12. Then the buffer of the tensor, of its gradient, or of one of its moments is larger than the device can bind as a storage buffer, or a moment exceeds the largest buffer of the device.
 
-An error about a tensor names it as `parameters[i]` with its index in the list, and an overlap names both tensors. Check 5 runs in `new`, so that a tensor that no dispatch can cover fails before the training starts and not in the first `step`. The kernel loads after all checks.
+An error about a tensor names it as `parameters[i]` with its index in the list, and an overlap names both tensors. Check 5 runs in `new`, so that a tensor that no dispatch can cover or bind fails before the training starts and not in the first `step`. The kernel loads after all checks.
+
+The bound of a storage buffer applies to the whole buffer, also for a view, because a binding covers it whole. The check comes before the moments of the tensor are allocated. The backend `rhi` reports no such limit, so it refuses nothing there.
 
 `set_rate` checks its argument as `new` does and leaves the rate unchanged on a failure.
 
@@ -3687,7 +3689,8 @@ These cases run on the device of the build only:
 - The first two steps, compared with values computed by hand, which differ without the correction of the bias.
 - A parameter of 64 * 65535 + 65 elements, which needs a second row of the dispatch grid on the devices that Section 13.11 names for a call of that size.
 - Each refusal of checks 2 to 4 of Section 9.14, one of check 1, and a refused `set_rate`, which leaves the rate unchanged. The unit tests of the grid cover the bounds of check 5 on elements and thread groups.
-- Each refusal of Section 9.15 for `Call::gradient`, and a gradient that is the first part of a longer buffer, which binds.
+- On the backend `wgpu`, a step on a destroyed device, which fails with `Backend`, names the tensor, and is not counted.
+- Each refusal of Section 9.15 for `Call::gradient`, and a gradient that is the first part of a longer buffer, which gets the sums while the rest of the buffer stays 0.
 
 The tests of cooperative vectors cover these cases:
 
@@ -3711,7 +3714,7 @@ On D3D12, they also check these cases, each with a global pointer that no entry 
 
 The tests of the feature `neural` load a module that imports `slang.neural`, run a network of two layers, and compare its gradients with central differences on Vulkan and CUDA. On the CPU they run the forward pass only, because its backward pass meets KB-11 of `docs/design/slang-compiler.md`, for which no test is written (Hard Rule 14 of `AGENTS.md`). On D3D12, they check the refusal of `Device::new`.
 
-Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, the corrections of the moments, and the thread group size of the kernel of Adam against that of the grid. Those of `call` cover the binding of a gradient, its refusal for another parameter, and SLO-44 for it.
+Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, the corrections of the moments, the bound of a storage buffer for each buffer of a step, and the thread group size of the kernel of Adam against that of the grid. Those of `call` cover the binding of a gradient, its refusal for a read-only buffer of `uint` and for read-write buffers of `float` and of `uint2`, and SLO-44 for it.
 
 ## 14. Assumptions to Confirm
 
