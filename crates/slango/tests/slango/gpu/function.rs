@@ -330,6 +330,289 @@ pub(super) fn assert_a_function_writes_its_outputs(device: &Device) -> slango::R
     Ok(())
 }
 
+const PAIRS: &str = r"
+float add(float a, float b) { return a + 100.0 * b; }
+float3 scale(float a, float3 b) { return a * b; }
+";
+
+/// Returns a tensor of the shape `shape` whose elements count up from 1.
+fn counting(device: &Device, shape: &[usize]) -> slango::Result<Tensor<f32>> {
+    let count = u16::try_from(shape.iter().product::<usize>()).expect("a small shape");
+    let data: Vec<f32> = (1..=count).map(f32::from).collect();
+    Tensor::from_slice(device, shape, &data)
+}
+
+/// Checks on `device` the shape and the elements of the result for tensors
+/// whose leading dimensions differ in size, in number, and in their mapping
+/// to the call, and that sizes that do not fit are refused.
+pub(super) fn assert_the_leading_dimensions_of_two_tensors_broadcast(
+    device: &Device,
+) -> slango::Result<()> {
+    let module = load(device, PAIRS);
+    let add = module.function("add")?;
+    let evaluate = |a: &[usize], b: &[usize], maps: &[(&'static str, &[usize])]| {
+        let [a, b] = [counting(device, a)?, counting(device, b)?];
+        let mut call = add.call();
+        call.tensor("a", &a).tensor("b", &b);
+        for (name, dims) in maps {
+            call.map(name, dims);
+        }
+        let sum = call.evaluate::<f32>()?;
+        Ok((sum.shape().to_vec(), sum.read()?))
+    };
+    for (outcome, shape, sums) in [
+        (
+            evaluate(&[4], &[4], &[]),
+            &[4][..],
+            &[101.0, 202.0, 303.0, 404.0][..],
+        ),
+        (
+            evaluate(&[3, 1], &[4], &[]),
+            &[3, 4],
+            &[
+                101.0, 201.0, 301.0, 401.0, 102.0, 202.0, 302.0, 402.0, 103.0, 203.0, 303.0, 403.0,
+            ],
+        ),
+        (
+            evaluate(&[], &[2, 4], &[]),
+            &[2, 4],
+            &[101.0, 201.0, 301.0, 401.0, 501.0, 601.0, 701.0, 801.0],
+        ),
+        (
+            evaluate(&[3], &[3, 4], &[("a", &[0])]),
+            &[3, 4],
+            &[
+                101.0, 201.0, 301.0, 401.0, 502.0, 602.0, 702.0, 802.0, 903.0, 1003.0, 1103.0,
+                1203.0,
+            ],
+        ),
+        (
+            evaluate(&[4], &[3], &[("a", &[1]), ("b", &[0])]),
+            &[3, 4],
+            &[
+                101.0, 102.0, 103.0, 104.0, 201.0, 202.0, 203.0, 204.0, 301.0, 302.0, 303.0, 304.0,
+            ],
+        ),
+        (
+            evaluate(&[2], &[3], &[("a", &[0]), ("b", &[1])]),
+            &[2, 3],
+            &[101.0, 201.0, 301.0, 102.0, 202.0, 302.0],
+        ),
+        (
+            evaluate(&[2, 1, 4], &[3, 1], &[]),
+            &[2, 3, 4],
+            &[
+                101.0, 102.0, 103.0, 104.0, 201.0, 202.0, 203.0, 204.0, 301.0, 302.0, 303.0, 304.0,
+                105.0, 106.0, 107.0, 108.0, 205.0, 206.0, 207.0, 208.0, 305.0, 306.0, 307.0, 308.0,
+            ],
+        ),
+    ] {
+        let (found, values) = outcome?;
+        assert_eq!(found, shape);
+        assert_eq!(values, sums);
+    }
+    let error = evaluate(&[3], &[4], &[]).expect_err("neither size is 1");
+    assert_invalid(&error, "has the size 3 in the tensor for the parameter `a`");
+
+    let scale = module.function("scale")?;
+    let a = counting(device, &[5])?;
+    for (b, expected) in [
+        (
+            counting(device, &[5, 3])?,
+            [
+                1.0_f32, 2.0, 3.0, 8.0, 10.0, 12.0, 21.0, 24.0, 27.0, 40.0, 44.0, 48.0, 65.0, 70.0,
+                75.0,
+            ],
+        ),
+        (
+            counting(device, &[3])?,
+            [
+                1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 3.0, 6.0, 9.0, 4.0, 8.0, 12.0, 5.0, 10.0, 15.0,
+            ],
+        ),
+    ] {
+        let scaled = scale
+            .call()
+            .tensor("a", &a)
+            .tensor("b", &b)
+            .evaluate::<f32>()?;
+        assert_eq!(scaled.shape(), [5, 3]);
+        assert_eq!(scaled.read()?, expected);
+    }
+    let b = counting(device, &[5, 4])?;
+    let error = scale
+        .call()
+        .tensor("a", &a)
+        .tensor("b", &b)
+        .run()
+        .expect_err("the last dimension is no `float3`");
+    assert_invalid(&error, "takes a tensor whose last dimensions are [3]");
+    Ok(())
+}
+
+#[test]
+fn the_leading_dimensions_of_two_tensors_broadcast() -> slango::Result<()> {
+    assert_the_leading_dimensions_of_two_tensors_broadcast(&device_on(AdapterSelection::Default))
+}
+
+fn assert_invalid(error: &slango::Error, text: &str) {
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+    assert!(error.to_string().contains(text), "{error}");
+}
+
+const VIEWS: &str = r"
+float mix(float by, float2x2 m, out float2 rows, inout int count)
+{
+    rows = by * float2(m[0][0] + m[0][1], m[1][0] + m[1][1]);
+    count += 1;
+    return by + m[0][1];
+}
+";
+
+/// Checks on `device` that a function reads tensors with an offset, with
+/// strides, and with repeated elements, and writes tensors with an offset and
+/// strides without a change of the elements beside them.
+///
+/// The shape of the call is `[2, 3]`. `by` holds 2, 4, and 6 in each row, and
+/// `m` holds the matrix of 3, 4, 5, and 6 and that of 9, 10, 11, and 12.
+pub(super) fn assert_a_function_reads_and_writes_views(device: &Device) -> slango::Result<()> {
+    let module = load(device, VIEWS);
+    let mix = module.function("mix")?;
+    let by = counting(device, &[3, 2])?.slice(1, 1..2)?;
+    let by = by.permute(&[1, 0])?.broadcast_to(&[2, 3])?;
+    let m = counting(device, &[2, 3, 2])?.slice(1, 1..3)?;
+    let storage = Tensor::<f32>::zeroed(device, &[2, 3, 4])?;
+    storage.fill(-1.0)?;
+    let rows = storage.permute(&[1, 0, 2])?.slice(2, 1..3)?;
+    let counts = Tensor::from_slice(device, &[2, 4], &[0_i32, 10, 20, 30, 40, 50, 60, 70])?;
+    let count = counts.slice(1, 1..4)?;
+    let results = Tensor::<f32>::zeroed(device, &[3, 2])?;
+    let result = results.permute(&[1, 0])?;
+    let mut call = mix.call();
+    call.tensor("by", &by)
+        .tensor("m", &m)
+        .map("m", &[0])
+        .tensor("rows", &rows)
+        .map("rows", &[1, 0])
+        .tensor("count", &count)
+        .result(&result);
+    call.run()?;
+    assert_eq!(
+        storage.read()?,
+        [
+            -1.0, 14.0, 22.0, -1.0, -1.0, 28.0, 44.0, -1.0, -1.0, 42.0, 66.0, -1.0, -1.0, 38.0,
+            46.0, -1.0, -1.0, 76.0, 92.0, -1.0, -1.0, 114.0, 138.0, -1.0
+        ]
+    );
+    assert_eq!(counts.read()?, [0, 11, 21, 31, 40, 51, 61, 71]);
+    assert_eq!(results.read()?, [6.0, 12.0, 8.0, 14.0, 10.0, 16.0]);
+
+    let single = rows.slice(0, 0..1)?;
+    let stretched = Tensor::<i32>::zeroed(device, &[])?.broadcast_to(&[2, 3])?;
+    for (error, text) in [
+        (
+            call.tensor("rows", &single).run(),
+            "has no separate place for each",
+        ),
+        (
+            call.tensor("rows", &rows).tensor("count", &stretched).run(),
+            "repeats its elements along a dimension",
+        ),
+        (
+            call.tensor("count", &count).result(&results).run(),
+            "takes a tensor of the shape [2, 3] in this call, and the tensor has the shape [3, 2]",
+        ),
+    ] {
+        assert_invalid(
+            &error.expect_err("the call would write one element twice"),
+            text,
+        );
+    }
+    assert_eq!(counts.read()?, [0, 11, 21, 31, 40, 51, 61, 71]);
+    Ok(())
+}
+
+#[test]
+fn a_function_reads_and_writes_views() -> slango::Result<()> {
+    assert_a_function_reads_and_writes_views(&device_on(AdapterSelection::Default))
+}
+
+/// Checks on `device` that `write` and `fill` change the elements of a view
+/// and no other ones, after the runs submitted before and before the later
+/// ones.
+pub(super) fn assert_writes_change_only_the_elements_of_a_view(
+    device: &Device,
+) -> slango::Result<()> {
+    let matrix = Tensor::from_slice(device, &[3, 4], &[0_i32; 12])?;
+    let rows = matrix.slice(0, 1..3)?;
+    rows.write(&[1, 2, 3, 4, 5, 6, 7, 8])?;
+    assert_eq!(matrix.read()?, [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let part = matrix.permute(&[1, 0])?.slice(0, 1..3)?;
+    part.write(&[10, 20, 30, 40, 50, 60])?;
+    assert_eq!(part.read()?, [10, 20, 30, 40, 50, 60]);
+    assert_eq!(matrix.read()?, [0, 10, 40, 0, 1, 20, 50, 4, 5, 30, 60, 8]);
+    part.slice(1, 0..2)?.fill(-7)?;
+    assert_eq!(matrix.read()?, [0, -7, -7, 0, 1, -7, -7, 4, 5, 30, 60, 8]);
+    let column = matrix.slice(1, 3..4)?.broadcast_to(&[2, 3, 5])?;
+    column.fill(9)?;
+    assert_eq!(matrix.read()?, [0, -7, -7, 9, 1, -7, -7, 9, 5, 30, 60, 9]);
+    let error = column.write(&[1; 30]).expect_err("the elements repeat");
+    assert_invalid(&error, "holds several values for one element");
+    let error = rows.write(&[1; 7]).expect_err("one value is missing");
+    assert_invalid(&error, "has 8 elements, and the slice holds 7");
+    assert_eq!(matrix.read()?, [0, -7, -7, 9, 1, -7, -7, 9, 5, 30, 60, 9]);
+
+    let module = load(device, "int negated(int x) { return -x; }");
+    let negated = module.function("negated")?;
+    let x = matrix.slice(1, 3..4)?;
+    let mut call = negated.call();
+    call.tensor("x", &x);
+    let before = call.evaluate::<i32>()?;
+    x.write(&[1, 2, 3])?;
+    let between = call.evaluate::<i32>()?;
+    x.fill(4)?;
+    let after = call.evaluate::<i32>()?;
+    x.fill(5)?;
+    assert_eq!(before.read()?, [-9, -9, -9]);
+    assert_eq!(between.read()?, [-1, -2, -3]);
+    assert_eq!(after.read()?, [-4, -4, -4]);
+
+    let large = Tensor::<u32>::zeroed(device, &[600_001])?;
+    large.slice(0, 1..600_000)?.fill(8)?;
+    let filled = large.read()?;
+    assert_eq!([filled[0], filled[600_000]], [0, 0]);
+    assert!(filled[1..600_000].iter().all(|&element| element == 8));
+    Ok(())
+}
+
+#[test]
+fn writes_change_only_the_elements_of_a_view() -> slango::Result<()> {
+    assert_writes_change_only_the_elements_of_a_view(&device_on(AdapterSelection::Default))
+}
+
+/// Checks on `device` a call of more elements than 65535 thread groups run,
+/// the most that many devices take along one axis of a dispatch.
+pub(super) fn assert_a_call_runs_more_elements_than_one_axis_holds(
+    device: &Device,
+) -> slango::Result<()> {
+    const LEN: u32 = 64 * 65_535 + 65;
+    let module = load(device, "uint next(uint x) { return x + 1; }");
+    let numbers: Vec<u32> = (0..LEN).collect();
+    let x = Tensor::from_slice(device, &[numbers.len()], &numbers)?;
+    let next = module
+        .function("next")?
+        .call()
+        .tensor("x", &x)
+        .evaluate::<u32>()?;
+    assert!(next.read()?.into_iter().eq(1..=LEN));
+    Ok(())
+}
+
+#[test]
+fn a_call_runs_more_elements_than_one_axis_holds() -> slango::Result<()> {
+    assert_a_call_runs_more_elements_than_one_axis_holds(&device_on(AdapterSelection::Default))
+}
+
 #[test]
 fn functions_are_found_or_refused() {
     assert_functions_are_found_or_refused(&device_on(AdapterSelection::Default));
@@ -432,6 +715,17 @@ fn a_later_use_of_a_setter_replaces_the_earlier_argument() -> slango::Result<()>
         .run()?;
     assert_eq!(result.read()?, [700.0]);
     assert_eq!(unused.read()?, [0.0]);
+
+    let x = Tensor::from_slice(&device, &[2], &[1.0_f32, 10.0])?;
+    let mapped = weigh
+        .call()
+        .map("x", &[1])
+        .tensor("x", &x)
+        .tensor("v", &second)
+        .map("x", &[0])
+        .evaluate::<f32>()?;
+    assert_eq!(mapped.shape(), [2]);
+    assert_eq!(mapped.read()?, [7.0, 70.0]);
     Ok(())
 }
 
@@ -506,6 +800,43 @@ fn a_wrong_argument_is_reported_before_a_result_that_no_tensor_can_hold() -> sla
         .expect_err("the value has another type");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert!(error.to_string().contains("the parameter `x`"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn a_call_whose_results_no_tensor_can_hold_is_refused() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let module = load(&device, "float3 thrice(float x) { return x; }");
+    let x = Tensor::<f32>::zeroed(&device, &[])?.broadcast_to(&[1 << 31])?;
+    let error = module
+        .function("thrice")?
+        .call()
+        .tensor("x", &x)
+        .evaluate::<f32>()
+        .expect_err("the result has three elements for each run");
+    assert_invalid(&error, "has more than 4294967295 elements");
+    Ok(())
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_write_to_a_lost_device_fails() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let tensor = Tensor::from_slice(&device, &[2], &[1.0_f32, 2.0])?;
+    slango::wgpu::device(&device)
+        .expect("the wgpu device of a device")
+        .destroy();
+    for (outcome, operation) in [
+        (tensor.write(&[3.0, 4.0]), "write"),
+        (tensor.fill(0.0), "fill"),
+    ] {
+        let error = outcome.expect_err("the device is lost");
+        assert_eq!(error.kind(), ErrorKind::Backend);
+        assert_eq!(
+            error.to_string(),
+            format!("cannot {operation} a tensor: the wgpu device is lost")
+        );
+    }
     Ok(())
 }
 

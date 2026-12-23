@@ -1,3 +1,5 @@
+use std::iter;
+
 use super::super::{Direction, Parameter, Signature, ValueType};
 use super::{Form, Key, Parts, generate};
 use crate::layout::Scalar;
@@ -45,12 +47,13 @@ fn signature(
     }
 }
 
-/// Returns the text for a call that gives the arguments in `forms` and keeps
-/// the return value when `result` is set.
-fn text(signature: &Signature, forms: &[Form], result: bool) -> String {
+/// Returns the text for a call of `rank` dimensions that gives the arguments
+/// in `forms` and keeps the return value when `result` is set.
+fn text(signature: &Signature, forms: &[Form], rank: usize, result: bool) -> String {
     let key = Key {
         function: signature.name.clone(),
         arguments: forms.to_vec(),
+        rank,
         result,
     };
     generate("two words", signature, &key)
@@ -101,35 +104,34 @@ const EVERY_TYPE: &str = r"
     }
 ";
 
-/// The arguments of [`every_type`] as plain values where a call can give one.
-const VALUES: [Form; 11] = [
-    Form::Value,
-    Form::Value,
-    Form::Value,
-    Form::Value,
-    Form::Value,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Value,
-    Form::Value,
-];
+/// Returns a tensor without a leading dimension.
+fn tensor() -> Form {
+    Form::Tensor(Vec::new())
+}
 
-/// The arguments of [`every_type`] as tensors where a call can give one.
-const TENSORS: [Form; 11] = [
-    Form::Value,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-    Form::Tensor,
-];
+/// Returns the arguments of [`every_type`] as plain values where a call can
+/// give one, and otherwise as `tensor`.
+fn values(tensor: &Form) -> Vec<Form> {
+    every_type()
+        .parameters
+        .iter()
+        .map(|parameter| match parameter.direction {
+            Direction::In => Form::Value,
+            Direction::Out | Direction::InOut => tensor.clone(),
+        })
+        .collect()
+}
+
+/// Returns the arguments of [`every_type`] as `tensor` where a call can give
+/// one.
+fn tensors(tensor: &Form) -> Vec<Form> {
+    iter::once(Form::Value)
+        .chain(iter::repeat_n(
+            tensor.clone(),
+            every_type().parameters.len() - 1,
+        ))
+        .collect()
+}
 
 #[test]
 fn a_kernel_reads_a_tensor_and_a_value_and_writes_the_result() {
@@ -141,17 +143,32 @@ fn a_kernel_reads_a_tensor_and_a_value_and_writes_the_result() {
         ],
         Some(FLOAT),
     );
-    insta::assert_snapshot!(text(&energy, &[Form::Tensor, Form::Value], true));
+    insta::assert_snapshot!(text(&energy, &[tensor(), Form::Value], 0, true));
 }
 
 #[test]
 fn a_kernel_reads_plain_values_of_every_type() {
-    insta::assert_snapshot!(text(&every_type(), &VALUES, false));
+    insta::assert_snapshot!(text(&every_type(), &values(&tensor()), 0, false));
 }
 
 #[test]
 fn a_kernel_reads_and_writes_tensors_of_every_type() {
-    insta::assert_snapshot!(text(&every_type(), &TENSORS, true));
+    insta::assert_snapshot!(text(&every_type(), &tensors(&tensor()), 0, true));
+}
+
+#[test]
+fn a_kernel_maps_each_leading_dimension_to_an_index_of_the_call() {
+    let function = signature(
+        "f",
+        [
+            (Direction::In, vector(Scalar::Float32, 3)),
+            (Direction::In, FLOAT),
+            (Direction::InOut, array(2, matrix(2, 2))),
+        ],
+        Some(vector(Scalar::Float32, 2)),
+    );
+    let forms = [vec![2], vec![1, 0], vec![0, 1, 2]].map(Form::Tensor);
+    insta::assert_snapshot!(text(&function, &forms, 3, true));
 }
 
 /// Returns the arrays of the constant buffer in the text of a kernel, as the
@@ -182,17 +199,20 @@ fn every_array_in_the_constant_buffer_has_elements_of_16_bytes() {
         ] {
             let name = Parts::of(&ty).name();
             let signature = signature("f", [(Direction::In, ty.clone())], Some(ty));
-            let value = text(&signature, &[Form::Value], true);
-            let arrays = arrays_of_the_constant_buffer(&value);
-            assert_eq!(arrays.len(), usize::from(is_array), "{name}: {value}");
-            for (element, _) in arrays {
-                assert!(
-                    ["float4", "int4", "uint4"].contains(&element),
-                    "{name}: {value}"
-                );
+            for rank in [0, 1, 8] {
+                let value = text(&signature, &[Form::Value], rank, true);
+                let arrays = arrays_of_the_constant_buffer(&value);
+                assert_eq!(arrays.len(), usize::from(is_array), "{name}: {value}");
+                for (element, _) in arrays {
+                    assert!(
+                        ["float4", "int4", "uint4"].contains(&element),
+                        "{name}: {value}"
+                    );
+                }
+                let tensor = Form::Tensor((0..rank).rev().collect());
+                let tensor = text(&signature, &[tensor], rank, true);
+                assert_eq!(arrays_of_the_constant_buffer(&tensor), [], "{name}");
             }
-            let tensor = text(&signature, &[Form::Tensor], true);
-            assert_eq!(arrays_of_the_constant_buffer(&tensor), [], "{name}");
         }
     }
 }

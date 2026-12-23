@@ -2,23 +2,33 @@ use super::super::generate::{Form, Key};
 use super::Cache;
 use crate::error::{Error, ErrorKind};
 
-fn key(function: &str, arguments: &[Form], result: bool) -> Key {
+fn tensor(leading: &[usize]) -> Form {
+    Form::Tensor(leading.to_vec())
+}
+
+fn key(function: &str, arguments: &[Form], rank: usize, result: bool) -> Key {
     Key {
         function: function.to_owned(),
         arguments: arguments.to_vec(),
+        rank,
         result,
     }
 }
 
 #[test]
-fn a_kernel_is_created_once_for_each_function_form_of_an_argument_and_result() {
+fn a_kernel_is_created_once_for_each_function_form_of_an_argument_rank_and_result() {
     let cache = Cache::default();
     let keys = [
-        key("f", &[Form::Value, Form::Value], false),
-        key("f", &[Form::Value, Form::Value], true),
-        key("f", &[Form::Value, Form::Tensor], false),
-        key("f", &[Form::Tensor, Form::Value], false),
-        key("g", &[Form::Value, Form::Value], false),
+        key("f", &[Form::Value, Form::Value], 0, false),
+        key("f", &[Form::Value, Form::Value], 0, true),
+        key("f", &[Form::Value, tensor(&[])], 0, false),
+        key("f", &[tensor(&[]), Form::Value], 0, false),
+        key("g", &[Form::Value, Form::Value], 0, false),
+        key("f", &[tensor(&[0]), tensor(&[])], 1, false),
+        key("f", &[tensor(&[0]), tensor(&[0])], 1, false),
+        key("f", &[tensor(&[0]), tensor(&[0, 1])], 2, false),
+        key("f", &[tensor(&[1]), tensor(&[0, 1])], 2, false),
+        key("f", &[tensor(&[1]), tensor(&[1, 0])], 2, false),
     ];
     for round in 0..2 {
         for (number, key) in keys.iter().enumerate() {
@@ -37,7 +47,7 @@ fn a_kernel_is_created_once_for_each_function_form_of_an_argument_and_result() {
 #[test]
 fn a_failed_kernel_is_not_kept_and_its_module_name_is_not_used_again() {
     let cache = Cache::<String>::default();
-    let key = key("f", &[], false);
+    let key = key("f", &[], 0, false);
     let error = cache
         .get_or_create(key.clone(), |_, _| {
             Err(Error::new(ErrorKind::Compile, "call a function"))

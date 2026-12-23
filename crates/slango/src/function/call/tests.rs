@@ -1,13 +1,14 @@
-use super::super::generate::Parts;
+use super::super::generate::{Form, Parts};
 use super::super::{Direction, Parameter, Signature, ValueType};
 use super::{
-    Given, ParameterArgument, Place, Setting, Storage, View, check_limits, check_types,
-    check_written_once, kernel_arguments, parameter_arguments, returned, storage,
+    Given, Map, ParameterArgument, Place, Setting, Shaped, Storage, View, check_arguments,
+    check_limits, check_written_once, kernel_arguments, parameter_arguments, returned, storage,
 };
 use crate::call::{self, Bound, Subject};
 use crate::error::{Error, ErrorKind};
 use crate::layout::Scalar;
 use crate::marshal::{self, Marshalled, Value, marshal, scalar_type};
+use crate::tensor::Strided;
 
 type Argument = call::Argument<(), (), (), ()>;
 
@@ -51,16 +52,14 @@ fn bound(scalar: Scalar, len: usize, identity: usize) -> Bound<()> {
     }
 }
 
-fn floats(shape: &'static [usize], identity: usize) -> View<'static, ()> {
+fn floats(shape: &[usize], identity: usize) -> View<()> {
     View {
         bound: bound(Scalar::Float32, shape.iter().product(), identity),
-        shape,
-        strides: if shape.is_empty() { &[] } else { &[1] },
-        offset: 0,
+        strided: Strided::whole(shape).expect("a valid shape"),
     }
 }
 
-fn tensor(name: &'static str, view: View<'static, ()>) -> Given<'static, (), Argument> {
+fn tensor(name: &'static str, view: View<()>) -> Given<'static, (), Argument> {
     Given {
         name,
         argument: Setting::Tensor(view),
@@ -106,10 +105,36 @@ fn replaced(given: Given<'static, (), Argument>) -> Vec<Given<'static, (), Argum
 
 fn checked(
     given: &[Given<'static, (), Argument>],
-    result: Option<&View<'static, ()>>,
-) -> crate::Result<()> {
+    result: Option<&View<()>>,
+) -> crate::Result<Shaped> {
+    mapped(given, &[], result)
+}
+
+fn mapped(
+    given: &[Given<'static, (), Argument>],
+    maps: &[Map<'static>],
+    result: Option<&View<()>>,
+) -> crate::Result<Shaped> {
     let signature = signature();
-    check_types(&signature, &parameter_arguments(&signature, given)?, result)
+    let arguments = parameter_arguments(&signature, given, maps)?;
+    check_arguments(&signature, &arguments, result, [100; 3])
+}
+
+fn map(name: &'static str, dims: &[usize]) -> Map<'static> {
+    Map {
+        name,
+        dims: dims.to_vec(),
+    }
+}
+
+/// Returns [`complete`] with tensors for a call of the shape `[2, 5]`, where
+/// that of `d` is transposed.
+fn broadcast() -> Vec<Given<'static, (), Argument>> {
+    let mut arguments = complete();
+    arguments[0] = tensor("a", floats(&[2, 1, 3], 1));
+    arguments[2] = tensor("c", floats(&[2, 5], 3));
+    arguments[3] = tensor("d", floats(&[5, 2, 3], 4));
+    arguments
 }
 
 fn assert_refused(error: &Error, text: &str) {
@@ -121,6 +146,72 @@ fn assert_refused(error: &Error, text: &str) {
 fn complete_arguments_pass_every_check() {
     checked(&complete(), Some(&floats(&[], 6))).expect("the arguments fit");
     checked(&replaced(tensor("a", floats(&[3], 1))), None).expect("a tensor for `a` fits");
+}
+
+#[test]
+fn the_shape_of_a_call_combines_the_leading_dimensions_and_the_mappings() {
+    let result = floats(&[2, 5], 6);
+    let shaped = mapped(&broadcast(), &[map("d", &[1, 0])], Some(&result)).expect("a call");
+    assert_eq!(shaped.sizes, [2, 5]);
+    assert_eq!(
+        shaped.forms,
+        [
+            Form::Tensor(vec![0, 1]),
+            Form::Value,
+            Form::Tensor(vec![0, 1]),
+            Form::Tensor(vec![1, 0]),
+        ]
+    );
+    assert_eq!((shaped.grid.count, shaped.grid.groups), (10, [1, 1, 1]));
+}
+
+#[test]
+fn a_mapping_of_a_parameter_without_a_tensor_is_refused() {
+    for (name, text) in [
+        (
+            "b",
+            "the call of the function `f` maps the dimensions of `b`, which has no tensor",
+        ),
+        (
+            "table",
+            "the call of the function `f` maps the dimensions of `table`, which has no tensor",
+        ),
+        (
+            "e",
+            "the function `f` has no parameter `e`, and its module has no global parameter at that path",
+        ),
+    ] {
+        let error = mapped(&complete(), &[map(name, &[])], None).expect_err("no tensor");
+        assert_refused(&error, text);
+    }
+}
+
+#[test]
+fn a_tensor_whose_shape_does_not_fit_the_call_is_refused() {
+    let with = |given: Given<'static, (), Argument>| {
+        let mut arguments = broadcast();
+        arguments.retain(|argument| argument.name != given.name);
+        arguments.push(given);
+        arguments
+    };
+    let transposed = || vec![map("d", &[1, 0])];
+    for (arguments, maps, text) in [
+        (
+            broadcast(),
+            Vec::new(),
+            "the dimension 0 of the call of the function `f` has the size 2 in the tensor for the parameter `a` and the size 5 in the tensor for the parameter `d`, and only a size of 1 stretches",
+        ),
+        (
+            with(tensor("c", floats(&[5], 3))),
+            transposed(),
+            "the call of the function `f` has the shape [2, 5] and writes the parameter `c` for each element, and the tensor of the shape [5] has no separate place for each",
+        ),
+    ] {
+        assert_refused(
+            &mapped(&arguments, &maps, None).expect_err("the shapes do not fit"),
+            text,
+        );
+    }
 }
 
 #[test]
@@ -210,8 +301,8 @@ fn an_argument_of_another_type_shape_or_device_is_refused() {
             "the parameter `d` of the function `f` has the Slang type `float3`, and the tensor has elements of the Rust type `i32`",
         ),
         (
-            tensor("d", floats(&[5, 3], 4)),
-            "the parameter `d` of the function `f` has the Slang type `float3`, which takes a tensor of the shape [3], and the tensor has the shape [5, 3]",
+            tensor("d", floats(&[5, 4], 4)),
+            "the parameter `d` of the function `f` has the Slang type `float3`, which takes a tensor whose last dimensions are [3], and the tensor has the shape [5, 4]",
         ),
     ] {
         assert_refused(
@@ -221,7 +312,23 @@ fn an_argument_of_another_type_shape_or_device_is_refused() {
     }
     assert_refused(
         &checked(&complete(), Some(&floats(&[1], 6))).expect_err("the result has rank 0"),
-        "the result of the function `f` has the Slang type `float`, which takes a tensor of the shape [], and the tensor has the shape [1]",
+        "the result of the function `f` has the Slang type `float`, which takes a tensor of the shape [] in this call, and the tensor has the shape [1]",
+    );
+}
+
+#[test]
+fn a_wrong_type_is_reported_before_a_wrong_shape_of_an_earlier_parameter() {
+    let mut arguments = replaced(tensor("a", floats(&[5, 4], 1)));
+    arguments[3] = tensor(
+        "d",
+        View {
+            bound: bound(Scalar::Int32, 3, 4),
+            ..floats(&[3], 4)
+        },
+    );
+    assert_refused(
+        &checked(&arguments, None).expect_err("both tensors are wrong"),
+        "the parameter `d` of the function `f` has the Slang type `float3`, and the tensor has elements of the Rust type `i32`",
     );
 }
 
@@ -242,7 +349,7 @@ fn a_function_that_returns_void_has_no_result() {
 fn every_tensor_and_every_global_buffer_is_a_storage_buffer_of_the_kernel() {
     let signature = signature();
     let given = complete();
-    let arguments = parameter_arguments(&signature, &given).expect("the arguments fit");
+    let arguments = parameter_arguments(&signature, &given, &[]).expect("the arguments fit");
     let table = Argument::Buffer(bound(Scalar::Float32, 4, 5));
     let scale = Argument::Value(marshal(&2.0_f32));
     let result = floats(&[], 6);
@@ -304,37 +411,55 @@ fn storage_buffers_over_a_limit_of_the_device_or_written_twice_are_refused() {
 }
 
 #[test]
-fn a_kernel_gets_the_values_the_offsets_the_strides_and_the_buffers_by_path() {
-    let matrix = View {
-        bound: bound(Scalar::Float32, 8, 1),
-        shape: &[2, 3],
-        strides: &[3, 1],
-        offset: 2,
-    };
+fn a_kernel_gets_the_sizes_the_values_the_offsets_the_strides_and_the_buffers_by_path() {
     let signature = signature();
-    let result = floats(&[1], 6);
     let vector = marshal(&[1.0_f32, 2.0, 3.0]);
     let yes = marshal(&true);
+    let column = View {
+        bound: bound(Scalar::Float32, 8, 3),
+        strided: Strided::whole(&[4, 2])
+            .and_then(|matrix| matrix.slice(1, 1..2)?.permute(&[1, 0]))
+            .expect("a view"),
+    };
+    let vectors = floats(&[4, 1, 3], 4);
+    let result = floats(&[4], 6);
     let arguments = [
         ParameterArgument::Value(&vector),
         ParameterArgument::Value(&yes),
-        ParameterArgument::Tensor(&matrix),
+        ParameterArgument::Tensor {
+            tensor: &column,
+            map: None,
+        },
+        ParameterArgument::Tensor {
+            tensor: &vectors,
+            map: Some(&[1, 0]),
+        },
     ];
+    let shaped = check_arguments(&signature, &arguments, Some(&result), [100; 3]).expect("a call");
     let uint = |value: u32| Argument::Value(marshal(&value));
     let expected = [
-        ("slango_arguments.count", uint(1)),
+        ("slango_arguments.count", uint(4)),
         ("slango_arguments.row", uint(64)),
+        ("slango_arguments.shape0", uint(1)),
+        ("slango_arguments.shape1", uint(4)),
         ("slango_arguments.a0", Argument::Value(vector.clone())),
         ("slango_arguments.a1", uint(1)),
-        ("slango_arguments.a2_offset", uint(2)),
-        ("slango_arguments.a2_stride0", uint(3)),
-        ("slango_arguments.a2_stride1", uint(1)),
-        ("slango_a2", Argument::Buffer(matrix.bound.clone())),
+        ("slango_arguments.a2_offset", uint(1)),
+        ("slango_arguments.a2_stride0", uint(0)),
+        ("slango_arguments.a2_stride1", uint(2)),
+        ("slango_a2", Argument::Buffer(column.bound.clone())),
+        ("slango_arguments.a3_offset", uint(0)),
+        ("slango_arguments.a3_stride0", uint(3)),
+        ("slango_arguments.a3_stride1", uint(0)),
+        ("slango_arguments.a3_stride2", uint(1)),
+        ("slango_a3", Argument::Buffer(vectors.bound.clone())),
         ("slango_arguments.r_offset", uint(0)),
-        ("slango_arguments.r_stride0", uint(1)),
+        ("slango_arguments.r_stride0", uint(0)),
+        ("slango_arguments.r_stride1", uint(1)),
     ]
     .map(|(path, argument)| (path.to_owned(), argument));
-    let found: Vec<(String, Argument)> = kernel_arguments(&signature, &arguments, Some(&result));
+    let found: Vec<(String, Argument)> =
+        kernel_arguments(&signature, &arguments, Some(&result), &shaped);
     assert_eq!(found, expected);
 }
 

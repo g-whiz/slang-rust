@@ -510,6 +510,15 @@ pub(crate) fn scalar_type(scalar: Scalar) -> ValueType {
     }
 }
 
+/// Returns the bytes of `elements` as a buffer stores them.
+pub(crate) fn bytes_of<T: VertexElement>(elements: &[T]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(elements.len() * T::STRIDE);
+    for element in elements {
+        element.write_bytes(&mut bytes);
+    }
+    bytes
+}
+
 /// A value converted for a kernel: its Slang type and its scalars as bytes,
 /// in the order of its indexes, the last index varying fastest.
 #[derive(Clone, Debug, PartialEq, Eq)]

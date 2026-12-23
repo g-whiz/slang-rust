@@ -3,7 +3,7 @@ use std::cell::OnceCell;
 use slang_compiler::{GlobalSession, Target, TargetFormat};
 
 use super::super::super::FunctionModule;
-use super::{EVERY_TYPE, TENSORS, VALUES, every_type, text};
+use super::{EVERY_TYPE, Form, every_type, tensors, text, values};
 use crate::layout::{self, Source};
 
 /// Compiles the kernels of the function with every type for `target` and
@@ -26,12 +26,18 @@ fn assert_the_kernels_compile_for(target: Target) {
         module: &module,
         linked: &linked,
     };
-    for (number, forms) in [VALUES, TENSORS].iter().enumerate() {
+    let broadcast = Form::Tensor(vec![2, 0]);
+    let calls = [
+        (values(&super::tensor()), 0),
+        (tensors(&super::tensor()), 0),
+        (tensors(&broadcast), 3),
+    ];
+    for (number, (forms, rank)) in calls.iter().enumerate() {
         for result in [false, true] {
             let generated = functions
                 .generated(
                     &format!("generated_{number}_{result}"),
-                    &text(&every_type(), forms, result),
+                    &text(&every_type(), forms, *rank, result),
                 )
                 .expect("the kernel compiles");
             let code = generated

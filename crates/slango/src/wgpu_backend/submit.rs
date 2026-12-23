@@ -1,3 +1,4 @@
+use crate::buffer::byte_count;
 use crate::call::{Argument, CallArgument, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind};
 use crate::layout::Binding;
@@ -105,13 +106,8 @@ pub(super) fn bind_groups<P: AsRef<Binding>>(
 /// A buffer that wgpu fails to create cannot be mapped, and wgpu reports the
 /// failure in the error scope around the work, so the bytes are then not
 /// written.
-#[expect(
-    clippy::expect_used,
-    reason = "slango builds for 64-bit targets only, where every usize fits in a u64"
-)]
 fn uniform_buffer(device: &::wgpu::Device, label: &str, bytes: &[u8]) -> ::wgpu::Buffer {
-    let size = u64::try_from(bytes.len())
-        .expect("internal error: a usize fits in a u64 on the 64-bit targets of slango")
+    let size = byte_count(bytes.len())
         .next_multiple_of(::wgpu::COPY_BUFFER_ALIGNMENT)
         .max(::wgpu::COPY_BUFFER_ALIGNMENT);
     let buffer = device.create_buffer(&::wgpu::BufferDescriptor {
