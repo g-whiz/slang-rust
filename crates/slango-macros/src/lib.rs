@@ -1,5 +1,5 @@
 //! Compiles a Slang file while a crate builds and generates typed Rust
-//! bindings to its compute kernels, for `slango`.
+//! bindings to its compute kernels and ray tracing pipelines, for `slango`.
 //!
 //! [Slang](https://shader-slang.org) is a language for shaders, the programs
 //! that run on a graphics processing unit (GPU). The crate
@@ -10,8 +10,10 @@
 //!
 //! The macro [`shader!`] turns these mistakes into compile errors. It
 //! compiles a Slang file while the calling crate builds, and generates a
-//! struct `Shader` with a typed kernel for each compute entry point. The
-//! documentation of [`shader!`] lists every generated item.
+//! struct `Shader` with a typed kernel for each compute entry point. For a
+//! file that traces rays, it also generates the items that
+//! [Ray tracing](#ray-tracing) describes. The documentation of [`shader!`]
+//! lists every generated item.
 //!
 //! Use the macro when the Slang file is part of the crate, and the runtime
 //! API of `slango` when a program chooses its shaders while it runs. The
@@ -50,6 +52,111 @@
 //!
 //! The example program `typed-kernel` in the repository of this crate calls
 //! the macro in the same way, runs the kernel, and checks its results.
+//!
+//! # Ray tracing
+//!
+//! A ray tracing pipeline starts rays in a ray generation entry point, a
+//! function marked `[shader("raygeneration")]`, and runs other entry points
+//! where a ray hits or misses the geometry. For a file with a ray generation
+//! entry point, the macro generates an enumeration for each stage that the
+//! file has an entry point of, the structs that describe a pipeline, and the
+//! struct `RayTracingArgs` with the global parameters of the file. An entry
+//! point or a parameter that the Rust code names wrongly is then a compile
+//! error.
+//!
+//! These items exist only when the `slango` of the calling crate has the
+//! feature `rhi`, for which
+//! [Finding the Slang library](#finding-the-slang-library) shows the
+//! dependencies. The device has to offer ray tracing pipelines, which
+//! [`slango::Device::ray_tracing_support`](../slango/struct.Device.html#method.ray_tracing_support)
+//! reports.
+//!
+//! A program takes these steps:
+//!
+//! 1. It builds the acceleration structures, the geometry that rays are
+//!    traced through, with `slango`, as the
+//!    [ray tracing section of `slango`](../slango/index.html#ray-tracing)
+//!    describes.
+//! 2. It loads the file with `Shader::load`.
+//! 3. It creates a pipeline with `Shader::ray_tracing_pipeline` from a
+//!    `RayTracingDesc`, which names the entry points and the hit groups, the
+//!    sets of entry points that run where a ray hits a geometry, and states
+//!    the limits of the pipeline.
+//! 4. It traces rays with `RayTracingPipeline::trace`, which takes a ray
+//!    generation entry point, a `RayTracingArgs`, and the number of rays
+//!    along each axis. It can trace with one pipeline many times.
+//!
+//! This example renders one sample of each pixel of an image of 256 by 256
+//! pixels with a copy of the Slang file of the example program `path-tracer`.
+//! In `scene`, the instance of the room selects the hit group 0, and that of
+//! the sphere the hit group 1. The largest payload is the 36 bytes that the
+//! callable entry point takes, and the hit attributes are a `float3`.
+//!
+//! The items need the feature `rhi` of `slango`, and a doctest has no Slang
+//! file beside it, so the example is not a doctest:
+//!
+//! ```text
+//! mod path_tracer {
+//!     slango_macros::shader!("path-tracer.slang");
+//! }
+//!
+//! use path_tracer::{
+//!     Callable, ClosestHit, HitGroup, Intersection, Miss, RayGeneration, RayTracingArgs,
+//!     RayTracingDesc, Shader,
+//! };
+//!
+//! fn render(device: &slango::Device, scene: &slango::Tlas) -> slango::Result<Vec<[f32; 4]>> {
+//!     let shader = Shader::load(device)?;
+//!     let pipeline = shader.ray_tracing_pipeline(&RayTracingDesc {
+//!         ray_generation: &[RayGeneration::TracePaths],
+//!         miss: &[Miss::MissBlack],
+//!         callable: &[Callable::ShadeSurface],
+//!         hit_groups: &[
+//!             HitGroup {
+//!                 name: "room",
+//!                 closest_hit: Some(ClosestHit::RoomHit),
+//!                 intersection: None,
+//!             },
+//!             HitGroup {
+//!                 name: "sphere",
+//!                 closest_hit: Some(ClosestHit::SphereClosestHit),
+//!                 intersection: Some(Intersection::SphereIntersect),
+//!             },
+//!         ],
+//!         max_payload_size: 36,
+//!         max_attribute_size: 12,
+//!         max_recursion: 1,
+//!     })?;
+//!     let accumulation = slango::Buffer::<[f32; 4]>::zeroed(device, 256 * 256)?;
+//!     let args = RayTracingArgs {
+//!         scene,
+//!         accumulation: &accumulation,
+//!         width: 256,
+//!         height: 256,
+//!         sample_index: 0,
+//!         sphere_radius: 0.4,
+//!     };
+//!     pipeline.trace(RayGeneration::TracePaths, &args, [256, 256, 1])?;
+//!     accumulation.read()
+//! }
+//! ```
+//!
+//! A kernel can trace rays as well, with ray queries. A kernel with a
+//! parameter of an acceleration structure is a method of `Shader` that
+//! returns a [`slango::Result`](../slango/type.Result.html), in place of a
+//! field. The kernel `traceQueries` of the same file is
+//! `shader.trace_queries()?`, whose `dispatch` takes a `TraceQueriesArgs`.
+//!
+//! The method of a kernel that uses the structure needs the feature `rhi`
+//! too. Where the device rejects the kernel, such as a device without ray
+//! queries, the method fails with the error kind `Unsupported` of `slango`,
+//! and the rest of the file still works.
+//!
+//! The example program `path-tracer` in the repository of this crate, in
+//! `examples/src/bin/path-tracer/`, builds the scene and renders it in both
+//! ways. [Limits](#limits) states what is not checked about a pipeline, which
+//! files the macro refuses, and which files do not load on a CUDA or CPU
+//! device.
 //!
 //! # Compile errors
 //!
@@ -155,11 +262,13 @@
 //!   by which each instance, a placed geometry, selects its group. A limit
 //!   that is too small, or another order, can give a wrong image with no
 //!   error.
-//! - On a CUDA device, a file does not load when one of its kernels directly
-//!   calls `TraceRayInline`, the Slang method that traces a ray inside a
-//!   kernel, because Slang refuses the call for that target. `Shader::load`
-//!   then fails with the error kind `Compile` of `slango`, also for the other
-//!   kernels of the file.
+//! - On a CUDA or CPU device, a file does not load when one of its kernels
+//!   directly calls `TraceRayInline`, the Slang method that traces a ray
+//!   inside a kernel, because Slang refuses the call for these targets. On a
+//!   CPU device, a file with a ray generation entry point that calls
+//!   `TraceRay` does not load either. `Shader::load` then fails with the
+//!   error kind `Compile` of `slango`, also for the other kernels of the
+//!   file.
 //! - On a CUDA device, a structure in a structured buffer can have another
 //!   layout than its generated struct, because the device aligns some vectors
 //!   more strictly. A buffer of such a struct then fails to bind with the
