@@ -21,13 +21,14 @@ use std::slice;
 
 use slang_compiler_sys::{ISlangUnknown, ISlangUnknownVtbl, SlangResult, SlangUUID};
 use slang_rhi_sys::{
-    Binding, DrawArguments, IAccelerationStructure, IAccelerationStructureVtbl, IBuffer,
-    IBufferVtbl, ICommandBuffer, ICommandBufferVtbl, ICommandEncoder, ICommandEncoderVtbl,
-    ICommandQueue, ICommandQueueVtbl, IComputePassEncoder, IComputePassEncoderVtbl,
-    IComputePipeline, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl, IRayTracingPassEncoder,
-    IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder, IRenderPassEncoderVtbl,
-    IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl, IShaderObject,
-    IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
+    Binding, CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
+    CooperativeVectorMatrixLayout, DrawArguments, IAccelerationStructure,
+    IAccelerationStructureVtbl, IBuffer, IBufferVtbl, ICommandBuffer, ICommandBufferVtbl,
+    ICommandEncoder, ICommandEncoderVtbl, ICommandQueue, ICommandQueueVtbl, IComputePassEncoder,
+    IComputePassEncoderVtbl, IComputePipeline, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl,
+    IRayTracingPassEncoder, IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder,
+    IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl,
+    IShaderObject, IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
 };
 
 /// One call that the crate made on a fake object.
@@ -103,6 +104,37 @@ pub(crate) enum Event {
         offset: usize,
         data: Vec<u8>,
     },
+    ConvertMatrices {
+        object: &'static str,
+        destination: &'static str,
+        source: &'static str,
+        matrices: Vec<(NativeMatrix, NativeMatrix)>,
+    },
+}
+
+/// The fields of the native descriptor of one matrix of a cooperative vector,
+/// which a test compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NativeMatrix {
+    pub(crate) counts: [u32; 2],
+    pub(crate) component_type: CooperativeVectorComponentType,
+    pub(crate) layout: CooperativeVectorMatrixLayout,
+    pub(crate) size: usize,
+    pub(crate) offset: usize,
+    pub(crate) stride: usize,
+}
+
+impl NativeMatrix {
+    pub(crate) fn of(raw: &CooperativeVectorMatrixDesc) -> Self {
+        Self {
+            counts: [raw.rowCount, raw.colCount],
+            component_type: raw.componentType,
+            layout: raw.layout,
+            size: raw.size,
+            offset: raw.offset,
+            stride: raw.rowColumnStride,
+        }
+    }
 }
 
 impl Event {
@@ -219,6 +251,20 @@ impl Event {
             buffer,
             offset,
             data: data.to_vec(),
+        }
+    }
+
+    pub(crate) fn convert_matrices(
+        object: &'static str,
+        destination: &'static str,
+        source: &'static str,
+        matrices: Vec<(NativeMatrix, NativeMatrix)>,
+    ) -> Self {
+        Self::ConvertMatrices {
+            object,
+            destination,
+            source,
+            matrices,
         }
     }
 }
@@ -943,7 +989,8 @@ struct EncoderState {
     fail_uploads: Cell<bool>,
 }
 
-/// A fake `ICommandEncoder`, which records uploads only.
+/// A fake `ICommandEncoder`, which records uploads and conversions of matrices
+/// only.
 pub(crate) struct FakeEncoder;
 
 static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl {
@@ -969,7 +1016,7 @@ static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl 
     copyAccelerationStructure: unwinding4(unexpected4),
     queryAccelerationStructureProperties: unwinding5(unexpected5),
     executeClusterOperation: unwinding2(unexpected2),
-    convertCooperativeVectorMatrix: unwinding6(unexpected6),
+    convertCooperativeVectorMatrix: unwinding6(encoder_convert_cooperative_vector_matrix),
     setBufferState: unwinding3(unexpected3),
     setTextureState: ptr::null(),
     globalBarrier: unwinding1(unexpected1),
@@ -1013,6 +1060,38 @@ unsafe extern "system" fn encoder_upload_buffer_data(
         data,
     ));
     SlangResult::SLANG_OK
+}
+
+unsafe extern "system" fn encoder_convert_cooperative_vector_matrix(
+    this: *mut ICommandEncoder,
+    destination: *mut IBuffer,
+    destinations: *const CooperativeVectorMatrixDesc,
+    source: *mut IBuffer,
+    sources: *const CooperativeVectorMatrixDesc,
+    count: u32,
+) {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
+    let object = unsafe { EncoderObject::from_this(this) };
+    let count = usize::try_from(count).expect("the count fits");
+    // SAFETY: the crate passes `count` readable descriptors at
+    // `destinations`.
+    let destinations = unsafe { slice::from_raw_parts(destinations, count) };
+    // SAFETY: the crate passes `count` readable descriptors at `sources`.
+    let sources = unsafe { slice::from_raw_parts(sources, count) };
+    // SAFETY: the crate passes a live fake buffer.
+    let destination = unsafe { header(destination) };
+    // SAFETY: the crate passes a live fake buffer.
+    let source = unsafe { header(source) };
+    object.header.log.push(Event::convert_matrices(
+        object.header.name,
+        destination.name,
+        source.name,
+        destinations
+            .iter()
+            .zip(sources)
+            .map(|(to, from)| (NativeMatrix::of(to), NativeMatrix::of(from)))
+            .collect(),
+    ));
 }
 
 impl FakeEncoder {

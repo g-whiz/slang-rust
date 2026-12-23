@@ -6,7 +6,7 @@ use slang_rhi_sys::{
     IBuffer, ICommandEncoder, IDevice, IRenderPassEncoder, IRenderPipeline, ITexture, ITextureView,
 };
 
-use crate::buffer::{Buffer, BufferUsage};
+use crate::buffer::{Buffer, BufferUsage, Region, check_region};
 use crate::command::{CommandEncoder, run_then_end};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
@@ -292,31 +292,6 @@ fn check_index_buffer(size: Option<u64>, count: u32) -> Result<()> {
         Err(Error::invalid(
             Operation::Draw,
             format!("the index buffer of {size} bytes does not hold {count} indices of 4 bytes"),
-        ))
-    }
-}
-
-/// Checks that a buffer of the device `buffer_device` with the uses `usage`
-/// can be set in a pass of the device `device` for the use `needed`.
-fn check_pass_buffer(
-    buffer_device: NonNull<IDevice>,
-    device: NonNull<IDevice>,
-    usage: BufferUsage,
-    needed: BufferUsage,
-    operation: Operation,
-) -> Result<()> {
-    if buffer_device != device {
-        return Err(Error::invalid(
-            operation,
-            "the buffer belongs to another device",
-        ));
-    }
-    if usage.contains(needed) {
-        Ok(())
-    } else {
-        Err(Error::invalid(
-            operation,
-            format!("the buffer does not have the use {needed:?}"),
         ))
     }
 }
@@ -788,11 +763,11 @@ impl RenderPass<'_> {
             ));
         }
         for buffer in buffers {
-            check_pass_buffer(
-                buffer.device_ptr(),
+            check_region(
+                &Region::of(buffer),
                 self.device,
-                buffer.usage(),
                 BufferUsage::VERTEX_BUFFER,
+                "the buffer",
                 Operation::SetVertexBuffers,
             )?;
         }
@@ -830,11 +805,11 @@ impl RenderPass<'_> {
     /// when the buffer belongs to another device or lacks the use
     /// [`BufferUsage::INDEX_BUFFER`](crate::BufferUsage::INDEX_BUFFER).
     pub fn set_index_buffer(&mut self, buffer: &Buffer) -> Result<()> {
-        check_pass_buffer(
-            buffer.device_ptr(),
+        check_region(
+            &Region::of(buffer),
             self.device,
-            buffer.usage(),
             BufferUsage::INDEX_BUFFER,
+            "the buffer",
             Operation::SetIndexBuffer,
         )?;
         self.index_buffer = Some(PassBuffer {
@@ -992,11 +967,10 @@ mod tests {
 
     use super::{
         BoundPipeline, ColourLoad, DepthLoad, PassBuffer, RenderPass, Target, check_formats,
-        check_index_buffer, check_pass_buffer, check_sampled, check_targets, check_vertex_buffers,
-        colour_attachment, holds, render_state, run_render_pass,
+        check_index_buffer, check_sampled, check_targets, check_vertex_buffers, colour_attachment,
+        holds, render_state, run_render_pass,
     };
     use crate::ErrorKind;
-    use crate::buffer::BufferUsage;
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeBuffer, FakeRenderPass, FakeRenderPipeline, Log};
     use crate::owned::Owned;
@@ -1213,33 +1187,6 @@ mod tests {
         for (size, count) in [(None, 3), (Some(23), 6)] {
             let error = check_index_buffer(size, count).expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-        }
-    }
-
-    #[test]
-    fn check_pass_buffer_requires_the_device_and_the_use() {
-        check_pass_buffer(
-            device(8),
-            device(8),
-            BufferUsage::VERTEX_BUFFER | BufferUsage::COPY_SOURCE,
-            BufferUsage::VERTEX_BUFFER,
-            Operation::SetVertexBuffers,
-        )
-        .expect("valid");
-        for (buffer_device, usage) in [
-            (device(16), BufferUsage::VERTEX_BUFFER),
-            (device(8), BufferUsage::INDEX_BUFFER),
-        ] {
-            let error = check_pass_buffer(
-                buffer_device,
-                device(8),
-                usage,
-                BufferUsage::VERTEX_BUFFER,
-                Operation::SetVertexBuffers,
-            )
-            .expect_err("refused");
-            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-            assert_eq!(error.operation(), Operation::SetVertexBuffers);
         }
     }
 

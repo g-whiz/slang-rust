@@ -10,9 +10,9 @@ use slang_rhi_sys::{
 };
 
 use crate::acceleration::Recording;
-use crate::buffer::{Buffer, BufferUsage, MemoryType, Region, check_range};
+use crate::buffer::{Buffer, BufferUsage, MemoryType, Region, check_range, check_region};
 use crate::device::{Device, within_limit};
-use crate::error::{self, Error, Operation, Result, check_device};
+use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
 use crate::program::ComputePipeline;
@@ -57,8 +57,9 @@ pub struct Queue {
 /// render passes, into a command buffer.
 ///
 /// Get one from [`Queue::encoder`], record with
-/// [`CommandEncoder::compute_pass`], [`CommandEncoder::render_pass`], and
-/// [`CommandEncoder::upload_buffer`], and end the recording with
+/// [`CommandEncoder::compute_pass`], [`CommandEncoder::render_pass`],
+/// [`CommandEncoder::upload_buffer`], and
+/// [`CommandEncoder::convert_cooperative_vector_matrices`], and end the recording with
 /// [`CommandEncoder::finish`]. An encoder holds its [`Device`], so the device
 /// lives at least as long as the encoder.
 ///
@@ -495,13 +496,13 @@ fn check_upload(
     len: usize,
 ) -> Result<usize> {
     let operation = Operation::UploadBuffer;
-    check_device(region.device, device, "the buffer", operation)?;
-    if !region.usage.contains(BufferUsage::COPY_DESTINATION) {
-        return Err(Error::invalid(
-            operation,
-            "the buffer does not have the use COPY_DESTINATION",
-        ));
-    }
+    check_region(
+        region,
+        device,
+        BufferUsage::COPY_DESTINATION,
+        "the buffer",
+        operation,
+    )?;
     if region.memory != MemoryType::DeviceLocal {
         return Err(Error::invalid(
             operation,

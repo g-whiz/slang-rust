@@ -22,6 +22,8 @@ use crate::common::{
 #[cfg(test)]
 mod compile_session;
 #[cfg(test)]
+mod cooperative_vector;
+#[cfg(test)]
 #[cfg(feature = "cpu")]
 mod cpu;
 #[cfg(test)]

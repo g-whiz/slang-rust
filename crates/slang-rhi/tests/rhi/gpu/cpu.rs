@@ -19,7 +19,7 @@ use crate::common::{
     Messages, assert_empty_dispatches_run_nothing, compiled, float_buffer, link_entry, options_for,
     pipeline_entry, read, run, set_buffer, set_floats,
 };
-use crate::gpu::upload;
+use crate::gpu::{cooperative_vector, upload};
 
 /// Opens a CPU device and prints its adapter.
 fn cpu_device() -> (Device, Messages) {
@@ -89,6 +89,13 @@ fn a_kernel_with_a_global_uniform_runs_and_no_limit_of_0_refuses_its_dispatch() 
     });
     let expected: Vec<f32> = input.iter().map(|value| value * 3.0).collect();
     assert_eq!(read(&device, &values), expected);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_cpu_device_refuses_every_call_of_cooperative_vectors() {
+    let (device, messages) = cpu_device();
+    cooperative_vector::check_refusals(&device);
     assert_eq!(messages.errors(), []);
 }
 

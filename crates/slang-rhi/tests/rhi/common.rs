@@ -1,11 +1,11 @@
 //! Helpers of the tests on an adapter of the graphics API of the platform,
 //! Vulkan on Linux and Direct3D 12 on Windows, and of the tests of the CUDA
 //! and CPU device types: devices whose debug callback records every message,
-//! the device of a test of ray tracing, the CUDA device of a test, the
-//! linking of a program, buffers of `float` values and of other 4-byte
-//! values, a submission, a compute pass, and a ray tracing pass that run and
-//! wait, the kernel that doubles four values, and the check of empty
-//! dispatches.
+//! the device of a test of ray tracing, the device of a test of cooperative
+//! vectors, the CUDA device of a test, the linking of a program, buffers of
+//! `float` values and of other 4-byte values, a submission, a compute pass, and
+//! a ray tracing pass that run and wait, the kernel that doubles four values,
+//! and the check of empty dispatches.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -149,26 +149,70 @@ pub(crate) fn ray_tracing_device(
     test: &str,
     needs: &[RayTracingFeature],
 ) -> Option<(Device, Messages)> {
+    platform_device(test, "ray tracing", REQUIRE_RAY_TRACING, |device| {
+        needs
+            .iter()
+            .find(|feature| !feature.offered_by(device))
+            .map(|feature| feature.name())
+    })
+}
+
+/// Opens the device of the test `test` and returns it with the messages of
+/// its debug callback, or skips the test when `missing` names a feature that
+/// the device lacks, with one line that calls it a test of `kind`.
+///
+/// The test fails instead of skipping when the environment variable `require`
+/// is `1`.
+fn platform_device(
+    test: &str,
+    kind: &str,
+    require: &str,
+    missing: impl FnOnce(&Device) -> Option<&'static str>,
+) -> Option<(Device, Messages)> {
     let (options, messages) = options(Toggle::Off);
     let device = Device::new(&options).expect("slang-rhi opens a device");
-    let adapter = device.info().adapter_name().to_owned();
-    let Some(missing) = needs.iter().find(|feature| !feature.offered_by(&device)) else {
-        let _ignored = writeln!(
-            std::io::stderr(),
-            "{test} runs on the {API} adapter {adapter}"
-        );
-        return Some((device, messages));
-    };
-    let line = format!(
-        "slang-rhi ray tracing test skipped: {test} needs {}, which {adapter} lacks",
-        missing.name()
+    let adapter = device.info().adapter_name();
+    if let Some(feature) = missing(&device) {
+        let line =
+            format!("slang-rhi {kind} test skipped: {test} needs {feature}, which {adapter} lacks");
+        skip_or_fail(&line, require);
+        return None;
+    }
+    let _ignored = writeln!(
+        std::io::stderr(),
+        "{test} runs on the {API} adapter {adapter}"
     );
+    Some((device, messages))
+}
+
+/// Prints `line`, which says why a test skips, or fails the test with it when
+/// the environment variable `require` is `1`.
+fn skip_or_fail(line: &str, require: &str) {
     assert!(
-        std::env::var_os(REQUIRE_RAY_TRACING).is_none_or(|value| value != "1"),
-        "{line}, and {REQUIRE_RAY_TRACING} is 1"
+        std::env::var_os(require).is_none_or(|value| value != "1"),
+        "{line}, and {require} is 1"
     );
     let _ignored = writeln!(std::io::stderr(), "{line}");
-    None
+}
+
+/// The environment variable that turns the skip of a test of cooperative
+/// vectors on a device without them into a failure, which no CI job sets.
+const REQUIRE_COOPERATIVE_VECTORS: &str = "SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS";
+
+/// Opens the device of the test `test`, which needs cooperative vectors, and
+/// returns it with the messages of its debug callback, or prints one line
+/// and returns `None` to skip the test when the device lacks them.
+///
+/// The test fails instead of skipping when
+/// `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`, and it fails when no
+/// adapter is found or no device opens, as every test of an adapter does.
+pub(crate) fn cooperative_vector_device(test: &str) -> Option<(Device, Messages)> {
+    platform_device(
+        test,
+        "cooperative vector",
+        REQUIRE_COOPERATIVE_VECTORS,
+        |device| (!device.info().cooperative_vectors()).then_some("cooperative-vector"),
+    )
 }
 
 /// The environment variable that turns the skip of a test of the CUDA device
@@ -197,11 +241,7 @@ pub(crate) fn cuda_device_with(
     let adapters = slang_rhi::adapters(DeviceType::Cuda).expect("slang-rhi lists the adapters");
     if adapters.is_empty() {
         let line = format!("slang-rhi CUDA test skipped: {test} found no CUDA adapter");
-        assert!(
-            std::env::var_os(REQUIRE_CUDA).is_none_or(|value| value != "1"),
-            "{line}, and {REQUIRE_CUDA} is 1"
-        );
-        let _ignored = writeln!(std::io::stderr(), "{line}");
+        skip_or_fail(&line, REQUIRE_CUDA);
         return None;
     }
     let (mut options, messages) = options_for(DeviceType::Cuda, Toggle::Off);
@@ -451,11 +491,15 @@ pub(crate) fn shader_buffer(device: &Device, data: &[u8]) -> Buffer {
 }
 
 pub(crate) fn read(device: &Device, buffer: &Buffer) -> Vec<f32> {
-    let mut out = vec![0_u8; usize::try_from(buffer.size()).expect("the size fits")];
+    floats(&read_bytes(device, buffer))
+}
+
+pub(crate) fn read_bytes(device: &Device, buffer: &Buffer) -> Vec<u8> {
+    let mut data = vec![0; usize::try_from(buffer.size()).expect("the size fits")];
     device
-        .read_buffer(buffer, 0, &mut out)
+        .read_buffer(buffer, 0, &mut data)
         .expect("slang-rhi reads the buffer");
-    floats(&out)
+    data
 }
 
 pub(crate) const DOUBLE: &str = r#"

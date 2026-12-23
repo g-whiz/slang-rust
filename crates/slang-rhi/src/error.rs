@@ -379,6 +379,19 @@ pub enum Operation {
     /// The creation of a shader table, by
     /// [`Device::create_shader_table`](crate::Device::create_shader_table).
     CreateShaderTable,
+    /// The query of the combinations of component types of cooperative
+    /// vectors, by
+    /// [`Device::cooperative_vector_properties`](crate::Device::cooperative_vector_properties).
+    CooperativeVectorProperties,
+    /// The query of the size of a matrix that multiplies a cooperative vector,
+    /// by
+    /// [`Device::cooperative_vector_matrix_size`](crate::Device::cooperative_vector_matrix_size).
+    CooperativeVectorMatrixSize,
+    /// The conversion of matrices that multiply a cooperative vector, by
+    /// [`Device::convert_cooperative_vector_matrix`](crate::Device::convert_cooperative_vector_matrix)
+    /// or
+    /// [`CommandEncoder::convert_cooperative_vector_matrices`](crate::CommandEncoder::convert_cooperative_vector_matrices).
+    ConvertCooperativeVectorMatrix,
     /// The beginning of a ray tracing pass, by
     /// [`CommandEncoder::ray_tracing_pass`](crate::CommandEncoder::ray_tracing_pass).
     BeginRayTracingPass,
@@ -435,6 +448,11 @@ impl Operation {
             Self::SetAccelerationStructure => "bind an acceleration structure",
             Self::CreateRayTracingPipeline => "create a ray tracing pipeline",
             Self::CreateShaderTable => "create a shader table",
+            Self::CooperativeVectorProperties => {
+                "list the combinations of component types of cooperative vectors"
+            }
+            Self::CooperativeVectorMatrixSize => "get the size of a cooperative vector matrix",
+            Self::ConvertCooperativeVectorMatrix => "convert a cooperative vector matrix",
             Self::BeginRayTracingPass => "begin a ray tracing pass",
             Self::BindRayTracingPipeline => "bind a ray tracing pipeline",
             Self::DispatchRays => "dispatch rays",

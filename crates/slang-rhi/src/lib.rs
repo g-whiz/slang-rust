@@ -39,6 +39,17 @@
 //! structure and the other parameters by name, and dispatches rays. The
 //! example of [`Device::create_ray_tracing_pipeline`] traces a scene.
 //!
+//! For cooperative vectors, vectors that a shader multiplies with a matrix of
+//! a buffer in one operation, a program checks
+//! [`DeviceInfo::cooperative_vectors`], which only a Vulkan device whose
+//! driver has them reports, and looks for the component types of its shader in
+//! [`Device::cooperative_vector_properties`]. It then converts the matrix into
+//! a layout of the driver, on the host with
+//! [`Device::convert_cooperative_vector_matrix`] or on the device with
+//! [`CommandEncoder::convert_cooperative_vector_matrices`], and binds the
+//! buffer of the converted matrix to the shader like any other. On every other
+//! device, these calls return an error of kind [`ErrorKind::Unsupported`].
+//!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
 //! higher-level API that sets parameters by name and checks them. It runs on
@@ -181,14 +192,15 @@
 //!
 //! # What the crate does not cover
 //!
-//! The crate wraps the compute path, the path of a draw, and ray tracing with
-//! acceleration structures, ray queries, and ray tracing pipelines only. It
-//! has no surfaces or windows, fences, mapped buffers, copy or clear commands
-//! other than the upload into a buffer and the copy of an acceleration
-//! structure, indirect dispatches or draws, or queries other than that of the
-//! compacted size of an acceleration structure. A program that needs one of them calls the raw
-//! bindings of `slang-rhi-sys` under their safety contract. These limits
-//! also apply:
+//! The crate wraps the compute path, the path of a draw, ray tracing with
+//! acceleration structures, ray queries, and ray tracing pipelines, and the
+//! matrices of cooperative vectors only. It has no surfaces or windows,
+//! fences, mapped buffers, indirect dispatches or draws, or queries other than
+//! that of the compacted size of an acceleration structure. Its only copy
+//! commands are the upload into a buffer, the copy of an acceleration
+//! structure, and the conversion of matrices, and it has no clear commands. A
+//! program that needs one of them calls the raw bindings of `slang-rhi-sys`
+//! under their safety contract. These limits also apply:
 //!
 //! - A device opens only with [`DeviceType::Vulkan`] on Linux and
 //!   [`DeviceType::D3d12`] on Windows, or with [`DeviceType::Default`], which
@@ -259,6 +271,15 @@
 //! - On Vulkan, slang-rhi orders no two uploads into one buffer that follow
 //!   each other in one command buffer, so give such uploads ranges that do
 //!   not overlap. The crate does not refuse an overlap.
+//! - The crate does not read what a shader does with cooperative vectors. A
+//!   combination of component types that
+//!   [`Device::cooperative_vector_properties`] does not list can end the
+//!   process when a pipeline is created. The offset of a matrix that a shader
+//!   passes must be a multiple of 64 bytes and that of a vector a multiple of
+//!   16. The product is otherwise undefined, and no message says so.
+//! - On Vulkan, slang-rhi does not order a conversion of matrices in a command
+//!   encoder with the commands around it, as
+//!   [`CommandEncoder::convert_cooperative_vector_matrices`] states.
 //! - Slang reports no size of a ray payload or of hit attributes, and
 //!   slang-rhi reports no limit of the recursion of rays, so the crate checks
 //!   neither the payload and attribute structures of the entry points of a
@@ -377,6 +398,7 @@ mod buffer;
 mod callback;
 mod command;
 mod compile_session;
+mod cooperative_vector;
 mod device;
 mod error;
 #[cfg(test)]
@@ -402,6 +424,10 @@ pub use buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
 pub use callback::{DebugMessage, DebugMessageSource, DebugMessageType};
 pub use command::{CommandBuffer, CommandEncoder, ComputePass, Queue};
 pub use compile_session::CompileSession;
+pub use cooperative_vector::{
+    CooperativeVectorComponentType, CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout,
+    CooperativeVectorProperties,
+};
 pub use device::{Adapter, AdapterType, Device, DeviceInfo, DeviceOptions, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
 pub use program::{ComputePipeline, ShaderProgram};

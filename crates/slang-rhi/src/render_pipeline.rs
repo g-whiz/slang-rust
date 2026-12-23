@@ -839,6 +839,12 @@ impl Device {
     /// second or third component and 1 for a missing fourth one, and the
     /// components past those of the input are not read.
     ///
+    /// On a Vulkan device, a program whose shader multiplies cooperative vectors
+    /// with a combination of component types that
+    /// [`Device::cooperative_vector_properties`] does not list is not valid
+    /// use of Vulkan. This method does not check it, and the driver can end the
+    /// process.
+    ///
     /// # Examples
     ///
     /// See the example of [`CommandEncoder::render_pass`](crate::CommandEncoder::render_pass).

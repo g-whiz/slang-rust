@@ -15,7 +15,7 @@ use slang_compiler_sys::ISession;
 use slang_compiler_sys::{
     CompilerOptionEntry, CompilerOptionName, CompilerOptionValue, CompilerOptionValueKind,
 };
-use slang_rhi_sys::{Feature, IAdapter, IDevice, IRHI};
+use slang_rhi_sys::{Capability, Feature, IAdapter, IDevice, IRHI};
 
 use crate::callback::{self, Callback, DebugMessage};
 use crate::error::{self, Error, Operation, Result};
@@ -592,6 +592,17 @@ pub struct DeviceInfo {
     acceleration_structures: bool,
     ray_tracing: bool,
     ray_queries: bool,
+    cooperative_vectors: CooperativeVectorSupport,
+}
+
+/// What a device offers of cooperative vectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CooperativeVectorSupport {
+    None,
+    /// Shaders multiply matrices with cooperative vectors.
+    Inference,
+    /// Shaders also accumulate into matrices and vectors.
+    Training,
 }
 
 impl DeviceInfo {
@@ -810,6 +821,58 @@ impl DeviceInfo {
     #[must_use]
     pub fn ray_queries(&self) -> bool {
         self.ray_queries
+    }
+
+    /// Returns whether the device offers cooperative vectors, which
+    /// [`Device::cooperative_vector_properties`],
+    /// [`Device::cooperative_vector_matrix_size`],
+    /// [`Device::convert_cooperative_vector_matrix`], and
+    /// [`CommandEncoder::convert_cooperative_vector_matrices`](crate::CommandEncoder::convert_cooperative_vector_matrices)
+    /// need.
+    ///
+    /// Only a Vulkan device whose driver has the extension
+    /// `VK_NV_cooperative_vector` offers them. On a CUDA or CPU device, this
+    /// is false, although Slang compiles a kernel with cooperative vectors to
+    /// loops there. Those loops read a matrix in the layouts
+    /// [`CooperativeVectorMatrixLayout::RowMajor`](crate::CooperativeVectorMatrixLayout::RowMajor)
+    /// and
+    /// [`CooperativeVectorMatrixLayout::ColumnMajor`](crate::CooperativeVectorMatrixLayout::ColumnMajor)
+    /// only.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::cooperative_vector_properties`].
+    #[must_use]
+    pub fn cooperative_vectors(&self) -> bool {
+        self.cooperative_vectors != CooperativeVectorSupport::None
+    }
+
+    /// Returns whether a shader can accumulate into a matrix or a vector with
+    /// cooperative vectors, as training does with
+    /// `coopVecOuterProductAccumulate` and `coopVecReduceSumAccumulate` of
+    /// Slang.
+    ///
+    /// This is true only when [`DeviceInfo::cooperative_vectors`] is true as
+    /// well.
+    ///
+    /// # Examples
+    ///
+    /// This example needs a GPU driver at run time, so it is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceOptions};
+    ///
+    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let info = device.info();
+    /// println!("cooperative vectors: {}", info.cooperative_vectors());
+    /// println!("their training: {}", info.cooperative_vector_training());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn cooperative_vector_training(&self) -> bool {
+        self.cooperative_vectors == CooperativeVectorSupport::Training
     }
 }
 
@@ -1108,12 +1171,23 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
     let device_type = DeviceType::from_raw(info.deviceType, Operation::CreateDevice)?;
     let ray_tracing_offered = offers_ray_tracing(device_type, cfg!(feature = "optix"));
     let has_feature = |feature: Feature| {
-        ray_tracing_offered
-            && guard::call("IDevice::hasFeature", || {
-                // SAFETY: `device` is live while `raw` lives.
-                unsafe { IDevice::hasFeature(device, feature) }
-            })
+        guard::call("IDevice::hasFeature", || {
+            // SAFETY: `device` is live while `raw` lives.
+            unsafe { IDevice::hasFeature(device, feature) }
+        })
     };
+    let traces = |feature: Feature| ray_tracing_offered && has_feature(feature);
+    let has_capability = |capability: Capability| {
+        guard::call("IDevice::hasCapability", || {
+            // SAFETY: `device` is live while `raw` lives.
+            unsafe { IDevice::hasCapability(device, capability) }
+        })
+    };
+    let cooperative_vectors = cooperative_vector_support(
+        device_type,
+        has_feature(Feature::CooperativeVector),
+        has_capability(Capability::spvCooperativeVectorTrainingNV),
+    );
     Ok(DeviceInfo {
         device_type,
         // SAFETY: as stated above for the names.
@@ -1127,9 +1201,10 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         max_texture_dimension_2d: limits.maxTextureDimension2D,
         max_vertex_streams: limits.maxVertexStreams,
         max_vertex_input_elements: limits.maxVertexInputElements,
-        acceleration_structures: has_feature(Feature::AccelerationStructure),
-        ray_tracing: has_feature(Feature::RayTracing),
-        ray_queries: has_feature(Feature::RayQuery),
+        acceleration_structures: traces(Feature::AccelerationStructure),
+        ray_tracing: traces(Feature::RayTracing),
+        ray_queries: traces(Feature::RayQuery),
+        cooperative_vectors,
     })
 }
 
@@ -1143,6 +1218,26 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
 /// `optix` replaces with a stub.
 fn offers_ray_tracing(device_type: DeviceType, optix: bool) -> bool {
     device_type != DeviceType::Cpu && (device_type != DeviceType::Cuda || optix)
+}
+
+/// Returns what a device of the type `device_type` offers of cooperative
+/// vectors. `feature` is whether slang-rhi reports them, and `training`
+/// whether it reports the capability of SPIR-V for their training.
+///
+/// A CUDA device also reports the feature, but it runs only loops there, which
+/// give wrong values for a matrix in a layout of the driver.
+fn cooperative_vector_support(
+    device_type: DeviceType,
+    feature: bool,
+    training: bool,
+) -> CooperativeVectorSupport {
+    if device_type != DeviceType::Vulkan || !feature {
+        CooperativeVectorSupport::None
+    } else if training {
+        CooperativeVectorSupport::Training
+    } else {
+        CooperativeVectorSupport::Inference
+    }
 }
 
 /// The name of NVRTC as a downstream compiler of Slang.
@@ -1259,8 +1354,8 @@ mod tests {
     #[cfg(feature = "optix")]
     use super::optix_argument;
     use super::{
-        Adapter, AdapterType, DeviceInfo, DeviceType, name_from_array, offers_ray_tracing,
-        within_limit,
+        Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, name_from_array,
+        offers_ray_tracing, within_limit,
     };
     use crate::ErrorKind;
     use crate::error::Operation;
@@ -1336,6 +1431,43 @@ mod tests {
         }
         assert!(offers_ray_tracing(DeviceType::Cuda, true));
         assert!(!offers_ray_tracing(DeviceType::Cuda, false));
+    }
+
+    #[test]
+    fn only_vulkan_offers_cooperative_vectors_and_their_training_needs_both_reports() {
+        for (device_type, feature, training, expected) in [
+            (DeviceType::Vulkan, false, false, [false, false]),
+            (DeviceType::Vulkan, false, true, [false, false]),
+            (DeviceType::Vulkan, true, false, [true, false]),
+            (DeviceType::Vulkan, true, true, [true, true]),
+            (DeviceType::Cuda, true, true, [false, false]),
+            (DeviceType::D3d12, true, true, [false, false]),
+        ] {
+            let info = DeviceInfo {
+                device_type,
+                api_name: String::new(),
+                adapter_name: String::new(),
+                max_compute_dispatch_thread_groups: [0; 3],
+                max_compute_thread_group_size: [0; 3],
+                max_compute_threads_per_group: 0,
+                max_buffer_size: 0,
+                max_texture_dimension_2d: 0,
+                max_vertex_streams: 0,
+                max_vertex_input_elements: 0,
+                acceleration_structures: false,
+                ray_tracing: false,
+                ray_queries: false,
+                cooperative_vectors: cooperative_vector_support(device_type, feature, training),
+            };
+            assert_eq!(
+                [
+                    info.cooperative_vectors(),
+                    info.cooperative_vector_training()
+                ],
+                expected,
+                "{device_type:?} {feature} {training}"
+            );
+        }
     }
 
     #[cfg(feature = "optix")]
