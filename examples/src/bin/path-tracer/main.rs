@@ -20,6 +20,11 @@
 //! - `query` traces the same paths in one compute kernel with ray queries,
 //!   which intersects the sphere itself for each of its candidates.
 //!
+//! Both modes run through the typed bindings that `slango_macros::shader!`
+//! generates from the Slang file while the example builds, so an entry point
+//! or a parameter that the Rust code names wrongly, or leaves out, is a
+//! compile error.
+//!
 //! Each dispatch adds one sample per pixel into a buffer that the program
 //! keeps across the dispatches, so the image converges as the samples
 //! accumulate. The random numbers of a pixel come from a hash of the pixel
@@ -64,10 +69,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use slango::{
-    Aabb, BlasGeometry, BlasOptions, Buffer, Device, DeviceOptions, HitGroup, Instance, Module,
-    Tlas, TlasOptions,
+    Aabb, BlasGeometry, BlasOptions, Buffer, Device, DeviceOptions, Instance, Tlas, TlasOptions,
 };
 
+use crate::path_tracer::{
+    Callable, ClosestHit, HitGroup, Intersection, Miss, RayGeneration, RayTracingArgs,
+    RayTracingDesc, Shader, TraceQueriesArgs,
+};
 use crate::pixels::to_rgba8;
 use crate::report::report;
 
@@ -88,14 +96,17 @@ Options:
   -h, --help         Print this help
 ";
 
-/// The Slang source of the scene, both modes, and the materials.
+/// The typed bindings of the Slang file with the scene, both modes, and the
+/// materials.
 ///
 /// The shader reads the scene that `build_scene` and `room` build: the
 /// identifier 0 of the instance of the room, the order of its faces, and the
 /// radius of the sphere, which the program sets as the uniform
 /// `sphereRadius`. Its callable data of 36 bytes is the payload size of the
 /// pipeline.
-const SHADER: &str = include_str!("../../../shaders/path-tracer.slang");
+mod path_tracer {
+    slango_macros::shader!("../../../shaders/path-tracer.slang");
+}
 
 /// The radius of the sphere, which sizes its box and which the program sets
 /// as the uniform `sphereRadius` of the shader for its intersection.
@@ -181,62 +192,82 @@ fn run() -> Result<(), Box<dyn Error>> {
 fn render(args: &Args) -> Result<Vec<u8>, Box<dyn Error>> {
     let device = Device::new(&DeviceOptions::default())?;
     eprintln!("running on {}", device.adapter_name());
-    let module = device.load_module_from_source("path_tracer", SHADER)?;
+    let shader = Shader::load(&device)?;
     let scene = build_scene(&device, args.sphere)?;
     let pixels = usize::try_from(u64::from(args.width) * u64::from(args.height))?;
     let accumulation = Buffer::<[f32; 4]>::zeroed(&device, pixels)?;
     match args.mode {
-        Mode::Pipeline => trace_through_pipeline(&module, &scene, &accumulation, args)?,
-        Mode::Query => {
-            let kernel = module.kernel("traceQueries")?;
-            let mut call = kernel.call();
-            call.tlas("scene", &scene)
-                .bind("accumulation", &accumulation)
-                .set("width", args.width)
-                .set("height", args.height)
-                .set("sphereRadius", SPHERE_RADIUS);
-            for sample in 0..args.samples {
-                call.set("sampleIndex", sample)
-                    .dispatch([args.width, args.height, 1])?;
-            }
-        }
+        Mode::Pipeline => trace_through_pipeline(&shader, &scene, &accumulation, args)?,
+        Mode::Query => trace_with_queries(&shader, &scene, &accumulation, args)?,
     }
     Ok(to_rgba8(&accumulation.read()?))
 }
 
-/// Traces the samples of `args` through a ray tracing pipeline of every kind
-/// of entry point into `accumulation`.
+/// Traces the samples of `args` through a ray tracing pipeline into
+/// `accumulation`.
 fn trace_through_pipeline(
-    module: &Module,
+    shader: &Shader,
     scene: &Tlas,
     accumulation: &Buffer<[f32; 4]>,
     args: &Args,
-) -> Result<(), Box<dyn Error>> {
-    let pipeline = module
-        .ray_tracing_pipeline()
-        .ray_generation("tracePaths")
-        .miss("missBlack")
-        .callable("shadeSurface")
-        .hit_group(HitGroup::new("room").with_closest_hit("roomHit"))
-        .hit_group(
-            HitGroup::new("sphere")
-                .with_intersection("sphereIntersect")
-                .with_closest_hit("sphereClosestHit"),
-        )
-        .max_payload_size(36)
-        .max_attribute_size(12)
-        .build()?;
-    let mut trace = pipeline.trace("tracePaths");
-    trace
-        .tlas("scene", scene)
-        .bind("accumulation", accumulation)
-        .set("width", args.width)
-        .set("height", args.height)
-        .set("sphereRadius", SPHERE_RADIUS);
-    for sample in 0..args.samples {
-        trace
-            .set("sampleIndex", sample)
-            .dispatch([args.width, args.height, 1])?;
+) -> slango::Result<()> {
+    let pipeline = shader.ray_tracing_pipeline(&RayTracingDesc {
+        ray_generation: &[RayGeneration::TracePaths],
+        miss: &[Miss::MissBlack],
+        callable: &[Callable::ShadeSurface],
+        hit_groups: &[
+            HitGroup {
+                name: "room",
+                closest_hit: Some(ClosestHit::RoomHit),
+                intersection: None,
+            },
+            HitGroup {
+                name: "sphere",
+                closest_hit: Some(ClosestHit::SphereClosestHit),
+                intersection: Some(Intersection::SphereIntersect),
+            },
+        ],
+        max_payload_size: 36,
+        max_attribute_size: 12,
+        max_recursion: 1,
+    })?;
+    for sample_index in 0..args.samples {
+        let trace = RayTracingArgs {
+            scene,
+            accumulation,
+            width: args.width,
+            height: args.height,
+            sample_index,
+            sphere_radius: SPHERE_RADIUS,
+        };
+        pipeline.trace(
+            RayGeneration::TracePaths,
+            &trace,
+            [args.width, args.height, 1],
+        )?;
+    }
+    Ok(())
+}
+
+/// Traces the samples of `args` with ray queries in a compute kernel into
+/// `accumulation`.
+fn trace_with_queries(
+    shader: &Shader,
+    scene: &Tlas,
+    accumulation: &Buffer<[f32; 4]>,
+    args: &Args,
+) -> slango::Result<()> {
+    let kernel = shader.trace_queries()?;
+    for sample_index in 0..args.samples {
+        let call = TraceQueriesArgs {
+            scene,
+            accumulation,
+            width: args.width,
+            height: args.height,
+            sample_index,
+            sphere_radius: SPHERE_RADIUS,
+        };
+        kernel.dispatch(&call, [args.width, args.height, 1])?;
     }
     Ok(())
 }
