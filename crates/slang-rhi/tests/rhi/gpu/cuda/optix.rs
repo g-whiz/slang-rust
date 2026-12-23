@@ -3,8 +3,7 @@
 //!
 //! The tests of ray tracing run the portable program of the tests of ray
 //! tracing pipelines and expect the results that Vulkan and Direct3D 12
-//! give. No program here calls `ReportHit`, which Slang does not offer for
-//! CUDA.
+//! give.
 
 use std::path::Path;
 
@@ -19,7 +18,8 @@ use crate::common::{
     pipeline_entry, read, run, run_rays, set_buffer,
 };
 use crate::gpu::ray_tracing::portable::{
-    assert_flag_hits, assert_scene_hits, flag_hits, pipeline_and_table, scene_hits, trace,
+    assert_empty_dispatches_trace_nothing, assert_flag_hits, assert_scene_hits, flag_hits,
+    pipeline_and_table, scene_hits, trace,
 };
 use crate::gpu::ray_tracing::{
     IDENTITY, TRIANGLE, input_buffer, submit_build, top_level, translation, triangle,
@@ -139,6 +139,17 @@ fn an_instance_buffer_waits_for_a_build_that_has_not_run_and_reads_its_handle() 
     );
     assert_eq!(hits[0][..2], [1.0, 3.0], "{hits:?}");
     assert_eq!(hits[1][..2], [1.0, 5.0], "{hits:?}");
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_empty_dispatch_of_rays_runs_nothing_on_optix_and_the_next_one_runs() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::an_empty_dispatch_of_rays_runs_nothing_on_optix_and_the_next_one_runs",
+    ) else {
+        return;
+    };
+    assert_empty_dispatches_trace_nothing(&device);
     assert_eq!(messages.errors(), []);
 }
 

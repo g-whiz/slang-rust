@@ -10,7 +10,7 @@
 
 This document is the one to-do list of the bug reports that the project should make to upstream projects. An upstream project is a project whose code the crates build on, such as Slang, and a report is an issue in that project's public tracker.
 
-The list exists so that a defect that should be reported is not lost between the change that records it and the owner's decision to report it. Section 2 states the rules for an entry, Section 3 lists the entries, and Section 4 holds the one draft written so far.
+The list exists so that a defect that should be reported is not lost between the change that records it and the owner's decision to report it. Section 2 states the rules for an entry, Section 3 lists the entries, and Sections 4 and 5 hold the drafts written so far.
 
 ## 2. Rules for Entries
 
@@ -62,6 +62,7 @@ Each identifier is a record that Section 2 names for the entry's upstream projec
 | RKB-17 | slang-rhi, `shader-slang/slang-rhi` | The CPU backend reports every field of `DeviceLimits` as 0 except the largest counts of thread groups of a dispatch | Owner to decide. The CPU backend may report 0 on purpose for limits that a host does not have, which the source does not say, so the owner decides whether it is a defect worth an issue |
 | RKB-18 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, the barriers around `convertCooperativeVectorMatrix` name the shader stages, so they do not order the conversion | Draft not written. The defect was read in the source and is not reproduced yet. It has the same kind of cause as RKB-14, so one issue may cover both |
 | RKB-19 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, `globalBarrier` makes earlier writes visible to later reads only, so a write after a write is not ordered | Draft not written. The defect was read in the source and is not reproduced yet |
+| RKB-20 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, two consecutive `uploadBufferData` calls into overlapping ranges of one buffer are not ordered | Draft written in Section 5, not posted |
 | REQ-1 | Slang, `shader-slang/slang` | Update the submodule `external/metal-cpp` to the metal-cpp for macOS 15.2 that slang-rhi pins, so that slang-rhi builds its Metal backend from the Slang tree | Draft not written. Its record is Section 7.4 of `docs/design/slang-rhi-sys.md` |
 | REQ-2 | slang-rhi, `shader-slang/slang-rhi` | Report the limits of ray tracing in `DeviceLimits`: the maximum recursion depth, the maximum count of rays in one dispatch, the alignment of a scratch buffer, and the maximum sizes of a ray payload and of hit attributes | Draft not written. Its record is Section 3 of `docs/design/slang-rhi.md`, and RHI-38 and RHI-40 of that design state what the crate does without the limits |
 | REQ-3 | slang-rhi, `shader-slang/slang-rhi` | Report the properties of cooperative vectors on Vulkan: the largest number of components, the shader stages, and the component types that accumulate for training | Owner to decide, because a request needs the owner's decision and the crates work without the properties. Its record is Section 3.3 of `docs/design/slang-rhi.md`. Draft not written |
@@ -135,3 +136,40 @@ For a program without global uniform data, `getGlobalConstantBufferBinding()` al
 ### 4.8. Suspected Cause
 
 `spReflection_getGlobalConstantBufferBinding` looks for the resource kind `ConstantBuffer` and returns 0 when it finds none, in `source/slang/slang-reflection-api.cpp`, lines 5544 to 5553. For a Vulkan target, the allocation of the binding records the kind `DescriptorTableSlot` instead, in `source/slang/layout-and-binding/slang-parameter-binding.cpp`, lines 3271 to 3292. The line numbers are those of the commit `2cce5d213`.
+
+## 5. Draft Report for RKB-20
+
+Section 5.1 lists what the owner checks before posting, and is not part of the issue. Sections 5.2 to 5.7 are the text of the issue, in its order, and each of their headings becomes a heading of the issue.
+
+### 5.1. Checks Before Posting
+
+The row of RKB-20 records two overlapping uploads through `CommandEncoder::upload_buffer` of `slang-rhi`, the message of the validation layer, and the source location. The steps in Section 5.4 are a reconstruction in C++ names, and their sizes and offsets are examples.
+
+Before posting, the owner or an agent with the owner's go-ahead checks that Section 5.4 reproduces the outcome of Section 5.6 with the recorded slang-rhi.
+
+### 5.2. Title
+
+On Vulkan, two consecutive `uploadBufferData` calls into overlapping ranges of one buffer are not ordered
+
+### 5.3. Version and Platform
+
+The slang-rhi is the submodule `external/slang-rhi` of Slang `v2026.23.1`, commit `2cce5d213`. The platform is x86_64 Linux with the Vulkan backend, on an NVIDIA adapter and on lavapipe.
+
+### 5.4. Steps to Reproduce
+
+1. Enable the Khronos validation layer with synchronization validation.
+2. Create a buffer of 16 bytes in `MemoryType::DeviceLocal` memory with the usage `BufferUsage::CopyDestination`.
+3. In one `ICommandEncoder`, call `uploadBufferData` with 16 bytes at the offset 0, and then with 8 other bytes at the offset 4. Record no other use of the buffer between the two calls.
+4. Finish the encoder, submit the command buffer, and wait for the queue.
+
+### 5.5. Expected Result
+
+The second upload runs after the first, so the overlap holds the bytes of the second, and the layer reports no hazard.
+
+### 5.6. Observed Result
+
+The layer reports `SYNC-HAZARD-WRITE-AFTER-WRITE` for `vkCmdCopyBuffer` on both adapters. The buffer held the expected bytes on both, so no wrong result was observed.
+
+### 5.7. Suspected Cause
+
+`StateTracking::setBufferState` adds a barrier only when the state of the buffer changes or the new state is `UnorderedAccess`, in `src/state-tracking.h`, line 53. Both copies require the state `CopyDestination`, so the second one gets no barrier. The line number is that of the slang-rhi of Section 5.3.
