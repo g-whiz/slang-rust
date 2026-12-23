@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer.
+This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang.
 
 ## 1. Introduction
 
@@ -28,7 +28,7 @@ The primary readers are the coding agents that implement the crate and the `rhi`
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, and of the upload into a buffer of M16, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, and of the cooperative vectors and device addresses of M17, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
@@ -62,6 +62,7 @@ This document calls those files the writing guide, the coding standard, the arch
 - command encoder: The object that records commands into a command buffer.
 - compute pass: The part of a command encoder in which compute pipelines are bound and dispatched.
 - compute pipeline: A GPU object that holds a compiled compute shader.
+- cooperative vector: A vector of a shader whose product with a matrix in a buffer the device computes with dedicated hardware. Its matrix is in one of four layouts, two of which, `InferencingOptimal` and `TrainingOptimal`, only the device knows.
 - debug callback: The object through which slang-rhi reports messages of its debug device, the validation layer, the driver, and Slang (Section 3.3 of the sys design).
 - debug device: The layer of slang-rhi that wraps a device when `DeviceDesc::enableValidation` is set and checks each call into slang-rhi against slang-rhi's own rules (`src/rhi.cpp:341-356`). It is not a validation layer of the graphics API.
 - per-thread guard: The crate-private mark of this crate that records, for each thread, whether a call of the crate into slang-rhi is in progress on it (Section 8.2).
@@ -222,7 +223,7 @@ Under the Khronos validation layer with its synchronization validation, two buil
 
 This is the one list of the known defects of the recorded slang-rhi. It has the columns of Section 3.12 of the `slang-compiler` design and follows the rules stated there, and every path in the column "Source" is in the slang-rhi tree.
 
-The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The next defect takes RKB-18.
+The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The next defect takes RKB-20.
 
 The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` requires for Slang. The checks of RHI-8, RHI-11, and RHI-20 are not guards, because a safe interface checks the bounds of an index and the valid use of the graphics API whatever slang-rhi does (Section 9.1).
 
@@ -242,6 +243,8 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-14 | On Vulkan, the barrier that slang-rhi records before a build for its scratch buffer covers the shader stages and shader accesses only, so two builds in one command buffer that share a scratch buffer are not ordered. The smallest input is two calls of `CommandEncoder::build_acceleration_structure` in one encoder with the same scratch buffer, such as two builds of bottom-level structures of one triangle | `ICommandEncoder::buildAccelerationStructure`, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` for `vkCmdBuildAccelerationStructuresKHR` on the NVIDIA RTX 4070 Laptop GPU and on lavapipe on 2026-11-29. No wrong result was observed. The crate does not guard against it, and its documentation tells a program to give each build of one encoder its own scratch buffer | `requireBufferState(scratchBuffer, ResourceState::UnorderedAccess)` at `src/vulkan/vk-command.cpp:1267`, whose barrier takes its accesses and stages from `src/vulkan/vk-utils.cpp:382-383` and `:432-433` | Not reported |
 | RKB-15 | On the CUDA and CPU device types, a compute entry point named `main` cannot be found after compilation. Slang renames it, and slang-rhi looks it up under its original name. The smallest known input is any compute entry point named `main`, such as one with `[shader("compute")]` and `[numthreads(4, 1, 1)]` that writes a `RWStructuredBuffer<float>` | `IDevice::createComputePipeline`, through `Device::create_compute_pipeline`, on a device of the type `Cuda` or `Cpu` | Slang reports `warning[E40100]: entry point 'main' has been renamed to 'main_0'`. On CUDA, `cuModuleGetFunction` returns `CUDA_ERROR_NOT_FOUND`, and on the CPU the lookup of the symbol returns null, so the creation fails and the crate reports the kind `Compile`. Observed on the NVIDIA RTX 4070 Laptop GPU and on the CPU of the development container. The same entry point works on Vulkan and D3D12 | The name that slang-rhi keeps at `src/shader.cpp:161`, the lookups by that name at `src/cuda/cuda-pipeline.cpp:85` and `src/cpu/cpu-pipeline.cpp:44`, and the renaming in `source/slang/emission/slang-emit-c-like.cpp:1130` of Slang, read | Not reported |
 | RKB-17 | The CPU backend sets only the largest counts of thread groups of a dispatch in `DeviceLimits` and reports every other field as 0, among them the size of a thread group, the number of threads of a group, the size of a buffer, the dimensions of textures, and the vertex streams. The smallest input is any device of the type `Cpu` | `IDevice::getInfo`, which `Device::new` reads for `DeviceInfo` (RHI-29) | Every limit of `DeviceInfo` other than the largest counts of thread groups, which are 4294967295 along each axis, is 0 on the CPU, by a reading. A check that took 0 as a limit would refuse every kernel, with "the thread group of the kernel has 4 threads along the axis x, more than the 0 that the device allows". The crate reads a limit of 0 as one that the device does not report (RHI-45), which keeps the checks on the devices that report their limits and is not a guard against this defect | `src/cpu/cpu-device.cpp:35-38`, read | Not reported |
+| RKB-18 | On Vulkan, the barriers that slang-rhi records for `convertCooperativeVectorMatrix` cover the shader stages and shader accesses only, while Vulkan runs the conversion in a stage of its own with transfer accesses. By a reading, the smallest input is one command buffer with a dispatch that writes a matrix buffer, a conversion that reads it, and a dispatch that reads the result | `ICommandEncoder::convertCooperativeVectorMatrix`, through `CommandEncoder::convert_cooperative_vector_matrices`, on Vulkan | Not observed, because the defect was read in the source and not reproduced. By the reading, neither dispatch is ordered with the conversion. A probe of the smallest input on the NVIDIA adapter gave no wrong value (Section 3.3) | `src/vulkan/vk-command.cpp:1528-1561` requires the states `UnorderedAccess` and `ShaderResource`, whose stages and accesses come from `src/vulkan/vk-utils.cpp:364-435`. Vulkan names `VK_PIPELINE_STAGE_2_CONVERT_COOPERATIVE_VECTOR_MATRIX_BIT` with `VK_ACCESS_2_TRANSFER_READ_BIT` and `VK_ACCESS_2_TRANSFER_WRITE_BIT` | Not reported |
+| RKB-19 | On Vulkan, the global barrier of slang-rhi makes earlier writes visible to later reads only, so it does not cover a write after a write. By a reading, the smallest input is one command buffer with two dispatches that write the same element of a buffer through its device address, with a global barrier between them | `ICommandEncoder::globalBarrier`, through `CommandEncoder::global_barrier`, on Vulkan | Not observed, because the defect was read in the source and no probe gave a wrong value. By the rules of Vulkan, the second write is not ordered with the first | `cmdGlobalBarrier` in `src/vulkan/vk-command.cpp:1605-1628` sets only `VK_ACCESS_MEMORY_READ_BIT` as the access after the barrier | Not reported |
 
 ### 3.2. Facts for the CUDA and CPU Device Types
 
@@ -283,6 +286,58 @@ What runs:
 The time of one process that opens a device and runs one dispatch was about 580 ms on Vulkan, 750 ms on CUDA, where slang-rhi compiles its kernel to clear textures with NVRTC when the device opens (`src/cuda/cuda-device.cpp:365`, read), and 360 ms on the CPU, which includes the run of `g++`.
 
 On the hosted Windows runner of CI, Slang finds the Microsoft compiler for the code of the CPU device, and the `gpu` tests of the CPU device pass there. That runner has no NVIDIA adapter, so nothing of the CUDA device has run on Windows.
+
+### 3.3. Facts for Cooperative Vectors and Device Addresses
+
+This section is non-normative. It states what a probe found on x86_64 Linux, on the NVIDIA RTX 4070 Laptop GPU, whose compute capability is 8.9, on lavapipe, on CUDA 13.5, and on the CPU device, through the raw bindings. A fact is marked "(run)" when it was executed and "(read)" when it was only read in the sources of slang-rhi or Slang, in the headers of OptiX, or in the registry and valid usage rules of Vulkan in the Vulkan SDK 1.4.370.0.
+
+The feature on Vulkan:
+
+- slang-rhi enables cooperative vectors by itself on a device that has them, and `hasFeature(Feature::CooperativeVector)` then returns true (`include/slang-rhi.h:147`, `src/vulkan/vk-device.cpp:1197-1208`, read). It is true on the NVIDIA adapter and false on lavapipe (run).
+- The capabilities of the NVIDIA device hold `spvCooperativeVectorNV` and, where the driver supports training, `spvCooperativeVectorTrainingNV` (`src/vulkan/vk-device.cpp:1204`, read). A session of RHI-30 has both there (run).
+- `getCooperativeVectorProperties` lists 16 combinations on that device (run). None has a matrix of `Float32`. The floating-point ones take a `Float16` input with a matrix of `Float16`, `FloatE4M3`, or `FloatE5M2`, and only the one that is `Float16` throughout allows a transposed matrix. The others have 8-bit integer matrices and `Sint32` results.
+- A kernel with a product that the list lacks, a `Float32` matrix, ended the process with a segmentation fault inside the creation of the compute pipeline, and the Khronos validation layer reported nothing before it (run). Vulkan requires each product to match an entry of the list (read), so this is invalid use and not a defect.
+- A render pipeline whose fragment entry point multiplied with a `float` matrix from a `StructuredBuffer<float>` ended the process in its creation as well (run).
+- slang-rhi aborts the process when the driver lists a component type that it does not know (`src/vulkan/vk-utils.cpp:1165`, read).
+
+Matrices:
+
+- The size of a matrix depends on its layout and, for the two optimal layouts, on the device. The NVIDIA device gave these sizes in bytes (run):
+
+  | Component type | Rows by columns | `RowMajor`, `ColumnMajor` | `InferencingOptimal` | `TrainingOptimal` |
+  | --- | --- | --- | --- | --- |
+  | `Float16` | 1 by 1 | 2 | 128 | 128 |
+  | `Float16` | 16 by 12 | 384 | 512 | 512 |
+  | `Float16` | 32 by 32 | 2048 | 2048 | 3584 |
+  | `Float32` | 16 by 12 | 768 | 768 | 768 |
+
+- A product with a `Float16` matrix of 16 by 12 was exact in all four layouts, with no message of the validation layer (run). A buffer with the usages `SHADER_RESOURCE` and `UNORDERED_ACCESS` and those of the copies can hold the matrix, and the shader may declare it as `ByteAddressBuffer`, `RWByteAddressBuffer`, or `StructuredBuffer<half>` (run).
+- Vulkan requires the address and the offset of a matrix in a product or in an outer product accumulation to be a multiple of 64 bytes, and those of a vector to be a multiple of 16 bytes (`VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10097` to `10101`, read). A matrix at the offset 16 gave the right values and one at the offset 2 gave wrong values, both with no message of the validation layer (run), so a driver does not show a breach.
+- `IDevice::convertCooperativeVectorMatrix` converts on the host between `RowMajor` and each optimal layout of `Float16` in both directions (run). `ICommandEncoder::convertCooperativeVectorMatrix` converts on the device and gave the same bytes as the host for 9 shapes in both optimal layouts (run).
+- A conversion from `Float32` to `Float16` rounds to the nearest value, and a tie to the even one. The conversion back is exact, except that a negative zero loses its sign (run).
+- A dispatch that writes a matrix, a conversion, and a dispatch that reads the result gave no wrong value in 600 runs on the NVIDIA adapter, in one command buffer and in separate submissions (run), in spite of RKB-18.
+- The Khronos validation layer stayed silent also when a probe left the barriers out, so its silence in these probes says nothing about the order of the commands (run).
+- The device addresses of 399 buffers were all multiples of at least 2^17 (run), so a matrix at the offset 0 meets the alignment below.
+- Vulkan lets a conversion change the component type between `Float32` or `Float16` and a floating-point type of lower precision, and both device addresses must be multiples of 64 bytes, the ranges must hold their matrices, and the memory of the conversions of one command must not overlap (`VUID-vkCmdConvertCooperativeVectorMatrixEXT-pInfo-10077` to `10088`, read). `FloatE4M3` and `FloatE5M2` need an optimal layout.
+- The debug device of slang-rhi requires equal counts of rows and columns, each from 1 to 128, a nonzero stride for `RowMajor` and `ColumnMajor`, a stride of 0 and an offset that is a multiple of 64 for the optimal layouts, and ranges inside the buffers (`src/debug-layer/debug-helper-functions.cpp:730-877`, read). Without it, slang-rhi checks nothing.
+
+Accumulation for training:
+
+- The outer product and the sum of a vector accumulated exactly into a `Float16` matrix in `TrainingOptimal`, also from 64 threads at once (run). Accumulation into `RowMajor` gave wrong values with no message (run), and Slang and Vulkan both require `TrainingOptimal` (read).
+- slang-rhi does not report the properties of Vulkan that say which component types accumulate, in which shader stages the instructions exist, and how many components a vector may have (read).
+
+Other devices:
+
+- The CUDA device reports the feature, with no transposed product. Its session lacks the capability `optix_coopvec`, which slang-rhi adds from compute capability 9.0 (`src/cuda/cuda-device.cpp:313-323`, read), so Slang lowers a cooperative vector to loops (read).
+- Those loops gave the right values in `RowMajor` and `ColumnMajor` and wrong values with no error in the optimal layouts, because they index with the stride, which is 0 there (run). Accumulation from several threads loses updates on CUDA (KB-12 of the `slang-compiler` design), and the native path of OptiX does not compile (KB-13 of that design).
+- The CPU device reports no feature, and the three host methods return `SLANG_E_NOT_AVAILABLE` (run).
+- slang-rhi reports the feature on D3D12 only through NVAPI (`src/d3d12/d3d12-device.cpp:1100-1112`, read), which the wrapper build turns off (Section 5.2 of the sys design), so a D3D12 device of this crate never has it.
+
+Device addresses:
+
+- `IBuffer::getDeviceAddress` returned addresses through which a kernel with pointer parameters read and wrote buffers on Vulkan on both adapters, on CUDA, and on the CPU (run). slang-rhi gives every buffer the usage of a device address when the device has `bufferDeviceAddress` (`src/vulkan/vk-utils.cpp:513-517`, read).
+- slang-rhi tracks the state of a buffer only where it is bound as a resource, so it records no barrier for a buffer that a shader reaches by its address. `ICommandEncoder::globalBarrier` orders every write before it with every read after it on Vulkan, but not with a later write (RKB-19), and does nothing on CUDA, where dispatches run in order (`src/cuda/cuda-command.cpp:845`, read).
+- `IBuffer::getDescriptorHandle` returned an error on CUDA and on the CPU (run), and the bindings hold it as a placeholder slot (Section 6 of the sys design), so the crate offers no descriptor handles.
 
 ## 4. Crate Structure
 
@@ -607,6 +662,8 @@ The checks of this kind are the usage checks of RHI-8 and RHI-11, the size 0 of 
 
 The ray tracing of M14 adds the checks of Section 11.5: the features of a device (RHI-31), the sizes, usages, bounds, kinds, and shapes of a build and the built state of what it reads (RHI-32, RHI-33), the fields of an instance (RHI-34), the sizes of a copy (RHI-35), the binding of a top-level structure (RHI-36), the hit groups and sizes of a ray tracing pipeline (RHI-38), the names of a shader table (RHI-39), and the limits of a dispatch of rays (RHI-40). The indices of a build and a payload larger than its stated size are not checked (RHQ-21, Section 3). The recursion of a ray tracing pipeline is not checked either, which is the one departure from this rule that the owner chose (RHI-38).
 
+The cooperative vectors of M17 add the checks of RHI-52 and RHI-53, and device addresses those of RHI-54. The combinations of component types of a shader, its offsets into a matrix buffer, and its accesses through an address are not checked, and the documentation of the calls states this.
+
 Conditions that the crate does not check yet are RHQ-7, RHQ-8, and RHQ-12. The crate also does not refuse a buffer that a draw both reads as a vertex or index buffer and writes through a read-write parameter, whose contents that draw reads are undefined. The higher crate `slango` refuses that case itself (SLO-44 of `docs/design/slango.md`). The documentation of `set_buffer`, `set_vertex_buffers`, and `set_index_buffer` states this.
 
 ### 9.2. Invariants
@@ -725,9 +782,9 @@ In CI run 44474920321 of 2026-11-19, for the rendering step of `slango`, `test-r
 
 On D3D12 on WARP, a ray tracing pipeline with the hit groups of triangles and of boxes, its shader table with several ray generation, miss, and callable records, the masks and offsets of the instances, a trace at the depth 2, and the refusals of RHI-38 to RHI-40 behave as on Vulkan.
 
-## 11. Additions for M10 and M14 to M16
+## 11. Additions for M10 and M14 to M17
 
-Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, and Section 11.7 the one of M16.
+Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, and Section 11.8 those of M17.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -1111,6 +1168,138 @@ slang-rhi copies the data into its staging memory during the call and keeps that
 
 Unit tests cover each refusal against the fake, and `gpu` tests upload into a part of a buffer and read the whole buffer back on every device type.
 
+### 11.8. Cooperative Vectors and Device Addresses for M17
+
+`slango` needs the matrices of cooperative vectors, the address of a buffer as a parameter, and the experimental features of Slang (Sections 6.9, 7.13, 8.6, and 9.15 of `docs/design/slango.md`). The bindings hold every method that this section calls, so `slang-rhi-sys` does not change. Sections 11.8.1 and 11.8.2 belong to the code step for cooperative vectors, and Sections 11.8.3 and 11.8.4 to the step for `slang.neural` (Section 15.20 of the architecture design).
+
+#### 11.8.1. The Feature and Its Combinations
+
+RHI-50. `DeviceInfo` MUST offer `cooperative_vectors(&self) -> bool`, which is true only for a Vulkan device whose `hasFeature(Feature::CooperativeVector)` is true, and `cooperative_vector_training(&self) -> bool`, which is true only when the first is true and the capabilities of the device hold `spvCooperativeVectorTrainingNV`. Every call of this section and of Section 11.8.2 MUST fail with the kind `Unsupported` before any native call when `cooperative_vectors` is false.
+
+CUDA reports the feature and runs only loops, with silent wrong values for the optimal layouts, so the crate takes the feature as absent there (Section 3.3). A kernel that uses cooperative vectors with a `RowMajor` matrix still runs on CUDA and the CPU as an ordinary kernel, and the crate does not refuse it.
+
+RHI-51. `Device::cooperative_vector_properties(&self) -> Result<Vec<CooperativeVectorProperties>>` MUST return the combinations of `IDevice::getCooperativeVectorProperties`, through the two calls that first read the count and then fill the list. `CooperativeVectorProperties` MUST have the fields `input_type`, `input_interpretation`, `matrix_interpretation`, `bias_interpretation`, and `result_type`, each a `CooperativeVectorComponentType`, and `transpose: bool`, and MUST be `#[non_exhaustive]`.
+
+`CooperativeVectorComponentType` mirrors the 15 enumerators of slang-rhi (`include/slang-rhi.h:2634-2651`) under their names, and `CooperativeVectorMatrixLayout` mirrors `RowMajor`, `ColumnMajor`, `InferencingOptimal`, and `TrainingOptimal`. A component type that the recorded slang-rhi does not list fails with the kind `Unrecognized` (RHI-12).
+
+The crate does not compare a shader with the list. Slang reports the combinations that the code of a kernel uses, and `slango` compares them before it creates a pipeline (SLO-83 of `docs/design/slango.md`). A check here would need the metadata of code that slang-rhi generates itself, which costs a second generation in every creation of a pipeline.
+
+`create_compute_pipeline` and the other creations of a pipeline document that a combination outside the list is not valid use of Vulkan and can end the process.
+
+#### 11.8.2. Matrices and Their Conversion
+
+`CooperativeVectorMatrixDesc` describes one matrix in a buffer or a slice of bytes:
+
+```rust
+pub struct CooperativeVectorMatrixDesc { /* private fields */ }
+
+impl CooperativeVectorMatrixDesc {
+    pub fn new(
+        rows: u32,
+        columns: u32,
+        component_type: CooperativeVectorComponentType,
+        layout: CooperativeVectorMatrixLayout,
+    ) -> Self;
+    pub fn with_offset(self, offset: u64) -> Self;
+    pub fn with_stride(self, stride: u64) -> Self;
+}
+
+impl Device {
+    pub fn cooperative_vector_matrix_size(&self, matrix: &CooperativeVectorMatrixDesc) -> Result<u64>;
+    pub fn convert_cooperative_vector_matrix(
+        &self,
+        destination: &mut [u8],
+        destination_matrix: &CooperativeVectorMatrixDesc,
+        source: &[u8],
+        source_matrix: &CooperativeVectorMatrixDesc,
+    ) -> Result<()>;
+}
+
+impl CommandEncoder {
+    pub fn convert_cooperative_vector_matrices(
+        &mut self,
+        destination: &Buffer,
+        source: &Buffer,
+        matrices: &[(CooperativeVectorMatrixDesc, CooperativeVectorMatrixDesc)],
+    ) -> Result<()>;
+}
+```
+
+The first descriptor of each pair describes the matrix in `destination`, and the second the one in `source`. The offset is 0 by default. The stride is that of a row in `RowMajor` and of a column in `ColumnMajor`, and by default it is the length of that row or column without padding.
+
+RHI-52. The three calls MUST fail with the kind `InvalidArgument` before the native call in these cases:
+
+- A count of rows or columns is outside 1 to 128.
+- A stride is given for an optimal layout, or the stride of another layout is below the length of its row or column or not a multiple of the size of a component.
+- The layout is `RowMajor` or `ColumnMajor` and the component type is `FloatE4M3` or `FloatE5M2`.
+
+`cooperative_vector_matrix_size` MUST return the size that `IDevice::getCooperativeVectorMatrixSize` gives, and the two conversions MUST fill the field `size` of each native descriptor from the same call. A size of 0 MUST fail with the kind `Failed`.
+
+The bound of 128 is that of the debug device of slang-rhi, because slang-rhi does not report the largest number of components of the device (REQ-3 of `docs/upstream-reports.md`).
+
+RHI-53. Both conversions MUST also fail with the kind `InvalidArgument` in these cases:
+
+- The two matrices of a conversion differ in their rows or columns.
+- Their component types differ, and the pair is not one of `Float32` or `Float16` with a floating-point type of lower precision.
+- A component type is neither `Float32` nor the matrix interpretation of an entry of RHI-51.
+- A matrix does not fit into its slice or buffer from its offset, computed with checked arithmetic.
+
+`CommandEncoder::convert_cooperative_vector_matrices` MUST also refuse these with the kind `InvalidArgument`:
+
+- An empty list, a buffer of another device, or one buffer as both source and destination.
+- A destination without the usage `UNORDERED_ACCESS`, or a source without `SHADER_RESOURCE`, which are the states that slang-rhi puts them in.
+- A matrix whose device address plus offset is not a multiple of 64, or whose offset is not.
+- Two destination ranges that overlap.
+
+The encoder MUST keep a reference to both buffers until the submission, as `upload_buffer` does.
+
+Vulkan requires both addresses to be multiples of 64 bytes, and no message shows a breach (Section 3.3), so the crate checks them although a driver may accept less. The refusal of one buffer on both sides is stricter than Vulkan, which allows ranges that do not overlap, because slang-rhi puts one buffer into two states for one command.
+
+On Vulkan, the barriers of slang-rhi do not order a conversion with the dispatches around it (RKB-18). The crate records no barrier of its own for it, as Hard Rule 14 of `AGENTS.md` requires. The probes met no wrong value (Section 3.3).
+
+#### 11.8.3. The Address of a Buffer
+
+RHI-54. `ShaderObject::set_buffer_address(&mut self, offset: ShaderOffset, buffer: &Buffer, byte_offset: u64) -> Result<()>` MUST write the device address of the buffer plus the byte offset into a pointer parameter as 8 bytes, through the same native call as `set_data`. It MUST fail in these cases before that call:
+
+- With `Unsupported` on a D3D12 device, for which Slang compiles no pointers.
+- With `InvalidArgument` when the uniform data of the parameter is not 8 bytes long, when the buffer belongs to another device or lacks the usage `UNORDERED_ACCESS`, or when the byte offset is not below the size of the buffer.
+- With `Unsupported` when `IBuffer::getDeviceAddress` returns 0.
+
+The encoder of the pass MUST keep a reference to the buffer until the submission, in the same record that keeps a bound acceleration structure (RHI-36).
+
+The usage `UNORDERED_ACCESS` is required for every address, because the type of a pointer does not say whether the shader writes through it.
+
+A shader can read and write past the end of the buffer through a pointer, and no feature of the device bounds that access. Shader source is trusted input (Hard Rule 14 of `AGENTS.md`), so the method is safe to call, and its documentation states that the shader MUST stay within the buffer. This is the same trust that the crate places in the bounds of a structured buffer on CUDA and the CPU.
+
+RHI-55. `CommandEncoder::global_barrier(&mut self)` MUST record `ICommandEncoder::globalBarrier`. The documentation of `set_buffer_address` MUST state that slang-rhi orders no access by address with the commands before and after it, and that a program records a global barrier between a pass that writes through an address and a command that reads the data, and between a command that writes a buffer and a pass that reads it by address.
+
+The barrier is a call that the caller of slang-rhi owes for a buffer that it does not bind, so it is no guard against a defect. On Vulkan, it does not cover a write by address after a write by address (RKB-19), which the crate documents and does not guard against. The method takes no buffer, because slang-rhi offers no barrier for a buffer that it does not track.
+
+#### 11.8.4. The Experimental Features of Slang
+
+RHI-56. `Device::create_slang_session_with(&self, desc: &CompileSessionDesc) -> Result<CompileSession>` MUST create a session as RHI-30 does, with the search paths of the descriptor, and with the option `CompilerOptionName::ExperimentalFeature` set when `CompileSessionDesc::with_experimental_features(true)` was called. `create_slang_session` MUST behave as this method with experimental features off.
+
+`CompileSessionDesc` has `new()`, `with_search_paths`, which takes any sequence of paths, and `with_experimental_features(bool)`, off by default. A second method leaves the calls of `create_slang_session` unchanged, and a descriptor takes a later option without a third.
+
+The option is the one departure of a compile session from the settings of the device session. It lets a program import a module that Slang marks as experimental, such as `slang.neural`, and slang-rhi generates the code of the program from its own session, so the code gets the option as well (Section 11.1).
+
+#### 11.8.5. Errors, Structure, and Tests
+
+`Operation` gains `CooperativeVectorProperties`, `CooperativeVectorMatrixSize`, `ConvertCooperativeVectorMatrix`, and `SetBufferAddress`. The types and calls of Sections 11.8.1 and 11.8.2 sit in a new private module `cooperative_vector`, a wrapper module under RHI-2, and the others in the modules `shader_object`, `command`, and `compile_session`.
+
+The unit tests cover each refusal of RHI-50 and RHI-52 to RHI-54 through pure functions that take the values of the device, and the references that the encoder keeps. They run under Miri. The fake gains no interface, because the native calls of this section are on `IDevice` and `ICommandEncoder`, which it does not model.
+
+RHI-57. Every `gpu` test that needs cooperative vectors MUST take its device through one helper of the test binary, `cooperative_vector_device` in `common.rs`, which skips the test under ARCH-40 of the architecture design when `DeviceInfo::cooperative_vectors` is false, and fails it instead when `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` holds `1`. The helper MUST fail the test when no adapter is found or the device does not open.
+
+The tests of cooperative vectors sit in `gpu/cooperative_vector.rs` and cover these:
+
+- The list of RHI-51, which holds the combination that is `Float16` throughout.
+- A `Float16` matrix that the host converts from `RowMajor` into each optimal layout, that a kernel multiplies with a vector, and that the host converts back.
+- The same matrix converted in a command encoder, with the same bytes as the host conversion, and a `Float32` matrix in `RowMajor` converted to `Float16` in `TrainingOptimal` and back in one submission.
+- Two matrices in one call at offsets of 64 bytes.
+
+These tests run on every device: the refusal of every call of Sections 11.8.1 and 11.8.2 with `Unsupported` where the feature is absent, a kernel that writes one buffer from another through two addresses with a global barrier between two passes on Vulkan, CUDA, and the CPU, the refusal of an address on D3D12, and a module marked `[ExperimentalModule]` that loads only in a session of RHI-56.
+
 ## 12. Crate Documentation
 
 RHI-17. The crate-level documentation MUST state the compute path with a runnable example of the `gpu` tier marked `no_run`, that the crate always builds Slang and slang-rhi from source and what that build needs, the platforms of Section 7 of the sys design with the need of a program on Windows for `dxcompiler.dll`, that no type that holds a native object is `Send` or `Sync` and why, that the debug callback object of a device is never freed, that a panic in the debug callback or a C++ exception that escapes slang-rhi aborts the process, and a `# Features` section that names the Cargo features of the crate with their defaults. The methods of the compute path point to that example instead of repeating it.
@@ -1120,6 +1309,8 @@ From the rendering phase, the crate-level documentation also states the path of 
 From M14, the crate-level documentation also states the path of a ray query and of a dispatch of rays, the three features of RHI-31 and the kind `Unsupported`, that a structure counts as built only once a submitted command buffer has built it, that a top-level structure keeps the bottom-level structures of its last build alive (RHI-37), and the limits that it does not check: the indices of a build (RHQ-21), a payload larger than the stated size, and a recursion above the limit of the device (RHI-38).
 
 From M15, the crate-level documentation also states for the CUDA and CPU device types the run-time needs of Section 11.6.2, the option of RHI-44 with the fallbacks of Slang that it does not rely on, the reading of a limit of 0 (RHI-45), the calls that each type refuses (RHI-46), the wait of RHI-47, and the differences of Section 11.6.5 with RKB-15. It states, with a link to the crate documentation of `slang-rhi-sys`, that the feature `optix` links code under the NVIDIA SDK licence into the program (RSYS-22 of the sys design).
+
+From M17, the crate-level documentation also states the path of a cooperative vector from the list of combinations to a converted matrix, that only a Vulkan device with the feature offers these calls, and what the crate cannot check: the combinations that a shader uses, the offsets inside a shader, which MUST be multiples of 64 bytes for a matrix and of 16 for a vector, and the bounds of an access through a device address.
 
 ## 13. Security Considerations
 
@@ -1169,7 +1360,7 @@ This table lists the Cargo features of the crate (RHI-42). Every feature is off 
 
 ### 14.2. Environment Variables
 
-The crate reads no environment variable. Its dependencies read those of Section 12.2 of the sys design and of `slang-compiler`. At run time, slang-rhi reads `CUDA_PATH` to find NVRTC for a CUDA device, and Slang and the dynamic loader read `PATH` and the search path of shared libraries (Section 3.2). The test binary reads `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_CUDA`, and `SLANG_RUST_OPTIX_INCLUDE_DIR` (RHI-41, RHI-48).
+The crate reads no environment variable. Its dependencies read those of Section 12.2 of the sys design and of `slang-compiler`. At run time, slang-rhi reads `CUDA_PATH` to find NVRTC for a CUDA device, and Slang and the dynamic loader read `PATH` and the search path of shared libraries (Section 3.2). The test binary reads `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_CUDA`, `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, and `SLANG_RUST_OPTIX_INCLUDE_DIR` (RHI-41, RHI-48, RHI-57).
 
 ### 14.3. Platforms and Minimum Supported Rust Version
 
@@ -1237,6 +1428,10 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | An entry point named `main` on CUDA or the CPU (RKB-15) | `ErrorKind::Compile` from the creation of the pipeline | Rename the entry point |
 | A handle of 0 of a bottom-level structure (RHI-47) | `ErrorKind::Failed` from `create_instance_buffer` | None in the program. The handle comes from slang-rhi |
 | A payload larger than the payload size of the descriptor of a ray tracing pipeline on OptiX (Section 11.6.5) | `ErrorKind::Compile` from `create_ray_tracing_pipeline`, with the error of OptiX in a message of the debug callback | State the payload size as Slang lays out the payload, which rounds a structure with a `float4` up to a multiple of 16 bytes |
+| A call of cooperative vectors on a device without the feature, which is every device but a Vulkan device that has it | `ErrorKind::Unsupported` (RHI-50) | Use an adapter whose `DeviceInfo::cooperative_vectors` is true |
+| A matrix with a count outside 1 to 128, a wrong stride, an address that is not a multiple of 64, or a range past its buffer | `ErrorKind::InvalidArgument` from the size or the conversion (RHI-52, RHI-53) | Give the matrix a valid shape and an offset that is a multiple of 64 |
+| A pipeline whose shader uses a combination that the device does not list | Not detected. The driver may end the process (RHI-51) | Compare the combinations of the shader with `cooperative_vector_properties` first |
+| A buffer address on D3D12, or for a parameter that is not a pointer | `ErrorKind::Unsupported`, or `ErrorKind::InvalidArgument`, from `set_buffer_address` (RHI-54) | Bind the buffer with `set_buffer` |
 
 ### 14.5. Logs
 
@@ -1250,11 +1445,13 @@ RHA-1 to RHA-4 were confirmed, and Sections 3, 6.4, 6.5, 6.7, and 7 state the re
 
 RHA-6, that an input layout with filler elements for the unused locations matches the shader on both backends, held on Vulkan and was refuted on D3D12, where DXIL keeps a declared input that the shader does not read. The rule on vertex inputs of RHI-26 replaces it, and Sections 3 and 11.2 state the facts. RHA-7, that a Vulkan device of slang-rhi enables `robustBufferAccess`, was confirmed by reading and by test, and Section 3 states the result. RHA-10, that the compilers of the tested targets give the instance record of slang-rhi the layout of the hand-written record of RHI-34, was confirmed with the LLVM IR of Clang on four targets, and Section 3 states the result. The `gpu` test that reads each field back still runs (Section 11.5.2). The part of RHA-9 on the usage of a device address was confirmed by reading and its Vulkan part by test, and Section 3 states both. RHA-12, that slang-rhi inserts the barriers that a build, an update, or a copy needs before a later submission reads the structure, was confirmed on Vulkan by test under synchronization validation, and Section 3 states the result. RHA-11, the bounds of the graphics APIs that RHI-38 and RHI-40 check, was confirmed by a reading of both specifications. RHA-14, that textures and samplers work on a CUDA device for compute kernels, was confirmed by test, and Section 3.2 states the result. RHA-15, that the instance of OptiX has the fields, size, and alignment of RHI-47 and that each flag of `InstanceFlags` maps to the OptiX flag with the same effect, was confirmed by a reading of the headers of slang-rhi and OptiX, by the unit test of the record, and by the `gpu` tests of Section 11.6.6 on OptiX and Vulkan. RHA-16, that OptiX accepts hit attributes of 32 bytes and a dispatch of 2^26 rays, was confirmed by a reading of the headers of OptiX for the attributes and by the `gpu` tests of OptiX for both, and the OptiX programming guide was not read. Section 3.2 states both results. RHA-17, that a CPU device finds the Microsoft compiler through `vswhere` on the hosted runner `windows-latest` and that a CUDA device on x86_64 Windows loads `nvcuda.dll` and finds NVRTC, was confirmed for the CPU device by CI, and Section 3.2 states the result. Its CUDA part is not verified, because no Windows machine with an NVIDIA adapter ran the tests, and Section 10.4 lists it. RHA-13, that every Vulkan adapter reports a `maxRayDispatchInvocationCount` of at least 2^26, holds on every device that meets the Vulkan specification, which requires 2^30, and on lavapipe. Section 3 states both results.
 
+RHA-18, that a conversion of a matrix in a command encoder gives the bytes of the host conversion and rounds between `Float32` and `Float16`, RHA-19, that a dispatch, a conversion, and a dispatch run in order on the NVIDIA adapter in spite of RKB-18, and RHA-20, that the device address of a buffer is a multiple of 64, were confirmed by probes on the NVIDIA adapter, and Section 3.3 states the results.
+
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
 | RHA-9 | The buffers that slang-rhi creates on a D3D12 device with ray tracing meet the alignment of a scratch buffer at the offset 0, which is 256 bytes. slang-rhi does not align a scratch buffer itself (Section 3). The Vulkan part of the assumption is confirmed (Section 3) | RHI-33 | The `gpu` tests of Section 11.5.2 on WARP in CI |
 
-RHA-1 to RHA-8 and RHA-10 to RHA-17 are retired, as the paragraphs before the table state. The next assumption takes RHA-18.
+RHA-1 to RHA-8 and RHA-10 to RHA-20 are retired, as the paragraphs before the table state. The next assumption takes RHA-21.
 
 ## 16. Open Questions
 
@@ -1350,3 +1547,11 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-47 | 11.6.5 | On CUDA, an instance buffer holds records of 80 bytes in the layout of OptiX, and its creation waits for the queue before it reads the handles. A handle of 0 fails on every device type. |
 | RHI-48 | 11.6.6 | Each `gpu` test of the CUDA device takes its device through one helper that skips without a CUDA adapter under ARCH-39 unless `SLANG_RUST_REQUIRE_CUDA` is `1`, and a test of OptiX takes the headers from `SLANG_RUST_OPTIX_INCLUDE_DIR`. |
 | RHI-49 | 11.7 | `CommandEncoder::upload_buffer` copies bytes into a range of an existing buffer, after checks of its device, usage, range, and alignment. |
+| RHI-50 | 11.8.1 | `DeviceInfo` reports cooperative vectors and their training only for a Vulkan device with the feature, and every call of them fails with `Unsupported` elsewhere. |
+| RHI-51 | 11.8.1 | `Device::cooperative_vector_properties` returns the combinations of component types of the device. |
+| RHI-52 | 11.8.2 | The size and the conversions check the counts of 1 to 128, the stride, and the layout of each matrix, and take its size from the device. |
+| RHI-53 | 11.8.2 | A conversion checks shapes, component types, and ranges, and in an encoder also usages, addresses that are multiples of 64, and overlaps, and the encoder keeps both buffers. |
+| RHI-54 | 11.8.3 | `ShaderObject::set_buffer_address` writes the address of a buffer into a pointer parameter of 8 bytes, not on D3D12, and the encoder keeps the buffer. |
+| RHI-55 | 11.8.3 | `CommandEncoder::global_barrier` records a global barrier, which a program needs around accesses by address. |
+| RHI-56 | 11.8.4 | `Device::create_slang_session_with` takes a `CompileSessionDesc` that can turn on the experimental features of Slang. |
+| RHI-57 | 11.8.5 | Each `gpu` test of cooperative vectors takes its device through one helper that skips without the feature under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |

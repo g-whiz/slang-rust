@@ -212,6 +212,8 @@ ARCH-26. A library crate MUST NOT depend on an example. A crate other than a `-s
 
 M10 makes `slang-rhi` a dependency of `slango` behind the opt-in feature `rhi`, while wgpu stays the default backend (Section 15.13). Because `slang-rhi-sys` always enables `vendored`, the feature `rhi` implies `vendored` (Section 4.1 of `docs/design/slang-rhi-sys.md`).
 
+M17 makes `slang-src` an optional dependency of `slango` behind the opt-in feature `neural`, whose build script reads the source of `slang.neural` from the clone (SLO-85 of `docs/design/slango.md`). `slang-src` is below `slango` in both diagrams, so ARCH-1 holds.
+
 ### 3.3. Unsafe Code
 
 Unsafe code appears only in `slang-compiler-sys`, `slang-compiler`, `slang-glslang-sys`, `slang-rhi-sys`, and `slang-rhi`, as Hard Rule 7 of `AGENTS.md` and Section 4.4 of the coding standard state. `slang-glslang-sys` declares the one foreign function that returns its loader, in an `unsafe extern "C"` block, and has no other unsafe code (SGL-13 of `docs/design/slang-glslang-sys.md`). The other crates have none:
@@ -385,7 +387,7 @@ A crate above `slang-compiler` that compiles untrusted source and must survive s
 
 `slango` makes calling Slang code from Rust simple, in the way that SlangPy does for Python. SlangPy's portable core consists of kernels generated from Slang reflection and cached per call signature, automatic broadcasting of arguments with an explicit `map()`, a unified tensor type, and automatic differentiation through its call `bwds` (Section 3.14 of `docs/design/slango.md`).
 
-`slango` calls existing compute entry points, which are functions marked `[shader("compute")]`, on the one backend of the build, with bindings built from reflection. M16 adds calls of plain Slang functions through generated kernels, with broadcasting, tensors, and gradients (Section 15.19).
+`slango` calls existing compute entry points, which are functions marked `[shader("compute")]`, on the one backend of the build, with bindings built from reflection. M16 adds calls of plain Slang functions through generated kernels, with broadcasting, tensors, and gradients (Section 15.19). M17 adds the optimizer Adam on both backends, and cooperative vectors and `slang.neural` on the backend `rhi` (Section 15.20). `slango` has no library of layers, because a layer is a function of plain Slang (Section 13.12 of `docs/design/slango.md`).
 
 The wrappers of `slang-compiler` stay on the thread that created them, and its reflection handles borrow the program they came from (Section 7). A load of `slango` therefore compiles on the calling thread, copies what the kernels need into a private, owned layout snapshot, and, on the backend `wgpu`, releases every Slang object before it returns.
 
@@ -466,7 +468,7 @@ The examples are complete programs that also serve as the integration testbed, a
 | 6 | `path-tracer`, a headless path-tracing demo, which shows the ray tracing of `slango`, renders a fixed scene with progressive accumulation, and writes the image to a PNG file (Section 15.17) | Slang and an adapter whose device of slang-rhi offers acceleration structures, ray tracing pipelines, and ray queries, on the backend `rhi` only, and no window | M14 | A `gpu` test runs it on the backend `rhi` on lavapipe and on WARP in CI, at a small size and sample count, in both of its modes, and checks probe pixels of the PNG file (Section 13.9 of `docs/design/slango.md`) |
 | 7 | A renderer with hull, domain, and geometry stages | Not designed | M12, deferred (Section 15.15) | Not designed |
 | 8 | A renderer with a mesh shading pipeline | Not designed | M13, deferred (Section 15.16) | Not designed |
-| 9 | A training example built on the neural primitives of `slango` | Not designed | M17 | Not designed |
+| 9 | `fit-function`, a headless program that fits a small network to a function with layers of plain Slang and Adam, and in a second mode with cooperative vectors (Section 15.20) | Slang and any adapter, and for the second mode the backend `rhi` on Vulkan and an adapter with the training of cooperative vectors | M17 | `gpu` tests run it on both backends and check its final loss, on software adapters in CI for the plain mode and in the development container for the cooperative mode (Section 13.12 of `docs/design/slango.md`) |
 
 The shader hot reload of example 3 loads the module again through `slango` for each change of a source file, because a session never reloads a module (Section 7). Each load creates a new global session, and Section 7.2 of `docs/design/slango.md` states why that cost is acceptable.
 
@@ -484,7 +486,7 @@ Tests belong to one of three tiers, selected by the name of the module that hold
 
 ARCH-22. An agent MUST put every test that needs an adapter in a module named `gpu`, or in a module named `hw_gpu` when the test needs a hardware GPU, because the default tier runs everywhere, and a test that needs an adapter fails there. This is the tagging mechanism that TEST-3 of the coding standard asks the design document to define.
 
-ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The one exception is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. The exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test. ARCH-39 makes a second exception, by the owner's decision of 2026-12-08, for the tests of the CUDA device type of M15.
+ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The one exception is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. The exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test. ARCH-39 makes a second exception, by the owner's decision of 2026-12-08, for the tests of the CUDA device type of M15. ARCH-40 makes a third, by the owner's decision of 2026-12-22, for the tests of cooperative vectors of M17.
 
 Ray tracing is optional on both graphics APIs, so a device without it is a valid device on which the rest of the `gpu` tier must still pass. A call of `slango` that needs ray tracing on such a device returns `ErrorKind::Unsupported` (Section 10 of `docs/design/slango.md`).
 
@@ -493,6 +495,10 @@ ARCH-38. A test that skips under the exception of ARCH-23 MUST print one line th
 ARCH-39. A `gpu` test of the CUDA device type of slang-rhi MAY skip itself when slang-rhi lists no CUDA adapter. It MUST then print one line that names the test and says that no CUDA adapter was found, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_CUDA` holds `1`. The exception never covers a CUDA adapter whose device fails to open, or a test of another device type, which still fail. No CI job sets the variable (TOOL-61 of `docs/design/tooling.md`), and a developer sets it on a machine with an NVIDIA adapter, such as the development container.
 
 No hosted runner of CI has an NVIDIA adapter, so a test of the CUDA device can run only on a machine of a developer, by the decisions of Section 15.18. Without the exception, these tests would fail every run of CI, or sit in the tier `hw_gpu`, which needs a recipe of its own on the vendored route, while `test-rhi` already builds them with the features. With it, one recipe runs every test of the backends of slang-rhi, the log of CI shows each skip, and the variable turns a lost adapter into a failure where the tests are meant to run. The owner accepted this exception on 2026-12-08, which is decision 3 of Section 15.18.
+
+ARCH-40. A `gpu` test of cooperative vectors MAY skip itself when it opened a device that does not offer cooperative vectors, or not their training where the test needs it. It MUST then print one line that names the test, the missing part, and the adapter, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` holds `1`. The exception never covers a missing adapter, a device that fails to open, or a test that checks a refusal, which still fail. No CI job sets the variable (TOOL-62 of `docs/design/tooling.md`), and a developer sets it on a machine whose adapter offers the feature, such as the development container.
+
+slang-rhi reports no cooperative vectors on lavapipe or, by a reading, on D3D12 without NVAPI (Section 3.3 of `docs/design/slang-rhi.md`), so the hosted runners cannot run these tests, as they cannot run those of ARCH-39. This is decision 4 of Section 15.19.
 
 Each crate has one integration-test binary, as TEST-10 of the coding standard requires. This illustration shows where the tiers sit in that layout. The suite name is a placeholder:
 
@@ -594,7 +600,7 @@ The separate `-sys` crate changes only when Slang changes. It is the one package
 
 Slint accepts wgpu textures directly (Section 3.4 of `docs/design/slang-slint.md`), so a wgpu backend serves `slang-slint` without any bridge. A slang-rhi backend would add targets that wgpu does not offer, which include CUDA, the CPU, and OptiX (Section 3.4 of `docs/design/slang-rhi-sys.md`). That is why ARCH-15 keeps a later slang-rhi backend possible without building an abstraction now.
 
-The owner decided to add slang-rhi as a second backend of `slango` behind the opt-in Cargo feature `rhi`, with wgpu kept as the default backend (Section 15.13). The owner's goals include ray tracing, render pipelines with hull, domain, and geometry stages, mesh shading, and cooperative vectors. wgpu 30 is reported to offer no tessellation, geometry stage, or cooperative vectors, and to offer ray tracing pipelines and mesh shaders only as experimental features (Section 16, A-22).
+The owner decided to add slang-rhi as a second backend of `slango` behind the opt-in Cargo feature `rhi`, with wgpu kept as the default backend (Section 15.13). The owner's goals include ray tracing, render pipelines with hull, domain, and geometry stages, mesh shading, and cooperative vectors. wgpu 30 cannot run a kernel with cooperative vectors (Section 3.15 of `docs/design/slango.md`). It is reported to offer no tessellation or geometry stage, and to offer ray tracing pipelines and mesh shaders only as experimental features (Section 16, A-22).
 
 slang-rhi covers ray tracing pipelines, ray queries, mesh shading, and cooperative vectors on at least one of its device backends (Section 3.4 of `docs/design/slang-rhi-sys.md`). Its headers name no hull, domain, or geometry stage (Section 16, A-29). It is a submodule of the Slang tree that the Vulkan SDK does not ship, so every build that uses it builds slang-rhi from source with a C++ toolchain (Section 3.1 of `docs/design/slang-rhi-sys.md`).
 
@@ -671,7 +677,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M14 | Ray tracing and example 6 | M9, M10 | A design in `docs/design/slango.md` |
 | M15 | The opt-in slang-rhi backends CUDA with OptiX, and CPU | M14 | Designs in `docs/design/slang-rhi-sys.md`, `docs/design/slang-rhi.md`, and `docs/design/slango.md`, with revisions of `docs/design/slang-src.md`, `docs/design/slang-compiler.md`, and `docs/design/tooling.md` |
 | M16 | Generated kernels with broadcasting, automatic differentiation, and tensors, and the new cases of example 2 | M9, M10 | A design in `docs/design/slango.md` |
-| M17 | Neural primitives and example 9 | M16 | A design in `docs/design/slango.md` |
+| M17 | Neural primitives and example 9 | M16 | Designs in `docs/design/slango.md` and `docs/design/slang-rhi.md` |
 | M18 | Typed bindings of `slango-macros` for ray tracing pipelines | M14 | `docs/design/slango-macros.md`, revised |
 
 ### 15.3. M0: Tooling and Skeleton
@@ -1003,13 +1009,30 @@ Several milestones replace requirements of this document that the code satisfies
 
 ### 15.20. M17: Neural Primitives
 
-- Deliverables: cooperative vectors, the `slang.neural` module of Slang, and trainable primitives, with example 9, a training example. wgpu 30 is reported to offer no cooperative vectors (Section 16, A-22).
+- Deliverables: the optimizer Adam over the tensors of M16 on both backends, cooperative vectors in `slang-rhi` and `slango` with a flow that trains through them, the opt-in feature `neural` of `slango` for the module `slang.neural` of Slang, and example 9, which fits a small network to a function.
 - Owner decisions that bind it:
-  - The neural scope is cooperative vectors (Slang's `CoopVec`), trainable primitives with a SlangPy-style interface of tensors, gradients of Slang functions, and an optimizer loop, and Slang's own `slang.neural` module. The recorded Slang marks `slang.neural` experimental (Section 16, A-26).
+  - The neural scope is cooperative vectors (Slang's `CoopVec`), trainable primitives with a SlangPy-style interface of tensors, gradients of Slang functions, and an optimizer loop, and Slang's own `slang.neural` module, which the recorded Slang marks experimental (Section 3.15 of `docs/design/slango.md`).
   - Decisions 3 and 4 of 2026-12-22 (Section 15.19), on the backends and on the tests of cooperative vectors.
+  - Within these decisions, the design makes these choices, each stated with its reason in the section or rule that its item names, of `docs/design/slango.md` unless the item names another document:
+    - `Adam` is the one optimizer, and no trait for optimizers exists (Section 9.14).
+    - No library of layers exists. A layer is a function of plain Slang with a derivative written by hand, which reads its weights from a global buffer (Section 13.12). A `Call` binds the gradient of a tensor to such a kernel (SLO-82).
+    - Trained parameters stay in `f32`, and the GPU converts them to and from the `half` matrices of cooperative vectors in each step (SLO-84).
+    - `slango` refuses a combination of cooperative vectors that the device does not list, because the driver can end the process for one, and also a training layout on a device without training and cooperative vectors in render and ray tracing pipelines (Section 6.9, SLO-83). `slang-rhi` only reports the combinations of the device (RHI-51 of `docs/design/slang-rhi.md`).
+    - `slang.neural` is embedded from the clone of `slang-src` by a build script, and an option of the device turns it on (SLO-85 and SLO-86).
+    - A call can bind a buffer to a pointer parameter on Vulkan, CUDA, and the CPU, which the layers of `slang.neural` need and which does not depend on the feature `neural` (SLO-87).
+    - The defects that the probes met are recorded and not guarded against: KB-10 to KB-13 of `docs/design/slang-compiler.md` and RKB-18 and RKB-19 of `docs/design/slang-rhi.md`.
+- Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
+  1. `Adam` on both backends and every device type, with `Call::gradient` (SLO-80 to SLO-82, for the parts without cooperative vectors).
+  2. Example 9 in its mode `plain`, with its shader, its automated check on both backends (SLO-88), and the override of TOOL-62 for `gpu::fit_function`. Its CI run, with that of step 1, settles SOA-31.
+  3. Cooperative vectors in `slang-rhi` (RHI-50 to RHI-53 and RHI-57 of `docs/design/slang-rhi.md`), with the helper of ARCH-40 and the override of TOOL-62 for `gpu::cooperative_vector`.
+  4. Cooperative vectors in `slango`, with the training flow and the mode `cooperative` of example 9 (SLO-80, SLO-83, SLO-84, SLO-88, SLO-89).
+  5. The addresses, the global barrier, and the experimental option of `slang-rhi` (RHI-54 to RHI-56), and then the pointer parameters and the feature `neural` of `slango` with the commands of TOOL-63 (SLO-85 to SLO-87). The step also adds `neural` to the `# Features` section of the crate documentation, with the licence of the embedded text and Slang's warning, because `check-feature-docs` fails for a feature that the section does not name. It settles SOA-33, and its first CI run TA-37 of `docs/design/tooling.md`.
+  6. The rest of the crate documentation of `slango` and `slang-rhi`, the crate READMEs, the root `README.md`, and the documents that the exit criteria name, which close the milestone.
+
+  The tests of cooperative vectors and of the CUDA device run in each step that adds them, in the development container with `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1` and `SLANG_RUST_REQUIRE_CUDA=1`, and the step records their result. Hard Rules 13 and 14 of `AGENTS.md` bind every step.
 - Depends on: M16, and M9 for the metadata of cooperative types.
-- Design document, which exists before any code of the milestone: a design in `docs/design/slango.md`.
-- Exit criteria: every check passes, including the automated check of example 9 (ARCH-21). `AGENTS.md`, `README.md`, and this document are updated.
+- Design document, which exists before any code of the milestone: Sections 3.15, 4.11, 5.8, 6.9, 7.13, 8.6, 9.14, 9.15, 13.12, and 13.13 of `docs/design/slango.md`, with SLO-80 to SLO-89, Sections 3.3 and 11.8 of `docs/design/slang-rhi.md`, with RHI-50 to RHI-57, and Section 7.8 of `docs/design/tooling.md`, within ARCH-23 and ARCH-40 of this document.
+- Exit criteria: every check passes, including the automated check of example 9 on both backends (ARCH-21), and the tests of cooperative vectors and of the CUDA device in the development container with both variables set. SOA-31 and SOA-33 of `docs/design/slango.md` are settled. `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.21. M18: Typed Bindings for the New Pipeline Kinds
 
@@ -1072,16 +1095,17 @@ The design document or milestone in the last column confirms or corrects it, and
 | A-6 | The build script of a dependency cannot set the rpath of the final binary | Section 4.4 | Section 10 of `docs/design/slang-compiler-sys.md`, if a change of it proposes an rpath. The recipes put the library path on the command line instead (SCS-32), which does not rely on A-6 |
 | A-11 | wgpu offers a shader passthrough path for targets other than SPIR-V | Section 8.5 | The design of the configurable shader target. Section 3.2 of `docs/design/slango.md` confirms the path for SPIR-V |
 | A-14 | Slint has no public Vulkan hook, and its wgpu API can change in minor releases | Section 9 | The design of a change that widens the Slint range of SLS-1 of `docs/design/slang-slint.md` or needs a Vulkan hook |
-| A-22 | wgpu 30 offers no tessellation, geometry stage, or cooperative vectors, and offers ray tracing pipelines and mesh shaders only as experimental features | Sections 14.4 and 15.20 | The designs of M12, M13, and M17, each for the pipeline kind or feature that it adds. The design of M10 adds only compute and vertex plus fragment pipelines, which wgpu 30 offers, and the design of M14 adds ray tracing on the backend `rhi` only, so neither needs the assumption |
-| A-26 | The recorded Slang holds the module `slang.neural` under `source/standard-modules/neural`, marks it experimental, and needs the experimental feature flag to use it | Section 15.20 | The design of M17 |
+| A-22 | wgpu 30 offers no tessellation or geometry stage, and offers ray tracing pipelines and mesh shaders only as experimental features | Section 14.4 | The designs of M12 and M13, each for the pipeline kind that it adds. The design of M10 adds only compute and vertex plus fragment pipelines, which wgpu 30 offers, and the design of M14 adds ray tracing on the backend `rhi` only, so neither needs the assumption |
 | A-28 | On Windows and macOS, the build script of `slang-src` also finds the shared folder under `--target` and with a separate build directory, and every host and target unit of a project share one native build | Section 4.3 | A vendored build on Windows and macOS with `--target` and with a native build (SRCA-9 of `docs/design/slang-src.md`) |
-| A-29 | slang-rhi offers a geometry stage on D3D12, although its headers name no such stage or feature, and its cooperative vectors on D3D12 need no NVAPI, which the tree does not settle. A probe of 2026-11-22 found the geometry stage working on Vulkan and the hull and domain stages broken on Vulkan and, by a reading, on D3D12 (Section 15.15) | Section 14.4 | The designs of M12 and M17 |
+| A-29 | slang-rhi offers a geometry stage on D3D12, although its headers name no such stage or feature, which the tree does not settle. A probe of 2026-11-22 found the geometry stage working on Vulkan and the hull and domain stages broken on Vulkan and, by a reading, on D3D12 (Section 15.15) | Section 14.4 | The design of M12 |
 
 A-25, that docs.rs builds crates without network access, is confirmed by the documentation of docs.rs (Section 9.4 of `docs/design/tooling.md`).
 
 A-23, that Slang offers no reflection of hit groups, is confirmed (Section 15.17).
 
 A-9, on SlangPy's portable core, is confirmed by its source for generated kernels, their cache, broadcasting, tensors, and gradients. A-24, that a derivative comes from compiling `bwd_diff(f)` or `fwd_diff(f)` in Slang source, is confirmed by probes (Section 3.14 of `docs/design/slango.md`).
+
+A-26, on the module `slang.neural` and its experimental flag, and the part of A-22 on cooperative vectors are confirmed (Section 3.15 of `docs/design/slango.md`). The part of A-29 on cooperative vectors is refuted by a reading: slang-rhi reports them on D3D12 only through NVAPI, which the build turns off (Section 3.3 of `docs/design/slang-rhi.md`).
 
 Section 3 of `docs/design/slang-rhi-sys.md` confirms A-15, A-16, A-19, and A-20, extends A-20 by the downloads of a prebuilt Slang, WinPixEventRuntime, the Vulkan headers, Aftermath, and GLFW, and corrects A-21: ray queries exist on D3D12, Metal, and Vulkan, not only on Metal, and the rest of A-21 that the tree does not settle is A-29.
 
@@ -1159,7 +1183,7 @@ This table summarizes the Cargo feature `vendored`, which selects the vendored r
 
 `slang-src`, `slang-glslang-sys`, and `slang-bindgen` have no Cargo features. `--all-features` enables `vendored`, so the recipes pass an explicit list of features (`docs/design/tooling.md`).
 
-`slang-rhi-sys` and `slang-rhi` have no feature `vendored`. They always enable it through their dependencies, so a build graph that holds either links the vendored Slang (Section 4.1 of `docs/design/slang-rhi-sys.md`). From M15, they and `slango` have the opt-in features `cuda`, `optix`, and `cpu` of the device types of Section 15.18 (RSYS-20 of `docs/design/slang-rhi-sys.md`, RHI-42 of `docs/design/slang-rhi.md`, SLO-58 of `docs/design/slango.md`).
+`slang-rhi-sys` and `slang-rhi` have no feature `vendored`. They always enable it through their dependencies, so a build graph that holds either links the vendored Slang (Section 4.1 of `docs/design/slang-rhi-sys.md`). From M15, they and `slango` have the opt-in features `cuda`, `optix`, and `cpu` of the device types of Section 15.18 (RSYS-20 of `docs/design/slang-rhi-sys.md`, RHI-42 of `docs/design/slang-rhi.md`, SLO-58 of `docs/design/slango.md`). From M17, `slango` also has the opt-in feature `neural` (SLO-85 of that design).
 
 ### 19.2. Environment Variables
 
@@ -1228,7 +1252,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-20 | 9 | `slang-slint` supports wgpu only and pins a narrow range of Slint versions. |
 | ARCH-21 | 10 | Each example has at least one automated check. |
 | ARCH-22 | 11 | Tests that need an adapter sit in a `gpu` or `hw_gpu` module. |
-| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs, and a test of the CUDA device without a CUDA adapter under ARCH-39. |
+| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs, a test of the CUDA device without a CUDA adapter under ARCH-39, and a test of cooperative vectors on a device without them under ARCH-40. |
 | ARCH-24 | 13 | No crate is published without the owner's explicit go-ahead. |
 | ARCH-25 | 15.1 | Work on a milestone's code starts only once its design document exists, and the milestone ends only when its exit criteria hold. |
 | ARCH-26 | 3.2 | No library crate depends on an example, and only a `-sys` crate depends on `slang-bindgen`, as a build or development dependency. |
@@ -1245,3 +1269,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-37 | 12 | An untested target never stops a build and gets a statement that it is untested and unsupported, and a build stops for its target only where a correct build is impossible. |
 | ARCH-38 | 11 | A skipped test of ray tracing prints what it lacks and on which adapter, fails when `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`, and every CI job that runs such tests sets it. |
 | ARCH-39 | 11 | A test of the CUDA device skips with one line when slang-rhi lists no CUDA adapter, and fails instead when `SLANG_RUST_REQUIRE_CUDA` is `1`, which no CI job sets. |
+| ARCH-40 | 11 | A test of cooperative vectors may skip with one line on a device without them, or without their training where the test needs it, and fails instead when `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`, which no CI job sets. |
