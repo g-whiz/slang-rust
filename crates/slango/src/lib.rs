@@ -30,8 +30,9 @@
 //! the GPU and copy the results back. [`Module::function`] looks up a
 //! [`Function`], a plain function of the module that is no entry point, which
 //! a [`FunctionCall`] runs with plain values and with [`Tensor`] values as
-//! its arguments, as [Functions](#functions) describes. Every failure is an [`Error`], whose
-//! [`Error::kind`] says what went wrong.
+//! its arguments, or differentiates, as
+//! [Functions and gradients](#functions-and-gradients) describes. Every
+//! failure is an [`Error`], whose [`Error::kind`] says what went wrong.
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
@@ -165,8 +166,9 @@
 //! - `compile-and-reflect` compiles a Slang file and prints its entry points
 //!   and parameters with `slang-compiler` alone.
 //! - `compute-kernel` runs a kernel with two input buffers, an output buffer,
-//!   and two `uniform` values, and checks its results against the same
-//!   computation on the CPU.
+//!   and two `uniform` values, then calls a plain function with tensors of
+//!   different shapes and computes its gradients, and checks every result
+//!   against the same computation on the CPU.
 //! - `windowed-renderer` draws a rotating textured quad into a window and
 //!   loads its shader again whenever the file changes.
 //! - `shader-playground` shows what a shader draws in a Slint window with two
@@ -233,7 +235,7 @@
 //! as when their varyings do not match. The feature `rhi` refuses a few more
 //! parameters, which [Choosing a backend](#choosing-a-backend) lists.
 //!
-//! # Functions
+//! # Functions and gradients
 //!
 //! A module needs no entry point for a program to run its code on the GPU.
 //! [`Module::function`] looks up a plain function by its name, and
@@ -251,6 +253,48 @@
 //! calls. Every name that the generated Slang source declares begins with
 //! `slango_`, so a module that declares such a name can make the first call
 //! fail with [`ErrorKind::Compile`].
+//!
+//! A program can also compute the gradient of a tensor, which holds the
+//! derivative of the results of a call with respect to each element of the
+//! tensor. The function has the attribute `[Differentiable]` in its Slang
+//! source, [`Tensor::with_grad`] attaches a tensor for the gradient to an
+//! argument, and [`FunctionCall::backward`] adds the derivatives to it. The
+//! example of [`FunctionCall::backward`] fits a number to data in this way.
+//!
+//! The following Slang code compiles and then fails without an error, or
+//! with an error that does not name the cause:
+//!
+//! - With the feature `wgpu`, a kernel or a function with a `continue` in a
+//!   `for` loop never finishes, so the next read of a buffer or a tensor
+//!   blocks forever. The rest of the loop body under the opposite condition
+//!   avoids it, as in the second of these loops:
+//!
+//!   ```slang
+//!   for (int i = 0; i < 4; i++) { if (i == 1) continue; s = s * x; }
+//!   for (int i = 0; i < 4; i++) { if (i != 1) { s = s * x; } }
+//!   ```
+//!
+//! - A gradient is wrong when a loop of the function runs more often than the
+//!   `n` of its attribute `[MaxIters(n)]`. A larger `n` avoids it.
+//! - A gradient is wrong when the function has a `return` inside a `while`
+//!   loop. A `bool` variable that ends the loop, with the `return` after the
+//!   loop, avoids it.
+//! - With the feature `wgpu`, wgpu rejects most kernels that call `bwd_diff`,
+//!   the operator of Slang for a backward derivative, on a function with a
+//!   loop. The load of the module, or the call of a plain function that uses
+//!   `bwd_diff` in this way, fails with [`ErrorKind::UnsupportedShader`] and
+//!   a message such as `Expression [31] can't be introduced`.
+//!   [`FunctionCall::backward`] on the function itself avoids it.
+//! - With the feature `rhi` on Direct3D 12, every call of a function fails
+//!   with [`ErrorKind::Backend`] when its module declares a global `uniform`
+//!   value. A field of a `ConstantBuffer` in place of the global value avoids
+//!   it.
+//! - With the feature `wgpu` on macOS, a kernel or a function reads wrong
+//!   values from an array in a constant buffer whose elements are smaller
+//!   than 16 bytes, such as a `float s[4]` in a `cbuffer`, and from the
+//!   fields after the array. An array of `float4` elements or a
+//!   `StructuredBuffer` avoids it. The arguments of a [`FunctionCall`] are
+//!   not affected.
 //!
 //! # Limits
 //!
@@ -464,6 +508,10 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   and [`Module::render_pipeline`] fails with [`ErrorKind::Compile`]. A
 //!   `ParameterBlock` in place of the constant buffer, or no global `uniform`
 //!   beside it, avoids the failure.
+//! - Some Slang code runs on the backend `rhi` and hangs, is rejected, or
+//!   reads wrong values on the backend `wgpu`, and every function of a module
+//!   with a global `uniform` fails on the backend `rhi` on Direct3D 12.
+//!   [Functions and gradients](#functions-and-gradients) lists these cases.
 //! - Ray tracing needs the backend `rhi`, and there a device that offers it,
 //!   as [`Device::ray_tracing_support`] reports. On the backend `wgpu`, every
 //!   build of a [`Blas`] or of a [`RayTracingPipeline`] fails with
@@ -597,12 +645,13 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! these features needs no change.
 //!
 //! Version 0.2 also adds calls of plain functions, through
-//! [`Module::function`], [`FunctionCall`], and [`Tensor`]. With the feature
-//! `wgpu`, a device that [`Device::new`] creates now also has the limits of
-//! its adapter on the size of a buffer, on the size of a storage buffer, and
-//! on the number of storage buffers of one kernel, where it had the default
-//! limits of wgpu, so a program can create buffers that failed with
-//! [`ErrorKind::InvalidArgument`] before.
+//! [`Module::function`], [`FunctionCall`], and [`Tensor`], and of their
+//! gradients, through [`Tensor::with_grad`] and [`FunctionCall::backward`].
+//! With the feature `wgpu`, a device that [`Device::new`] creates now also
+//! has the limits of its adapter on the size of a buffer, on the size of a
+//! storage buffer, and on the number of storage buffers of one kernel, where
+//! it had the default limits of wgpu, so a program can create buffers that
+//! failed with [`ErrorKind::InvalidArgument`] before.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),
