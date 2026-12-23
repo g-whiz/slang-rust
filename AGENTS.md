@@ -1179,7 +1179,7 @@ When this was written, the step had no CI run, and Hard Rule 11 lets it reach `m
 
 These open questions, unverified assumptions, and recorded upstream defects stay open after M15, with no milestone assigned unless one is named:
 
-- SOA-19 of `docs/design/slango.md`, RHQ-24 of `docs/design/slang-rhi.md`, and TA-36 of `docs/design/tooling.md`, which M15 raised.
+- RHQ-24 of `docs/design/slang-rhi.md` and TA-36 of `docs/design/tooling.md`, which M15 raised.
 - The defects KB-8 of `docs/design/slang-compiler.md` and RKB-15 to RKB-17 of `docs/design/slang-rhi.md`, which M15 recorded.
 - A CUDA device on x86_64 Windows, the CUDA part of the former assumption RHA-17 of `docs/design/slang-rhi.md`, which no Windows machine with an NVIDIA adapter has run (Section 10.4 of that design).
 - Every question, assumption, and defect that the list after M14 names. No defect of slang-rhi and none of Slang apart from KB-1 is reported upstream (`docs/upstream-reports.md`).
@@ -1188,7 +1188,7 @@ On 2026-12-22, the branch `feature/move-slang-2026-23` moved the recorded Slang 
 
 The new Slang fixes KB-4 and KB-8 of `docs/design/slang-compiler.md` and RKB-6, RKB-13, and RKB-16 of `docs/design/slang-rhi.md`, so their rows and their entries in `docs/upstream-reports.md` are gone, and the lists of open defects above no longer apply to them.
 
-The design of M16, generated kernels, automatic differentiation, and tensors in `slango`, exists since 2026-12-22, and the first of its five code steps is done. It is in the sections of `docs/design/slango.md`, `docs/design/slang-rhi.md`, and `docs/design/slang-compiler.md` that Section 15.19 of `docs/design/architecture.md` names, with SLO-64 to SLO-79, RHI-49, and SLC-44, and that section also holds the owner's decisions of that day, which answer Q-37 and Q-40, and the order of the steps. SOA-21, SOA-22, SOA-24, SOQ-16, and SOQ-17 of the `slango` design are open, and the design records the defects KB-9 of `docs/design/slang-compiler.md` and NKB-1 and NKB-2 of Section 3.5 of `docs/design/slango.md`.
+The design of M16, generated kernels, automatic differentiation, and tensors in `slango`, exists since 2026-12-22, and the first of its five code steps is done. It is in the sections of `docs/design/slango.md`, `docs/design/slang-rhi.md`, and `docs/design/slang-compiler.md` that Section 15.19 of `docs/design/architecture.md` names, with SLO-64 to SLO-79, RHI-49, and SLC-44, and that section also holds the owner's decisions of that day, which answer Q-37 and Q-40, and the order of the steps. SOA-21, SOA-22, SOA-24, and SOQ-17 of the `slango` design are open, and the design records the defects KB-9 of `docs/design/slang-compiler.md` and NKB-1 and NKB-2 of Section 3.5 of `docs/design/slango.md`.
 
 The first code step of M16, done on 2026-12-22 on the branch `feature/m16-functions`, added the handle `reflection::Decl` to `slang-compiler` (SLC-44) and the lookup `Module::function` to `slango` (SLO-66 and SLO-67), and settled the former assumption SOA-27 of `docs/design/slango.md`. Both backends can link a program from several modules, which the generated kernels of the next step need.
 
@@ -1201,6 +1201,10 @@ On 2026-12-22 in the development container, with Rust 1.100.1, `just check` prin
 `test-vendored` ran 462 tests and then 4 with 12 skipped, and `check-rhi`, `check-vendored`, `check-features`, `check-msrv`, and `check-semver` passed. When this was written, the step had not run on Windows, on D3D12, or on macOS.
 
 The first part of the third code step of M16 exists since 2026-12-23: `CommandEncoder::upload_buffer` of `slang-rhi` uploads bytes into an existing buffer within an encoder (RHI-49 of `docs/design/slang-rhi.md`). It changed no other crate, and it recorded the defect RKB-20 of that design. The rest of the step, the tensor functions of `slango`, does not exist yet.
+
+The design of M17, neural primitives, exists since 2026-12-22, and no code of it does. Section 15.20 of `docs/design/architecture.md` names its sections and rules, and orders its six code steps. Probes in the development container ran the core of the design, and SOA-31 and SOA-33 of `docs/design/slango.md` and TA-37 of `docs/design/tooling.md` stay open. The design answers CQ-13 of `docs/design/slang-compiler.md`, narrows SOQ-16 and raises SOQ-18 of `docs/design/slango.md`, and records the defects KB-10 to KB-13, RKB-18, and RKB-19 and the request REQ-3, none of which is reported upstream.
+
+The design of M18, typed bindings of `slango-macros` for ray tracing pipelines, exists since 2026-12-22, and no code of it does. It consists of Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 of `docs/design/slango-macros.md` with SLM-27 to SLM-34, and Section 15.21 of `docs/design/architecture.md` orders its five code steps. It raises the assumptions SLMA-8 and SLMA-9 of the first design, and a run on a CUDA device refuted the former assumption SOA-19 of `docs/design/slango.md`, whose Section 3.13 states the result.
 
 On 2026-11-17, the advisory database gained RUSTSEC-2026-0543, which reports `chrono` as unmaintained, with no upgrade available. In CI run 44090478850, on a branch that changed no dependency, `check-deny` failed with it in the job "Run every check on Linux", and `check-deny` failed the same way on `main`. The owner decided that day to ignore the advisory in `deny.toml`, and Section 8 of `docs/design/tooling.md` records the reason.
 
