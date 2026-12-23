@@ -1,7 +1,8 @@
 //! A fake of the interfaces `IAccelerationStructure`, `IBuffer`,
-//! `ICommandBuffer`, `ICommandQueue`, `IComputePassEncoder`,
-//! `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, and
-//! `IShaderObject` of slang-rhi for the tests under Miri.
+//! `ICommandBuffer`, `ICommandEncoder`, `ICommandQueue`,
+//! `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`,
+//! `IRenderPipeline`, and `IShaderObject` of slang-rhi for the tests under
+//! Miri.
 //!
 //! Each fake object is a `#[repr(C)]` struct whose first field points to a
 //! static instance of the generated vtable struct of its interface, so a
@@ -21,12 +22,12 @@ use std::slice;
 use slang_compiler_sys::{ISlangUnknown, ISlangUnknownVtbl, SlangResult, SlangUUID};
 use slang_rhi_sys::{
     Binding, DrawArguments, IAccelerationStructure, IAccelerationStructureVtbl, IBuffer,
-    IBufferVtbl, ICommandBuffer, ICommandBufferVtbl, ICommandQueue, ICommandQueueVtbl,
-    IComputePassEncoder, IComputePassEncoderVtbl, IComputePipeline, IPassEncoder, IPassEncoderVtbl,
-    IPipelineVtbl, IRayTracingPassEncoder, IRayTracingPassEncoderVtbl, IRayTracingPipeline,
-    IRenderPassEncoder, IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource,
-    IResourceVtbl, IShaderObject, IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset,
-    SubmitDesc,
+    IBufferVtbl, ICommandBuffer, ICommandBufferVtbl, ICommandEncoder, ICommandEncoderVtbl,
+    ICommandQueue, ICommandQueueVtbl, IComputePassEncoder, IComputePassEncoderVtbl,
+    IComputePipeline, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl, IRayTracingPassEncoder,
+    IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder, IRenderPassEncoderVtbl,
+    IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl, IShaderObject,
+    IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
 };
 
 /// One call that the crate made on a fake object.
@@ -95,6 +96,12 @@ pub(crate) enum Event {
         object: &'static str,
         ray_generation: u32,
         size: [u32; 3],
+    },
+    UploadBuffer {
+        object: &'static str,
+        buffer: &'static str,
+        offset: usize,
+        data: Vec<u8>,
     },
 }
 
@@ -198,6 +205,20 @@ impl Event {
             object,
             ray_generation,
             size,
+        }
+    }
+
+    pub(crate) fn upload_buffer(
+        object: &'static str,
+        buffer: &'static str,
+        offset: usize,
+        data: &[u8],
+    ) -> Self {
+        Self::UploadBuffer {
+            object,
+            buffer,
+            offset,
+            data: data.to_vec(),
         }
     }
 }
@@ -316,6 +337,7 @@ unwinding!(unwinding2, A, B);
 unwinding!(unwinding3, A, B, C);
 unwinding!(unwinding4, A, B, C, D);
 unwinding!(unwinding5, A, B, C, D, E);
+unwinding!(unwinding6, A, B, C, D, E, F);
 
 fn unexpected() -> ! {
     #[expect(
@@ -341,6 +363,21 @@ unsafe extern "system" fn unexpected3<A, B, C, R>(_: A, _: B, _: C) -> R {
 }
 
 unsafe extern "system" fn unexpected4<A, B, C, D, R>(_: A, _: B, _: C, _: D) -> R {
+    unexpected()
+}
+
+unsafe extern "system" fn unexpected5<A, B, C, D, E, R>(_: A, _: B, _: C, _: D, _: E) -> R {
+    unexpected()
+}
+
+unsafe extern "system" fn unexpected6<A, B, C, D, E, F, R>(
+    _: A,
+    _: B,
+    _: C,
+    _: D,
+    _: E,
+    _: F,
+) -> R {
     unexpected()
 }
 
@@ -897,6 +934,136 @@ impl FakeCommandBuffer {
             name,
             (),
         )
+    }
+}
+
+/// The state of a fake command encoder: the buffers that its uploads name,
+/// each with a reference that the encoder owns, as slang-rhi keeps one until
+/// the command buffer has run, and whether an upload fails.
+#[derive(Default)]
+struct EncoderState {
+    held: RefCell<Vec<NonNull<IBuffer>>>,
+    fail_uploads: Cell<bool>,
+}
+
+impl Drop for EncoderState {
+    fn drop(&mut self) {
+        for buffer in self.held.take() {
+            // SAFETY: the encoder owns one reference to each buffer that an
+            // upload named, and releases it once, here.
+            unsafe { IBuffer::release(buffer.as_ptr()) };
+        }
+    }
+}
+
+/// A fake `ICommandEncoder`, which records uploads only.
+pub(crate) struct FakeEncoder;
+
+static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl {
+    base: unknown_vtable::<EncoderState>(),
+    getDesc: unwinding1(unexpected1),
+    beginRenderPass: unwinding2(unexpected2),
+    beginComputePass: unwinding1(unexpected1),
+    beginRayTracingPass: unwinding1(unexpected1),
+    copyBuffer: unwinding6(unexpected6),
+    copyTexture: ptr::null(),
+    copyTextureToBuffer: ptr::null(),
+    copyBufferToTexture: ptr::null(),
+    uploadTextureData: ptr::null(),
+    uploadBufferData: unwinding5(encoder_upload_buffer_data),
+    clearBuffer: ptr::null(),
+    clearTextureFloat: ptr::null(),
+    clearTextureUint: ptr::null(),
+    clearTextureSint: ptr::null(),
+    clearTextureDepthStencil: ptr::null(),
+    resolveQuery: unwinding6(unexpected6),
+    buildAccelerationStructure: ptr::null(),
+    buildMicromap: ptr::null(),
+    copyAccelerationStructure: unwinding4(unexpected4),
+    queryAccelerationStructureProperties: unwinding5(unexpected5),
+    executeClusterOperation: unwinding2(unexpected2),
+    convertCooperativeVectorMatrix: unwinding6(unexpected6),
+    setBufferState: unwinding3(unexpected3),
+    setTextureState: ptr::null(),
+    globalBarrier: unwinding1(unexpected1),
+    aliasResources: unwinding5(unexpected5),
+    pushDebugGroup: unwinding3(unexpected3),
+    popDebugGroup: unwinding1(unexpected1),
+    insertDebugMarker: unwinding3(unexpected3),
+    writeTimestamp: unwinding3(unexpected3),
+    executeCallback: unwinding2(unexpected2),
+    finish: unwinding3(unexpected3),
+    getNativeHandle: unwinding2(unexpected2),
+});
+
+type EncoderObject = FakeObject<EncoderState>;
+
+unsafe extern "system" fn encoder_upload_buffer_data(
+    this: *mut ICommandEncoder,
+    destination: *mut IBuffer,
+    offset: usize,
+    size: usize,
+    data: *const c_void,
+) -> SlangResult {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
+    let object = unsafe { EncoderObject::from_this(this) };
+    if object.state.fail_uploads.get() {
+        object
+            .header
+            .log
+            .push(Event::call(object.header.name, "uploadBufferData"));
+        return SlangResult::SLANG_E_OUT_OF_MEMORY;
+    }
+    let Some(destination) = NonNull::new(destination) else {
+        return SlangResult::SLANG_E_INVALID_ARG;
+    };
+    // SAFETY: the crate passes a live fake buffer, and the reference that this
+    // adds is the one that the encoder holds, as slang-rhi does.
+    unsafe { IBuffer::addRef(destination.as_ptr()) };
+    object.state.held.borrow_mut().push(destination);
+    // SAFETY: the crate passes `size` readable bytes at `data`, as the
+    // contract of `uploadBufferData` requires.
+    let data = unsafe { slice::from_raw_parts(data.cast::<u8>(), size) };
+    // SAFETY: the buffer is a live fake object.
+    let buffer = unsafe { header(destination.as_ptr()) };
+    object.header.log.push(Event::upload_buffer(
+        object.header.name,
+        buffer.name,
+        offset,
+        data,
+    ));
+    SlangResult::SLANG_OK
+}
+
+impl FakeEncoder {
+    /// Creates a fake command encoder with one reference, which the caller
+    /// owns.
+    pub(crate) fn create(log: &Log, name: &'static str) -> NonNull<ICommandEncoder> {
+        FakeObject::create(
+            (&raw const ENCODER_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            EncoderState::default(),
+        )
+    }
+
+    /// Makes every later upload of the fake encoder `raw` fail with
+    /// `SLANG_E_OUT_OF_MEMORY`.
+    pub(crate) fn answer_uploads_with_out_of_memory(raw: NonNull<ICommandEncoder>) {
+        // SAFETY: the test passes a live fake encoder.
+        let object = unsafe { EncoderObject::from_this(raw.as_ptr()) };
+        object.state.fail_uploads.set(true);
+    }
+
+    /// Releases one reference of a fake command encoder.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a live fake command encoder, and the caller owns the reference
+    /// that this releases. Breaking either is undefined behaviour.
+    pub(crate) unsafe fn release_raw(raw: NonNull<ICommandEncoder>) {
+        // SAFETY: the caller guarantees both conditions of `release`.
+        unsafe { ICommandEncoder::release(raw.as_ptr()) };
     }
 }
 

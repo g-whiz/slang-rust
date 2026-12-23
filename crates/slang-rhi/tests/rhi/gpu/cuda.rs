@@ -23,6 +23,7 @@ use crate::common::{
     compiled, cuda_device, float_buffer, link_entry, pipeline_entry, read, run, set_buffer,
     set_floats,
 };
+use crate::gpu::upload;
 
 /// A kernel that scales each value by a field of a constant buffer and adds
 /// a `uniform` parameter of its entry point.
@@ -220,6 +221,29 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
         .read_texture(&texture, &mut out)
         .expect("slang-rhi reads the texture back");
     assert_eq!(out, pixels);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn uploads_into_a_buffer_apply_in_order_on_cuda_and_an_empty_one_is_refused() {
+    let Some((device, messages)) = cuda_device(
+        "gpu::cuda::uploads_into_a_buffer_apply_in_order_on_cuda_and_an_empty_one_is_refused",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        upload::upload_at_an_offset(&device),
+        [1.0, 2.0, 20.0, 30.0, 5.0, 6.0]
+    );
+    assert_eq!(
+        upload::upload_before_a_dispatch(&device),
+        [2.0, 4.0, 6.0, 8.0]
+    );
+    assert_eq!(
+        upload::two_uploads_around_a_dispatch(&device),
+        [4.0, 20.0, 40.0, 16.0]
+    );
+    assert_eq!(upload::upload_after_an_empty_one(&device), [1.0, 7.0]);
     assert_eq!(messages.errors(), []);
 }
 

@@ -271,6 +271,9 @@ pub enum Operation {
     /// The reading of a buffer, by
     /// [`Device::read_buffer`](crate::Device::read_buffer).
     ReadBuffer,
+    /// The upload into a buffer, by
+    /// [`CommandEncoder::upload_buffer`](crate::CommandEncoder::upload_buffer).
+    UploadBuffer,
     /// The lookup of the queue of a device, by
     /// [`Device::queue`](crate::Device::queue).
     GetQueue,
@@ -396,6 +399,7 @@ impl Operation {
             Self::CreateComputePipeline => "create a compute pipeline",
             Self::CreateBuffer => "create a buffer",
             Self::ReadBuffer => "read a buffer",
+            Self::UploadBuffer => "upload into a buffer",
             Self::GetQueue => "get the queue of a device",
             Self::CreateCommandEncoder => "create a command encoder",
             Self::BeginComputePass => "begin a compute pass",

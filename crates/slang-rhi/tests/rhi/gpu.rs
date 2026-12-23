@@ -32,6 +32,8 @@ mod objects;
 mod ray_tracing;
 #[cfg(test)]
 mod render;
+#[cfg(test)]
+mod upload;
 
 #[test]
 fn adapters_lists_an_adapter_and_a_device_opens_on_each() {

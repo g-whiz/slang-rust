@@ -12,7 +12,7 @@ use slang_rhi_sys::{
     IAccelerationStructure, ICommandEncoder, IDevice, IQueryPool, QueryResultState,
 };
 
-use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
+use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region};
 use crate::command::CommandEncoder;
 use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
@@ -1360,26 +1360,6 @@ fn record_compacted_size(target: &QueryTarget, size: u64) {
         let mut state = state.borrow_mut();
         if state.generation == target.generation {
             state.compacted_size = Some(size);
-        }
-    }
-}
-
-/// What the checks read of a buffer.
-#[derive(Clone, Copy, Debug)]
-struct Region {
-    device: NonNull<IDevice>,
-    size: u64,
-    usage: BufferUsage,
-    memory: MemoryType,
-}
-
-impl Region {
-    fn of(buffer: &Buffer) -> Self {
-        Self {
-            device: buffer.device_ptr(),
-            size: buffer.size(),
-            usage: buffer.usage(),
-            memory: buffer.memory(),
         }
     }
 }
