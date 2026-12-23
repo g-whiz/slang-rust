@@ -73,6 +73,18 @@ impl Device {
         self.handle.limits().max_texture_dimension_2d
     }
 
+    /// Returns the largest number of storage buffers that the device binds
+    /// to one kernel.
+    pub(crate) fn max_storage_buffers(&self) -> u32 {
+        self.handle.limits().max_storage_buffers_per_shader_stage
+    }
+
+    /// Returns the size in bytes of the largest storage buffer that the
+    /// device binds.
+    pub(crate) fn max_storage_buffer_size(&self) -> u64 {
+        self.handle.limits().max_storage_buffer_binding_size
+    }
+
     /// Returns the largest number of thread groups of one dispatch along
     /// each axis that the device allows.
     pub(crate) fn max_workgroups(&self) -> [u32; 3] {
@@ -140,16 +152,20 @@ fn request_adapter(
 
 fn request_device(adapter: &::wgpu::Adapter) -> Result<Device> {
     let required_features = adapter.features() & ::wgpu::Features::IMMEDIATES;
+    let offered = adapter.limits();
     let max_immediate_size = if required_features.is_empty() {
         0
     } else {
-        adapter.limits().max_immediate_size
+        offered.max_immediate_size
     };
     let descriptor = ::wgpu::DeviceDescriptor {
         label: Some("slango"),
         required_features,
         required_limits: ::wgpu::Limits {
             max_immediate_size,
+            max_storage_buffers_per_shader_stage: offered.max_storage_buffers_per_shader_stage,
+            max_storage_buffer_binding_size: offered.max_storage_buffer_binding_size,
+            max_buffer_size: offered.max_buffer_size,
             ..::wgpu::Limits::default()
         },
         ..::wgpu::DeviceDescriptor::default()

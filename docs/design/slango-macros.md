@@ -1243,7 +1243,7 @@ The last limit concerns every program that binds a buffer of a generated struct 
 
 These are not determined: the macro in rust-analyzer and in a cross build that links, and the rpath alone on macOS without `DYLD_LIBRARY_PATH` (SLMA-5).
 
-cargo-semver-checks treats the hidden module `__private` of `slango` as outside the public API, and it does not check `slango-macros`, which has no library target (Section 9.3 of `docs/design/tooling.md`).
+cargo-semver-checks treats the hidden module `__private` of `slango` as outside the public API. It checks `slango-macros`, but not the grammar of the input of `shader!` or the shape of the generated code (Section 9.3 of `docs/design/tooling.md`).
 
 ### 14.7. Migration
 

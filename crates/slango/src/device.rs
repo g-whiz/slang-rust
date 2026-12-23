@@ -87,7 +87,11 @@ impl Device {
     /// macOS. It has the immediates feature, through which a kernel receives
     /// the `uniform` parameters of its entry point, the function that a
     /// dispatch runs, whenever the adapter offers that feature, and then with
-    /// the largest size of immediate data that the adapter allows.
+    /// the largest size of immediate data that the adapter allows. It also has
+    /// the limits of the adapter on the size of a buffer, on the size of a
+    /// storage buffer, which is a buffer that a shader reads or writes as an
+    /// array, and on the number of storage buffers of one
+    /// [`Kernel`](crate::Kernel), and the default limits of wgpu otherwise.
     ///
     /// With the feature `rhi`, the device is a device of slang-rhi on Vulkan
     /// on Linux and on Direct3D 12 on Windows, which receives those
@@ -236,14 +240,12 @@ pub enum DeviceType {
     /// compile a ray query for CUDA.
     ///
     /// With the feature `optix`, the device also builds acceleration
-    /// structures and runs ray tracing pipelines through OptiX, whose
-    /// intersection entry points report a hit with `ReportHitOptix` and
-    /// integer attributes. [`Device::build_tlas`] on this device waits on the
-    /// host until the builds of the [`Blas`](crate::Blas) values of its
-    /// instances have run. The [crate documentation of
-    /// slang-rhi](slang_rhi#ray-tracing-on-cuda) states the other differences
-    /// of ray tracing on OptiX, among them that OptiX refuses a payload larger
-    /// than the size that the pipeline states.
+    /// structures and runs ray tracing pipelines through OptiX.
+    /// [`Device::build_tlas`] on this device waits on the host until the
+    /// builds of the [`Blas`](crate::Blas) values of its instances have run.
+    /// The [crate documentation of slang-rhi](slang_rhi#ray-tracing-on-cuda)
+    /// states the other differences of ray tracing on OptiX, among them that
+    /// OptiX refuses a payload larger than the size that the pipeline states.
     ///
     /// A kernel with an entry point named `main` fails on this device through
     /// a defect of slang-rhi, which the crate does not guard against.

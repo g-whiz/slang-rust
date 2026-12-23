@@ -1,8 +1,6 @@
 use crate::__private::{StructElement, StructField, StructFieldType, slang_layout_type};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{
-    ElementType, FieldType, PlainValue, Scalar, Shape, Structure, slang_scalar_name,
-};
+use crate::layout::{ElementType, FieldType, PlainValue, Scalar, Shape, Structure};
 
 const SET: &str = "set a plain value";
 
@@ -59,6 +57,12 @@ mod sealed {
         reason = "the supertrait that seals `Element` is private so that no other crate implements it"
     )]
     pub trait SealedElement {}
+
+    #[expect(
+        unnameable_types,
+        reason = "the supertrait that seals `TensorElement` is private so that no other crate implements it"
+    )]
+    pub trait SealedTensorElement {}
 }
 
 pub(crate) use sealed::ValueType;
@@ -146,6 +150,28 @@ pub trait VertexElement: sealed::SealedVertexElement + Copy + Send + Sync + 'sta
 ///
 /// See the example of [`Buffer::from_slice`](crate::Buffer::from_slice).
 pub trait Element: VertexElement + sealed::SealedElement {}
+
+/// A Rust type that a [`Tensor`](crate::Tensor) holds as its element: `f32`,
+/// `i32`, or `u32`, which stand for the Slang types `float`, `int`, and
+/// `uint`.
+///
+/// This trait is sealed, so code outside this crate cannot implement it. It
+/// is used only as a generic bound, not as a trait object.
+///
+/// # Examples
+///
+/// This example writes a function that is generic over the element of a
+/// tensor. It is compiled but not run:
+///
+/// ```no_run
+/// use slango::{Tensor, TensorElement};
+///
+/// fn first<T: TensorElement>(tensor: &Tensor<T>) -> slango::Result<Option<T>> {
+///     Ok(tensor.read()?.first().copied())
+/// }
+/// # let _ = first::<f32>;
+/// ```
+pub trait TensorElement: Element + sealed::SealedTensorElement {}
 
 impl sealed::SealedValue for bool {
     fn value_type() -> ValueType {
@@ -238,6 +264,10 @@ impl sealed::SealedElement for i32 {}
 
 impl Element for i32 {}
 
+impl sealed::SealedTensorElement for i32 {}
+
+impl TensorElement for i32 {}
+
 impl sealed::SealedVertexElement for u32 {
     const STRIDE: usize = 4;
 
@@ -256,6 +286,10 @@ impl sealed::SealedElement for u32 {}
 
 impl Element for u32 {}
 
+impl sealed::SealedTensorElement for u32 {}
+
+impl TensorElement for u32 {}
+
 impl sealed::SealedVertexElement for f32 {
     const STRIDE: usize = 4;
 
@@ -273,6 +307,10 @@ impl VertexElement for f32 {}
 impl sealed::SealedElement for f32 {}
 
 impl Element for f32 {}
+
+impl sealed::SealedTensorElement for f32 {}
+
+impl TensorElement for f32 {}
 
 impl sealed::SealedVertexElement for [f32; 2] {
     const STRIDE: usize = 8;
@@ -465,7 +503,7 @@ fn read_vector<S: sealed::SealedVertexElement + Copy + Default, const N: usize>(
     Some(vector)
 }
 
-fn scalar_type(scalar: Scalar) -> ValueType {
+pub(crate) fn scalar_type(scalar: Scalar) -> ValueType {
     ValueType::Plain {
         scalar,
         dims: Vec::new(),
@@ -502,7 +540,7 @@ pub(crate) fn check(path: &str, ty: &ValueType, plain: &PlainValue) -> Result<()
     Err(
         Error::new(ErrorKind::InvalidArgument, SET).with_detail(format!(
             "the parameter `{path}` has the Slang type `{}`, and the value has the Rust type `{}`",
-            slang_type_name(plain.scalar, &plain.shape),
+            slang_layout_type(plain.scalar, &plain.shape),
             rust_type_name(ty),
         )),
     )
@@ -586,7 +624,7 @@ pub(crate) fn element_mismatch(ty: &ValueType, element: &ElementType) -> Option<
                 } => rust_scalar == scalar && shape_matches(&shape, dims),
                 ValueType::Structure { .. } => false,
             };
-            (!same).then(|| slang_type_name(*scalar, &shape))
+            (!same).then(|| slang_layout_type(*scalar, &shape))
         }
         ElementType::OtherPlain { name } => Some(name.clone()),
         ElementType::Structure(_) | ElementType::Composite => None,
@@ -782,28 +820,6 @@ fn rust_scalar_name(scalar: Scalar) -> &'static str {
         Scalar::Int32 => "i32",
         Scalar::Uint32 => "u32",
         Scalar::Float32 => "f32",
-    }
-}
-
-/// Returns the Slang name of a type, such as `float3[4]` or `float[2][3]`,
-/// with the lengths of nested arrays from the outermost to the innermost.
-fn slang_type_name(scalar: Scalar, shape: &Shape) -> String {
-    let mut lengths = String::new();
-    let mut shape = shape;
-    while let Shape::Array {
-        length, element, ..
-    } = shape
-    {
-        lengths.push('[');
-        lengths.push_str(&length.to_string());
-        lengths.push(']');
-        shape = element;
-    }
-    let name = slang_scalar_name(scalar);
-    match shape {
-        Shape::Scalar | Shape::Array { .. } => format!("{name}{lengths}"),
-        Shape::Vector { length } => format!("{name}{length}{lengths}"),
-        Shape::Matrix { rows, columns, .. } => format!("{name}{rows}x{columns}{lengths}"),
     }
 }
 

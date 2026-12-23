@@ -18,6 +18,7 @@ use crate::texture::{Texture, TextureFormat};
 
 const CALL: &str = "call a kernel";
 const DRAW: &str = "draw with a render pipeline";
+const CALL_FUNCTION: &str = "call a function";
 const TRACE: &str = "trace rays with a ray tracing pipeline";
 
 /// One call of a [`Kernel`], which collects the arguments of the kernel and
@@ -92,6 +93,30 @@ pub(crate) enum Argument<B, V, S, A> {
     Tlas(BoundTlas<A>),
 }
 
+impl<B, V, S, A> Argument<B, V, S, A> {
+    /// Returns the argument without its handle, for a check.
+    pub(crate) fn facts(&self) -> Argument<(), (), (), ()> {
+        match self {
+            Self::Value(value) => Argument::Value(value.clone()),
+            Self::Buffer(bound) => Argument::Buffer(bound.facts()),
+            Self::Texture(bound) => Argument::Texture(BoundTexture {
+                handle: (),
+                format: bound.format,
+                sampleable: bound.sampleable,
+                on_device: bound.on_device,
+            }),
+            Self::Sampler(bound) => Argument::Sampler(BoundSampler {
+                handle: (),
+                on_device: bound.on_device,
+            }),
+            Self::Tlas(bound) => Argument::Tlas(BoundTlas {
+                handle: (),
+                on_device: bound.on_device,
+            }),
+        }
+    }
+}
+
 /// A buffer bound to a parameter, with the facts that the checks of a call
 /// need.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,9 +126,30 @@ pub(crate) struct Bound<B> {
     /// The Rust type of the elements of the buffer.
     pub(crate) element: ValueType,
     pub(crate) len: usize,
+    /// The size of the whole buffer in bytes.
+    pub(crate) size: u64,
     pub(crate) on_device: bool,
     /// The identity of the buffer, which its clones share.
     pub(crate) identity: usize,
+}
+
+/// The identity of a buffer that does not exist yet, which differs from that
+/// of every buffer, because the identity of a buffer is an address.
+pub(crate) const NEW_BUFFER: usize = 0;
+
+impl<B> Bound<B> {
+    /// Returns the facts of the buffer without its handle, for a check.
+    pub(crate) fn facts(&self) -> Bound<()> {
+        Bound {
+            handle: (),
+            stride: self.stride,
+            element: self.element.clone(),
+            len: self.len,
+            size: self.size,
+            on_device: self.on_device,
+            identity: self.identity,
+        }
+    }
 }
 
 /// A texture bound to a parameter, with the facts that the checks of a call
@@ -418,20 +464,41 @@ impl<'a> Call<'a> {
     /// Returns an [`Error`] of the kinds that [`Call::dispatch`] returns.
     pub fn dispatch_groups(&self, groups: [u32; 3]) -> Result<()> {
         let kernel = self.kernel;
-        let plan = plan(&kernel.layout, &self.arguments)?;
-        check_workgroups(
-            &kernel.layout.name,
-            groups,
-            kernel.device.backend().max_workgroups(),
-        )?;
-        kernel.inner.dispatch(
-            kernel.device.backend(),
-            &kernel.layout,
-            &plan,
+        run(
+            Subject::Kernel(&kernel.layout.name),
+            kernel,
             &self.arguments,
             groups,
         )
     }
+}
+
+/// Checks `arguments` against the parameters of `kernel` and dispatches
+/// `groups` thread groups of it, for `subject`.
+pub(crate) fn run(
+    subject: Subject<'_>,
+    kernel: &Kernel,
+    arguments: &[(&str, CallArgument<'_>)],
+    groups: [u32; 3],
+) -> Result<()> {
+    let plan = plan(subject, &kernel.layout, arguments)?;
+    submit(subject, kernel, &plan, arguments, groups)
+}
+
+/// Dispatches `groups` thread groups of `kernel` for `subject` with
+/// `arguments`, which `plan` planned.
+pub(crate) fn submit(
+    subject: Subject<'_>,
+    kernel: &Kernel,
+    plan: &Plan,
+    arguments: &[(&str, CallArgument<'_>)],
+    groups: [u32; 3],
+) -> Result<()> {
+    let device = kernel.device.backend();
+    check_workgroups(subject, groups, device.max_workgroups())?;
+    kernel
+        .inner
+        .dispatch(device, subject, &kernel.layout, plan, arguments, groups)
 }
 
 /// Records `argument` for `path`, in place of an earlier argument for the
@@ -448,14 +515,23 @@ pub(crate) fn buffer_argument<'a, T: Element>(
     buffer: &'a Buffer<T>,
     device: &Device,
 ) -> CallArgument<'a> {
-    Argument::Buffer(Bound {
+    Argument::Buffer(bound(buffer, device))
+}
+
+/// Returns the facts of `buffer` that a check on `device` reads.
+pub(crate) fn bound<'a, T: Element>(
+    buffer: &'a Buffer<T>,
+    device: &Device,
+) -> Bound<&'a backend::Buffer> {
+    Bound {
         handle: buffer.backend(),
         stride: T::STRIDE,
         element: T::value_type(),
         len: buffer.len(),
+        size: buffer.size(),
         on_device: buffer.is_on(device),
         identity: buffer.identity(),
-    })
+    }
 }
 
 /// Returns the argument that binds `texture`, for a call or draw on
@@ -518,25 +594,29 @@ pub(crate) fn workgroup_counts(elements: [u32; 3], group_size: [u32; 3]) -> Opti
 /// Fails with [`ErrorKind::InvalidArgument`] when the number of thread
 /// groups along an axis exceeds the device's limit along that axis in
 /// `limits`.
-pub(crate) fn check_workgroups(kernel: &str, groups: [u32; 3], limits: [u32; 3]) -> Result<()> {
+pub(crate) fn check_workgroups(
+    subject: Subject<'_>,
+    groups: [u32; 3],
+    limits: [u32; 3],
+) -> Result<()> {
     for ((axis, count), limit) in ["x", "y", "z"].into_iter().zip(groups).zip(limits) {
         if count > limit {
-            return Err(
-                Error::new(ErrorKind::InvalidArgument, CALL).with_detail(format!(
-                    "the dispatch of the kernel `{kernel}` needs {count} thread groups along the {axis} axis, and the device allows {limit}"
-                )),
-            );
+            return Err(subject.invalid(format!(
+                "the dispatch of {subject} needs {count} thread groups along the {axis} axis, and the device allows {limit}"
+            )));
         }
     }
     Ok(())
 }
 
 /// What a check of arguments belongs to, which every error of the check
-/// names: a kernel by its name, a render pipeline by its two entry points, or
-/// a ray tracing pipeline by the ray generation entry point of a trace.
+/// names: a kernel or a function by its name, a render pipeline by its two
+/// entry points, or a ray tracing pipeline by the ray generation entry point of
+/// a trace.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Subject<'s> {
     Kernel(&'s str),
+    Function(&'s str),
     Pipeline { vertex: &'s str, fragment: &'s str },
     RayTracing(&'s str),
 }
@@ -545,6 +625,7 @@ impl Subject<'_> {
     pub(crate) fn operation(self) -> &'static str {
         match self {
             Self::Kernel(_) => CALL,
+            Self::Function(_) => CALL_FUNCTION,
             Self::Pipeline { .. } => DRAW,
             Self::RayTracing(_) => TRACE,
         }
@@ -553,7 +634,7 @@ impl Subject<'_> {
     /// Returns the noun of the request that gives the arguments.
     pub(crate) fn request(self) -> &'static str {
         match self {
-            Self::Kernel(_) => "call",
+            Self::Kernel(_) | Self::Function(_) => "call",
             Self::Pipeline { .. } => "draw",
             Self::RayTracing(_) => "trace",
         }
@@ -564,6 +645,7 @@ impl Subject<'_> {
     fn runner(self) -> &'static str {
         match self {
             Self::Kernel(_) => "a kernel",
+            Self::Function(_) => "a function",
             Self::Pipeline { .. } => "a render pipeline",
             Self::RayTracing(_) => "a ray tracing pipeline",
         }
@@ -579,6 +661,7 @@ impl fmt::Display for Subject<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kernel(name) => write!(f, "the kernel `{name}`"),
+            Self::Function(name) => write!(f, "the function `{name}`"),
             Self::Pipeline { vertex, fragment } => {
                 write!(f, "the render pipeline of `{vertex}` and `{fragment}`")
             }
@@ -607,9 +690,11 @@ impl<P> Clone for Parameters<'_, P> {
 impl<P> Copy for Parameters<'_, P> {}
 
 impl<'l> Parameters<'l, Binding> {
-    fn of_kernel(layout: &'l KernelLayout) -> Self {
+    /// Returns the parameters of the kernel of `layout`, which runs for
+    /// `subject`.
+    fn of_kernel(subject: Subject<'l>, layout: &'l KernelLayout) -> Self {
         Self {
-            subject: Subject::Kernel(&layout.name),
+            subject,
             bindings: &layout.bindings,
             immediates: layout.immediates.as_ref(),
         }
@@ -661,10 +746,11 @@ pub(crate) enum Read<'p> {
 ///
 /// It runs [`check_arguments`] and then [`finish`].
 pub(crate) fn plan<B, V, S, A>(
+    subject: Subject<'_>,
     layout: &KernelLayout,
     arguments: &Arguments<'_, B, V, S, A>,
 ) -> Result<Plan> {
-    let parameters = Parameters::of_kernel(layout);
+    let parameters = Parameters::of_kernel(subject, layout);
     let checked = check_arguments(parameters, arguments)?;
     finish(parameters, arguments, checked, &[])
 }
@@ -1003,7 +1089,7 @@ fn check_on_device(subject: Subject<'_>, path: &str, what: &str, on_device: bool
 
 /// Returns the error of an argument whose kind differs from that of its
 /// parameter, which is `parameter`, such as "a buffer".
-fn mismatch<B, V, S, A>(
+pub(crate) fn mismatch<B, V, S, A>(
     subject: Subject<'_>,
     path: &str,
     parameter: &str,

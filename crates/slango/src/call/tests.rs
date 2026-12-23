@@ -2,8 +2,8 @@ use std::error::Error as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    Argument, Bound, BoundSampler, BoundTexture, BoundTlas, Entry, Plan, Source, check_workgroups,
-    insert, plan, workgroup_counts,
+    Argument, Arguments, Bound, BoundSampler, BoundTexture, BoundTlas, Entry, Plan, Source,
+    Subject, check_workgroups, insert, workgroup_counts,
 };
 use crate::__private::{StructElement, StructField, StructFieldType};
 use crate::error::{ErrorKind, Result};
@@ -13,6 +13,10 @@ use crate::layout::{
 };
 use crate::marshal::{Element, Value, marshal};
 use crate::texture::TextureFormat;
+
+fn plan<B, V, S, A>(layout: &KernelLayout, arguments: &Arguments<'_, B, V, S, A>) -> Result<Plan> {
+    super::plan(Subject::Kernel(&layout.name), layout, arguments)
+}
 
 fn plain(path: &str, offset: u64, size: u64, scalar: Scalar, shape: Shape) -> PlainValue {
     PlainValue {
@@ -136,6 +140,7 @@ fn buffer_with_identity<T: Element>(len: usize, identity: usize) -> Arg {
         stride: T::STRIDE,
         element: T::value_type(),
         len,
+        size: u64::try_from(T::STRIDE * len).expect("the size fits"),
         on_device: true,
         identity,
     })
@@ -556,6 +561,7 @@ fn a_buffer_of_another_device_is_an_invalid_argument() {
         stride: 4,
         element: marshal(&0.0_f32).ty,
         len: 4,
+        size: 16,
         on_device: false,
         identity: fresh_identity(),
     });
@@ -617,12 +623,13 @@ fn workgroup_counts_of_a_group_size_of_zero_are_none() {
 
 #[test]
 fn workgroups_up_to_the_limit_pass() -> Result<()> {
-    check_workgroups("scale", [65_535, 1, 0], [65_535; 3])
+    check_workgroups(Subject::Kernel("scale"), [65_535, 1, 0], [65_535; 3])
 }
 
 #[test]
 fn workgroups_over_the_limit_are_an_invalid_argument() {
-    let error = check_workgroups("scale", [1, 65_536, 1], [65_535; 3]).expect_err("over the limit");
+    let error = check_workgroups(Subject::Kernel("scale"), [1, 65_536, 1], [65_535; 3])
+        .expect_err("over the limit");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(
         error.to_string(),

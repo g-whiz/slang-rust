@@ -184,9 +184,9 @@
 //! The crate wraps the compute path, the path of a draw, and ray tracing with
 //! acceleration structures, ray queries, and ray tracing pipelines only. It
 //! has no surfaces or windows, fences, mapped buffers, copy or clear commands
-//! other than the copy of an acceleration structure, indirect dispatches or
-//! draws, or queries other than that of the compacted size of an
-//! acceleration structure. A program that needs one of them calls the raw
+//! other than the upload into a buffer and the copy of an acceleration
+//! structure, indirect dispatches or draws, or queries other than that of the
+//! compacted size of an acceleration structure. A program that needs one of them calls the raw
 //! bindings of `slang-rhi-sys` under their safety contract. These limits
 //! also apply:
 //!
@@ -256,6 +256,9 @@
 //!   one command buffer that share a scratch buffer, so give each build of a
 //!   command encoder its own scratch buffer. The crate does not refuse a
 //!   shared one.
+//! - On Vulkan, slang-rhi orders no two uploads into one buffer that follow
+//!   each other in one command buffer, so give such uploads ranges that do
+//!   not overlap. The crate does not refuse an overlap.
 //! - Slang reports no size of a ray payload or of hit attributes, and
 //!   slang-rhi reports no limit of the recursion of rays, so the crate checks
 //!   neither the payload and attribute structures of the entry points of a
@@ -329,12 +332,6 @@
 //!   A bottom-level structure on CUDA gets its handle only when its build has
 //!   run on the device, so the call first waits on the host until the queue
 //!   of the device has run every command buffer that it received.
-//! - An intersection entry point reports a hit with `ReportHitOptix`, whose
-//!   attributes are integer scalars, because Slang does not offer
-//!   `ReportHit` for CUDA and `ReportHitOptix` refuses floating-point
-//!   attributes. A program that needs a float attribute stores its bits in
-//!   an integer, with `asuint` and `asfloat`. `ReportHitOptix` works on
-//!   Vulkan and Direct3D 12 as well, so one program serves every device.
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the
 //!   payload size of its [`RayTracingPipelineDesc`], with the kind
 //!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload

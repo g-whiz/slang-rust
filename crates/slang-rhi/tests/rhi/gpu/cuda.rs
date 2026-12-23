@@ -20,9 +20,10 @@ use slang_rhi::{
 mod optix;
 
 use crate::common::{
-    compiled, cuda_device, float_buffer, link_entry, pipeline_entry, read, run, set_buffer,
-    set_floats,
+    assert_empty_dispatches_run_nothing, compiled, cuda_device, float_buffer, link_entry,
+    pipeline_entry, read, run, set_buffer, set_floats,
 };
+use crate::gpu::upload;
 
 /// A kernel that scales each value by a field of a constant buffer and adds
 /// a `uniform` parameter of its entry point.
@@ -77,6 +78,17 @@ fn a_kernel_with_a_constant_buffer_and_an_entry_point_uniform_runs_on_cuda() {
         set_floats(&mut root.entry_point(0)?, "bias", &[0.5])
     });
     assert_eq!(read(&device, &values), [2.5, 4.5, 6.5, 8.5]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_empty_dispatch_runs_nothing_on_cuda_and_the_next_one_runs() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::an_empty_dispatch_runs_nothing_on_cuda_and_the_next_one_runs")
+    else {
+        return;
+    };
+    assert_empty_dispatches_run_nothing(&device);
     assert_eq!(messages.errors(), []);
 }
 
@@ -220,6 +232,17 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
         .read_texture(&texture, &mut out)
         .expect("slang-rhi reads the texture back");
     assert_eq!(out, pixels);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn uploads_into_a_buffer_apply_in_order_on_cuda() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::uploads_into_a_buffer_apply_in_order_on_cuda")
+    else {
+        return;
+    };
+    upload::check_uploads(&device);
     assert_eq!(messages.errors(), []);
 }
 
