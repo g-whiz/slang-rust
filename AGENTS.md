@@ -1252,7 +1252,7 @@ The third code step of M17, done on 2026-12-23 on the branch `feature/m17-rhi-co
 
 On 2026-12-23 in the development container, before the first two steps were merged into the branch, `test-rhi` with `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1`, `SLANG_RUST_REQUIRE_CUDA=1`, and `SLANG_RUST_REQUIRE_RAY_TRACING=1` on the NVIDIA adapter printed "380 tests run: 380 passed, 0 skipped" for the slang-rhi crates. The 9 tests of cooperative vectors gave no message of the Khronos validation layer there, and 8 of them skip on lavapipe.
 
-No hosted runner offers cooperative vectors, so CI can check only the refusals and the unit tests (Section 7.8 of `docs/design/tooling.md`). When this was written, no CI run of the step had finished, and nothing of it had run on Windows.
+No hosted runner offers cooperative vectors, so CI can check only the refusals and the unit tests (Section 7.8 of `docs/design/tooling.md`). In run 51309224216, for the first commit of the step, both Windows jobs passed, with the unit tests and the refusals on WARP. GitHub cancelled the job "Test on macos-latest" of that run.
 
 The design of M18, typed bindings of `slango-macros` for ray tracing pipelines, exists since 2026-12-22, and all five of its code steps are done. It consists of Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 of `docs/design/slango-macros.md` with SLM-27 to SLM-34, and Section 15.21 of `docs/design/architecture.md` orders the steps. The fourth step settled the former assumption SLMA-9 of the first design, and a run on a CUDA device refuted the former assumption SOA-19 of `docs/design/slango.md`, whose Section 3.13 states the result.
 

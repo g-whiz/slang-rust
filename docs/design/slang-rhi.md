@@ -799,7 +799,7 @@ These are not verified:
 - What slang-rhi and a driver do with a buffer larger than the device allows (RHQ-8).
 - Arrays of `ParameterBlock` parameters.
 - Two consecutive uploads of one encoder into overlapping ranges, which no test records (RKB-20).
-- The refusals of cooperative vectors on D3D12, where the crate reports none (RHI-50), and a device with cooperative vectors but without their training.
+- A device with cooperative vectors but without their training.
 - Conversions of `FloatE4M3`, `FloatE5M2`, and integer matrices on a device. The unit tests cover only the checks of these types.
 - The order of a conversion with the dispatches around it, which no test checks (RKB-18).
 - The release of a pipeline on one thread while another thread dispatches, which the test of devices on two threads avoids on every adapter (WKB-1). The test also creates one pipeline on each thread, so it covers the concurrent creation of pipelines only once for each thread.
