@@ -5,6 +5,7 @@
 
 use slango::{Buffer, ErrorKind};
 
+use super::function::assert_functions_are_found_or_refused;
 use crate::common::{
     assert_a_kernel_needs_a_parameter_that_it_does_not_read,
     assert_a_module_with_render_entry_points_loads_its_kernels,
@@ -41,6 +42,14 @@ fn a_module_with_render_entry_points_loads_its_kernels_on_cuda() {
         return;
     };
     assert_a_module_with_render_entry_points_loads_its_kernels(&device, "CUDA");
+}
+
+#[test]
+fn functions_are_found_or_refused_on_cuda() {
+    let Some(device) = cuda_device("gpu::cuda::functions_are_found_or_refused_on_cuda") else {
+        return;
+    };
+    assert_functions_are_found_or_refused(&device);
 }
 
 const ROWS: &str = r#"

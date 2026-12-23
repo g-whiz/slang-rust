@@ -1,8 +1,7 @@
 use std::path::Path;
 
 use slang_compiler::{
-    CompilerOptions, Component, EntryPoint, GlobalSession, MatrixLayout, Session, Target,
-    TargetFormat, Toggle,
+    CompilerOptions, EntryPoint, GlobalSession, MatrixLayout, Session, Target, TargetFormat, Toggle,
 };
 
 use crate::__private::EmbeddedSource;
@@ -96,15 +95,7 @@ pub(super) fn spirv_usage(
         .iter()
         .map(|name| module.entry_point(name).map_err(Error::compile))
         .collect::<Result<Vec<EntryPoint>>>()?;
-    let mut components = vec![Component::Module(&module)];
-    components.extend(entry_points.iter().map(Component::EntryPoint));
-    let program = session
-        .compose(&components)
-        .map_err(Error::compile)?
-        .into_value()
-        .link()
-        .map_err(Error::compile)?
-        .into_value();
+    let program = layout::link_program(&session, &[&module], &entry_points)?;
     let target = session.target_index(0).map_err(Error::compile)?;
     let (_, records) = layout::walk_program(
         &program,

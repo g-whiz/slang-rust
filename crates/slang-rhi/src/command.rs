@@ -1,15 +1,18 @@
 use std::cell::RefCell;
+use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{
-    ICommandBuffer, ICommandEncoder, ICommandQueue, IComputePassEncoder, IComputePipeline, IDevice,
+    IBuffer, ICommandBuffer, ICommandEncoder, ICommandQueue, IComputePassEncoder, IComputePipeline,
+    IDevice,
 };
 
 use crate::acceleration::Recording;
+use crate::buffer::{Buffer, BufferUsage, MemoryType, Region, check_range};
 use crate::device::{Device, within_limit};
-use crate::error::{self, Error, Operation, Result};
+use crate::error::{self, Error, Operation, Result, check_device};
 use crate::guard;
 use crate::owned::Owned;
 use crate::program::ComputePipeline;
@@ -54,8 +57,8 @@ pub struct Queue {
 /// render passes, into a command buffer.
 ///
 /// Get one from [`Queue::encoder`], record with
-/// [`CommandEncoder::compute_pass`] and
-/// [`CommandEncoder::render_pass`], and end the recording with
+/// [`CommandEncoder::compute_pass`], [`CommandEncoder::render_pass`], and
+/// [`CommandEncoder::upload_buffer`], and end the recording with
 /// [`CommandEncoder::finish`]. An encoder holds its [`Device`], so the device
 /// lives at least as long as the encoder.
 ///
@@ -371,6 +374,80 @@ impl CommandEncoder {
         }
     }
 
+    /// Records a copy of `data` into `buffer`, starting `offset` bytes into
+    /// it.
+    ///
+    /// The call copies `data` into memory of slang-rhi, so the program can
+    /// change or free it as soon as the call returns. The buffer changes when
+    /// the queue runs the command buffer. A dispatch that the encoder records
+    /// after the upload reads the new bytes, and a dispatch that it recorded
+    /// before the upload reads the old ones. The section "Platform
+    /// support" states the order of two uploads with no other use of the buffer
+    /// between them. The bytes of the buffer outside the range stay as they
+    /// are.
+    ///
+    /// The buffer needs the use [`BufferUsage::COPY_DESTINATION`] and
+    /// [`MemoryType::DeviceLocal`] memory.
+    ///
+    /// # Examples
+    ///
+    /// This example writes the last two of four `float` values. It needs a GPU
+    /// driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_compiler::GlobalSession;
+    /// use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceOptions};
+    ///
+    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let desc = BufferDesc::new(16, BufferUsage::COPY_DESTINATION | BufferUsage::COPY_SOURCE);
+    /// let buffer = device.create_buffer(&desc, Some(&[0; 16]))?;
+    ///
+    /// let queue = device.queue()?;
+    /// let mut encoder = queue.encoder()?;
+    /// encoder.upload_buffer(&buffer, 8, &[1; 8])?;
+    /// queue.submit([encoder.finish()?])?;
+    /// queue.wait_on_host()?;
+    ///
+    /// let mut output = [0; 16];
+    /// device.read_buffer(&buffer, 0, &mut output)?;
+    /// assert_eq!(output, [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, when the buffer belongs to another
+    /// device, when it does not have the use
+    /// [`BufferUsage::COPY_DESTINATION`] or its memory is not
+    /// [`MemoryType::DeviceLocal`], when `data` is empty, when `offset` or the
+    /// length of `data` is not a multiple of 4, or when the range ends past
+    /// the end of the buffer. Returns the error that slang-rhi reports for the
+    /// upload, such as when it has no memory for the copy of `data`.
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, slang-rhi orders no two uploads into one buffer that follow
+    /// each other with no other use of the buffer between them. When their
+    /// ranges overlap, the bytes of the overlap are undefined. This method does
+    /// not refuse such an upload.
+    pub fn upload_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
+        // SAFETY: the encoder is live while `self` lives and belongs to
+        // `self.device`, no pass of it is open, because every pass ends before
+        // its method returns or unwinds, and `buffer` keeps its native buffer,
+        // which the region describes, alive during the call.
+        unsafe {
+            upload(
+                self.raw.as_non_null(),
+                self.device.as_non_null(),
+                (buffer.as_non_null(), Region::of(buffer)),
+                offset,
+                data,
+            )
+        }
+    }
+
     /// Ends the recording and returns the command buffer that holds the
     /// recorded commands.
     ///
@@ -402,6 +479,82 @@ impl CommandEncoder {
             recording: self.recording.into_inner(),
         })
     }
+}
+
+/// Checks an upload of `len` bytes at `offset` into the buffer of `region`
+/// with an encoder of `device`, and returns the offset as the type of
+/// slang-rhi.
+///
+/// Direct3D 12 allows no copy into `Upload` memory, and slang-rhi records no
+/// barrier for a buffer in `Upload` or `ReadBack` memory, so a later command
+/// would race with the copy.
+fn check_upload(
+    region: &Region,
+    device: NonNull<IDevice>,
+    offset: u64,
+    len: usize,
+) -> Result<usize> {
+    let operation = Operation::UploadBuffer;
+    check_device(region.device, device, "the buffer", operation)?;
+    if !region.usage.contains(BufferUsage::COPY_DESTINATION) {
+        return Err(Error::invalid(
+            operation,
+            "the buffer does not have the use COPY_DESTINATION",
+        ));
+    }
+    if region.memory != MemoryType::DeviceLocal {
+        return Err(Error::invalid(
+            operation,
+            format!(
+                "the buffer is in {:?} memory, and an upload needs DeviceLocal memory",
+                region.memory
+            ),
+        ));
+    }
+    if len == 0 {
+        return Err(Error::invalid(operation, "the data is empty"));
+    }
+    if !offset.is_multiple_of(4) || !len.is_multiple_of(4) {
+        return Err(Error::invalid(
+            operation,
+            format!("the offset {offset} or the length {len} is not a multiple of 4"),
+        ));
+    }
+    check_range(offset, len, region.size, operation)
+}
+
+/// Checks and records an upload of `data` at `offset` into the buffer
+/// `destination`, which `region` describes, with the encoder `encoder` of
+/// `device`.
+///
+/// # Safety
+///
+/// `encoder` points to a live command encoder of `device` that is not
+/// finished and has no open pass. `destination` points to a live buffer with
+/// the device, size, uses, and memory of `region`. Breaking any of these is
+/// undefined behaviour.
+unsafe fn upload(
+    encoder: NonNull<ICommandEncoder>,
+    device: NonNull<IDevice>,
+    (destination, region): (NonNull<IBuffer>, Region),
+    offset: u64,
+    data: &[u8],
+) -> Result<()> {
+    let offset = check_upload(&region, device, offset, data.len())?;
+    let encoder = encoder.as_ptr();
+    let destination = destination.as_ptr();
+    let source = data.as_ptr().cast::<c_void>();
+    let size = data.len();
+    let result = guard::call("ICommandEncoder::uploadBufferData", || {
+        // SAFETY: the caller guarantees that `encoder` and `destination` are
+        // live and that no pass is open. The buffer belongs to the device of
+        // the encoder, and the range lies inside it, by the check above.
+        // `source` points to the `size` readable bytes of `data`, which
+        // slang-rhi copies before it returns, and slang-rhi keeps its own
+        // reference to the buffer until the command buffer completes.
+        unsafe { ICommandEncoder::uploadBufferData(encoder, destination, offset, size, source) }
+    });
+    error::check(Operation::UploadBuffer, result, None)
 }
 
 /// Submits the command buffers `command_buffers` to the queue `queue`, and
@@ -652,12 +805,16 @@ mod tests {
 
     use slang_rhi_sys::IDevice;
 
-    use super::{check_thread_groups, run_pass, run_then_end, submit_owned, submit_recorded};
+    use super::{
+        check_thread_groups, run_pass, run_then_end, submit_owned, submit_recorded, upload,
+    };
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained, StateProbe};
+    use crate::buffer::{BufferUsage, MemoryType, Region};
     use crate::error::{Error, Operation};
     use crate::fake::{
-        Event, FakeAccelerationStructure, FakeCommandBuffer, FakePass, FakeQueue, Log,
+        Event, FakeAccelerationStructure, FakeBuffer, FakeCommandBuffer, FakeEncoder, FakePass,
+        FakeQueue, Log,
     };
     use crate::owned::Owned;
 
@@ -946,6 +1103,162 @@ mod tests {
         );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakePass::release_raw(pass) };
+    }
+
+    /// A buffer of 16 bytes that an encoder of [`device`] can upload into.
+    fn region() -> Region {
+        Region {
+            device: device(),
+            size: 16,
+            usage: BufferUsage::COPY_DESTINATION,
+            memory: MemoryType::DeviceLocal,
+        }
+    }
+
+    #[test]
+    fn an_upload_passes_its_buffer_offset_and_data_to_the_encoder() {
+        let log = Log::new();
+        let encoder = FakeEncoder::create(&log, "encoder");
+        let buffer = FakeBuffer::create(&log, "buffer");
+        for (offset, data) in [
+            (0_u64, &[1_u8; 16][..]),
+            (4, &[1, 2, 3, 4, 5, 6, 7, 8]),
+            (12, &[9; 4]),
+        ] {
+            // SAFETY: the fake encoder and buffer are live, and no pass is
+            // open.
+            unsafe { upload(encoder, device(), (buffer, region()), offset, data) }
+                .expect("the upload is recorded");
+        }
+        assert_eq!(
+            log.events(),
+            [
+                Event::upload_buffer("encoder", "buffer", 0, &[1; 16]),
+                Event::upload_buffer("encoder", "buffer", 4, &[1, 2, 3, 4, 5, 6, 7, 8]),
+                Event::upload_buffer("encoder", "buffer", 12, &[9; 4]),
+            ]
+        );
+        // SAFETY: the test owns the reference of each `create` and releases it
+        // once.
+        unsafe { FakeBuffer::release_raw(buffer) };
+        // SAFETY: as above.
+        unsafe { FakeEncoder::release_raw(encoder) };
+    }
+
+    #[test]
+    fn an_upload_is_refused_before_any_call_with_the_reason() {
+        let log = Log::new();
+        let encoder = FakeEncoder::create(&log, "encoder");
+        let buffer = FakeBuffer::create(&log, "buffer");
+        let other = NonNull::new(std::ptr::without_provenance_mut(16)).expect("non-zero");
+        let valid = region();
+        let cases = [
+            (
+                Region {
+                    device: other,
+                    ..valid
+                },
+                0,
+                4,
+                "the buffer belongs to another device",
+            ),
+            (
+                Region {
+                    usage: BufferUsage::all() - BufferUsage::COPY_DESTINATION,
+                    ..valid
+                },
+                0,
+                4,
+                "the buffer does not have the use COPY_DESTINATION",
+            ),
+            (
+                Region {
+                    memory: MemoryType::Upload,
+                    ..valid
+                },
+                0,
+                4,
+                "the buffer is in Upload memory, and an upload needs DeviceLocal memory",
+            ),
+            (
+                Region {
+                    memory: MemoryType::ReadBack,
+                    ..valid
+                },
+                0,
+                4,
+                "the buffer is in ReadBack memory, and an upload needs DeviceLocal memory",
+            ),
+            (valid, 0, 0, "the data is empty"),
+            (
+                valid,
+                2,
+                4,
+                "the offset 2 or the length 4 is not a multiple of 4",
+            ),
+            (
+                valid,
+                4,
+                6,
+                "the offset 4 or the length 6 is not a multiple of 4",
+            ),
+            (
+                valid,
+                0,
+                20,
+                "20 bytes at the offset 0 do not fit the 16 bytes of the buffer",
+            ),
+            (
+                valid,
+                16,
+                4,
+                "4 bytes at the offset 16 do not fit the 16 bytes of the buffer",
+            ),
+            (
+                valid,
+                u64::MAX - 3,
+                8,
+                "8 bytes at the offset 18446744073709551612 do not fit the 16 bytes of the buffer",
+            ),
+        ];
+        for (region, offset, len, reason) in cases {
+            // SAFETY: the fake encoder and buffer are live, no pass is open,
+            // and each region is refused before the buffer is used.
+            let error =
+                unsafe { upload(encoder, device(), (buffer, region), offset, &vec![0; len]) }
+                    .expect_err(reason);
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{reason}");
+            assert_eq!(error.operation(), Operation::UploadBuffer, "{reason}");
+            assert_eq!(
+                error.to_string(),
+                format!("cannot upload into a buffer: {reason}")
+            );
+        }
+        assert_eq!(log.events(), []);
+        // SAFETY: the test owns the reference of each `create` and releases it
+        // once.
+        unsafe { FakeBuffer::release_raw(buffer) };
+        // SAFETY: as above.
+        unsafe { FakeEncoder::release_raw(encoder) };
+    }
+
+    #[test]
+    fn an_upload_that_slang_rhi_refuses_returns_its_error() {
+        let log = Log::new();
+        let encoder = FakeEncoder::create(&log, "encoder");
+        let buffer = FakeBuffer::create(&log, "buffer");
+        FakeEncoder::answer_uploads_with_out_of_memory(encoder);
+        // SAFETY: the fake encoder and buffer are live, and no pass is open.
+        let error = unsafe { upload(encoder, device(), (buffer, region()), 0, &[0; 4]) }
+            .expect_err("the encoder refuses the upload");
+        assert_eq!(error.kind(), ErrorKind::OutOfMemory);
+        assert_eq!(error.operation(), Operation::UploadBuffer);
+        assert_eq!(log.events(), [Event::call("encoder", "uploadBufferData")]);
+        // SAFETY: the test owns the reference of each `create` and releases it
+        // once.
+        unsafe { FakeBuffer::release_raw(buffer) };
+        // SAFETY: as above.
+        unsafe { FakeEncoder::release_raw(encoder) };
     }
 
     #[test]

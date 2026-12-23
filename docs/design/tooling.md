@@ -429,11 +429,11 @@ TOOL-12. The recipes `test`, `test-gpu`, and `test-hw-gpu` MUST pass when their 
 
 Every nextest command of Section 4.8 of the coding standard therefore passes `--no-tests=warn`, with which an empty run passes and nextest still prints that no test ran. A recipe keeps that option, except in the departures that TOOL-7, TOOL-52, and TOOL-55 permit.
 
-Each `gpu` test of `slango` prints the adapter that it ran on. This override in the `default` profile keeps that output in the log, so that the log of a CI run records the adapter of each runner. It changes no filter:
+Each `gpu` test of the integration-test binary of `slango` prints the adapter that it ran on. This override in the `default` profile keeps that output in the log, so that the log of a CI run records the adapter of each runner. It also covers the modules named `gpu` inside the crate, whose test on a CUDA device prints the line of a skip, and it changes no filter:
 
 ```toml
 [[profile.default.overrides]]
-filter = "package(slango) & test(/^gpu::/)"
+filter = "package(slango) & test(/(^|::)gpu::/)"
 success-output = "final"
 ```
 
@@ -1204,6 +1204,24 @@ A runner without an NVIDIA adapter would fail every test of the CUDA device unde
 The OptiX header `optix.h` is under NVIDIA's SDK licence agreement, which permits the software to run only on the hardware that NVIDIA specifies as supported (Section 3.6 of `docs/design/slang-rhi-sys.md`), and the hosted runners have no NVIDIA hardware. By the owner's decision 4 of 2026-12-08 (Section 15.18 of the architecture design), the job `vendored` still compiles and lints the feature `optix`, because that build compiles against the headers and distributes nothing. `doc-site` passes `cargo doc` no feature of a device type (TOOL-41), so the hosted documentation is built without `optix` and no published build touches the OptiX headers. The crate documentation names the feature in its text, so the site describes it without building it.
 
 The job keeps its timeout of 90 minutes. `check-rhi` builds slang-rhi twice, without and with the features, and the second build of slang-rhi from an empty entry takes about 15 s on Linux (Section 3.6 of `docs/design/slang-rhi-sys.md`), while the Rust crates above it compile once more for the second form. The time of the job on Windows with the features is not measured (TA-36).
+
+### 7.8. Cooperative Vectors and `slang.neural`
+
+The tests of cooperative vectors skip on the hosted runners under ARCH-40 of the architecture design, which states why, and run in the development container:
+
+```sh
+SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 just test-rhi
+```
+
+TOOL-62. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, because every hosted runner would fail. `.config/nextest.toml` MUST gain two overrides of the form of Section 4, so that the log shows the line of every skip and the losses of example 9: one for the module `gpu::fit_function` of the test binary of the examples package, which comes with the second code step of M17, and one for the module `gpu::cooperative_vector` of that of `slang-rhi`, which comes with the third. The help comment of `test-rhi` names the variable.
+
+The override of `slango` already keeps the output of every `gpu` test of that crate.
+
+TOOL-63. From the fifth code step of M17, the commands of `slango` in `check-rhi` and `test-rhi` that TOOL-60 runs with `--features optix,cpu` MUST pass `--features optix,cpu,neural`, and `check-features` MUST leave `neural` out of its second command with the features that TOOL-48 names, because `neural` implies `rhi`. `rhi_device_features` stays as it is, because `slang-rhi` has no feature `neural`.
+
+The change of `check-features` also changes the command in Section 4.8 of the coding standard, as TOOL-7 requires. The build needs no new tool, because the clone of `slang-src` holds the module (SLO-85 of `docs/design/slango.md`). The hosted documentation is built without `neural`, so its site describes the feature in text only.
+
+The tests of `neural` compile the embedded module in each load, 0.7 to 7 s in the probes on a loaded machine (Section 3.15 of that design), so they lengthen `test-rhi` (TA-37).
 
 ## 8. Dependency Policy
 
@@ -2053,7 +2071,7 @@ The gap does not affect the recipes, because each recipe that runs compiled code
 
 Each row is a fact that this document relies on and that has not been checked. A section that relies on one of them cites its identifier. The change that confirms or corrects an assumption states the result in the section that relies on it and removes the row.
 
-An identifier is never reused, so the next assumption takes TA-37.
+An identifier is never reused, so the next assumption takes TA-38.
 
 TA-24, that Cargo accepts `--features slango/rhi` for `slango-macros`, whose dependency on `slango` is a development dependency, is confirmed by a check of a scratch workspace with Cargo 1.99.1, in which `cargo tree -e features` showed the feature enabled. TOOL-53 no longer uses it, because such a build gives one copy of `slango` both backend features.
 
@@ -2094,6 +2112,7 @@ TA-33, that D3D12 loads `d3d10warp.dll` from the directory of the executable bef
 | TA-22 | Cargo prints a refusal of the crates.io API for its rate limit as "the remote server responded with an error (status 429 Too Many Requests):" followed by the detail text of Section 9.7, which holds "try again after `<date>`", so that the pattern `responded with an error \(status 429` of `publish` matches it and the script reads the time. A reviewer read that form in the source of Cargo on its main branch, and read the detail text in the sources of crates.io. The source of the installed Cargo 1.99.1 was not read, and no real refusal was observed through Cargo | TOOL-51 | The first real refusal for the rate limit. If Cargo prints it otherwise, `publish` stops with Cargo's status instead of waiting, and the owner runs it again later |
 | TA-23 | On macOS, `date -u -j -f '%a, %d %b %Y %T GMT'` reads the named time, and `publish` runs on the bash that `/usr/bin/env bash` finds there, which can be bash 3.2. Neither was run, because the development container has only GNU `date` and bash 5.2. When the time cannot be read, `publish` waits the interval of the kind, which is slower but within the limits | TOOL-51 | The first run of `publish` on macOS |
 | TA-36 | The job `vendored` on Windows, with the second build of `check-rhi` and the features of TOOL-60, stays within its timeout of 90 minutes, as it took 16 min 38 s without them | Section 7.7 | The first run of the job on Windows after the code step of M15 that adds the features to the recipes |
+| TA-37 | The job `vendored` stays within its timeout of 90 minutes on Linux and Windows with the tests of the feature `neural` | Section 7.8 | The first CI run of the fifth code step of M17 |
 
 ## 12. Open Questions
 
@@ -2200,6 +2219,7 @@ This table lists every environment variable that the recipes, the hooks, or the 
 | `CLAUDE_PROJECT_DIR` | The hook in `.claude/settings.json` | Set by Claude Code. The hook does not run outside it. |
 | `SLANG_RUST_REQUIRE_RAY_TRACING` | The helpers of the `gpu` tests of ray tracing of `slang-rhi-sys`, `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-38 of the architecture design) | Unset, so a test of ray tracing on a device without its feature skips with one line. With `1`, which the job `vendored` sets for `test-rhi` (TOOL-58), the test fails instead. No recipe sets it. |
 | `SLANG_RUST_REQUIRE_CUDA` | The helpers of the `gpu` tests of the CUDA device of `slang-rhi` and `slango`, which `test-rhi` runs (ARCH-39 of the architecture design) | Unset, so a test of the CUDA device on a machine without a CUDA adapter skips with one line. With `1`, the test fails instead. No recipe and no job sets it (TOOL-61). A developer sets it on a machine with an NVIDIA adapter |
+| `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` | From M17, the helpers of the `gpu` tests of cooperative vectors of `slang-rhi`, `slango`, and the examples package (ARCH-40 of the architecture design) | Unset, so a test on a device without cooperative vectors skips with one line. With `1`, the test fails instead. No recipe and no job sets it (TOOL-62) |
 | `SLANG_RUST_OPTIX_INCLUDE_DIR` | The `gpu` tests of OptiX of `slang-rhi` and `slango` (RHI-48 of `docs/design/slang-rhi.md`) | `test-rhi` sets it to the OptiX headers of the clone in the shared folder when it is unset (TOOL-60). A test of OptiX that finds a CUDA adapter and no value fails with a message that names it |
 | `CARGO_REGISTRY_TOKEN` | Cargo, in `publish` and `yank` | Unset everywhere except on the command line of the owner's one run of `publish` or `yank` (TOOL-46). When it is unset or empty, both recipes refuse to run. It stays set while `publish` waits for the rate limits of crates.io (Section 9.7). |
 | `GITHUB_ACTIONS` | `publish` and `yank` | Set to `true` by GitHub Actions on every runner. When it is set, even to an empty value, both recipes refuse to run, because no workflow publishes (TOOL-22). `release-scripts-self-test` unsets it, so it runs in CI. |
@@ -2416,3 +2436,5 @@ This table lists every labelled requirement of this document with a one-line sum
 | TOOL-59 | 7.6 | A probe on an experiment branch that is never merged establishes the raytracing tier of the built-in and the NuGet WARP before any code of ray tracing reaches `main`, and its result is recorded here. The support of lavapipe rests on Section 3.12 of `docs/design/slango.md` and on TOOL-58. |
 | TOOL-60 | 3.1 | `check-rhi` lints the rhi crates and `slango` without and with the features `optix` and `cpu`, and `test-rhi` tests them with the features and sets the directory of the OptiX headers of the clone for the tests. |
 | TOOL-61 | 7.7 | No job and no recipe sets `SLANG_RUST_REQUIRE_CUDA`, and the log of CI keeps the line of each skipped CUDA test. |
+| TOOL-62 | 7.8 | No job and no recipe sets `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, and two overrides keep the output of the cooperative vector tests of `slang-rhi` and of the tests of example 9. |
+| TOOL-63 | 7.8 | From the fifth code step of M17, `check-rhi` and `test-rhi` build `slango` with `neural` beside `optix` and `cpu`, and `check-features` leaves it out. |

@@ -167,7 +167,10 @@ pub enum ErrorKind {
     /// cannot use, such as two different layouts for one binding of the two
     /// entry points of a render pipeline. At a call or a draw, this kind
     /// also reports a plain value that the layout that Slang reports for it
-    /// cannot hold.
+    /// cannot hold. [`Module::function`](crate::Module::function) returns this
+    /// kind for a function with a parameter or a result of a type that this
+    /// crate cannot carry, or with a parameter that has the name of a global
+    /// parameter.
     ///
     /// With the feature `rhi`, this kind also reports a vertex attribute
     /// without a semantic, and a used resource inside a structure that is
@@ -179,8 +182,8 @@ pub enum ErrorKind {
     /// the feature, or use another adapter. Only a build with the feature
     /// `wgpu` returns this kind.
     MissingFeature,
-    /// An argument was invalid, such as an unknown kernel or entry point
-    /// name, a wrong option of a render pipeline, an argument that does not
+    /// An argument was invalid, such as an unknown kernel, entry point, or
+    /// function name, a wrong option of a render pipeline, an argument that does not
     /// fit the parameters of a call or a draw, a vertex buffer, index
     /// buffer, target, or count that does not fit a draw, a file that cannot
     /// be read as text, a buffer or texture of a size that the device does
@@ -212,6 +215,11 @@ pub enum ErrorKind {
     /// lacks the part of ray tracing that the call needs, which
     /// [`Device::ray_tracing_support`](crate::Device::ray_tracing_support)
     /// reports beforehand.
+    ///
+    /// With the feature `wgpu`,
+    /// [`Module::function`](crate::Module::function) returns this kind for a
+    /// module that the macro `shader!` of the crate `slango-macros` compiled,
+    /// which holds no Slang source.
     Unsupported,
 }
 

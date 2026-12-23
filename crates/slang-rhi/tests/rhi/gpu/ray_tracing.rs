@@ -28,7 +28,7 @@ use slang_rhi::{
 
 use crate::common::{
     Messages, RayTracingFeature, bytes, float_buffer, pipeline, ray_tracing_device, read, run,
-    set_buffer, shader_buffer,
+    set_buffer, shader_buffer, submit,
 };
 
 const TRACE: &str = r#"
@@ -147,16 +147,6 @@ fn scratch(device: &Device, size: u64) -> Buffer {
             None,
         )
         .expect("slang-rhi creates the scratch buffer")
-}
-
-/// Submits the command buffer that `record` records and waits for it.
-fn submit(queue: &Queue, record: impl FnOnce(&mut slang_rhi::CommandEncoder)) {
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-    record(&mut encoder);
-    queue
-        .submit([encoder.finish().expect("the encoder finishes")])
-        .expect("the queue receives the work");
-    queue.wait_on_host().expect("the queue finishes the work");
 }
 
 /// Creates a structure of the kind `kind` for `inputs` with `flags` and

@@ -17,8 +17,10 @@ bitflags::bitflags! {
     /// [`BufferUsage::UNORDERED_ACCESS`], a buffer that a kernel only reads
     /// needs [`BufferUsage::SHADER_RESOURCE`] or
     /// [`BufferUsage::UNORDERED_ACCESS`], and a buffer that
-    /// [`Device::read_buffer`] reads needs [`BufferUsage::COPY_SOURCE`], and
-    /// a buffer that a build of an acceleration structure reads needs
+    /// [`Device::read_buffer`] reads needs [`BufferUsage::COPY_SOURCE`], a
+    /// buffer that
+    /// [`CommandEncoder::upload_buffer`](crate::CommandEncoder::upload_buffer)
+    /// writes needs [`BufferUsage::COPY_DESTINATION`], and a buffer that a build of an acceleration structure reads needs
     /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`]. Initial data needs
     /// no use of its own. A buffer in
     /// [`MemoryType::Upload`] or [`MemoryType::ReadBack`] memory cannot have
@@ -51,7 +53,8 @@ bitflags::bitflags! {
         /// The buffer is the source of a copy, such as that of
         /// [`Device::read_buffer`].
         const COPY_SOURCE = 1 << 6;
-        /// The buffer is the destination of a copy.
+        /// The buffer is the destination of a copy, such as that of
+        /// [`CommandEncoder::upload_buffer`](crate::CommandEncoder::upload_buffer).
         const COPY_DESTINATION = 1 << 7;
         /// A build of an acceleration structure reads the buffer, as the
         /// vertices, indices, or boxes of its geometry. Only a device that
@@ -270,16 +273,21 @@ fn check_initial(len: usize, size: u64) -> Result<()> {
 }
 
 /// Checks that `len` bytes at `offset` lie inside a buffer of `size` bytes,
-/// and returns the offset and the length as the types of slang-rhi.
-fn check_read(offset: u64, len: usize, size: u64) -> Result<(usize, usize)> {
+/// and returns the offset as the type of slang-rhi.
+pub(crate) fn check_range(
+    offset: u64,
+    len: usize,
+    size: u64,
+    operation: Operation,
+) -> Result<usize> {
     let end = u64::try_from(len)
         .ok()
         .and_then(|len| offset.checked_add(len));
     let offset_native = usize::try_from(offset).ok();
     match (end, offset_native) {
-        (Some(end), Some(offset)) if end <= size => Ok((offset, len)),
+        (Some(end), Some(offset)) if end <= size => Ok(offset),
         _ => Err(Error::invalid(
-            Operation::ReadBuffer,
+            operation,
             format!("{len} bytes at the offset {offset} do not fit the {size} bytes of the buffer"),
         )),
     }
@@ -360,6 +368,26 @@ impl Buffer {
 
     pub(crate) fn device_ptr(&self) -> NonNull<IDevice> {
         self.device.as_non_null()
+    }
+}
+
+/// What the checks read of a buffer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Region {
+    pub(crate) device: NonNull<IDevice>,
+    pub(crate) size: u64,
+    pub(crate) usage: BufferUsage,
+    pub(crate) memory: MemoryType,
+}
+
+impl Region {
+    pub(crate) fn of(buffer: &Buffer) -> Self {
+        Self {
+            device: buffer.device_ptr(),
+            size: buffer.size(),
+            usage: buffer.usage(),
+            memory: buffer.memory(),
+        }
     }
 }
 
@@ -466,7 +494,8 @@ impl Device {
             ));
         }
         check_readable(buffer.usage)?;
-        let (offset, size) = check_read(offset, out.len(), buffer.size)?;
+        let size = out.len();
+        let offset = check_range(offset, size, buffer.size, Operation::ReadBuffer)?;
         let device = self.as_ptr();
         let raw = buffer.raw.as_ptr();
         let destination = out.as_mut_ptr().cast::<c_void>();
@@ -486,7 +515,7 @@ impl Device {
 mod tests {
     use super::{
         BufferDesc, BufferUsage, MemoryType, check_build_input, check_desc, check_initial,
-        check_initial_memory, check_read, check_readable,
+        check_initial_memory, check_range, check_readable,
     };
     use crate::error::Operation;
     use crate::{ErrorKind, ShaderOffset};
@@ -592,16 +621,18 @@ mod tests {
     }
 
     #[test]
-    fn check_read_accepts_a_range_inside_the_buffer() {
-        assert_eq!(check_read(0, 16, 16).expect("whole"), (0, 16));
-        assert_eq!(check_read(12, 4, 16).expect("tail"), (12, 4));
-        assert_eq!(check_read(16, 0, 16).expect("empty at the end"), (16, 0));
+    fn check_range_accepts_a_range_inside_the_buffer() {
+        for (offset, len) in [(0, 16), (12, 4), (16, 0)] {
+            let native = check_range(offset, len, 16, Operation::ReadBuffer).expect("inside");
+            assert_eq!(u64::try_from(native).ok(), Some(offset));
+        }
     }
 
     #[test]
-    fn check_read_rejects_a_range_past_the_end_and_one_whose_end_overflows() {
+    fn check_range_rejects_a_range_past_the_end_and_one_whose_end_overflows() {
         for (offset, len, size) in [(13, 4, 16), (0, 17, 16), (u64::MAX, 1, 16), (17, 0, 16)] {
-            let error = check_read(offset, len, size).expect_err("it is refused");
+            let error =
+                check_range(offset, len, size, Operation::ReadBuffer).expect_err("it is refused");
             assert_eq!(
                 error.kind(),
                 ErrorKind::InvalidArgument,

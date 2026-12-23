@@ -82,6 +82,7 @@ macro_rules! position_iterator {
 }
 
 mod binding;
+mod decl;
 mod generic;
 mod kinds;
 mod program;
@@ -93,6 +94,7 @@ pub use binding::{
     BindingRange, BindingRanges, BindingType, DescriptorRange, DescriptorRanges, DescriptorSet,
     DescriptorSets,
 };
+pub use decl::Decl;
 pub use generic::{Generic, TypeParameterConstraints, TypeParameters, ValueParameters};
 pub use kinds::{
     DeclKind, LayoutSize, LayoutUnits, ModifierId, ResourceAccess, ResourceBaseShape,
