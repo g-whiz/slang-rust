@@ -194,7 +194,9 @@ A kernel of a module with a global acceleration structure behaves in these ways 
 | Uses the structure | Runs | `ErrorKind::Unsupported` | `ErrorKind::Unsupported` |
 | Declares it and does not use it | Runs without the structure set | `ErrorKind::Unsupported` | Runs without the structure set |
 
-The other entry points of the same module load and run in every column where the backend offers them. A `Shader::load` that looks up every kernel would therefore fail on CUDA for the whole module, although its ray tracing pipeline works there (run).
+The table holds for a module that loads. On CUDA, the load of a module whose kernel calls `TraceRayInline` directly fails with `ErrorKind::Compile` (Section 3.13 of `docs/design/slango.md`).
+
+The other entry points of a module that loads run in every column where the backend offers them. A `Shader::load` that looks up every kernel would therefore fail on CUDA for the whole module, although its ray tracing pipeline works there (run).
 
 Reflection gives no payload size that the generated code could offer. The sizes in bytes of the same structures are these (run):
 
@@ -553,7 +555,7 @@ These items of the generated code sit inside a helper macro:
 | The kernel struct, the arguments struct, and the method of a kernel that uses an acceleration structure (SLM-29) | Absent | Present |
 | The ray tracing items (Section 7.8) | Absent | Present |
 
-Everything else, which is `Shader`, the other kernel structs and arguments structs, the uniform form of each struct, and the tracking of SLM-11, sits outside both macros, because it is the same on both backends.
+Everything else, which is `Shader`, the kernel structs, arguments structs, and methods of the other kernels, the uniform form of each struct, and the tracking of SLM-11, sits outside both macros, because it is the same on both backends.
 
 SLM-26. For each element structure, the macro MUST emit the element form of Section 7.3 twice, with the std430 layout of the macro's session inside `wgpu_only!` and with the packed layout that `precompile_file` reads from the session with the scalar layout inside `rhi_only!`. Both forms MUST have the same name, the same public fields, and the same `new`. At a dispatch or a draw, the check of the element of SLM-5 MUST compare, for a buffer of a type that implements `StructElement`, the stride and the path, the offset, and the type of each field of `FIELDS` with the structure that the snapshot of the device's load records, and MUST fail with `ErrorKind::InvalidArgument` that names the struct and the first field that differs.
 
@@ -769,7 +771,12 @@ The Slang module of the bindings, compiled when the crate was built, with a type
 The items for its ray tracing pipelines, such as `ray_tracing_pipeline` and `RayTracingDesc`, exist only when `slango` is built with its feature `rhi`.
 ```
 
-For each kernel that uses an acceleration structure, the documentation of `Shader` gets one more paragraph: "The kernel `<name>` uses an acceleration structure, so its method exists only when `slango` is built with its feature `rhi`." A module with ray tracing items and such a kernel gets both kinds of paragraph.
+For each kernel that is a method (SLM-29), the documentation of `Shader` gets one more paragraph, which depends on whether the kernel uses the acceleration structure:
+
+- For a kernel that uses it: "The method `<method>` returns the kernel `<name>`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`."
+- For a kernel that does not: "The method `<method>` returns the kernel `<name>`." The name of the method is a link, because this method exists on both backends.
+
+A module with ray tracing items and such a kernel gets both kinds of paragraph.
 
 The generated items meet these Clippy lints in a crate that enables them, and the section `# Lints` of the crate documentation of `slango-macros` states them:
 
@@ -1046,6 +1053,7 @@ The module `ffi` of its integration-test binary `tests/codegen/` (TEST-10) compi
 - A structure element with padding.
 - A nested structure that two kernels use.
 - A uniform structure beside an element that is also used as a uniform value.
+- A global acceleration structure with one kernel that uses it and one that does not.
 
 Before formatting, the tests replace each path of a file read with `<shaders>/` and the file name, and the encoded snapshot with `b"<encoded snapshot>"`. So the snapshots do not depend on the machine, the checkout, or the SPIR-V of the Slang of the build.
 
@@ -1207,7 +1215,7 @@ CI builds and tests both crates on Linux, Windows, and macOS. On macOS, the CI j
 | A shader with `#include` loads on the backend `rhi` on a machine without the included files | `Compile` at `Shader::load`, with Slang's text | Replace the `#include` with an `import`, or run where the files are (SLM-24) |
 | A program on the backend `wgpu` names a ray tracing item or the method of a kernel that uses an acceleration structure | `E0432` or `E0599` from rustc, which does not name the cause (Section 3.11) | Build `slango` with the feature `rhi` instead of `wgpu` |
 | A buffer of a generated struct on a CUDA device, where the structure has another layout | `InvalidArgument` at the dispatch or the trace (Section 14.6) | Change the structure as Section 14.6 states |
-| The device rejects a kernel with a parameter of an acceleration structure | `Unsupported` from the method of the kernel (SLM-29) | Use a device with ray queries, or trace through the ray tracing pipeline |
+| The device rejects a kernel with a parameter of an acceleration structure | `Unsupported` from the method of the kernel (SLM-29). On CUDA, a kernel that calls `TraceRayInline` directly fails the whole load instead, with `Compile` from `Shader::load` (Section 3.11) | Use a device with ray queries, or trace through the ray tracing pipeline. After `Compile`, first move the kernel to a file of its own |
 | The bindings do not support a ray tracing entry point or a global parameter, or a name conflicts with a ray tracing item | A compile error at the path literal that names it (SLM-28, Sections 7.4 and 7.5) | Change the shader, or load it with `Device::load_module` where that accepts the file (Section 14.7) |
 | The program's dependencies give `slango` both backend features | The compile error of SLO-29 of `docs/design/slango.md` | Ask every crate of the graph for the same backend |
 
