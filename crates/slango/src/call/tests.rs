@@ -135,7 +135,11 @@ fn buffer<T: Element>(len: usize) -> Arg {
 }
 
 fn buffer_with_identity<T: Element>(len: usize, identity: usize) -> Arg {
-    Argument::Buffer(Bound {
+    Argument::Buffer(bound::<T>(len, identity))
+}
+
+fn bound<T: Element>(len: usize, identity: usize) -> Bound<()> {
+    Bound {
         handle: (),
         stride: T::STRIDE,
         element: T::value_type(),
@@ -143,7 +147,7 @@ fn buffer_with_identity<T: Element>(len: usize, identity: usize) -> Arg {
         size: u64::try_from(T::STRIDE * len).expect("the size fits"),
         on_device: true,
         identity,
-    })
+    }
 }
 
 fn complete() -> Vec<(&'static str, Arg)> {
@@ -1173,4 +1177,104 @@ fn an_acceleration_structure_and_another_argument_do_not_take_each_others_parame
             format!("cannot call a kernel: the parameter `{path}` of the kernel `query` {text}")
         );
     }
+}
+
+/// The layout of a kernel with a read-write and a read-only buffer of `uint`
+/// and a read-write buffer of `float`.
+fn accumulating() -> KernelLayout {
+    let mut read_only = storage(
+        "ids",
+        0,
+        1,
+        Usage::Used,
+        4,
+        plain_element(Scalar::Uint32, 1),
+    );
+    if let Resource::StorageBuffer { access, .. } = &mut read_only.resource {
+        *access = Access::ReadOnly;
+    }
+    KernelLayout {
+        name: "accumulate".to_owned(),
+        thread_group_size: [1, 1, 1],
+        bindings: vec![
+            storage(
+                "gradient",
+                0,
+                0,
+                Usage::Used,
+                4,
+                plain_element(Scalar::Uint32, 1),
+            ),
+            read_only,
+            storage(
+                "weights",
+                0,
+                2,
+                Usage::Unused,
+                4,
+                plain_element(Scalar::Float32, 1),
+            ),
+        ],
+        immediates: None,
+        structures: Vec::new(),
+    }
+}
+
+fn gradient(identity: usize) -> Arg {
+    Argument::Gradient(Ok(bound::<f32>(4, identity)))
+}
+
+fn accumulating_rejected(arguments: &[(&str, Arg)]) -> String {
+    let error = plan(&accumulating(), arguments).expect_err("the check fails");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    error.to_string()
+}
+
+#[test]
+fn a_gradient_is_bound_to_a_read_write_buffer_of_uint() {
+    let ids = buffer::<u32>(4);
+    let plan = plan(
+        &accumulating(),
+        &[("ids", ids), ("gradient", gradient(fresh_identity()))],
+    )
+    .expect("the call is complete");
+    let sources: Vec<&Source> = plan.entries.iter().map(|entry| &entry.source).collect();
+    assert_eq!(sources, [&Source::Argument(1), &Source::Argument(0)]);
+}
+
+#[test]
+fn a_gradient_for_another_parameter_is_an_invalid_argument() {
+    for path in ["ids", "weights"] {
+        assert_eq!(
+            accumulating_rejected(&[(path, gradient(1))]),
+            format!(
+                "cannot call a kernel: the parameter `{path}` of the kernel `accumulate` is not an `RWStructuredBuffer<uint>`, which the gradient of a tensor needs"
+            )
+        );
+    }
+    let error = plan(&layout(), &replaced("factor", &gradient(1))).expect_err("the check fails");
+    assert_eq!(
+        error.to_string(),
+        "cannot call a kernel: the parameter `factor` of the kernel `scale` is a plain value, and the call binds the gradient of a tensor to it"
+    );
+}
+
+#[test]
+fn a_gradient_that_no_call_can_bind_is_an_invalid_argument_with_the_reason() {
+    assert_eq!(
+        accumulating_rejected(&[("gradient", Argument::Gradient(Err("has no gradient")))]),
+        "cannot call a kernel: the tensor whose gradient is bound to the parameter `gradient` of the kernel `accumulate` has no gradient"
+    );
+}
+
+#[test]
+fn a_gradient_that_the_kernel_also_only_reads_is_an_invalid_argument() {
+    let message = accumulating_rejected(&[
+        ("gradient", gradient(7)),
+        ("ids", buffer_with_identity::<u32>(4, 7)),
+    ]);
+    assert!(
+        message.contains("read-only parameter `ids` and to the read-write parameter `gradient`"),
+        "{message}"
+    );
 }

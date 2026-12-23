@@ -332,7 +332,7 @@ fn bind(
             .offset_of(last)?
             .ok_or_else(|| Failure::Missing(path.to_owned()))?;
         match argument {
-            Argument::Buffer(bound) => {
+            Argument::Buffer(bound) | Argument::Gradient(Ok(bound)) => {
                 let buffer = bound.handle.rhi_buffer().ok_or_else(|| {
                     Failure::Mismatch(format!(
                         "the buffer bound to the parameter `{path}` holds no buffer of slang-rhi"
@@ -345,7 +345,7 @@ fn bind(
             Argument::Tlas(bound) => {
                 object.set_acceleration_structure(offset, bound.handle.rhi_structure())?;
             }
-            Argument::Value(_) => {}
+            Argument::Value(_) | Argument::Gradient(Err(_)) => {}
         }
         Ok(())
     })

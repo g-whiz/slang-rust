@@ -113,7 +113,7 @@ impl Strided {
                 self.count()
             )));
         }
-        if self.runs().len != count {
+        if !self.is_contiguous() {
             return Err(self.invalid(
                 "does not lie in its buffer in row-major order without gaps, so it cannot take another shape without a copy",
             ));
@@ -179,8 +179,14 @@ impl Strided {
         self.dimensions().any(|(_, stride)| stride == 0)
     }
 
+    /// Returns whether the elements lie in the buffer in row-major order
+    /// without gaps.
+    pub(crate) fn is_contiguous(&self) -> bool {
+        self.runs().len == self.count()
+    }
+
     /// Returns the part of the buffer from the first to the last element.
-    pub(super) fn span(&self) -> Range<usize> {
+    pub(crate) fn span(&self) -> Range<usize> {
         let start = position(self.offset);
         let last: usize = self
             .dimensions()

@@ -128,7 +128,9 @@ fn resource_of<'a>(
     index: usize,
 ) -> Option<::wgpu::BindingResource<'a>> {
     match arguments.get(index) {
-        Some((_, Argument::Buffer(bound))) => Some(bound.handle.wgpu_buffer().as_entire_binding()),
+        Some((_, Argument::Buffer(bound) | Argument::Gradient(Ok(bound)))) => {
+            Some(bound.handle.wgpu_buffer().as_entire_binding())
+        }
         Some((_, Argument::Texture(bound))) => Some(::wgpu::BindingResource::TextureView(
             bound.handle.wgpu_view(),
         )),
@@ -136,7 +138,7 @@ fn resource_of<'a>(
             bound.handle.wgpu_sampler(),
         )),
         Some((_, Argument::Tlas(bound))) => match *bound.handle {},
-        Some((_, Argument::Value(_))) | None => None,
+        Some((_, Argument::Value(_) | Argument::Gradient(Err(_)))) | None => None,
     }
 }
 

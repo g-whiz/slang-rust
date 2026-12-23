@@ -21,6 +21,7 @@ mod shape;
 
 pub(crate) use cache::Cache;
 pub use call::FunctionCall;
+pub(crate) use shape::Grid;
 
 pub(crate) const FIND: &str = "find a function";
 const READ_GENERATED: &str = "read a generated kernel";
