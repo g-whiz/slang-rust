@@ -472,6 +472,14 @@ filter = "package(slang-rhi) & test(/^gpu::cuda::/)"
 success-output = "final"
 ```
 
+A sixth override keeps the output of the tests of cooperative vectors of `slang-rhi`, which sit in the module `gpu::cooperative_vector` of its test binary and print their adapter when they run and the line of ARCH-40 of the architecture design when they skip (TOOL-62):
+
+```toml
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::cooperative_vector::/)"
+success-output = "final"
+```
+
 The first override already keeps the output of the tests of ray tracing of `slango`, which sit in its module `gpu::ray_tracing`, so `slango` needs no override of its own. Each later crate whose tests of ray tracing can skip gets an override of the same form in the change that adds those tests, unless an override of its `gpu` tests already keeps their output.
 
 nextest does not run doctests, so `check-doctest` runs them, as Section 4.8 of the coding standard states.
@@ -1216,7 +1224,7 @@ The tests of cooperative vectors skip on the hosted runners under ARCH-40 of the
 SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 just test-rhi
 ```
 
-TOOL-62. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, because every hosted runner would fail. `.config/nextest.toml` MUST gain two overrides of the form of Section 4, so that the log shows the line of every skip and the losses of example 9: one for the module `gpu::fit_function` of the test binary of the examples package, which comes with the second code step of M17, and one for the module `gpu::cooperative_vector` of that of `slang-rhi`, which comes with the third. The help comment of `test-rhi` names the variable.
+TOOL-62. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, because every hosted runner would fail. `.config/nextest.toml` MUST hold two overrides of the form of Section 4, so that the log shows the line of every skip and the losses of example 9: the one for the module `gpu::cooperative_vector` of the test binary of `slang-rhi`, which Section 4 shows, and one for the module `gpu::fit_function` of that of the examples package, which comes with the second code step of M17. The help comment of `test-rhi` names the variable.
 
 The override of `slango` already keeps the output of every `gpu` test of that crate.
 
@@ -2222,7 +2230,7 @@ This table lists every environment variable that the recipes, the hooks, or the 
 | `CLAUDE_PROJECT_DIR` | The hook in `.claude/settings.json` | Set by Claude Code. The hook does not run outside it. |
 | `SLANG_RUST_REQUIRE_RAY_TRACING` | The helpers of the `gpu` tests of ray tracing of `slang-rhi-sys`, `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-38 of the architecture design) | Unset, so a test of ray tracing on a device without its feature skips with one line. With `1`, which the job `vendored` sets for `test-rhi` (TOOL-58), the test fails instead. No recipe sets it. |
 | `SLANG_RUST_REQUIRE_CUDA` | The helpers of the `gpu` tests of the CUDA device of `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-39 of the architecture design) | Unset, so a test of the CUDA device on a machine without a CUDA adapter skips with one line. With `1`, the test fails instead. No recipe and no job sets it (TOOL-61). A developer sets it on a machine with an NVIDIA adapter |
-| `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` | From M17, the helpers of the `gpu` tests of cooperative vectors of `slang-rhi`, `slango`, and the examples package (ARCH-40 of the architecture design) | Unset, so a test on a device without cooperative vectors skips with one line. With `1`, the test fails instead. No recipe and no job sets it (TOOL-62) |
+| `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` | The helper of the `gpu` tests of cooperative vectors of `slang-rhi`, and from the fourth code step of M17 those of `slango` and the examples package (ARCH-40 of the architecture design) | Unset, so a test on a device without cooperative vectors skips with one line. With `1`, the test fails instead. No recipe and no job sets it (TOOL-62) |
 | `SLANG_RUST_OPTIX_INCLUDE_DIR` | The `gpu` tests of OptiX of `slang-rhi`, `slango`, and the examples package (RHI-48 of `docs/design/slang-rhi.md`) | `test-rhi` sets it to the OptiX headers of the clone in the shared folder when it is unset (TOOL-60). A test of OptiX that finds a CUDA adapter and no value fails with a message that names it |
 | `CARGO_REGISTRY_TOKEN` | Cargo, in `publish` and `yank` | Unset everywhere except on the command line of the owner's one run of `publish` or `yank` (TOOL-46). When it is unset or empty, both recipes refuse to run. It stays set while `publish` waits for the rate limits of crates.io (Section 9.7). |
 | `GITHUB_ACTIONS` | `publish` and `yank` | Set to `true` by GitHub Actions on every runner. When it is set, even to an empty value, both recipes refuse to run, because no workflow publishes (TOOL-22). `release-scripts-self-test` unsets it, so it runs in CI. |
