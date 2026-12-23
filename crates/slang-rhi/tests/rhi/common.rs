@@ -473,13 +473,17 @@ void main(uint3 thread : SV_DispatchThreadID)
 /// Runs the kernel `DOUBLE` with the factor 2 on four values and returns the
 /// result.
 pub(crate) fn double(device: &Device) -> Vec<f32> {
-    let pipeline = pipeline(device, "double", DOUBLE);
+    double_with(device, &pipeline(device, "double", DOUBLE))
+}
+
+/// Runs `pipeline`, a pipeline of the kernel `DOUBLE`, as `double` does.
+pub(crate) fn double_with(device: &Device, pipeline: &ComputePipeline) -> Vec<f32> {
     let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = device.queue().expect("the device has a queue");
     let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
+            let mut root = pass.bind_pipeline(pipeline)?;
             let factor = root
                 .offset_of("factor")?
                 .expect("the kernel declares factor");
