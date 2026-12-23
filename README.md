@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/g-whiz/slang-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/g-whiz/slang-rust/actions/workflows/ci.yml)
 
-slang-rust is a set of Rust crates for the [Slang](https://shader-slang.org) shader language. They compile and reflect Slang shaders, run compute kernels and render pipelines on the graphics processing unit (GPU) through [wgpu](https://wgpu.rs) or through [slang-rhi](https://github.com/shader-slang/slang-rhi), the render hardware interface of Slang, trace rays through slang-rhi, run compute kernels through slang-rhi on CUDA and on the central processing unit (CPU), generate typed Rust bindings to compute kernels while a crate builds, and show what a shader draws in a [Slint](https://slint.dev) user interface.
+slang-rust is a set of Rust crates for the [Slang](https://shader-slang.org) shader language. They compile and reflect Slang shaders, run compute kernels and render pipelines on the graphics processing unit (GPU) through [wgpu](https://wgpu.rs) or through [slang-rhi](https://github.com/shader-slang/slang-rhi), the render hardware interface of Slang, trace rays through slang-rhi, run compute kernels through slang-rhi on CUDA and on the central processing unit (CPU), generate typed Rust bindings to compute kernels and ray tracing pipelines while a crate builds, and show what a shader draws in a [Slint](https://slint.dev) user interface.
 
 ## Status
 
@@ -14,7 +14,7 @@ slang-rust is a set of Rust crates for the [Slang](https://shader-slang.org) sha
 | Crate | Use it to | API documentation |
 | --- | --- | --- |
 | [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md) | Run Slang compute kernels and draw with Slang render pipelines on the GPU through wgpu, or through slang-rhi with the feature `rhi`, with which slango also traces rays and, with further features, runs kernels on CUDA or the CPU. | [slango](https://g-whiz.github.io/slang-rust/slango/) |
-| [slango-macros](https://github.com/g-whiz/slang-rust/blob/main/crates/slango-macros/README.md) | Compile a Slang file while your crate builds and call its compute kernels through typed Rust bindings. | [slango_macros](https://g-whiz.github.io/slang-rust/slango_macros/) |
+| [slango-macros](https://github.com/g-whiz/slang-rust/blob/main/crates/slango-macros/README.md) | Compile a Slang file while your crate builds and use its compute kernels, and with the feature `rhi` of slango its ray tracing pipelines, through typed Rust bindings. | [slango_macros](https://g-whiz.github.io/slang-rust/slango_macros/) |
 | [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md) | Compile Slang shaders and reflect their parameters, with no GPU. | [slang_compiler](https://g-whiz.github.io/slang-rust/slang_compiler/) |
 | [slang-slint](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-slint/README.md) | Show what a render pipeline of slango draws in a Slint user interface, with the default backend of slango. | [slang_slint](https://g-whiz.github.io/slang-rust/slang_slint/) |
 | [slang-rhi](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-rhi/README.md) | Drive slang-rhi itself, with Vulkan on Linux and Direct3D 12 on Windows, or with CUDA or the CPU, where slango with the feature `rhi` is not enough. | [slang_rhi](https://g-whiz.github.io/slang-rust/slang_rhi/) |
@@ -67,7 +67,7 @@ cargo run -p slang-rust-examples --bin windowed-renderer -- examples/shaders/tex
 cargo run -p slang-rust-examples --bin shader-playground -- examples/shaders/playground.slang
 # Run a compute kernel through the typed bindings of slango-macros and check its results.
 cargo run -p slang-rust-examples --bin typed-kernel
-# Render a room by path tracing with the backend rhi of slango, and write path-tracer.png.
+# Render a room by path tracing through the typed bindings of slango-macros with the backend rhi of slango, and write path-tracer.png.
 cargo run -p slang-rust-examples --no-default-features --features rhi,vendored --bin path-tracer
 ```
 
