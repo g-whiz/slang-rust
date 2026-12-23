@@ -88,7 +88,11 @@
 //! exhaustive, so a crate that enables `clippy::exhaustive_structs` or
 //! `clippy::exhaustive_enums` gets these lints where the module that calls
 //! the macro is public. A new entry point then adds a variant to a public
-//! enumeration, which can break a crate that matches on it.
+//! enumeration, which can break a crate that matches on it. The first entry
+//! point of a stage other than ray generation also adds a public field to
+//! `RayTracingDesc`, to `HitGroup`, or to both, and the removal of the last
+//! one removes that field. Either change breaks the struct expressions of that
+//! struct, also in the crates that depend on the calling crate.
 //!
 //! A generated `new` with more than seven arguments carries an `#[expect]`
 //! of `clippy::too_many_arguments`. A crate that raises the Clippy setting
@@ -137,11 +141,20 @@
 //!   pipelines, exist only with the feature `rhi` of `slango`. With the
 //!   feature `wgpu`, a program that names one of them fails to compile with an
 //!   error such as `E0432` or `E0599`, whose text does not name the feature.
-//! - The size of a ray payload or of hit attributes and the depth of
-//!   recursion that a `RayTracingDesc` states are not checked against the
-//!   Slang file, and the order of its hit groups is not checked against the
-//!   offsets of the instances. A size or a depth that is too small, or another
-//!   order, can give a wrong image with no error.
+//! - Three limits that a `RayTracingDesc` states are not checked against the
+//!   Slang file. They are the size of the
+//!   [ray payload](../slango/struct.RayTracingPipelineBuilder.html#method.max_payload_size),
+//!   the data that a ray carries between entry points, the size of the
+//!   [hit attributes](../slango/struct.RayTracingPipelineBuilder.html#method.max_attribute_size),
+//!   the data that describes a hit, and the
+//!   [depth of recursion](../slango/struct.RayTracingPipelineBuilder.html#method.max_recursion).
+//!   The order of the [hit groups](../slango/struct.HitGroup.html), the sets
+//!   of entry points that run where a ray hits a geometry, is not checked
+//!   against the
+//!   [offset](../slango/struct.Instance.html#method.with_hit_group_offset)
+//!   by which each instance, a placed geometry, selects its group. A limit
+//!   that is too small, or another order, can give a wrong image with no
+//!   error.
 //! - On a CUDA device, a file does not load when one of its kernels directly
 //!   calls `TraceRayInline`, the Slang method that traces a ray inside a
 //!   kernel, because Slang refuses the call for that target. `Shader::load`
@@ -279,6 +292,12 @@
 //! - A kernel or a structure has the Rust name of one of these items, such as
 //!   a kernel `miss` beside a miss entry point, which both give `Miss`, or two
 //!   entry points of one stage give one Rust name. Rename one of the two.
+//! - In a file without a kernel, the names of the global parameters and of
+//!   their structures give no usable Rust names. Two global parameters, or
+//!   two fields of one structure, give one name, such as `frameIndex` and
+//!   `frame_index`, two different structures have the same name, or a name is
+//!   reserved, such as a parameter `self` or a structure `Shader`. Rename one
+//!   of the two, or the item with the reserved name.
 //!
 //! A file that the published release accepted still loads with
 //! [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module),
