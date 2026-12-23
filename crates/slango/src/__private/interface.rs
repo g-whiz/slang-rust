@@ -1,15 +1,16 @@
 use std::path::PathBuf;
 
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::Result;
 use crate::layout::{
-    self, Binding, Compilation, CompiledKernel, ElementStructure, KernelLayout, Resource,
+    self, Binding, Compilation, CompiledKernel, CompiledRayTracing, ElementStructure, KernelLayout,
+    PackedStructures, Resource, Usage,
 };
 
 const DESCRIBE: &str = "describe a Slang module";
 
 /// The description of a compiled Slang module that the generator of
-/// `slango-codegen` reads: its kernels, the files that Slang read, and the
-/// modules that it loaded.
+/// `slango-codegen` reads: its kernels, its ray tracing entry points, the
+/// files that Slang read, and the modules that it loaded.
 #[expect(
     clippy::exhaustive_structs,
     reason = "the module has no stability promise, and the tests of the generator build it with a literal"
@@ -26,6 +27,71 @@ pub struct Interface {
     /// another module, in the order in which Slang lists the modules of its
     /// session.
     pub modules: Vec<LoadedModule>,
+    /// The ray tracing entry points of the module and the global parameters
+    /// that they share.
+    pub ray_tracing: RayTracingInterface,
+}
+
+/// The description of the ray tracing entry points of a module, the
+/// functions that the stages of a ray tracing pipeline run.
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the module has no stability promise, and the tests of the generator build it with a literal"
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RayTracingInterface {
+    /// The ray tracing entry points, in the order of the module.
+    pub entry_points: Vec<RayTracingEntryPoint>,
+    /// The global parameters of the module, which every ray tracing entry
+    /// point shares, including the parameters that no entry point uses, in
+    /// the order of their bindings, with the plain values of each uniform
+    /// buffer at the place of the buffer. It is empty for a module without a
+    /// ray generation entry point, which no program can trace.
+    pub parameters: Vec<Parameter>,
+    /// The structures among the plain values of the parameters, in the order
+    /// of the walk of the parameters, an outer structure before the
+    /// structures inside it. It is empty where `parameters` is.
+    pub structures: Vec<UniformStructure>,
+}
+
+/// One ray tracing entry point of a module.
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the module has no stability promise, and the tests of the generator build it with a literal"
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RayTracingEntryPoint {
+    /// The name of the entry point in the Slang source.
+    pub name: String,
+    /// The stage of a ray tracing pipeline that runs the entry point.
+    pub stage: RayTracingStage,
+}
+
+/// The stage of a [`RayTracingEntryPoint`].
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the module has no stability promise, and the generator matches every variant"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RayTracingStage {
+    /// The stage of `[shader("raygeneration")]`, which a trace starts and
+    /// which casts rays.
+    RayGeneration,
+    /// The stage of `[shader("miss")]`, which runs for a ray that hits
+    /// nothing.
+    Miss,
+    /// The stage of `[shader("closesthit")]`, which runs for the hit nearest
+    /// to the origin of a ray.
+    ClosestHit,
+    /// The stage of `[shader("anyhit")]`, which accepts or ignores each hit
+    /// that a ray may have.
+    AnyHit,
+    /// The stage of `[shader("intersection")]`, which finds where a ray hits
+    /// the geometry inside a box.
+    Intersection,
+    /// The stage of `[shader("callable")]`, which another entry point calls
+    /// by its index.
+    Callable,
 }
 
 /// A module that Slang loaded to compile a module: the module itself or one
@@ -69,22 +135,24 @@ pub struct KernelInterface {
     pub structures: Vec<UniformStructure>,
 }
 
-/// One parameter of a kernel that a call sets or binds by its path.
+/// One parameter of a kernel, or of the ray tracing entry points of a module,
+/// that a call or a trace sets or binds by its path.
 #[expect(
     clippy::exhaustive_structs,
     reason = "the module has no stability promise, and the tests of the generator build it with a literal"
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parameter {
-    /// The path by which a call sets or binds the parameter, such as `scale`,
-    /// `params.offset`, or `data`.
+    /// The path by which a call or a trace sets or binds the parameter, such
+    /// as `scale`, `params.offset`, or `data`.
     pub path: String,
     /// What the parameter is, with its type.
     pub kind: ParameterKind,
 }
 
-/// What a parameter of a kernel is, and so which method of
-/// [`Call`](crate::Call) gives it.
+/// What a parameter is, and so which method of [`Call`](crate::Call) gives it
+/// to a kernel, and which method of the same name of
+/// [`Trace`](crate::Trace) gives it to the ray tracing entry points.
 #[expect(
     clippy::exhaustive_enums,
     reason = "the module has no stability promise, and the generator matches every variant"
@@ -113,6 +181,14 @@ pub enum ParameterKind {
     /// A `SamplerState`, which [`Call::sampler`](crate::Call::sampler)
     /// binds.
     Sampler,
+    /// A `RaytracingAccelerationStructure`, which
+    /// [`Call::tlas`](crate::Call::tlas) binds.
+    AccelerationStructure {
+        /// Whether the compiled code of the kernel uses the structure. It is
+        /// always `true` for a parameter of the ray tracing entry points,
+        /// whose code is not compiled for the description.
+        used: bool,
+    },
 }
 
 /// The type of a plain value: a scalar, a vector, a matrix, or an array of
@@ -309,11 +385,12 @@ pub enum FieldType {
     },
 }
 
-/// A Slang structure among the plain values of a kernel, such as the type of
-/// `uniform Params params;`, whose fields are the parameters under its path.
+/// A Slang structure among the plain values of a kernel or of the ray tracing
+/// entry points, such as the type of `uniform Params params;`, whose fields
+/// are the parameters under its path.
 ///
 /// The element of a constant buffer is not such a structure: its fields are
-/// the parameters of the kernel, with the name of the buffer as the first
+/// parameters themselves, with the name of the buffer as the first
 /// part of their paths.
 #[expect(
     clippy::exhaustive_structs,
@@ -327,17 +404,14 @@ pub struct UniformStructure {
     pub name: String,
 }
 
-/// Returns the description of the kernels of a compilation, of the files
-/// that Slang read for it, and of the modules that it loaded, with the packed
-/// structure of each structured buffer of each kernel by its name.
+/// Returns the description of the kernels and of the ray tracing entry points
+/// of a compilation, of the files that Slang read for it, and of the modules
+/// that it loaded, with the packed structure of each structured buffer.
 ///
-/// It fails with [`ErrorKind::UnsupportedParameter`] for a kernel with a
-/// parameter of an acceleration structure, which the generated bindings do
-/// not set.
-pub(super) fn describe(
-    compilation: &Compilation,
-    packed: &[(String, Vec<ElementStructure>)],
-) -> Result<Interface> {
+/// It fails for a module with a ray generation entry point when the walk
+/// refused one of its ray tracing entry points, with the kind and the text of
+/// that rejection.
+pub(super) fn describe(compilation: &Compilation, packed: &PackedStructures) -> Result<Interface> {
     Ok(Interface {
         kernels: compilation
             .compiled
@@ -345,12 +419,13 @@ pub(super) fn describe(
             .iter()
             .map(|compiled| {
                 let structures = packed
+                    .kernels
                     .iter()
                     .find(|(name, _)| *name == compiled.layout.name)
                     .map_or(&[][..], |(_, structures)| structures.as_slice());
                 kernel(compiled, structures)
             })
-            .collect::<Result<_>>()?,
+            .collect(),
         dependencies: compilation.dependencies.iter().map(PathBuf::from).collect(),
         modules: compilation
             .modules
@@ -361,10 +436,63 @@ pub(super) fn describe(
                 files: module.files.iter().map(PathBuf::from).collect(),
             })
             .collect(),
+        ray_tracing: ray_tracing(&compilation.ray_tracing, &packed.ray_tracing)?,
     })
 }
 
-fn kernel(kernel: &CompiledKernel, packed: &[ElementStructure]) -> Result<KernelInterface> {
+/// Returns the description of the ray tracing entry points of `records`,
+/// whose walks took every binding as used, so that each of them holds the
+/// same global parameters.
+fn ray_tracing(
+    records: &[CompiledRayTracing],
+    packed: &[ElementStructure],
+) -> Result<RayTracingInterface> {
+    let entry_points: Vec<RayTracingEntryPoint> = records
+        .iter()
+        .map(|record| RayTracingEntryPoint {
+            name: record.name.clone(),
+            stage: ray_tracing_stage(record.stage),
+        })
+        .collect();
+    let mut parameters = Vec::new();
+    let mut structures = Vec::new();
+    if entry_points
+        .iter()
+        .any(|entry_point| entry_point.stage == RayTracingStage::RayGeneration)
+    {
+        let layouts = records
+            .iter()
+            .map(|record| {
+                record
+                    .usable
+                    .as_ref()
+                    .map_err(|rejection| rejection.error(DESCRIBE))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if let Some(layout) = layouts.first() {
+            parameters.extend(layout.bindings.iter().flat_map(|at| binding(at, packed)));
+            structures = uniform_structures(&layout.structures);
+        }
+    }
+    Ok(RayTracingInterface {
+        entry_points,
+        parameters,
+        structures,
+    })
+}
+
+fn ray_tracing_stage(stage: layout::RayTracingStage) -> RayTracingStage {
+    match stage {
+        layout::RayTracingStage::RayGeneration => RayTracingStage::RayGeneration,
+        layout::RayTracingStage::Miss => RayTracingStage::Miss,
+        layout::RayTracingStage::ClosestHit => RayTracingStage::ClosestHit,
+        layout::RayTracingStage::AnyHit => RayTracingStage::AnyHit,
+        layout::RayTracingStage::Intersection => RayTracingStage::Intersection,
+        layout::RayTracingStage::Callable => RayTracingStage::Callable,
+    }
+}
+
+fn kernel(kernel: &CompiledKernel, packed: &[ElementStructure]) -> KernelInterface {
     let KernelLayout {
         name,
         thread_group_size,
@@ -372,36 +500,36 @@ fn kernel(kernel: &CompiledKernel, packed: &[ElementStructure]) -> Result<Kernel
         immediates,
         structures,
     } = &kernel.layout;
-    let mut parameters: Vec<Parameter> = Vec::new();
-    for at in bindings {
-        parameters.extend(binding(at, packed, name)?);
-    }
+    let mut parameters: Vec<Parameter> =
+        bindings.iter().flat_map(|at| binding(at, packed)).collect();
     parameters.extend(immediates.iter().flat_map(values));
-    Ok(KernelInterface {
+    KernelInterface {
         name: name.clone(),
         thread_group_size: *thread_group_size,
         parameters,
-        structures: structures
-            .iter()
-            .map(|structure| UniformStructure {
-                path: structure.path.clone(),
-                name: structure.name.clone(),
-            })
-            .collect(),
-    })
+        structures: uniform_structures(structures),
+    }
 }
 
-/// Returns the parameters that a binding of the kernel `kernel` gives, and
-/// fails for an acceleration structure, which the generated bindings do not
-/// set.
-fn binding(binding: &Binding, packed: &[ElementStructure], kernel: &str) -> Result<Vec<Parameter>> {
+fn uniform_structures(structures: &[layout::UniformStructure]) -> Vec<UniformStructure> {
+    structures
+        .iter()
+        .map(|structure| UniformStructure {
+            path: structure.path.clone(),
+            name: structure.name.clone(),
+        })
+        .collect()
+}
+
+/// Returns the parameters that a binding gives.
+fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
     let parameter = |kind| {
         vec![Parameter {
             path: binding.path.clone(),
             kind,
         }]
     };
-    Ok(match &binding.resource {
+    match &binding.resource {
         Resource::StorageBuffer {
             access, element, ..
         } => parameter(ParameterKind::Buffer {
@@ -418,14 +546,13 @@ fn binding(binding: &Binding, packed: &[ElementStructure], kernel: &str) -> Resu
         Resource::UniformBuffer(block) => values(block),
         Resource::SampledTexture => parameter(ParameterKind::Texture),
         Resource::Sampler => parameter(ParameterKind::Sampler),
-        Resource::AccelerationStructure => {
-            return Err(Error::new(ErrorKind::UnsupportedParameter, DESCRIBE)
-                .with_detail(format!(
-                    "the parameter `{}` of the kernel `{kernel}` is an acceleration structure, which the generated bindings do not support, so load the module with `Device::load_module` and bind the structure with `Call::tlas`",
-                    binding.path
-                )));
-        }
-    })
+        Resource::AccelerationStructure => parameter(ParameterKind::AccelerationStructure {
+            used: match binding.usage {
+                Usage::Used => true,
+                Usage::Unused => false,
+            },
+        }),
+    }
 }
 
 fn values(block: &layout::UniformBlock) -> Vec<Parameter> {

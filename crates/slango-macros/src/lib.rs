@@ -120,6 +120,19 @@
 //!   program runs, and fails with the error kind `Compile` of `slango` where
 //!   that file does not exist. A module that `import` names is embedded and
 //!   has no such limit.
+//! - On a CUDA device, a structure in a structured buffer can have another
+//!   layout than its generated struct, because the device aligns some vectors
+//!   more strictly. A buffer of such a struct then fails to bind with the
+//!   error kind `InvalidArgument` of `slango`, so the kernel reads no wrong
+//!   data. Either declare the components of the vectors as separate scalars,
+//!   or place each vector of two 32-bit components at a multiple of 8 bytes
+//!   and each vector of four at a multiple of 16 bytes, and keep the size of
+//!   the structure a multiple of the largest of these.
+//! - The macro refuses a file with a ray generation entry point that also
+//!   holds a global buffer of the shader record or a global push-constant
+//!   buffer, even when no ray tracing entry point uses the buffer and
+//!   although a CUDA device can load the file with
+//!   [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module).
 //!
 //! # Features
 //!
@@ -200,6 +213,26 @@
 //! rpath alone may not suffice there. On Windows, a library has no rpath, so
 //! `$VULKAN_SDK\Bin`, which holds `slang-compiler.dll`, has to be on `PATH`
 //! when the compiler runs.
+//!
+//! # Changes from 0.2.0-alpha.1
+//!
+//! A Slang file with a ray generation entry point, a function marked
+//! `[shader("raygeneration")]`, can fail to compile although the published
+//! release `0.2.0-alpha.1` of this crate accepted it. The macro reports an
+//! error when `slango` does not support one of the ray tracing entry points
+//! of the file, for one of these reasons:
+//!
+//! - A ray tracing entry point has a `uniform` parameter of its own. Declare
+//!   it as a global parameter.
+//! - The file has a global buffer of the shader record, which `slango` does
+//!   not support.
+//! - The file has a global push-constant buffer, even when only its kernels
+//!   use it. Move the ray tracing entry points to a file of their own.
+//! - The file has a global parameter of a type that `slango` does not
+//!   support, even when no ray tracing entry point uses it.
+//!
+//! Such a file still loads with
+//! [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module).
 
 use proc_macro::TokenStream;
 use syn::LitStr;
@@ -317,7 +350,10 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// - Input other than one string literal.
 /// - A Slang file that cannot be read or compiled.
 /// - A parameter for which the macro has no Rust type, such as a structured
-///   buffer of `float3` or a 64-bit scalar.
+///   buffer of `float3`, a 64-bit scalar, or an acceleration structure.
+/// - In a file with a ray generation entry point, a ray tracing entry point
+///   or a global parameter that `slango` does not support, as the
+///   [changes from the last release](crate#changes-from-020-alpha1) list.
 /// - A field of a structure in a structured buffer that a Rust struct cannot
 ///   lay out as Slang does, such as a `bool`, a matrix, or a `float3[2]`.
 /// - Two Slang names that give the same Rust name, such as two different

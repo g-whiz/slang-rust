@@ -1,15 +1,17 @@
+use std::error::Error as StdError;
 use std::path::PathBuf;
 
 use super::interface::describe;
 use super::{
     Access, ElementType, Field, FieldType, Interface, KernelInterface, LoadedModule, Parameter,
-    ParameterKind, Scalar, Shape, StructElement, StructField, StructFieldType, Structure,
-    UniformStructure, ValueType, slang_value_type,
+    ParameterKind, RayTracingInterface, Scalar, Shape, StructElement, StructField, StructFieldType,
+    Structure, UniformStructure, ValueType, slang_value_type,
 };
 use crate::draw::element_type;
 use crate::error::ErrorKind;
 use crate::layout::{
-    self, Compilation, Compiled, CompiledKernel, KernelLayout, SessionModule, Usage,
+    self, Compilation, Compiled, CompiledKernel, KernelLayout, PackedStructures, SessionModule,
+    Usage,
 };
 use crate::marshal::{self, ValueType as RustType};
 
@@ -572,6 +574,7 @@ fn compilation() -> Compilation {
                 }),
             }],
         },
+        ray_tracing: Vec::new(),
         dependencies: vec![
             "/tmp/shaders/particles.slang".to_owned(),
             "/tmp/shaders/common.slang".to_owned(),
@@ -603,10 +606,10 @@ fn session_modules() -> Vec<SessionModule> {
 /// The packed layout of the structure `Particle` of [`compilation`] for the
 /// kernel `advance`, and a structure for a kernel and a path that the
 /// compilation lacks.
-fn packed() -> Vec<(String, Vec<layout::ElementStructure>)> {
+fn packed() -> PackedStructures {
     let mut packed = particle();
     packed.size = 14;
-    vec![
+    let kernels = vec![
         (
             "advance".to_owned(),
             vec![
@@ -618,7 +621,11 @@ fn packed() -> Vec<(String, Vec<layout::ElementStructure>)> {
             "other".to_owned(),
             vec![("particles".to_owned(), particle())],
         ),
-    ]
+    ];
+    PackedStructures {
+        kernels,
+        ray_tracing: Vec::new(),
+    }
 }
 
 fn parameter(path: &str, kind: ParameterKind) -> Parameter {
@@ -742,6 +749,11 @@ fn the_description_of_a_compilation_lists_each_parameter_of_each_kernel_with_its
                 files: module.files.into_iter().map(PathBuf::from).collect(),
             })
             .collect(),
+        ray_tracing: RayTracingInterface {
+            entry_points: Vec::new(),
+            parameters: Vec::new(),
+            structures: Vec::new(),
+        },
     };
     assert_eq!(
         describe(&compilation(), &packed()).expect("the description"),
@@ -770,7 +782,7 @@ fn every_scalar_type_keeps_its_meaning_in_the_description() {
             )];
             kernel.layout.immediates = None;
         }
-        let parameters = describe(&compilation, &[])
+        let parameters = describe(&compilation, &packed())
             .expect("the description")
             .kernels
             .into_iter()
@@ -794,18 +806,25 @@ fn every_scalar_type_keeps_its_meaning_in_the_description() {
 }
 
 #[test]
-fn a_kernel_with_an_acceleration_structure_has_no_description() {
+fn a_rejection_with_a_source_keeps_its_kind_its_text_and_its_source_in_the_error() {
     let mut compilation = compilation();
-    if let Some(kernel) = compilation.compiled.kernels.first_mut() {
-        kernel
-            .layout
-            .bindings
-            .push(resource("scene", layout::Resource::AccelerationStructure));
-    }
-    let error = describe(&compilation, &packed()).expect_err("the kernel has no description");
-    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
+    compilation.ray_tracing = vec![layout::CompiledRayTracing {
+        name: "castRays".to_owned(),
+        stage: layout::RayTracingStage::RayGeneration,
+        usable: Err(layout::Rejection {
+            kind: ErrorKind::Compile,
+            detail: "Slang failed on the ray generation entry point `castRays`".to_owned(),
+            source: Some("Slang reports error 30019".to_owned()),
+        }),
+    }];
+    let error = describe(&compilation, &packed()).expect_err("the entry point is a rejection");
+    assert_eq!(error.kind(), ErrorKind::Compile);
     assert_eq!(
         error.to_string(),
-        "cannot describe a Slang module: the parameter `scene` of the kernel `advance` is an acceleration structure, which the generated bindings do not support, so load the module with `Device::load_module` and bind the structure with `Call::tlas`"
+        "cannot describe a Slang module: Slang failed on the ray generation entry point `castRays`"
+    );
+    assert_eq!(
+        StdError::source(&error).map(ToString::to_string).as_deref(),
+        Some("Slang reports error 30019")
     );
 }

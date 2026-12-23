@@ -182,7 +182,7 @@ impl Module {
                 }
                 record
             },
-            has_ray_tracing(device_type).then_some(&mut walked),
+            has_ray_tracing(device_type).then_some((usage_source(device_type), &mut walked)),
         )?;
         if device.info().device_type() == slang_rhi::DeviceType::D3d12 {
             varying::use_spirv_usage(device.global_session(), "__D3D12__", load, &mut records);

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use slango::__private::{
     Access, ElementType, Interface, KernelInterface, LoadedModule, Parameter, ParameterKind,
-    Precompiled, Scalar, Shape, ValueType,
+    Precompiled, RayTracingInterface, Scalar, Shape, ValueType,
 };
 
 use crate::{ErrorKind, generate_precompiled};
@@ -49,6 +49,11 @@ fn precompiled(kernels: Vec<KernelInterface>) -> Precompiled {
                 path: PathBuf::from("/tmp/shaders/saxpy.slang"),
                 files: vec![PathBuf::from("/tmp/shaders/saxpy.slang")],
             }],
+            ray_tracing: RayTracingInterface {
+                entry_points: Vec::new(),
+                parameters: Vec::new(),
+                structures: Vec::new(),
+            },
         },
         encoded: vec![1, 2, 3],
     }
@@ -520,6 +525,25 @@ fn a_buffer_without_a_built_in_element_type_is_unsupported() {
                 format!(
                     "cannot generate the bindings: the parameter `data` of the kernel `main` is not supported, because {reason}"
                 )
+            )
+        );
+    }
+}
+
+#[test]
+fn a_parameter_of_an_acceleration_structure_is_unsupported() {
+    for used in [true, false] {
+        assert_eq!(
+            error(&precompiled(vec![kernel(
+                "main",
+                vec![parameter(
+                    "scene",
+                    ParameterKind::AccelerationStructure { used }
+                )],
+            )])),
+            (
+                ErrorKind::Unsupported,
+                "cannot generate the bindings: the parameter `scene` of the kernel `main` is not supported, because it is an acceleration structure, which the generated bindings do not bind, so load the module with `slango::Device::load_module` and bind the structure with `slango::Call::tlas`".to_owned()
             )
         );
     }

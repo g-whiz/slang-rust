@@ -534,7 +534,7 @@ fn an_entry_point_of_a_ray_tracing_stage_records_its_global_bindings_and_skips_w
         UsageSource::Metadata,
         |_, layout, _| Ok(layout),
         |_, _, _| (),
-        Some(&mut walked),
+        Some((UsageSource::Metadata, &mut walked)),
     )
     .expect("the walk");
     assert!(kernels.is_empty() && records.is_empty());
@@ -568,7 +568,7 @@ fn rejection_of_ray_generation(source: &str) -> (ErrorKind, String) {
         UsageSource::Metadata,
         |_, layout, _| Ok(layout),
         |_, _, _| (),
-        Some(&mut walked),
+        Some((UsageSource::Metadata, &mut walked)),
     )
     .expect("the walk");
     let [(_, record, places)] = walked.as_slice() else {
@@ -662,7 +662,7 @@ void shade(inout Payload payload, in BuiltInTriangleIntersectionAttributes attri
         UsageSource::Metadata,
         |_, layout, _| Ok(layout),
         |_, _, _| (),
-        Some(&mut walked),
+        Some((UsageSource::Metadata, &mut walked)),
     )
     .expect("the walk");
     let keys: Vec<String> = walked

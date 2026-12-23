@@ -42,6 +42,7 @@ fn record(name: &str, stage: RayTracingStage) -> CompiledRayTracing {
         stage,
         usable: Ok(RayTracingLayout {
             bindings: Vec::new(),
+            structures: Vec::new(),
         }),
     }
 }
