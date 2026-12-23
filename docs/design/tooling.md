@@ -480,7 +480,7 @@ filter = "package(slang-rhi) & test(/^gpu::cuda::/)"
 success-output = "final"
 ```
 
-A sixth override keeps the output of the tests of cooperative vectors of `slang-rhi`, which sit in the module `gpu::cooperative_vector` of its test binary and print their adapter when they run and the line of ARCH-40 of the architecture design when they skip (TOOL-62):
+A seventh override keeps the output of the tests of cooperative vectors of `slang-rhi`, which sit in the module `gpu::cooperative_vector` of its test binary and print their adapter when they run and the line of ARCH-40 of the architecture design when they skip (TOOL-62):
 
 ```toml
 [[profile.default.overrides]]

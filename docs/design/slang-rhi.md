@@ -335,7 +335,7 @@ Matrices:
 - The Khronos validation layer stayed silent also when a probe left the barriers out, so its silence in these probes says nothing about the order of the commands (run).
 - The device addresses of 399 buffers were all multiples of at least 2^17 (run), so a matrix at the offset 0 meets the alignment below.
 - Vulkan lets a conversion change the component type between `Float32` or `Float16` and a floating-point type of lower precision, and both device addresses must be multiples of 64 bytes, the ranges must hold their matrices, and the memory of the conversions of one command must not overlap (`VUID-vkCmdConvertCooperativeVectorMatrixEXT-pInfo-10077` to `10088`, read). `FloatE4M3` and `FloatE5M2` need an optimal layout.
-- The debug device of slang-rhi requires equal counts of rows and columns, each from 1 to 128, a nonzero stride for `RowMajor` and `ColumnMajor`, a stride of 0 and an offset that is a multiple of 64 for the optimal layouts, and ranges inside the buffers (`src/debug-layer/debug-helper-functions.cpp:730-877`, read). It applies the same rules to a conversion on the host (`src/debug-layer/debug-device.cpp:1593`, read). Without it, slang-rhi checks nothing.
+- The debug device of slang-rhi requires that the source and the destination have the same counts of rows and columns, each from 1 to 128, a nonzero stride for `RowMajor` and `ColumnMajor`, a stride of 0 and an offset that is a multiple of 64 for the optimal layouts, and ranges inside the buffers (`src/debug-layer/debug-helper-functions.cpp:730-877`, read). It applies the same rules to a conversion on the host (`src/debug-layer/debug-device.cpp:1593`, read). Without it, slang-rhi checks nothing.
 - On Vulkan, `IDevice::getCooperativeVectorMatrixSize` asks the driver through `vkConvertCooperativeVectorMatrixNV` with the same component type and layout on both sides, so the rules of a conversion for component types hold for the size as well (`src/vulkan/vk-device.cpp:2759-2769`, read).
 - The host conversion passes the driver the address of the field `size` of the destination descriptor and casts its `const` away, so the driver writes that field (`src/vulkan/vk-device.cpp:2794`, read).
 - The NVIDIA driver writes zeros into the padding between the rows or columns of a destination whose stride is larger than their length (run).
@@ -736,7 +736,7 @@ The `Clone` of the handle types of Section 6.4 is tested at `Owned`, which each 
 
 ### 10.3. GPU Tests
 
-The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skips are those of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41), and of a test of cooperative vectors on a device without them, under ARCH-40 (RHI-57). Without the tests of the CUDA and CPU devices, the module holds 97 tests, 22 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 6 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 13 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, 3 in `gpu/ray_tracing/portable.rs`, and 8 in `gpu/cooperative_vector.rs`. The 19 of ray tracing and its pipelines cover the cases of Section 11.5.2, the 3 of the portable program those of Section 11.6.6, those of `gpu/upload.rs` the cases of Section 11.7, and those of `gpu/cooperative_vector.rs` the cases of Section 11.8.5. The other 62 cover:
+The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skips are those of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41), and of a test of cooperative vectors on a device without them, under ARCH-40 (RHI-57). Without the tests of the CUDA and CPU devices, the module holds 98 tests, 22 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 6 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 13 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, 3 in `gpu/ray_tracing/portable.rs`, and 9 in `gpu/cooperative_vector.rs`. The 19 of ray tracing and its pipelines cover the cases of Section 11.5.2, the 3 of the portable program those of Section 11.6.6, those of `gpu/upload.rs` the cases of Section 11.7, and those of `gpu/cooperative_vector.rs` the cases of Section 11.8.5. The other 62 cover:
 
 - `adapters` for the device type of the platform returns at least one adapter, and a device opens on each. An adapter of another device type than the options is refused.
 - A device of the type `Default` opens on the graphics API of the platform.
@@ -799,7 +799,7 @@ These are not verified:
 - What slang-rhi and a driver do with a buffer larger than the device allows (RHQ-8).
 - Arrays of `ParameterBlock` parameters.
 - Two consecutive uploads of one encoder into overlapping ranges, which no test records (RKB-20).
-- Cooperative vectors on Windows and D3D12, where the crate reports none and the tests cover only the refusals (RHI-50), and a device with cooperative vectors but without their training.
+- The refusals of cooperative vectors on D3D12, where the crate reports none (RHI-50), and a device with cooperative vectors but without their training.
 - Conversions of `FloatE4M3`, `FloatE5M2`, and integer matrices on a device. The unit tests cover only the checks of these types.
 - The order of a conversion with the dispatches around it, which no test checks (RKB-18).
 - The release of a pipeline on one thread while another thread dispatches, which the test of devices on two threads avoids on every adapter (WKB-1). The test also creates one pipeline on each thread, so it covers the concurrent creation of pipelines only once for each thread.
@@ -1306,7 +1306,9 @@ RHI-53. Both conversions MUST also fail with the kind `InvalidArgument` in these
 - An empty list, a buffer of another device, or one buffer as both source and destination.
 - A destination without the usage `UNORDERED_ACCESS`, or a source without `SHADER_RESOURCE`, which are the states that slang-rhi puts them in.
 - A matrix whose device address plus offset is not a multiple of 64, or whose offset is not.
-- Two destination ranges that overlap.
+- Two destination ranges that overlap, or two source ranges that do.
+
+Vulkan forbids an overlap of any memory that the conversions of one command access (Section 3.3). Read literally, the rule also covers two matrices that the command only reads, so the crate refuses them. A caller that wants one matrix in two layouts records two calls.
 
 A device address of 0 MUST fail with the kind `Failed`. The crate keeps no reference of its own to the two buffers, as for `upload_buffer`, because slang-rhi retains both when it records the command (`src/command-list.cpp:350-353`).
 
@@ -1344,7 +1346,9 @@ The option is the one departure of a compile session from the settings of the de
 
 `Operation` gains `CooperativeVectorProperties`, `CooperativeVectorMatrixSize`, `ConvertCooperativeVectorMatrix`, and `SetBufferAddress`. The types and calls of Sections 11.8.1 and 11.8.2 sit in a new private module `cooperative_vector`, a wrapper module under RHI-2, and the others in the modules `shader_object`, `command`, and `compile_session`.
 
-The unit tests cover the checks of RHI-52 to RHI-54 through pure functions that take the values of the device, and the reference that the encoder keeps for RHI-54. They run under Miri. The fake of `ICommandEncoder` records conversions, so a unit test checks that both buffers and every pair of matrices reach slang-rhi.
+The unit tests cover the checks of RHI-52 to RHI-54 through pure functions that take the values of the device, and the reference that the encoder keeps for RHI-54. They run under Miri.
+
+A pure function decides what a device reports for RHI-50 from its device type, the feature, and the capability of training. Its unit test covers Vulkan, CUDA, and D3D12, because no device of the tests has cooperative vectors without their training.
 
 The unit tests do not check the references of a conversion, because slang-rhi keeps them and the fake does not. The `gpu` tests cover the refusals of RHI-50 and the native calls on `IDevice`, which the fake does not model.
 
@@ -1357,9 +1361,17 @@ The tests of cooperative vectors sit in `gpu/cooperative_vector.rs` and cover th
 - The same matrix converted in a command encoder, with the same bytes as the host conversion, and a `Float32` matrix in `RowMajor` converted to `Float16` in `TrainingOptimal` and back in one submission.
 - Two matrices in one call at offsets of 64 bytes.
 - A host conversion into `ColumnMajor` at an offset of 2 bytes with a stride, which leaves the bytes around the matrix unchanged.
-- The refusal of a component type that the device does not list, of slices that are too short, and of an empty list, wrong offsets, and overlapping destinations in an encoder, which stays usable.
+- The refusal of a component type that the device does not list by the size, and of a slice that is too short by the host conversion.
+- The refusal by an encoder of an empty list, of a matrix past its buffer, of an offset that is not a multiple of 64, and of overlapping destinations and overlapping sources. The encoder stays usable.
 
-These tests run on every device: the refusal of every call of Sections 11.8.1 and 11.8.2 with `Unsupported` where the feature is absent, on every adapter of the platform, the CPU, and CUDA, a kernel that writes one buffer from another through two addresses with a global barrier between two passes on Vulkan, CUDA, and the CPU, the refusal of an address on D3D12, and a module marked `[ExperimentalModule]` that loads only in a session of RHI-56.
+The two tests of refusals compare the reason of each error with the expected text.
+
+These tests need no cooperative vectors and never skip for lack of them:
+
+- The refusal of every call of Sections 11.8.1 and 11.8.2 with `Unsupported`, on each adapter of the platform without the feature, on the CPU, and on CUDA.
+- A kernel that writes one buffer from another through two addresses, with a global barrier between two passes, on Vulkan, CUDA, and the CPU.
+- The refusal of an address on D3D12.
+- A module marked `[ExperimentalModule]` that loads only in a session of RHI-56.
 
 ## 12. Crate Documentation
 
@@ -1494,7 +1506,7 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | A handle of 0 of a bottom-level structure (RHI-47) | `ErrorKind::Failed` from `create_instance_buffer` | None in the program. The handle comes from slang-rhi |
 | A payload larger than the payload size of the descriptor of a ray tracing pipeline on OptiX (Section 11.6.5) | `ErrorKind::Compile` from `create_ray_tracing_pipeline`, with the error of OptiX in a message of the debug callback | State the payload size as Slang lays out the payload, which rounds a structure with a `float4` up to a multiple of 16 bytes |
 | A call of cooperative vectors on a device without the feature, which is every device but a Vulkan device that has it | `ErrorKind::Unsupported` (RHI-50) | Use an adapter whose `DeviceInfo::cooperative_vectors` is true |
-| A matrix with a count outside 1 to 128, a wrong stride, a component type that the device does not list, a range past its buffer, or, in an encoder, an address that is not a multiple of 64 | `ErrorKind::InvalidArgument` from the size or the conversion (RHI-52, RHI-53) | Give the matrix a valid shape and a listed type, and in an encoder an offset that is a multiple of 64 |
+| A matrix with a count outside 1 to 128, a wrong stride, a component type that the device does not list, a range past its buffer, or, in an encoder, an address that is not a multiple of 64 or two sources or destinations that overlap | `ErrorKind::InvalidArgument` from the size or the conversion (RHI-52, RHI-53) | Give the matrix a valid shape and a listed type, and in an encoder an offset that is a multiple of 64. Record two calls to convert one matrix into two layouts |
 | A pipeline whose shader uses a combination that the device does not list | Not detected. The driver may end the process (RHI-51) | Compare the combinations of the shader with `cooperative_vector_properties` first |
 | A buffer address on D3D12, or for a parameter that is not a pointer | `ErrorKind::Unsupported`, or `ErrorKind::InvalidArgument`, from `set_buffer_address` (RHI-54) | Bind the buffer with `set_buffer` |
 
@@ -1615,7 +1627,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-50 | 11.8.1 | `DeviceInfo` reports cooperative vectors and their training only for a Vulkan device with the feature, and every call of them fails with `Unsupported` elsewhere. |
 | RHI-51 | 11.8.1 | `Device::cooperative_vector_properties` returns the combinations of component types of the device. |
 | RHI-52 | 11.8.2 | The size and the conversions check the counts of 1 to 128, the stride, the layout, and the component type of each matrix, and take its size from the device. |
-| RHI-53 | 11.8.2 | A conversion checks that the shapes and component types match and the ranges fit, and in an encoder also usages, addresses that are multiples of 64, and overlaps. slang-rhi keeps both buffers. |
+| RHI-53 | 11.8.2 | A conversion checks that the shapes are equal, that the component types convert into each other, and that the ranges fit, and in an encoder also usages, addresses that are multiples of 64, and overlaps. slang-rhi keeps both buffers. |
 | RHI-54 | 11.8.3 | `ShaderObject::set_buffer_address` writes the address of a buffer into a pointer parameter of 8 bytes, not on D3D12, and the encoder keeps the buffer. |
 | RHI-55 | 11.8.3 | `CommandEncoder::global_barrier` records a global barrier, which a program needs around accesses by address. |
 | RHI-56 | 11.8.4 | `Device::create_slang_session_with` takes a `CompileSessionDesc` that can turn on the experimental features of Slang. |
