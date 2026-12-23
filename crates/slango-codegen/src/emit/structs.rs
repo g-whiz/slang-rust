@@ -1,19 +1,19 @@
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 use slango::__private::{
-    ElementType, Field, FieldType, KernelInterface, ParameterKind, Scalar, Shape, Structure,
-    UniformStructure, ValueType, slang_value_type,
+    ElementType, Field, FieldType, ParameterKind, Scalar, Shape, Structure, UniformStructure,
+    ValueType, slang_value_type,
 };
 
-use super::types::{scalar_type, struct_type, unsupported, value_type};
+use super::types::{Inputs, Owner, scalar_type, struct_type, unsupported, value_type};
 use crate::error::{Error, ErrorKind, Result};
 use crate::names::{NAME, Scope, snake_case};
 
-/// The parameter of a kernel through which the generator reaches a
-/// structure, which an error names.
+/// The parameter through which the generator reaches a structure, which an
+/// error names.
 #[derive(Clone, Copy, Debug)]
 struct Use<'a> {
-    kernel: &'a str,
+    owner: Owner<'a>,
     parameter: &'a str,
 }
 
@@ -137,21 +137,21 @@ struct Definition<'a> {
     layouts: Option<Layouts<'a>>,
 }
 
-/// The structures that the kernels of a module take, each once under its
-/// Slang name, in the order in which the kernels first reach them.
+/// The structures that the parameters of a module hold, each once under its
+/// Slang name, in the order in which the parameters first reach them.
 #[derive(Debug, Default)]
 pub(super) struct Structures<'a> {
     definitions: Vec<Definition<'a>>,
 }
 
 impl<'a> Structures<'a> {
-    /// Collects every structure that a buffer element or a plain value of a
-    /// kernel holds, and reports the first one that the generator does not
+    /// Collects every structure that a buffer element or a plain value
+    /// holds, and reports the first one that the generator does not
     /// support or that differs from another structure of the same name.
-    pub(super) fn collect(kernels: &'a [KernelInterface]) -> Result<Self> {
+    pub(super) fn collect(all: &[Inputs<'a>]) -> Result<Self> {
         let mut structures = Self::default();
-        for kernel in kernels {
-            for parameter in &kernel.parameters {
+        for inputs in all {
+            for parameter in inputs.parameters {
                 if let ParameterKind::Buffer {
                     element: ElementType::Structure(structure),
                     packed,
@@ -159,12 +159,12 @@ impl<'a> Structures<'a> {
                 } = &parameter.kind
                 {
                     let at = Use {
-                        kernel: &kernel.name,
+                        owner: inputs.owner,
                         parameter: &parameter.path,
                     };
                     if structure.size == 0 {
                         return Err(unsupported(
-                            at.kernel,
+                            at.owner,
                             at.parameter,
                             &format!(
                                 "it is a structured buffer of the structure `{}`, whose size is 0 bytes",
@@ -174,7 +174,7 @@ impl<'a> Structures<'a> {
                     }
                     let Some(packed) = packed else {
                         return Err(unsupported(
-                            at.kernel,
+                            at.owner,
                             at.parameter,
                             &format!(
                                 "Slang reports no packed layout of the structure `{}`",
@@ -185,8 +185,8 @@ impl<'a> Structures<'a> {
                     structures.element(structure, packed, at)?;
                 }
             }
-            for structure in &kernel.structures {
-                structures.uniform(kernel, structure)?;
+            for structure in inputs.structures {
+                structures.uniform(inputs, structure)?;
             }
         }
         Ok(structures)
@@ -210,7 +210,7 @@ impl<'a> Structures<'a> {
                 .all(|(left, right)| left.name == right.name);
         if !same_fields {
             return Err(unsupported(
-                at.kernel,
+                at.owner,
                 at.parameter,
                 &format!(
                     "Slang gives the structure `{}` other fields in the packed layout",
@@ -324,24 +324,20 @@ impl<'a> Structures<'a> {
         }
     }
 
-    fn uniform(
-        &mut self,
-        kernel: &'a KernelInterface,
-        structure: &'a UniformStructure,
-    ) -> Result<()> {
+    fn uniform(&mut self, inputs: &Inputs<'a>, structure: &'a UniformStructure) -> Result<()> {
         let prefix = format!("{}.", structure.path);
         let child = |path: &'a str| {
             path.strip_prefix(prefix.as_str())
                 .filter(|rest| !rest.contains('.'))
         };
         let mut children = Vec::new();
-        for (position, parameter) in kernel.parameters.iter().enumerate() {
+        for (position, parameter) in inputs.parameters.iter().enumerate() {
             let Some(name) = child(&parameter.path) else {
                 continue;
             };
             let ParameterKind::Value(value) = &parameter.kind else {
                 return Err(unsupported(
-                    &kernel.name,
+                    inputs.owner,
                     &parameter.path,
                     &format!(
                         "it is a resource inside the structure `{}`, which a generated struct does not hold",
@@ -357,12 +353,12 @@ impl<'a> Structures<'a> {
                 },
             ));
         }
-        for inner in &kernel.structures {
+        for inner in inputs.structures {
             let Some(name) = child(&inner.path) else {
                 continue;
             };
             let inner_prefix = format!("{}.", inner.path);
-            let position = kernel
+            let position = inputs
                 .parameters
                 .iter()
                 .position(|parameter| parameter.path.starts_with(&inner_prefix))
@@ -379,7 +375,7 @@ impl<'a> Structures<'a> {
         self.define(Definition {
             name: &structure.name,
             first: Use {
-                kernel: &kernel.name,
+                owner: inputs.owner,
                 parameter: &structure.path,
             },
             members: children.into_iter().map(|(_, member)| member).collect(),
@@ -416,13 +412,13 @@ impl<'a> Structures<'a> {
         };
         if !(same_members && same_layout) {
             let name = definition.name;
-            let Use { kernel, parameter } = existing.first;
+            let Use { owner, parameter } = existing.first;
             let Use {
-                kernel: other_kernel,
+                owner: other_owner,
                 parameter: other_parameter,
             } = definition.first;
             return Err(Error::new(ErrorKind::NameConflict, NAME).with_detail(format!(
-                "the structure `{name}` of the parameter `{parameter}` of the kernel `{kernel}` and the structure `{name}` of the parameter `{other_parameter}` of the kernel `{other_kernel}` are different structures that both become the Rust name `{name}`"
+                "the structure `{name}` of the parameter `{parameter}` of {owner} and the structure `{name}` of the parameter `{other_parameter}` of {other_owner} are different structures that both become the Rust name `{name}`"
             )));
         }
         if existing.layouts.is_none() {
@@ -506,8 +502,9 @@ impl Definition<'_> {
         let types = self.members.iter().map(|member| &member.ty);
         let expect = many_arguments(fields.len());
         let doc = format!(
-            " The Slang structure `{}`, which a kernel takes as a plain value.",
-            self.name
+            " The Slang structure `{}`, which {} takes as a plain value.",
+            self.name,
+            self.first.owner.taker()
         );
         quote! {
             #[doc = #doc]
@@ -750,7 +747,7 @@ fn place<'a>(structure: &'a Structure, sized: Vec<Held>, at: Use<'_>) -> Result<
     }
     let tail = structure.size.checked_sub(end).ok_or_else(|| {
         unsupported(
-            at.kernel,
+            at.owner,
             at.parameter,
             &format!(
                 "the structure `{}` has a size of {} bytes, which ends before its last field",
@@ -803,7 +800,7 @@ fn offsets(structure: &Structure, prefix: &str, base: u64, out: &mut Vec<TokenSt
 /// not support, where `what` says what the field is.
 fn field_error(structure: &Structure, field: &Field, at: Use<'_>, what: &str) -> Error {
     unsupported(
-        at.kernel,
+        at.owner,
         at.parameter,
         &format!(
             "the field `{}` of the structure `{}` is {what}, which a generated struct does not support",
