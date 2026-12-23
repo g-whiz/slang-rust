@@ -155,13 +155,12 @@ fn assert_a_typed_trace_equals_the_runtime_api(
         .trace(RayGeneration::CastRays, &args, [5, 1, 1])?;
     let typed = typed.read()?;
     for (output, (value, id)) in typed.iter().zip(EXPECTED) {
-        println!("a ray wrote {output:?}");
         let near = output
             .value
             .iter()
             .zip(value)
             .all(|(actual, expected)| (actual - expected).abs() < 0.01);
-        assert!(near && output.id == id, "expected {value:?} and {id}");
+        assert!(near && output.id == id, "a ray wrote {output:?}, expected {value:?} and {id}");
     }
 
     let runtime = Buffer::<RayOutput>::zeroed(device, EXPECTED.len())?;

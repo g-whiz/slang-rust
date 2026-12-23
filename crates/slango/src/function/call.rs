@@ -5,14 +5,14 @@ use std::marker::PhantomData;
 
 use super::generate::{self, COUNT, Form, Key, Parts, ROW, Slot, generate};
 use super::shape::{CallShape, Grid, Participant};
-use super::{Direction, Function, Signature};
+use super::{Direction, Function, Mode, Parameter, Signature};
 use crate::backend;
 use crate::buffer::{self, Buffer};
 use crate::call::{self, Argument, Bound, CallArgument, NEW_BUFFER, Plan, Subject, mismatch};
 use crate::device::Device;
 use crate::error::Result;
 use crate::kernel::Kernel;
-use crate::layout::{Access, Binding, Resource, Usage};
+use crate::layout::{Access, Binding, Resource, Scalar, Usage};
 use crate::marshal::{
     self, Element, Marshalled, TensorElement, Value, ValueType, marshal, scalar_type,
 };
@@ -84,16 +84,19 @@ use crate::texture::Texture;
 /// [`Call`](crate::Call) of a kernel does.
 ///
 /// [`FunctionCall::run`] and [`FunctionCall::evaluate`] check every argument
-/// before any work reaches the GPU, and then run the function. The first
-/// call of a function compiles its kernel, and the [`Module`] keeps it. A
-/// later call compiles another one only when it differs from every earlier
-/// one in one of these points:
+/// before any work reaches the GPU, and then run the function.
+/// [`FunctionCall::backward`] does the same with the derivative of the
+/// function. The first call of a function compiles its kernel, and the
+/// [`Module`] keeps it. A later call compiles another one only when it differs
+/// from every earlier one in one of these points:
 ///
 /// - Which parameters have a tensor, and which a plain value.
 /// - The number of leading dimensions of a tensor, or the dimensions of the
 ///   call that they are.
 /// - The number of dimensions of the call.
 /// - Whether the call keeps the return value.
+/// - Whether it runs the function or its derivative, and in the second case
+///   which tensors have a gradient, and whether it has a cotangent.
 ///
 /// Sizes and values do not matter, so a loop over data of changing length
 /// compiles once.
@@ -160,6 +163,7 @@ pub struct FunctionCall<'a> {
     given: Vec<Given<'a, &'a backend::Buffer, CallArgument<'a>>>,
     maps: Vec<Map<'a>>,
     result: Option<View<&'a backend::Buffer>>,
+    cotangent: Option<View<&'a backend::Buffer>>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -228,14 +232,17 @@ impl fmt::Display for Setter {
 struct View<B> {
     bound: Bound<B>,
     strided: Strided,
+    gradient: Option<Box<Self>>,
 }
 
 impl<B> View<B> {
-    /// Returns the tensor without the handle of its buffer, for a check.
+    /// Returns the tensor without the handle of its buffer and without its
+    /// gradient, for a check of a tensor for the return value.
     fn facts(&self) -> View<()> {
         View {
             bound: self.bound.facts(),
             strided: self.strided.clone(),
+            gradient: None,
         }
     }
 }
@@ -243,6 +250,7 @@ impl<B> View<B> {
 /// The shape of a call that passed the checks of its arguments.
 #[derive(Debug)]
 struct Shaped {
+    mode: Mode,
     /// The size of each dimension.
     sizes: Vec<usize>,
     /// The form of the argument of each parameter.
@@ -250,11 +258,13 @@ struct Shaped {
     grid: Grid,
 }
 
-/// A call that passed every check, without the buffer of its result.
+/// A call that passed every check, without the buffer for its return value.
 struct Prepared<'a> {
     kernel: Kernel,
     groups: [u32; 3],
-    /// What the dispatch binds, where the buffer of the result follows
+    /// What the buffer for the return value holds.
+    returned: Slot,
+    /// What the dispatch binds, where the buffer for the return value follows
     /// `arguments`.
     plan: Plan,
     arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
@@ -263,6 +273,8 @@ struct Prepared<'a> {
 /// The argument of one parameter of the function.
 #[derive(Debug)]
 enum ParameterArgument<'g, B> {
+    /// No argument, which only an `out` parameter in a derivative can have.
+    Absent,
     Value(&'g Marshalled),
     Tensor {
         tensor: &'g View<B>,
@@ -304,6 +316,7 @@ impl Function {
             given: Vec::new(),
             maps: Vec::new(),
             result: None,
+            cotangent: None,
             thread_bound: PhantomData,
         }
     }
@@ -427,6 +440,29 @@ impl<'a> FunctionCall<'a> {
         self
     }
 
+    /// Makes [`FunctionCall::backward`] take `tensor` as the cotangent of the
+    /// return value, in place of the tensor of an earlier use.
+    ///
+    /// The cotangent holds the factor by which `backward` multiplies the
+    /// derivative of each number that the function returns. A cotangent of
+    /// ones gives the derivative of the sum of these numbers.
+    ///
+    /// The shape of the tensor is the shape of the call, then the dimensions
+    /// of the return type, which are always all there. Of the dimensions of
+    /// the call, first ones may be missing, and each other one may have the
+    /// size 1 instead, along which every element of the call reads the same
+    /// cotangent. The tensor does not take part in the shape of the call. For
+    /// a function that returns a `float`, a tensor of the empty shape that
+    /// holds 1 therefore fits every call.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`FunctionCall::backward`].
+    pub fn cotangent(&mut self, tensor: &'a Tensor<f32>) -> &mut Self {
+        self.cotangent = Some(view(tensor, self.device()));
+        self
+    }
+
     /// Binds a buffer to the `StructuredBuffer` or `RWStructuredBuffer` at
     /// the parameter path `path` of a global parameter of the module.
     ///
@@ -509,7 +545,7 @@ impl<'a> FunctionCall<'a> {
     /// that [`FunctionCall::result`] gave, or discards them without one.
     ///
     /// The call returns when the work is submitted. [`Tensor::read`] waits
-    /// for it.
+    /// for it. It ignores the gradients of the tensors.
     ///
     /// # Examples
     ///
@@ -525,8 +561,9 @@ impl<'a> FunctionCall<'a> {
     ///   global parameter that it uses is not set, when an `out` or `inout`
     ///   parameter has no tensor, when [`FunctionCall::map`] names a parameter
     ///   without a tensor, when a type does not match, when
-    ///   an argument belongs to another device, or when a tensor for the
-    ///   result is given to a function that returns `void`. It is also the
+    ///   an argument belongs to another device, when a tensor for the
+    ///   result is given to a function that returns `void`, or when
+    ///   [`FunctionCall::cotangent`] gave a tensor. It is also the
     ///   kind when the shapes of the tensors do not combine by the rules of
     ///   [`FunctionCall`], when the call has more than 2^31 elements or more
     ///   than the device can run at once, or when a tensor that the call
@@ -557,18 +594,179 @@ impl<'a> FunctionCall<'a> {
     /// [`ErrorKind::Backend`]: crate::ErrorKind::Backend
     pub fn run(&self) -> Result<()> {
         let signature = &*self.function.signature;
-        let arguments = parameter_arguments(signature, &self.given, &self.maps)?;
+        let arguments = parameter_arguments(signature, &self.given, &self.maps, Mode::Primal)?;
         if self.result.is_some() {
             returned(signature)?;
         }
-        let result = self.result.as_ref().map(View::facts);
+        self.refuse_cotangent()?;
+        self.run_in(Mode::Primal, &arguments, self.result.as_ref())
+    }
+
+    /// Checks every argument and runs the backward derivative of the function
+    /// once for each element of the shape of the call, and adds the
+    /// derivatives to the gradients of the tensors.
+    ///
+    /// The method computes, for every number that the call reads through a
+    /// differentiable parameter, how a weighted sum of everything that the
+    /// function returns and writes changes with that number. The weights are
+    /// the cotangents: that of the return value comes from
+    /// [`FunctionCall::cotangent`], and that of an `out` or `inout` parameter
+    /// from the gradient of its tensor, which [`Tensor::with_grad`] attaches.
+    /// A cotangent that is not given is zero.
+    ///
+    /// A parameter is differentiable when its type consists of `float` and it
+    /// is not marked `no_diff`. The method treats the arguments of the
+    /// parameters as this table states:
+    ///
+    /// | Parameter | Tensor | Gradient of the tensor |
+    /// | --- | --- | --- |
+    /// | `in` | Read | The derivative is added to it |
+    /// | `out` | Not used, and may be left out | Read as the cotangent |
+    /// | `inout` | Read, as the value before the call | Read as the cotangent, then replaced by the derivative |
+    ///
+    /// The method writes only the gradients of `in` and `inout` parameters. It
+    /// never clears the gradient of an `in` parameter, so the derivatives of
+    /// several calls add up there until the program clears it with
+    /// [`Tensor::fill`]. A tensor that is stretched along a dimension of the
+    /// call gets the sum of the derivatives of every element that reads it.
+    /// The order of these additions is not defined, so the last bits of such a
+    /// sum can differ between two runs.
+    ///
+    /// The tensor of an `inout` parameter has to hold the value from before
+    /// the call. A program that also calls [`FunctionCall::run`], which
+    /// replaces that value, calls `backward` first or keeps a copy.
+    ///
+    /// The function has the attribute `[Differentiable]` in its Slang source.
+    /// A `for` loop in it with constant bounds that steps by a constant with
+    /// `++`, `--`, `+=`, or `-=` needs no other attribute. Any other loop, such
+    /// as a `while` loop, a `for` loop up to a parameter, or one that steps with
+    /// `*=`, needs the attribute `[MaxIters(n)]` or `[ForceUnroll]`, without
+    /// which the module does not load. A loop that runs more often than `n`
+    /// times, and a `return` inside a `while` loop, give wrong derivatives
+    /// without an error.
+    ///
+    /// The call returns when the work is submitted. [`Tensor::read`] waits
+    /// for it.
+    ///
+    /// # Examples
+    ///
+    /// This example fits the slope of a line to three points by gradient
+    /// descent. The slope is one number that every point reads, so its
+    /// gradient is the sum over the points. The example needs a GPU driver or
+    /// a software driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, Tensor};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let module = device.load_module_from_source(
+    ///     "line",
+    ///     r"
+    ///         [Differentiable]
+    ///         float error(float slope, float x, float y)
+    ///         {
+    ///             float difference = slope * x - y;
+    ///             return difference * difference;
+    ///         }
+    ///         void descend(inout float value, float gradient, float rate) { value -= rate * gradient; }
+    ///     ",
+    /// )?;
+    /// let error = module.function("error")?;
+    /// let descend = module.function("descend")?;
+    ///
+    /// let x = Tensor::from_slice(&device, &[3], &[1.0_f32, 2.0, 3.0])?;
+    /// let y = Tensor::from_slice(&device, &[3], &[2.0_f32, 4.0, 6.0])?;
+    /// let gradient = Tensor::zeroed(&device, &[])?;
+    /// let slope = Tensor::zeroed(&device, &[])?.with_grad(&gradient)?;
+    /// let one = Tensor::from_slice(&device, &[], &[1.0_f32])?;
+    /// for _ in 0..20 {
+    ///     gradient.fill(0.0)?;
+    ///     error
+    ///         .call()
+    ///         .tensor("slope", &slope)
+    ///         .tensor("x", &x)
+    ///         .tensor("y", &y)
+    ///         .cotangent(&one)
+    ///         .backward()?;
+    ///     descend
+    ///         .call()
+    ///         .tensor("value", &slope)
+    ///         .tensor("gradient", &gradient)
+    ///         .set("rate", 0.02_f32)
+    ///         .run()?;
+    /// }
+    /// assert!((slope.read()?[0] - 2.0).abs() < 0.001);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of the kinds that [`FunctionCall::run`] returns,
+    /// for the same reasons apart from those of the result and the cotangent,
+    /// and of these kinds:
+    ///
+    /// - [`ErrorKind::InvalidArgument`] when the function has no attribute
+    ///   `[Differentiable]`, when every cotangent is missing, when no `in` or
+    ///   `inout` parameter has a tensor with a gradient, or when a parameter
+    ///   that is marked `no_diff` has one. It is also the kind when the
+    ///   cotangent does not fit the return type and the shape of the call,
+    ///   when the gradient of an `inout` parameter repeats its elements or is
+    ///   stretched, or when [`FunctionCall::result`] gave a tensor. Each
+    ///   gradient and the cotangent count as storage buffers.
+    /// - [`ErrorKind::Compile`] when Slang cannot generate the derivative,
+    ///   such as for a function that defines only a forward derivative.
+    ///
+    /// # Platform support
+    ///
+    /// With the feature `wgpu`, the first derivative of a module compiles the
+    /// module once more, and Slang reads the imported and included files
+    /// again at that time. When one of them changed since the lookup of the
+    /// function, the derivative is that of its new text, or the call fails
+    /// with [`ErrorKind::Compile`]. With the feature `rhi`, the call reads no
+    /// file.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
+    /// [`ErrorKind::Compile`]: crate::ErrorKind::Compile
+    pub fn backward(&self) -> Result<()> {
+        let signature = &*self.function.signature;
+        let arguments = parameter_arguments(signature, &self.given, &self.maps, Mode::Backward)?;
+        if self.result.is_some() {
+            let subject = Subject::Function(&signature.name);
+            return Err(subject.invalid(format!(
+                "the call of {subject} gives a tensor for the result, which `backward` does not compute"
+            )));
+        }
+        self.run_in(Mode::Backward, &arguments, self.cotangent.as_ref())
+    }
+
+    /// Makes every check that follows those of [`parameter_arguments`], and
+    /// runs the kernel for `mode`. `returned` is the tensor for the return
+    /// value.
+    fn run_in(
+        &self,
+        mode: Mode,
+        arguments: &[ParameterArgument<'_, &'a backend::Buffer>],
+        returned: Option<&View<&'a backend::Buffer>>,
+    ) -> Result<()> {
+        let facts = returned.map(View::facts);
         let limits = self.device().backend().max_workgroups();
-        let shaped = check_arguments(signature, &arguments, result.as_ref(), limits)?;
-        let prepared = self.prepare(shaped, &arguments, result.as_ref())?;
-        self.submit(
-            &prepared,
-            self.result.as_ref().map(|view| view.bound.clone()),
-        )
+        let signature = &self.function.signature;
+        let shaped = check_arguments(signature, arguments, mode, facts.as_ref(), limits)?;
+        let prepared = self.prepare(shaped, arguments, facts.as_ref())?;
+        self.submit(&prepared, returned.map(|view| view.bound.clone()))
+    }
+
+    /// Fails when the call has a cotangent, which a run of the function
+    /// itself does not use.
+    fn refuse_cotangent(&self) -> Result<()> {
+        if self.cotangent.is_none() {
+            return Ok(());
+        }
+        let subject = Subject::Function(&self.function.signature.name);
+        Err(subject.invalid(format!(
+            "the call of {subject} gives a cotangent, which only `backward` takes"
+        )))
     }
 
     /// Checks every argument, runs the function once for each element of the
@@ -594,8 +792,9 @@ impl<'a> FunctionCall<'a> {
     pub fn evaluate<T: TensorElement>(&self) -> Result<Tensor<T>> {
         let signature = &*self.function.signature;
         let subject = Subject::Function(&signature.name);
-        let arguments = parameter_arguments(signature, &self.given, &self.maps)?;
+        let arguments = parameter_arguments(signature, &self.given, &self.maps, Mode::Primal)?;
         let ty = returned(signature)?;
+        self.refuse_cotangent()?;
         if self.result.is_some() {
             return Err(subject.invalid(format!(
                 "`evaluate` returns the result of {subject} in a new tensor, and the call also gives a tensor for it, which only `run` takes"
@@ -604,7 +803,7 @@ impl<'a> FunctionCall<'a> {
         check_element(subject, "the result", &T::value_type(), &ty)?;
         let device = self.device();
         let limits = device.backend().max_workgroups();
-        let shaped = check_arguments(signature, &arguments, None, limits)?;
+        let shaped = check_arguments(signature, &arguments, Mode::Primal, None, limits)?;
         let strided = Strided::whole(&[&*shaped.sizes, &ty.dims()].concat())?;
         let len = strided.count();
         let result = View {
@@ -618,6 +817,7 @@ impl<'a> FunctionCall<'a> {
                 identity: NEW_BUFFER,
             },
             strided,
+            gradient: None,
         };
         let prepared = self.prepare(shaped, &arguments, Some(&result))?;
         let tensor = Tensor::zeroed(device, &result.strided.shape)?;
@@ -652,12 +852,12 @@ impl<'a> FunctionCall<'a> {
 
     /// Makes the checks that follow those of [`check_arguments`], which gave
     /// `shaped`, creates the generated kernel, and plans its dispatch.
-    /// `result` is the tensor for the return value.
+    /// `returned` is the tensor for the return value.
     fn prepare(
         &self,
         shaped: Shaped,
         arguments: &[ParameterArgument<'_, &'a backend::Buffer>],
-        result: Option<&View<()>>,
+        returned: Option<&View<()>>,
     ) -> Result<Prepared<'a>> {
         let Function {
             module, signature, ..
@@ -672,7 +872,7 @@ impl<'a> FunctionCall<'a> {
                 Setting::Tensor(_) => None,
             })
             .collect();
-        let buffers = storage(signature, arguments, result, &globals);
+        let buffers = storage(signature, arguments, shaped.mode, returned, &globals);
         let device = module.device.backend();
         check_limits(
             subject,
@@ -681,12 +881,13 @@ impl<'a> FunctionCall<'a> {
             device.max_storage_buffer_size(),
         )?;
         check_written_once(subject, &buffers)?;
-        let given = kernel_arguments(signature, arguments, result, &shaped);
+        let given = kernel_arguments(signature, arguments, returned, &shaped);
         let key = Key {
             function: signature.name.clone(),
+            mode: shaped.mode,
             arguments: shaped.forms,
             rank: shaped.sizes.len(),
-            result: result.is_some(),
+            result: returned.is_some(),
         };
         let kernel = module
             .generated
@@ -701,34 +902,36 @@ impl<'a> FunctionCall<'a> {
                     .map(|(path, argument)| (Cow::Borrowed(path), argument.clone())),
             )
             .collect();
-        let name = Slot::Result.buffer();
+        let slot = returned_slot(shaped.mode);
+        let name = slot.buffer();
         let facts: Vec<_> = given
             .iter()
             .map(|(path, argument)| (&**path, argument.facts()))
-            .chain(result.map(|view| (name.as_str(), Argument::Buffer(view.bound.clone()))))
+            .chain(returned.map(|view| (name.as_str(), Argument::Buffer(view.bound.clone()))))
             .collect();
         let plan = call::plan(subject, &kernel.layout, &facts)?;
         Ok(Prepared {
             kernel,
             groups: shaped.grid.groups,
+            returned: slot,
             plan,
             arguments: given,
         })
     }
 
-    /// Runs the kernel of `prepared`, which writes the return value into the
-    /// buffer `result`.
+    /// Runs the kernel of `prepared` with the buffer `returned` for the
+    /// return value.
     fn submit(
         &self,
         prepared: &Prepared<'_>,
-        result: Option<Bound<&backend::Buffer>>,
+        returned: Option<Bound<&backend::Buffer>>,
     ) -> Result<()> {
-        let name = Slot::Result.buffer();
+        let name = prepared.returned.buffer();
         let arguments: Vec<(&str, CallArgument<'_>)> = prepared
             .arguments
             .iter()
             .map(|(path, argument)| (&**path, argument.clone()))
-            .chain(result.map(|bound| (name.as_str(), Argument::Buffer(bound))))
+            .chain(returned.map(|bound| (name.as_str(), Argument::Buffer(bound))))
             .collect();
         call::submit(
             Subject::Function(&self.function.signature.name),
@@ -745,11 +948,13 @@ impl<'a> FunctionCall<'a> {
             module, signature, ..
         } = self.function;
         let functions = module.inner.functions()?;
-        let text = generate(functions.name, signature, key);
+        let device = module.device.backend();
+        let groupshared = device.max_groupshared_size();
+        let text = generate(functions.name, signature, key, groupshared);
         let subject = Subject::Function(&signature.name);
         let (layout, inner) = module
             .inner
-            .generated_kernel(module.device.backend(), name, &text)
+            .generated_kernel(device, key.mode, name, &text)
             .map_err(|error| {
                 error.during(
                     subject.operation(),
@@ -767,6 +972,7 @@ impl fmt::Debug for FunctionCall<'_> {
             .field("function", &self.function.signature.name)
             .field("arguments", &names)
             .field("result", &self.result.is_some())
+            .field("cotangent", &self.cotangent.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -775,6 +981,9 @@ fn view<'a, T: TensorElement>(tensor: &'a Tensor<T>, device: &Device) -> View<&'
     View {
         bound: call::bound(tensor.buffer(), device),
         strided: tensor.strided().clone(),
+        gradient: tensor
+            .gradient()
+            .map(|gradient| Box::new(view(gradient, device))),
     }
 }
 
@@ -789,12 +998,13 @@ type KernelArgument<B, V, S, A> = (String, Argument<B, V, S, A>);
 
 /// Returns the argument of each parameter of the function, in the order of
 /// the parameters, once every name is known and set in one way, every
-/// parameter is set, each has an argument of the kind that its direction
-/// takes, and each of `maps` is for a tensor.
+/// parameter is set that `mode` needs, each has an argument of the kind that
+/// its direction takes, and each of `maps` is for a tensor.
 fn parameter_arguments<'g, B, V, S, A>(
     signature: &Signature,
     given: &'g [GivenArgument<'_, B, V, S, A>],
     maps: &'g [Map<'_>],
+    mode: Mode,
 ) -> Result<Vec<ParameterArgument<'g, B>>> {
     let subject = Subject::Function(&signature.name);
     let names = given.iter().map(|given| given.name);
@@ -824,16 +1034,18 @@ fn parameter_arguments<'g, B, V, S, A>(
         .parameters
         .iter()
         .map(|parameter| {
-            given
+            let setting = given
                 .iter()
                 .find(|given| given.name == parameter.name)
-                .map(|given| &given.argument)
-                .ok_or_else(|| {
-                    subject.invalid(format!(
-                        "the parameter `{}` of {subject} is not set",
-                        parameter.name
-                    ))
-                })
+                .map(|given| &given.argument);
+            if setting.is_none() && (mode, parameter.direction) != (Mode::Backward, Direction::Out)
+            {
+                return Err(subject.invalid(format!(
+                    "the parameter `{}` of {subject} is not set",
+                    parameter.name
+                )));
+            }
+            Ok(setting)
         })
         .collect::<Result<Vec<_>>>()?;
     if let Some(global) = given.iter().find(|given| {
@@ -860,17 +1072,18 @@ fn parameter_arguments<'g, B, V, S, A>(
         .zip(settings)
         .map(
             |(parameter, setting)| match (parameter.direction, setting) {
-                (_, Setting::Tensor(tensor)) => Ok(ParameterArgument::Tensor {
+                (_, None) => Ok(ParameterArgument::Absent),
+                (_, Some(Setting::Tensor(tensor))) => Ok(ParameterArgument::Tensor {
                     tensor,
                     map: maps
                         .iter()
                         .find(|map| map.name == parameter.name)
                         .map(|map| &*map.dims),
                 }),
-                (Direction::In, Setting::Shared(Argument::Value(value))) => {
+                (Direction::In, Some(Setting::Shared(Argument::Value(value)))) => {
                     Ok(ParameterArgument::Value(value))
                 }
-                (direction, Setting::Shared(argument)) => {
+                (direction, Some(Setting::Shared(argument))) => {
                     let takes = match direction {
                         Direction::In => "an `in` parameter, which takes a plain value or a tensor",
                         Direction::Out => "an `out` parameter, which takes a tensor",
@@ -893,42 +1106,26 @@ fn returned(signature: &Signature) -> Result<Parts> {
     })
 }
 
-/// A tensor for the parameter that `what` names.
-struct ParameterTensor<'g> {
-    what: String,
-    strided: &'g Strided,
-    /// The dimensions of the tensor before those of the type.
-    leading: &'g [usize],
-    map: Option<&'g [usize]>,
-    written: bool,
-}
-
-/// Returns the shape of the call once each argument and the tensor of the
-/// result fit it and the type of their parameter or of the return value. It
-/// checks first that every tensor belongs to the device and every element or
-/// value has the right type, then the shape of every tensor, and then that a
-/// device that takes at most `limits` thread groups along each axis can run
-/// the call.
+/// Returns the shape of a call in `mode` once each argument and the tensor
+/// for the return value fit it and the type of their parameter or of the
+/// return value. It checks first that every tensor belongs to the device and
+/// every element or value has the right type, then what a derivative needs
+/// beside them, then the shape of every tensor, and then that a device that
+/// takes at most `limits` thread groups along each axis can run the call.
 fn check_arguments<B>(
     signature: &Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<()>>,
+    mode: Mode,
+    returned: Option<&View<()>>,
     limits: [u32; 3],
 ) -> Result<Shaped> {
     let subject = Subject::Function(&signature.name);
-    let result = result.zip(signature.result.as_ref().map(Parts::of));
-    let parameters = || {
-        signature
-            .parameters
-            .iter()
-            .zip(arguments)
-            .map(|(parameter, argument)| {
-                let what = format!("the parameter `{}`", parameter.name);
-                (what, parameter, argument, Parts::of(&parameter.ty))
-            })
-    };
-    for (what, _, argument, ty) in parameters() {
+    let result = returned.zip(signature.result.as_ref().map(Parts::of));
+    for (parameter, argument) in signature.parameters.iter().zip(arguments) {
+        let what = Place::Parameter(&parameter.name).to_string();
+        let ty = Parts::of(&parameter.ty);
         match argument {
+            ParameterArgument::Absent => {}
             ParameterArgument::Value(value) => check_value(subject, &what, &value.ty, &ty)?,
             ParameterArgument::Tensor { tensor, .. } => {
                 check_tensor(subject, &what, &tensor.bound, &ty)?;
@@ -936,55 +1133,160 @@ fn check_arguments<B>(
         }
     }
     if let Some((tensor, ty)) = &result {
-        check_tensor(subject, "the result", &tensor.bound, ty)?;
+        let place = match mode {
+            Mode::Primal => Place::Result,
+            Mode::Backward => Place::Cotangent,
+        };
+        check_tensor(subject, &place.to_string(), &tensor.bound, ty)?;
     }
-    let tensors = parameters()
-        .filter_map(|(what, parameter, argument, ty)| match argument {
-            ParameterArgument::Value(_) => None,
+    if mode == Mode::Backward {
+        check_derivative(signature, arguments, returned.is_some())?;
+    }
+    let participants = signature
+        .parameters
+        .iter()
+        .zip(arguments)
+        .filter_map(|(parameter, argument)| match argument {
+            ParameterArgument::Absent | ParameterArgument::Value(_) => None,
             ParameterArgument::Tensor { tensor, map } => {
-                let strided = &tensor.strided;
-                let leading = leading(subject, &what, &strided.shape, &ty);
-                Some(leading.map(|leading| ParameterTensor {
-                    what,
-                    strided,
-                    leading,
-                    map: *map,
-                    written: parameter.direction != Direction::In,
-                }))
+                Some(participant(subject, parameter, tensor, *map, mode))
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    let participants: Vec<Participant<'_>> = tensors
-        .iter()
-        .map(|tensor| Participant {
-            what: &tensor.what,
-            leading: tensor.leading,
-            map: tensor.map,
-        })
-        .collect();
     let shape = CallShape::of(subject, &participants)?;
-    for (tensor, leading) in tensors.iter().zip(&shape.leading) {
-        if tensor.written {
-            shape.check_written(subject, &tensor.what, tensor.strided, leading)?;
-        }
-    }
     if let Some((tensor, ty)) = &result {
-        shape.check_result(subject, &ty.name(), &tensor.strided, &ty.dims())?;
+        let (name, dims) = (ty.name(), ty.dims());
+        match mode {
+            Mode::Primal => shape.check_result(subject, &name, &tensor.strided, &dims)?,
+            Mode::Backward => shape.check_cotangent(subject, &name, &tensor.strided, &dims)?,
+        }
     }
     let grid = Grid::of(subject, &shape.sizes, limits)?;
     let mut leading = shape.leading.into_iter();
-    let forms = arguments
+    let forms = signature
+        .parameters
         .iter()
-        .map(|argument| match argument {
+        .zip(arguments)
+        .map(|(parameter, argument)| match argument {
+            ParameterArgument::Absent => Form::Absent,
             ParameterArgument::Value(_) => Form::Value,
-            ParameterArgument::Tensor { .. } => Form::Tensor(leading.next().unwrap_or_default()),
+            ParameterArgument::Tensor { tensor, .. } => {
+                let leading = leading.next().unwrap_or_default();
+                let gradient = mode == Mode::Backward && tensor.gradient.is_some();
+                if gradient || uses_primal(mode, parameter.direction) {
+                    Form::Tensor { leading, gradient }
+                } else {
+                    Form::Absent
+                }
+            }
         })
         .collect();
     Ok(Shaped {
+        mode,
         sizes: shape.sizes,
         forms,
         grid,
     })
+}
+
+/// Returns `tensor`, the argument of `parameter` in a call in `mode`, with the
+/// mapping `map`, as the shape of the call sees it, once its last dimensions
+/// are those of the type.
+fn participant<'g, B>(
+    subject: Subject<'_>,
+    parameter: &Parameter,
+    tensor: &'g View<B>,
+    map: Option<&'g [usize]>,
+    mode: Mode,
+) -> Result<Participant<'g>> {
+    let place = Place::Parameter(&parameter.name);
+    let what = place.to_string();
+    let strided = &tensor.strided;
+    let leading = leading(subject, &what, &strided.shape, &Parts::of(&parameter.ty))?;
+    let written = match (mode, parameter.direction) {
+        (Mode::Primal, Direction::Out | Direction::InOut) => Some((place, strided)),
+        (Mode::Backward, Direction::InOut) => tensor
+            .gradient
+            .as_ref()
+            .map(|gradient| (Place::Gradient(&parameter.name), &gradient.strided)),
+        (Mode::Primal, Direction::In) | (Mode::Backward, Direction::In | Direction::Out) => None,
+    };
+    Ok(Participant {
+        what,
+        leading,
+        map,
+        written: written.map(|(place, strided)| (place.to_string(), strided)),
+    })
+}
+
+/// Whether a kernel for `mode` uses the value of an argument for a parameter
+/// of `direction`.
+fn uses_primal(mode: Mode, direction: Direction) -> bool {
+    mode == Mode::Primal || direction != Direction::Out
+}
+
+/// Returns what the tensor for the return value holds in `mode`.
+fn returned_slot(mode: Mode) -> Slot {
+    match mode {
+        Mode::Primal => Slot::Result,
+        Mode::Backward => Slot::Cotangent,
+    }
+}
+
+/// Checks that the function has a backward derivative, and that the call of
+/// it with `arguments`, and with a tensor for the cotangent of the return
+/// value when `has_cotangent` is set, reads a cotangent and writes a
+/// gradient.
+fn check_derivative<B>(
+    signature: &Signature,
+    arguments: &[ParameterArgument<'_, B>],
+    has_cotangent: bool,
+) -> Result<()> {
+    let subject = Subject::Function(&signature.name);
+    if !signature.differentiable {
+        return Err(subject.invalid(format!(
+            "{subject} has no attribute `[Differentiable]`, so it has no derivative"
+        )));
+    }
+    if has_cotangent && signature.result.is_none() {
+        return Err(subject.invalid(format!(
+            "{subject} returns `void`, so a call of it has no cotangent"
+        )));
+    }
+    let with_gradient: Vec<&Parameter> = signature
+        .parameters
+        .iter()
+        .zip(arguments)
+        .filter_map(|(parameter, argument)| match argument {
+            ParameterArgument::Tensor { tensor, .. } => tensor.gradient.as_ref().map(|_| parameter),
+            ParameterArgument::Absent | ParameterArgument::Value(_) => None,
+        })
+        .collect();
+    if let Some(parameter) = with_gradient
+        .iter()
+        .find(|parameter| !parameter.is_differentiable())
+    {
+        return Err(subject.invalid(format!(
+            "the parameter `{}` of {subject} is marked `no_diff`, and its tensor has a gradient, which the derivative cannot give",
+            parameter.name
+        )));
+    }
+    let has_gradient_except = |direction| {
+        with_gradient
+            .iter()
+            .any(|parameter| parameter.direction != direction)
+    };
+    if !has_cotangent && !has_gradient_except(Direction::In) {
+        return Err(subject.invalid(format!(
+            "the call of {subject} has no cotangent and no tensor with a gradient for an `out` or `inout` parameter, so every derivative would be zero"
+        )));
+    }
+    if !has_gradient_except(Direction::Out) {
+        return Err(subject.invalid(format!(
+            "the call of {subject} has no tensor with a gradient for an `in` or `inout` parameter, so no derivative would be kept"
+        )));
+    }
+    Ok(())
 }
 
 /// Returns the sizes of the dimensions of a tensor of the shape `shape` for
@@ -1044,7 +1346,11 @@ fn check_element(subject: Subject<'_>, what: &str, element: &ValueType, ty: &Par
 enum Place<'a> {
     /// The parameter of the function with this name.
     Parameter(&'a str),
+    /// The gradient of the tensor for the parameter of the function with this
+    /// name.
+    Gradient(&'a str),
     Result,
+    Cotangent,
     /// The global parameter at this path.
     Global(&'a str),
 }
@@ -1053,7 +1359,9 @@ impl fmt::Display for Place<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Parameter(name) => write!(f, "the parameter `{name}`"),
+            Self::Gradient(name) => write!(f, "the gradient of the parameter `{name}`"),
             Self::Result => f.write_str("the result"),
+            Self::Cotangent => f.write_str("the cotangent"),
             Self::Global(path) => write!(f, "the global parameter `{path}`"),
         }
     }
@@ -1080,35 +1388,53 @@ impl<'a> Storage<'a> {
     }
 }
 
-/// Returns the storage buffers of a call: one for each tensor, for the
-/// result, and for each buffer that is bound to a global parameter. A global
-/// one counts as only read, because only the compiled kernel shows whether
+/// Returns the storage buffers of a call in `mode`: one for each tensor and
+/// each gradient that its kernel uses, for the tensor `returned` for the
+/// return value, and for each buffer that is bound to a global parameter. A
+/// global one counts as only read, because only the compiled kernel shows whether
 /// the function writes it, which [`with_access`] adds.
 fn storage<'a, B, V, S, A>(
     signature: &'a Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<()>>,
+    mode: Mode,
+    returned: Option<&View<()>>,
     globals: &[GlobalArgument<'a, '_, B, V, S, A>],
 ) -> Vec<Storage<'a>> {
-    let tensors =
-        signature.parameters.iter().zip(arguments).filter_map(
-            |(parameter, argument)| match argument {
-                ParameterArgument::Value(_) => None,
-                ParameterArgument::Tensor { tensor, .. } => Some(Storage::new(
-                    Place::Parameter(&parameter.name),
-                    &tensor.bound,
-                    parameter.direction != Direction::In,
-                )),
-            },
-        );
-    let result = result.map(|tensor| Storage::new(Place::Result, &tensor.bound, true));
+    let tensors = signature
+        .parameters
+        .iter()
+        .zip(arguments)
+        .filter_map(|(parameter, argument)| match argument {
+            ParameterArgument::Absent | ParameterArgument::Value(_) => None,
+            ParameterArgument::Tensor { tensor, .. } => Some((parameter, tensor)),
+        })
+        .flat_map(|(parameter, tensor)| {
+            let (name, direction) = (&parameter.name, parameter.direction);
+            let primal = uses_primal(mode, direction).then(|| {
+                let written = mode == Mode::Primal && direction != Direction::In;
+                Storage::new(Place::Parameter(name), &tensor.bound, written)
+            });
+            let gradient = tensor
+                .gradient
+                .as_ref()
+                .filter(|_| mode == Mode::Backward)
+                .map(|gradient| {
+                    let written = direction != Direction::Out;
+                    Storage::new(Place::Gradient(name), &gradient.bound, written)
+                });
+            primal.into_iter().chain(gradient)
+        });
+    let returned = returned.map(|tensor| match mode {
+        Mode::Primal => Storage::new(Place::Result, &tensor.bound, true),
+        Mode::Backward => Storage::new(Place::Cotangent, &tensor.bound, false),
+    });
     let globals = globals
         .iter()
         .filter_map(|(path, argument)| match argument {
             Argument::Buffer(bound) => Some(Storage::new(Place::Global(path), bound, false)),
             _ => None,
         });
-    tensors.chain(result).chain(globals).collect()
+    tensors.chain(returned).chain(globals).collect()
 }
 
 /// Returns `buffers` with the access of each global one in the kernel with
@@ -1145,7 +1471,7 @@ fn check_limits(
 ) -> Result<()> {
     if !u32::try_from(buffers.len()).is_ok_and(|count| count <= max_count) {
         return Err(subject.invalid(format!(
-            "the call of {subject} binds {} storage buffers, one for each tensor and each buffer of a global parameter, and the device allows {max_count}",
+            "the call of {subject} binds {} storage buffers, one for each tensor, each gradient, and each buffer of a global parameter, and the device allows {max_count}",
             buffers.len()
         )));
     }
@@ -1177,11 +1503,13 @@ fn check_written_once(subject: Subject<'_>, buffers: &[Storage<'_>]) -> Result<(
 
 /// Returns the arguments of the parameters that a generated kernel declares,
 /// with their paths, for a call of the shape `shaped`, apart from the buffer
-/// of the result.
+/// of `returned`, the tensor for the return value. The buffer of a gradient to
+/// which the kernel adds has elements of type `uint`, as the kernel declares
+/// it.
 fn kernel_arguments<B: Clone, V, S, A>(
     signature: &Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<()>>,
+    returned: Option<&View<()>>,
     shaped: &Shaped,
 ) -> Vec<KernelArgument<B, V, S, A>> {
     let rank = shaped.sizes.len();
@@ -1191,30 +1519,38 @@ fn kernel_arguments<B: Clone, V, S, A>(
     ];
     let sizes = shaped.grid.sizes.iter().enumerate();
     given.extend(sizes.map(|(dimension, &size)| uint(generate::size(dimension), size)));
-    for (position, ((parameter, argument), form)) in signature
-        .parameters
-        .iter()
-        .zip(arguments)
-        .zip(&shaped.forms)
-        .enumerate()
+    for (position, (parameter, argument)) in signature.parameters.iter().zip(arguments).enumerate()
     {
         let slot = Slot::Argument(position);
+        let parts = Parts::of(&parameter.ty);
         match argument {
+            ParameterArgument::Absent => {}
             ParameterArgument::Value(value) => {
-                let value = Parts::of(&parameter.ty).field_value(value);
-                given.push((slot.value(), Argument::Value(value)));
+                given.push((slot.value(), Argument::Value(parts.field_value(value))));
             }
             ParameterArgument::Tensor { tensor, .. } => {
-                let leading = form.leading().len();
-                given.extend(places(slot, &tensor.strided, leading, 0));
-                given.push((slot.buffer(), Argument::Buffer(tensor.bound.clone())));
+                let leading = tensor.strided.shape.len() - parts.dims().len();
+                if uses_primal(shaped.mode, parameter.direction) {
+                    given.extend(places(slot, &tensor.strided, leading, 0));
+                    given.push((slot.buffer(), Argument::Buffer(tensor.bound.clone())));
+                }
+                if let (Mode::Backward, Some(gradient)) = (shaped.mode, &tensor.gradient) {
+                    let slot = Slot::Gradient(position);
+                    given.extend(places(slot, &gradient.strided, leading, 0));
+                    let mut bound = gradient.bound.clone();
+                    if parameter.direction == Direction::In {
+                        bound.element = scalar_type(Scalar::Uint32);
+                    }
+                    given.push((slot.buffer(), Argument::Buffer(bound)));
+                }
             }
         }
     }
-    if let Some((tensor, ty)) = result.zip(signature.result.as_ref()) {
+    if let Some((tensor, ty)) = returned.zip(signature.result.as_ref()) {
         let strided = &tensor.strided;
         let leading = strided.shape.len() - Parts::of(ty).dims().len();
-        given.extend(places(Slot::Result, strided, leading, rank - leading));
+        let slot = returned_slot(shaped.mode);
+        given.extend(places(slot, strided, leading, rank - leading));
     }
     given
 }

@@ -20,7 +20,12 @@ fn call_shape(tensors: &[Tensor<'_>]) -> Result<CallShape> {
             "the parameter `b`",
             "the parameter `c`",
         ])
-        .map(|(&(leading, map), what)| Participant { what, leading, map })
+        .map(|(&(leading, map), what)| Participant {
+            what: what.to_owned(),
+            leading,
+            map,
+            written: None,
+        })
         .collect();
     CallShape::of(SUBJECT, &participants)
 }

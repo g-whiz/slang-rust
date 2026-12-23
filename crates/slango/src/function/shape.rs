@@ -12,15 +12,18 @@ const MAX_RANK: usize = 8;
 const MAX_ELEMENTS: u32 = 1 << 31;
 
 /// A tensor of a parameter, as the shape of a call sees it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Participant<'a> {
     /// The parameter, for an error.
-    pub(super) what: &'a str,
+    pub(super) what: String,
     /// The sizes of the dimensions before those of the type of the parameter.
     pub(super) leading: &'a [usize],
     /// The dimension of the call that each leading dimension is, where the
     /// caller gave one.
     pub(super) map: Option<&'a [usize]>,
+    /// What the call writes along these dimensions, which is the tensor
+    /// itself or its gradient, with a description for an error.
+    pub(super) written: Option<(String, &'a Strided)>,
 }
 
 /// The sizes of the dimensions of a call.
@@ -34,7 +37,8 @@ pub(super) struct CallShape {
 
 impl CallShape {
     /// Returns the shape of a call of `subject` with the tensors `tensors`,
-    /// where a size of 1 stretches to that of another tensor.
+    /// where a size of 1 stretches to that of another tensor, and checks that
+    /// each tensor that the call writes has a place for each of its elements.
     pub(super) fn of(subject: Subject<'_>, tensors: &[Participant<'_>]) -> Result<Self> {
         let mut rank = 0;
         for tensor in tensors {
@@ -59,18 +63,24 @@ impl CallShape {
                     .zip(&leading)
                     .filter_map(|(tensor, leading)| {
                         let position = leading.iter().position(|of| *of == dimension)?;
-                        Some((tensor.what, tensor.leading[position]))
+                        Some((tensor.what.as_str(), tensor.leading[position]))
                     });
                 size(subject, dimension, given)
             })
             .collect::<Result<_>>()?;
-        Ok(Self { sizes, leading })
+        let shape = Self { sizes, leading };
+        for (tensor, leading) in tensors.iter().zip(&shape.leading) {
+            if let Some((what, strided)) = &tensor.written {
+                shape.check_written(subject, what, strided, leading)?;
+            }
+        }
+        Ok(shape)
     }
 
     /// Checks that a tensor for the parameter `what`, which the call writes,
     /// has one element for each element of the call. Its leading dimensions
     /// are the dimensions `leading` of the call.
-    pub(super) fn check_written(
+    fn check_written(
         &self,
         subject: Subject<'_>,
         what: &str,
@@ -117,6 +127,34 @@ impl CallShape {
         }
         check_distinct(subject, "the result", tensor)
     }
+
+    /// Checks that a tensor for the cotangent of the return value has, before
+    /// the dimensions `trailing` of the return type `ty`, sizes that are 1 or
+    /// those of the last dimensions of the call.
+    pub(super) fn check_cotangent(
+        &self,
+        subject: Subject<'_>,
+        ty: &str,
+        tensor: &Strided,
+        trailing: &[usize],
+    ) -> Result<()> {
+        let fits = tensor.shape.strip_suffix(trailing).is_some_and(|leading| {
+            leading.len() <= self.sizes.len()
+                && leading
+                    .iter()
+                    .rev()
+                    .zip(self.sizes.iter().rev())
+                    .all(|(&own, &size)| own == 1 || own == size)
+        });
+        if !fits {
+            return Err(subject.invalid(format!(
+                "the cotangent of {subject} has the Slang type `{ty}`, which takes a tensor that stretches to the shape {:?} in this call, and the tensor has the shape {:?}",
+                [&*self.sizes, trailing].concat(),
+                tensor.shape
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Checks that a tensor that the call writes repeats no element.
@@ -133,7 +171,9 @@ fn check_distinct(subject: Subject<'_>, what: &str, tensor: &Strided) -> Result<
 /// Checks that the leading dimensions of `tensor` are distinct dimensions of a
 /// call of at most [`MAX_RANK`] dimensions.
 fn check_map(subject: Subject<'_>, tensor: &Participant<'_>) -> Result<()> {
-    let Participant { what, leading, map } = *tensor;
+    let Participant {
+        what, leading, map, ..
+    } = tensor;
     let Some(map) = map else {
         if leading.len() > MAX_RANK {
             return Err(subject.invalid(format!(

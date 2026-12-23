@@ -336,7 +336,7 @@ float3 scale(float a, float3 b) { return a * b; }
 ";
 
 /// Returns a tensor of the shape `shape` whose elements count up from 1.
-fn counting(device: &Device, shape: &[usize]) -> slango::Result<Tensor<f32>> {
+pub(super) fn counting(device: &Device, shape: &[usize]) -> slango::Result<Tensor<f32>> {
     let count = u16::try_from(shape.iter().product::<usize>()).expect("a small shape");
     let data: Vec<f32> = (1..=count).map(f32::from).collect();
     Tensor::from_slice(device, shape, &data)
@@ -455,7 +455,7 @@ fn the_leading_dimensions_of_two_tensors_broadcast() -> slango::Result<()> {
     assert_the_leading_dimensions_of_two_tensors_broadcast(&device_on(AdapterSelection::Default))
 }
 
-fn assert_invalid(error: &slango::Error, text: &str) {
+pub(super) fn assert_invalid(error: &slango::Error, text: &str) {
     assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
     assert!(error.to_string().contains(text), "{error}");
 }
@@ -972,7 +972,7 @@ fn a_module_whose_name_no_import_can_write_has_no_functions() {
 
 /// Writes a module that imports `dependency.slang` into an empty directory
 /// for the test `test`, and returns the paths of both files.
-fn importing_module(test: &str) -> [PathBuf; 2] {
+pub(super) fn importing_module(test: &str) -> [PathBuf; 2] {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
     fs::create_dir_all(&directory).expect("the directory is created");
     let [module, dependency] =
