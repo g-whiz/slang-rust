@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use slang_compiler::EntryPoint;
+use slang_compiler::{EntryPoint, LinkedProgram};
 use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, ShaderProgram};
 
 use super::device::Device;
@@ -106,15 +106,27 @@ impl Kernel {
         layout: &KernelLayout,
         places: &[Place],
     ) -> Result<Self> {
+        let linked = layout::link_program(compile.session(), modules, [entry_point])?;
+        Self::from_program(device, compile, &linked, layout, places)
+    }
+
+    /// Creates the compute pipeline of `linked`, a program of the session
+    /// `compile` whose one entry point is the kernel of `layout`.
+    pub(crate) fn from_program(
+        device: &Device,
+        compile: &CompileSession,
+        linked: &LinkedProgram,
+        layout: &KernelLayout,
+        places: &[Place],
+    ) -> Result<Self> {
         check_addressable(layout, places)?;
         let name = layout.name.as_str();
-        let linked = layout::link_program(compile.session(), modules, [entry_point])?;
         let failed = |error| {
             from_rhi(LOAD, Call::Other, error).with_detail(format!(
                 "slang-rhi cannot create the pipeline of the kernel `{name}`"
             ))
         };
-        let program = compile.create_shader_program(&linked).map_err(failed)?;
+        let program = compile.create_shader_program(linked).map_err(failed)?;
         let pipeline = device
             .rhi_device()
             .create_compute_pipeline(&program)
@@ -132,18 +144,19 @@ impl Kernel {
         })
     }
 
-    /// Records one dispatch of `groups` thread groups with the arguments of
+    /// Records one dispatch for `subject` of `groups` thread groups with the arguments of
     /// `plan` written into the shader objects of the pipeline, and submits
     /// it.
     pub(crate) fn dispatch(
         &self,
         device: &Device,
+        subject: Subject<'_>,
         layout: &KernelLayout,
         plan: &Plan,
         arguments: &[(&str, CallArgument<'_>)],
         groups: [u32; 3],
     ) -> Result<()> {
-        submit_work(device, Subject::Kernel(&layout.name), |encoder| {
+        submit_work(device, subject, |encoder| {
             encoder.compute_pass(|pass| {
                 let mut root = pass.bind_pipeline(&self.objects.pipeline)?;
                 let written = write(

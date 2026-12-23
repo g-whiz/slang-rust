@@ -27,19 +27,21 @@
 //! starts a [`Draw`]. Each sets the parameters of its shader by name, checks
 //! every argument against them before any work reaches the GPU, and then
 //! runs the kernel or draws. [`Buffer::read`] and [`Texture::read`] wait for
-//! the GPU and copy the results back. Every failure is an [`Error`], whose
+//! the GPU and copy the results back. [`Module::function`] looks up a
+//! [`Function`], a plain function of the module that is no entry point, which
+//! a [`FunctionCall`] runs with plain values and with [`Tensor`] values as
+//! its arguments, as [Functions](#functions) describes. Every failure is an [`Error`], whose
 //! [`Error::kind`] says what went wrong.
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
-//! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Call`], and a [`Draw`] hold
-//! GPU objects, so none of them is [`Send`] or [`Sync`], and each stays on
-//! the thread that created its [`Device`]. A [`Function`], a plain function
-//! that [`Module::function`] looks up with the types of its parameters, stays
-//! on that thread as well. A program sends results to other
-//! threads as plain data. An [`Error`], an [`ErrorKind`], the options
+//! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
+//! [`Call`], a [`Draw`], and a [`FunctionCall`] hold GPU objects, so none of
+//! them is [`Send`] or [`Sync`], and each stays on the thread that created
+//! its [`Device`]. A program sends results to other threads as plain data. An [`Error`], an [`ErrorKind`], the options
 //! structs, and the enumerations are [`Send`] and [`Sync`], and a [`Device`],
 //! a [`Module`], a [`Kernel`], a [`RenderPipeline`], a [`Buffer`], a
-//! [`Texture`], and a [`Sampler`] are cheap to clone. With the feature
+//! [`Texture`], a [`Sampler`], a [`Function`], and a [`Tensor`] are cheap to
+//! clone. With the feature
 //! `wgpu`, the crate loads every shader through wgpu's validated path. It
 //! contains no unsafe code.
 //!
@@ -231,12 +233,30 @@
 //! as when their varyings do not match. The feature `rhi` refuses a few more
 //! parameters, which [Choosing a backend](#choosing-a-backend) lists.
 //!
+//! # Functions
+//!
+//! A module needs no entry point for a program to run its code on the GPU.
+//! [`Module::function`] looks up a plain function by its name, and
+//! [`Function::call`] starts a [`FunctionCall`], which sets every parameter
+//! by name. An `in` parameter takes a plain value or a [`Tensor`], and an
+//! `out` or `inout` parameter takes a [`Tensor`], which the call writes. The
+//! call then runs the function once: [`FunctionCall::evaluate`] returns its
+//! return value in a new tensor, and [`FunctionCall::run`] writes it into a
+//! tensor of the program or discards it.
+//!
+//! The crate generates a kernel around the function at the first call, which
+//! takes the time of a compilation, and the module keeps the kernel for later
+//! calls. Every name that the generated Slang source declares begins with
+//! `slango_`, so a module that declares such a name can make the first call
+//! fail with [`ErrorKind::Compile`].
+//!
 //! # Limits
 //!
 //! The crate has these limits:
 //!
 //! - It runs the compute, vertex, fragment, and ray tracing entry points that
-//!   a module declares, and generates no shader of its own.
+//!   a module declares, and the plain functions that [`Module::function`]
+//!   finds.
 //! - With the feature `wgpu`, it compiles every entry point to SPIR-V and
 //!   loads it through wgpu's validated path, so it rejects what naga, the
 //!   shader translator inside wgpu, rejects, with
@@ -456,6 +476,10 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   any other module the first lookup compiles the module again, which reads
 //!   its imported and included files again. On the backend `rhi`, it finds
 //!   the functions of both and reads no file.
+//! - On the backend `wgpu`, a [`FunctionCall`] that needs more storage
+//!   buffers, or a larger one, than the device allows fails with
+//!   [`ErrorKind::InvalidArgument`]. slang-rhi reports no such limit, so the
+//!   backend `rhi` does not check one.
 //! - A message about a texture that cannot be sampled, drawn into, or read
 //!   names the usages of the backend. Only a texture that the function
 //!   `wgpu::texture_from_view` makes can lack one, so only the backend
@@ -569,6 +593,14 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! [`DeviceType`] and the field [`DeviceOptions::device_type`], whose default
 //! keeps the graphics API of the platform. A program that enables none of
 //! these features needs no change.
+//!
+//! Version 0.2 also adds calls of plain functions, through
+//! [`Module::function`], [`FunctionCall`], and [`Tensor`]. With the feature
+//! `wgpu`, a device that [`Device::new`] creates now also has the limits of
+//! its adapter on the size of a buffer, on the size of a storage buffer, and
+//! on the number of storage buffers of one kernel, where it had the default
+//! limits of wgpu, so a program can create buffers that failed with
+//! [`ErrorKind::InvalidArgument`] before.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -736,6 +768,11 @@ mod sampler;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod tensor;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod texture;
 #[cfg(all(feature = "wgpu", not(feature = "rhi")))]
 pub mod wgpu;
@@ -784,7 +821,7 @@ pub use error::{Error, ErrorKind, Result};
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use function::Function;
+pub use function::{Function, FunctionCall};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
@@ -794,7 +831,7 @@ pub use kernel::Kernel;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use marshal::{Element, Value, VertexElement};
+pub use marshal::{Element, TensorElement, Value, VertexElement};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
@@ -815,6 +852,11 @@ pub use render::{Blend, CullMode, RenderPipeline, RenderPipelineOptions};
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use sampler::{AddressMode, FilterMode, Sampler, SamplerOptions};
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use tensor::Tensor;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

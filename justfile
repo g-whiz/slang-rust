@@ -616,7 +616,7 @@ check-features:
 check-msrv:
     CARGO_BUILD_WARNINGS=deny cargo hack check --workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --all-targets --rust-version
 
-# Check the release packages with a library target, other than slang-src, slang-glslang-sys, slang-rhi-sys, and slang-rhi, for breaking changes against their last release on crates.io, with the default features of each, run by CI only. It fetches each baseline from crates.io, which needs network access, and builds each crate twice
+# Check the release packages with a library or procedural macro target, other than slang-src, slang-glslang-sys, slang-rhi-sys, and slang-rhi, for breaking changes against their last release on crates.io, with the default features of each, run by CI only. It fetches each baseline from crates.io, which needs network access, and builds each crate twice
 [group('checks')]
 check-semver:
     cargo semver-checks --workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features

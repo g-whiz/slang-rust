@@ -4,12 +4,11 @@ use std::sync::Arc;
 
 use super::device::{Device, scoped};
 use super::submit::bind_groups;
-use crate::call::{CallArgument, Plan};
+use crate::call::{CallArgument, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Access, Binding, KernelLayout, Resource, Usage};
 
 const LOAD: &str = "load a Slang module";
-const CALL: &str = "call a kernel";
 
 /// The wgpu bind group layouts and compute pipeline of a
 /// [`crate::Kernel`].
@@ -87,18 +86,18 @@ impl Kernel {
     pub(crate) fn dispatch(
         &self,
         device: &Device,
+        subject: Subject<'_>,
         layout: &KernelLayout,
         plan: &Plan,
         arguments: &[(&str, CallArgument<'_>)],
         groups: [u32; 3],
     ) -> Result<()> {
-        let name = layout.name.as_str();
         let ((), error) = scoped(device.wgpu_device(), || {
             self.submit(device, layout, plan, arguments, groups);
         });
         match error {
-            Some(error) => Err(Error::new(ErrorKind::Backend, CALL)
-                .with_detail(format!("wgpu rejected the dispatch of the kernel `{name}`"))
+            Some(error) => Err(Error::new(ErrorKind::Backend, subject.operation())
+                .with_detail(format!("wgpu rejected the dispatch of {subject}"))
                 .with_source(error)),
             None => Ok(()),
         }

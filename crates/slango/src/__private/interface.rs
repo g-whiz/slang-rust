@@ -163,23 +163,21 @@ pub fn slang_type(scalar: Scalar, components: u32) -> String {
 /// plain values have the same name exactly when they have the same type.
 #[must_use]
 pub fn slang_value_type(value: &ValueType) -> String {
-    let mut lengths = String::new();
+    let mut lengths = Vec::new();
     let mut shape = &value.shape;
     while let Shape::Array {
         length, element, ..
     } = shape
     {
-        lengths.push('[');
-        lengths.push_str(&length.to_string());
-        lengths.push(']');
+        lengths.push(*length);
         shape = element;
     }
-    let name = layout::slang_scalar_name(layout_scalar(value.scalar));
-    match shape {
-        Shape::Scalar | Shape::Array { .. } => format!("{name}{lengths}"),
-        Shape::Vector { length } => format!("{name}{length}{lengths}"),
-        Shape::Matrix { rows, columns } => format!("{name}{rows}x{columns}{lengths}"),
-    }
+    let components = match *shape {
+        Shape::Scalar | Shape::Array { .. } => Vec::new(),
+        Shape::Vector { length } => vec![length],
+        Shape::Matrix { rows, columns } => vec![rows, columns],
+    };
+    layout::slang_type_name(layout_scalar(value.scalar), &components, &lengths)
 }
 
 /// Returns the name that [`slang_value_type`] gives a reflected plain value

@@ -55,6 +55,8 @@ pub struct Buffer<T> {
     device: Device,
     inner: backend::Buffer,
     len: usize,
+    /// The size of all elements in bytes.
+    size: u64,
     element: PhantomData<fn() -> T>,
     identity: Rc<()>,
     thread_bound: PhantomData<*const ()>,
@@ -93,7 +95,7 @@ impl<T: VertexElement> Buffer<T> {
             return Self::zeroed(device, 0);
         }
         let inner = backend::Buffer::from_elements(device.backend(), elements, size)?;
-        Ok(Self::created(device, inner, elements.len()))
+        Ok(Self::created(device, inner, elements.len(), size))
     }
 
     /// Creates a buffer on the device that holds `len` elements whose bytes
@@ -122,14 +124,15 @@ impl<T: VertexElement> Buffer<T> {
     pub fn zeroed(device: &Device, len: usize) -> Result<Self> {
         let size = checked_size(device, len, T::STRIDE)?;
         let inner = backend::Buffer::zeroed(device.backend(), size, T::STRIDE)?;
-        Ok(Self::created(device, inner, len))
+        Ok(Self::created(device, inner, len, size))
     }
 
-    fn created(device: &Device, inner: backend::Buffer, len: usize) -> Self {
+    fn created(device: &Device, inner: backend::Buffer, len: usize, size: u64) -> Self {
         Self {
             device: device.clone(),
             inner,
             len,
+            size,
             element: PhantomData,
             identity: Rc::new(()),
             thread_bound: PhantomData,
@@ -218,6 +221,11 @@ impl<T: VertexElement> Buffer<T> {
         Rc::as_ptr(&self.identity).addr()
     }
 
+    /// Returns the size of all elements in bytes.
+    pub(crate) fn size(&self) -> u64 {
+        self.size
+    }
+
     pub(crate) fn backend(&self) -> &backend::Buffer {
         &self.inner
     }
@@ -235,7 +243,7 @@ impl<T> fmt::Debug for Buffer<T> {
 /// Returns the size in bytes of `len` elements of `stride` bytes, and fails
 /// with [`ErrorKind::InvalidArgument`] when it exceeds the largest buffer that
 /// the device allows.
-fn checked_size(device: &Device, len: usize, stride: usize) -> Result<u64> {
+pub(crate) fn checked_size(device: &Device, len: usize, stride: usize) -> Result<u64> {
     let limit = device.backend().max_buffer_size();
     size_within(len, stride, limit)
 }
