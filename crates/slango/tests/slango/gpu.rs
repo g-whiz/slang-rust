@@ -14,6 +14,8 @@ mod cpu;
 mod cuda;
 #[cfg(test)]
 mod function;
+#[cfg(test)]
+mod gradient;
 mod load;
 mod precompiled;
 #[cfg(test)]

@@ -13,7 +13,7 @@ use super::varying::{self, LoadSource};
 use crate::__private::EmbeddedSource;
 use crate::device::DeviceType;
 use crate::error::{Error, ErrorKind, Result};
-use crate::function::FunctionModule;
+use crate::function::{FunctionModule, Generated, Mode};
 use crate::layout::{
     self, CompiledRayTracing, CompiledRender, KernelLayout, Place, RayTracingEntry,
     RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource,
@@ -263,14 +263,16 @@ impl Module {
 
     /// Creates the kernel of the Slang source `text`, which calls a function
     /// of the module, from a module named `name`, and returns it with its
-    /// layout snapshot.
+    /// layout snapshot. slang-rhi takes the code of Slang for a derivative as
+    /// that for any other kernel.
     pub(crate) fn generated_kernel(
         &self,
         device: &Device,
+        _mode: Mode,
         name: &str,
         text: &str,
     ) -> Result<(KernelLayout, Kernel)> {
-        let generated = self.functions()?.generated(name, text)?;
+        let generated = Generated::new(&self.objects.module, name, text)?;
         let (layout, places) = generated.walk(usage_source(device.device_type()))?;
         let kernel = Kernel::from_program(
             device,

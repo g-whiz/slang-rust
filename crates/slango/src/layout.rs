@@ -710,7 +710,8 @@ fn link(
     target: Target,
     matrix_layout: Option<MatrixLayout>,
 ) -> Result<Linked> {
-    let module = load_module(source, target, matrix_layout)?;
+    let global = GlobalSession::new().map_err(Error::compile)?;
+    let module = load_module(&global, source, target, matrix_layout)?;
     let session = module.session();
     let target = session.target_index(0).map_err(Error::compile)?;
     let entry_points = module
@@ -755,18 +756,18 @@ pub(crate) fn link_program<'e>(
         .into_value())
 }
 
-/// Compiles the module of `source` in a session of its own with `target`
-/// and, when given, the matrix layout `matrix_layout`. The module keeps its
-/// session alive.
+/// Compiles the module of `source` in a session of its own from `global` with
+/// `target` and, when given, the matrix layout `matrix_layout`. The module
+/// keeps its session alive.
 pub(crate) fn load_module(
+    global: &GlobalSession,
     source: &Source<'_>,
     target: Target,
     matrix_layout: Option<MatrixLayout>,
 ) -> Result<slang_compiler::Module> {
-    let global = GlobalSession::new().map_err(Error::compile)?;
     let mut options = CompilerOptions::default();
     options.vulkan_use_entry_point_name(Toggle::On);
-    let mut builder = Session::builder(&global).target(target).options(options);
+    let mut builder = Session::builder(global).target(target).options(options);
     if let Some(matrix_layout) = matrix_layout {
         builder = builder.matrix_layout(matrix_layout);
     }

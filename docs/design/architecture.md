@@ -999,13 +999,13 @@ Several milestones replace requirements of this document that the code satisfies
   1. The declarations of reflection in `slang-compiler` (SLC-44), and then the lookup: `Module::function` with its checks (SLO-67), the session of functions on the backend `wgpu` (SLO-66), and the composition of a program from several modules on both backends.
   2. The generator with its snapshots, the kernel cache, the limits that `Device::new` requests (SLO-18), and calls in which every argument is a plain value or a tensor without leading dimensions, with `evaluate` and `result` (SLO-64, SLO-68 to SLO-70, SLO-74). This step adds `Tensor<T>` without its views, and its tests on WARP show that generated kernels, each linked from two modules, run on D3D12 and on the backend `wgpu`.
   3. The upload into a buffer of `slang-rhi` (RHI-49), and then the views of `Tensor<T>`, `write` and `fill`, the call shape, broadcasting, `map`, and the dispatch grid (SLO-72, SLO-73, SLO-79).
-  4. Gradients: `with_grad`, `cotangent`, `backward`, the accumulation in its forms with the contended tests, and the GLSL route on the backend `wgpu` (SLO-65, SLO-71, SLO-75, SLO-76). This step settles SOA-21 and SOA-22.
+  4. Gradients: `with_grad`, `cotangent`, `backward`, the accumulation in its forms with the contended tests, and the GLSL route on the backend `wgpu` (SLO-65, SLO-71, SLO-75, SLO-76).
   5. The new cases of example 2, the crate documentation with SLO-78, the README of `slango`, the root `README.md`, and the documents that the exit criteria name, which close the milestone.
 
   Each step adds its tests of SLO-77 for the backend `wgpu`, for the backend `rhi`, and for the CPU and CUDA device types. The tests of the CUDA device run in the development container with `SLANG_RUST_REQUIRE_CUDA=1`.
 - Depends on: M9 and M10. The roadmap places M16 after M15.
 - Design document, which exists before any code of the milestone: Sections 3.14, 4.10, 5.7, 6.8, 7.10 to 7.12, 8.5, 9.11 to 9.13, 13.3, and 13.11 of `docs/design/slango.md`, with SLO-64 to SLO-79, Section 11.7 of `docs/design/slang-rhi.md`, and SLC-44 in Section 9.6 of `docs/design/slang-compiler.md`.
-- Exit criteria: every check passes, including the GPU tier tests of the new cases of example 2 on both backends, and the tests of the CUDA device in the development container. SOA-21 and SOA-22 of `docs/design/slango.md` are settled. `AGENTS.md`, `README.md`, and this document are updated.
+- Exit criteria: every check passes, including the GPU tier tests of the new cases of example 2 on both backends, and the tests of the CUDA device in the development container. The tests of gradients of Section 13.11 of `docs/design/slango.md` pass on WARP and on hosted Metal. `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.20. M17: Neural Primitives
 

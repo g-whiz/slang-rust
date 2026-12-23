@@ -130,6 +130,27 @@ impl Device {
         u64::MAX
     }
 
+    /// Returns the size in bytes of the groupshared memory of a kernel that
+    /// the device allows, which slang-rhi does not report, or `None` for the
+    /// CPU. Slang has no groupshared memory in the code for the CPU, where
+    /// the threads of a dispatch run one after another.
+    #[cfg_attr(
+        not(feature = "cpu"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "only the CPU device, which this build leaves out, has no groupshared memory"
+        )
+    )]
+    pub(crate) fn max_groupshared_size(&self) -> Option<u32> {
+        match self.device_type() {
+            DeviceType::Platform => Some(u32::MAX),
+            #[cfg(feature = "cuda")]
+            DeviceType::Cuda => Some(u32::MAX),
+            #[cfg(feature = "cpu")]
+            DeviceType::Cpu => None,
+        }
+    }
+
     /// Returns the largest number of thread groups of one dispatch along
     /// each axis that the device allows, or the largest number along an axis
     /// for which the device reports none.

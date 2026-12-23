@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 
-use slang_compiler::{Target, TargetFormat};
+use slang_compiler::{GlobalSession, Target, TargetFormat};
 
 use super::super::{Direction, FunctionModule, Parameter, Signature, ValueType};
 use crate::error::{ErrorKind, Result};
@@ -9,6 +9,7 @@ use crate::layout::{self, Scalar, Source};
 /// Looks up `name` in a module of the text `source`.
 fn signature(source: &str, name: &str) -> Result<Signature> {
     let module = layout::load_module(
+        &GlobalSession::new().expect("a global session"),
         &Source {
             name: "functions",
             path: "functions.slang",
@@ -36,10 +37,11 @@ fn array(length: usize, element: ValueType) -> ValueType {
 }
 
 #[test]
-fn a_signature_holds_the_name_the_direction_and_the_type_of_each_parameter() {
+fn a_signature_holds_what_a_call_and_a_derivative_need_of_each_parameter() {
     let found = signature(
         r"
             typealias Point = float3;
+            [Differentiable]
             float2x3 all(
                 float a, in int b, uint c, bool d, Point e, inout int2 f, out int3x4 g,
                 float h[3], uint4 i[2][5], no_diff float j, in out float k,
@@ -104,12 +106,14 @@ fn a_signature_holds_the_name_the_direction_and_the_type_of_each_parameter() {
     .map(|(name, direction, ty)| Parameter {
         name: name.to_owned(),
         direction,
+        no_diff: name == "j" || !ty.is_differentiable(),
         ty,
     });
     assert_eq!(
         found,
         Signature {
             name: "all".to_owned(),
+            differentiable: true,
             parameters: expected.into(),
             result: Some(ValueType::Matrix {
                 scalar: Scalar::Float32,
@@ -130,6 +134,7 @@ fn a_function_without_a_result_or_parameters_has_only_the_globals_of_its_module(
         found,
         Signature {
             name: "nothing".to_owned(),
+            differentiable: false,
             parameters: Vec::new(),
             result: None,
             globals: vec!["table".to_owned(), "settings".to_owned()],

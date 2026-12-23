@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use slang_compiler::{CompilerOptions, EntryPoint, MatrixLayout, Target, TargetFormat, Toggle};
+use slang_compiler::{
+    CompilerOptions, EntryPoint, GlobalSession, MatrixLayout, Target, TargetFormat, Toggle,
+};
 
 use super::super::interface::describe;
 use super::super::{
@@ -588,8 +590,14 @@ fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_genera
 fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
     let path = shaders().join(name);
     let file = SourceFile::read(&path).expect("the shader is read");
-    let module = layout::load_module(&file.source(), target, Some(MatrixLayout::RowMajor))
-        .expect("the shader compiles");
+    let global = GlobalSession::new().expect("the global session");
+    let module = layout::load_module(
+        &global,
+        &file.source(),
+        target,
+        Some(MatrixLayout::RowMajor),
+    )
+    .expect("the shader compiles");
     let entry_points = module
         .entry_points()
         .expect("the entry points")

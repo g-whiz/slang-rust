@@ -241,6 +241,10 @@ impl<T: VertexElement> Buffer<T> {
         self.device.is_same(device)
     }
 
+    pub(crate) fn device(&self) -> &Device {
+        &self.device
+    }
+
     /// Returns a number that this buffer and its clones share and that no
     /// other buffer that is alive at the same time has.
     pub(crate) fn identity(&self) -> usize {
