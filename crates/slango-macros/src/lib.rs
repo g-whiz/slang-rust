@@ -90,9 +90,10 @@
 //! pixels with a copy of the Slang file of the example program `path-tracer`.
 //! In `scene`, the instance of the room selects the hit group 0, and that of
 //! the sphere the hit group 1. The largest payload is the 36 bytes that the
-//! callable entry point takes, and the hit attributes are a `float3`. The
-//! items need the feature `rhi` of `slango`, and a doctest has no Slang file
-//! beside it, so the example is not a doctest:
+//! callable entry point takes, and the hit attributes are a `float3`.
+//!
+//! The items need the feature `rhi` of `slango`, and a doctest has no Slang
+//! file beside it, so the example is not a doctest:
 //!
 //! ```text
 //! mod path_tracer {
@@ -145,15 +146,17 @@
 //! returns a [`slango::Result`](../slango/type.Result.html), in place of a
 //! field. The kernel `traceQueries` of the same file is
 //! `shader.trace_queries()?`, whose `dispatch` takes a `TraceQueriesArgs`.
-//! A method of a kernel that uses the structure needs the feature `rhi` too.
-//! It fails with the error kind `Unsupported` of `slango` on a device without
-//! ray queries, while the rest of the file still works. [Limits](#limits)
-//! states which files do not load at all on a CUDA or CPU device.
+//!
+//! The method of a kernel that uses the structure needs the feature `rhi`
+//! too. Where the device rejects the kernel, such as a device without ray
+//! queries, the method fails with the error kind `Unsupported` of `slango`,
+//! and the rest of the file still works.
 //!
 //! The example program `path-tracer` in the repository of this crate, in
 //! `examples/src/bin/path-tracer/`, builds the scene and renders it in both
-//! ways. [Limits](#limits) also states what is not checked about a pipeline
-//! and which files the macro refuses.
+//! ways. [Limits](#limits) states what is not checked about a pipeline, which
+//! files the macro refuses, and which files do not load on a CUDA or CPU
+//! device.
 //!
 //! # Compile errors
 //!

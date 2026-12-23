@@ -21,8 +21,9 @@
 //! `[shader("raygeneration")]` that starts the tracing of rays, the generated
 //! code also holds the items for ray tracing pipelines: an enumeration for
 //! each stage that the file has an entry point of, the structs that describe a
-//! pipeline and the arguments of a trace, and the pipeline itself. These
-//! items, and those of a kernel that uses an acceleration structure, the
+//! pipeline and the arguments of a trace, and the pipeline itself.
+//!
+//! These items, and those of a kernel that uses an acceleration structure, the
 //! geometry that rays are traced through, exist only in a program whose
 //! `slango` has the feature `rhi`. Hidden macros of `slango` leave them out of
 //! a program with the feature `wgpu`, so the generator returns the same code
@@ -72,7 +73,7 @@
 //! # Finding the Slang library
 //!
 //! `slango` links the Slang library through `slang-compiler-sys`, as the
-//! [crate documentation of `slango`](../slango/index.html) describes. With the Slang
+//! [crate documentation of `slango`](slango) describes. With the Slang
 //! shared library of the Vulkan SDK, a program that uses this crate needs
 //! that library when it starts.
 
