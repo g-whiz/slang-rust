@@ -2419,15 +2419,15 @@ SLO-79. `Tensor::write` MUST replace the elements of the tensor by a slice in ro
 
 A write of the backend is `Queue::write_buffer_with` on the backend `wgpu` and the upload of RHI-49 of `docs/design/slang-rhi.md` on the backend `rhi`. The staging memory belongs to the backend.
 
-`write` makes one write of the backend for each contiguous run of the view, in row-major order of the shape. `fill` ignores the order of the dimensions: it skips those of stride 0 and sorts the others by stride before it looks for runs, so a permuted view of a contiguous tensor is one run.
+`write` makes one write of the backend for each contiguous run of the view, in row-major order of the shape. A view whose elements lie apart can need one write for each element, which the documentation states.
+
+`fill` ignores the order of the dimensions: it skips those of stride 0 and sorts the others by stride before it looks for runs, so a permuted view of a contiguous tensor is one run.
 
 `fill` builds one block of at most 1 MiB on the host, cuts each run into disjoint pieces of at most that size, and writes the block to each piece. The host memory that `fill` prepares is therefore bounded, whatever the size of the tensor.
 
-On the backend `rhi`, one `write` or `fill` records all its uploads in one command encoder and submits it once. The runs of one view are disjoint, because two indexes address one element only through a dimension of stride 0 (SLO-70), which `fill` skips and `write` refuses when its size is above 1. The pieces of a run are disjoint as well. RKB-20 of `docs/design/slang-rhi.md`, which concerns overlapping uploads in one encoder, therefore cannot arise.
+On the backend `rhi`, one `write` or `fill` records all its uploads in one command encoder and submits it once. The runs of one view are disjoint, because two indexes address one element only through a dimension of stride 0 (SLO-70), which `fill` skips and `write` refuses when its size is above 1, and so are the pieces of a run. RKB-20 of `docs/design/slang-rhi.md`, which concerns overlapping uploads in one encoder, therefore cannot arise.
 
 Two writes are two submissions. slang-rhi returns a buffer to its default state at the end of a command buffer, and the default state of a tensor's buffer is never `CopyDestination` (`src/state-tracking.h:232` and `src/resource-desc-utils.cpp:5` of slang-rhi, read), so a barrier orders the two writes.
-
-`write` through a view whose elements lie apart needs one write for each run, which can be one for each element. The documentation states this.
 
 On the backend `wgpu`, a `write` or `fill` on a lost device fails with `ErrorKind::Backend`. An error scope of wgpu does not see the loss, but `Queue::write_buffer_with` then returns no staging memory. No other call of `slango` checks for the loss.
 
@@ -3961,7 +3961,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-76 | 9.13 | Gradients of `in` arguments accumulate without an optional device feature: on a GPU, through a compare-exchange loop, after a merge within each thread group for each gradient that fits the bound on groupshared memory, and on host-callable code, through a plain addition. |
 | SLO-77 | 13.11 | One set of `gpu` tests with checked values covers functions, broadcasting, and gradients on every backend and device type. |
 | SLO-78 | 6.8 | The crate-level documentation states the failures of functions and gradients that give no error or a surprising one. |
-| SLO-79 | 8.5 | `Tensor::write` and `Tensor::fill` change the elements of a view in place, in queue order, and create no tensor and no buffer. `write` makes one write for each contiguous run, and `fill` one for each piece of at most 1 MiB of a run. |
+| SLO-79 | 8.5 | `Tensor::write` and `Tensor::fill` change the elements of a view in place, in queue order, and create no tensor and no buffer. `write` makes one write for each contiguous run, and `fill` cuts each run into writes of at most 1 MiB. |
 | SLO-80 | 5.8 | `Adam`, `AdamOptions`, `CooperativeMatrix`, `CooperativeLayout`, and `CooperativeVectorSupport` exist on both backends with the same signatures, and `Adam` keeps its parameters, moments, and step count. |
 | SLO-81 | 9.14 | `Adam::step` updates each parameter and clears its gradient in one dispatch of one elementwise kernel, on every backend. |
 | SLO-82 | 9.15 | `Call::gradient` binds the gradient of a tensor to an `RWStructuredBuffer<uint>`, the one exception to the exact check of the element type. |
