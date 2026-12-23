@@ -79,9 +79,10 @@
 //! lint, with a reason, on the module that calls the macro.
 //!
 //! In a file whose kernels all have a parameter of an acceleration structure,
-//! each kernel is a method, so `Shader` has no public field. When such a file
-//! also has no structured buffer of a structure, leave the `#[expect]` out,
-//! because the compiler reports it as unfulfilled.
+//! the geometry that rays are traced through, each kernel is a method, so
+//! `Shader` has no public field. When such a file also has no structured
+//! buffer of a structure, leave the `#[expect]` out, because the compiler
+//! reports it as unfulfilled.
 //!
 //! A generated `new` with more than seven arguments carries an `#[expect]`
 //! of `clippy::too_many_arguments`. A crate that raises the Clippy setting
@@ -130,6 +131,11 @@
 //!   `slango`. With the feature `wgpu`, a program that names one of them
 //!   fails to compile with an error such as `E0432` or `E0599`, whose text
 //!   does not name the feature.
+//! - On a CUDA device, a file does not load when one of its kernels directly
+//!   calls `TraceRayInline`, the Slang method that traces a ray inside a
+//!   kernel, because Slang refuses the call for that target. `Shader::load`
+//!   then fails with the error kind `Compile` of `slango`, also for the other
+//!   kernels of the file.
 //! - On a CUDA device, a structure in a structured buffer can have another
 //!   layout than its generated struct, because the device aligns some vectors
 //!   more strictly. A buffer of such a struct then fails to bind with the
