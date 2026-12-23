@@ -39,12 +39,15 @@ fn stride<T: Element>() -> u64 {
 
 #[test]
 fn every_element_type_has_the_reflected_stride_of_its_slang_type() {
-    let kernels = layout::compile(&Source {
-        name: "buffers",
-        path: "buffers.slang",
-        text: BUFFERS,
-        search_path: None,
-    })
+    let kernels = layout::compile(
+        &Source {
+            name: "buffers",
+            path: "buffers.slang",
+            text: BUFFERS,
+            search_path: None,
+        },
+        None,
+    )
     .expect("the module compiles")
     .compiled
     .kernels;

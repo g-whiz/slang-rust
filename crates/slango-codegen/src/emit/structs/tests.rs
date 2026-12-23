@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use slango::__private::{
     Access, ElementType, Field, FieldType, Interface, KernelInterface, LoadedModule, Parameter,
-    ParameterKind, Precompiled, Scalar, Shape, Structure, UniformStructure, ValueType,
+    ParameterKind, Precompiled, RayTracingInterface, Scalar, Shape, Structure, UniformStructure,
+    ValueType,
 };
 
 use crate::{ErrorKind, generate_precompiled};
@@ -126,6 +127,11 @@ fn precompiled(kernels: Vec<KernelInterface>) -> Precompiled {
                 path: PathBuf::from("/tmp/shaders/structs.slang"),
                 files: vec![PathBuf::from("/tmp/shaders/structs.slang")],
             }],
+            ray_tracing: RayTracingInterface {
+                entry_points: Vec::new(),
+                parameters: Vec::new(),
+                structures: Vec::new(),
+            },
         },
         encoded: vec![1, 2, 3],
     }

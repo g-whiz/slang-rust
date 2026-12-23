@@ -26,6 +26,7 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         kernels,
         dependencies,
         modules,
+        ray_tracing: _,
     } = interface;
     let tracking = dependencies
         .iter()
@@ -380,6 +381,13 @@ fn argument(kernel: &str, parameter: &Parameter, scope: &mut Scope) -> Result<Ar
             ),
             true,
         ),
+        ParameterKind::AccelerationStructure { .. } => {
+            return Err(unsupported(
+                kernel,
+                path,
+                "it is an acceleration structure, which the generated bindings do not bind, so load the module with `slango::Device::load_module` and bind the structure with `slango::Call::tlas`",
+            ));
+        }
     };
     Ok(Argument {
         name: argument_name(kernel, path, scope)?,
@@ -396,6 +404,7 @@ fn call_method(kind: &ParameterKind) -> &'static str {
         ParameterKind::Buffer { .. } => "bind",
         ParameterKind::Texture => "texture",
         ParameterKind::Sampler => "sampler",
+        ParameterKind::AccelerationStructure { .. } => "tlas",
     }
 }
 
