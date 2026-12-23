@@ -85,6 +85,16 @@ impl Device {
         self.handle.limits().max_storage_buffer_binding_size
     }
 
+    /// Returns the size in bytes of the groupshared memory of a kernel that
+    /// the device allows, which always has some here.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a device of the backend rhi can have no groupshared memory, and shared code calls both"
+    )]
+    pub(crate) fn max_groupshared_size(&self) -> Option<u32> {
+        Some(self.handle.limits().max_compute_workgroup_storage_size)
+    }
+
     /// Returns the largest number of thread groups of one dispatch along
     /// each axis that the device allows.
     pub(crate) fn max_workgroups(&self) -> [u32; 3] {

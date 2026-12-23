@@ -2,13 +2,13 @@ use std::cell::OnceCell;
 use std::path::{self, Path, PathBuf};
 use std::rc::Rc;
 
-use slang_compiler::{LinkedProgram, Target, TargetFormat};
+use slang_compiler::{CompilerOptions, GlobalSession, LinkedProgram, Target, TargetFormat, Toggle};
 
 use super::device::Device;
 use super::kernel::Kernel;
 use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
-use crate::function::{FIND, FunctionModule, get_or_try_init};
+use crate::function::{FIND, FunctionModule, Generated, Mode, get_or_try_init};
 use crate::layout::{self, Compiled, CompiledKernel, KernelLayout, Rejection, Source, UsageSource};
 use crate::module::{Loaded, RejectedKernel};
 
@@ -43,6 +43,9 @@ struct Functions {
     source: Option<OwnedSource>,
     module: OnceCell<slang_compiler::Module>,
     linked: OnceCell<LinkedProgram>,
+    /// The module compiled once more at the first derivative, in the session
+    /// of the derivatives.
+    derivatives: OnceCell<slang_compiler::Module>,
 }
 
 /// The parts of a [`Source`], kept after its load. Its paths are absolute, so
@@ -153,6 +156,7 @@ impl Module {
                     source,
                     module: OnceCell::new(),
                     linked: OnceCell::new(),
+                    derivatives: OnceCell::new(),
                 }),
             },
             kernels,
@@ -169,14 +173,15 @@ impl Module {
             source,
             module,
             linked,
+            ..
         } = &*self.functions;
         let Some(source) = source else {
-            return Err(Error::new(ErrorKind::Unsupported, FIND).with_detail(
-                "the module was compiled when the program was built and holds no Slang source, which its functions need with the feature `wgpu` of slango".to_owned(),
-            ));
+            return Err(no_source());
         };
         let module = get_or_try_init(module, || {
-            layout::load_module(&source.source(), Target::new(TargetFormat::Spirv), None)
+            let global = GlobalSession::new().map_err(Error::compile)?;
+            let target = Target::new(TargetFormat::Spirv);
+            layout::load_module(&global, &source.source(), target, None)
         })?;
         Ok(FunctionModule {
             name: &source.name,
@@ -185,21 +190,54 @@ impl Module {
         })
     }
 
+    /// Returns the module that `module`, the one of the functions, compiles
+    /// to from the kept source once more, in a session that generates SPIR-V
+    /// from GLSL. naga rejects most derivatives of functions with a loop in
+    /// the SPIR-V that Slang generates directly.
+    fn derivatives(&self, module: &slang_compiler::Module) -> Result<&slang_compiler::Module> {
+        let Functions {
+            source,
+            derivatives,
+            ..
+        } = &*self.functions;
+        let source = source.as_ref().ok_or_else(no_source)?;
+        get_or_try_init(derivatives, || {
+            let mut options = CompilerOptions::default();
+            options.emit_spirv_directly(Toggle::Off);
+            let target = Target::new(TargetFormat::Spirv).options(options);
+            let global = module.session().global_session();
+            layout::load_module(global, &source.source(), target, None)
+        })
+    }
+
     /// Creates the kernel of the Slang source `text`, which calls a function
-    /// of the module, from a module named `name`, and returns it with its
-    /// layout snapshot.
+    /// of the module or its derivative by `mode`, from a module named `name`,
+    /// and returns it with its layout snapshot.
     pub(crate) fn generated_kernel(
         &self,
         device: &Device,
+        mode: Mode,
         name: &str,
         text: &str,
     ) -> Result<(KernelLayout, Kernel)> {
-        let generated = self.functions()?.generated(name, text)?;
+        let functions = self.functions()?.module;
+        let module = match mode {
+            Mode::Primal => functions,
+            Mode::Backward => self.derivatives(functions)?,
+        };
+        let generated = Generated::new(module, name, text)?;
         let (layout, _) = generated.walk(UsageSource::Metadata)?;
         let spirv = layout::spirv(&generated.program, 0, generated.target, &layout.name)?;
         let kernel = Kernel::create(device, &layout, spirv)?;
         Ok((layout, kernel))
     }
+}
+
+/// Returns the error of a function of a module that holds no source.
+fn no_source() -> Error {
+    Error::new(ErrorKind::Unsupported, FIND).with_detail(
+        "the module was compiled when the program was built and holds no Slang source, which its functions need with the feature `wgpu` of slango".to_owned(),
+    )
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 ---
 source: crates/slango/src/function/generate/tests.rs
-expression: "text(&every_type(), &VALUES, false)"
+expression: "text(&every_type(), &values(&tensor()), 0, false)"
 ---
 import "two words";
 
@@ -25,6 +25,11 @@ struct slango_Arguments
     uint a8_stride1;
     uint4 a9[2];
     float4 a10[3];
+    float a11;
+    uint a12_offset;
+    uint a12_stride0;
+    uint a13_offset;
+    vector<float, 1> a14;
 };
 
 ConstantBuffer<slango_Arguments> slango_arguments;
@@ -32,6 +37,8 @@ RWStructuredBuffer<float> slango_a5;
 RWStructuredBuffer<float> slango_a6;
 RWStructuredBuffer<int> slango_a7;
 RWStructuredBuffer<float> slango_a8;
+RWStructuredBuffer<float> slango_a12;
+RWStructuredBuffer<float> slango_a13;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -94,7 +101,18 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID)
         slango_v10[slango_k0] = slango_arguments.a10[slango_k0].x;
     }
 
-    space::every(slango_v0, slango_v1, slango_v2, slango_v3, slango_v4, slango_v5, slango_v6, slango_v7, slango_v8, slango_v9, slango_v10);
+    float slango_v11 = slango_arguments.a11;
+
+    uint slango_p12 = slango_arguments.a12_offset;
+    uint slango_s12 = slango_arguments.a12_stride0;
+    float2 slango_v12 = float2(slango_a12[slango_p12], slango_a12[slango_p12 + slango_s12]);
+
+    uint slango_p13 = slango_arguments.a13_offset;
+    float slango_v13;
+
+    vector<float, 1> slango_v14 = slango_arguments.a14;
+
+    space::every(slango_v0, slango_v1, slango_v2, slango_v3, slango_v4, slango_v5, slango_v6, slango_v7, slango_v8, slango_v9, slango_v10, slango_v11, slango_v12, slango_v13, slango_v14);
     slango_a5[slango_p5] = slango_v5[0][0];
     slango_a5[slango_p5 + slango_s5] = slango_v5[0][1];
     slango_a5[slango_p5 + 2 * slango_s5] = slango_v5[0][2];
@@ -116,4 +134,7 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID)
             slango_a8[slango_e8] = slango_v8[slango_k0][slango_k1];
         }
     }
+    slango_a12[slango_p12] = slango_v12[0];
+    slango_a12[slango_p12 + slango_s12] = slango_v12[1];
+    slango_a13[slango_p13] = slango_v13;
 }

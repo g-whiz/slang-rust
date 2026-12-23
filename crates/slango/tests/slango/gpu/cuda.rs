@@ -11,6 +11,10 @@ use super::function::{
     assert_every_type_passes_through_a_function, assert_functions_are_found_or_refused,
     assert_writes_change_only_the_elements_of_a_view,
 };
+use super::gradient::{
+    assert_a_gradient_is_the_sum_over_the_elements_that_read_it,
+    assert_gradients_match_values_by_hand,
+};
 use crate::common::{
     assert_a_kernel_needs_a_parameter_that_it_does_not_read,
     assert_a_module_with_render_entry_points_loads_its_kernels,
@@ -68,6 +72,15 @@ fn functions_run_on_cuda() -> slango::Result<()> {
     assert_a_function_reads_and_writes_views(&device)?;
     assert_writes_change_only_the_elements_of_a_view(&device)?;
     assert_a_call_runs_more_elements_than_one_axis_holds(&device)
+}
+
+#[test]
+fn functions_run_backward_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::functions_run_backward_on_cuda") else {
+        return Ok(());
+    };
+    assert_gradients_match_values_by_hand(&device)?;
+    assert_a_gradient_is_the_sum_over_the_elements_that_read_it(&device)
 }
 
 const ROWS: &str = r#"

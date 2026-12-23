@@ -1,0 +1,93 @@
+---
+source: crates/slango/src/function/generate/tests.rs
+expression: text
+---
+import "two words";
+
+struct slango_Arguments
+{
+    uint count;
+    uint row;
+    uint shape0;
+    uint a0_offset;
+    uint g0_offset;
+    uint a1_offset;
+    uint a1_stride0;
+    uint g1_offset;
+    uint g1_stride0;
+    uint r_offset;
+    uint r_stride0;
+};
+
+ConstantBuffer<slango_Arguments> slango_arguments;
+StructuredBuffer<float> slango_a0;
+RWStructuredBuffer<uint> slango_g0;
+StructuredBuffer<float> slango_a1;
+RWStructuredBuffer<float> slango_g1;
+StructuredBuffer<float> slango_gr;
+
+groupshared uint slango_at_g0[64];
+groupshared float slango_sum_g0[64];
+
+void slango_add_g0(uint slango_at, float slango_value)
+{
+    uint slango_old = slango_g0[slango_at];
+    for (;;)
+    {
+        uint slango_seen;
+        InterlockedCompareExchange(slango_g0[slango_at], slango_old, asuint(asfloat(slango_old) + slango_value), slango_seen);
+        if (slango_seen == slango_old)
+            break;
+        slango_old = slango_seen;
+    }
+}
+
+void slango_merge_g0(uint slango_l)
+{
+    uint slango_at = slango_at_g0[slango_l];
+    if (slango_at == 0xffffffff)
+        return;
+    for (uint slango_k = 0; slango_k < slango_l; slango_k++)
+        if (slango_at_g0[slango_k] == slango_at)
+            return;
+    float slango_sum = 0;
+    for (uint slango_k = slango_l; slango_k < 64; slango_k++)
+        if (slango_at_g0[slango_k] == slango_at)
+            slango_sum += slango_sum_g0[slango_k];
+    slango_add_g0(slango_at, slango_sum);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void slango_main(uint3 slango_id : SV_DispatchThreadID, uint slango_l : SV_GroupIndex)
+{
+    uint slango_rest = slango_id.y * slango_arguments.row + slango_id.x;
+    slango_at_g0[slango_l] = 0xffffffff;
+    if (slango_rest < slango_arguments.count)
+    {
+        uint slango_i0 = slango_rest;
+
+        uint slango_pa0 = slango_arguments.a0_offset;
+        uint slango_pg0 = slango_arguments.g0_offset;
+        float slango_v0 = slango_a0[slango_pa0];
+        float slango_z0 = (float)0;
+        var slango_d0 = diffPair(slango_v0, slango_z0);
+
+        uint slango_pa1 = slango_arguments.a1_offset + slango_i0 * slango_arguments.a1_stride0;
+        uint slango_pg1 = slango_arguments.g1_offset + slango_i0 * slango_arguments.g1_stride0;
+        float slango_v1 = slango_a1[slango_pa1];
+        float slango_z1 = slango_g1[slango_pg1];
+        var slango_d1 = diffPair(slango_v1, slango_z1);
+
+        uint slango_pr = slango_arguments.r_offset + slango_i0 * slango_arguments.r_stride0;
+        float slango_c = slango_gr[slango_pr];
+
+        bwd_diff(blend)(slango_d0, slango_d1, slango_c);
+
+        slango_g1[slango_pg1] = slango_d1.d;
+        slango_sum_g0[slango_l] = slango_d0.d;
+        slango_at_g0[slango_l] = slango_pg0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    slango_merge_g0(slango_l);
+}
