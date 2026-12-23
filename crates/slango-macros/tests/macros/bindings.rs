@@ -1,24 +1,13 @@
 mod nested;
 
+use crate::assert_not_impl::assert_not_impl;
+
 #[expect(
     clippy::partial_pub_fields,
     reason = "the generated `Shader` has a public field for each kernel and keeps its module private behind `Shader::module`"
 )]
 pub(crate) mod saxpy {
     slango_macros::shader!("shaders/saxpy.slang");
-}
-
-macro_rules! assert_not_impl {
-    ($type:ty: $trait:path) => {
-        const _: () = {
-            trait AmbiguousIfImpl<Marker> {
-                fn some_item() {}
-            }
-            impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
-            impl<T: ?Sized + $trait> AmbiguousIfImpl<u8> for T {}
-            let _ = <$type as AmbiguousIfImpl<_>>::some_item;
-        };
-    };
 }
 
 assert_not_impl!(saxpy::Saxpy: Send);

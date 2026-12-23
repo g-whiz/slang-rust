@@ -5,6 +5,9 @@
 //! `rhi`, so these tests run the generated code on that backend here, with
 //! the same shaders.
 
+#[cfg(feature = "rhi")]
+mod ray_tracing;
+
 use slango::Buffer;
 
 use crate::common::device;
