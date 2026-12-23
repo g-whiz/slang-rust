@@ -2,8 +2,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use crate::buffer::Buffer;
-use crate::call::Subject;
+use crate::buffer::{Buffer, byte_count};
+use crate::call::{Subject, check_storage_size};
 use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::Grid;
@@ -287,11 +287,21 @@ impl Adam {
     ///   in its buffer in row-major order without gaps, when its gradient
     ///   does not, when two tensors, two gradients, or a tensor and a
     ///   gradient share an element, when a number of `options` is outside the
-    ///   range that [`AdamOptions`] gives, or when a tensor has more than
-    ///   2^31 elements or more than the device allows in a dispatch or a
-    ///   buffer. The message names a tensor by its index in `parameters`.
+    ///   range that [`AdamOptions`] gives, when a tensor has more than 2^31
+    ///   elements or more than the device allows in a dispatch or a buffer,
+    ///   or when the whole buffer of a tensor or of its gradient is larger
+    ///   than the device can bind to a kernel. The message names a tensor by
+    ///   its index in `parameters`.
     /// - [`ErrorKind::Backend`] when the backend reports an error, such as a
     ///   lack of memory.
+    ///
+    /// With the feature `rhi`, the load of the module also returns these
+    /// kinds:
+    ///
+    /// - [`ErrorKind::Compile`] when the code for the device cannot be
+    ///   generated, such as DXIL without `dxcompiler.dll` on Windows.
+    /// - [`ErrorKind::Unsupported`] on a Direct3D 12 device below shader
+    ///   model 6.0.
     pub fn new(device: &Device, parameters: &[&Tensor<f32>], options: AdamOptions) -> Result<Self> {
         options.check()?;
         if parameters.is_empty() {
@@ -319,13 +329,12 @@ impl Adam {
             })
             .collect();
         check_disjoint(&written)?;
-        let limits = device.backend().max_workgroups();
         let parameters = parameters
             .iter()
             .zip(gradients)
             .enumerate()
             .map(|(position, (tensor, gradient))| {
-                Parameter::new(device, tensor, gradient, limits)
+                Parameter::new(device, tensor, gradient)
                     .map_err(|error| error.during(CREATE, parameter(position)))
             })
             .collect::<Result<_>>()?;
@@ -463,16 +472,21 @@ impl fmt::Debug for Adam {
 }
 
 impl Parameter {
-    /// Prepares the steps of `tensor` with its gradient `gradient`, on a
-    /// device that takes at most `limits` thread groups along each axis.
-    fn new(
-        device: &Device,
-        tensor: &Tensor<f32>,
-        gradient: &Tensor<f32>,
-        limits: [u32; 3],
-    ) -> Result<Self> {
-        let grid = Grid::of(Subject::Kernel(KERNEL), tensor.shape(), limits)?;
+    /// Prepares the steps of `tensor` with its gradient `gradient`.
+    fn new(device: &Device, tensor: &Tensor<f32>, gradient: &Tensor<f32>) -> Result<Self> {
+        let limits = device.backend();
+        let grid = Grid::of(
+            Subject::Kernel(KERNEL),
+            tensor.shape(),
+            limits.max_workgroups(),
+        )?;
         let count = tensor.strided().count();
+        check_sizes(
+            tensor.buffer().size(),
+            gradient.buffer().size(),
+            byte_count(count * size_of::<f32>()),
+            limits.max_storage_buffer_size(),
+        )?;
         Ok(Self {
             tensor: tensor.clone(),
             gradient: gradient.clone(),
@@ -481,6 +495,17 @@ impl Parameter {
             grid,
         })
     }
+}
+
+/// Checks that a device that binds storage buffers of at most `max_size` bytes
+/// can bind those of one parameter: the whole buffers of its values and of its
+/// gradient, and the buffer of each running mean, with their sizes in bytes.
+fn check_sizes(values: u64, gradient: u64, mean: u64, max_size: u64) -> Result<()> {
+    for (name, size) in [("param", values), ("grad", gradient), ("mean", mean)] {
+        let place = format_args!("the parameter `{name}`");
+        check_storage_size(Subject::Kernel(KERNEL), place, size, max_size)?;
+    }
+    Ok(())
 }
 
 /// Returns the gradient of `tensor`, the parameter at `position`, once an

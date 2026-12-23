@@ -1,4 +1,4 @@
-use super::{AdamOptions, SOURCE, Written, check_disjoint, check_rate, correction};
+use super::{AdamOptions, SOURCE, Written, check_disjoint, check_rate, check_sizes, correction};
 use crate::call::Subject;
 use crate::error::{ErrorKind, Result};
 use crate::function::Grid;
@@ -112,6 +112,24 @@ fn elements_that_a_step_writes_twice_are_refused() {
         check_disjoint(&[whole, written(1, "", 1, 90), written(2, "", 1, 50)]),
         "cannot create an optimizer: the gradient of the tensor `parameters[0]` and the tensor `parameters[1]` share elements",
     );
+}
+
+#[test]
+fn a_buffer_that_the_device_cannot_bind_is_refused() -> Result<()> {
+    check_sizes(16, 16, 16, 16)?;
+    for (name, [values, gradient, mean]) in [
+        ("param", [20, 16, 16]),
+        ("grad", [16, 20, 16]),
+        ("mean", [16, 16, 20]),
+    ] {
+        assert_refused(
+            check_sizes(values, gradient, mean, 16),
+            &format!(
+                "cannot call a kernel: the buffer for the parameter `{name}` of the kernel `slango_adam` has 20 bytes, and the device can bind at most 16 bytes"
+            ),
+        );
+    }
+    Ok(())
 }
 
 #[test]

@@ -1214,6 +1214,14 @@ fn accumulating() -> KernelLayout {
                 4,
                 plain_element(Scalar::Float32, 1),
             ),
+            storage(
+                "pairs",
+                0,
+                3,
+                Usage::Unused,
+                8,
+                plain_element(Scalar::Uint32, 2),
+            ),
         ],
         immediates: None,
         structures: Vec::new(),
@@ -1244,7 +1252,7 @@ fn a_gradient_is_bound_to_a_read_write_buffer_of_uint() {
 
 #[test]
 fn a_gradient_for_another_parameter_is_an_invalid_argument() {
-    for path in ["ids", "weights"] {
+    for path in ["ids", "weights", "pairs"] {
         assert_eq!(
             accumulating_rejected(&[(path, gradient(1))]),
             format!(

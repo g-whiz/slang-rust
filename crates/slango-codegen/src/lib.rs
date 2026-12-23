@@ -1,5 +1,5 @@
-//! Generates typed Rust bindings to the compute kernels of a Slang file, for
-//! `slango`.
+//! Generates typed Rust bindings to the compute kernels and ray tracing
+//! pipelines of a Slang file, for `slango`.
 //!
 //! [Slang](https://shader-slang.org) is a language for shaders, the programs
 //! that run on a graphics processing unit (GPU). This crate is the generator
@@ -16,6 +16,18 @@
 //! `slango` that keep no stability between versions. This crate therefore
 //! requires `slango` of exactly its own version, and a crate that contains
 //! the generated code depends on the `slango` of that version.
+//!
+//! For a file with a ray generation entry point, a function marked
+//! `[shader("raygeneration")]` that starts the tracing of rays, the generated
+//! code also holds the items for ray tracing pipelines: an enumeration for
+//! each stage that the file has an entry point of, the structs that describe a
+//! pipeline and the arguments of a trace, and the pipeline itself.
+//!
+//! These items, and those of a kernel that uses an acceleration structure, the
+//! geometry that rays are traced through, exist only in a program whose
+//! `slango` has the feature `rhi`. Hidden macros of `slango` leave them out of
+//! a program with the feature `wgpu`, so the generator returns the same code
+//! for both.
 //!
 //! This crate always enables the feature `wgpu` of its `slango`, because
 //! `slango` builds only with one backend, and the generator needs one

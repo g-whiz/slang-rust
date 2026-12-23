@@ -1478,13 +1478,9 @@ fn check_limits(
             buffers.len()
         )));
     }
-    if let Some(Storage { place, size, .. }) = buffers.iter().find(|buffer| buffer.size > max_size)
-    {
-        return Err(subject.invalid(format!(
-            "the buffer for {place} of {subject} has {size} bytes, and the device can bind at most {max_size} bytes"
-        )));
-    }
-    Ok(())
+    buffers.iter().try_for_each(|buffer| {
+        call::check_storage_size(subject, buffer.place, buffer.size, max_size)
+    })
 }
 
 /// Checks that no buffer that the call writes is among `buffers` twice.
