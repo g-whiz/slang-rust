@@ -234,7 +234,8 @@ pub enum DeviceType {
     /// queries. [`Module::render_pipeline`](crate::Module::render_pipeline)
     /// fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported),
     /// and so does [`Module::kernel`](crate::Module::kernel) for a kernel that
-    /// declares an acceleration structure. A module whose kernel calls
+    /// declares an acceleration structure or a `ByteAddressBuffer`, which
+    /// takes a cooperative matrix. A module whose kernel calls
     /// `TraceRayInline` fails to load with
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), because Slang cannot
     /// compile a ray query for CUDA.
@@ -262,7 +263,8 @@ pub enum DeviceType {
     /// pipelines fail with
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), and so does
     /// [`Module::kernel`](crate::Module::kernel) for a kernel that declares an
-    /// acceleration structure. A module whose kernel calls `TraceRayInline`,
+    /// acceleration structure or a `ByteAddressBuffer`, which takes a
+    /// cooperative matrix. A module whose kernel calls `TraceRayInline`,
     /// or whose ray generation entry point calls `TraceRay`, fails to load
     /// with [`ErrorKind::Compile`](crate::ErrorKind::Compile). The device
     /// reports no limit of buffers or dispatches, and the crate checks none.

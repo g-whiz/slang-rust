@@ -10,7 +10,7 @@ fn fit_function_prints_its_usage_for_help() {
 #[test]
 fn fit_function_rejects_a_wrong_mode_and_an_unknown_argument() {
     for args in [&["--mode"][..], &["--mode", "fancy"]] {
-        assert_fails_with(BIN, args, "--mode needs plain");
+        assert_fails_with(BIN, args, "--mode needs plain or cooperative");
     }
     assert_fails_with(
         BIN,

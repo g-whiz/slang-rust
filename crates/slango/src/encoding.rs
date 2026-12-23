@@ -1,7 +1,7 @@
 use crate::__private::ENCODING_VERSION;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
-    Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
+    self, Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
     FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
     SCALAR_SIZE, Scalar, Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
 };
@@ -38,6 +38,15 @@ pub(crate) fn encode(compiled: &Compiled) -> Result<Vec<u8>> {
     };
     writer.u32(ENCODING_VERSION);
     let Compiled { kernels, render } = compiled;
+    if let Some((name, uses)) = kernels.iter().find_map(|kernel| {
+        let CompiledKernel { layout, .. } = kernel;
+        let uses = layout::cooperative_use(&layout.bindings, kernel.cooperative_vectors)?;
+        Some((&layout.name, uses))
+    }) {
+        return Err(Error::new(ErrorKind::Unsupported, ENCODE).with_detail(format!(
+            "the kernel `{name}` {uses}, which only `Device::load_module` loads, on a device with cooperative vectors"
+        )));
+    }
     writer.list(kernels, Writer::kernel);
     writer.list(render, Writer::render);
     if writer.overflow {
@@ -128,7 +137,11 @@ impl Writer {
     }
 
     fn kernel(&mut self, kernel: &CompiledKernel) {
-        let CompiledKernel { layout, spirv } = kernel;
+        let CompiledKernel {
+            layout,
+            spirv,
+            cooperative_vectors: _,
+        } = kernel;
         let KernelLayout {
             name,
             thread_group_size,
@@ -140,7 +153,7 @@ impl Writer {
         for size in thread_group_size {
             self.u32(*size);
         }
-        self.list(bindings, Self::binding);
+        self.bindings(bindings);
         self.immediates(immediates.as_ref());
         self.list(structures, |writer, structure| {
             let UniformStructure { path, name } = structure;
@@ -169,7 +182,7 @@ impl Writer {
                     attributes,
                 } = layout;
                 self.u8(0);
-                self.list(bindings, Self::binding);
+                self.bindings(bindings);
                 self.immediates(immediates.as_ref());
                 self.list(attributes, Self::attribute);
                 self.words(spirv);
@@ -208,6 +221,17 @@ impl Writer {
         self.usage(*usage);
     }
 
+    /// Writes every binding apart from those for a cooperative matrix, which
+    /// no entry point of an encoded snapshot uses and which nothing could
+    /// fill.
+    fn bindings(&mut self, bindings: &[Binding]) {
+        let bindings: Vec<&Binding> = bindings
+            .iter()
+            .filter(|binding| !matches!(binding.resource, Resource::CooperativeMatrix { .. }))
+            .collect();
+        self.list(&bindings, |writer, binding| writer.binding(binding));
+    }
+
     fn binding(&mut self, binding: &Binding) {
         let Binding {
             path,
@@ -244,6 +268,7 @@ impl Writer {
             Resource::SampledTexture => self.u8(2),
             Resource::Sampler => self.u8(3),
             Resource::AccelerationStructure => self.u8(4),
+            Resource::CooperativeMatrix { .. } => self.overflow = true,
         }
     }
 
@@ -482,6 +507,7 @@ impl<'a> Reader<'a> {
                 structures,
             },
             spirv,
+            cooperative_vectors: false,
         })
     }
 

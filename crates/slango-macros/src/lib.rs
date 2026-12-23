@@ -377,6 +377,10 @@
 //! documentation of [`shader!`] describes, and every other kernel stays a
 //! field.
 //!
+//! A Slang file with a global `ByteAddressBuffer` or `RWByteAddressBuffer`
+//! that no kernel uses, which that release also refused, now compiles in the
+//! same way.
+//!
 //! A Slang file with a ray generation entry point, a function marked
 //! `[shader("raygeneration")]`, can fail to compile although that release
 //! accepted it. The macro reports an error when `slango` does not support one
@@ -453,6 +457,12 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///   and the arguments struct of a kernel that uses the structure exist only
 ///   with the feature `rhi` of `slango`. A program that calls the kernel
 ///   often keeps the returned struct.
+/// - For a kernel with a `ByteAddressBuffer` or an `RWByteAddressBuffer` that
+///   it does not use, a method of `Shader` in place of the field as well. The
+///   method exists with both backend features, and it fails with the error
+///   kind `Unsupported` of `slango` on a CUDA or CPU device, which rejects
+///   every kernel of a file with such a global buffer. The macro refuses a
+///   file with a kernel that uses such a buffer.
 /// - For each kernel, an arguments struct, such as `SaxpyArgs`, with one
 ///   public field for each parameter, named after its path in snake case. A
 ///   plain value is a `bool`, `i32`, `u32`, or `f32`, or an array of them for
@@ -464,10 +474,10 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///   which describes how a shader reads a texture, is a
 ///   [`&slango::Sampler`](../slango/struct.Sampler.html). An acceleration
 ///   structure that the kernel uses is a
-///   [`&slango::Tlas`](../slango/struct.Tlas.html), and one that it does not
-///   use has no field. A structure among the values or the elements of a
-///   structured buffer has the generated struct of that structure as its
-///   type.
+///   [`&slango::Tlas`](../slango/struct.Tlas.html). An acceleration structure
+///   or a byte-address buffer that the kernel does not use has no field. A
+///   structure among the values or the elements of a structured buffer has
+///   the generated struct of that structure as its type.
 /// - For a file with a ray generation entry point, a function marked
 ///   `[shader("raygeneration")]` that starts the tracing of rays, the items for
 ///   its ray tracing pipelines, which exist only with the feature `rhi` of

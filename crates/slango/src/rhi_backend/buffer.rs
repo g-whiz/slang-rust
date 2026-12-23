@@ -91,15 +91,12 @@ impl Buffer {
         let Some(inner) = &self.inner else {
             return Ok(());
         };
-        let queue = device.queue();
-        let submit = || {
-            let mut encoder = queue.encoder()?;
+        device.submit(operation, |encoder| {
             for (offset, bytes) in runs {
                 encoder.upload_buffer(inner, offset, bytes)?;
             }
-            queue.submit([encoder.finish()?])
-        };
-        submit().map_err(|error| from_rhi(operation, Call::Other, error))
+            Ok(())
+        })
     }
 
     /// Returns the buffer of slang-rhi, which a buffer of length zero lacks.

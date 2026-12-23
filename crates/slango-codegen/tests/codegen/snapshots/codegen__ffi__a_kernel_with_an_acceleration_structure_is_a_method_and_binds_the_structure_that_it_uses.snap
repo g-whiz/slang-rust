@@ -106,7 +106,8 @@ const _: &str = ::core::include_str!("<shaders>/acceleration.slang");
     impl Shader {
         /// The kernel `traceQueries`, looked up when this method is called, because
         /// a device can reject a kernel with a parameter of an acceleration
-        /// structure while it runs the rest of the module.
+        /// structure or a byte-address buffer while it runs the rest of the
+        /// module.
         ///
         /// # Errors
         ///
@@ -126,8 +127,9 @@ const _: &str = ::core::include_str!("<shaders>/acceleration.slang");
 /// parameter of the same name. A parameter that the compiled kernel
 /// does not use has a field too, so the fields do not change when the
 /// compiler drops a parameter.
-/// The one exception is an acceleration structure that the
-/// kernel does not use, which has no field.
+/// The one exception is an acceleration structure or a
+/// byte-address buffer that the kernel does not use, which has
+/// no field.
 #[derive(Clone, Copy, Debug)]
 pub struct ClearDistancesArgs<'a> {
     /// The buffer bound to the parameter `distances`, which the kernel reads and writes.
@@ -187,7 +189,8 @@ impl ClearDistances {
 impl Shader {
     /// The kernel `clearDistances`, looked up when this method is called, because
     /// a device can reject a kernel with a parameter of an acceleration
-    /// structure while it runs the rest of the module.
+    /// structure or a byte-address buffer while it runs the rest of the
+    /// module.
     ///
     /// # Errors
     ///

@@ -8,6 +8,8 @@ use crate::common::{assert_limits_follow_the_adapter, instance};
 mod adam;
 mod buffer;
 mod call;
+#[cfg(test)]
+mod cooperative;
 #[cfg(feature = "cpu")]
 #[cfg(test)]
 mod cpu;

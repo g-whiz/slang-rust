@@ -78,7 +78,7 @@ fn walk_in(target: Target, source: &str) -> Vec<KernelLayout> {
         &program,
         target,
         UsageSource::Metadata,
-        |_, layout, _| Ok(layout),
+        |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         None,
     )
@@ -95,7 +95,7 @@ fn walk_used_in(target: Target, source: &str) -> Vec<KernelLayout> {
         &program,
         target,
         UsageSource::AllUsed,
-        |_, layout, _| Ok(layout),
+        |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         None,
     )
@@ -137,6 +137,9 @@ fn shape_of(kernels: &[KernelLayout]) -> Vec<String> {
                 Resource::SampledTexture => "sampled texture".to_owned(),
                 Resource::Sampler => "sampler".to_owned(),
                 Resource::AccelerationStructure => "acceleration structure".to_owned(),
+                Resource::CooperativeMatrix { access } => {
+                    format!("cooperative matrix {access:?}")
+                }
             };
             lines.push(format!("{}: `{path}` {usage:?} {kind}", kernel.name));
         }
@@ -370,7 +373,7 @@ fn render_bindings_in(target: Target, source: &str) -> Vec<(String, Vec<Placed>)
         &program,
         target,
         UsageSource::Metadata,
-        |_, layout, _| Ok(layout),
+        |_, (layout, ..)| Ok(layout),
         |at, name, stage| render_entry(at, name, stage, None, |_, _| Ok(Vec::new())),
         None,
     )
@@ -532,7 +535,7 @@ fn an_entry_point_of_a_ray_tracing_stage_records_its_global_bindings_and_skips_w
         &program,
         target,
         UsageSource::Metadata,
-        |_, layout, _| Ok(layout),
+        |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         Some((UsageSource::Metadata, &mut walked)),
     )
@@ -559,16 +562,16 @@ fn an_entry_point_of_a_ray_tracing_stage_records_its_global_bindings_and_skips_w
 /// Walks the one ray generation entry point `rayGen` of `source` and returns
 /// the rejection of its record, after it checks that the record holds one
 /// and no place.
-fn rejection_of_ray_generation(source: &str) -> (ErrorKind, String) {
+fn rejection_of_ray_generation(source: &str, usage: UsageSource) -> (ErrorKind, String) {
     let (program, target) = link_in(scalar_spirv(), source, Some(MatrixLayout::RowMajor));
     let mut walked = Vec::new();
     walk_program(
         &program,
         target,
         UsageSource::Metadata,
-        |_, layout, _| Ok(layout),
+        |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
-        Some((UsageSource::Metadata, &mut walked)),
+        Some((usage, &mut walked)),
     )
     .expect("the walk");
     let [(_, record, places)] = walked.as_slice() else {
@@ -593,6 +596,7 @@ RWStructuredBuffer<float> results;
 [shader("raygeneration")]
 void rayGen() { results[DispatchRaysIndex().x] = gain; }
 "#,
+        UsageSource::Metadata,
     );
     assert_eq!(
         rejection,
@@ -615,6 +619,7 @@ RWStructuredBuffer<float> results;
 [shader("raygeneration")]
 void rayGen() { results[DispatchRaysIndex().x] = push.gain; }
 "#,
+        UsageSource::Metadata,
     );
     assert_eq!(
         rejection,
@@ -623,6 +628,148 @@ void rayGen() { results[DispatchRaysIndex().x] = push.gain; }
             "the parameter `push` of the ray generation entry point `rayGen` is a push-constant buffer of a ray tracing pipeline, which slango does not support".to_owned()
         )
     );
+}
+
+#[test]
+fn cooperative_vectors_make_the_record_of_a_ray_tracing_entry_point_a_rejection() {
+    let raw = |body: &str| {
+        format!(
+            r#"
+ByteAddressBuffer raw;
+RWStructuredBuffer<float> results;
+
+[shader("raygeneration")]
+void rayGen() {{ {body} }}
+"#
+        )
+    };
+    let reads = raw("results[0] = raw.Load<float>(0);");
+    let reads_nothing = raw("results[0] = 1.0;");
+    let vector = raw("let x = CoopVec<float, 4>(results[0]); results[0] = (x + x)[2];");
+    let buffer = "uses the byte-address buffer `raw`, which only a cooperative matrix binds";
+    let cases = [
+        (&reads, UsageSource::Metadata, buffer),
+        (&reads_nothing, UsageSource::AllUsed, buffer),
+        (&vector, UsageSource::Metadata, "uses cooperative vectors"),
+    ];
+    for (source, usage, uses) in cases {
+        assert_eq!(
+            rejection_of_ray_generation(source, usage),
+            (
+                ErrorKind::UnsupportedParameter,
+                format!(
+                    "the ray generation entry point `rayGen` {uses}, and slango runs cooperative vectors in compute kernels only"
+                )
+            ),
+            "{source}"
+        );
+    }
+}
+
+/// The entry points `stage` of a vertex, a fragment, a ray generation, and a
+/// compute shader, each in a module of its own, which holds `body` and uses
+/// its variable `value`.
+fn one_module_for_each_stage(body: &str) -> [String; 4] {
+    [
+        format!("float4 stage() : SV_Position {{ {body} return float4(value); }}"),
+        format!("float4 stage() : SV_Target {{ {body} return float4(value); }}"),
+        format!("void stage() {{ {body} results[0] = value; }}"),
+        format!("[numthreads(1, 1, 1)] void stage() {{ {body} results[0] = value; }}"),
+    ]
+    .into_iter()
+    .zip(["vertex", "fragment", "raygeneration", "compute"])
+    .map(|(entry_point, stage)| {
+        format!(
+            r#"
+StructuredBuffer<float> weights;
+RWStructuredBuffer<float> results;
+[shader("{stage}")] {entry_point}
+"#
+        )
+    })
+    .collect::<Vec<_>>()
+    .try_into()
+    .expect("four modules")
+}
+
+/// The product of a matrix and a cooperative vector of `x`.
+const PRODUCT: &str = "coopVecMatMul<float, 4, 4>(CoopVec<float, 4>(x), CoopVecComponentType.Float32, weights, 0, CoopVecComponentType.Float32, CoopVecMatrixLayout.RowMajor, false, 16)[0]";
+
+/// Slang checks this when it loads the module, without the compiler of DXIL.
+#[test]
+fn dxil_refuses_a_module_with_a_cooperative_product_in_an_entry_point_of_any_stage() {
+    let global = GlobalSession::new().expect("a global session");
+    let session = || {
+        Session::builder(&global)
+            .target(Target::new(TargetFormat::Dxil).profile("sm_6_8"))
+            .build()
+            .expect("a session")
+    };
+    let assert_refused = |session: &Session, source: &str| {
+        let error = session
+            .load_module_from_source("stage", "stage.slang", source)
+            .expect_err("the entry point uses the product");
+        assert_eq!(error.kind(), slang_compiler::ErrorKind::Compile, "{error}");
+        assert!(error.to_string().contains("coopVecMatMul"), "{error}");
+    };
+    for source in one_module_for_each_stage(&format!("float x = 1.0; float value = {PRODUCT};")) {
+        assert_refused(&session(), &source);
+    }
+
+    let library = session();
+    library
+        .load_module_from_source(
+            "product",
+            "product.slang",
+            &format!(
+                "StructuredBuffer<float> weights; public float product(float x) {{ return {PRODUCT}; }}"
+            ),
+        )
+        .map(drop)
+        .expect("a function with the product compiles on its own");
+    assert_refused(
+        &library,
+        r#"
+import product;
+RWStructuredBuffer<float> results;
+[shader("compute")] [numthreads(1, 1, 1)] void stage() { results[0] = product(1.0); }
+"#,
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "wgpu"))]
+#[test]
+fn a_cooperative_vector_without_a_product_is_plain_code_on_dxil() {
+    let body = "let x = CoopVec<float, 4>(weights[0]); float value = (x + x)[2];";
+    let usable = one_module_for_each_stage(body).map(|source| {
+        let (program, target) = link_in(
+            Target::new(TargetFormat::Dxil).profile("sm_6_8"),
+            &source,
+            Some(MatrixLayout::RowMajor),
+        );
+        let mut traced = Vec::new();
+        let (kernels, render) = walk_program(
+            &program,
+            target,
+            UsageSource::Metadata,
+            |_, (_, _, code)| Ok(code.is_some_and(|code| !code.cooperative_vectors)),
+            |at, name, stage| {
+                render_entry(at, name, stage, None, |_, _| Ok(Vec::new()))
+                    .0
+                    .usable
+                    .is_ok()
+            },
+            Some((UsageSource::Metadata, &mut traced)),
+        )
+        .expect("the walk");
+        let traced = traced.iter().map(|(_, record, _)| record.usable.is_ok());
+        kernels
+            .into_iter()
+            .chain(render)
+            .chain(traced)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(usable, [[true], [true], [true], [true]]);
 }
 
 #[test]
@@ -660,7 +807,7 @@ void shade(inout Payload payload, in BuiltInTriangleIntersectionAttributes attri
         &program,
         target,
         UsageSource::Metadata,
-        |_, layout, _| Ok(layout),
+        |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         Some((UsageSource::Metadata, &mut walked)),
     )

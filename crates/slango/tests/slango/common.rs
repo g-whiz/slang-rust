@@ -126,6 +126,48 @@ pub(crate) fn with_ray_tracing(
     None
 }
 
+/// The environment variable that makes a test of cooperative vectors fail
+/// instead of skipping on a device that lacks a part that it needs.
+#[cfg(feature = "rhi")]
+const REQUIRE_COOPERATIVE_VECTORS: &str = "SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS";
+
+/// A part of cooperative vectors that a test needs of its device.
+#[cfg(feature = "rhi")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CooperativePart {
+    Products,
+    Training,
+}
+
+/// Creates the device of the tests on the default adapter for the test of
+/// cooperative vectors `test`, or prints the line of a skip and returns
+/// `None` when the device lacks `part`.
+///
+/// The test fails instead of skipping when
+/// `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`, and it fails as every
+/// test of the tier does when it finds no adapter or the device does not
+/// open.
+#[cfg(feature = "rhi")]
+pub(crate) fn cooperative_device(test: &str, part: CooperativePart) -> Option<Device> {
+    let device = device_on(AdapterSelection::Default);
+    let support = device.cooperative_vector_support();
+    let (offered, name) = match part {
+        CooperativePart::Products => (support.inferencing(), "cooperative vectors"),
+        CooperativePart::Training => (support.training(), "training with cooperative vectors"),
+    };
+    if offered {
+        return Some(device);
+    }
+    skip_unless_required(
+        REQUIRE_COOPERATIVE_VECTORS,
+        &format!(
+            "slango cooperative vector test skipped: {test} needs {name}, which {} lacks",
+            device.adapter_name()
+        ),
+    );
+    None
+}
+
 /// The environment variable that makes a test of the CUDA device fail
 /// instead of skipping when slang-rhi lists no CUDA adapter.
 #[cfg(feature = "cuda")]

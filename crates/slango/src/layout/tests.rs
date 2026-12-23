@@ -3,7 +3,7 @@ use slang_compiler::reflection::ScalarType;
 use super::{
     Attribute, Binding, CompiledRender, KernelLayout, LOAD, Offsets, Position, Registers,
     Rejection, RenderLayout, RenderStage, Resource, Role, Scalar, Usage, attribute_type,
-    render_record, used_acceleration_structure, written_bool_size,
+    declares_cooperative_vector, render_record, used_acceleration_structure, written_bool_size,
 };
 use crate::error::{Error, ErrorKind};
 
@@ -301,4 +301,19 @@ fn only_a_bool_of_one_or_four_bytes_is_written() {
         sizes,
         [(0, None), (1, Some(1)), (2, None), (4, Some(4)), (8, None)]
     );
+}
+
+#[test]
+fn only_spirv_with_the_type_of_cooperative_vectors_declares_one() {
+    const HEADER: [u32; 5] = [0x0723_0203, 0x0001_0600, 0, 20, 0];
+    let capability = [0x0002_0011, 5288];
+    let vector = [0x0004_14a8, 13, 5, 12];
+    let with: Vec<u32> = [&HEADER[..], &capability, &vector].concat();
+    assert!(declares_cooperative_vector(&with));
+
+    let without: Vec<u32> = [&HEADER[..], &capability].concat();
+    let not_spirv: Vec<u32> = [&[0; 5][..], &vector].concat();
+    for words in [&without[..], &not_spirv, &HEADER, &[]] {
+        assert!(!declares_cooperative_vector(words), "{words:?}");
+    }
 }

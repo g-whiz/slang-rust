@@ -444,12 +444,14 @@ pub enum RayTracingStage {
 pub enum ParameterKind {
     // ... Value, Buffer, Texture, and Sampler, unchanged
     AccelerationStructure { used: bool },
+    UnusedCooperativeMatrix,
 }
 ```
 
 - `entry_points` follows the order of the module, and the generated code keeps that order within each stage. It also lists the entry points of a module without a ray generation entry point, from which the generator emits nothing.
 - `parameters` and `structures` have the meaning and the order of the fields of the same names of `KernelInterface`. One list serves the module, because every ray tracing entry point gives the same list when every binding counts as used (Section 3.11).
 - `used` states, for a kernel, whether the compiled code uses the structure, from the metadata of the first compile. For the ray tracing parameters it is always `true`.
+- `UnusedCooperativeMatrix` is a `ByteAddressBuffer` or `RWByteAddressBuffer` that a kernel declares and does not use. It has no `used`, because `precompile_file` refuses a kernel that uses one with `ErrorKind::Unsupported` (Section 6.9 of `docs/design/slango.md`).
 - `RayTracingStage` mirrors the crate-private type of `layout.rs`, as the other types of the description do.
 
 `precompile_file` walks the ray tracing entry points in both of its compiles with every binding taken as used, so neither walk generates code for them. The walk of the kernels keeps its metadata.
@@ -469,6 +471,7 @@ These are the causes of a rejection:
 - A `uniform` parameter of the entry point itself.
 - A global buffer of the shader record.
 - A global push-constant buffer.
+- A global `ByteAddressBuffer` or `RWByteAddressBuffer`, even when no entry point uses it, because every binding counts as used. A file whose kernel declares such a buffer therefore gets the method of SLM-29 only without a ray generation entry point.
 - A global parameter of a type that `slango` does not support, even when only another stage uses it, because every binding counts as used.
 
 The walk reads reflection alone, so `precompile_file` refuses a file with a global buffer of the shader record or a global push-constant buffer even when no ray tracing entry point uses it. The load on Vulkan makes the same entry point a rejected record, for which `build` fails with `UnsupportedParameter`, so the macro reports at build time what a program on Vulkan would meet at run time.
@@ -522,7 +525,7 @@ A panic shows as `proc macro panicked` without the structure of the error (Secti
 SLM-15. The macro MUST generate a kernel struct for each compute entry point and a struct `Shader` with these members:
 
 - `Shader::load(&slango::Device) -> slango::Result<Shader>`, which loads the embedded module with `load_embedded` and the `Embedded` constant of the build's backend (SLM-24) and looks up every kernel that is a field.
-- A public field for each kernel without a parameter of an acceleration structure.
+- A public field for each kernel without a parameter of an acceleration structure or a byte-address buffer.
 - `Shader::module`, which returns the `slango::Module`.
 
 Because `Shader::load` looks up these kernels, no later call through a field fails for a missing kernel. SLM-29 states how a program reaches the other kernels.
@@ -582,7 +585,7 @@ The packed layout comes from the scalar layout of SPIR-V, which the macro can co
 
 The second compile of `precompile_file` reads only type layouts, so it generates no code and needs no `dxcompiler`. It costs one more compile of the module in each expansion of the macro, about 0.2 s (Section 3.10). It does not define the preprocessor macros that a device defines for its graphics API, such as `__VULKAN__` or `__D3D12__`. Where the structures or the kernels of a file depend on them, the generated bindings can differ from what the load reflects, and the load or the check of this requirement fails with an error of `slango` instead of running with a wrong layout (Section 14.6).
 
-The arguments struct `XxxArgs<'a>` has one public field for every parameter of the kernel, including a parameter that the compiled code does not use, so the generated API does not change when an optimization drops a parameter. The one exception is an acceleration structure that the kernel declares and does not use (SLM-29). The struct has the lifetime only when it holds a reference.
+The arguments struct `XxxArgs<'a>` has one public field for every parameter of the kernel, including a parameter that the compiled code does not use, so the generated API does not change when an optimization drops a parameter. The one exception is an acceleration structure or a byte-address buffer that the kernel declares and does not use (SLM-29). The struct has the lifetime only when it holds a reference.
 
 ### 7.2. Parameters
 
@@ -646,7 +649,7 @@ The rules are these:
 - A field name of an arguments struct is the path in snake case, with `.` replaced by `_` and `_` inserted before an uppercase letter that follows a lowercase letter or a digit.
 - A kernel struct name is the entry point name in upper camel case, and its arguments struct adds `Args`.
 - A struct keeps its Slang name. The Rust name of a field of a generated struct is the Slang field name in snake case, not its path.
-- The method of a kernel with a parameter of an acceleration structure has the name that its field would have (SLM-29). A variant of a stage enumeration has the name that a kernel struct of the entry point would have (SLM-31).
+- The method of a kernel with a parameter of an acceleration structure or a byte-address buffer has the name that its field would have (SLM-29). A variant of a stage enumeration has the name that a kernel struct of the entry point would have (SLM-31).
 - A strict or reserved keyword of edition 2024 becomes a raw identifier, in a struct and in the dotted access of the dispatch, such as `args.filter.r#type`.
 - The generated code names every item of `core` and `slango` by its full path, such as `::core::result::Result::Ok`, so an item of the user's module cannot shadow it.
 
@@ -670,6 +673,7 @@ The generator reports each of these as an error of the kind `Unsupported` (SLM-2
 
 - A structured buffer whose element is not `i32`, `u32`, `f32`, or an array of four of them, which are the built-in `Element` types. Examples are a vector of 2 or 3 components such as `float3`, `bool`, another plain type such as `half` or `vector<double,2>`, and a matrix, an array, or another composite type.
 - A parameter that `precompile_file` of `slango` rejects with `UnsupportedParameter`, such as a 64-bit or 16-bit scalar value. The error of `slango` is the source.
+- A kernel that uses a byte-address buffer or cooperative vectors, which `precompile_file` rejects with `Unsupported`. The error of `slango` is the source.
 - A field of an element structure, at any depth of nesting, of a type that Section 7.3 does not list. Examples are a `bool`, a vector or an array of `bool`, a matrix, and a field of another type, such as `half` or `double`. An array whose stride differs from the size of its element, such as `float3 a[2]`, is also unsupported.
 - A structured buffer of a structure of 0 bytes, because `StructElement` needs a stride above zero.
 - An element structure with a field that starts inside the field before it, with a size that ends before its last field, or with an offset or array size that overflows the computation of its layout. These checks do not guard against Slang. The interface description is public and can be built by hand, and the generator computes the padding from it with checked arithmetic.
@@ -707,18 +711,21 @@ fn run(device: &slango::Device) -> slango::Result<Vec<f32>> {
 }
 ```
 
-### 7.7. Kernels with an Acceleration Structure
+### 7.7. Kernels Reached Through a Method
 
-SLM-29. For a kernel with a parameter of an acceleration structure, used or not, the macro MUST generate a method of `Shader` that looks the kernel up and returns `slango::Result` of the kernel struct, and no field, because such a kernel can be rejected on one device while the rest of the module works (Section 3.11). Every other kernel MUST stay a field, so that no program that compiled before changes.
+SLM-29. For a kernel with a parameter of an acceleration structure, used or not, or with a `ByteAddressBuffer` or `RWByteAddressBuffer` that it does not use, the macro MUST generate a method of `Shader` that looks the kernel up and returns `slango::Result` of the kernel struct, and no field, because such a kernel can be rejected on one device while the rest of the module works (Section 3.11). Every other kernel MUST stay a field, so that no program that compiled before changes.
 
-A global acceleration structure is a parameter of every kernel of its module, so every kernel of such a module has a method. A module in which no kernel has such a parameter keeps the form of SLM-15.
+A global acceleration structure or byte-address buffer is a parameter of every kernel of its module, so every kernel of such a module has a method. A module in which no kernel has such a parameter keeps the form of SLM-15.
 
-The two cases differ in where the items sit and in the field:
+The cases differ in where the items sit and in the field:
 
 | Kernel | Kernel struct, arguments struct, and method | Field of the arguments struct |
 | --- | --- | --- |
-| Uses the structure | Inside `rhi_only!` | `&'a ::slango::Tlas`, set with `tlas` |
-| Declares it and does not use it | Outside both helper macros | None |
+| Uses an acceleration structure | Inside `rhi_only!` | `&'a ::slango::Tlas`, set with `tlas` |
+| Declares an acceleration structure and does not use it | Outside both helper macros | None |
+| Declares a byte-address buffer and does not use it | Outside both helper macros | None |
+
+On the CUDA and CPU device types, every binding counts as used, so the method of a kernel of the third case returns `ErrorKind::Unsupported` there, while `Shader::load` works (Section 6.9 of `docs/design/slango.md`). On every other device, the method returns the kernel. A kernel that uses a byte-address buffer is unsupported input (Section 7.5).
 
 The backend `wgpu` can run a kernel of the second case and none of the first. A field for an unused structure would name a value that no program on `wgpu` can create, and no device needs it set: Vulkan runs the kernel without it, and CUDA rejects the kernel in both cases (Section 3.11).
 
@@ -728,7 +735,7 @@ The kernel struct and the arguments struct have the form of SLM-16. The method h
 impl Shader {
     /// The kernel `traceQueries`, looked up when this method is called, because
     /// a device can reject a kernel with a parameter of an acceleration
-    /// structure while it runs the rest of the module.
+    /// structure or a byte-address buffer while it runs the rest of the module.
     ///
     /// # Errors
     ///
@@ -1030,8 +1037,8 @@ SLM-20. `slango-codegen` MUST have one public error type `Error` with the alias 
 
 `ErrorKind` is `#[non_exhaustive]`, and its kinds cover these cases:
 
-- `Compile` covers every error of `slango` other than `UnsupportedParameter`, such as a file that cannot be read or does not compile, with that error as its source. It also covers a cycle of imports and a description without a module (SLM-24), which have no source.
-- `Unsupported` also covers an error of `slango` of the kind `UnsupportedParameter`, with that error as its source (Section 7.5). A refused ray tracing entry point has this kind (SLM-28).
+- `Compile` covers every error of `slango` other than `UnsupportedParameter` and `Unsupported`, such as a file that cannot be read or does not compile, with that error as its source. It also covers a cycle of imports and a description without a module (SLM-24), which have no source.
+- `Unsupported` also covers an error of `slango` of the kind `UnsupportedParameter` or `Unsupported`, with that error as its source (Section 7.5). A refused ray tracing entry point has this kind (SLM-28).
 - `NameConflict` also covers a Slang name that gives no Rust identifier (Section 7.4).
 
 `Error::report` returns the text of the error followed by one line `caused by:` for each cause, and the macro reports that text (SLM-14).
@@ -1075,6 +1082,7 @@ Further `ffi` tests of `slango-codegen` check:
 - A `float3` buffer and a `double` uniform.
 - A field of each unsupported kind that a shader can declare, `bool`, a matrix, `float3 a[2]`, `half`, and `double`, with each message.
 - Two structures of one name in two namespaces, with the conflict.
+- A kernel with a byte-address buffer that it does not use, in `byte_address.slang`, which gets a method outside both helper macros and no field for the buffer, and one that uses such a buffer, in `byte_address_used.slang`, which fails with kind `Unsupported`.
 
 `slango-macros` has one integration-test binary, `tests/macros/`:
 
@@ -1090,7 +1098,7 @@ Further `ffi` tests of `slango-codegen` check:
 From M10, the generated code runs on the backend `rhi` in the tests of the examples package, not of `slango-macros`, because a test build of `slango-macros` cannot keep the macro's copy of `slango` apart from the copy of its tests (Section 4.3):
 
 - The `gpu` tests of `slango-macros` keep running on the backend `wgpu` in every recipe that runs them. They also bind generated structs to kernels whose fields differ in type only, with the shaders `float-fields.slang`, `int-fields.slang`, `narrow-vector.slang`, and `wide-vector.slang` under `tests/macros/shaders/`, and check that only a struct with the same type in each field binds.
-- The module `gpu::generated` of the examples test binary, in `examples/tests/examples/gpu/generated.rs`, calls the macro on `saxpy.slang`, `particles.slang`, `layouts.slang`, and `imports.slang` of `slango-macros` by a relative path, so that one set of shaders serves both packages. Its tests run on the build's backend through the helper of SLO-43 of `docs/design/slango.md`, so `test-rhi` runs them on the backend `rhi` (TOOL-53 of `docs/design/tooling.md`). They cover saxpy through `dispatch` and `dispatch_groups`, the particle kernel with nested structures, a kernel over the five structures of `layouts.slang` whose layouts differ between the backends, the size of `Particle` and `Nested` for the build's backend, 48 and 80 bytes on `wgpu` and 32 and 48 bytes on `rhi`, the two refusals of a field of another type with the same four shaders as `slango-macros`, and a shader that imports `my_helpers` from `my-helpers.slang`, which imports `base_math` from `base-math.slang`, which checks the order of SLM-24 with file names that differ from the module names.
+- The module `gpu::generated` of the examples test binary, in `examples/tests/examples/gpu/generated.rs`, calls the macro on `saxpy.slang`, `particles.slang`, `layouts.slang`, and `imports.slang` of `slango-macros` by a relative path, so that one set of shaders serves both packages. Its tests run on the build's backend through the helper of SLO-43 of `docs/design/slango.md`, so `test-rhi` runs them on the backend `rhi` (TOOL-53 of `docs/design/tooling.md`). They cover saxpy through `dispatch` and `dispatch_groups`, the particle kernel with nested structures, a kernel over the five structures of `layouts.slang` whose layouts differ between the backends, the size of `Particle` and `Nested` for the build's backend, 48 and 80 bytes on `wgpu` and 32 and 48 bytes on `rhi`, the two refusals of a field of another type with the same four shaders as `slango-macros`, and a shader that imports `my_helpers` from `my-helpers.slang`, which imports `base_math` from `base-math.slang`, which checks the order of SLM-24 with file names that differ from the module names. One more test runs the kernel of `byte-address.slang` through its method, which declares a byte-address buffer and does not use it. With the feature `optix`, another checks on a CUDA device that `Shader::load` works for that file and that the method returns `Unsupported`.
 - The example `typed-kernel`, whose structure `Particle` has 4 bytes of tail padding on the backend `wgpu` and none on the backend `rhi`, runs on both backends through its `gpu` test.
 - The tests of the tokens of `slango-codegen` check both helper macros, that no item of one backend sits outside its helper, both forms of each element struct with `FIELDS` and nested paths, a packed layout without padding, a missing or different packed layout, and the embedded sources in their order, with names that differ from the file names, a cycle, and no module. Its `ffi` tests check the `include_str!` tracking, the modules of `imports.slang` with the shader last, and the packed layouts of `nested.slang` against `slangc -force-glsl-scalar-layout`.
 - Its snapshot tests format the items inside each helper call as items with the test-only module `src/emit/pretty.rs`, which the integration test includes with `#[path]`, so that the snapshots stay readable. They redact the paths of modules as well as the paths of files read.
@@ -1228,6 +1236,7 @@ CI builds and tests both crates on Linux, Windows, and macOS. On macOS, the CI j
 | A program on the backend `wgpu` names a ray tracing item or the method of a kernel that uses an acceleration structure | `E0432` or `E0599` from rustc, which does not name the cause (Section 3.11) | Build `slango` with the feature `rhi` instead of `wgpu` |
 | A buffer of a generated struct on a CUDA device, where the structure has another layout | `InvalidArgument` at the dispatch or the trace (Section 14.6) | Change the structure as Section 14.6 states |
 | The device rejects a kernel with a parameter of an acceleration structure | `Unsupported` from the method of the kernel (SLM-29). On CUDA, a kernel that calls `TraceRayInline` directly fails the whole load instead, with `Compile` from `Shader::load` (Section 3.11) | Use a device with ray queries, or trace through the ray tracing pipeline. After `Compile`, first move the kernel to a file of its own |
+| A CUDA or CPU device rejects a kernel with a byte-address buffer that it does not use | `Unsupported` from the method of the kernel (SLM-29) | Move the buffer to a file that the kernel does not import |
 | The bindings do not support a ray tracing entry point or a global parameter, or a name conflicts with a ray tracing item | A compile error at the path literal that names it (SLM-28, Sections 7.4 and 7.5) | Change the shader, or load it with `Device::load_module` where that accepts the file (Section 14.7) |
 | The program's dependencies give `slango` both backend features | The compile error of SLO-29 of `docs/design/slango.md` | Ask every crate of the graph for the same backend |
 
@@ -1270,6 +1279,7 @@ cargo-semver-checks treats the hidden module `__private` of `slango` as outside 
 The ray tracing bindings change these things for a program that already calls the macro. The crate documentation of `slango-macros` MUST state them in a section "Changes from 0.2.0-alpha.1", so that a user who meets the new error finds its cause:
 
 - A file with a kernel that has a parameter of an acceleration structure, which did not compile, now compiles, and every such kernel is a method of `Shader`.
+- A file with a global `ByteAddressBuffer` or `RWByteAddressBuffer` that no kernel uses, which did not compile, now compiles in the same way when it has no ray generation entry point.
 - A file with a ray generation entry point that compiled before can fail now, for three reasons. The walk rejects a ray tracing entry point (SLM-28), a global parameter has a type that the bindings do not support (Section 7.5), or a name conflicts or is reserved (Section 7.4). The conflicting names can be those of the ray tracing items, the global parameters, the structures, and the fields of a structure, even in a file without a kernel. Such a file still loads with `Device::load_module`, except a file with a kernel and a global buffer of the shader record. `load_module` refuses that file on Vulkan and on the backend `wgpu`, while a CUDA device loads it (Section 5.5).
 - The first of these reasons covers a file whose kernels use a global push-constant buffer beside a ray generation entry point, which no longer compiles. Move its ray tracing entry points to a file of their own.
 - A file with a kernel and a global buffer of the shader record no longer compiles, with or without a ray generation entry point, because the walk of the kernel refuses the buffer. Move its kernels to a file without the buffer.
@@ -1315,7 +1325,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-26 | 7.1 | Each element struct is emitted in the std430 layout for `wgpu` and in the packed layout for `rhi`, and `bind` checks its stride and the path, offset, and type of each field against reflection. |
 | SLM-27 | 5.5 | The interface description holds the ray tracing entry points, their shared global parameters, and acceleration structures. |
 | SLM-28 | 5.5 | In a module with a ray generation entry point, every rejection of a ray tracing entry point by the walk is an error at build time, and in any other module none is. |
-| SLM-29 | 7.7 | A kernel with a parameter of an acceleration structure is reached through a method of `Shader` that returns `Result`, and every other kernel through a field. |
+| SLM-29 | 7.7 | A kernel with a parameter of an acceleration structure, or with a byte-address buffer that it does not use, is reached through a method of `Shader` that returns `Result`, and every other kernel through a field. |
 | SLM-30 | 7.8 | The ray tracing items sit at the top level inside `rhi_only!`, only for a module with a ray generation entry point, and the documentation names the feature `rhi`. |
 | SLM-31 | 7.8 | Each ray tracing stage of the module has an enumeration of its entry points with `name`. |
 | SLM-32 | 7.8 | `HitGroup` and `RayTracingDesc` state the whole pipeline with no default, `Shader::ray_tracing_pipeline` passes each field to the builder unchanged, and the documentation of each size and of the order of the groups states what is not checked. |

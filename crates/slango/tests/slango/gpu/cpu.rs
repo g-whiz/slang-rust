@@ -10,6 +10,10 @@ use super::adam::{
     assert_a_fit_reaches_its_known_minimum, assert_a_kernel_accumulates_into_a_gradient,
     assert_steps_match_the_rule_on_the_host,
 };
+use super::cooperative::{
+    assert_a_byte_address_buffer_refuses_every_kernel_and_function,
+    assert_vectors_without_a_matrix_run,
+};
 use super::function::{
     assert_a_call_runs_more_elements_than_one_axis_holds, assert_a_function_reads_and_writes_views,
     assert_a_function_uses_global_parameters, assert_a_function_writes_its_outputs,
@@ -74,6 +78,16 @@ fn functions_run_backward_on_the_cpu() -> slango::Result<()> {
     assert_a_derivative_reads_global_parameters(&device)?;
     assert_a_loop_of_gradient_descent_matches_the_same_loop_on_the_host(&device)?;
     assert_a_gradient_is_the_sum_over_the_elements_that_read_it(&device)
+}
+
+#[test]
+fn a_byte_address_buffer_refuses_every_kernel_and_function_on_the_cpu() {
+    assert_a_byte_address_buffer_refuses_every_kernel_and_function(&cpu_device());
+}
+
+#[test]
+fn cooperative_vectors_without_a_matrix_run_on_the_cpu() -> slango::Result<()> {
+    assert_vectors_without_a_matrix_run(&cpu_device())
 }
 
 #[test]

@@ -11,6 +11,8 @@ pub(crate) const LOSS_BOUND: f32 = 0.001;
 pub(crate) enum Mode {
     /// With loops of plain Slang.
     Plain,
+    /// With a cooperative vector in the middle layer.
+    Cooperative,
 }
 
 /// Reads the arguments and returns the mode, or `None` when they ask for the
@@ -26,7 +28,8 @@ pub(crate) fn parse_args(
             Some("--mode") => {
                 mode = match args.next().as_ref().and_then(|mode| mode.to_str()) {
                     Some("plain") => Mode::Plain,
-                    _ => return Err("--mode needs plain".into()),
+                    Some("cooperative") => Mode::Cooperative,
+                    _ => return Err("--mode needs plain or cooperative".into()),
                 };
             }
             _ => {

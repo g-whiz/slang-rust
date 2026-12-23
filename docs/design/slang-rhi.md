@@ -1228,7 +1228,7 @@ On Vulkan and D3D12, the tests also check that an encoder keeps working after it
 
 RHI-50. `DeviceInfo` MUST offer `cooperative_vectors(&self) -> bool`, which is true only for a Vulkan device whose `hasFeature(Feature::CooperativeVector)` is true, and `cooperative_vector_training(&self) -> bool`, which is true only when the first is true and the capabilities of the device hold `spvCooperativeVectorTrainingNV`. Every call of this section and of Section 11.8.2 MUST fail with the kind `Unsupported` before any native call when `cooperative_vectors` is false.
 
-CUDA reports the feature and runs only loops, with silent wrong values for the optimal layouts, so the crate takes the feature as absent there (Section 3.3). A kernel that uses cooperative vectors with a `RowMajor` matrix still runs on CUDA and the CPU as an ordinary kernel, and the crate does not refuse it.
+CUDA reports the feature and runs only loops, with silent wrong values for the optimal layouts, so the crate takes the feature as absent there (Section 3.3). The crate does not refuse a kernel that uses cooperative vectors on CUDA or the CPU. Slang decides whether it compiles there (Section 3.15 of `docs/design/slango.md`), and one that compiles runs as an ordinary kernel.
 
 RHI-51. `Device::cooperative_vector_properties(&self) -> Result<Vec<CooperativeVectorProperties>>` MUST return the combinations of `IDevice::getCooperativeVectorProperties`, through the two calls that first read the count and then fill the list. `CooperativeVectorProperties` MUST have the fields `input_type`, `input_interpretation`, `matrix_interpretation`, `bias_interpretation`, and `result_type`, each a `CooperativeVectorComponentType`, and `transpose: bool`, and MUST be `#[non_exhaustive]`.
 

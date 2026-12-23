@@ -139,18 +139,9 @@ impl Structure {
         let query = rhi
             .create_compacted_size_query()
             .map_err(|error| failed(COMPACT, error))?;
-        let mut encoder = device
-            .queue()
-            .encoder()
-            .map_err(|error| failed(COMPACT, error))?;
-        encoder
-            .copy_acceleration_structure(&structure, &self.structure, mode)
-            .map_err(|error| failed(COMPACT, error))?;
-        let commands = encoder.finish().map_err(|error| failed(COMPACT, error))?;
-        device
-            .queue()
-            .submit([commands])
-            .map_err(|error| failed(COMPACT, error))?;
+        device.submit(COMPACT, |encoder| {
+            encoder.copy_acceleration_structure(&structure, &self.structure, mode)
+        })?;
         Ok(Self {
             structure,
             query: Some(Rc::new(query)),
@@ -291,12 +282,9 @@ fn record(
     if let Some(query) = &destination.query {
         build = build.with_compacted_size_query(query);
     }
-    let mut encoder = device.queue().encoder().map_err(failed)?;
-    encoder
-        .build_acceleration_structure(&build)
-        .map_err(failed)?;
-    let commands = encoder.finish().map_err(failed)?;
-    device.queue().submit([commands]).map_err(failed)
+    device.submit(operation, |encoder| {
+        encoder.build_acceleration_structure(&build)
+    })
 }
 
 /// Copies the data of the checked geometries into buffers of build inputs on

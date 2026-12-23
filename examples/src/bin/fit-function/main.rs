@@ -15,6 +15,12 @@
 //! second is that of `Adam::step`, which changes the parameters and sets the
 //! gradient to zero for the next step.
 //!
+//! With `--mode cooperative`, the middle layer multiplies its 16 by 16 weights
+//! with a cooperative vector, in one operation of the GPU. Its shader is
+//! `examples/shaders/fit-function-cooperative.slang`. The program converts the
+//! weights to a `CooperativeMatrix` before each dispatch, and converts a
+//! second one, into which the kernel accumulates the gradient, back after it.
+//!
 //! The initial parameters come from a generator with a fixed seed, so every
 //! run starts with the same network. The last digits of the losses still vary
 //! between two runs, because the threads of the kernel add to a gradient in
@@ -29,6 +35,14 @@
 //!
 //! ```sh
 //! cargo run -p slang-rust-examples --bin fit-function
+//! ```
+//!
+//! The mode `cooperative` runs only with the feature `rhi` of the examples, on
+//! a Vulkan device that offers the training of cooperative vectors, and
+//! otherwise fails with an error that says so:
+//!
+//! ```sh
+//! cargo run -p slang-rust-examples --no-default-features --features rhi,vendored --bin fit-function -- --mode cooperative
 //! ```
 //!
 //! The program needs a GPU driver or a software driver, such as lavapipe on
@@ -53,7 +67,10 @@ mod report;
 use std::error::Error;
 use std::process::ExitCode;
 
-use slango::{Adam, AdamOptions, Buffer, Device, DeviceOptions, Tensor};
+use slango::{
+    Adam, AdamOptions, Buffer, Call, CooperativeLayout, CooperativeMatrix, Device, DeviceOptions,
+    Tensor,
+};
 
 use crate::checks::{Mode, check_fit, parse_args};
 use crate::report::report;
@@ -65,8 +82,9 @@ Fits a small neural network to the function sin(3x) on the GPU, prints the
 mean loss every 100 steps, and fails when the last losses are too large.
 
 Options:
-      --mode MODE  plain, whose layers are plain Slang functions
-                   [default: plain]
+      --mode MODE  plain, whose layers are plain Slang functions, or
+                   cooperative, whose middle layer multiplies with
+                   cooperative vectors [default: plain]
   -h, --help       Print this help
 ";
 
@@ -76,6 +94,9 @@ const LAYERS: [(u16, u16); 3] = [(1, 16), (16, 16), (16, 1)];
 
 /// The number of points that every step evaluates.
 const POINTS: u16 = 256;
+
+/// The learning rate of Adam.
+const RATE: f32 = 0.01;
 
 /// The number of steps of a run.
 const STEPS: u32 = 500;
@@ -106,10 +127,61 @@ fn run() -> Result<(), Box<dyn Error>> {
     eprintln!("running on {}", device.adapter_name());
     let last_losses = match mode {
         Mode::Plain => fit_plain(&device)?,
+        Mode::Cooperative => fit_cooperative(&device)?,
     };
     let lowest = check_fit(&last_losses)?;
     println!("lowest mean loss of the last {LAST_STEPS} steps: {lowest:e}");
     Ok(())
+}
+
+/// The points that every step evaluates, with the squared error of the network
+/// at each.
+struct Points {
+    inputs: Buffer<f32>,
+    targets: Buffer<f32>,
+    losses: Buffer<f32>,
+}
+
+impl Points {
+    fn new(device: &Device) -> slango::Result<Self> {
+        let x: Vec<f32> = (0..POINTS)
+            .map(|i| 2.0 * f32::from(i) / f32::from(POINTS) - 1.0)
+            .collect();
+        let y: Vec<f32> = x.iter().map(|x| (3.0 * x).sin()).collect();
+        Ok(Self {
+            inputs: Buffer::from_slice(device, &x)?,
+            targets: Buffer::from_slice(device, &y)?,
+            losses: Buffer::zeroed(device, x.len())?,
+        })
+    }
+
+    fn bind<'a>(&'a self, call: &mut Call<'a>) {
+        call.set("batch.count", u32::from(POINTS))
+            .bind("inputs", &self.inputs)
+            .bind("targets", &self.targets)
+            .bind("losses", &self.losses);
+    }
+
+    /// Runs `step` for every step, prints the losses, and returns the mean
+    /// losses of the last steps.
+    fn train(&self, mut step: impl FnMut() -> slango::Result<()>) -> slango::Result<Vec<f32>> {
+        let mut last_losses = Vec::new();
+        for index in 1..=STEPS {
+            step()?;
+            let printed = index == 1 || index % PRINT_INTERVAL == 0;
+            let last = index > STEPS - LAST_STEPS;
+            if printed || last {
+                let loss = self.losses.read()?.iter().sum::<f32>() / f32::from(POINTS);
+                if printed {
+                    println!("step {index:>3}: mean loss {loss:e}");
+                }
+                if last {
+                    last_losses.push(loss);
+                }
+            }
+        }
+        Ok(last_losses)
+    }
 }
 
 /// Trains the network with layers of plain Slang, prints its losses, and
@@ -120,52 +192,81 @@ fn fit_plain(device: &Device) -> Result<Vec<f32>, Box<dyn Error>> {
         include_str!("../../../shaders/fit-function.slang"),
     )?;
     let gradient = module.kernel("gradient")?;
-
-    let x: Vec<f32> = (0..POINTS)
-        .map(|i| 2.0 * f32::from(i) / f32::from(POINTS) - 1.0)
-        .collect();
-    let y: Vec<f32> = x.iter().map(|x| (3.0 * x).sin()).collect();
-    let inputs = Buffer::from_slice(device, &x)?;
-    let targets = Buffer::from_slice(device, &y)?;
-    let losses = Buffer::<f32>::zeroed(device, x.len())?;
+    let points = Points::new(device)?;
 
     let initial = initial_parameters();
-    let shape = [initial.len()];
-    let parameters = Tensor::from_slice(device, &shape, &initial)?
-        .with_grad(&Tensor::zeroed(device, &shape)?)?;
-    let mut adam = Adam::new(
-        device,
-        &[&parameters],
-        AdamOptions::default().with_rate(0.01),
+    let parameters = trained(device, &[initial.len()], &initial)?;
+    let options = AdamOptions::default().with_rate(RATE);
+    let mut adam = Adam::new(device, &[&parameters], options)?;
+
+    let mut call = gradient.call();
+    points.bind(&mut call);
+    call.bind("parameters", parameters.buffer())
+        .gradient("gradients", &parameters);
+    let losses = points.train(|| {
+        call.dispatch([u32::from(POINTS), 1, 1])?;
+        adam.step()
+    })?;
+    Ok(losses)
+}
+
+/// Trains the network with a middle layer that multiplies with cooperative
+/// vectors, prints its losses, and returns the mean losses of the last steps.
+///
+/// The weights of the middle layer stay a tensor of `f32` that Adam updates.
+/// Each step converts them to the 16-bit matrix that the kernel multiplies
+/// with, and converts the matrix into which the kernel accumulates back to
+/// their gradient.
+fn fit_cooperative(device: &Device) -> Result<Vec<f32>, Box<dyn Error>> {
+    let (inputs, outputs) = LAYERS[1];
+    let zeroed = || {
+        CooperativeMatrix::zeroed(
+            device,
+            u32::from(outputs),
+            u32::from(inputs),
+            CooperativeLayout::Training,
+        )
+    };
+    let (matrix, matrix_gradient) = (zeroed()?, zeroed()?);
+    let module = device.load_module_from_source(
+        "fit-function-cooperative",
+        include_str!("../../../shaders/fit-function-cooperative.slang"),
     )?;
+    let gradient = module.kernel("gradient")?;
+    let points = Points::new(device)?;
 
-    let count = u32::from(POINTS);
-    let mut last_losses = Vec::new();
-    for step in 1..=STEPS {
-        gradient
-            .call()
-            .set("batch.count", count)
-            .bind("parameters", parameters.buffer())
-            .gradient("gradients", &parameters)
-            .bind("inputs", &inputs)
-            .bind("targets", &targets)
-            .bind("losses", &losses)
-            .dispatch([count, 1, 1])?;
-        adam.step()?;
+    let mut others = initial_parameters();
+    let start = usize::from((LAYERS[0].0 + 1) * LAYERS[0].1);
+    let middle: Vec<f32> = others
+        .drain(start..start + usize::from(inputs * outputs))
+        .collect();
+    let weight_gradient = Tensor::zeroed(device, &[outputs, inputs].map(usize::from))?;
+    let weights = Tensor::from_slice(device, weight_gradient.shape(), &middle)?
+        .with_grad(&weight_gradient)?;
+    let parameters = trained(device, &[others.len()], &others)?;
+    let options = AdamOptions::default().with_rate(RATE);
+    let mut adam = Adam::new(device, &[&weights, &parameters], options)?;
 
-        let printed = step == 1 || step % PRINT_INTERVAL == 0;
-        let last = step > STEPS - LAST_STEPS;
-        if printed || last {
-            let loss = losses.read()?.iter().sum::<f32>() / f32::from(POINTS);
-            if printed {
-                println!("step {step:>3}: mean loss {loss:e}");
-            }
-            if last {
-                last_losses.push(loss);
-            }
-        }
-    }
-    Ok(last_losses)
+    let mut call = gradient.call();
+    points.bind(&mut call);
+    call.set("batch.scale", 1.0_f32)
+        .bind("parameters", parameters.buffer())
+        .gradient("gradients", &parameters)
+        .cooperative_matrix("weights", &matrix)
+        .cooperative_matrix("weight_gradients", &matrix_gradient);
+    let losses = points.train(|| {
+        matrix.load(&weights)?;
+        matrix_gradient.clear()?;
+        call.dispatch([u32::from(POINTS), 1, 1])?;
+        matrix_gradient.store(&weight_gradient)?;
+        adam.step()
+    })?;
+    Ok(losses)
+}
+
+/// Returns a tensor of `values` with a gradient of zeros.
+fn trained(device: &Device, shape: &[usize], values: &[f32]) -> slango::Result<Tensor<f32>> {
+    Tensor::from_slice(device, shape, values)?.with_grad(&Tensor::zeroed(device, shape)?)
 }
 
 /// Returns the initial parameters of every layer, its weights row by row and

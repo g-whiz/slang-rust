@@ -423,8 +423,10 @@ impl<'m> RayTracingPipelineBuilder<'m> {
     /// - [`ErrorKind::UnsupportedParameter`] when a named entry point has a
     ///   `uniform` parameter of its own or uses a buffer of the shader record,
     ///   which the shader table does not write, or a push-constant buffer,
-    ///   which a trace does not write, or a parameter of a kind that this
-    ///   crate does not support.
+    ///   which a trace does not write, or cooperative vectors, which only a
+    ///   kernel takes, or a parameter of a kind that this crate does not
+    ///   support. On Direct3D 12, cooperative vectors that meet no matrix are
+    ///   plain vectors, which the pipeline accepts.
     /// - [`ErrorKind::Compile`] when Slang failed on a named entry point
     ///   while the module was loaded, or slang-rhi cannot compile the entry
     ///   points together or create the pipeline from them.

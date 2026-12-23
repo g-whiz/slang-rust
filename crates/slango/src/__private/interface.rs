@@ -189,6 +189,12 @@ pub enum ParameterKind {
         /// whose code is not compiled for the description.
         used: bool,
     },
+    /// A `ByteAddressBuffer` or `RWByteAddressBuffer`, which
+    /// [`Call::cooperative_matrix`](crate::Call::cooperative_matrix) binds
+    /// and the compiled code of the kernel does not use, because
+    /// [`precompile_file`](super::precompile_file) refuses a kernel that uses
+    /// one.
+    UnusedCooperativeMatrix,
 }
 
 /// The type of a plain value: a scalar, a vector, a matrix, or an array of
@@ -544,6 +550,7 @@ fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
         Resource::UniformBuffer(block) => values(block),
         Resource::SampledTexture => parameter(ParameterKind::Texture),
         Resource::Sampler => parameter(ParameterKind::Sampler),
+        Resource::CooperativeMatrix { .. } => parameter(ParameterKind::UnusedCooperativeMatrix),
         Resource::AccelerationStructure => parameter(ParameterKind::AccelerationStructure {
             used: match binding.usage {
                 Usage::Used => true,

@@ -83,8 +83,9 @@ pub(crate) struct Loaded {
 
 /// A kernel of a loaded module that the backend or the device cannot run,
 /// such as one that uses an acceleration structure on a device without ray
-/// queries, with the rejection that [`Module::kernel`] returns for its name,
-/// while the other kernels of the module stay usable.
+/// queries or cooperative vectors on a device that has none, with the
+/// rejection that [`Module::kernel`] returns for its name, while the other
+/// kernels of the module stay usable.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RejectedKernel {
     pub(crate) name: String,
@@ -124,9 +125,21 @@ impl Module {
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when no
     /// compute entry point of the module has the name, and of kind
-    /// [`ErrorKind::Unsupported`] when the kernel uses an acceleration
-    /// structure and the build has the feature `wgpu`, or the device offers
-    /// no ray queries. The load keeps the other kernels of such a module.
+    /// [`ErrorKind::Unsupported`] in these cases, in which the load keeps the
+    /// other kernels of the module:
+    ///
+    /// - The kernel uses an acceleration structure, and the build has the
+    ///   feature `wgpu`, or the device offers no ray queries.
+    /// - The kernel uses cooperative vectors, a `ByteAddressBuffer`, or an
+    ///   `RWByteAddressBuffer`, and the build has the feature `wgpu`, or the
+    ///   device offers no cooperative vectors. A CUDA or CPU device refuses
+    ///   every kernel of a module with such a global buffer, also one that
+    ///   does not use it. A Direct3D 12, CUDA, or CPU device runs a kernel
+    ///   whose cooperative vectors meet no matrix, because Slang turns them
+    ///   into plain vectors there.
+    /// - The kernel multiplies a matrix and a cooperative vector of types
+    ///   that the device does not list, such as a matrix of `float`, or
+    ///   accumulates into a matrix on a device that offers no training.
     pub fn kernel(&self, name: &str) -> Result<&Kernel> {
         if let Some(kernel) = self.kernels.iter().find(|kernel| kernel.name() == name) {
             return Ok(kernel);
@@ -203,7 +216,9 @@ impl Module {
     /// - [`ErrorKind::UnsupportedParameter`] when either entry point has a
     ///   parameter of a kind that this crate does not support, `uniform`
     ///   parameters of its own, which a render pipeline does not accept, or
-    ///   uses an acceleration structure, which only a kernel takes.
+    ///   uses an acceleration structure or cooperative vectors, which only a
+    ///   kernel takes. On Direct3D 12, cooperative vectors that meet no matrix
+    ///   are plain vectors, which the pipeline accepts.
     /// - [`ErrorKind::Compile`] when Slang failed on either entry point while
     ///   the module was loaded. The source error holds the messages that
     ///   Slang printed.

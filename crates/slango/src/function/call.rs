@@ -190,7 +190,7 @@ enum Setting<B, G> {
     Tensor(View<B>),
 }
 
-impl<B, C, V, S, A> Setting<B, Argument<C, V, S, A>> {
+impl<B, C, V, S, A, M> Setting<B, Argument<C, V, S, A, M>> {
     fn setter(&self) -> Setter {
         match self {
             Self::Tensor(_) => Setter::Tensor,
@@ -200,6 +200,7 @@ impl<B, C, V, S, A> Setting<B, Argument<C, V, S, A>> {
             Self::Shared(Argument::Texture(_)) => Setter::Texture,
             Self::Shared(Argument::Sampler(_)) => Setter::Sampler,
             Self::Shared(Argument::Tlas(_)) => Setter::Tlas,
+            Self::Shared(Argument::CooperativeMatrix(_)) => Setter::CooperativeMatrix,
         }
     }
 }
@@ -214,6 +215,7 @@ enum Setter {
     Texture,
     Sampler,
     Tlas,
+    CooperativeMatrix,
 }
 
 impl fmt::Display for Setter {
@@ -226,6 +228,7 @@ impl fmt::Display for Setter {
             Self::Texture => "texture",
             Self::Sampler => "sampler",
             Self::Tlas => "tlas",
+            Self::CooperativeMatrix => "cooperative_matrix",
         })
     }
 }
@@ -578,14 +581,24 @@ impl<'a> FunctionCall<'a> {
     ///   each bound buffer.
     /// - [`ErrorKind::Compile`] when Slang cannot compile the kernel that
     ///   calls the function, for the reasons that
-    ///   [`Module::function`](crate::Module::function) lists.
+    ///   [`Module::function`](crate::Module::function) lists, and on a
+    ///   Direct3D 12, CUDA, or CPU device also when the function multiplies a
+    ///   matrix with a cooperative vector.
     /// - [`ErrorKind::UnsupportedShader`], with the feature `wgpu` only, when
     ///   wgpu rejects that kernel, such as for a construct in the function
     ///   that naga, the shader translator inside wgpu, does not know.
     /// - [`ErrorKind::UnsupportedParameter`] when the function uses a global
     ///   parameter of a type that no kernel of this crate can have.
     /// - [`ErrorKind::Unsupported`] when the function uses a global
-    ///   `RaytracingAccelerationStructure`, which a call cannot bind.
+    ///   `RaytracingAccelerationStructure`, which a call cannot bind, or uses
+    ///   cooperative vectors in a way that
+    ///   [`Module::kernel`](crate::Module::kernel) refuses for a kernel. On a
+    ///   device with cooperative vectors, a function that uses a global
+    ///   `ByteAddressBuffer` fails with [`ErrorKind::InvalidArgument`]
+    ///   instead, because a call cannot bind a cooperative matrix. A CUDA or
+    ///   CPU device refuses every function of a module with a global
+    ///   `ByteAddressBuffer` or `RWByteAddressBuffer`, also one that does not
+    ///   use it.
     /// - [`ErrorKind::Backend`] when the backend reports another error.
     ///
     /// [`Error`]: crate::Error
@@ -991,21 +1004,21 @@ fn view<'a, T: TensorElement>(tensor: &'a Tensor<T>, device: &Device) -> View<&'
 }
 
 /// An argument of a call under the name that the caller gave it.
-type GivenArgument<'a, B, V, S, A> = Given<'a, B, Argument<B, V, S, A>>;
+type GivenArgument<'a, B, V, S, A, M> = Given<'a, B, Argument<B, V, S, A, M>>;
 
 /// An argument for the global parameter at a path.
-type GlobalArgument<'a, 'g, B, V, S, A> = (&'a str, &'g Argument<B, V, S, A>);
+type GlobalArgument<'a, 'g, B, V, S, A, M> = (&'a str, &'g Argument<B, V, S, A, M>);
 
 /// An argument of a generated kernel with the path of its parameter.
-type KernelArgument<B, V, S, A> = (String, Argument<B, V, S, A>);
+type KernelArgument<B, V, S, A, M> = (String, Argument<B, V, S, A, M>);
 
 /// Returns the argument of each parameter of the function, in the order of
 /// the parameters, once every name is known and set in one way, every
 /// parameter is set that `mode` needs, each has an argument of the kind that
 /// its direction takes, and each of `maps` is for a tensor.
-fn parameter_arguments<'g, B, V, S, A>(
+fn parameter_arguments<'g, B, V, S, A, M>(
     signature: &Signature,
-    given: &'g [GivenArgument<'_, B, V, S, A>],
+    given: &'g [GivenArgument<'_, B, V, S, A, M>],
     maps: &'g [Map<'_>],
     mode: Mode,
 ) -> Result<Vec<ParameterArgument<'g, B>>> {
@@ -1396,12 +1409,12 @@ impl<'a> Storage<'a> {
 /// return value, and for each buffer that is bound to a global parameter. A
 /// global one counts as only read, because only the compiled kernel shows whether
 /// the function writes it, which [`with_access`] adds.
-fn storage<'a, B, V, S, A>(
+fn storage<'a, B, V, S, A, M>(
     signature: &'a Signature,
     arguments: &[ParameterArgument<'_, B>],
     mode: Mode,
     returned: Option<&View<()>>,
-    globals: &[GlobalArgument<'a, '_, B, V, S, A>],
+    globals: &[GlobalArgument<'a, '_, B, V, S, A, M>],
 ) -> Vec<Storage<'a>> {
     let tensors = signature
         .parameters
@@ -1505,12 +1518,12 @@ fn check_written_once(subject: Subject<'_>, buffers: &[Storage<'_>]) -> Result<(
 /// of `returned`, the tensor for the return value. The buffer of a gradient to
 /// which the kernel adds has elements of type `uint`, as the kernel declares
 /// it.
-fn kernel_arguments<B: Clone, V, S, A>(
+fn kernel_arguments<B: Clone, V, S, A, M>(
     signature: &Signature,
     arguments: &[ParameterArgument<'_, B>],
     returned: Option<&View<()>>,
     shaped: &Shaped,
-) -> Vec<KernelArgument<B, V, S, A>> {
+) -> Vec<KernelArgument<B, V, S, A, M>> {
     let rank = shaped.sizes.len();
     let mut given = vec![
         uint(COUNT.to_owned(), shaped.grid.count),
@@ -1558,12 +1571,12 @@ fn kernel_arguments<B: Clone, V, S, A>(
 /// `leading` dimensions take part in the shape of the call, after `missing`
 /// dimensions that the tensor lacks. A dimension that is missing or stretched
 /// has the stride 0, so that every element of the call reads the same place.
-fn places<B, V, S, A>(
+fn places<B, V, S, A, M>(
     slot: Slot,
     strided: &Strided,
     leading: usize,
     missing: usize,
-) -> Vec<KernelArgument<B, V, S, A>> {
+) -> Vec<KernelArgument<B, V, S, A, M>> {
     let own = strided.shape.iter().zip(&*strided.strides).enumerate().map(
         |(dimension, (&size, &stride))| {
             if dimension < leading && size == 1 {
@@ -1579,7 +1592,7 @@ fn places<B, V, S, A>(
         .collect()
 }
 
-fn uint<B, V, S, A>(path: String, value: u32) -> KernelArgument<B, V, S, A> {
+fn uint<B, V, S, A, M>(path: String, value: u32) -> KernelArgument<B, V, S, A, M> {
     (path, Argument::Value(marshal(&value)))
 }
 

@@ -154,6 +154,11 @@ fn render_bindings(out: &mut String, bindings: &[Binding], immediates: Option<&U
                 "  set {set} binding {index} `{path}` {usage:?}: acceleration structure"
             )
             .expect("writing to a string"),
+            Resource::CooperativeMatrix { access } => writeln!(
+                out,
+                "  set {set} binding {index} `{path}` {usage:?}: cooperative matrix {access:?}"
+            )
+            .expect("writing to a string"),
         }
     }
     if let Some(block) = immediates {
@@ -762,9 +767,9 @@ fn a_kernel_with_another_resource_or_an_array_of_resources_is_unsupported() {
             "a resource of shape",
         ),
         (
-            "ByteAddressBuffer raw;",
-            "asfloat(raw.Load(0))",
-            "raw",
+            "Buffer<float> typed;",
+            "typed[0]",
+            "typed",
             "a resource of shape",
         ),
         (
@@ -813,6 +818,109 @@ fn a_kernel_with_another_resource_or_an_array_of_resources_is_unsupported() {
             "{text}"
         );
     }
+}
+
+/// A module with a kernel that multiplies the matrix `weights`, a kernel that
+/// holds a cooperative vector and takes no matrix, and a kernel that uses
+/// neither, and with a vertex entry point that holds a cooperative vector and
+/// a fragment entry point that multiplies a matrix of a structured buffer.
+const COOPERATIVE: &str = r#"
+ByteAddressBuffer weights;
+StructuredBuffer<float> plainWeights;
+RWStructuredBuffer<float> output;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void multiply()
+{
+    let y = coopVecMatMul<half, 4, 4>(
+        CoopVec<half, 4>(1.0h), CoopVecComponentType.Float16, weights, 0,
+        CoopVecComponentType.Float16, CoopVecMatrixLayout.InferencingOptimal, false, 0);
+    output[0] = float(y[0]);
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void add()
+{
+    let x = CoopVec<float, 4>(output[0]);
+    output[1] = (x + x)[2];
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void copy() { output[1] = output[0]; }
+
+[shader("vertex")]
+float4 vsMain(float4 position : POSITION) : SV_Position
+{
+    let x = CoopVec<float, 4>(position.x);
+    return float4((x + x)[2]);
+}
+
+[shader("fragment")]
+float4 fsMain() : SV_Target
+{
+    let y = coopVecMatMul<float, 4, 4>(
+        CoopVec<float, 4>(1.0), CoopVecComponentType.Float32, plainWeights, 0,
+        CoopVecComponentType.Float32, CoopVecMatrixLayout.RowMajor, false, 16);
+    return float4(y[0]);
+}
+"#;
+
+#[test]
+fn a_byte_address_buffer_is_a_cooperative_matrix_and_the_code_tells_of_cooperative_vectors() {
+    let kernels = compile("cooperative", COOPERATIVE).expect("the module compiles");
+    let facts: Vec<_> = kernels
+        .iter()
+        .map(|kernel| {
+            let weights = binding(&kernel.layout, "weights");
+            assert_eq!(
+                weights.resource,
+                Resource::CooperativeMatrix {
+                    access: Access::ReadOnly
+                }
+            );
+            (
+                kernel.layout.name.as_str(),
+                weights.usage,
+                kernel.cooperative_vectors,
+            )
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("multiply", Usage::Used, true),
+            ("add", Usage::Unused, true),
+            ("copy", Usage::Unused, false),
+        ]
+    );
+}
+
+#[test]
+fn a_render_entry_point_with_cooperative_vectors_is_rejected_and_not_the_module() {
+    let records = entry_points("cooperative", COOPERATIVE);
+    let details: Vec<(ErrorKind, &str)> = records
+        .iter()
+        .map(|record| {
+            let rejection = record.usable.as_ref().expect_err("a rejected entry point");
+            (rejection.kind, rejection.detail.as_str())
+        })
+        .collect();
+    assert_eq!(
+        details,
+        [
+            (
+                ErrorKind::UnsupportedParameter,
+                "the vertex entry point `vsMain` uses cooperative vectors, and slango runs cooperative vectors in compute kernels only"
+            ),
+            (
+                ErrorKind::UnsupportedParameter,
+                "the fragment entry point `fsMain` uses cooperative vectors, and slango runs cooperative vectors in compute kernels only"
+            ),
+        ]
+    );
 }
 
 #[test]

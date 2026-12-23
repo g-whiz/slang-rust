@@ -560,6 +560,7 @@ fn compilation() -> Compilation {
             }],
         },
         spirv: vec![1, 2, 3],
+        cooperative_vectors: false,
     };
     Compilation {
         compiled: Compiled {

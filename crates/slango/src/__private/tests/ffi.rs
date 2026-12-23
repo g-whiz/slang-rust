@@ -126,7 +126,8 @@ fn element_structures(name: &str) -> (Structure, Structure) {
             | ParameterKind::Buffer { .. }
             | ParameterKind::Texture
             | ParameterKind::Sampler
-            | ParameterKind::AccelerationStructure { .. } => None,
+            | ParameterKind::AccelerationStructure { .. }
+            | ParameterKind::UnusedCooperativeMatrix => None,
         })
         .expect("a buffer of structures")
 }
@@ -241,6 +242,7 @@ fn parameter_texts(parameters: &[Parameter]) -> Vec<String> {
                 ParameterKind::AccelerationStructure { used } => {
                     format!("acceleration structure, used: {used}")
                 }
+                ParameterKind::UnusedCooperativeMatrix => "unused cooperative matrix".to_owned(),
             };
             format!("{}: {kind}", parameter.path)
         })
@@ -610,7 +612,7 @@ fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
         &program,
         module.session().target_index(0).expect("the target"),
         UsageSource::AllUsed,
-        |_, _, _| Ok(()),
+        |_, _| Ok(()),
         |_, _, _| (),
         Some((UsageSource::AllUsed, &mut walked)),
     )

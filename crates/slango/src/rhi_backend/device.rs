@@ -1,15 +1,18 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use slang_compiler::GlobalSession;
-use slang_rhi::{Adapter, AdapterType, BufferDesc, BufferUsage, DeviceInfo, Queue};
+use slang_rhi::{Adapter, AdapterType, BufferDesc, BufferUsage, CommandEncoder, DeviceInfo, Queue};
 
+use super::cooperative::Product;
 use super::error::{Call, from_rhi};
 use crate::device::{AdapterSelection, DeviceOptions, DeviceType};
 use crate::error::{Error, ErrorKind, Result};
+use crate::function::get_or_try_init;
 
 const FIND_ADAPTER: &str = "find a GPU adapter";
 const REQUEST: &str = "request a device";
+const LIST_PRODUCTS: &str = "list the cooperative vector products of a device";
 
 /// The graphics API of the devices of the platform.
 #[cfg(target_os = "windows")]
@@ -45,6 +48,9 @@ struct Shared {
     /// buffer for them, once a draw has needed it.
     zeros: RefCell<Option<slang_rhi::Buffer>>,
     global_session: GlobalSession,
+    /// The products with cooperative vectors that the device lists, once a
+    /// load has compared the products of a kernel with them.
+    products: OnceCell<Vec<Product>>,
 }
 
 /// The size in bytes of the buffer of zeros, one attribute of the largest
@@ -81,6 +87,7 @@ impl Device {
                 device,
                 zeros: RefCell::new(None),
                 global_session,
+                products: OnceCell::new(),
             }),
         })
     }
@@ -197,6 +204,21 @@ impl Device {
         Ok(zeros)
     }
 
+    /// Returns the products of a matrix and a cooperative vector that the
+    /// device lists. slang-rhi reads the list at the first call only, so that
+    /// a program without cooperative vectors never asks for it.
+    pub(super) fn cooperative_products(&self) -> Result<&[Product]> {
+        get_or_try_init(&self.shared.products, || {
+            let listed = self
+                .shared
+                .device
+                .cooperative_vector_properties()
+                .map_err(|error| from_rhi(LIST_PRODUCTS, Call::Other, error))?;
+            Ok(listed.into_iter().map(Product::listed).collect())
+        })
+        .map(Vec::as_slice)
+    }
+
     /// Returns the global session of Slang with which the device compiles.
     pub(super) fn global_session(&self) -> &GlobalSession {
         &self.shared.global_session
@@ -208,6 +230,21 @@ impl Device {
 
     pub(super) fn queue(&self) -> &Queue {
         &self.shared.queue
+    }
+
+    /// Records commands with `record` in a command encoder of their own and
+    /// submits them for `operation`, which every error of slang-rhi names.
+    pub(super) fn submit(
+        &self,
+        operation: &'static str,
+        record: impl FnOnce(&mut CommandEncoder) -> slang_rhi::Result<()>,
+    ) -> Result<()> {
+        let submit = || {
+            let mut encoder = self.queue().encoder()?;
+            record(&mut encoder)?;
+            self.queue().submit([encoder.finish()?])
+        };
+        submit().map_err(|error| from_rhi(operation, Call::Other, error))
     }
 }
 

@@ -12,6 +12,8 @@ use crate::function::{FIND, FunctionModule, Generated, Mode, get_or_try_init};
 use crate::layout::{self, Compiled, CompiledKernel, KernelLayout, Rejection, Source, UsageSource};
 use crate::module::{Loaded, RejectedKernel};
 
+const LOAD: &str = "load a Slang module";
+
 /// A module that generated code embeds for the backend wgpu: its layout
 /// snapshot with the SPIR-V of each entry point, encoded when the code was
 /// generated.
@@ -121,9 +123,9 @@ impl Module {
 
     /// Creates every kernel of the snapshot of a compilation on the device,
     /// with no call into Slang, except each kernel that uses an acceleration
-    /// structure, which wgpu runs only behind an experimental feature, and
-    /// which the module keeps as a rejection. The module keeps `source` for
-    /// its functions.
+    /// structure, which wgpu runs only behind an experimental feature, or
+    /// cooperative vectors, which wgpu lacks. The module keeps such a kernel
+    /// as a rejection. The module keeps `source` for its functions.
     fn load_compiled(
         device: &Device,
         compiled: Compiled,
@@ -131,19 +133,16 @@ impl Module {
     ) -> Result<Loaded> {
         let mut kernels = Vec::new();
         let mut rejected = Vec::new();
-        for CompiledKernel { layout, spirv } in compiled.kernels {
-            if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
-                let detail = format!(
-                    "the kernel `{}` uses the acceleration structure `{path}`, and ray tracing needs the feature `rhi` of slango",
-                    layout.name
-                );
+        for CompiledKernel {
+            layout,
+            spirv,
+            cooperative_vectors,
+        } in compiled.kernels
+        {
+            if let Some(rejection) = rejection(&layout, cooperative_vectors) {
                 rejected.push(RejectedKernel {
                     name: layout.name,
-                    rejection: Rejection {
-                        kind: ErrorKind::Unsupported,
-                        detail,
-                        source: None,
-                    },
+                    rejection,
                 });
                 continue;
             }
@@ -226,11 +225,37 @@ impl Module {
             Mode::Backward => self.derivatives(functions)?,
         };
         let generated = Generated::new(module, name, text)?;
-        let (layout, _) = generated.walk(UsageSource::Metadata)?;
+        let (layout, _, code) = generated.walk(UsageSource::Metadata)?;
+        let vectors = code.is_some_and(|code| code.cooperative_vectors);
+        if let Some(rejection) = rejection(&layout, vectors) {
+            return Err(rejection.error(LOAD));
+        }
         let spirv = layout::spirv(&generated.program, 0, generated.target, &layout.name)?;
         let kernel = Kernel::create(device, &layout, spirv)?;
         Ok((layout, kernel))
     }
+}
+
+/// Returns the rejection of a kernel of `layout` that uses an acceleration
+/// structure or cooperative vectors, which `cooperative_vectors` tells of its
+/// code, or `None` for a kernel that wgpu can run.
+fn rejection(layout: &KernelLayout, cooperative_vectors: bool) -> Option<Rejection> {
+    let name = &layout.name;
+    let detail = if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
+        format!(
+            "the kernel `{name}` uses the acceleration structure `{path}`, and ray tracing needs the feature `rhi` of slango"
+        )
+    } else {
+        let uses = layout::cooperative_use(&layout.bindings, cooperative_vectors)?;
+        format!(
+            "the kernel `{name}` {uses}, and cooperative vectors need the feature `rhi` of slango"
+        )
+    };
+    Some(Rejection {
+        kind: ErrorKind::Unsupported,
+        detail,
+        source: None,
+    })
 }
 
 /// Returns the error of a function of a module that holds no source.

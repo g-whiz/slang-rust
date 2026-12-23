@@ -5,6 +5,7 @@ use std::rc::Rc;
 use slang_compiler::{EntryPoint, LinkedProgram};
 use slang_rhi::CompileSession;
 
+use super::cooperative;
 use super::device::Device;
 use super::error::{Call, from_rhi};
 use super::kernel::Kernel;
@@ -168,7 +169,7 @@ impl Module {
             &program,
             target,
             usage_source(device_type),
-            |at, snapshot, places| Ok((at.index, snapshot, places)),
+            |at, walked| Ok((at.index, walked)),
             |at, name, stage| {
                 if let Err(error) = device.check_rendering(LOAD) {
                     return without_rendering(name, stage, &error);
@@ -202,8 +203,12 @@ impl Module {
         let (traced, ray_tracing) = ray_tracing_entry_points(&entry_points, walked)?;
         let mut created = Vec::new();
         let mut rejected = Vec::new();
-        for (index, snapshot, places) in kernels {
-            if let Some(rejection) = ray_query_rejection(device, &snapshot) {
+        for (index, (snapshot, places, code)) in kernels {
+            let rejection = match ray_query_rejection(device, &snapshot) {
+                Some(rejection) => Some(rejection),
+                None => cooperative::rejection(device, &snapshot, code.as_ref())?,
+            };
+            if let Some(rejection) = rejection {
                 rejected.push(RejectedKernel {
                     name: snapshot.name,
                     rejection,
@@ -273,7 +278,10 @@ impl Module {
         text: &str,
     ) -> Result<(KernelLayout, Kernel)> {
         let generated = Generated::new(&self.objects.module, name, text)?;
-        let (layout, places) = generated.walk(usage_source(device.device_type()))?;
+        let (layout, places, code) = generated.walk(usage_source(device.device_type()))?;
+        if let Some(rejection) = cooperative::rejection(device, &layout, code.as_ref())? {
+            return Err(rejection.error(LOAD));
+        }
         let kernel = Kernel::from_program(
             device,
             &self.objects.session,

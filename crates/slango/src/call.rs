@@ -6,6 +6,7 @@ use std::mem;
 use crate::acceleration::Tlas;
 use crate::backend;
 use crate::buffer::Buffer;
+use crate::cooperative::{CooperativeLayout, CooperativeMatrix};
 use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::kernel::Kernel;
@@ -81,14 +82,19 @@ pub struct Call<'a> {
 
 /// An argument of a [`Call`] or a [`Draw`](crate::Draw), with the backend
 /// objects that it binds.
-pub(crate) type CallArgument<'a> =
-    Argument<&'a backend::Buffer, &'a backend::Texture, &'a backend::Sampler, &'a backend::Tlas>;
+pub(crate) type CallArgument<'a> = Argument<
+    &'a backend::Buffer,
+    &'a backend::Texture,
+    &'a backend::Sampler,
+    &'a backend::Tlas,
+    &'a backend::CooperativeMatrix,
+>;
 
 /// One argument of a call, with the handle `B` of a bound buffer, `V` of a
-/// bound texture, `S` of a bound sampler, and `A` of a bound top-level
-/// acceleration structure.
+/// bound texture, `S` of a bound sampler, `A` of a bound top-level
+/// acceleration structure, and `M` of a bound cooperative matrix.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Argument<B, V, S, A> {
+pub(crate) enum Argument<B, V, S, A, M> {
     Value(Marshalled),
     Buffer(Bound<B>),
     /// The buffer of the gradient of a tensor, or why no call can bind it.
@@ -96,11 +102,12 @@ pub(crate) enum Argument<B, V, S, A> {
     Texture(BoundTexture<V>),
     Sampler(BoundSampler<S>),
     Tlas(BoundTlas<A>),
+    CooperativeMatrix(BoundMatrix<M>),
 }
 
-impl<B, V, S, A> Argument<B, V, S, A> {
+impl<B, V, S, A, M> Argument<B, V, S, A, M> {
     /// Returns the argument without its handle, for a check.
-    pub(crate) fn facts(&self) -> Argument<(), (), (), ()> {
+    pub(crate) fn facts(&self) -> Argument<(), (), (), (), ()> {
         match self {
             Self::Value(value) => Argument::Value(value.clone()),
             Self::Buffer(bound) => Argument::Buffer(bound.facts()),
@@ -121,13 +128,21 @@ impl<B, V, S, A> Argument<B, V, S, A> {
                 handle: (),
                 on_device: bound.on_device,
             }),
+            Self::CooperativeMatrix(bound) => Argument::CooperativeMatrix(BoundMatrix {
+                handle: (),
+                layout: bound.layout,
+                on_device: bound.on_device,
+                identity: bound.identity,
+            }),
         }
     }
 
-    /// Returns the buffer that the argument binds, if it binds one.
-    fn buffer(&self) -> Option<&Bound<B>> {
+    /// Returns the identity of the buffer or the cooperative matrix that the
+    /// argument binds, if it binds one.
+    fn identity(&self) -> Option<usize> {
         match self {
-            Self::Buffer(bound) | Self::Gradient(Ok(bound)) => Some(bound),
+            Self::Buffer(bound) | Self::Gradient(Ok(bound)) => Some(bound.identity),
+            Self::CooperativeMatrix(bound) => Some(bound.identity),
             Self::Gradient(Err(_))
             | Self::Value(_)
             | Self::Texture(_)
@@ -192,7 +207,7 @@ pub(crate) struct BoundSampler<S> {
 
 /// The arguments of a call or draw, each with its parameter path, in the
 /// order in which the setters gave them.
-pub(crate) type Arguments<'p, B, V, S, A> = [(&'p str, Argument<B, V, S, A>)];
+pub(crate) type Arguments<'p, B, V, S, A, M> = [(&'p str, Argument<B, V, S, A, M>)];
 
 /// A top-level acceleration structure bound to a parameter, with the fact
 /// that the checks of a call need.
@@ -200,6 +215,17 @@ pub(crate) type Arguments<'p, B, V, S, A> = [(&'p str, Argument<B, V, S, A>)];
 pub(crate) struct BoundTlas<A> {
     pub(crate) handle: A,
     pub(crate) on_device: bool,
+}
+
+/// A cooperative matrix bound to a parameter, with the facts that the checks
+/// of a call need.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundMatrix<M> {
+    pub(crate) handle: M,
+    pub(crate) layout: CooperativeLayout,
+    pub(crate) on_device: bool,
+    /// The identity of the matrix, which its clones share.
+    pub(crate) identity: usize,
 }
 
 /// What a dispatch binds: each used binding with what it holds, in the
@@ -225,8 +251,8 @@ pub(crate) struct Entry {
 pub(crate) enum Source {
     /// A uniform buffer that the dispatch fills with these bytes.
     Uniform(Vec<u8>),
-    /// The buffer, texture, sampler, or acceleration structure of the
-    /// argument at this index.
+    /// The buffer, texture, sampler, acceleration structure, or cooperative
+    /// matrix of the argument at this index.
     Argument(usize),
 }
 
@@ -476,6 +502,50 @@ impl<'a> Call<'a> {
         self
     }
 
+    /// Binds a cooperative matrix to the `ByteAddressBuffer` or
+    /// `RWByteAddressBuffer` parameter at a parameter path.
+    ///
+    /// A kernel reads the matrix of a `ByteAddressBuffer`, such as with
+    /// `coopVecMatMul`, and adds to that of an `RWByteAddressBuffer` with
+    /// `coopVecOuterProductAccumulate`. The dispatch checks that the matrix
+    /// belongs to the device of the kernel, that a matrix bound to an
+    /// `RWByteAddressBuffer` has the layout [`CooperativeLayout::Training`],
+    /// the only one into which a device accumulates, and that no matrix is
+    /// bound for reading and for accumulation at once. No other setter takes
+    /// a parameter of these two types.
+    ///
+    /// This crate cannot check how the shader uses the matrix. A shader that
+    /// breaks one of these rules computes wrong values without an error:
+    ///
+    /// - It names the component type `CoopVecComponentType.Float16`, the
+    ///   stride 0, and the layout of the matrix, which is
+    ///   `CoopVecMatrixLayout.InferencingOptimal` for
+    ///   [`CooperativeLayout::Inferencing`] and
+    ///   `CoopVecMatrixLayout.TrainingOptimal` for
+    ///   [`CooperativeLayout::Training`].
+    /// - It reads and accumulates at the offset 0, with the counts of rows and
+    ///   columns of the matrix.
+    /// - It changes the matrix only through `coopVecOuterProductAccumulate`.
+    ///
+    /// Keep kernels that multiply with a matrix in a module of their own.
+    /// Slang refuses such a kernel for some devices, those of Direct3D 12
+    /// among them, and the load of the whole module then fails with
+    /// [`ErrorKind::Compile`]. On other devices without cooperative vectors, [`Module::kernel`](crate::Module::kernel) fails with
+    /// [`ErrorKind::Unsupported`] for that kernel alone.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`CooperativeMatrix`].
+    pub fn cooperative_matrix(
+        &mut self,
+        path: &'a str,
+        matrix: &'a CooperativeMatrix,
+    ) -> &mut Self {
+        let argument = matrix_argument(matrix, &self.kernel.device);
+        insert(&mut self.arguments, path, argument);
+        self
+    }
+
     /// Runs the kernel on at least as many threads as `elements` gives
     /// along each of the three axes.
     ///
@@ -502,15 +572,18 @@ impl<'a> Call<'a> {
     ///   does not match the Slang type of its parameter, an argument of one
     ///   kind is given for a parameter of another, such as a value for a
     ///   buffer parameter or a sampler for a texture, a buffer, texture,
-    ///   sampler, or acceleration structure belongs to another device, a
+    ///   sampler, acceleration structure, or cooperative matrix belongs to
+    ///   another device, a cooperative matrix without the layout
+    ///   [`CooperativeLayout::Training`] is bound for accumulation, a
     ///   buffer is empty, has elements of another size than the parameter,
     ///   or has elements of another scalar type or number of components than
     ///   the scalars or vectors of the parameter, a tensor whose gradient is
     ///   bound belongs to another device, has no gradient, or has one that
-    ///   [`Call::gradient`] does not take, one buffer is bound to a parameter
-    ///   that the kernel only reads and to one that it writes, a texture has
-    ///   the depth format or cannot be sampled, or the number of thread
-    ///   groups along an axis exceeds the limit of the device.
+    ///   [`Call::gradient`] does not take, one buffer or cooperative matrix
+    ///   is bound to a parameter that the kernel only reads and to one that
+    ///   it writes, a texture has the depth format or cannot be sampled, or
+    ///   the number of thread groups along an axis exceeds the limit of the
+    ///   device.
     /// - [`ErrorKind::UnsupportedParameter`] when the reflected layout of a
     ///   plain value does not hold the value.
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
@@ -662,6 +735,16 @@ pub(crate) fn tlas_argument<'a>(tlas: &'a Tlas, device: &Device) -> CallArgument
     Argument::Tlas(BoundTlas {
         handle: tlas.backend(),
         on_device: tlas.is_on(device),
+    })
+}
+
+/// Returns the argument that binds `matrix`, for a call on `device`.
+fn matrix_argument<'a>(matrix: &'a CooperativeMatrix, device: &Device) -> CallArgument<'a> {
+    Argument::CooperativeMatrix(BoundMatrix {
+        handle: matrix.backend(),
+        layout: matrix.layout(),
+        on_device: matrix.is_on(device),
+        identity: matrix.identity(),
     })
 }
 
@@ -841,6 +924,9 @@ enum Target<'l> {
     Sampler(usize),
     /// The acceleration structure at this index of the bindings.
     Tlas(usize),
+    /// The cooperative matrix at this index of the bindings, with the access
+    /// of the shader to it.
+    CooperativeMatrix(usize, Access),
     /// A plain value of the uniform buffer at this index of the bindings.
     Uniform(usize, &'l PlainValue),
     /// A plain value of the immediates.
@@ -873,10 +959,10 @@ pub(crate) enum Read<'p> {
 /// and returns what the dispatch binds.
 ///
 /// It runs [`check_arguments`] and then [`finish`].
-pub(crate) fn plan<B, V, S, A>(
+pub(crate) fn plan<B, V, S, A, M>(
     subject: Subject<'_>,
     layout: &KernelLayout,
-    arguments: &Arguments<'_, B, V, S, A>,
+    arguments: &Arguments<'_, B, V, S, A, M>,
 ) -> Result<Plan> {
     let parameters = Parameters::of_kernel(subject, layout);
     let checked = check_arguments(parameters, arguments)?;
@@ -887,15 +973,16 @@ pub(crate) fn plan<B, V, S, A>(
 ///
 /// It fails with [`ErrorKind::InvalidArgument`] on the first argument whose
 /// path names no parameter, whose kind differs from that of its parameter,
-/// whose value does not match, whose buffer, texture, sampler, or
-/// acceleration structure belongs to
-/// another device, whose buffer is empty, has another stride, or has
+/// whose value does not match, whose buffer, texture, sampler,
+/// acceleration structure, or cooperative matrix belongs to another device,
+/// whose cooperative matrix does not have the layout that the access of its
+/// parameter needs, whose buffer is empty, has another stride, or has
 /// elements of another scalar or vector type, or whose texture cannot be
 /// sampled. An argument for a parameter that is not used gets the same
 /// checks.
-pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A>(
+pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A, M>(
     parameters: Parameters<'_, P>,
-    arguments: &Arguments<'p, B, V, S, A>,
+    arguments: &Arguments<'p, B, V, S, A, M>,
 ) -> Result<Checked<'p>> {
     let subject = parameters.subject;
     let mut blocks: Vec<Vec<u8>> = parameters
@@ -906,7 +993,8 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A>(
             Resource::StorageBuffer { .. }
             | Resource::SampledTexture
             | Resource::Sampler
-            | Resource::AccelerationStructure => Vec::new(),
+            | Resource::AccelerationStructure
+            | Resource::CooperativeMatrix { .. } => Vec::new(),
         })
         .collect();
     let mut immediates = parameters.immediates.map_or_default(zeroed);
@@ -957,6 +1045,13 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A>(
                 check_on_device(subject, path, "acceleration structure", bound.on_device)?;
                 binding
             }
+            Target::CooperativeMatrix(binding, access) => {
+                let Argument::CooperativeMatrix(bound) = argument else {
+                    return Err(mismatch(subject, path, "a cooperative matrix", argument));
+                };
+                check_matrix(subject, path, access, bound)?;
+                binding
+            }
             Target::Uniform(binding, plain) => {
                 let Argument::Value(value) = argument else {
                     return Err(mismatch(subject, path, "a plain value", argument));
@@ -992,9 +1087,9 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A>(
 /// `reads` holds the buffers that the work reads outside its parameters,
 /// each with its identity, which are the vertex buffers of the used
 /// attributes and the index buffer of a draw.
-pub(crate) fn finish<P: AsRef<Binding>, B, V, S, A>(
+pub(crate) fn finish<P: AsRef<Binding>, B, V, S, A, M>(
     parameters: Parameters<'_, P>,
-    arguments: &Arguments<'_, B, V, S, A>,
+    arguments: &Arguments<'_, B, V, S, A, M>,
     checked: Checked<'_>,
     reads: &[(Read<'_>, usize)],
 ) -> Result<Plan> {
@@ -1045,6 +1140,7 @@ fn require_arguments<P: AsRef<Binding>>(
             Resource::SampledTexture => "texture",
             Resource::Sampler => "sampler",
             Resource::AccelerationStructure => "acceleration structure",
+            Resource::CooperativeMatrix { .. } => "cooperative matrix",
             Resource::UniformBuffer(block) => {
                 require_values(subject, block, set)?;
                 continue;
@@ -1063,19 +1159,19 @@ fn require_arguments<P: AsRef<Binding>>(
     Ok(())
 }
 
-/// Fails with [`ErrorKind::InvalidArgument`] when one buffer is bound to a
-/// used read-write parameter and also to a used read-only parameter or given
-/// in `reads`, naming both, where `given` holds the argument of each
-/// binding.
+/// Fails with [`ErrorKind::InvalidArgument`] when one buffer or cooperative
+/// matrix is bound to a used read-write parameter and also to a used
+/// read-only parameter or given in `reads`, naming both, where `given` holds
+/// the argument of each binding.
 ///
 /// The work would read a buffer through one binding while it writes it
 /// through another, which a graphics library either rejects or lets race,
 /// so the check runs before any backend sees the work. Two read-only uses
 /// of one buffer stay valid, and a parameter that the work does not use
 /// binds nothing, so its buffer is not compared.
-fn check_shared_buffers<P: AsRef<Binding>, B, V, S, A>(
+fn check_shared_buffers<P: AsRef<Binding>, B, V, S, A, M>(
     parameters: Parameters<'_, P>,
-    arguments: &Arguments<'_, B, V, S, A>,
+    arguments: &Arguments<'_, B, V, S, A, M>,
     given: &[Option<usize>],
     reads: &[(Read<'_>, usize)],
 ) -> Result<()> {
@@ -1089,22 +1185,24 @@ fn check_shared_buffers<P: AsRef<Binding>, B, V, S, A>(
                 if binding.usage != Usage::Used {
                     return None;
                 }
-                let Resource::StorageBuffer { access: of, .. } = &binding.resource else {
+                let (Resource::StorageBuffer { access: of, .. }
+                | Resource::CooperativeMatrix { access: of }) = &binding.resource
+                else {
                     return None;
                 };
-                let buffer = arguments.get((*given)?)?.1.buffer()?;
-                (*of == access).then_some((binding.path.as_str(), buffer.identity))
+                let identity = arguments.get((*given)?)?.1.identity()?;
+                (*of == access).then_some((binding, identity))
             })
     };
     let written = |identity: usize| {
         bound(Access::ReadWrite)
             .find(|(_, other)| *other == identity)
-            .map(|(path, _)| path)
+            .map(|(binding, _)| binding)
     };
     let subject = parameters.subject;
     let request = subject.request();
-    let read_only =
-        bound(Access::ReadOnly).map(|(path, identity)| (Read::Parameter(path), identity));
+    let read_only = bound(Access::ReadOnly)
+        .map(|(binding, identity)| (Read::Parameter(&binding.path), identity));
     for (read, identity) in read_only.chain(reads.iter().copied()) {
         let Some(read_write) = written(identity) else {
             continue;
@@ -1116,8 +1214,14 @@ fn check_shared_buffers<P: AsRef<Binding>, B, V, S, A>(
             }
             Read::Index => "is the index buffer and is bound to".to_owned(),
         };
+        let (one, several) = if matches!(read_write.resource, Resource::CooperativeMatrix { .. }) {
+            ("cooperative matrix", "matrices")
+        } else {
+            ("buffer", "buffers")
+        };
         return Err(subject.invalid(format!(
-            "one buffer {use_of} the read-write parameter `{read_write}` of {subject}, and a buffer cannot be both read only and written in one {request}, so bind separate buffers"
+            "one {one} {use_of} the read-write parameter `{}` of {subject}, and a {one} cannot be both read only and written in one {request}, so bind separate {several}",
+            read_write.path
         )));
     }
     Ok(())
@@ -1140,10 +1244,14 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
             Resource::AccelerationStructure if binding.path == path => {
                 return Some(Target::Tlas(index));
             }
+            Resource::CooperativeMatrix { access } if binding.path == path => {
+                return Some(Target::CooperativeMatrix(index, *access));
+            }
             Resource::StorageBuffer { .. }
             | Resource::SampledTexture
             | Resource::Sampler
-            | Resource::AccelerationStructure => {}
+            | Resource::AccelerationStructure
+            | Resource::CooperativeMatrix { .. } => {}
             Resource::UniformBuffer(block) => {
                 if let Some(plain) = block.values.iter().find(|plain| plain.path == path) {
                     return Some(Target::Uniform(index, plain));
@@ -1242,6 +1350,23 @@ fn check_texture<V>(subject: Subject<'_>, path: &str, bound: &BoundTexture<V>) -
     Ok(())
 }
 
+fn check_matrix<M>(
+    subject: Subject<'_>,
+    path: &str,
+    access: Access,
+    bound: &BoundMatrix<M>,
+) -> Result<()> {
+    check_on_device(subject, path, "cooperative matrix", bound.on_device)?;
+    if access == Access::ReadWrite && bound.layout != CooperativeLayout::Training {
+        return Err(subject.invalid(format!(
+            "the cooperative matrix bound to the parameter `{path}` of {subject} has the layout {:?}, and {} accumulates into the layout Training only",
+            bound.layout,
+            subject.runner()
+        )));
+    }
+    Ok(())
+}
+
 fn check_on_device(subject: Subject<'_>, path: &str, what: &str, on_device: bool) -> Result<()> {
     if on_device {
         return Ok(());
@@ -1253,11 +1378,11 @@ fn check_on_device(subject: Subject<'_>, path: &str, what: &str, on_device: bool
 
 /// Returns the error of an argument whose kind differs from that of its
 /// parameter, which is `parameter`, such as "a buffer".
-pub(crate) fn mismatch<B, V, S, A>(
+pub(crate) fn mismatch<B, V, S, A, M>(
     subject: Subject<'_>,
     path: &str,
     parameter: &str,
-    argument: &Argument<B, V, S, A>,
+    argument: &Argument<B, V, S, A, M>,
 ) -> Error {
     let given = match argument {
         Argument::Value(_) => "sets a value for it",
@@ -1266,6 +1391,7 @@ pub(crate) fn mismatch<B, V, S, A>(
         Argument::Texture(_) => "binds a texture to it",
         Argument::Sampler(_) => "binds a sampler to it",
         Argument::Tlas(_) => "binds an acceleration structure to it",
+        Argument::CooperativeMatrix(_) => "binds a cooperative matrix to it",
     };
     subject.invalid(format!(
         "the parameter `{path}` of {subject} is {parameter}, and the {} {given}",

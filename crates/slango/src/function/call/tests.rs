@@ -10,7 +10,7 @@ use crate::layout::Scalar;
 use crate::marshal::{self, Marshalled, Value, marshal, scalar_type};
 use crate::tensor::Strided;
 
-type Argument = call::Argument<(), (), (), ()>;
+type Argument = call::Argument<(), (), (), (), ()>;
 
 const FLOAT: ValueType = ValueType::Scalar(Scalar::Float32);
 const FLOAT3: ValueType = ValueType::Vector {

@@ -42,10 +42,10 @@
 //! Every failure is an [`Error`]. Its [`Error::kind`] is
 //! [`ErrorKind::Compile`] when Slang cannot read or compile the file,
 //! [`ErrorKind::Unsupported`] when the generator has no Rust type for a
-//! parameter or a field or `slango` does not support a ray tracing entry
-//! point, and [`ErrorKind::NameConflict`] when the names of
-//! the module give no distinct Rust names. [`Error::report`] gives the text
-//! of an error with each of its causes.
+//! parameter or a field, a kernel uses cooperative vectors, or `slango` does
+//! not support a ray tracing entry point, and [`ErrorKind::NameConflict`]
+//! when the names of the module give no distinct Rust names.
+//! [`Error::report`] gives the text of an error with each of its causes.
 //!
 //! # Examples
 //!
@@ -116,12 +116,13 @@ const COMPILE: &str = "generate the bindings of the Slang file";
 ///   against the working directory, or `slango` cannot read or compile the
 ///   file.
 /// - [`ErrorKind::Unsupported`] when a kernel has a parameter for which the
-///   generator has no Rust type, or the path of a file that Slang read is
-///   not valid UTF-8. In a file with a ray generation entry point, a function
-///   marked `[shader("raygeneration")]`, it is also the kind when the
-///   generator has no Rust type for a global parameter, even one that no
-///   kernel takes, or when `slango` does not support a ray tracing entry
-///   point or a global parameter of the file.
+///   generator has no Rust type, when a kernel uses a `ByteAddressBuffer`,
+///   an `RWByteAddressBuffer`, or cooperative vectors, or when the path of a
+///   file that Slang read is not valid UTF-8. In a file with a ray
+///   generation entry point, a function marked `[shader("raygeneration")]`,
+///   it is also the kind when the generator has no Rust type for a global
+///   parameter, even one that no kernel takes, or when `slango` does not
+///   support a ray tracing entry point or a global parameter of the file.
 /// - [`ErrorKind::NameConflict`] when two names of the module give the same
 ///   Rust name, or a name gives a Rust name that cannot be used.
 pub fn generate(path: impl AsRef<Path>) -> Result<TokenStream> {
@@ -137,7 +138,9 @@ fn generate_file(path: &Path) -> Result<TokenStream> {
     })?;
     let precompiled = slango::__private::precompile_file(&path).map_err(|error| {
         let kind = match error.kind() {
-            slango::ErrorKind::UnsupportedParameter => ErrorKind::Unsupported,
+            slango::ErrorKind::UnsupportedParameter | slango::ErrorKind::Unsupported => {
+                ErrorKind::Unsupported
+            }
             _ => ErrorKind::Compile,
         };
         Error::new(kind, COMPILE).with_source(error)

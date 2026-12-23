@@ -9,6 +9,10 @@ use super::adam::{
     assert_a_fit_reaches_its_known_minimum, assert_a_kernel_accumulates_into_a_gradient,
     assert_steps_match_the_rule_on_the_host,
 };
+use super::cooperative::{
+    assert_a_byte_address_buffer_refuses_every_kernel_and_function,
+    assert_vectors_without_a_matrix_run,
+};
 use super::function::{
     assert_a_call_runs_more_elements_than_one_axis_holds, assert_a_function_reads_and_writes_views,
     assert_a_function_uses_global_parameters, assert_a_function_writes_its_outputs,
@@ -66,6 +70,25 @@ fn functions_are_found_or_refused_on_cuda() {
         return;
     };
     assert_functions_are_found_or_refused(&device);
+}
+
+#[test]
+fn a_byte_address_buffer_refuses_every_kernel_and_function_on_cuda() {
+    let Some(device) =
+        cuda_device("gpu::cuda::a_byte_address_buffer_refuses_every_kernel_and_function_on_cuda")
+    else {
+        return;
+    };
+    assert_a_byte_address_buffer_refuses_every_kernel_and_function(&device);
+}
+
+#[test]
+fn cooperative_vectors_without_a_matrix_run_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::cooperative_vectors_without_a_matrix_run_on_cuda")
+    else {
+        return Ok(());
+    };
+    assert_vectors_without_a_matrix_run(&device)
 }
 
 #[test]

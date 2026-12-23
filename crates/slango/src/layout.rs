@@ -98,6 +98,11 @@ pub(crate) enum Resource {
     /// A `RaytracingAccelerationStructure`, which a top-level acceleration
     /// structure binds.
     AccelerationStructure,
+    /// A `ByteAddressBuffer`, or an `RWByteAddressBuffer`, which a
+    /// cooperative matrix binds.
+    CooperativeMatrix {
+        access: Access,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +442,8 @@ impl Position {
 pub(crate) struct CompiledKernel {
     pub(crate) layout: KernelLayout,
     pub(crate) spirv: Vec<u32>,
+    /// Whether the code holds a cooperative vector.
+    pub(crate) cooperative_vectors: bool,
 }
 
 /// One vertex or fragment entry point as one compilation yields it: its
@@ -494,13 +501,49 @@ impl Rejection {
 /// Returns the path of the first binding of `bindings` that its entry point
 /// uses and that is an acceleration structure, or `None` when it uses none.
 pub(crate) fn used_acceleration_structure<P: AsRef<Binding>>(bindings: &[P]) -> Option<&str> {
+    used(bindings, |resource| {
+        *resource == Resource::AccelerationStructure
+    })
+}
+
+/// Returns the path of the first binding of `bindings` that its entry point
+/// uses and whose resource is one that `wanted` accepts.
+fn used<P: AsRef<Binding>>(bindings: &[P], wanted: impl Fn(&Resource) -> bool) -> Option<&str> {
     bindings
         .iter()
         .map(AsRef::as_ref)
-        .find(|binding| {
-            binding.usage == Usage::Used && binding.resource == Resource::AccelerationStructure
-        })
+        .find(|binding| binding.usage == Usage::Used && wanted(&binding.resource))
         .map(|binding| binding.path.as_str())
+}
+
+/// Returns what an entry point with `bindings` does with cooperative
+/// vectors, such as "uses the byte-address buffer `weights`, which only a
+/// cooperative matrix binds", or `None` when it uses none. `vectors` tells
+/// whether its code holds a cooperative vector, which needs no parameter for
+/// a matrix.
+pub(crate) fn cooperative_use(bindings: &[Binding], vectors: bool) -> Option<String> {
+    let matrix = used(bindings, |resource| {
+        matches!(resource, Resource::CooperativeMatrix { .. })
+    });
+    match matrix {
+        Some(path) => Some(format!(
+            "uses the byte-address buffer `{path}`, which only a cooperative matrix binds"
+        )),
+        None => vectors.then(|| "uses cooperative vectors".to_owned()),
+    }
+}
+
+/// Fails with [`ErrorKind::UnsupportedParameter`] when the vertex, fragment,
+/// or ray tracing entry point `name` of the role `role` with `bindings` uses
+/// cooperative vectors, which `vectors` tells of its code.
+fn refuse_cooperative(role: Role, name: &str, bindings: &[Binding], vectors: bool) -> Result<()> {
+    match cooperative_use(bindings, vectors) {
+        None => Ok(()),
+        Some(uses) => Err(Error::new(ErrorKind::UnsupportedParameter, LOAD).with_detail(format!(
+            "the {} `{name}` {uses}, and slango runs cooperative vectors in compute kernels only",
+            role.noun()
+        ))),
+    }
 }
 
 /// What one compilation of a module yields for its compute, vertex, and
@@ -603,9 +646,13 @@ pub(crate) fn compile(
         &program,
         target,
         UsageSource::Metadata,
-        |at, layout, _| {
+        |at, (layout, _, code)| {
             let spirv = spirv(at.program, at.index, at.target, &layout.name)?;
-            Ok(CompiledKernel { layout, spirv })
+            Ok(CompiledKernel {
+                layout,
+                spirv,
+                cooperative_vectors: code.is_some_and(|code| code.cooperative_vectors),
+            })
         },
         |at, name, stage| render_entry(at, name, stage, None, entry_point_spirv).0,
         ray_tracing.map(|RayTracingRecords| (UsageSource::AllUsed, &mut traced)),
@@ -651,7 +698,7 @@ pub(crate) fn packed_structures(source: &Source<'_>) -> Result<PackedStructures>
         &linked.program,
         linked.target,
         UsageSource::AllUsed,
-        |_, layout, _| Ok(layout),
+        |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         Some((UsageSource::AllUsed, &mut traced)),
     )?;
@@ -835,12 +882,52 @@ fn entry_point_name(entry_point: EntryPointLayout<'_>, role: Role) -> Result<Opt
     }
 }
 
-/// Returns the metadata of the entry point `at`.
-fn metadata(at: &LinkedEntryPoint<'_>) -> Result<Metadata> {
-    at.program
+/// What the load reads of the code that Slang generates for an entry point.
+pub(crate) struct Code {
+    pub(crate) metadata: Metadata,
+    /// Whether the code is SPIR-V that holds a cooperative vector. The
+    /// metadata lists the vectors only when the target of the session names
+    /// their capability, which is the case only on a device that has them.
+    pub(crate) cooperative_vectors: bool,
+}
+
+/// Generates the code of the entry point `at`.
+fn generate(at: &LinkedEntryPoint<'_>) -> Result<Code> {
+    let metadata = at
+        .program
         .entry_point_metadata(at.index, at.target)
-        .map_err(Error::compile)
-        .map(slang_compiler::Compiled::into_value)
+        .map_err(Error::compile)?
+        .into_value();
+    let code = at
+        .program
+        .entry_point_code(at.index, at.target)
+        .map_err(Error::compile)?
+        .into_value();
+    Ok(Code {
+        metadata,
+        cooperative_vectors: code
+            .as_spirv_words()
+            .is_some_and(declares_cooperative_vector),
+    })
+}
+
+/// Returns whether `words` is SPIR-V that declares a type of cooperative
+/// vectors, which every module that uses one does.
+fn declares_cooperative_vector(words: &[u32]) -> bool {
+    const MAGIC: u32 = 0x0723_0203;
+    const OP_TYPE_COOPERATIVE_VECTOR: u32 = 5288;
+    let [MAGIC, _, _, _, _, rest @ ..] = words else {
+        return false;
+    };
+    let mut rest = rest;
+    while let Some(instruction) = rest.first() {
+        if instruction & 0xffff == OP_TYPE_COOPERATIVE_VECTOR {
+            return true;
+        }
+        let length = usize::try_from(instruction >> 16).unwrap_or(usize::MAX);
+        rest = rest.get(length.max(1)..).unwrap_or_default();
+    }
+    false
 }
 
 /// Where the walk of a program reads whether the code of an entry point uses
@@ -856,22 +943,26 @@ pub(crate) enum UsageSource {
     AllUsed,
 }
 
-/// Returns the layout snapshot of the kernel `at`, whose name is `name`, and
-/// the place of each of its bindings, in the order of the bindings, with the
-/// usage of each binding from `usage`.
+/// The layout snapshot of a kernel, the place of each of its bindings, in the
+/// order of the bindings, and what the load reads of its code, or `None` when
+/// the walk generated no code.
+pub(crate) type WalkedKernel = (KernelLayout, Vec<Place>, Option<Code>);
+
+/// Returns the walk of the kernel `at`, whose name is `name`, with the usage
+/// of each binding from `usage`.
 fn kernel_layout(
     at: &LinkedEntryPoint<'_>,
     name: String,
     usage: UsageSource,
-) -> Result<(KernelLayout, Vec<Place>)> {
-    let metadata = match usage {
-        UsageSource::Metadata => Some(metadata(at)?),
+) -> Result<WalkedKernel> {
+    let code = match usage {
+        UsageSource::Metadata => Some(generate(at)?),
         UsageSource::AllUsed => None,
     };
     let walk = walk(
         at.layout,
         at.entry_point,
-        metadata.as_ref(),
+        code.as_ref().map(|code| &code.metadata),
         &name,
         Role::Kernel,
     )?;
@@ -889,15 +980,14 @@ fn kernel_layout(
         structures: walk.structures,
         name,
     };
-    Ok((layout, places))
+    Ok((layout, places, code))
 }
 
 /// Walks each entry point of `program`, a module linked with all its entry
 /// points in the order of the module, for the target `target` of its
-/// session, and returns what `kernel` makes of each kernel and its layout
-/// snapshot and what `render` makes of each vertex and fragment entry point,
-/// its name, and its stage, in the order of the module. `kernel` also gets
-/// the place of each binding of the snapshot, in the order of the bindings.
+/// session, and returns what `kernel` makes of each kernel and its walk and
+/// what `render` makes of each vertex and fragment entry point, its name, and
+/// its stage, in the order of the module.
 ///
 /// With `ray_tracing`, the walk also pushes there the record of each entry
 /// point of a ray tracing stage that [`ray_tracing_entry`] returns, with its
@@ -916,7 +1006,7 @@ pub(crate) fn walk_program<K, R>(
     program: &LinkedProgram,
     target: TargetIndex,
     usage: UsageSource,
-    mut kernel: impl FnMut(&LinkedEntryPoint<'_>, KernelLayout, Vec<Place>) -> Result<K>,
+    mut kernel: impl FnMut(&LinkedEntryPoint<'_>, WalkedKernel) -> Result<K>,
     mut render: impl FnMut(&LinkedEntryPoint<'_>, String, RenderStage) -> R,
     mut ray_tracing: Option<(UsageSource, &mut Vec<RayTracingEntry>)>,
 ) -> Result<(Vec<K>, Vec<R>)> {
@@ -939,8 +1029,8 @@ pub(crate) fn walk_program<K, R>(
         };
         match role {
             Role::Kernel => {
-                let (snapshot, places) = kernel_layout(&at, name, usage)?;
-                kernels.push(kernel(&at, snapshot, places)?);
+                let walked = kernel_layout(&at, name, usage)?;
+                kernels.push(kernel(&at, walked)?);
             }
             Role::Vertex => records.push(render(&at, name, RenderStage::Vertex)),
             Role::Fragment => records.push(render(&at, name, RenderStage::Fragment)),
@@ -983,10 +1073,12 @@ fn ray_tracing_entry(
     let role = Role::RayTracing(stage);
     let walked = walk(at.layout, at.entry_point, None, &name, role).and_then(|checked| {
         if usage == UsageSource::AllUsed {
+            refuse_cooperative(role, &name, &checked.bindings, false)?;
             return Ok((checked.bindings, checked.places, checked.structures));
         }
-        let metadata = metadata(at)?;
-        let used = walk(at.layout, at.entry_point, Some(&metadata), &name, role)?;
+        let code = generate(at)?;
+        let used = walk(at.layout, at.entry_point, Some(&code.metadata), &name, role)?;
+        refuse_cooperative(role, &name, &used.bindings, code.cooperative_vectors)?;
         Ok((used.bindings, used.places, used.structures))
     });
     match walked {
@@ -1069,15 +1161,15 @@ pub(crate) fn render_entry(
         };
         return (record, Vec::new(), Vec::new());
     }
-    let walked = metadata(at).and_then(|metadata| {
-        walk(at.layout, at.entry_point, Some(&metadata), &name, role).map(|walk| {
-            let layout = RenderLayout {
-                bindings: walk.bindings,
-                immediates: walk.immediates,
-                attributes: walk.attributes,
-            };
-            (layout, walk.places, walk.semantics)
-        })
+    let walked = generate(at).and_then(|code| {
+        let walk = walk(at.layout, at.entry_point, Some(&code.metadata), &name, role)?;
+        refuse_cooperative(role, &name, &walk.bindings, code.cooperative_vectors)?;
+        let layout = RenderLayout {
+            bindings: walk.bindings,
+            immediates: walk.immediates,
+            attributes: walk.attributes,
+        };
+        Ok((layout, walk.places, walk.semantics))
     });
     let code = code(at, &name);
     match walked {
@@ -1418,6 +1510,12 @@ impl Walk<'_> {
             (ResourceBaseShape::Texture2d, ResourceAccess::Read) => {
                 return self.texture(layout, ty, path, here);
             }
+            (ResourceBaseShape::ByteAddressBuffer, ResourceAccess::Read) => {
+                return self.matrix(layout, path, here, Access::ReadOnly);
+            }
+            (ResourceBaseShape::ByteAddressBuffer, ResourceAccess::ReadWrite) => {
+                return self.matrix(layout, path, here, Access::ReadWrite);
+            }
             (ResourceBaseShape::AccelerationStructure, _) => {
                 return self.push_binding(
                     path,
@@ -1447,6 +1545,21 @@ impl Walk<'_> {
                 stride,
                 element,
             },
+        )
+    }
+
+    fn matrix(
+        &mut self,
+        layout: TypeLayout<'_>,
+        path: &str,
+        here: Position,
+        access: Access,
+    ) -> Result<()> {
+        self.push_binding(
+            path,
+            here,
+            &categories(layout)?,
+            Resource::CooperativeMatrix { access },
         )
     }
 

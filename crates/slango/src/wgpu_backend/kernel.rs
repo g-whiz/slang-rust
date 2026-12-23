@@ -236,6 +236,12 @@ fn binding_type(resource: &Resource) -> ::wgpu::BindingType {
             },
             *stride,
         ),
+        Resource::CooperativeMatrix { access } => buffer(
+            ::wgpu::BufferBindingType::Storage {
+                read_only: *access == Access::ReadOnly,
+            },
+            0,
+        ),
         Resource::UniformBuffer(block) => buffer(::wgpu::BufferBindingType::Uniform, block.size),
         Resource::SampledTexture => ::wgpu::BindingType::Texture {
             sample_type: ::wgpu::TextureSampleType::Float { filterable: true },

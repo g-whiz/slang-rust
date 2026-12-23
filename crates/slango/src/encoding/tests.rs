@@ -232,6 +232,7 @@ fn kernel(name: &str, bindings: Vec<Binding>, immediates: Option<UniformBlock>) 
             ],
         },
         spirv: vec![0x0723_0203, 0x0001_0600, 0, u32::MAX],
+        cooperative_vectors: false,
     }
 }
 
@@ -433,6 +434,51 @@ fn each_binding_and_each_render_record_on_its_own_decodes_to_itself() {
         };
         assert_eq!(round_trip(&compiled), compiled);
     }
+}
+
+fn matrix(usage: Usage) -> Binding {
+    let access = Access::ReadOnly;
+    binding("weights", 0, usage, Resource::CooperativeMatrix { access })
+}
+
+#[test]
+fn a_kernel_with_cooperative_vectors_does_not_encode() {
+    let uses_matrix = kernel("product", vec![matrix(Usage::Used)], None);
+    let mut holds_vector = kernel("product", Vec::new(), None);
+    holds_vector.cooperative_vectors = true;
+    let cases = [
+        (
+            uses_matrix,
+            "uses the byte-address buffer `weights`, which only a cooperative matrix binds",
+        ),
+        (holds_vector, "uses cooperative vectors"),
+    ];
+    for (kernel, uses) in cases {
+        let compiled = Compiled {
+            kernels: vec![kernel],
+            render: Vec::new(),
+        };
+        let error = encode(&compiled).expect_err("the kernel has no encoding");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("the kernel `product` {uses}")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn the_encoding_leaves_out_an_unused_cooperative_matrix() {
+    let with = |bindings| Compiled {
+        kernels: vec![kernel("scale", bindings, None)],
+        render: Vec::new(),
+    };
+    let mut bindings = bindings();
+    let expected = with(bindings.clone());
+    bindings.push(matrix(Usage::Unused));
+    assert_eq!(round_trip(&with(bindings)), expected);
 }
 
 #[test]

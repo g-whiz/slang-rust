@@ -122,7 +122,8 @@ const _: &str = ::core::include_str!("<shaders>/path-tracer.slang");
     impl Shader {
         /// The kernel `traceQueries`, looked up when this method is called, because
         /// a device can reject a kernel with a parameter of an acceleration
-        /// structure while it runs the rest of the module.
+        /// structure or a byte-address buffer while it runs the rest of the
+        /// module.
         ///
         /// # Errors
         ///

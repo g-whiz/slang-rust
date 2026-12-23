@@ -201,6 +201,9 @@
 //!   entry point, or as fields of a `ConstantBuffer`, a `cbuffer`, or a
 //!   `ParameterBlock`, which a call sets from the Rust types that [`Value`]
 //!   lists.
+//! - `ByteAddressBuffer` and `RWByteAddressBuffer`, to which
+//!   [`Call::cooperative_matrix`] binds a [`CooperativeMatrix`] and nothing
+//!   else, on a device with [cooperative vectors](#cooperative-vectors).
 //! - System values such as `SV_DispatchThreadID`, which the GPU provides.
 //!
 //! The vertex and fragment entry points of a render pipeline, functions
@@ -208,9 +211,10 @@
 //! parameters:
 //!
 //! - The parameters of a kernel above, except `uniform` parameters of an
-//!   entry point. The two entry points share the global parameters,
-//!   constant buffers, parameter blocks, textures, and samplers of the
-//!   module, and each binding is visible to the entry points that use it.
+//!   entry point and buffers for a cooperative matrix. The two entry points
+//!   share the global parameters, constant buffers, parameter blocks,
+//!   textures, and samplers of the module, and each binding is visible to the
+//!   entry points that use it.
 //! - Vertex attributes, the inputs of the vertex entry point of the types
 //!   `int`, `uint`, and `float` and their vectors of 2 to 4 components, as
 //!   separate parameters or as the fields of a structure, to which a draw
@@ -225,10 +229,10 @@
 //!
 //! The load of a module fails with [`ErrorKind::UnsupportedParameter`] when
 //! a kernel has any other parameter, such as a storage texture, a
-//! `Sampler2D`, a `SamplerComparisonState`, a `ByteAddressBuffer`, a
-//! `double`, or an array of structures. The creation of a render pipeline
-//! fails with the same kind when one of its entry points has such a
-//! parameter or `uniform` parameters of its own. With the feature `wgpu`,
+//! `Sampler2D`, a `SamplerComparisonState`, a `double`, or an array of
+//! structures. The creation of a render pipeline fails with the same kind when
+//! one of its entry points has such a parameter or `uniform` parameters of its
+//! own. With the feature `wgpu`,
 //! the load fails with [`ErrorKind::MissingFeature`] when a kernel has
 //! `uniform` parameters of its entry point and the device cannot receive
 //! them, and the load and the creation fail with
@@ -319,6 +323,41 @@
 //!   that a loop computes from something else that the loop changes, such as a
 //!   sum of `a[j]` over the counter `j`, can get a wrong value without an
 //!   error. [Choosing a backend](#choosing-a-backend) shows a way around it.
+//!
+//! # Cooperative vectors
+//!
+//! A cooperative vector is a vector that a kernel multiplies with a whole
+//! matrix in one operation, on GPU hardware made for neural networks. The
+//! crate offers them on the backend `rhi` on a Vulkan device with the
+//! extension `VK_NV_cooperative_vector`, as
+//! [`Device::cooperative_vector_support`] reports. A program keeps the matrix
+//! in a [`CooperativeMatrix`], which [`CooperativeMatrix::load`] fills from a
+//! [`Tensor`] and which [`Call::cooperative_matrix`] binds. The same type
+//! collects the gradient of the matrix when a kernel trains it, and
+//! [`CooperativeMatrix`] lists the steps of the training.
+//!
+//! On every other device and on the backend `wgpu`,
+//! [`CooperativeMatrix::zeroed`] fails with [`ErrorKind::Unsupported`], and so
+//! does [`Module::kernel`] for a kernel that uses cooperative vectors, while
+//! the other kernels of its module load. On a device that offers them,
+//! [`Module::kernel`] fails in the same way for a kernel with a product of
+//! types that the device does not list, such as one with a matrix of `float`.
+//!
+//! A render or ray tracing pipeline whose entry points use cooperative
+//! vectors fails with [`ErrorKind::UnsupportedParameter`].
+//!
+//! Three device types differ, because Slang has no cooperative vectors for
+//! them:
+//!
+//! - On a Direct3D 12 or CPU device, an entry point that multiplies a matrix
+//!   with a cooperative vector makes the load of the whole module fail with
+//!   [`ErrorKind::Compile`], whatever the stage of the entry point is. On a
+//!   CUDA device, a kernel that does so with the matrix of a structured
+//!   buffer has the same effect. Keep such entry points in a module of their
+//!   own.
+//! - On a Direct3D 12, CPU, or CUDA device, cooperative vectors without a
+//!   product become plain vectors. The kernels that use them run there, and
+//!   on Direct3D 12 also the render and ray tracing pipelines.
 //!
 //! # Limits
 //!
@@ -568,6 +607,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   reads wrong values on the backend `wgpu`, and every function of a module
 //!   with a global `uniform` fails on the backend `rhi` on Direct3D 12.
 //!   [Functions and gradients](#functions-and-gradients) lists these cases.
+//! - Cooperative vectors need the backend `rhi`, and there a Vulkan device
+//!   that offers them, as [Cooperative vectors](#cooperative-vectors)
+//!   describes.
 //! - Ray tracing needs the backend `rhi`, and there a device that offers it,
 //!   as [`Device::ray_tracing_support`] reports. On the backend `wgpu`, every
 //!   build of a [`Blas`] or of a [`RayTracingPipeline`] fails with
@@ -692,9 +734,18 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   [`FunctionCall`], and [`Tensor`], and their gradients, through
 //!   [`Tensor::with_grad`] and [`FunctionCall::backward`], as
 //!   [Functions and gradients](#functions-and-gradients) describes.
+//! - Cooperative vectors, through [`CooperativeMatrix`] and
+//!   [`Call::cooperative_matrix`], as
+//!   [Cooperative vectors](#cooperative-vectors) describes.
 //!
 //! A program written for that release can notice these changes:
 //!
+//! - The load of a module with a kernel and a `ByteAddressBuffer` or an
+//!   `RWByteAddressBuffer` failed with [`ErrorKind::UnsupportedParameter`].
+//!   The load now succeeds, and [`Module::kernel`] fails with
+//!   [`ErrorKind::Unsupported`] for a kernel that uses the buffer on a device
+//!   without cooperative vectors, and for every kernel of the module on a CUDA
+//!   or CPU device.
 //! - The load of a module with a kernel that uses a
 //!   `RaytracingAccelerationStructure` failed with
 //!   [`ErrorKind::UnsupportedParameter`]. With the feature `wgpu`, and with
@@ -826,6 +877,11 @@ mod call;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod cooperative;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod device;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -934,6 +990,11 @@ pub use buffer::Buffer;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use call::Call;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use cooperative::{CooperativeLayout, CooperativeMatrix, CooperativeVectorSupport};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

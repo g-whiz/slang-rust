@@ -314,9 +314,9 @@ fn write_entry(
     }
 }
 
-/// Binds the buffer, texture, sampler, or acceleration structure of
-/// `argument` to the parameter of `binding`, which sits in the object at the
-/// path of the binding without its last segment.
+/// Binds the buffer, texture, sampler, acceleration structure, or
+/// cooperative matrix of `argument` to the parameter of `binding`, which sits
+/// in the object at the path of the binding without its last segment.
 fn bind(
     root: &mut ShaderObject<'_>,
     binding: &Binding,
@@ -344,6 +344,9 @@ fn bind(
             Argument::Sampler(bound) => object.set_sampler(offset, bound.handle.rhi_sampler())?,
             Argument::Tlas(bound) => {
                 object.set_acceleration_structure(offset, bound.handle.rhi_structure())?;
+            }
+            Argument::CooperativeMatrix(bound) => {
+                object.set_buffer(offset, bound.handle.rhi_buffer())?;
             }
             Argument::Value(_) | Argument::Gradient(Err(_)) => {}
         }

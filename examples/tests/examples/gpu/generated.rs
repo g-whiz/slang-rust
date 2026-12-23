@@ -36,6 +36,12 @@ mod layouts {
     slango_macros::shader!("../../../../crates/slango-macros/tests/macros/shaders/layouts.slang");
 }
 
+mod byte_address {
+    slango_macros::shader!(
+        "../../../../crates/slango-macros/tests/macros/shaders/byte-address.slang"
+    );
+}
+
 #[expect(
     clippy::partial_pub_fields,
     reason = "the generated `Shader` keeps its module private behind `Shader::module`"
@@ -365,5 +371,33 @@ fn a_buffer_of_a_struct_with_a_wider_vector_does_not_bind() -> slango::Result<()
     assert_eq!(error.kind(), slango::ErrorKind::InvalidArgument);
     assert_eq!(error.to_string(), NARROW_ERROR);
     assert_eq!(buffer.read()?, [wide]);
+    Ok(())
+}
+
+#[test]
+fn a_kernel_with_an_unused_byte_address_buffer_runs_through_its_method() -> slango::Result<()> {
+    let device = device();
+    let shader = byte_address::Shader::load(&device)?;
+    let values = Buffer::from_slice(&device, &[1.0_f32, 2.0, -4.0, 0.5])?;
+    let args = byte_address::DoubleValuesArgs { values: &values };
+    shader.double_values()?.dispatch(&args, [4, 1, 1])?;
+    assert_eq!(values.read()?, [2.0, 4.0, -8.0, 1.0]);
+    Ok(())
+}
+
+#[cfg(feature = "optix")]
+#[test]
+fn a_file_with_a_byte_address_buffer_loads_on_cuda_and_the_device_rejects_its_kernel()
+-> slango::Result<()> {
+    let Some(device) = crate::common::optix_device(
+        "gpu::generated::a_file_with_a_byte_address_buffer_loads_on_cuda_and_the_device_rejects_its_kernel",
+        &[],
+    ) else {
+        return Ok(());
+    };
+    let error = byte_address::Shader::load(&device)?
+        .double_values()
+        .expect_err("a CUDA device counts every parameter as used");
+    assert_eq!(error.kind(), slango::ErrorKind::Unsupported);
     Ok(())
 }

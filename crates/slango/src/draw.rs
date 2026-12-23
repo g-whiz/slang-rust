@@ -650,9 +650,9 @@ pub(crate) fn element_type<T: VertexElement>() -> Option<(Scalar, u32)> {
 ///
 /// A vertex buffer for an attribute that the vertex entry point does not use
 /// is checked and then ignored, as an argument for an unused parameter is.
-pub(crate) fn plan_draw<B, V, S, A>(
+pub(crate) fn plan_draw<B, V, S, A, M>(
     snapshot: &PipelineSnapshot,
-    arguments: &Arguments<'_, B, V, S, A>,
+    arguments: &Arguments<'_, B, V, S, A, M>,
     vertices: &[(&str, BoundVertex<B>)],
     targets: &Targets<'_, V>,
     count: Count,

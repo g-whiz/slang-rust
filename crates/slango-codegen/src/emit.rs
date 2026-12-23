@@ -259,8 +259,8 @@ enum Reach {
     /// A field, which the load of the module looks up.
     Field,
     /// A method that looks the kernel up, because a device can reject a
-    /// kernel with a parameter of an acceleration structure while it runs
-    /// the rest of the module.
+    /// kernel with a parameter of an acceleration structure or a byte-address
+    /// buffer while it runs the rest of the module.
     Method,
     /// A method for the backend rhi only, because the backend wgpu runs no
     /// kernel that uses an acceleration structure.
@@ -274,7 +274,10 @@ impl Reach {
             .iter()
             .fold(Self::Field, |reach, parameter| match parameter.kind {
                 ParameterKind::AccelerationStructure { used: true } => Self::MethodOnRhi,
-                ParameterKind::AccelerationStructure { used: false } if reach == Self::Field => {
+                ParameterKind::AccelerationStructure { used: false }
+                | ParameterKind::UnusedCooperativeMatrix
+                    if reach == Self::Field =>
+                {
                     Self::Method
                 }
                 _ => reach,
@@ -282,15 +285,16 @@ impl Reach {
     }
 }
 
-/// Returns the block with the method of `Shader` that looks up a kernel with
-/// a parameter of an acceleration structure.
+/// Returns the block with the method of `Shader` that looks up a kernel that
+/// a device can reject.
 fn kernel_method(slang_name: &str, method: &Ident, type_name: &Ident) -> TokenStream {
     let doc = format!(" The kernel `{slang_name}`, looked up when this method is called, because");
     quote! {
         impl Shader {
             #[doc = #doc]
             /// a device can reject a kernel with a parameter of an acceleration
-            /// structure while it runs the rest of the module.
+            /// structure or a byte-address buffer while it runs the rest of the
+            /// module.
             ///
             /// # Errors
             ///
@@ -316,8 +320,9 @@ struct Argument {
 
 /// The fields of the arguments of a kernel or of a trace, and the calls that
 /// give each parameter its value, in the order of the parameters. An
-/// acceleration structure that a kernel does not use has neither, because no
-/// device needs it set and a program with the backend wgpu cannot create one.
+/// acceleration structure or a byte-address buffer that a kernel does not use
+/// has neither, because no device needs it set and a program with the backend
+/// wgpu cannot create what it takes.
 struct Plan {
     arguments: Vec<Argument>,
     calls: Vec<TokenStream>,
@@ -412,7 +417,7 @@ fn plan_arguments(inputs: Inputs<'_>) -> Result<Plan> {
     let mut arguments = Vec::with_capacity(parameters.len());
     let mut calls = Vec::with_capacity(parameters.len());
     for parameter in parameters {
-        if is_unused_acceleration_structure(parameter) {
+        if has_no_argument(parameter) {
             continue;
         }
         let path = &parameter.path;
@@ -443,10 +448,13 @@ fn plan_arguments(inputs: Inputs<'_>) -> Result<Plan> {
     Ok(Plan { arguments, calls })
 }
 
-fn is_unused_acceleration_structure(parameter: &Parameter) -> bool {
+/// Returns whether the arguments of a kernel hold no field for `parameter`,
+/// which the kernel does not use.
+fn has_no_argument(parameter: &Parameter) -> bool {
     matches!(
         parameter.kind,
         ParameterKind::AccelerationStructure { used: false }
+            | ParameterKind::UnusedCooperativeMatrix
     )
 }
 
@@ -462,15 +470,13 @@ fn kernel_items(
         parameters,
         ..
     } = kernel;
-    let exception = parameters
-        .iter()
-        .any(is_unused_acceleration_structure)
-        .then(|| {
-            quote! {
-                /// The one exception is an acceleration structure that the
-                /// kernel does not use, which has no field.
-            }
-        });
+    let exception = parameters.iter().any(has_no_argument).then(|| {
+        quote! {
+            /// The one exception is an acceleration structure or a
+            /// byte-address buffer that the kernel does not use, which has
+            /// no field.
+        }
+    });
     let declarations = plan.declarations();
     let lifetime = plan.lifetime();
     let elided = plan.elided();
@@ -589,6 +595,13 @@ fn argument(owner: Owner<'_>, parameter: &Parameter, scope: &mut Scope) -> Resul
             ),
             true,
         ),
+        ParameterKind::UnusedCooperativeMatrix => {
+            return Err(unsupported(
+                owner,
+                path,
+                "it is a byte-address buffer, which no typed argument binds",
+            ));
+        }
     };
     Ok(Argument {
         name: argument_name(owner, path, scope)?,
@@ -607,6 +620,7 @@ fn call_method(kind: &ParameterKind) -> &'static str {
         ParameterKind::Texture => "texture",
         ParameterKind::Sampler => "sampler",
         ParameterKind::AccelerationStructure { .. } => "tlas",
+        ParameterKind::UnusedCooperativeMatrix => "cooperative_matrix",
     }
 }
 

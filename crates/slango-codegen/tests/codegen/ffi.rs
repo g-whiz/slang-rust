@@ -132,6 +132,31 @@ fn a_kernel_with_an_acceleration_structure_is_a_method_and_binds_the_structure_t
 }
 
 #[test]
+fn a_kernel_with_an_unused_byte_address_buffer_is_a_method_without_an_argument_for_it() {
+    let text = bindings("byte_address.slang");
+    for line in [
+        "pub fn double_values(&self) -> ::slango::Result<DoubleValues> {",
+        "pub struct Shader {\n    module: ::slango::Module,\n}",
+        ".call().bind(\"values\", args.values).dispatch(elements)",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("weights"), "{text}");
+}
+
+#[test]
+fn a_kernel_that_uses_a_byte_address_buffer_is_unsupported() {
+    let (kind, text, causes) = failure("byte_address_used.slang");
+    assert_eq!(kind, ErrorKind::Unsupported);
+    assert_eq!(text, "cannot generate the bindings of the Slang file");
+    assert!(
+        causes.iter().any(|cause| cause
+            .contains("the kernel `copyWeights` uses the byte-address buffer `weights`")),
+        "{causes:?}"
+    );
+}
+
+#[test]
 fn a_file_with_only_ray_tracing_entry_points_gives_the_items_of_its_pipelines() {
     insta::assert_snapshot!(bindings("ray_tracing.slang"));
 }

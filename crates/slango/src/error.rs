@@ -174,11 +174,12 @@ pub enum ErrorKind {
     /// this kind.
     UnsupportedShader,
     /// A kernel or an entry point of a render pipeline has a parameter of a
-    /// kind that this crate does not support, such as a storage texture
-    /// or a `ByteAddressBuffer`, or `uniform` parameters of the entry point
-    /// of a render pipeline, or Slang reports a layout that this crate
-    /// cannot use, such as two different layouts for one binding of the two
-    /// entry points of a render pipeline. At a call or a draw, this kind
+    /// kind that this crate does not support, such as a storage texture, or
+    /// `uniform` parameters of the entry point of a render pipeline, or an
+    /// entry point of a render or ray tracing pipeline uses cooperative
+    /// vectors, or Slang reports a layout that this crate cannot use, such as
+    /// two different layouts for one binding of the two entry points of a
+    /// render pipeline. At a call or a draw, this kind
     /// also reports a plain value that the layout that Slang reports for it
     /// cannot hold. [`Module::function`](crate::Module::function) returns this
     /// kind for a function with a parameter or a result of a type that this
@@ -236,6 +237,16 @@ pub enum ErrorKind {
     /// which holds no Slang source. With either feature,
     /// [`FunctionCall::run`](crate::FunctionCall::run) returns it for a
     /// function that uses an acceleration structure.
+    ///
+    /// Cooperative vectors return this kind with the feature `wgpu` and on a
+    /// device that lacks the part of them that the call needs, which
+    /// [`Device::cooperative_vector_support`](crate::Device::cooperative_vector_support)
+    /// reports:
+    /// [`CooperativeMatrix::zeroed`](crate::CooperativeMatrix::zeroed) returns
+    /// it, and so does [`Module::kernel`](crate::Module::kernel) for a kernel
+    /// that uses them. `Module::kernel` also returns it for a kernel that
+    /// multiplies a matrix and a cooperative vector of types that the device
+    /// does not list.
     Unsupported,
 }
 

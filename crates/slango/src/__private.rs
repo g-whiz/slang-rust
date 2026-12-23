@@ -211,8 +211,13 @@ pub struct Precompiled {
 ///   with a ray generation entry point, it also returns this kind when a ray
 ///   tracing entry point has a `uniform` parameter of its own, or when the
 ///   module has a global buffer of the shader record, a global push-constant
-///   buffer, or a global parameter of a kind that this crate does not
-///   support, even when no ray tracing entry point uses it.
+///   buffer, a global buffer for a cooperative matrix, or a global parameter
+///   of a kind that this crate does not support, even when no ray tracing
+///   entry point uses it.
+/// - [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when a kernel
+///   uses cooperative vectors or a buffer for a cooperative matrix. A buffer
+///   that a kernel declares and does not use is a parameter of the kind
+///   [`ParameterKind::UnusedCooperativeMatrix`].
 pub fn precompile_file(path: &Path) -> Result<Precompiled> {
     precompile(&SourceFile::read(path)?.source())
 }

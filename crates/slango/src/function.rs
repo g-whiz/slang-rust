@@ -11,7 +11,7 @@ use slang_compiler::reflection::{
 use slang_compiler::{LinkedProgram, TargetIndex};
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, KernelLayout, Place, Scalar, UsageSource};
+use crate::layout::{self, Scalar, UsageSource, WalkedKernel};
 use crate::module::Module;
 
 mod cache;
@@ -342,31 +342,31 @@ impl Generated {
         Ok(Self { program, target })
     }
 
-    /// Returns the layout snapshot of the generated kernel and the place of
-    /// each of its bindings, whose usage comes from `usage`, or the error of
-    /// a kernel that no call can give its arguments.
-    pub(crate) fn walk(&self, usage: UsageSource) -> Result<(KernelLayout, Vec<Place>)> {
+    /// Returns the walk of the generated kernel, the usage of whose bindings
+    /// comes from `usage`, or the error of a kernel that no call can give its
+    /// arguments.
+    pub(crate) fn walk(&self, usage: UsageSource) -> Result<WalkedKernel> {
         let (kernels, _) = layout::walk_program(
             &self.program,
             self.target,
             usage,
-            |_, layout, places| Ok((layout, places)),
+            |_, walked| Ok(walked),
             |_, _, _| (),
             None,
         )?;
-        let (layout, places) = kernels.into_iter().next().ok_or_else(|| {
+        let walked = kernels.into_iter().next().ok_or_else(|| {
             Error::new(ErrorKind::Compile, READ_GENERATED).with_detail(
                 "Slang reports no compute entry point for the generated module".to_owned(),
             )
         })?;
-        if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
+        if let Some(path) = layout::used_acceleration_structure(&walked.0.bindings) {
             return Err(
                 Error::new(ErrorKind::Unsupported, READ_GENERATED).with_detail(format!(
                     "the kernel uses the acceleration structure `{path}`, which a call of a function cannot bind"
                 )),
             );
         }
-        Ok((layout, places))
+        Ok(walked)
     }
 }
 
