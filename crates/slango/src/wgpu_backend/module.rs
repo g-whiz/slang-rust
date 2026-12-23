@@ -9,7 +9,7 @@ use super::kernel::Kernel;
 use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FIND, FunctionModule, get_or_try_init};
-use crate::layout::{self, Compiled, CompiledKernel, Rejection, Source};
+use crate::layout::{self, Compiled, CompiledKernel, KernelLayout, Rejection, Source, UsageSource};
 use crate::module::{Loaded, RejectedKernel};
 
 /// A module that generated code embeds for the backend wgpu: its layout
@@ -183,6 +183,22 @@ impl Module {
             module,
             linked,
         })
+    }
+
+    /// Creates the kernel of the Slang source `text`, which calls a function
+    /// of the module, from a module named `name`, and returns it with its
+    /// layout snapshot.
+    pub(crate) fn generated_kernel(
+        &self,
+        device: &Device,
+        name: &str,
+        text: &str,
+    ) -> Result<(KernelLayout, Kernel)> {
+        let generated = self.functions()?.generated(name, text)?;
+        let (layout, _) = generated.walk(UsageSource::Metadata)?;
+        let spirv = layout::spirv(&generated.program, 0, generated.target, &layout.name)?;
+        let kernel = Kernel::create(device, &layout, spirv)?;
+        Ok((layout, kernel))
     }
 }
 
