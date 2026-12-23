@@ -1157,8 +1157,8 @@ impl RayTracingPass<'_> {
     /// bound pipeline.
     ///
     /// The ray generation entry point runs once for each ray. An extent of 0
-    /// along any axis runs nothing. Bind every parameter that the entry
-    /// points use before the dispatch, as for
+    /// along any axis runs nothing, after the checks of the arguments. Bind
+    /// every parameter that the entry points use before the dispatch, as for
     /// [`ComputePass::dispatch`](crate::ComputePass::dispatch).
     ///
     /// # Examples
@@ -1183,13 +1183,16 @@ impl RayTracingPass<'_> {
             ));
         };
         check_rays(ray_generation, ray_generation_count, size, self.max_extents)?;
+        if size.contains(&0) {
+            return Ok(());
+        }
         let pass = self.raw.as_ptr();
         let [width, height, depth] = size;
         guard::call("IRayTracingPassEncoder::dispatchRays", || {
             // SAFETY: the pass is live and open while `self` lives, a
             // pipeline and a table are bound in it, the index names a ray
-            // generation record of the table, and the extents are within the
-            // limits of the device.
+            // generation record of the table, and the extents are not 0 and
+            // within the limits of the device.
             unsafe {
                 IRayTracingPassEncoder::dispatchRays(pass, ray_generation, width, height, depth);
             }
@@ -1374,6 +1377,47 @@ mod tests {
             "{}",
             errors[1]
         );
+        assert_eq!(
+            log.events(),
+            [
+                Event::bind_ray_tracing_pipeline("pass", 64, 96),
+                Event::call("pass", "end"),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRayTracingPass::release_raw(pass) };
+    }
+
+    #[test]
+    fn an_empty_dispatch_of_rays_is_checked_and_makes_no_native_call() {
+        let log = Log::new();
+        let pass = FakeRayTracingPass::create(&log, "pass");
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline or the table pointer.
+        let errors = unsafe {
+            run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
+                let unbound = pass
+                    .dispatch_rays(0, [0, 1, 1])
+                    .expect_err("nothing is bound");
+                drop(pass.bind(
+                    ptr::without_provenance_mut(64),
+                    ptr::without_provenance_mut(96),
+                    1,
+                )?);
+                for size in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+                    pass.dispatch_rays(0, size)?;
+                }
+                let index = pass
+                    .dispatch_rays(1, [0, 1, 1])
+                    .expect_err("past the records");
+                let extent = pass
+                    .dispatch_rays(0, [0, 21, 1])
+                    .expect_err("past the limit");
+                Ok([unbound.kind(), index.kind(), extent.kind()])
+            })
+        }
+        .expect("the empty dispatches succeed");
+        assert_eq!(errors, [ErrorKind::InvalidArgument; 3]);
         assert_eq!(
             log.events(),
             [

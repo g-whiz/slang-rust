@@ -329,12 +329,6 @@
 //!   A bottom-level structure on CUDA gets its handle only when its build has
 //!   run on the device, so the call first waits on the host until the queue
 //!   of the device has run every command buffer that it received.
-//! - An intersection entry point reports a hit with `ReportHitOptix`, whose
-//!   attributes are integer scalars, because Slang does not offer
-//!   `ReportHit` for CUDA and `ReportHitOptix` refuses floating-point
-//!   attributes. A program that needs a float attribute stores its bits in
-//!   an integer, with `asuint` and `asfloat`. `ReportHitOptix` works on
-//!   Vulkan and Direct3D 12 as well, so one program serves every device.
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the
 //!   payload size of its [`RayTracingPipelineDesc`], with the kind
 //!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload

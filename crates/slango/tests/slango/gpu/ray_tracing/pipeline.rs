@@ -5,12 +5,16 @@
 //! The program traces one ray along +z from each origin with the miss
 //! record of the parity of its index. Each ray writes four values: 1, the
 //! identifier of the instance, and the barycentrics for a triangle, 2, the
-//! identifier, and the distance 2 for a box, 10 for the first miss record,
-//! and 20 plus what the callable record that the uniform `callable` selects
-//! adds, 5 or 10, for the second. The any-hit entry point of the triangles
-//! ignores every hit of the instance 5, and the closest-hit entry point of
-//! the hit group `recursive` traces one more ray from its hit, which misses,
-//! and writes 30 plus the value of that ray and the identifier.
+//! identifier, the distance 2, and 57 from the attributes 5 and 7 for a box,
+//! 10 for the first miss record, and 20 plus what the callable record that
+//! the uniform `callable` selects adds, 5 or 10, for the second. The any-hit
+//! entry point of the triangles ignores every hit of the instance 5, and the
+//! closest-hit entry point of the hit group `recursive` traces one more ray
+//! from its hit, which misses, and writes 30 plus the value of that ray and
+//! the identifier.
+//!
+//! The tests of OptiX trace the same scene with the same program on a CUDA
+//! device.
 
 use slango::{
     Aabb, Blas, BlasGeometry, BlasOptions, Buffer, Device, ErrorKind, HitGroup, Instance, Module,
@@ -29,7 +33,7 @@ struct Payload
 
 struct BoxAttributes
 {
-    float2 unused;
+    float2 corner;
 };
 
 struct CallableData
@@ -110,14 +114,14 @@ void skipFive(inout Payload payload, in BuiltInTriangleIntersectionAttributes at
 void boxIntersect()
 {
     BoxAttributes attributes;
-    attributes.unused = float2(0.0, 0.0);
+    attributes.corner = float2(5.0, 7.0);
     ReportHit(2.0, 0, attributes);
 }
 
 [shader("closesthit")]
 void boxHit(inout Payload payload, in BoxAttributes attributes)
 {
-    payload.value = float4(2.0, float(InstanceID()), RayTCurrent(), 0.0);
+    payload.value = float4(2.0, float(InstanceID()), RayTCurrent(), attributes.corner.x * 10.0 + attributes.corner.y);
 }
 
 [shader("closesthit")]
@@ -142,7 +146,7 @@ void withUniform(uniform float scale)
 "#;
 
 /// The features of every test of this module.
-const NEEDS: &[RayTracingFeature] = &[
+pub(crate) const NEEDS: &[RayTracingFeature] = &[
     RayTracingFeature::AccelerationStructures,
     RayTracingFeature::Pipelines,
 ];
@@ -152,7 +156,7 @@ const NEEDS: &[RayTracingFeature] = &[
 /// the box, at the triangle of the hit group `recursive`, and two past
 /// everything, of which the first takes the first miss record and the
 /// second the second.
-const RAYS: [[f32; 4]; 6] = [
+pub(crate) const RAYS: [[f32; 4]; 6] = [
     [0.25, 0.25, -1.0, 1.0],
     [2.25, 0.25, -1.0, 1.0],
     [4.5, 0.5, -1.0, 1.0],
@@ -161,16 +165,16 @@ const RAYS: [[f32; 4]; 6] = [
     [20.0, 20.0, -1.0, 1.0],
 ];
 
-const TRIANGLE_HIT: [f32; 4] = [1.0, 3.0, 0.25, 0.25];
-const BOX_HIT: [f32; 4] = [2.0, 9.0, 2.0, 0.0];
+pub(crate) const TRIANGLE_HIT: [f32; 4] = [1.0, 3.0, 0.25, 0.25];
+const BOX_HIT: [f32; 4] = [2.0, 9.0, 2.0, 57.0];
 const RECURSIVE_HIT: [f32; 4] = [40.0, 7.0, 0.0, 0.0];
-const PLAIN_MISS: [f32; 4] = [10.0, 0.0, 0.0, 0.0];
-const ADD_FIVE_MISS: [f32; 4] = [25.0, 0.0, 0.0, 0.0];
+pub(crate) const PLAIN_MISS: [f32; 4] = [10.0, 0.0, 0.0, 0.0];
+pub(crate) const ADD_FIVE_MISS: [f32; 4] = [25.0, 0.0, 0.0, 0.0];
 const ADD_TEN_MISS: [f32; 4] = [30.0, 0.0, 0.0, 0.0];
 
 /// Asserts that each result is the expected value within the error of the
 /// barycentrics that the graphics API computes.
-fn assert_results(results: &[[f32; 4]], expected: &[[f32; 4]]) {
+pub(crate) fn assert_results(results: &[[f32; 4]], expected: &[[f32; 4]]) {
     assert_eq!(results.len(), expected.len(), "{results:?}");
     for (result, want) in results.iter().zip(expected) {
         assert!(
@@ -184,23 +188,27 @@ fn assert_results(results: &[[f32; 4]], expected: &[[f32; 4]]) {
 }
 
 /// The device, the module of [`PROGRAM`], and the scene of a test.
-struct Scene {
-    device: Device,
+pub(crate) struct Scene {
+    pub(crate) device: Device,
     module: Module,
     _triangle: Blas,
     _boxes: Blas,
-    tlas: Tlas,
+    pub(crate) tlas: Tlas,
 }
 
 impl Scene {
     /// Returns the scene of the test `test`, or `None` when the test skips.
+    fn new(test: &str) -> Option<Self> {
+        ray_tracing_device(test, NEEDS).map(Self::on)
+    }
+
+    /// Loads the module and builds the scene on `device`.
     ///
     /// The scene has four instances: the triangle, which is not opaque, as
     /// the instance 3 at the offset 0 of the hit groups and as the instance 5
     /// moved by 2 along x, the box as the instance 9 at the offset 1, and the
     /// triangle as the instance 7 moved by 6 along x at the offset 2.
-    fn new(test: &str) -> Option<Self> {
-        let device = ray_tracing_device(test, NEEDS)?;
+    pub(crate) fn on(device: Device) -> Self {
         let module = load(&device, PROGRAM);
         let corners = triangle(0.0, 1.0);
         let triangle = device
@@ -232,20 +240,20 @@ impl Scene {
                 &TlasOptions::default(),
             )
             .expect("the top-level structure builds");
-        Some(Self {
+        Self {
             device,
             module,
             _triangle: triangle,
             _boxes: boxes,
             tlas,
-        })
+        }
     }
 
     /// Creates the pipeline of both ray generation entry points, both miss
     /// entry points, both callable entry points, and the hit groups
     /// `triangles`, `boxes`, and `recursive`, in that order, with a recursion
     /// of 2.
-    fn pipeline(&self) -> RayTracingPipeline {
+    pub(crate) fn pipeline(&self) -> RayTracingPipeline {
         self.module
             .ray_tracing_pipeline()
             .ray_generation("rayGen")
@@ -273,12 +281,9 @@ impl Scene {
     }
 }
 
-#[test]
-fn a_trace_runs_each_record_at_its_position_in_the_shader_table() {
-    let Some(scene) = Scene::new("a_trace_runs_each_record_at_its_position_in_the_shader_table")
-    else {
-        return;
-    };
+/// Traces [`RAYS`] with each callable record of [`Scene::pipeline`] and
+/// asserts that every record runs at its position in the shader table.
+pub(crate) fn assert_each_record_runs(scene: &Scene) {
     let pipeline = scene.pipeline();
     let origins = Buffer::from_slice(&scene.device, &RAYS).expect("the origins");
     let results = Buffer::<[f32; 4]>::zeroed(&scene.device, RAYS.len()).expect("the results");
@@ -315,6 +320,15 @@ fn a_trace_runs_each_record_at_its_position_in_the_shader_table() {
             ADD_TEN_MISS,
         ],
     );
+}
+
+#[test]
+fn a_trace_runs_each_record_at_its_position_in_the_shader_table() {
+    let Some(scene) = Scene::new("a_trace_runs_each_record_at_its_position_in_the_shader_table")
+    else {
+        return;
+    };
+    assert_each_record_runs(&scene);
 }
 
 #[test]
