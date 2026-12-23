@@ -413,18 +413,7 @@ fn modules_that_import_each_other_or_no_module_are_a_compile_error() {
 #[test]
 fn shader_loads_its_embedded_module_and_names_no_item_of_one_backend_outside_its_helper() {
     let text = format(&precompiled(vec![saxpy()]));
-    let mut inside = false;
-    let mut outside = String::new();
-    for line in text.lines() {
-        if line.starts_with("::slango::__private::") && line.ends_with("! {") {
-            inside = true;
-        } else if inside && line == "}" {
-            inside = false;
-        } else if !inside {
-            outside.push_str(line);
-            outside.push('\n');
-        }
-    }
+    let (_, outside) = split_at_helpers(&text);
     assert!(
         text.contains("::slango::__private::load_embedded(device, &EMBEDDED)"),
         "{text}"
@@ -530,20 +519,125 @@ fn a_buffer_without_a_built_in_element_type_is_unsupported() {
     }
 }
 
+fn scene(used: bool) -> Parameter {
+    parameter("scene", ParameterKind::AccelerationStructure { used })
+}
+
+fn results() -> Parameter {
+    parameter("results", buffer(Access::ReadWrite, Scalar::Float32, 1))
+}
+
+/// Splits formatted bindings into the text inside the calls of `rhi_only!`
+/// and the text outside every helper macro.
+fn split_at_helpers(text: &str) -> (String, String) {
+    let mut helper = None;
+    let mut rhi = String::new();
+    let mut outside = String::new();
+    for line in text.lines() {
+        if line == "::slango::__private::rhi_only! {" {
+            helper = Some(true);
+        } else if line == "::slango::__private::wgpu_only! {" {
+            helper = Some(false);
+        } else if helper.is_some() && line == "}" {
+            helper = None;
+        } else {
+            let part = match helper {
+                Some(true) => &mut rhi,
+                Some(false) => continue,
+                None => &mut outside,
+            };
+            part.push_str(line);
+            part.push('\n');
+        }
+    }
+    (rhi, outside)
+}
+
 #[test]
-fn a_parameter_of_an_acceleration_structure_is_unsupported() {
-    for used in [true, false] {
+fn a_kernel_that_uses_an_acceleration_structure_is_a_method_on_the_backend_rhi_only() {
+    let text = format(&precompiled(vec![
+        saxpy(),
+        kernel("traceQueries", vec![scene(true), results()]),
+    ]));
+    let (rhi, outside) = split_at_helpers(&text);
+    for line in [
+        "pub struct TraceQueriesArgs<'a> {",
+        "pub scene: &'a ::slango::Tlas,",
+        "pub struct TraceQueries {",
+        "impl TraceQueries {",
+        ".tlas(\"scene\", args.scene)",
+        ".bind(\"results\", args.results)",
+        "pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {",
+        "kernel: self.module.kernel(\"traceQueries\")?.clone(),",
+    ] {
+        assert!(rhi.contains(line), "{line}\n{text}");
+        assert!(!outside.contains(line), "{line}\n{text}");
+    }
+    assert!(!outside.contains("::slango::Tlas"), "{text}");
+    assert!(
+        outside.contains("    pub saxpy: Saxpy,\n    module: ::slango::Module,\n}"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_kernel_that_does_not_use_its_acceleration_structure_is_a_method_without_an_argument_for_it() {
+    let text = format(&precompiled(vec![kernel(
+        "clearResults",
+        vec![scene(false), results()],
+    )]));
+    let (rhi, outside) = split_at_helpers(&text);
+    assert!(!rhi.contains("ClearResults"), "{text}");
+    for line in [
+        "pub struct ClearResultsArgs<'a> {",
+        "pub fn clear_results(&self) -> ::slango::Result<ClearResults> {",
+        "pub struct Shader {\n    module: ::slango::Module,\n}",
+        ".call().bind(\"results\", args.results).dispatch(elements)",
+    ] {
+        assert!(outside.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("Tlas"), "{text}");
+    assert!(!text.contains("args.scene"), "{text}");
+}
+
+#[test]
+fn one_used_acceleration_structure_keeps_the_kernel_on_the_backend_rhi_in_either_order() {
+    let unused = || {
+        parameter(
+            "spare",
+            ParameterKind::AccelerationStructure { used: false },
+        )
+    };
+    for parameters in [vec![scene(true), unused()], vec![unused(), scene(true)]] {
+        let text = format(&precompiled(vec![kernel("trace", parameters)]));
+        let (rhi, outside) = split_at_helpers(&text);
+        assert!(rhi.contains("pub scene: &'a ::slango::Tlas,"), "{text}");
+        assert!(!text.contains("args.spare"), "{text}");
+        assert!(!outside.contains("pub struct Trace"), "{text}");
+    }
+}
+
+#[test]
+fn a_method_of_a_kernel_takes_part_in_the_search_for_conflicts() {
+    let cases = [
+        (
+            vec![kernel("load", vec![scene(true)])],
+            "an item of `Shader` and the kernel `load` both become the Rust name `load`",
+        ),
+        (
+            vec![
+                kernel("CSMain", Vec::new()),
+                kernel("csmain", vec![scene(false)]),
+            ],
+            "the kernel `CSMain` and the kernel `csmain` both become the Rust name `csmain`",
+        ),
+    ];
+    for (kernels, detail) in cases {
         assert_eq!(
-            error(&precompiled(vec![kernel(
-                "main",
-                vec![parameter(
-                    "scene",
-                    ParameterKind::AccelerationStructure { used }
-                )],
-            )])),
+            error(&precompiled(kernels)),
             (
-                ErrorKind::Unsupported,
-                "cannot generate the bindings: the parameter `scene` of the kernel `main` is not supported, because it is an acceleration structure, which the generated bindings do not bind, so load the module with `slango::Device::load_module` and bind the structure with `slango::Call::tlas`".to_owned()
+                ErrorKind::NameConflict,
+                format!("cannot name an item of the bindings: {detail}")
             )
         );
     }
