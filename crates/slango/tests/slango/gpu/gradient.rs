@@ -36,7 +36,7 @@ void advance(float w, inout float y, out float2 s, out int n)
 
 /// Returns a tensor of the elements `data` in the shape `shape` with a
 /// gradient of zeros, and that gradient.
-fn with_gradient(
+pub(super) fn with_gradient(
     device: &Device,
     shape: &[usize],
     data: &[f32],

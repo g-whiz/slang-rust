@@ -10,10 +10,11 @@ use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::kernel::Kernel;
 use crate::layout::{
-    Access, Binding, ElementType, KernelLayout, PlainValue, Resource, UniformBlock, Usage,
+    Access, Binding, ElementType, KernelLayout, PlainValue, Resource, Scalar, UniformBlock, Usage,
 };
 use crate::marshal::{self, Element, Marshalled, Value, ValueType};
 use crate::sampler::Sampler;
+use crate::tensor::Tensor;
 use crate::texture::{Texture, TextureFormat};
 
 const CALL: &str = "call a kernel";
@@ -34,6 +35,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 ///   `ConstantBuffer`, `cbuffer`, or `ParameterBlock`.
 /// - [`Call::bind`] binds a [`Buffer`] to a `StructuredBuffer` or
 ///   `RWStructuredBuffer`.
+/// - [`Call::gradient`] binds the gradient of a [`Tensor`] to an
+///   `RWStructuredBuffer<uint>`.
 /// - [`Call::texture`] binds a [`Texture`] to a `Texture2D`.
 /// - [`Call::sampler`] binds a [`Sampler`] to a `SamplerState`.
 /// - [`Call::tlas`] binds a [`Tlas`] to a
@@ -45,8 +48,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 /// any work reaches the GPU, and runs the kernel. A call keeps its arguments,
 /// so it can run the kernel again with the same arguments.
 ///
-/// A call borrows its kernel, the paths, the buffers, the textures, the
-/// samplers, and the acceleration structures.
+/// A call borrows its kernel, the paths, the buffers, the tensors, the
+/// textures, the samplers, and the acceleration structures.
 ///
 /// A call is neither [`Send`] nor [`Sync`], because the kernel that it
 /// borrows stays on the thread that created its [`Device`]. The crate keeps
@@ -88,6 +91,8 @@ pub(crate) type CallArgument<'a> =
 pub(crate) enum Argument<B, V, S, A> {
     Value(Marshalled),
     Buffer(Bound<B>),
+    /// The buffer of the gradient of a tensor, or why no call can bind it.
+    Gradient(std::result::Result<Bound<B>, &'static str>),
     Texture(BoundTexture<V>),
     Sampler(BoundSampler<S>),
     Tlas(BoundTlas<A>),
@@ -99,6 +104,9 @@ impl<B, V, S, A> Argument<B, V, S, A> {
         match self {
             Self::Value(value) => Argument::Value(value.clone()),
             Self::Buffer(bound) => Argument::Buffer(bound.facts()),
+            Self::Gradient(bound) => {
+                Argument::Gradient(bound.as_ref().map(Bound::facts).map_err(|reason| *reason))
+            }
             Self::Texture(bound) => Argument::Texture(BoundTexture {
                 handle: (),
                 format: bound.format,
@@ -113,6 +121,18 @@ impl<B, V, S, A> Argument<B, V, S, A> {
                 handle: (),
                 on_device: bound.on_device,
             }),
+        }
+    }
+
+    /// Returns the buffer that the argument binds, if it binds one.
+    fn buffer(&self) -> Option<&Bound<B>> {
+        match self {
+            Self::Buffer(bound) | Self::Gradient(Ok(bound)) => Some(bound),
+            Self::Gradient(Err(_))
+            | Self::Value(_)
+            | Self::Texture(_)
+            | Self::Sampler(_)
+            | Self::Tlas(_) => None,
         }
     }
 }
@@ -300,6 +320,83 @@ impl<'a> Call<'a> {
         self
     }
 
+    /// Binds the gradient of `tensor` to the `RWStructuredBuffer<uint>`
+    /// parameter at a parameter path, for a kernel that adds to the gradient
+    /// itself.
+    ///
+    /// The gradient holds numbers of type `f32`, and the shader reads and
+    /// writes their bits, with `asfloat` and `asuint`. No atomic addition of
+    /// `float` works on every device, so a kernel whose threads add to one
+    /// element needs `InterlockedCompareExchange` on `uint`, as the example
+    /// shows. Slang does not compile that function for the device type
+    /// `DeviceType::Cpu`, whose threads run one after the other, so a shader
+    /// that runs there as well chooses a plain addition with
+    /// `__target_switch` and `case cpp`.
+    ///
+    /// Write the loop as the example does, which adds 0 to read the element
+    /// again in each round. With the feature `wgpu`, a loop that keeps `seen`
+    /// as the `old` of the next round fails to load on Direct3D 12 and panics
+    /// on Metal, because wgpu cannot translate a loop that carries the result
+    /// of an atomic operation into its next round.
+    ///
+    /// The shader indexes the gradient from 0, so the gradient must start at
+    /// the first element of its buffer and lie there in row-major order
+    /// without gaps. The elements of the tensor itself bind with
+    /// [`Call::bind`] and [`Tensor::buffer`].
+    ///
+    /// The dispatch checks that the tensor belongs to the device of the
+    /// kernel and has such a gradient.
+    ///
+    /// # Examples
+    ///
+    /// This example adds the derivative of the square of `x` to the gradient
+    /// of `x` from each of the 64 threads of a group. It needs a GPU driver
+    /// or a software driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, Tensor};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let module = device.load_module_from_source(
+    ///     "square",
+    ///     r#"
+    ///         StructuredBuffer<float> x;
+    ///         RWStructuredBuffer<uint> gradient;
+    ///
+    ///         void accumulate(uint i, float value)
+    ///         {
+    ///             for (;;)
+    ///             {
+    ///                 uint old, seen;
+    ///                 InterlockedAdd(gradient[i], 0, old);
+    ///                 InterlockedCompareExchange(
+    ///                     gradient[i], old, asuint(asfloat(old) + value), seen);
+    ///                 if (seen == old) break;
+    ///             }
+    ///         }
+    ///
+    ///         [shader("compute")]
+    ///         [numthreads(64, 1, 1)]
+    ///         void square() { accumulate(0, 2.0 * x[0]); }
+    ///     "#,
+    /// )?;
+    /// let gradient = Tensor::zeroed(&device, &[1])?;
+    /// let x = Tensor::from_slice(&device, &[1], &[3.0_f32])?.with_grad(&gradient)?;
+    /// module
+    ///     .kernel("square")?
+    ///     .call()
+    ///     .bind("x", x.buffer())
+    ///     .gradient("gradient", &x)
+    ///     .dispatch_groups([1, 1, 1])?;
+    /// assert_eq!(gradient.read()?, [384.0]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    pub fn gradient(&mut self, path: &'a str, tensor: &'a Tensor<f32>) -> &mut Self {
+        let argument = gradient_argument(tensor, &self.kernel.device);
+        insert(&mut self.arguments, path, argument);
+        self
+    }
+
     /// Binds a texture to the `Texture2D` parameter at a parameter path.
     ///
     /// The dispatch checks that the texture belongs to the device of the
@@ -407,12 +504,13 @@ impl<'a> Call<'a> {
     ///   buffer parameter or a sampler for a texture, a buffer, texture,
     ///   sampler, or acceleration structure belongs to another device, a
     ///   buffer is empty, has elements of another size than the parameter,
-    ///   or has elements of another
-    ///   scalar type or number of components than the scalars or vectors of
-    ///   the parameter, one buffer is bound to a parameter that the kernel
-    ///   only reads and to one that it writes, a texture has the depth
-    ///   format or cannot be sampled, or the number of thread groups along
-    ///   an axis exceeds the limit of the device.
+    ///   or has elements of another scalar type or number of components than
+    ///   the scalars or vectors of the parameter, a tensor whose gradient is
+    ///   bound belongs to another device, has no gradient, or has one that
+    ///   [`Call::gradient`] does not take, one buffer is bound to a parameter
+    ///   that the kernel only reads and to one that it writes, a texture has
+    ///   the depth format or cannot be sampled, or the number of thread
+    ///   groups along an axis exceeds the limit of the device.
     /// - [`ErrorKind::UnsupportedParameter`] when the reflected layout of a
     ///   plain value does not hold the value.
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
@@ -518,6 +616,20 @@ pub(crate) fn buffer_argument<'a, T: Element>(
     Argument::Buffer(bound(buffer, device))
 }
 
+/// Returns the argument that binds the gradient of `tensor`, for a call on
+/// `device`.
+fn gradient_argument<'a>(tensor: &'a Tensor<f32>, device: &Device) -> CallArgument<'a> {
+    let gradient = match tensor.grad() {
+        _ if !tensor.buffer().is_on(device) => Err("belongs to another device"),
+        None => Err("has no gradient"),
+        Some(gradient) if gradient.offset() != 0 || !gradient.strided().is_contiguous() => Err(
+            "has a gradient that does not lie in its buffer in row-major order without gaps from the first element",
+        ),
+        Some(gradient) => Ok(bound(gradient.buffer(), device)),
+    };
+    Argument::Gradient(gradient)
+}
+
 /// Returns the facts of `buffer` that a check on `device` reads.
 pub(crate) fn bound<'a, T: Element>(
     buffer: &'a Buffer<T>,
@@ -589,6 +701,22 @@ pub(crate) fn workgroup_counts(elements: [u32; 3], group_size: [u32; 3]) -> Opti
         };
     }
     Some(groups)
+}
+
+/// Checks that a device that binds storage buffers of at most `max_size` bytes
+/// can bind the buffer of `size` bytes for `place`, a part of `subject`.
+pub(crate) fn check_storage_size(
+    subject: Subject<'_>,
+    place: impl fmt::Display,
+    size: u64,
+    max_size: u64,
+) -> Result<()> {
+    if size > max_size {
+        return Err(subject.invalid(format!(
+            "the buffer for {place} of {subject} has {size} bytes, and the device can bind at most {max_size} bytes"
+        )));
+    }
+    Ok(())
 }
 
 /// Fails with [`ErrorKind::InvalidArgument`] when the number of thread
@@ -791,10 +919,16 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A>(
         })?;
         let binding = match target {
             Target::Buffer(binding, stride, element) => {
-                let Argument::Buffer(bound) = argument else {
-                    return Err(mismatch(subject, path, "a buffer", argument));
-                };
-                check_buffer(subject, path, stride, element, bound)?;
+                match argument {
+                    Argument::Buffer(bound) => {
+                        check_buffer(subject, path, stride, element, bound)?;
+                    }
+                    Argument::Gradient(gradient) => {
+                        let resource = &parameters.bindings[binding].as_ref().resource;
+                        check_gradient(subject, path, resource, gradient.as_ref().err())?;
+                    }
+                    _ => return Err(mismatch(subject, path, "a buffer", argument)),
+                }
                 binding
             }
             Target::Texture(binding) => {
@@ -958,9 +1092,7 @@ fn check_shared_buffers<P: AsRef<Binding>, B, V, S, A>(
                 let Resource::StorageBuffer { access: of, .. } = &binding.resource else {
                     return None;
                 };
-                let (_, Argument::Buffer(buffer)) = arguments.get((*given)?)? else {
-                    return None;
-                };
+                let buffer = arguments.get((*given)?)?.1.buffer()?;
                 (*of == access).then_some((binding.path.as_str(), buffer.identity))
             })
     };
@@ -1060,6 +1192,38 @@ fn check_buffer<B>(
     Ok(())
 }
 
+/// Checks that the gradient of a tensor fits the buffer parameter `resource`,
+/// where `refusal` says why no call can bind it.
+fn check_gradient(
+    subject: Subject<'_>,
+    path: &str,
+    resource: &Resource,
+    refusal: Option<&&str>,
+) -> Result<()> {
+    let accumulates = matches!(
+        resource,
+        Resource::StorageBuffer {
+            access: Access::ReadWrite,
+            element: ElementType::Plain {
+                scalar: Scalar::Uint32,
+                components: 1,
+            },
+            ..
+        }
+    );
+    if !accumulates {
+        return Err(subject.invalid(format!(
+            "the parameter `{path}` of {subject} is not an `RWStructuredBuffer<uint>`, which the gradient of a tensor needs"
+        )));
+    }
+    match refusal {
+        Some(reason) => Err(subject.invalid(format!(
+            "the tensor whose gradient is bound to the parameter `{path}` of {subject} {reason}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn check_texture<V>(subject: Subject<'_>, path: &str, bound: &BoundTexture<V>) -> Result<()> {
     check_on_device(subject, path, "texture", bound.on_device)?;
     let runner = subject.runner();
@@ -1098,6 +1262,7 @@ pub(crate) fn mismatch<B, V, S, A>(
     let given = match argument {
         Argument::Value(_) => "sets a value for it",
         Argument::Buffer(_) => "binds a buffer to it",
+        Argument::Gradient(_) => "binds the gradient of a tensor to it",
         Argument::Texture(_) => "binds a texture to it",
         Argument::Sampler(_) => "binds a sampler to it",
         Argument::Tlas(_) => "binds an acceleration structure to it",

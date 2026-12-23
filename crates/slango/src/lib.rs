@@ -767,6 +767,11 @@ mod acceleration;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod adam;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod buffer;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -870,6 +875,11 @@ pub use acceleration::{
     Aabb, Blas, BlasGeometry, BlasOptions, BuildPreference, Instance, InstanceFlags,
     RayTracingSupport, Tlas, TlasOptions,
 };
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use adam::{Adam, AdamOptions};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
