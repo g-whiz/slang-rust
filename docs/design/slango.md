@@ -2901,13 +2901,15 @@ Two behaviours of Slang reach the caller, and SLO-78 documents both. A loop that
 
 `Adam::new` takes the tensors to train, each with the gradient that `step` consumes. A program attaches it with `with_grad`, fills it with `backward` or with a kernel of its own (Section 9.15), and calls `step`.
 
-`Adam::new` MUST fail with `ErrorKind::InvalidArgument`, naming the position of the tensor in the list, in these cases:
+`Adam::new` MUST fail with `ErrorKind::InvalidArgument` in these cases, which it checks in this order:
 
-- The list is empty.
-- A tensor belongs to another device or has no gradient.
-- The elements of a tensor or of its gradient are not contiguous in row-major order. A view with an offset is allowed.
-- Two of the ranges that `step` writes, which are the values and the gradients of all parameters, overlap in one buffer. A shared element would be stepped twice, or lose its gradient before its second use.
-- `rate` is negative, `epsilon` is not a normal positive `f32`, `beta1` or `beta2` is outside 0 up to and excluding 1, or a value is not finite. A device can flush a subnormal `epsilon` to 0, and an element whose gradient is 0 then becomes NaN (Section 3.15).
+1. `rate` is negative, `beta1` or `beta2` is outside 0 up to and excluding 1, `epsilon` is not a normal positive `f32`, or a value is not finite. A device can flush a subnormal `epsilon` to 0, and an element whose gradient is 0 then becomes NaN (Section 3.15).
+2. The list is empty.
+3. A tensor belongs to another device or has no gradient, or its elements or those of its gradient are not contiguous in row-major order. A view with an offset is allowed. The check takes the tensors in the order of the list.
+4. Two of the ranges that `step` writes, which are the values and the gradients of all parameters, overlap in one buffer. A shared element would be stepped twice, or lose its gradient before its second use.
+5. A tensor has more than 2^31 elements or needs more thread groups than the device allows, by check 5 of Section 9.12, or its moments exceed the largest buffer of the device.
+
+An error about a tensor names it as `parameters[i]` with its index in the list, and an overlap names both tensors. Check 5 runs in `new`, so that a tensor that no dispatch can cover fails before the training starts and not in the first `step`. The kernel loads after all checks.
 
 `set_rate` checks its argument as `new` does and leaves the rate unchanged on a failure.
 
@@ -2945,7 +2947,9 @@ void slango_adam(uint3 id : SV_DispatchThreadID)
 }
 ```
 
-For the step `k`, which counts from 1, the host computes `correct1 = 1 / (1 - beta1^k)` and `correct2 = 1 / (1 - beta2^k)` in `f64` and rounds them to `f32`. `row` and the dispatch grid are those of Section 9.12, so a parameter can have more elements than one axis of a dispatch covers.
+For the step `k`, which counts from 1, the host computes `correct1 = 1 / (1 - beta1^k)` and `correct2 = 1 / (1 - beta2^k)` in `f64` and rounds them to `f32`. The count of steps is a `u32` that stays at `u32::MAX` once it reaches it. Both corrections are 1 by then for every allowed `beta1` and `beta2`.
+
+`row` and the dispatch grid are those of Section 9.12, so a parameter can have more elements than one axis of a dispatch covers.
 
 The kernel follows from facts of the backends: all plain values sit in one constant buffer because of RKB-2 of `docs/design/slang-rhi.md`, the name is not `main` because of RKB-15 of that design, and the early `return` is outside a loop. It has no derivative, so the backend `wgpu` takes the direct route (SLO-65).
 
@@ -2965,9 +2969,15 @@ SLO-82. `Call::gradient(path, tensor)` MUST bind the storage of the gradient of 
 - The tensor has no gradient or belongs to another device.
 - The gradient is not contiguous or has an offset other than 0.
 
+As every setter does, `gradient` returns no error itself. The call holds the reason for a refusal until the dispatch (Section 9.1).
+
 A kernel that accumulates a gradient by hand needs the compare-exchange loop on `uint`, because no atomic addition of `float` works everywhere (Section 3.14), while the gradient of a tensor is a buffer of `f32` that Adam reads as `float`. Without the setter, the program would accumulate into a buffer of `u32` of its own and copy it in each step, as the probe of Section 3.15 did.
 
-The setter takes the tensor and not its gradient, so that a program cannot pass the weights by mistake. The kernel indexes the buffer from 0, so a view with an offset is refused instead of misread. The binding counts as read-write for SLO-44. The weights themselves bind with `bind(path, tensor.buffer())` to a `StructuredBuffer<float>`, which needs nothing new.
+Slang refuses `InterlockedCompareExchange` for host-callable code. A shader that also runs on the CPU device therefore chooses a plain addition there, through `__target_switch` with `case cpp`, as the shader of Section 13.12 does. The threads of that device run one after the other, so the addition loses nothing.
+
+The setter takes the tensor and not its gradient, so that a program cannot pass the weights by mistake. The weights themselves bind with `bind(path, tensor.buffer())` to a `StructuredBuffer<float>`, which needs nothing new. The binding of the gradient counts as read-write for SLO-44.
+
+The kernel indexes the buffer from 0, so a gradient with an offset is refused instead of misread. A contiguous gradient at the offset 0 can be the first part of a longer buffer. The shader then sees the whole buffer, and nothing keeps it within the gradient.
 
 `FunctionCall` does not get the setter. `backward` accumulates the gradients of its arguments itself.
 
@@ -3067,7 +3077,7 @@ Ray tracing adds no other kind. A check of the arguments of a structure, an inst
 
 Functions, tensors, and gradients add no kind either. Sections 7.10, 8.5, and 9.11 to 9.13 give each refusal its kind, and a generated kernel fails as a kernel of the user does at load: `Compile` when Slang refuses it, `UnsupportedShader` when naga or wgpu does, `MissingFeature` for a device feature that the user's function needs, `Unsupported` for an acceleration structure (Section 9.12), and `Backend` otherwise. The message names the user's function and never a name of the generated code, and the source error keeps the text of Slang or of the backend.
 
-M17 adds no kind. A check of the arguments of `Adam`, of a `CooperativeMatrix`, or of the setters of Section 9.15 gives `InvalidArgument`, a feature that the backend or the device lacks gives `Unsupported`, a render pipeline, or a ray tracing pipeline on the backend `rhi`, that uses cooperative vectors or a pointer parameter, or that declares a pointer parameter on D3D12, gives `UnsupportedParameter`, one that uses cooperative vectors on D3D12 gives `Compile`, a kernel that Slang refuses, such as the backward pass of `slang.neural` on the CPU, gives `Compile`, and every other failure of `slang-rhi` gives `Backend`. A failure of the kernel of Adam names `Adam::new` or `Adam::step`.
+M17 adds no kind. A check of the arguments of `Adam`, of a `CooperativeMatrix`, or of the setters of Section 9.15 gives `InvalidArgument`, a feature that the backend or the device lacks gives `Unsupported`, a render pipeline, or a ray tracing pipeline on the backend `rhi`, that uses cooperative vectors or a pointer parameter, or that declares a pointer parameter on D3D12, gives `UnsupportedParameter`, one that uses cooperative vectors on D3D12 gives `Compile`, a kernel that Slang refuses, such as the backward pass of `slang.neural` on the CPU, gives `Compile`, and every other failure of `slang-rhi` gives `Backend`. The text of a failure of the kernel of Adam begins with "cannot create an optimizer" or "cannot step an optimizer".
 
 `slango` returns no warning of Slang on success, on either backend, so the backend `rhi` needs none from `slang-rhi` (RHQ-4 of `docs/design/slang-rhi.md`, which Section 6.5 of that design answers).
 
@@ -3666,14 +3676,18 @@ SLO-89. Every `gpu` test of cooperative vectors of `slango` and of the examples 
 
 The line of a skip is "slango cooperative vector test skipped: {test} needs {part}, which {adapter} lacks". No adapter of CI offers the feature, so these tests run in the development container only, on the NVIDIA RTX 4070 (TOOL-62 of `docs/design/tooling.md`).
 
-The tests of Adam are helpers that each backend and device type calls with its device, as those of SLO-77 are. They cover these cases:
+The tests of Adam and of `Call::gradient` sit in the module `gpu/adam.rs`. These cases are helpers that each backend and device type calls with its device, as those of SLO-77 are, so they also run on the CPU and CUDA devices:
 
-- Three steps on two parameters, compared with the same rule computed on the host, with a change of the rate before the third, and the gradients read as 0 after each step.
-- A parameter that is a contiguous view with an offset, after which the elements outside the view are unchanged.
-- A parameter with more elements than one row of the dispatch grid holds, which a unit test of the grid covers where the limit of the device is too large to reach.
+- Four steps on three parameters, compared with the same rule computed on the host, with a change of the rate before the third, and the gradients read as 0 after each step. One parameter is a contiguous view with an offset, after which the elements outside the view and their gradients are unchanged.
+- `Call::gradient` with a kernel that accumulates by hand from every thread of its groups, through a global parameter and one of the entry point, and a step that reads the sums.
 - A loop of `backward` and `step` on a function of Section 7.10, which reaches a known minimum.
-- `Call::gradient` with a kernel that accumulates by hand from every thread of a group.
-- Each refusal of Sections 9.14 and 9.15.
+
+These cases run on the device of the build only:
+
+- The first two steps, compared with values computed by hand, which differ without the correction of the bias.
+- A parameter of 64 * 65535 + 65 elements, which needs a second row of the dispatch grid on the devices that Section 13.11 names for a call of that size.
+- Each refusal of checks 2 to 4 of Section 9.14, one of check 1, and a refused `set_rate`, which leaves the rate unchanged. The unit tests of the grid cover the bounds of check 5 on elements and thread groups.
+- Each refusal of Section 9.15 for `Call::gradient`, and a gradient that is the first part of a longer buffer, which binds.
 
 The tests of cooperative vectors cover these cases:
 
@@ -3697,7 +3711,7 @@ On D3D12, they also check these cases, each with a global pointer that no entry 
 
 The tests of the feature `neural` load a module that imports `slang.neural`, run a network of two layers, and compare its gradients with central differences on Vulkan and CUDA. On the CPU they run the forward pass only, because its backward pass meets KB-11 of `docs/design/slang-compiler.md`, for which no test is written (Hard Rule 14 of `AGENTS.md`). On D3D12, they check the refusal of `Device::new`.
 
-Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, and the corrections of the moments.
+Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, the corrections of the moments, and the thread group size of the kernel of Adam against that of the grid. Those of `call` cover the binding of a gradient, its refusal for another parameter, and SLO-44 for it.
 
 ## 14. Assumptions to Confirm
 
@@ -3855,7 +3869,7 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A gradient is wrong although every call succeeds | Not reported. Slang ends a loop silently at its `[MaxIters]` bound, and KB-9 of `docs/design/slang-compiler.md` drops part of a derivative | Raise the bound, and replace a `return` inside a `while` by a flag |
 | A kernel with `continue` in a `for` never finishes on the backend `wgpu` | Not reported. The next read of a buffer blocks (NKB-1 in Section 3.5) | Put the rest of the loop body under the opposite condition |
 | A kernel reads wrong values from an array in a constant buffer, or from the fields after it, on the backend `wgpu` on macOS | Not reported (NKB-3 in Section 3.5) | Make the elements four-component vectors, or move the array to a structured buffer |
-| `Adam::new` gets a tensor without a gradient, one that is not contiguous, or two that share elements | `InvalidArgument`, naming the position in the list (Section 9.14) | Attach a gradient, or train the whole tensor instead of its views |
+| `Adam::new` gets a tensor without a gradient, one that is not contiguous, or two that share elements | `InvalidArgument`, naming the tensor as `parameters[i]` (Section 9.14) | Attach a gradient, or train the whole tensor instead of its views |
 | A cooperative matrix, or a kernel that uses one, on the backend `wgpu` or on a device without the feature | `Unsupported` from `CooperativeMatrix::zeroed` and `Module::kernel`, or `Compile` from the load when Slang refuses the code first (Section 6.9) | Ask `Device::cooperative_vector_support` first, and use a plain layer without it |
 | A kernel multiplies with types that the device does not list, such as a matrix of `float` | `Unsupported` from `Module::kernel` (SLO-83) | Use `half` for the matrix and the vectors |
 | A render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses cooperative vectors | `UnsupportedParameter` when the pipeline is created, or `Compile` on D3D12 (Section 6.9) | Compute the product in a kernel and pass the result in a buffer |
