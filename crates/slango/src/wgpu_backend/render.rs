@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::device::{Device, scoped};
 use super::kernel::{layout_entries, pipeline_error_kind};
 use super::module::Module;
+use super::phi::without_phis;
 use super::submit::{bind_groups, rejected};
 use super::texture::to_wgpu;
 use crate::call::Subject;
@@ -334,7 +335,7 @@ fn shader_module(
     let (module, error) = scoped(device, || {
         device.create_shader_module(::wgpu::ShaderModuleDescriptor {
             label: Some(name),
-            source: ::wgpu::ShaderSource::SpirV(Cow::Borrowed(&record.spirv)),
+            source: ::wgpu::ShaderSource::SpirV(without_phis(Cow::Borrowed(&record.spirv))),
         })
     });
     match error {

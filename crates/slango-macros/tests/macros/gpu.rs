@@ -44,6 +44,14 @@ mod narrow_vector {
     slango_macros::shader!("shaders/narrow-vector.slang");
 }
 
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "the generated `Shader` keeps its module private behind `Shader::module`"
+)]
+mod loops {
+    slango_macros::shader!("shaders/loops.slang");
+}
+
 mod ray_tracing {
     slango_macros::shader!("shaders/ray-tracing.slang");
 }
@@ -77,6 +85,22 @@ fn saxpy_through_the_bindings_gives_the_results_computed_on_the_cpu() -> slango:
     };
     shader.saxpy.dispatch(&args, [1000, 1, 1])?;
     assert_eq!(result.read()?, saxpy_on_the_cpu(2.5, &x, &y));
+    Ok(())
+}
+
+#[test]
+fn a_loop_of_an_embedded_kernel_adds_each_value_once() -> slango::Result<()> {
+    let device = Device::new(&DeviceOptions::default())?;
+    let shader = loops::Shader::load(&device)?;
+    let values = Buffer::from_slice(&device, &[1.0_f32, 10.0, 100.0, 1000.0])?;
+    let sums = Buffer::<f32>::zeroed(&device, 4)?;
+    let args = loops::RunningSumArgs {
+        count: 3,
+        values: &values,
+        sums: &sums,
+    };
+    shader.running_sum.dispatch(&args, [4, 1, 1])?;
+    assert_eq!(sums.read()?, [1.0, 11.0, 111.0, 111.0]);
     Ok(())
 }
 

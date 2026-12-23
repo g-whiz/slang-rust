@@ -84,6 +84,14 @@ mod narrow_vector {
     );
 }
 
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "the generated `Shader` keeps its module private behind `Shader::module`"
+)]
+mod loops {
+    slango_macros::shader!("../../../../crates/slango-macros/tests/macros/shaders/loops.slang");
+}
+
 /// The text of the error of a dispatch of the kernel `step` of
 /// `narrow-vector.slang` with a buffer of `wide_vector::Wide`: the field
 /// types differ on the backend wgpu, where both structures have a stride of
@@ -128,6 +136,22 @@ fn inputs(count: u16) -> (Vec<f32>, Vec<f32>) {
 
 fn saxpy_on_the_cpu(a: f32, x: &[f32], y: &[f32]) -> Vec<f32> {
     x.iter().zip(y).map(|(x, y)| a * x + y).collect()
+}
+
+#[test]
+fn a_loop_of_an_embedded_kernel_adds_each_value_once() -> slango::Result<()> {
+    let device = device();
+    let shader = loops::Shader::load(&device)?;
+    let values = Buffer::from_slice(&device, &[1.0_f32, 10.0, 100.0, 1000.0])?;
+    let sums = Buffer::<f32>::zeroed(&device, 4)?;
+    let args = loops::RunningSumArgs {
+        count: 3,
+        values: &values,
+        sums: &sums,
+    };
+    shader.running_sum.dispatch(&args, [4, 1, 1])?;
+    assert_eq!(sums.read()?, [1.0, 11.0, 111.0, 111.0]);
+    Ok(())
 }
 
 #[test]

@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use super::device::{Device, scoped};
+use super::phi::without_phis;
 use super::submit::bind_groups;
 use crate::call::{CallArgument, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
@@ -28,7 +29,7 @@ impl Kernel {
         let (module, error) = scoped(wgpu_device, || {
             wgpu_device.create_shader_module(::wgpu::ShaderModuleDescriptor {
                 label: Some(name),
-                source: ::wgpu::ShaderSource::SpirV(Cow::Owned(spirv)),
+                source: ::wgpu::ShaderSource::SpirV(without_phis(Cow::Owned(spirv))),
             })
         });
         if let Some(error) = error {

@@ -3,6 +3,7 @@ mod buffer;
 mod device;
 mod kernel;
 mod module;
+mod phi;
 mod ray_tracing;
 mod render;
 mod sampler;

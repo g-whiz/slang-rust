@@ -19,6 +19,8 @@ mod function;
 #[cfg(test)]
 mod gradient;
 mod load;
+#[cfg(test)]
+mod loops;
 mod precompiled;
 #[cfg(test)]
 mod ray_tracing;
