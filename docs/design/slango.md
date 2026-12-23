@@ -656,7 +656,7 @@ This confirms A-9 of the architecture design for generated kernels, their cache,
 
 These facts concern M17. They come from probes in the development container with Slang 2026.23.1 on the adapters and device types of Section 3.14. A fact marked "(run)" was executed, and one marked "(read)" was only read in a source.
 
-No probe ran on D3D12, on Windows, or on macOS, apart from one compile with DXC on Linux. Section 3.3 of `docs/design/slang-rhi.md` states the facts about slang-rhi, Vulkan, and CUDA that this section builds on.
+No probe ran on D3D12, on Windows, or on macOS, apart from compiles with DXC on Linux. Section 3.3 of `docs/design/slang-rhi.md` states the facts about slang-rhi, Vulkan, and CUDA that this section builds on.
 
 Adam and layers, with a network of the sizes 1, 16, 16, and 1, the activation `tanh`, 321 parameters, a batch of 256 points of sin(3x), and the rate 0.01:
 
@@ -664,7 +664,10 @@ Adam and layers, with a network of the sizes 1, 16, 16, and 1, the activation `t
 - The final loss is noisy, because Adam at the rate 0.01 has spikes and the order of the additions varies from run to run. Over more than 300 runs of the mode `plain` and 300 of the mode `cooperative` of Section 13.12, none ended above 0.001, and one seed ended as high as 9.54e-4 (run).
 - Against a reference in `f64`, the kernel of Section 9.14 differed by at most 5.1e-8 after 1 step and 2.8e-7 after 20 (run). With an `epsilon` of 1e-40, which is subnormal, it gave NaN on the NVIDIA adapter, which flushes the value to 0 (run).
 - The gradient differed by at most 9e-6 from central differences at six of the parameters (run).
-- A layer whose derivative is written by hand with `[BackwardDerivative]`, which reads its weights from a global buffer and adds its gradients to a global `RWStructuredBuffer<uint>`, works on every backend and device type of the probes, and naga accepts its direct SPIR-V on Vulkan (run). The loop of the probes carried `seen` into its next round, which fails on the backend `wgpu` on D3D12 and on Metal (NKB-4). The shader of Section 13.12 reads the old value again instead, and no training run of the probes used that form.
+- A layer whose derivative is written by hand with `[BackwardDerivative]`, which reads its weights from a global buffer and adds its gradients to a global `RWStructuredBuffer<uint>`, works on every backend and device type of the probes, and naga accepts its direct SPIR-V on Vulkan (run). The loop of the probes carried `seen` into its next round, which fails on the backend `wgpu` on D3D12 and on Metal (NKB-4). The shader of Section 13.12 reads the old value again instead.
+- The program of Section 13.12, with that loop, lowered the mean loss from about 0.809 at the first step to between 1.5323e-5 and 1.5324e-5, the lowest of the last 10 of 500 steps, on both backends on the NVIDIA adapter and on lavapipe (run).
+- naga writes HLSL and MSL for the kernel of Adam and for the kernel of Section 13.12 with that loop, and DXC compiles the HLSL (run).
+- The start of the parameters decides whether 500 steps are enough. A plain Rust program without Slang trained the network from 100 seeds for each of four starts (run). With weights and biases uniform within `1 / sqrt(inputs)` of 0, the median of the lowest loss of the last 10 steps was 2.6e-5 and the maximum 1.14e-4. With three variants of the Glorot initialization, 12 to 18 of the 100 seeds ended above 0.001.
 - A derivative that Slang generates for one structure of all parameters gives the same loss. naga rejects its direct SPIR-V (NKB-2), so on wgpu it runs on the GLSL route only (run).
 
 The next table compares the two forms (run). The machine carried other work, with a load average of 19 to 55, so the times are rough upper bounds. A step was three submissions: the gradient, a copy of the gradient, and Adam.
@@ -3543,13 +3546,17 @@ The integration tests of `compute-kernel` run on every backend that Sections 13.
 
 SLO-88. The examples package MUST hold example 9 as the binary `fit-function`, which fits a small network to sin(3x) with `Adam` and fails when the loss does not fall far enough. It MUST offer the mode `plain`, which runs on both backends, and the mode `cooperative`, which multiplies with cooperative vectors where the device offers their training. Its `gpu` tests MUST run both modes and check the loss.
 
-The program takes one option, `--mode`, which is `plain` by default, and prints a usage text for a wrong argument as the other examples do. In the mode `cooperative` on a device without the feature, it fails with the error of `CooperativeMatrix::zeroed`. The binary is `examples/src/bin/fit-function/main.rs`. It builds with either backend feature and needs no window.
+The program takes one option besides `--help`, `--mode`, which is `plain` by default. For a wrong argument, it prints an error and exits with a failure. The fourth code step of M17 adds the mode `cooperative` with its shader and its test (Section 15.20 of the architecture design). In the mode `cooperative` on a device without the feature, the program fails with the error of `CooperativeMatrix::zeroed`.
 
-The network has the sizes 1, 16, 16, and 1 with `tanh` between its layers, which makes 321 parameters. The batch is the 256 points `x = i / 128 - 1`, the rate of Adam is 0.01, and the run takes 500 steps. The initial parameters come from a generator of the program with a fixed seed, so two runs start alike.
+The binary is `examples/src/bin/fit-function/main.rs`. It embeds its shader with `include_str!`, builds with either backend feature, runs on the default device, and needs no window. Its module `checks.rs` reads the arguments and checks the last losses, so tests without a device cover both.
 
-The program prints the mean loss every 100 steps, and exits with a failure when the lowest of the mean losses of the last 10 steps is above 0.001. The lowest of ten hides a spike of Adam in the last step.
+The network has the sizes 1, 16, 16, and 1 with `tanh` after each hidden layer, which makes 321 parameters. The batch is the 256 points `x = i / 128 - 1`, the rate of Adam is 0.01, and the run takes 500 steps.
 
-No run of the probes ended above the bound, although the final losses vary with the seed and with the order of the additions (Section 3.15).
+Each initial weight and bias is uniform within `1 / sqrt(inputs)` of 0, where `inputs` is the count of inputs of its layer. With this start, every tested seed ended below the bound, and with each tested variant of the Glorot initialization some did not (Section 3.15). The numbers come from a generator of the program with the seed 1, so two runs start alike.
+
+The program prints the mean loss of the first step and of every 100th step, and then the lowest of the mean losses of the last 10 steps. It exits with a failure when that lowest loss is above 0.001 or when one of the ten is not a number. The lowest of ten hides a spike of Adam in the last step.
+
+The last digits of the losses vary from run to run, because the order of the additions to a gradient does (Section 3.15). The program reads the losses back only in the steps that it prints or checks.
 
 A layer is a function of plain Slang with a derivative written by hand. It reads its weights from a global buffer and adds its gradients to another, which a function under `bwd_diff` can do without any support of `slango` beyond the setter of SLO-82. In the probes, this form loaded about 3 to 24 times faster than a derivative that Slang generates for a structure of all parameters, on a machine that carried other work, so the ratio is rough. naga accepts this form on Vulkan (Section 3.15), and the loop of `accumulate` below carries no result of an atomic operation into its next round, because of NKB-4 (Section 9.15). `slango` therefore has no library of layers.
 
@@ -3557,6 +3564,7 @@ The shader `examples/shaders/fit-function.slang` holds the mode `plain`:
 
 ```slang
 static const int H = 16;
+
 struct Vec<int N> : IDifferentiable { float v[N]; }
 struct Batch { uint count; };
 
@@ -3705,7 +3713,9 @@ The program sets the scale to 1, because the flow needs no other (Section 3.15),
 
 One cooperative layer shows the whole flow, and the first and the last layer are vectors, for which a matrix product gains nothing.
 
-The `ffi` tests check the usage text and the refusal of a wrong mode. The module `gpu/fit_function.rs` runs the built program in both modes, and the test of the mode `cooperative` takes its device through the helper of SLO-89.
+The test binary of the examples compiles `checks.rs` and tests the reading of the mode and the check of the losses at the bound, above it, and with a loss that is not a number. The `ffi` tests check the usage text and the refusal of a wrong mode and of an unknown argument.
+
+The module `gpu/fit_function.rs` runs the built program in both modes. Its test of the mode `plain` checks that the program succeeds and prints every loss, that the first loss is above 0.1, and that the lowest of the last ten is at most 0.001. The test of the mode `cooperative` takes its device through the helper of SLO-89.
 
 ### 13.13. Tests of Training and of `slang.neural`
 
@@ -3764,7 +3774,7 @@ An identifier is never reused.
 | SOA-14 | On a device of the backend `rhi` without `RayQuery`, the load of a kernel that uses a ray query reaches the check of Section 6.6 and fails with `ErrorKind::Unsupported`, unless Slang refuses its code first for a missing capability of the device session, which gives `ErrorKind::Compile`. Which of the two a device without the feature gives is not known, because both adapters of the development container and the adapters of CI offer it | Section 6.6 | A device without `RayQuery`, if one becomes available. The documentation of the load names both kinds until then |
 | SOA-16 | A box of a `Blas` with a coordinate that is not a number is valid use of Vulkan and of D3D12. A reviewer recalls that Vulkan treats a box whose `minX` is not a number as an inactive primitive, and no specification text was read for it. The check of SLO-48 therefore lets such a box pass and refuses only a `min` above its `max` | SLO-48 | A reading of the Vulkan specification and of the D3D12 ray tracing specification on inactive primitives, by the change that first needs it. A rule that such a box breaks valid use makes SLO-48 refuse it |
 | SOA-24 | naga accepts, through the GLSL route, the derivative kernels that a user writes beyond the cases of Section 3.14 | Section 6.8 | Not confirmable in general. A rejected kernel gives `UnsupportedShader` with the text of naga |
-| SOA-31 | The kernel of Adam, the setter `gradient`, and the layers of example 9 run on WARP through D3D12, on WARP through wgpu, and on hosted Metal. The probes ran on Linux only | Sections 9.14, 9.15, and 13.12 | The tests of Sections 13.12 and 13.13 in CI, by the first two code steps of M17 |
+| SOA-31 | The kernel of Adam, the setter `gradient`, and the layers of example 9 run on WARP through D3D12, on WARP through wgpu, and on hosted Metal. The probes and the example ran on Linux only, where naga writes HLSL and MSL for both kernels and DXC compiles the HLSL (Section 3.15) | Sections 9.14, 9.15, and 13.12 | The tests of Sections 13.12 and 13.13 in CI, by the first two code steps of M17 |
 | SOA-33 | The load order of SLO-86, the embedded text first and the user's module second in one session, works through `slang-rhi` on Windows as on Linux, with a clone whose files keep LF line endings | SLO-85 and SLO-86 | The build with the feature `neural` in the CI job `vendored` on Windows, by the fifth code step of M17. D3D12 refuses the option, so only the CPU device shows it there |
 
 SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-19, SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, SOA-26, SOA-27, SOA-28, SOA-29, SOA-30, and SOA-32 are retired. Section 3.15 confirms SOA-28, SOA-29, SOA-30, and SOA-32. Section 3.14 confirms SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, and SOA-26. It corrects SOA-27, because the kind of a parent alone does not tell a member of an `extension` from a function of an included file, and Section 7.10 states the rule. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure, and a run on CUDA refuted SOA-19 (Section 3.13). Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
