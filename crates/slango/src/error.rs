@@ -69,6 +69,17 @@ impl Error {
         self
     }
 
+    /// Reports the failure as one of `operation`, in which `context` failed,
+    /// with the kind, the detail, and the source that it has.
+    pub(crate) fn during(mut self, operation: &'static str, context: String) -> Self {
+        self.operation = operation;
+        self.detail = Some(match self.detail {
+            Some(detail) => format!("{context}: {detail}"),
+            None => context,
+        });
+        self
+    }
+
     pub(crate) fn detail(&self) -> Option<&str> {
         self.detail.as_deref()
     }
@@ -131,7 +142,8 @@ impl StdError for SourceText {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {
-    /// Slang failed to compile or link a module. The source error is the
+    /// Slang failed to compile or link a module, or the kernel that this
+    /// crate generates to call a function. The source error is the
     /// error of `slang-compiler`, with the messages that Slang printed. Fix
     /// the shader.
     ///
@@ -153,7 +165,8 @@ pub enum ErrorKind {
     /// error is the error of wgpu, or of slang-rhi with the feature `rhi`.
     DeviceRequest,
     /// naga, the shader translator inside wgpu, or the backend of wgpu
-    /// rejected the SPIR-V of a kernel or of the entry points of a render
+    /// rejected the SPIR-V of a kernel, of the kernel that this crate
+    /// generates to call a function, or of the entry points of a render
     /// pipeline, the compiled form of the shader, or rejected the two entry
     /// points of a render pipeline together, such as when their varyings do
     /// not match. The source error carries the rejecting text, which names
@@ -184,7 +197,8 @@ pub enum ErrorKind {
     MissingFeature,
     /// An argument was invalid, such as an unknown kernel, entry point, or
     /// function name, a wrong option of a render pipeline, an argument that does not
-    /// fit the parameters of a call or a draw, a vertex buffer, index
+    /// fit the parameters of a call or a draw, a tensor whose shape does not
+    /// fit its data or its parameter, a vertex buffer, index
     /// buffer, target, or count that does not fit a draw, a file that cannot
     /// be read as text, a buffer or texture of a size that the device does
     /// not allow, a texture that cannot be read, or a wgpu texture view that
@@ -219,7 +233,9 @@ pub enum ErrorKind {
     /// With the feature `wgpu`,
     /// [`Module::function`](crate::Module::function) returns this kind for a
     /// module that the macro `shader!` of the crate `slango-macros` compiled,
-    /// which holds no Slang source.
+    /// which holds no Slang source. With either feature,
+    /// [`FunctionCall::run`](crate::FunctionCall::run) returns it for a
+    /// function that uses an acceleration structure.
     Unsupported,
 }
 
@@ -283,6 +299,19 @@ mod tests {
             .source()
             .and_then(|source| source.downcast_ref::<slang_compiler::Error>());
         assert_eq!(source.map(ToString::to_string), Some(cause_text));
+    }
+
+    #[test]
+    fn during_keeps_the_kind_the_detail_and_the_source() {
+        let error = Error::new(ErrorKind::Backend, "load a Slang module")
+            .with_source(io::Error::other("the device is lost"));
+        let plain = error.during("call a function", "no kernel".to_owned());
+        assert_eq!(plain.to_string(), "cannot call a function: no kernel");
+        assert_eq!(plain.kind(), ErrorKind::Backend);
+        let source = plain.source().map(ToString::to_string);
+        assert_eq!(source.as_deref(), Some("the device is lost"));
+        let detailed = plain.during("draw", "no pipeline".to_owned());
+        assert_eq!(detailed.to_string(), "cannot draw: no pipeline: no kernel");
     }
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}

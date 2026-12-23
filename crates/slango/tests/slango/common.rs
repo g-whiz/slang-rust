@@ -221,7 +221,7 @@ pub(crate) fn instance() -> wgpu::Instance {
 }
 
 #[cfg(feature = "wgpu")]
-pub(crate) fn assert_immediates_follow_the_adapter(device: &Device) {
+pub(crate) fn assert_limits_follow_the_adapter(device: &Device) {
     let wgpu_device = slango::wgpu::device(device).expect("the wgpu device of a device");
     let info = wgpu_device.adapter_info();
     let adapter = pollster::block_on(instance().enumerate_adapters(wgpu::Backends::PRIMARY))
@@ -233,12 +233,19 @@ pub(crate) fn assert_immediates_follow_the_adapter(device: &Device) {
         wgpu_device.features().contains(wgpu::Features::IMMEDIATES),
         offered
     );
-    let expected_size = if offered {
-        adapter.limits().max_immediate_size
-    } else {
-        0
+    let limits = adapter.limits();
+    let expected = wgpu::Limits {
+        max_immediate_size: if offered {
+            limits.max_immediate_size
+        } else {
+            0
+        },
+        max_storage_buffers_per_shader_stage: limits.max_storage_buffers_per_shader_stage,
+        max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
+        max_buffer_size: limits.max_buffer_size,
+        ..wgpu::Limits::default()
     };
-    assert_eq!(wgpu_device.limits().max_immediate_size, expected_size);
+    assert_eq!(wgpu_device.limits(), expected);
 }
 
 #[cfg(feature = "wgpu")]

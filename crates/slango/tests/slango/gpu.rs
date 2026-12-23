@@ -2,7 +2,7 @@ use slango::{AdapterSelection, Device, DeviceOptions, ErrorKind};
 
 use crate::common::device_on;
 #[cfg(feature = "wgpu")]
-use crate::common::{assert_immediates_follow_the_adapter, instance};
+use crate::common::{assert_limits_follow_the_adapter, instance};
 
 mod buffer;
 mod call;
@@ -12,6 +12,7 @@ mod cpu;
 #[cfg(feature = "cuda")]
 #[cfg(test)]
 mod cuda;
+#[cfg(test)]
 mod function;
 mod load;
 mod precompiled;
@@ -39,8 +40,8 @@ fn default_device_reports_its_adapter() {
 
 #[cfg(feature = "wgpu")]
 #[test]
-fn default_device_has_immediates_when_its_adapter_offers_them() {
-    assert_immediates_follow_the_adapter(&device_on(AdapterSelection::Default));
+fn default_device_has_the_immediates_and_the_buffer_limits_of_its_adapter() {
+    assert_limits_follow_the_adapter(&device_on(AdapterSelection::Default));
 }
 
 #[cfg(all(feature = "wgpu", not(target_os = "macos")))]
@@ -51,7 +52,7 @@ fn software_selection_creates_a_device_on_a_software_adapter() {
         .expect("the wgpu device of a device")
         .adapter_info();
     assert_eq!(info.device_type, wgpu::DeviceType::Cpu);
-    assert_immediates_follow_the_adapter(&device);
+    assert_limits_follow_the_adapter(&device);
 }
 
 #[cfg(feature = "wgpu")]

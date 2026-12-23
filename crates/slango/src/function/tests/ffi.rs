@@ -28,7 +28,7 @@ fn signature(source: &str, name: &str) -> Result<Signature> {
 
 const FLOAT: ValueType = ValueType::Scalar(Scalar::Float32);
 
-fn array(length: u64, element: ValueType) -> ValueType {
+fn array(length: usize, element: ValueType) -> ValueType {
     ValueType::Array {
         length,
         element: Box::new(element),
@@ -116,19 +116,23 @@ fn a_signature_holds_the_name_the_direction_and_the_type_of_each_parameter() {
                 rows: 2,
                 columns: 3,
             }),
+            globals: Vec::new(),
         }
     );
 }
 
 #[test]
-fn a_function_without_a_result_or_parameters_has_neither() {
-    let found = signature("void nothing() {}", "nothing").expect("the function is supported");
+fn a_function_without_a_result_or_parameters_has_only_the_globals_of_its_module() {
+    let source =
+        "StructuredBuffer<float> table;\ncbuffer settings { float scale; }\nvoid nothing() {}";
+    let found = signature(source, "nothing").expect("the function is supported");
     assert_eq!(
         found,
         Signature {
             name: "nothing".to_owned(),
             parameters: Vec::new(),
             result: None,
+            globals: vec!["table".to_owned(), "settings".to_owned()],
         }
     );
 }
@@ -162,6 +166,8 @@ fn a_parameter_or_a_result_of_another_type_is_unsupported() {
         ("void f(SamplerState x) {}", "SamplerState"),
         ("void f(StructuredBuffer<float> x) {}", "StructuredBuffer"),
         ("bool f() { return true; }", "bool"),
+        ("void f(out bool x) { x = true; }", "bool"),
+        ("void f(inout bool x) {}", "bool"),
         ("struct S { float a; }; S f() { return {}; }", "S"),
     ] {
         let error = signature(source, "f").expect_err("the type is not supported");
