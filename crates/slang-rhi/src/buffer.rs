@@ -21,7 +21,10 @@ bitflags::bitflags! {
     /// buffer that
     /// [`CommandEncoder::upload_buffer`](crate::CommandEncoder::upload_buffer)
     /// writes needs [`BufferUsage::COPY_DESTINATION`], and a buffer that a build of an acceleration structure reads needs
-    /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`]. Initial data needs
+    /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`].
+    /// [`CommandEncoder::convert_cooperative_vector_matrices`](crate::CommandEncoder::convert_cooperative_vector_matrices)
+    /// reads a buffer with [`BufferUsage::SHADER_RESOURCE`] and writes one
+    /// with [`BufferUsage::UNORDERED_ACCESS`]. Initial data needs
     /// no use of its own. A buffer in
     /// [`MemoryType::Upload`] or [`MemoryType::ReadBack`] memory cannot have
     /// [`BufferUsage::UNORDERED_ACCESS`].

@@ -476,6 +476,12 @@ impl Device {
     /// Creates a compute pipeline from `program`, which compiles the code of
     /// its compute kernel for the device.
     ///
+    /// On a Vulkan device, a program whose shader multiplies cooperative vectors
+    /// with a combination of component types that
+    /// [`Device::cooperative_vector_properties`] does not list is not valid
+    /// use of Vulkan. This method does not check it, and the driver can end the
+    /// process.
+    ///
     /// # Examples
     ///
     /// This example reports the messages of Slang when the code of a program

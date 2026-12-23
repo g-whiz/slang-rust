@@ -57,8 +57,9 @@ pub struct Queue {
 /// render passes, into a command buffer.
 ///
 /// Get one from [`Queue::encoder`], record with
-/// [`CommandEncoder::compute_pass`], [`CommandEncoder::render_pass`], and
-/// [`CommandEncoder::upload_buffer`], and end the recording with
+/// [`CommandEncoder::compute_pass`], [`CommandEncoder::render_pass`],
+/// [`CommandEncoder::upload_buffer`], and
+/// [`CommandEncoder::convert_cooperative_vector_matrices`], and end the recording with
 /// [`CommandEncoder::finish`]. An encoder holds its [`Device`], so the device
 /// lives at least as long as the encoder.
 ///

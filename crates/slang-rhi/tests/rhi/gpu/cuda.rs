@@ -23,7 +23,7 @@ use crate::common::{
     assert_empty_dispatches_run_nothing, compiled, cuda_device, float_buffer, link_entry,
     pipeline_entry, read, run, set_buffer, set_floats,
 };
-use crate::gpu::upload;
+use crate::gpu::{cooperative_vector, upload};
 
 /// A kernel that scales each value by a field of a constant buffer and adds
 /// a `uniform` parameter of its entry point.
@@ -78,6 +78,17 @@ fn a_kernel_with_a_constant_buffer_and_an_entry_point_uniform_runs_on_cuda() {
         set_floats(&mut root.entry_point(0)?, "bias", &[0.5])
     });
     assert_eq!(read(&device, &values), [2.5, 4.5, 6.5, 8.5]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_cuda_device_refuses_every_call_of_cooperative_vectors() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::a_cuda_device_refuses_every_call_of_cooperative_vectors")
+    else {
+        return;
+    };
+    cooperative_vector::check_refusals(&device);
     assert_eq!(messages.errors(), []);
 }
 
