@@ -342,13 +342,16 @@ fn counting(device: &Device, shape: &[usize]) -> slango::Result<Tensor<f32>> {
     Tensor::from_slice(device, shape, &data)
 }
 
-#[test]
-fn the_leading_dimensions_of_two_tensors_broadcast() -> slango::Result<()> {
-    let device = device_on(AdapterSelection::Default);
-    let module = load(&device, PAIRS);
+/// Checks on `device` the shape and the elements of the result for tensors
+/// whose leading dimensions differ in size, in number, and in their mapping
+/// to the call, and that sizes that do not fit are refused.
+pub(super) fn assert_the_leading_dimensions_of_two_tensors_broadcast(
+    device: &Device,
+) -> slango::Result<()> {
+    let module = load(device, PAIRS);
     let add = module.function("add")?;
     let evaluate = |a: &[usize], b: &[usize], maps: &[(&'static str, &[usize])]| {
-        let [a, b] = [counting(&device, a)?, counting(&device, b)?];
+        let [a, b] = [counting(device, a)?, counting(device, b)?];
         let mut call = add.call();
         call.tensor("a", &a).tensor("b", &b);
         for (name, dims) in maps {
@@ -390,6 +393,19 @@ fn the_leading_dimensions_of_two_tensors_broadcast() -> slango::Result<()> {
                 101.0, 102.0, 103.0, 104.0, 201.0, 202.0, 203.0, 204.0, 301.0, 302.0, 303.0, 304.0,
             ],
         ),
+        (
+            evaluate(&[2], &[3], &[("a", &[0]), ("b", &[1])]),
+            &[2, 3],
+            &[101.0, 201.0, 301.0, 102.0, 202.0, 302.0],
+        ),
+        (
+            evaluate(&[2, 1, 4], &[3, 1], &[]),
+            &[2, 3, 4],
+            &[
+                101.0, 102.0, 103.0, 104.0, 201.0, 202.0, 203.0, 204.0, 301.0, 302.0, 303.0, 304.0,
+                105.0, 106.0, 107.0, 108.0, 205.0, 206.0, 207.0, 208.0, 305.0, 306.0, 307.0, 308.0,
+            ],
+        ),
     ] {
         let (found, values) = outcome?;
         assert_eq!(found, shape);
@@ -399,17 +415,17 @@ fn the_leading_dimensions_of_two_tensors_broadcast() -> slango::Result<()> {
     assert_invalid(&error, "has the size 3 in the tensor for the parameter `a`");
 
     let scale = module.function("scale")?;
-    let a = counting(&device, &[5])?;
+    let a = counting(device, &[5])?;
     for (b, expected) in [
         (
-            counting(&device, &[5, 3])?,
+            counting(device, &[5, 3])?,
             [
                 1.0_f32, 2.0, 3.0, 8.0, 10.0, 12.0, 21.0, 24.0, 27.0, 40.0, 44.0, 48.0, 65.0, 70.0,
                 75.0,
             ],
         ),
         (
-            counting(&device, &[3])?,
+            counting(device, &[3])?,
             [
                 1.0, 2.0, 3.0, 2.0, 4.0, 6.0, 3.0, 6.0, 9.0, 4.0, 8.0, 12.0, 5.0, 10.0, 15.0,
             ],
@@ -423,7 +439,7 @@ fn the_leading_dimensions_of_two_tensors_broadcast() -> slango::Result<()> {
         assert_eq!(scaled.shape(), [5, 3]);
         assert_eq!(scaled.read()?, expected);
     }
-    let b = counting(&device, &[5, 4])?;
+    let b = counting(device, &[5, 4])?;
     let error = scale
         .call()
         .tensor("a", &a)
@@ -432,6 +448,11 @@ fn the_leading_dimensions_of_two_tensors_broadcast() -> slango::Result<()> {
         .expect_err("the last dimension is no `float3`");
     assert_invalid(&error, "takes a tensor whose last dimensions are [3]");
     Ok(())
+}
+
+#[test]
+fn the_leading_dimensions_of_two_tensors_broadcast() -> slango::Result<()> {
+    assert_the_leading_dimensions_of_two_tensors_broadcast(&device_on(AdapterSelection::Default))
 }
 
 fn assert_invalid(error: &slango::Error, text: &str) {
@@ -555,6 +576,12 @@ pub(super) fn assert_writes_change_only_the_elements_of_a_view(
     assert_eq!(before.read()?, [-9, -9, -9]);
     assert_eq!(between.read()?, [-1, -2, -3]);
     assert_eq!(after.read()?, [-4, -4, -4]);
+
+    let large = Tensor::<u32>::zeroed(device, &[600_001])?;
+    large.slice(0, 1..600_000)?.fill(8)?;
+    let filled = large.read()?;
+    assert_eq!([filled[0], filled[600_000]], [0, 0]);
+    assert!(filled[1..600_000].iter().all(|&element| element == 8));
     Ok(())
 }
 
@@ -688,6 +715,17 @@ fn a_later_use_of_a_setter_replaces_the_earlier_argument() -> slango::Result<()>
         .run()?;
     assert_eq!(result.read()?, [700.0]);
     assert_eq!(unused.read()?, [0.0]);
+
+    let x = Tensor::from_slice(&device, &[2], &[1.0_f32, 10.0])?;
+    let mapped = weigh
+        .call()
+        .map("x", &[1])
+        .tensor("x", &x)
+        .tensor("v", &second)
+        .map("x", &[0])
+        .evaluate::<f32>()?;
+    assert_eq!(mapped.shape(), [2]);
+    assert_eq!(mapped.read()?, [7.0, 70.0]);
     Ok(())
 }
 
@@ -762,6 +800,43 @@ fn a_wrong_argument_is_reported_before_a_result_that_no_tensor_can_hold() -> sla
         .expect_err("the value has another type");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert!(error.to_string().contains("the parameter `x`"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn a_call_whose_results_no_tensor_can_hold_is_refused() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let module = load(&device, "float3 thrice(float x) { return x; }");
+    let x = Tensor::<f32>::zeroed(&device, &[])?.broadcast_to(&[1 << 31])?;
+    let error = module
+        .function("thrice")?
+        .call()
+        .tensor("x", &x)
+        .evaluate::<f32>()
+        .expect_err("the result has three elements for each run");
+    assert_invalid(&error, "has more than 4294967295 elements");
+    Ok(())
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_write_to_a_lost_device_fails() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let tensor = Tensor::from_slice(&device, &[2], &[1.0_f32, 2.0])?;
+    slango::wgpu::device(&device)
+        .expect("the wgpu device of a device")
+        .destroy();
+    for (outcome, operation) in [
+        (tensor.write(&[3.0, 4.0]), "write"),
+        (tensor.fill(0.0), "fill"),
+    ] {
+        let error = outcome.expect_err("the device is lost");
+        assert_eq!(error.kind(), ErrorKind::Backend);
+        assert_eq!(
+            error.to_string(),
+            format!("cannot {operation} a tensor: the wgpu device is lost")
+        );
+    }
     Ok(())
 }
 

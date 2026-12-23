@@ -1,18 +1,20 @@
 use std::fmt;
-use std::iter;
 use std::marker::PhantomData;
 use std::ops::Range;
 
 use crate::Device;
 use crate::buffer::Buffer;
 use crate::error::Result;
-use crate::marshal::TensorElement;
+use crate::marshal::{TensorElement, bytes_of};
 
 mod strided;
 
 pub(crate) use strided::Strided;
 
 const FILL: &str = "fill a tensor";
+/// The number of bytes that [`Tensor::fill`] prepares on the host, which it
+/// writes again and again over a larger tensor.
+const FILL_BLOCK: usize = 1024 * 1024;
 
 /// A multidimensional array of numbers in a [`Buffer`] on the GPU of a
 /// [`Device`], which a call of a [`Function`](crate::Function) reads and
@@ -173,8 +175,10 @@ impl<T: TensorElement> Tensor<T> {
     }
 
     /// Returns a view that keeps the indexes `range` of the dimension `dim`,
-    /// where the first dimension is 0. The view has the rank of the tensor,
-    /// and its size in that dimension is the length of the range.
+    /// where the first dimension is 0.
+    ///
+    /// The view has the rank of the tensor, and its size in that dimension is
+    /// the length of the range.
     ///
     /// # Examples
     ///
@@ -314,7 +318,8 @@ impl<T: TensorElement> Tensor<T> {
     /// run submitted before.
     ///
     /// The call blocks the thread until the GPU has finished the work. It
-    /// copies the whole buffer and then picks the elements of the tensor. The
+    /// copies the part of the buffer from the first to the last element of the
+    /// tensor, and then picks the elements when others lie between them. The
     /// vector has as many elements as the shape, so the read of a view from
     /// [`Tensor::broadcast_to`] repeats elements.
     ///
@@ -328,10 +333,17 @@ impl<T: TensorElement> Tensor<T> {
     ///
     /// [`Error`]: crate::Error
     pub fn read(&self) -> Result<Vec<T>> {
-        let elements = self.buffer.read()?;
+        let span = self.strided.span();
+        let first = span.start;
+        let elements = self.buffer.read_range(span)?;
         let runs = self.strided.runs();
-        let mut picked = Vec::with_capacity(self.strided.count());
+        let count = self.strided.count();
+        if runs.len == count {
+            return Ok(elements);
+        }
+        let mut picked = Vec::with_capacity(count);
         for start in runs.starts() {
+            let start = start - first;
             picked.extend_from_slice(&elements[start..start + runs.len]);
         }
         Ok(picked)
@@ -404,24 +416,18 @@ impl<T: TensorElement> Tensor<T> {
     /// [`ErrorKind::Backend`]: crate::ErrorKind::Backend
     pub fn fill(&self, value: T) -> Result<()> {
         let runs = self.strided.distinct_runs();
-        let bytes = bytes_of(&[value]).repeat(runs.len);
-        self.buffer
-            .write(FILL, runs.starts().zip(iter::repeat(&*bytes)))
+        let most = runs.len.min(FILL_BLOCK / T::STRIDE);
+        let block = bytes_of(&[value]).repeat(most);
+        let pieces = runs
+            .pieces(most)
+            .map(|piece| (piece.start, &block[..piece.len() * T::STRIDE]));
+        self.buffer.write(FILL, pieces)
     }
 
     /// Returns where the elements of the tensor lie in its buffer.
     pub(crate) fn strided(&self) -> &Strided {
         &self.strided
     }
-}
-
-/// Returns the bytes of `elements` as a buffer stores them.
-fn bytes_of<T: TensorElement>(elements: &[T]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(size_of_val(elements));
-    for element in elements {
-        element.write_bytes(&mut bytes);
-    }
-    bytes
 }
 
 impl<T> Tensor<T> {
@@ -436,8 +442,9 @@ impl<T> Tensor<T> {
     }
 
     /// Returns, for each dimension, how many elements of the buffer lie
-    /// between two elements of the tensor that are neighbours along it. The
-    /// stride is 0 along a dimension that repeats the elements.
+    /// between two elements of the tensor that are neighbours along it.
+    ///
+    /// The stride is 0 along a dimension that repeats the elements.
     ///
     /// # Examples
     ///
@@ -471,7 +478,9 @@ impl<T> Tensor<T> {
     }
 
     /// Returns the buffer that holds the elements, which a [`Call`] of a
-    /// kernel can bind. It holds elements outside a view as well.
+    /// kernel can bind.
+    ///
+    /// It holds elements outside a view as well.
     ///
     /// # Examples
     ///

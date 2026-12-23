@@ -57,7 +57,8 @@ impl Strided {
     pub(crate) fn slice(&self, dim: usize, range: Range<usize>) -> Result<Self> {
         let (Some(&size), Some(&stride)) = (self.shape.get(dim), self.strides.get(dim)) else {
             return Err(self.invalid(&format!(
-                "has no dimension {dim}, because the first one is 0"
+                "has {} dimensions, counted from 0, and none at the position {dim}",
+                self.shape.len()
             )));
         };
         if range.start >= range.end || range.end > size {
@@ -178,6 +179,16 @@ impl Strided {
         self.dimensions().any(|(_, stride)| stride == 0)
     }
 
+    /// Returns the part of the buffer from the first to the last element.
+    pub(super) fn span(&self) -> Range<usize> {
+        let start = position(self.offset);
+        let last: usize = self
+            .dimensions()
+            .map(|(size, stride)| (size - 1) * position(stride))
+            .sum();
+        start..start + last + 1
+    }
+
     /// Returns the runs of the elements in row-major order of the shape.
     pub(super) fn runs(&self) -> Runs {
         Runs::of(self.dimensions().collect(), self.offset)
@@ -255,12 +266,27 @@ impl Runs {
             start
         })
     }
+
+    /// Returns the positions in the buffer of the elements of each run, cut
+    /// into pieces of at most `most` elements.
+    pub(super) fn pieces(&self, most: usize) -> impl Iterator<Item = Range<usize>> {
+        self.starts().flat_map(move |start| {
+            let end = start + self.len;
+            (start..end)
+                .step_by(most)
+                .map(move |piece| piece..end.min(piece + most))
+        })
+    }
 }
 
-/// Returns `count` elements as an index on the host, whose `usize` holds every
-/// `u32`, because the crate supports 64-bit targets only.
+/// Returns `count` elements as an index on the host.
+#[expect(
+    clippy::expect_used,
+    reason = "slango builds for 64-bit targets only, where every u32 fits in a usize"
+)]
 fn position(count: u32) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
+    usize::try_from(count)
+        .expect("internal error: a u32 fits in a usize on the 64-bit targets of slango")
 }
 
 fn invalid(operation: &'static str, detail: String) -> Error {

@@ -1,8 +1,9 @@
 use std::sync::mpsc;
 
 use super::device::{Device, scoped};
+use crate::buffer::byte_count;
 use crate::error::{Error, ErrorKind, Result};
-use crate::marshal::VertexElement;
+use crate::marshal::{VertexElement, bytes_of};
 
 const CREATE: &str = "create a buffer";
 const READ: &str = "read a buffer";
@@ -62,30 +63,44 @@ impl Buffer {
         Ok(Self { inner })
     }
 
-    /// Copies the bytes of the buffer back from the GPU.
-    pub(crate) fn read_bytes(&self, device: &Device) -> Result<Vec<u8>> {
-        let size = self.inner.size();
+    /// Copies `size` bytes at `offset` of the buffer back from the GPU, with
+    /// the padding that [`Buffer::from_elements`] adds when the size is not a
+    /// multiple of the alignment of a copy.
+    pub(crate) fn read_bytes(&self, device: &Device, offset: u64, size: u64) -> Result<Vec<u8>> {
+        let size = size.next_multiple_of(::wgpu::COPY_BUFFER_ALIGNMENT);
         read_back(device, READ, size, |encoder, staging| {
-            encoder.copy_buffer_to_buffer(&self.inner, 0, staging, 0, size);
+            encoder.copy_buffer_to_buffer(&self.inner, offset, staging, 0, size);
         })
     }
 
     /// Replaces the bytes at the offset of each run by those of the run, in
     /// the order of the queue.
+    ///
+    /// An error scope of wgpu does not see the loss of the device, which the
+    /// missing view of the staging memory shows.
     pub(crate) fn write<'b>(
         &self,
         device: &Device,
         operation: &'static str,
         runs: impl Iterator<Item = (u64, &'b [u8])>,
     ) -> Result<()> {
-        let ((), error) = scoped(device.wgpu_device(), || {
+        let (written, error) = scoped(device.wgpu_device(), || {
             for (offset, bytes) in runs {
-                device.wgpu_queue().write_buffer(&self.inner, offset, bytes);
+                let Some(size) = ::wgpu::BufferSize::new(byte_count(bytes.len())) else {
+                    continue;
+                };
+                device
+                    .wgpu_queue()
+                    .write_buffer_with(&self.inner, offset, size)?
+                    .copy_from_slice(bytes);
             }
+            Some(())
         });
-        match error {
-            Some(error) => Err(Error::new(ErrorKind::Backend, operation).with_source(error)),
-            None => Ok(()),
+        match (error, written) {
+            (Some(error), _) => Err(Error::new(ErrorKind::Backend, operation).with_source(error)),
+            (None, None) => Err(Error::new(ErrorKind::Backend, operation)
+                .with_detail("the wgpu device is lost".to_owned())),
+            (None, Some(())) => Ok(()),
         }
     }
 
@@ -164,13 +179,9 @@ const UPLOAD_CHUNK: usize = 64 * 1024;
 /// [`UPLOAD_CHUNK`] bytes at a time, so that an upload holds no second copy
 /// of all its elements on the host.
 fn write_elements<T: VertexElement>(elements: &[T], mut out: ::wgpu::WriteOnly<'_, [u8]>) {
-    let mut chunk = Vec::with_capacity(UPLOAD_CHUNK);
     let mut offset = 0;
     for group in elements.chunks((UPLOAD_CHUNK / T::STRIDE).max(1)) {
-        chunk.clear();
-        for element in group {
-            element.write_bytes(&mut chunk);
-        }
+        let chunk = bytes_of(group);
         let end = offset + chunk.len();
         out.slice(offset..end).copy_from_slice(&chunk);
         offset = end;

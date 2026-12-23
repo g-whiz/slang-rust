@@ -1,5 +1,6 @@
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::rc::Rc;
 
 use crate::Device;
@@ -156,20 +157,30 @@ impl<T: VertexElement> Buffer<T> {
     /// reports an error while it waits for the work of the device or copies
     /// the buffer for reading.
     pub fn read(&self) -> Result<Vec<T>> {
-        if self.len == 0 {
+        self.read_range(0..self.len)
+    }
+
+    /// Copies the elements at the positions `range`, which lie in the buffer,
+    /// back as [`Buffer::read`] does.
+    pub(crate) fn read_range(&self, range: Range<usize>) -> Result<Vec<T>> {
+        if range.is_empty() {
             return Ok(Vec::new());
         }
-        let bytes = self.inner.read_bytes(self.device.backend())?;
+        let bytes = self.inner.read_bytes(
+            self.device.backend(),
+            byte_count(range.start * T::STRIDE),
+            byte_count(range.len() * T::STRIDE),
+        )?;
         let elements = bytes
             .chunks_exact(T::STRIDE)
             .map(T::read_bytes)
             .collect::<Option<Vec<T>>>()
-            .filter(|elements| elements.len() == self.len);
+            .filter(|elements| elements.len() == range.len());
         elements.ok_or_else(|| {
             Error::new(ErrorKind::Backend, READ).with_detail(format!(
                 "the backend read {} bytes, which are not {} elements of {} bytes",
                 bytes.len(),
-                self.len,
+                range.len(),
                 T::STRIDE
             ))
         })
@@ -186,10 +197,7 @@ impl<T: VertexElement> Buffer<T> {
         operation: &'static str,
         runs: impl Iterator<Item = (usize, &'b [u8])>,
     ) -> Result<()> {
-        let runs = runs.map(|(start, bytes)| {
-            let offset = u64::try_from(start * T::STRIDE).unwrap_or(u64::MAX);
-            (offset, bytes)
-        });
+        let runs = runs.map(|(start, bytes)| (byte_count(start * T::STRIDE), bytes));
         self.inner.write(self.device.backend(), operation, runs)
     }
 
@@ -256,6 +264,17 @@ impl<T> fmt::Debug for Buffer<T> {
             .field("len", &self.len)
             .finish_non_exhaustive()
     }
+}
+
+/// Returns a number of bytes on the host as the type of the graphics
+/// libraries.
+#[expect(
+    clippy::expect_used,
+    reason = "slango builds for 64-bit targets only, where every usize fits in a u64"
+)]
+pub(crate) fn byte_count(bytes: usize) -> u64 {
+    u64::try_from(bytes)
+        .expect("internal error: a usize fits in a u64 on the 64-bit targets of slango")
 }
 
 /// Returns the size in bytes of `len` elements of `stride` bytes, and fails

@@ -317,6 +317,22 @@ fn an_argument_of_another_type_shape_or_device_is_refused() {
 }
 
 #[test]
+fn a_wrong_type_is_reported_before_a_wrong_shape_of_an_earlier_parameter() {
+    let mut arguments = replaced(tensor("a", floats(&[5, 4], 1)));
+    arguments[3] = tensor(
+        "d",
+        View {
+            bound: bound(Scalar::Int32, 3, 4),
+            ..floats(&[3], 4)
+        },
+    );
+    assert_refused(
+        &checked(&arguments, None).expect_err("both tensors are wrong"),
+        "the parameter `d` of the function `f` has the Slang type `float3`, and the tensor has elements of the Rust type `i32`",
+    );
+}
+
+#[test]
 fn a_function_that_returns_void_has_no_result() {
     let void = Signature {
         result: None,

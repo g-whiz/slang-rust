@@ -372,8 +372,13 @@ impl<'a> FunctionCall<'a> {
     /// assert_eq!(sums.read()?, [11.0, 12.0, 13.0, 24.0, 25.0, 26.0]);
     ///
     /// let mul = module.function("mul")?;
-    /// let products =
-    ///     mul.call().tensor("x", &rows).map("x", &[0]).tensor("y", &columns).evaluate::<f32>()?;
+    /// let products = mul
+    ///     .call()
+    ///     .tensor("x", &rows)
+    ///     .map("x", &[0])
+    ///     .tensor("y", &columns)
+    ///     .map("y", &[1])
+    ///     .evaluate::<f32>()?;
     /// assert_eq!(products.shape(), [2, 3]);
     /// assert_eq!(products.read()?, [10.0, 20.0, 30.0, 20.0, 40.0, 60.0]);
     /// # Ok::<(), slango::Error>(())
