@@ -78,6 +78,12 @@
 //! lint `clippy::partial_pub_fields` therefore puts an `#[expect]` of that
 //! lint, with a reason, on the module that calls the macro.
 //!
+//! In a file whose kernels all have a parameter of an acceleration structure,
+//! the geometry that rays are traced through, each kernel is a method, so
+//! `Shader` has no public field. When such a file also has no structured
+//! buffer of a structure, leave the `#[expect]` out, because the compiler
+//! reports it as unfulfilled.
+//!
 //! A generated `new` with more than seven arguments carries an `#[expect]`
 //! of `clippy::too_many_arguments`. A crate that raises the Clippy setting
 //! `too-many-arguments-threshold` to that number of arguments or more gets
@@ -120,6 +126,16 @@
 //!   program runs, and fails with the error kind `Compile` of `slango` where
 //!   that file does not exist. A module that `import` names is embedded and
 //!   has no such limit.
+//! - The method, the kernel struct, and the arguments struct of a kernel that
+//!   uses an acceleration structure exist only with the feature `rhi` of
+//!   `slango`. With the feature `wgpu`, a program that names one of them
+//!   fails to compile with an error such as `E0432` or `E0599`, whose text
+//!   does not name the feature.
+//! - On a CUDA device, a file does not load when one of its kernels directly
+//!   calls `TraceRayInline`, the Slang method that traces a ray inside a
+//!   kernel, because Slang refuses the call for that target. `Shader::load`
+//!   then fails with the error kind `Compile` of `slango`, also for the other
+//!   kernels of the file.
 //! - On a CUDA device, a structure in a structured buffer can have another
 //!   layout than its generated struct, because the device aligns some vectors
 //!   more strictly. A buffer of such a struct then fails to bind with the
@@ -222,11 +238,16 @@
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
+//! A Slang file with a kernel that has a parameter of an acceleration
+//! structure, which the published release `0.2.0-alpha.1` of this crate
+//! refused, now compiles. Each such kernel is a method of `Shader`, as the
+//! documentation of [`shader!`] describes, and every other kernel stays a
+//! field.
+//!
 //! A Slang file with a ray generation entry point, a function marked
-//! `[shader("raygeneration")]`, can fail to compile although the published
-//! release `0.2.0-alpha.1` of this crate accepted it. The macro reports an
-//! error when `slango` does not support one of the ray tracing entry points
-//! of the file, for one of these reasons:
+//! `[shader("raygeneration")]`, can fail to compile although that release
+//! accepted it. The macro reports an error when `slango` does not support one
+//! of the ray tracing entry points of the file, for one of these reasons:
 //!
 //! - A ray tracing entry point has a `uniform` parameter of its own. Declare
 //!   it as a global parameter.
@@ -274,6 +295,16 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///   [`slango::Kernel`](../slango/struct.Kernel.html). A thread group is a
 ///   set of threads that run together on the GPU, whose size the attribute
 ///   `[numthreads]` of the entry point sets.
+/// - For a kernel with a parameter of an acceleration structure, the geometry
+///   that rays are traced through, a method of `Shader` in place of the
+///   field. The method has the name that the field would have, looks the
+///   kernel up, and returns a [`slango::Result`](../slango/type.Result.html)
+///   of the kernel struct, because a device can reject such a kernel while it
+///   runs the rest of the file. A global acceleration structure is a
+///   parameter of every kernel of the file. The method, the kernel struct,
+///   and the arguments struct of a kernel that uses the structure exist only
+///   with the feature `rhi` of `slango`. A program that calls the kernel
+///   often keeps the returned struct.
 /// - For each kernel, an arguments struct, such as `SaxpyArgs`, with one
 ///   public field for each parameter, named after its path in snake case. A
 ///   plain value is a `bool`, `i32`, `u32`, or `f32`, or an array of them for
@@ -283,9 +314,12 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///   `f32`, or an array of four of them. A texture, an image in GPU memory,
 ///   is a [`&slango::Texture`](../slango/struct.Texture.html), and a sampler,
 ///   which describes how a shader reads a texture, is a
-///   [`&slango::Sampler`](../slango/struct.Sampler.html). A structure among
-///   the values or the elements of a structured buffer has the generated
-///   struct of that structure as its type.
+///   [`&slango::Sampler`](../slango/struct.Sampler.html). An acceleration
+///   structure that the kernel uses is a
+///   [`&slango::Tlas`](../slango/struct.Tlas.html), and one that it does not
+///   use has no field. A structure among the values or the elements of a
+///   structured buffer has the generated struct of that structure as its
+///   type.
 /// - For each Slang structure that a kernel takes, a struct of the same name
 ///   with one public field for each field of the structure and a `const fn
 ///   new` that takes them all. Each structure is generated once, however
@@ -362,9 +396,7 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// - Input other than one string literal.
 /// - A Slang file that cannot be read or compiled.
 /// - A parameter for which the macro has no Rust type, such as a structured
-///   buffer of `float3`, a 64-bit scalar, or a
-///   `RaytracingAccelerationStructure`, which holds the geometry that rays
-///   are traced against.
+///   buffer of `float3` or a 64-bit scalar.
 /// - A global buffer of the shader record, marked `[[vk::shader_record]]`, in
 ///   a file with a kernel or a ray generation entry point, a function marked
 ///   `[shader("raygeneration")]` that starts the tracing of rays.

@@ -6,6 +6,7 @@ use slango::__private::{
     ValueType,
 };
 
+use super::super::tests::{outside_helpers, rhi_form, wgpu_form};
 use crate::{ErrorKind, generate_precompiled};
 
 fn value(scalar: Scalar, shape: Shape) -> ValueType {
@@ -153,29 +154,6 @@ fn assert_contains(text: &str, lines: &[&str]) {
     }
 }
 
-/// Returns the items inside every call of the helper macro `helper` of
-/// `slango` in formatted bindings, without the indentation of the call.
-fn form(text: &str, helper: &str) -> String {
-    let start = format!("::slango::__private::{helper}! {{\n");
-    let mut items = String::new();
-    for call in text.split(&start).skip(1) {
-        let body = call.split("\n}\n").next().unwrap_or(call);
-        for line in body.lines() {
-            items.push_str(line.strip_prefix("    ").unwrap_or(line));
-            items.push('\n');
-        }
-    }
-    items
-}
-
-fn wgpu_form(text: &str) -> String {
-    form(text, "wgpu_only")
-}
-
-fn rhi_form(text: &str) -> String {
-    form(text, "rhi_only")
-}
-
 /// Returns a buffer of `element` whose packed layout is `packed`.
 fn packed_buffer(path: &str, element: Structure, packed: Structure) -> Parameter {
     Parameter {
@@ -266,11 +244,10 @@ fn each_backend_gets_the_element_form_of_its_layout_inside_its_helper_macro() {
         wgpu.contains("std430 layout") && rhi.contains("packed layout"),
         "{text}"
     );
-    let outside = text
-        .split("::slango::__private::wgpu_only! {")
-        .next()
-        .unwrap_or(&text);
-    assert!(!outside.contains("pub struct Particle"), "{text}");
+    assert!(
+        !outside_helpers(&text).contains("pub struct Particle"),
+        "{text}"
+    );
 }
 
 #[test]

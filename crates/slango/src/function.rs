@@ -17,6 +17,7 @@ use crate::module::Module;
 mod cache;
 mod call;
 mod generate;
+mod shape;
 
 pub(crate) use cache::Cache;
 pub use call::FunctionCall;

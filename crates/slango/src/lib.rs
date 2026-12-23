@@ -240,9 +240,11 @@
 //! [`Function::call`] starts a [`FunctionCall`], which sets every parameter
 //! by name. An `in` parameter takes a plain value or a [`Tensor`], and an
 //! `out` or `inout` parameter takes a [`Tensor`], which the call writes. The
-//! call then runs the function once: [`FunctionCall::evaluate`] returns its
-//! return value in a new tensor, and [`FunctionCall::run`] writes it into a
-//! tensor of the program or discards it.
+//! call then runs the function once for each element of its shape, which
+//! follows from the shapes of the tensors as [`FunctionCall`] describes.
+//! [`FunctionCall::evaluate`] returns the return values in a new tensor, and
+//! [`FunctionCall::run`] writes them into a tensor of the program or discards
+//! them.
 //!
 //! The crate generates a kernel around the function at the first call, which
 //! takes the time of a compilation, and the module keeps the kernel for later

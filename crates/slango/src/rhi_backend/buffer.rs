@@ -3,7 +3,7 @@ use slang_rhi::{BufferDesc, BufferUsage};
 use super::device::Device;
 use super::error::{Call, from_rhi};
 use crate::error::{Error, ErrorKind, Result};
-use crate::marshal::VertexElement;
+use crate::marshal::{VertexElement, bytes_of};
 
 const CREATE: &str = "create a buffer";
 const READ: &str = "read a buffer";
@@ -24,11 +24,7 @@ impl Buffer {
         elements: &[T],
         size: u64,
     ) -> Result<Self> {
-        let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        for element in elements {
-            element.write_bytes(&mut bytes);
-        }
-        Self::create(device, size, T::STRIDE, &bytes)
+        Self::create(device, size, T::STRIDE, &bytes_of(elements))
     }
 
     /// Creates a buffer of `size` bytes, all zero, for elements of
@@ -61,9 +57,9 @@ impl Buffer {
         Ok(Self { inner: Some(inner) })
     }
 
-    /// Copies the bytes of the buffer back from the GPU, after the device has
-    /// finished every earlier submission.
-    pub(crate) fn read_bytes(&self, device: &Device) -> Result<Vec<u8>> {
+    /// Copies `size` bytes at `offset` of the buffer back from the GPU, after
+    /// the device has finished every earlier submission.
+    pub(crate) fn read_bytes(&self, device: &Device, offset: u64, size: u64) -> Result<Vec<u8>> {
         let Some(inner) = &self.inner else {
             return Ok(Vec::new());
         };
@@ -71,20 +67,39 @@ impl Buffer {
             .queue()
             .wait_on_host()
             .map_err(|error| from_rhi(READ, Call::Other, error))?;
-        let len = usize::try_from(inner.size()).map_err(|error| {
+        let len = usize::try_from(size).map_err(|error| {
             Error::new(ErrorKind::Backend, READ)
-                .with_detail(format!(
-                    "{} bytes do not fit in the memory of the host",
-                    inner.size()
-                ))
+                .with_detail(format!("{size} bytes do not fit in the memory of the host"))
                 .with_source(error)
         })?;
         let mut bytes = vec![0; len];
         device
             .rhi_device()
-            .read_buffer(inner, 0, &mut bytes)
+            .read_buffer(inner, offset, &mut bytes)
             .map_err(|error| from_rhi(READ, Call::Other, error))?;
         Ok(bytes)
+    }
+
+    /// Replaces the bytes at the offset of each run by those of the run, with
+    /// one submission for all of them.
+    pub(crate) fn write<'b>(
+        &self,
+        device: &Device,
+        operation: &'static str,
+        runs: impl Iterator<Item = (u64, &'b [u8])>,
+    ) -> Result<()> {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        let queue = device.queue();
+        let submit = || {
+            let mut encoder = queue.encoder()?;
+            for (offset, bytes) in runs {
+                encoder.upload_buffer(inner, offset, bytes)?;
+            }
+            queue.submit([encoder.finish()?])
+        };
+        submit().map_err(|error| from_rhi(operation, Call::Other, error))
     }
 
     /// Returns the buffer of slang-rhi, which a buffer of length zero lacks.
