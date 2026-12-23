@@ -225,7 +225,11 @@ impl Kernels {
                 Reach::Method => {
                     let method = kernel_method(slang_name, &field, &type_name);
                     items.push(quote!(#kernel_items #method));
-                    let doc = format!(" The method `{field}` returns the kernel `{slang_name}`.");
+                    let field = field.to_string();
+                    let target = field.strip_prefix("r#").unwrap_or(&field);
+                    let doc = format!(
+                        " The method [`{field}`](Self::{target}) returns the kernel `{slang_name}`."
+                    );
                     methods.push(quote!(#[doc = ""] #[doc = #doc]));
                 }
                 Reach::MethodOnRhi => {

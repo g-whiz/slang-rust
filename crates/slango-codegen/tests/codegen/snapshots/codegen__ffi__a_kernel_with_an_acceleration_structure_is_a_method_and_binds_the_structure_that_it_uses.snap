@@ -209,7 +209,7 @@ impl Shader {
 ///
 /// The method `trace_queries` returns the kernel `traceQueries`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`.
 ///
-/// The method `clear_distances` returns the kernel `clearDistances`.
+/// The method [`clear_distances`](Self::clear_distances) returns the kernel `clearDistances`.
 #[derive(Clone, Debug)]
 pub struct Shader {
     module: ::slango::Module,

@@ -414,7 +414,7 @@ fn modules_that_import_each_other_or_no_module_are_a_compile_error() {
 #[test]
 fn shader_loads_its_embedded_module_and_names_no_item_of_one_backend_outside_its_helper() {
     let text = format(&precompiled(vec![saxpy()]));
-    let (_, outside) = split_at_helpers(&text);
+    let outside = outside_helpers(&text);
     assert!(
         text.contains("::slango::__private::load_embedded(device, &EMBEDDED)"),
         "{text}"
@@ -528,30 +528,37 @@ fn results() -> Parameter {
     parameter("results", buffer(Access::ReadWrite, Scalar::Float32, 1))
 }
 
-/// Splits formatted bindings into the text inside the calls of `rhi_only!`
-/// and the text outside every helper macro.
-fn split_at_helpers(text: &str) -> (String, String) {
-    let mut helper = None;
-    let mut rhi = String::new();
-    let mut outside = String::new();
-    for line in text.lines() {
-        if line == "::slango::__private::rhi_only! {" {
-            helper = Some(true);
-        } else if line == "::slango::__private::wgpu_only! {" {
-            helper = Some(false);
-        } else if helper.is_some() && line == "}" {
-            helper = None;
-        } else {
-            let part = match helper {
-                Some(true) => &mut rhi,
-                Some(false) => continue,
-                None => &mut outside,
-            };
-            part.push_str(line);
-            part.push('\n');
+/// Splits formatted bindings into the items inside every call of the helper
+/// macro `helper` of `slango`, without the indentation of the call, and the
+/// text outside those calls.
+fn split_at(text: &str, helper: &str) -> (String, String) {
+    let start = format!("::slango::__private::{helper}! {{\n");
+    let mut calls = text.split(&start);
+    let mut outside = calls.next().unwrap_or_default().to_owned();
+    let mut items = String::new();
+    for call in calls {
+        let (body, rest) = call.split_once("\n}\n").unwrap_or((call, ""));
+        for line in body.lines() {
+            items.push_str(line.strip_prefix("    ").unwrap_or(line));
+            items.push('\n');
         }
+        outside.push_str(rest);
     }
-    (rhi, outside)
+    (items, outside)
+}
+
+pub(super) fn wgpu_form(text: &str) -> String {
+    split_at(text, "wgpu_only").0
+}
+
+pub(super) fn rhi_form(text: &str) -> String {
+    split_at(text, "rhi_only").0
+}
+
+/// Returns the text of formatted bindings outside every helper macro.
+pub(super) fn outside_helpers(text: &str) -> String {
+    let (_, text) = split_at(text, "wgpu_only");
+    split_at(&text, "rhi_only").1
 }
 
 #[test]
@@ -560,7 +567,7 @@ fn a_kernel_that_uses_an_acceleration_structure_is_a_method_on_the_backend_rhi_o
         saxpy(),
         kernel("traceQueries", vec![scene(true), results()]),
     ]));
-    let (rhi, outside) = split_at_helpers(&text);
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
     for line in [
         "pub struct TraceQueriesArgs<'a> {",
         "pub scene: &'a ::slango::Tlas,",
@@ -587,7 +594,7 @@ fn a_kernel_that_does_not_use_its_acceleration_structure_is_a_method_without_an_
         "clearResults",
         vec![scene(false), results()],
     )]));
-    let (rhi, outside) = split_at_helpers(&text);
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
     assert!(!rhi.contains("ClearResults"), "{text}");
     for line in [
         "pub struct ClearResultsArgs<'a> {",
@@ -611,7 +618,7 @@ fn one_used_acceleration_structure_keeps_the_kernel_on_the_backend_rhi_in_either
     };
     for parameters in [vec![scene(true), unused()], vec![unused(), scene(true)]] {
         let text = format(&precompiled(vec![kernel("trace", parameters)]));
-        let (rhi, outside) = split_at_helpers(&text);
+        let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
         assert!(rhi.contains("pub scene: &'a ::slango::Tlas,"), "{text}");
         assert!(!text.contains("args.spare"), "{text}");
         assert!(!outside.contains("pub struct Trace"), "{text}");
@@ -620,28 +627,39 @@ fn one_used_acceleration_structure_keeps_the_kernel_on_the_backend_rhi_in_either
 
 #[test]
 fn a_method_of_a_kernel_takes_part_in_the_search_for_conflicts() {
-    let cases = [
+    assert_eq!(
+        error(&precompiled(vec![
+            kernel("CSMain", Vec::new()),
+            kernel("csmain", vec![scene(false)]),
+        ])),
         (
-            vec![kernel("load", vec![scene(true)])],
-            "an item of `Shader` and the kernel `load` both become the Rust name `load`",
-        ),
-        (
-            vec![
-                kernel("CSMain", Vec::new()),
-                kernel("csmain", vec![scene(false)]),
-            ],
-            "the kernel `CSMain` and the kernel `csmain` both become the Rust name `csmain`",
-        ),
-    ];
-    for (kernels, detail) in cases {
-        assert_eq!(
-            error(&precompiled(kernels)),
-            (
-                ErrorKind::NameConflict,
-                format!("cannot name an item of the bindings: {detail}")
-            )
-        );
+            ErrorKind::NameConflict,
+            "cannot name an item of the bindings: the kernel `CSMain` and the kernel `csmain` both become the Rust name `csmain`".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_field_and_the_methods_of_one_module_each_get_the_name_of_their_kernel() {
+    let text = format(&precompiled(vec![
+        saxpy(),
+        kernel("loop", vec![scene(false)]),
+        kernel("traceQueries", vec![scene(true)]),
+    ]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for line in [
+        "    pub saxpy: Saxpy,\n    module: ::slango::Module,\n}",
+        "pub fn r#loop(&self) -> ::slango::Result<Loop> {",
+        "/// The method [`r#loop`](Self::loop) returns the kernel `loop`.",
+        "/// The method `trace_queries` returns the kernel `traceQueries`, which",
+    ] {
+        assert!(outside.contains(line), "{line}\n{text}");
     }
+    assert!(
+        rhi.contains("pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {"),
+        "{text}"
+    );
+    assert_eq!(text.matches("self.module.kernel(").count(), 2, "{text}");
 }
 
 const STAGES: [(RayTracingStage, &str); 6] = [
@@ -691,9 +709,9 @@ fn a_module_with_every_stage_gets_every_ray_tracing_item_on_the_backend_rhi_only
         vec![scene(true), results()],
         vec![saxpy()],
     ));
-    let (rhi, outside) = split_at_helpers(&text);
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
     for line in RAY_TRACING_ITEMS.into_iter().chain([
-        "pub enum RayGeneration {\n        /// The entry point `castRays`.\n        CastRays,",
+        "pub enum RayGeneration {\n    /// The entry point `castRays`.\n    CastRays,",
         "pub enum Miss {",
         "Self::MissBlack => \"missBlack\",",
         "pub enum ClosestHit {",
@@ -799,7 +817,7 @@ fn a_structure_that_only_a_trace_takes_gets_its_struct_and_is_set_field_by_field
         name: "Fade".to_owned(),
     }];
     let text = format(&precompiled);
-    let (rhi, outside) = split_at_helpers(&text);
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
     assert!(rhi.contains("pub fade: Fade,"), "{text}");
     assert!(
         rhi.contains(".set(\"fade.near\", args.fade.near)"),

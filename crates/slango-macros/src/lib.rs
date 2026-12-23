@@ -79,9 +79,10 @@
 //! lint, with a reason, on the module that calls the macro.
 //!
 //! In a file with no kernel, or whose kernels all have a parameter of an
-//! acceleration structure, `Shader` has no public field. When such a file
-//! also has no structured buffer of a structure, leave the `#[expect]` out,
-//! because the compiler reports it as unfulfilled.
+//! acceleration structure, the geometry that rays are traced through,
+//! `Shader` has no public field. When such a file also has no structured
+//! buffer of a structure, leave the `#[expect]` out, because the compiler
+//! reports it as unfulfilled.
 //!
 //! The generated structs and the enumerations of ray tracing entry points are
 //! exhaustive, so a crate that enables `clippy::exhaustive_structs` or
@@ -141,6 +142,11 @@
 //!   Slang file, and the order of its hit groups is not checked against the
 //!   offsets of the instances. A size or a depth that is too small, or another
 //!   order, can give a wrong image with no error.
+//! - On a CUDA device, a file does not load when one of its kernels directly
+//!   calls `TraceRayInline`, the Slang method that traces a ray inside a
+//!   kernel, because Slang refuses the call for that target. `Shader::load`
+//!   then fails with the error kind `Compile` of `slango`, also for the other
+//!   kernels of the file.
 //! - On a CUDA device, a structure in a structured buffer can have another
 //!   layout than its generated struct, because the device aligns some vectors
 //!   more strictly. A buffer of such a struct then fails to bind with the
