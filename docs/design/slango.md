@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-22 |
+| Date | 2026-12-23 |
 | Applies to | `crates/slango`, the compute kernel example, the windowed renderer example, the path tracer example, and the function fitting example |
 
 ## Abstract
@@ -1511,7 +1511,7 @@ Functions, tensors, and gradients are shared code on both backends. The shared m
 | The creation of a generated kernel | Links the generated module, generates SPIR-V, and creates the kernel as a load does | Creates the shader program from the generated module and its entry point in the `CompileSession`, as a load does |
 | The limits of storage buffers | `max_storage_buffers_per_shader_stage` and `max_storage_buffer_binding_size` of the device | None |
 | The limit of groupshared memory (SLO-76) | `max_compute_workgroup_storage_size` of the device | None |
-| A write into a tensor (SLO-79) | `Queue::write_buffer` | The upload of RHI-49 of `docs/design/slang-rhi.md`, in an encoder of its own |
+| A write into a tensor (SLO-79) | `Queue::write_buffer` | The uploads of RHI-49 of `docs/design/slang-rhi.md` for all runs, in one encoder that is submitted once (Section 8.5) |
 
 SLO-65. On the backend `wgpu`, `slango` MUST generate the SPIR-V of a `backward` kernel through Slang's GLSL route, with `CompilerOptions::emit_spirv_directly(Toggle::Off)`, and MUST generate every other kernel on the direct route. naga rejects most derivative kernels with a loop on the direct route (NKB-2 in Section 3.5), and the direct route is the one that every load of the crate uses and that needs no slang-glslang for its code.
 
@@ -2370,6 +2370,10 @@ SLO-79. `Tensor::write` MUST replace the elements of the tensor by a slice in ro
 `write` fails with `ErrorKind::InvalidArgument` when the length of the slice is not the product of the shape, or when a dimension has the stride 0 and a size above 1, because two values would go to one element. `fill` accepts such a view.
 
 Both copy each contiguous run of the view with one write of the backend: `Queue::write_buffer` on the backend `wgpu`, and the upload of RHI-49 of `docs/design/slang-rhi.md` on the backend `rhi`, whose staging memory belongs to the backend. `fill` ignores the order of the dimensions: it skips those of stride 0 and sorts the others by stride before it looks for runs, so a permuted view of a contiguous tensor takes one write.
+
+On the backend `rhi`, one `write` or `fill` records the uploads of all its runs in one command encoder and submits it once. The runs of one view are disjoint, because two indexes address one element only through a dimension of stride 0 (SLO-70), which `fill` skips and `write` refuses when its size is above 1. RKB-20 of `docs/design/slang-rhi.md`, which concerns overlapping uploads in one encoder, therefore cannot arise.
+
+Two writes are two submissions. slang-rhi returns a buffer to its default state at the end of a command buffer, and the default state of a tensor's buffer is never `CopyDestination` (`src/state-tracking.h:232` and `src/resource-desc-utils.cpp:5` of slang-rhi, read), so a barrier orders the two writes.
 
 `write` through a view whose elements lie apart needs one write for each run, which can be one for each element. The documentation states this.
 

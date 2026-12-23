@@ -19,6 +19,7 @@ use crate::common::{
     Messages, compiled, float_buffer, link_entry, options_for, pipeline_entry, read, run,
     set_buffer, set_floats,
 };
+use crate::gpu::upload;
 
 /// Opens a CPU device and prints its adapter.
 fn cpu_device() -> (Device, Messages) {
@@ -169,6 +170,13 @@ fn a_compile_session_gives_the_layouts_of_the_device_session_and_defines_the_cpu
         set_buffer(root, "values", &values)
     });
     assert_eq!(read(&device, &values), [2.0]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn uploads_into_a_buffer_apply_in_order_on_the_cpu() {
+    let (device, messages) = cpu_device();
+    upload::check_uploads(&device);
     assert_eq!(messages.errors(), []);
 }
 

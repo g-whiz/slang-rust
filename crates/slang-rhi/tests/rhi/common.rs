@@ -3,8 +3,8 @@
 //! and CPU device types: devices whose debug callback records every message,
 //! the device of a test of ray tracing, the CUDA device of a test, the
 //! linking of a program, buffers of `float` values and of other 4-byte
-//! values, a compute pass and a ray tracing pass that run and wait, and the
-//! kernel that doubles four values.
+//! values, a submission, a compute pass, and a ray tracing pass that run and
+//! wait, and the kernel that doubles four values.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -296,6 +296,17 @@ pub(crate) fn pipeline_entry(
         .expect("slang-rhi creates the compute pipeline")
 }
 
+/// Records commands with `record`, submits them to `queue`, and waits for the
+/// queue.
+pub(crate) fn submit(queue: &Queue, record: impl FnOnce(&mut CommandEncoder)) {
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    record(&mut encoder);
+    queue
+        .submit([encoder.finish().expect("the encoder finishes")])
+        .expect("the queue receives the work");
+    queue.wait_on_host().expect("the queue finishes the work");
+}
+
 /// Binds `pipeline` in a compute pass, lets `set` set its parameters,
 /// dispatches `thread_groups`, and waits for the queue.
 pub(crate) fn run(
@@ -304,20 +315,19 @@ pub(crate) fn run(
     thread_groups: [u32; 3],
     set: impl FnOnce(&mut ShaderObject<'_>) -> slang_rhi::Result<()>,
 ) {
-    let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-    encoder
-        .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(pipeline)?;
-            set(&mut root)?;
-            drop(root);
-            pass.dispatch(thread_groups)
-        })
-        .expect("the pass records");
-    queue
-        .submit([encoder.finish().expect("the encoder finishes")])
-        .expect("the queue receives the work");
-    queue.wait_on_host().expect("the queue finishes the work");
+    submit(
+        &device.queue().expect("the device has a queue"),
+        |encoder| {
+            encoder
+                .compute_pass(|pass| {
+                    let mut root = pass.bind_pipeline(pipeline)?;
+                    set(&mut root)?;
+                    drop(root);
+                    pass.dispatch(thread_groups)
+                })
+                .expect("the pass records");
+        },
+    );
 }
 
 /// Binds `pipeline` and `table` in a ray tracing pass that `encoder`
@@ -412,11 +422,17 @@ pub(crate) fn floats(bytes: &[u8]) -> Vec<f32> {
 
 /// Creates a buffer of `values` that a kernel writes and the test reads back.
 pub(crate) fn float_buffer(device: &Device, values: &[f32]) -> Buffer {
+    float_buffer_with(device, values, BufferUsage::empty())
+}
+
+/// Creates a buffer of `values` as [`float_buffer`] does, with the uses
+/// `usage` as well.
+pub(crate) fn float_buffer_with(device: &Device, values: &[f32], usage: BufferUsage) -> Buffer {
     let data = bytes(values);
     let size = u64::try_from(data.len()).expect("the size fits");
     let desc = BufferDesc::new(
         size,
-        BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE,
+        BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE | usage,
     )
     .with_element_size(4);
     device
