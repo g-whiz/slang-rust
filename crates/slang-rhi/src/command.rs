@@ -736,7 +736,7 @@ impl ComputePass<'_> {
     ///
     /// The kernel runs once for each thread, and each group has the number of
     /// threads that its `[numthreads(x, y, z)]` attribute declares. A count of
-    /// 0 along any axis runs nothing.
+    /// 0 along any axis runs nothing, after the checks of the arguments.
     ///
     /// Bind a buffer to every buffer parameter that the kernel uses before the
     /// dispatch. A parameter left without a buffer works on Direct3D 12, where
@@ -764,12 +764,15 @@ impl ComputePass<'_> {
             ));
         }
         check_thread_groups(thread_groups, self.max_thread_groups)?;
+        if thread_groups.contains(&0) {
+            return Ok(());
+        }
         let pass = self.raw.as_ptr();
         let [x, y, z] = thread_groups;
         guard::call("IComputePassEncoder::dispatchCompute", || {
             // SAFETY: the pass is live and open while `self` lives, a
-            // pipeline is bound in it, and each count is within the limit of
-            // the device.
+            // pipeline is bound in it, and each count is not 0 and within the
+            // limit of the device.
             unsafe { IComputePassEncoder::dispatchCompute(pass, x, y, z) }
         });
         Ok(())
@@ -1024,6 +1027,39 @@ mod tests {
         }
         .expect_err("past the limit");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(
+            log.events(),
+            [Event::bind_pipeline("pass", 64), Event::call("pass", "end")]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakePass::release_raw(pass) };
+    }
+
+    #[test]
+    fn an_empty_dispatch_is_checked_and_makes_no_native_call() {
+        let log = Log::new();
+        let pass = FakePass::create(&log, "pass");
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline pointer.
+        let errors = unsafe {
+            run_pass(
+                pass,
+                device(),
+                LIMITS,
+                (&RefCell::default(), true),
+                |pass| {
+                    let unbound = pass.dispatch([0, 1, 1]).expect_err("nothing is bound");
+                    drop(pass.bind(std::ptr::without_provenance_mut(64))?);
+                    for groups in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+                        pass.dispatch(groups)?;
+                    }
+                    let excess = pass.dispatch([0, 1, 65]).expect_err("past the limit");
+                    Ok([unbound.kind(), excess.kind()])
+                },
+            )
+        }
+        .expect("the empty dispatches succeed");
+        assert_eq!(errors, [ErrorKind::InvalidArgument; 2]);
         assert_eq!(
             log.events(),
             [Event::bind_pipeline("pass", 64), Event::call("pass", "end")]

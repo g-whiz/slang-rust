@@ -11,6 +11,7 @@ use std::path::Path;
 pub use crate::backend::Embedded;
 use crate::device::Device;
 use crate::error::Result;
+use crate::layout::{RayTracingRecords, Source};
 use crate::module::{Module, SourceFile};
 use crate::{encoding, layout};
 pub use crate::{rhi_only, wgpu_only};
@@ -20,8 +21,8 @@ mod interface;
 pub(crate) use interface::slang_layout_type;
 pub use interface::{
     Access, ElementType, Field, FieldType, Interface, KernelInterface, LoadedModule, Parameter,
-    ParameterKind, Scalar, Shape, Structure, UniformStructure, ValueType, slang_type,
-    slang_value_type,
+    ParameterKind, RayTracingEntryPoint, RayTracingInterface, RayTracingStage, Scalar, Shape,
+    Structure, UniformStructure, ValueType, slang_type, slang_value_type,
 };
 
 /// The version of the encoding of a layout snapshot that this crate writes
@@ -137,28 +138,28 @@ pub trait StructElement: Copy + Send + Sync + 'static {
     fn read_bytes(bytes: &[u8]) -> Option<Self>;
 }
 
-/// A Slang module compiled ahead of time: the description of its kernels for
-/// the generator, and the encoded snapshot that the generated code embeds for
-/// a build with the feature `wgpu`.
+/// A Slang module compiled ahead of time: the description of its kernels and
+/// its ray tracing entry points for the generator, and the encoded snapshot
+/// that the generated code embeds for a build with the feature `wgpu`.
 #[expect(
     clippy::exhaustive_structs,
     reason = "the module has no stability promise, and its users read every field"
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Precompiled {
-    /// The description of the kernels of the module and of the files that
-    /// Slang read for it.
+    /// The description of the kernels and of the ray tracing entry points of
+    /// the module, and of the files that Slang read for it.
     pub interface: Interface,
-    /// The layout snapshot of the module, with the SPIR-V of each entry
-    /// point, encoded for [`load_embedded`] in a build with the feature
-    /// `wgpu`.
+    /// The layout snapshot of the module, with the SPIR-V of each compute,
+    /// vertex, and fragment entry point, encoded for [`load_embedded`] in a
+    /// build with the feature `wgpu`.
     pub encoded: Vec<u8>,
 }
 
 /// Compiles the Slang module in a file exactly as
 /// [`Device::load_module`](crate::Device::load_module) does with the feature
-/// `wgpu`, and returns the description of its kernels and its encoded layout
-/// snapshot.
+/// `wgpu`, and returns the description of its kernels and its ray tracing
+/// entry points and its encoded layout snapshot.
 ///
 /// The generator of `slango-codegen` calls this while a crate that uses the
 /// macro of `slango-macros` compiles. The compilation uses the same session,
@@ -172,6 +173,10 @@ pub struct Precompiled {
 /// reads the layouts of types only and generates no code. The description
 /// also names each module that the file imports, with the files that Slang
 /// read for it.
+///
+/// No code is generated for a ray tracing entry point, so the description
+/// holds every global parameter of the module for them, whether or not one of
+/// them uses it, and the encoded snapshot holds no ray tracing entry point.
 ///
 /// # Examples
 ///
@@ -202,13 +207,20 @@ pub struct Precompiled {
 ///   compile the module.
 /// - [`ErrorKind::UnsupportedParameter`](crate::ErrorKind::UnsupportedParameter)
 ///   when a kernel has a parameter of a kind that this crate does not
-///   support, or of an acceleration structure, which the generated bindings
-///   do not support, or the snapshot is too large for the encoding.
+///   support, or the snapshot is too large for the encoding. In a module
+///   with a ray generation entry point, it also returns this kind when a ray
+///   tracing entry point has a `uniform` parameter of its own, or when the
+///   module has a global buffer of the shader record, a global push-constant
+///   buffer, or a global parameter of a kind that this crate does not
+///   support, even when no ray tracing entry point uses it.
 pub fn precompile_file(path: &Path) -> Result<Precompiled> {
-    let file = SourceFile::read(path)?;
-    let source = file.source();
-    let compilation = layout::compile(&source)?;
-    let packed = layout::packed_structures(&source)?;
+    precompile(&SourceFile::read(path)?.source())
+}
+
+/// Compiles the module of `source` as [`precompile_file`] does for a file.
+fn precompile(source: &Source<'_>) -> Result<Precompiled> {
+    let compilation = layout::compile(source, Some(RayTracingRecords))?;
+    let packed = layout::packed_structures(source)?;
     let encoded = encoding::encode(&compilation.compiled)?;
     Ok(Precompiled {
         interface: interface::describe(&compilation, &packed)?,

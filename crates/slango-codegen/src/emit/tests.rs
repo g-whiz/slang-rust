@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use slango::__private::{
     Access, ElementType, Interface, KernelInterface, LoadedModule, Parameter, ParameterKind,
-    Precompiled, Scalar, Shape, ValueType,
+    Precompiled, RayTracingInterface, Scalar, Shape, ValueType,
 };
 
 use crate::{ErrorKind, generate_precompiled};
@@ -49,6 +49,11 @@ fn precompiled(kernels: Vec<KernelInterface>) -> Precompiled {
                 path: PathBuf::from("/tmp/shaders/saxpy.slang"),
                 files: vec![PathBuf::from("/tmp/shaders/saxpy.slang")],
             }],
+            ray_tracing: RayTracingInterface {
+                entry_points: Vec::new(),
+                parameters: Vec::new(),
+                structures: Vec::new(),
+            },
         },
         encoded: vec![1, 2, 3],
     }
@@ -408,18 +413,7 @@ fn modules_that_import_each_other_or_no_module_are_a_compile_error() {
 #[test]
 fn shader_loads_its_embedded_module_and_names_no_item_of_one_backend_outside_its_helper() {
     let text = format(&precompiled(vec![saxpy()]));
-    let mut inside = false;
-    let mut outside = String::new();
-    for line in text.lines() {
-        if line.starts_with("::slango::__private::") && line.ends_with("! {") {
-            inside = true;
-        } else if inside && line == "}" {
-            inside = false;
-        } else if !inside {
-            outside.push_str(line);
-            outside.push('\n');
-        }
-    }
+    let outside = outside_helpers(&text);
     assert!(
         text.contains("::slango::__private::load_embedded(device, &EMBEDDED)"),
         "{text}"
@@ -523,6 +517,148 @@ fn a_buffer_without_a_built_in_element_type_is_unsupported() {
             )
         );
     }
+}
+
+fn scene(used: bool) -> Parameter {
+    parameter("scene", ParameterKind::AccelerationStructure { used })
+}
+
+fn results() -> Parameter {
+    parameter("results", buffer(Access::ReadWrite, Scalar::Float32, 1))
+}
+
+/// Splits formatted bindings into the items inside every call of the helper
+/// macro `helper` of `slango`, without the indentation of the call, and the
+/// text outside those calls.
+fn split_at(text: &str, helper: &str) -> (String, String) {
+    let start = format!("::slango::__private::{helper}! {{\n");
+    let mut calls = text.split(&start);
+    let mut outside = calls.next().unwrap_or_default().to_owned();
+    let mut items = String::new();
+    for call in calls {
+        let (body, rest) = call.split_once("\n}\n").unwrap_or((call, ""));
+        for line in body.lines() {
+            items.push_str(line.strip_prefix("    ").unwrap_or(line));
+            items.push('\n');
+        }
+        outside.push_str(rest);
+    }
+    (items, outside)
+}
+
+pub(super) fn wgpu_form(text: &str) -> String {
+    split_at(text, "wgpu_only").0
+}
+
+pub(super) fn rhi_form(text: &str) -> String {
+    split_at(text, "rhi_only").0
+}
+
+/// Returns the text of formatted bindings outside every helper macro.
+pub(super) fn outside_helpers(text: &str) -> String {
+    let (_, text) = split_at(text, "wgpu_only");
+    split_at(&text, "rhi_only").1
+}
+
+#[test]
+fn a_kernel_that_uses_an_acceleration_structure_is_a_method_on_the_backend_rhi_only() {
+    let text = format(&precompiled(vec![
+        saxpy(),
+        kernel("traceQueries", vec![scene(true), results()]),
+    ]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for line in [
+        "pub struct TraceQueriesArgs<'a> {",
+        "pub scene: &'a ::slango::Tlas,",
+        "pub struct TraceQueries {",
+        "impl TraceQueries {",
+        ".tlas(\"scene\", args.scene)",
+        ".bind(\"results\", args.results)",
+        "pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {",
+        "kernel: self.module.kernel(\"traceQueries\")?.clone(),",
+    ] {
+        assert!(rhi.contains(line), "{line}\n{text}");
+        assert!(!outside.contains(line), "{line}\n{text}");
+    }
+    assert!(!outside.contains("::slango::Tlas"), "{text}");
+    assert!(
+        outside.contains("    pub saxpy: Saxpy,\n    module: ::slango::Module,\n}"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_kernel_that_does_not_use_its_acceleration_structure_is_a_method_without_an_argument_for_it() {
+    let text = format(&precompiled(vec![kernel(
+        "clearResults",
+        vec![scene(false), results()],
+    )]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    assert!(!rhi.contains("ClearResults"), "{text}");
+    for line in [
+        "pub struct ClearResultsArgs<'a> {",
+        "pub fn clear_results(&self) -> ::slango::Result<ClearResults> {",
+        "pub struct Shader {\n    module: ::slango::Module,\n}",
+        ".call().bind(\"results\", args.results).dispatch(elements)",
+    ] {
+        assert!(outside.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("Tlas"), "{text}");
+    assert!(!text.contains("args.scene"), "{text}");
+}
+
+#[test]
+fn one_used_acceleration_structure_keeps_the_kernel_on_the_backend_rhi_in_either_order() {
+    let unused = || {
+        parameter(
+            "spare",
+            ParameterKind::AccelerationStructure { used: false },
+        )
+    };
+    for parameters in [vec![scene(true), unused()], vec![unused(), scene(true)]] {
+        let text = format(&precompiled(vec![kernel("trace", parameters)]));
+        let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+        assert!(rhi.contains("pub scene: &'a ::slango::Tlas,"), "{text}");
+        assert!(!text.contains("args.spare"), "{text}");
+        assert!(!outside.contains("pub struct Trace"), "{text}");
+    }
+}
+
+#[test]
+fn a_method_of_a_kernel_takes_part_in_the_search_for_conflicts() {
+    assert_eq!(
+        error(&precompiled(vec![
+            kernel("CSMain", Vec::new()),
+            kernel("csmain", vec![scene(false)]),
+        ])),
+        (
+            ErrorKind::NameConflict,
+            "cannot name an item of the bindings: the kernel `CSMain` and the kernel `csmain` both become the Rust name `csmain`".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_field_and_the_methods_of_one_module_each_get_the_name_of_their_kernel() {
+    let text = format(&precompiled(vec![
+        saxpy(),
+        kernel("loop", vec![scene(false)]),
+        kernel("traceQueries", vec![scene(true)]),
+    ]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for line in [
+        "    pub saxpy: Saxpy,\n    module: ::slango::Module,\n}",
+        "pub fn r#loop(&self) -> ::slango::Result<Loop> {",
+        "/// The method [`r#loop`](Self::loop) returns the kernel `loop`.",
+        "/// The method `trace_queries` returns the kernel `traceQueries`, which",
+    ] {
+        assert!(outside.contains(line), "{line}\n{text}");
+    }
+    assert!(
+        rhi.contains("pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {"),
+        "{text}"
+    );
+    assert_eq!(text.matches("self.module.kernel(").count(), 2, "{text}");
 }
 
 #[test]

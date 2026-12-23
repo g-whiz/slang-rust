@@ -11,7 +11,7 @@ use crate::call::{
     Argument, CallArgument, Parameters, Subject, buffer_argument, check_arguments, finish, insert,
     sampler_argument, texture_argument, tlas_argument,
 };
-use crate::error::{Error, ErrorKind, Result, SourceText};
+use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Binding, CompiledRayTracing, RayTracingLayout, RayTracingStage};
 use crate::marshal::{self, Element, Value};
 use crate::render::merge_keyed;
@@ -951,14 +951,10 @@ fn usable<'r>(selected: &[&'r CompiledRayTracing]) -> Result<Vec<&'r RayTracingL
     selected
         .iter()
         .map(|record| {
-            record.usable.as_ref().map_err(|rejection| {
-                let error =
-                    Error::new(rejection.kind, CREATE).with_detail(rejection.detail.clone());
-                match &rejection.source {
-                    Some(text) => error.with_source(SourceText(text.clone())),
-                    None => error,
-                }
-            })
+            record
+                .usable
+                .as_ref()
+                .map_err(|rejection| rejection.error(CREATE))
         })
         .collect()
 }

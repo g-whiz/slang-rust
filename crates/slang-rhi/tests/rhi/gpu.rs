@@ -14,8 +14,8 @@ use slang_rhi::{
 };
 
 use crate::common::{
-    API, DEVICE_TYPE, DOUBLE, Message, bytes, double, float_buffer, link, open, options, pipeline,
-    read,
+    API, DEVICE_TYPE, DOUBLE, Message, assert_empty_dispatches_run_nothing, bytes, double,
+    float_buffer, link, open, options, pipeline, read,
 };
 
 #[cfg(test)]
@@ -710,7 +710,7 @@ void main(uint3 thread : SV_DispatchThreadID)
 }
 
 #[test]
-fn a_dispatch_past_the_limit_of_the_device_is_refused_and_one_of_zero_runs_nothing() {
+fn a_dispatch_past_the_limit_of_the_device_is_refused() {
     let (options, messages) = options(Toggle::On);
     let device = open(&options);
     let pipeline = pipeline(&device, "double", DOUBLE);
@@ -725,11 +725,8 @@ fn a_dispatch_past_the_limit_of_the_device_is_refused_and_one_of_zero_runs_nothi
             let target = root.offset_of("values")?.expect("values");
             root.set_buffer(target, &values)?;
             drop(root);
-            let kinds = [[u32::MAX, 1, 1], [1, u32::MAX, 1], [1, 1, u32::MAX]]
-                .map(|groups| pass.dispatch(groups).map_err(|error| error.kind()));
-            pass.dispatch([0, 0, 0])?;
-            pass.dispatch([0, 1, 1])?;
-            Ok(kinds)
+            Ok([[u32::MAX, 1, 1], [1, u32::MAX, 1], [1, 1, u32::MAX]]
+                .map(|groups| pass.dispatch(groups).map_err(|error| error.kind())))
         })
         .expect("the pass records");
     assert_eq!(kinds, [Err(ErrorKind::InvalidArgument); 3]);
@@ -738,6 +735,13 @@ fn a_dispatch_past_the_limit_of_the_device_is_refused_and_one_of_zero_runs_nothi
         .expect("the queue receives the work");
     queue.wait_on_host().expect("the queue finishes the work");
     assert_eq!(read(&device, &values), [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_empty_dispatch_runs_nothing_and_the_next_one_runs() {
+    let (options, messages) = options(Toggle::On);
+    assert_empty_dispatches_run_nothing(&open(&options));
     assert_eq!(messages.errors(), []);
 }
 

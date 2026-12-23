@@ -4,7 +4,8 @@
 //! the device of a test of ray tracing, the CUDA device of a test, the
 //! linking of a program, buffers of `float` values and of other 4-byte
 //! values, a submission, a compute pass, and a ray tracing pass that run and
-//! wait, and the kernel that doubles four values.
+//! wait, the kernel that doubles four values, and the check of empty
+//! dispatches.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -497,4 +498,39 @@ pub(crate) fn double(device: &Device) -> Vec<f32> {
         .expect("the queue receives the work");
     queue.wait_on_host().expect("the queue finishes the work");
     read(device, &values)
+}
+
+/// Dispatches a kernel that adds 1 to a value with a count of 0 along each
+/// axis in turn and then with one group, all in one compute pass, and asserts
+/// that the kernel ran once.
+pub(crate) fn assert_empty_dispatches_run_nothing(device: &Device) {
+    const INCREMENT: &str = r#"
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    values[0] = values[0] + 1.0;
+}
+"#;
+    let pipeline = pipeline_entry(device, "increment", INCREMENT, "computeMain");
+    let values = float_buffer(device, &[4.0]);
+    submit(
+        &device.queue().expect("the device has a queue"),
+        |encoder| {
+            encoder
+                .compute_pass(|pass| {
+                    let mut root = pass.bind_pipeline(&pipeline)?;
+                    set_buffer(&mut root, "values", &values)?;
+                    drop(root);
+                    for groups in [[0, 1, 1], [1, 0, 1], [1, 1, 0], [1, 1, 1]] {
+                        pass.dispatch(groups)?;
+                    }
+                    Ok(())
+                })
+                .expect("the pass records");
+        },
+    );
+    assert_eq!(read(device, &values), [5.0]);
 }
