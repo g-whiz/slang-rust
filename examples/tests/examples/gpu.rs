@@ -1,3 +1,4 @@
+mod fit_function;
 mod generated;
 #[cfg(feature = "rhi")]
 mod path_tracer;

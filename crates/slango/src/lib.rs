@@ -161,7 +161,7 @@
 //! ```
 //!
 //! The package `slang-rust-examples` in the repository of this crate holds
-//! six complete programs:
+//! seven complete programs:
 //!
 //! - `compile-and-reflect` compiles a Slang file and prints its entry points
 //!   and parameters with `slang-compiler` alone.
@@ -176,6 +176,8 @@
 //! - `typed-kernel` runs a kernel through the typed bindings that the macro
 //!   `shader!` of the crate `slango-macros` generates, and checks its
 //!   results.
+//! - `fit-function` trains a small neural network with [`Adam`] until it fits
+//!   a function, and checks its final loss.
 //! - `path-tracer`, which builds with the feature `rhi` only, renders a room
 //!   with a light and a sphere by path tracing, either through a ray tracing
 //!   pipeline or with the ray queries of a kernel, and writes the image to a

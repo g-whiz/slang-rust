@@ -1,0 +1,232 @@
+//! Fits a small neural network to the function sin(3x) on the GPU with
+//! `slango` and its optimizer `Adam`.
+//!
+//! The network takes one number, has two hidden layers of 16 values with
+//! `tanh` after each, and returns one number, which makes 321 parameters. The
+//! layers are functions of plain Slang in
+//! `examples/shaders/fit-function.slang`, which the program embeds. Each has
+//! a derivative written by hand, which adds the gradients of its weights and
+//! biases to a buffer.
+//!
+//! Each step runs two dispatches. The first is the kernel `gradient` of the
+//! shader over 256 points between -1 and 1. It writes the squared error of
+//! each point and adds the gradients of the mean error to the gradient of the
+//! parameter tensor, which the program binds with `Call::gradient`. The
+//! second is that of `Adam::step`, which changes the parameters and sets the
+//! gradient to zero for the next step.
+//!
+//! The initial parameters come from a generator with a fixed seed, so every
+//! run starts with the same network. The last digits of the losses still vary
+//! between two runs, because the threads of the kernel add to a gradient in
+//! no fixed order. The program prints the adapter on standard error, and the
+//! mean loss of the first step and of every 100th step on standard output.
+//! It exits with a failure status when the lowest mean loss of the last 10
+//! steps is above 0.001. On any error, it prints the error and each error
+//! that caused it on standard error and exits with a failure status.
+//!
+//! Run it from the root of the workspace:
+//!
+//! ```sh
+//! cargo run -p slang-rust-examples --bin fit-function
+//! ```
+//!
+//! The program needs a GPU driver or a software driver, such as lavapipe on
+//! Linux. It loads the Slang shared library of the Vulkan SDK when it starts,
+//! so `$VULKAN_SDK/lib` has to be on `LD_LIBRARY_PATH` on Linux or on
+//! `DYLD_LIBRARY_PATH` on macOS, and the SDK's `Bin` directory on `PATH` on
+//! Windows.
+
+#![expect(
+    clippy::print_stdout,
+    reason = "the example prints its usage and the losses on standard output"
+)]
+#![expect(
+    clippy::print_stderr,
+    reason = "the example prints the adapter and its errors on standard error"
+)]
+
+#[path = "../../shared/report.rs"]
+mod report;
+
+use std::error::Error;
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+use slango::{Adam, AdamOptions, Buffer, Device, DeviceOptions, Tensor};
+
+use crate::report::report;
+
+const USAGE: &str = "\
+Usage: fit-function [OPTIONS]
+
+Fits a small neural network to the function sin(3x) on the GPU, prints the
+mean loss every 100 steps, and fails when the last losses are too large.
+
+Options:
+      --mode MODE  plain, whose layers are plain Slang functions
+                   [default: plain]
+  -h, --help       Print this help
+";
+
+/// The count of inputs and of outputs of each layer, which the function
+/// `loss` of the shader fixes as well.
+const LAYERS: [(u16, u16); 3] = [(1, 16), (16, 16), (16, 1)];
+
+/// The number of points that every step evaluates.
+const POINTS: u16 = 256;
+
+/// The number of steps of a run.
+const STEPS: u32 = 500;
+
+/// The number of steps between two printed losses.
+const PRINT_INTERVAL: u32 = 100;
+
+/// The number of steps at the end of a run whose lowest loss decides whether
+/// the fit succeeded. One step alone can sit on a short spike of Adam.
+const LAST_STEPS: u32 = 10;
+
+/// The largest mean loss of a successful fit.
+const LOSS_BOUND: f32 = 0.001;
+
+/// How the layers of the network compute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// With loops of plain Slang.
+    Plain,
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report(&*error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let Some(mode) = parse_args(std::env::args_os().skip(1))? else {
+        print!("{USAGE}");
+        return Ok(());
+    };
+    let device = Device::new(&DeviceOptions::default())?;
+    eprintln!("running on {}", device.adapter_name());
+    let lowest = match mode {
+        Mode::Plain => fit_plain(&device)?,
+    };
+    println!("lowest mean loss of the last {LAST_STEPS} steps: {lowest:e}");
+    if lowest > LOSS_BOUND {
+        return Err(format!(
+            "the network does not fit the function: the loss {lowest:e} is above {LOSS_BOUND:e}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Reads the arguments and returns the mode, or `None` when they ask for the
+/// usage text.
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Mode>, Box<dyn Error>> {
+    let mut mode = Mode::Plain;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("-h" | "--help") => return Ok(None),
+            Some("--mode") => {
+                mode = match args.next().as_ref().and_then(|mode| mode.to_str()) {
+                    Some("plain") => Mode::Plain,
+                    _ => return Err("--mode needs plain".into()),
+                };
+            }
+            _ => {
+                return Err(
+                    format!("unknown argument `{}`, see --help", arg.to_string_lossy()).into(),
+                );
+            }
+        }
+    }
+    Ok(Some(mode))
+}
+
+/// Trains the network with layers of plain Slang, prints its losses, and
+/// returns the lowest mean loss of the last steps.
+fn fit_plain(device: &Device) -> Result<f32, Box<dyn Error>> {
+    let module = device.load_module_from_source(
+        "fit-function",
+        include_str!("../../../shaders/fit-function.slang"),
+    )?;
+    let gradient = module.kernel("gradient")?;
+
+    let x: Vec<f32> = (0..POINTS).map(|i| f32::from(i) / 128.0 - 1.0).collect();
+    let y: Vec<f32> = x.iter().map(|x| (3.0 * x).sin()).collect();
+    let inputs = Buffer::from_slice(device, &x)?;
+    let targets = Buffer::from_slice(device, &y)?;
+    let losses = Buffer::<f32>::zeroed(device, x.len())?;
+
+    let initial = initial_parameters();
+    let shape = [initial.len()];
+    let parameters = Tensor::from_slice(device, &shape, &initial)?
+        .with_grad(&Tensor::zeroed(device, &shape)?)?;
+    let mut adam = Adam::new(
+        device,
+        &[&parameters],
+        AdamOptions::default().with_rate(0.01),
+    )?;
+
+    let count = u32::from(POINTS);
+    let mut lowest = f32::INFINITY;
+    for step in 1..=STEPS {
+        gradient
+            .call()
+            .set("batch.count", count)
+            .bind("parameters", parameters.buffer())
+            .gradient("gradients", &parameters)
+            .bind("inputs", &inputs)
+            .bind("targets", &targets)
+            .bind("losses", &losses)
+            .dispatch([count, 1, 1])?;
+        adam.step()?;
+
+        let printed = step == 1 || step % PRINT_INTERVAL == 0;
+        let last = step > STEPS - LAST_STEPS;
+        if printed || last {
+            let loss = losses.read()?.iter().sum::<f32>() / f32::from(POINTS);
+            if printed {
+                println!("step {step:>3}: mean loss {loss:e}");
+            }
+            if last {
+                lowest = lowest.min(loss);
+            }
+        }
+    }
+    Ok(lowest)
+}
+
+/// Returns the initial parameters of every layer, its weights row by row and
+/// then its biases.
+///
+/// Each is a uniform random number between -1 and 1, divided by the square
+/// root of the count of inputs of its layer, so that the sums of a layer do
+/// not grow with that count and `tanh` stays away from its flat ends.
+fn initial_parameters() -> Vec<f32> {
+    let mut state = 1_u64;
+    let mut parameters = Vec::new();
+    for (inputs, outputs) in LAYERS {
+        let bound = 1.0 / f32::from(inputs).sqrt();
+        for _ in 0..(inputs + 1) * outputs {
+            parameters.push(bound * (2.0 * random(&mut state) - 1.0));
+        }
+    }
+    parameters
+}
+
+/// Advances `state`, that of a linear congruential generator, and returns a
+/// number from 0 to 1 from its highest 16 bits, which are its most random.
+fn random(state: &mut u64) -> f32 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    let [high, low, ..] = state.to_be_bytes();
+    f32::from(u16::from_be_bytes([high, low])) / f32::from(u16::MAX)
+}
