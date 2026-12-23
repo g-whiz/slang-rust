@@ -175,6 +175,24 @@ impl<T: VertexElement> Buffer<T> {
         })
     }
 
+    /// Replaces elements in place, after every submission made before and
+    /// before every later one.
+    ///
+    /// Each run is the position of its first element and the bytes of its
+    /// elements. The runs are not empty, lie in the buffer, and do not
+    /// overlap. An error of the backend names `operation`.
+    pub(crate) fn write<'b>(
+        &self,
+        operation: &'static str,
+        runs: impl Iterator<Item = (usize, &'b [u8])>,
+    ) -> Result<()> {
+        let runs = runs.map(|(start, bytes)| {
+            let offset = u64::try_from(start * T::STRIDE).unwrap_or(u64::MAX);
+            (offset, bytes)
+        });
+        self.inner.write(self.device.backend(), operation, runs)
+    }
+
     /// Returns the number of elements of the buffer.
     ///
     /// # Examples

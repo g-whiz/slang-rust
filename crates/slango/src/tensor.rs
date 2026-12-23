@@ -1,29 +1,43 @@
 use std::fmt;
+use std::iter;
 use std::marker::PhantomData;
-use std::rc::Rc;
+use std::ops::Range;
 
 use crate::Device;
 use crate::buffer::Buffer;
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::Result;
 use crate::marshal::TensorElement;
 
-const CREATE: &str = "create a tensor";
+mod strided;
+
+pub(crate) use strided::Strided;
+
+const FILL: &str = "fill a tensor";
 
 /// A multidimensional array of numbers in a [`Buffer`] on the GPU of a
 /// [`Device`], which a call of a [`Function`](crate::Function) reads and
 /// writes.
 ///
-/// A tensor has a shape, the size of each of its dimensions, and stores its
-/// elements in row-major order, so that the last dimension varies fastest.
-/// The empty shape is that of a tensor of rank 0, which holds one element. A
-/// vector, a matrix, or an array of Slang is not an element of a tensor but
-/// its last dimensions: a tensor of the shape `[3]` holds one `float3`, and
-/// one of the shape `[2, 3]` holds one `float2x3`.
+/// A tensor has a shape, the size of each of its dimensions, whose number is
+/// its rank. The order of its elements is row-major, so that the last
+/// dimension varies fastest. The empty shape is that of a tensor of rank 0,
+/// which holds one element. A vector, a matrix, or an array of Slang is not
+/// an element of a tensor but its last dimensions: a tensor of the shape
+/// `[3]` holds one `float3`, and one of the shape `[5, 3]` holds five.
 ///
 /// Create one from the elements of a slice with [`Tensor::from_slice`],
 /// filled with zeros with [`Tensor::zeroed`], or over a whole buffer with
 /// [`Tensor::from_buffer`], and copy its elements back with
-/// [`Tensor::read`].
+/// [`Tensor::read`]. [`Tensor::write`] and [`Tensor::fill`] replace the
+/// elements in place.
+///
+/// These methods return a view, which is another tensor over the same
+/// elements, without a copy, so that a write to one is a write to the other:
+///
+/// - [`Tensor::slice`] keeps a range of the indexes of one dimension.
+/// - [`Tensor::permute`] changes the order of the dimensions.
+/// - [`Tensor::reshape`] gives the elements another shape.
+/// - [`Tensor::broadcast_to`] repeats the elements along a dimension.
 ///
 /// Cloning a tensor is cheap and returns another handle to the same
 /// elements. A tensor keeps its [`Device`] alive.
@@ -63,9 +77,7 @@ const CREATE: &str = "create a tensor";
 #[derive(Clone)]
 pub struct Tensor<T> {
     buffer: Buffer<T>,
-    shape: Rc<[usize]>,
-    strides: Rc<[u32]>,
-    offset: u32,
+    strided: Strided,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -85,13 +97,13 @@ impl<T: TensorElement> Tensor<T> {
     /// the shape, or when the device allows no buffer of that size, and of
     /// kind [`ErrorKind::Backend`] when the backend reports another error,
     /// such as a lack of memory.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
+    /// [`ErrorKind::Backend`]: crate::ErrorKind::Backend
     pub fn from_slice(device: &Device, shape: &[usize], data: &[T]) -> Result<Self> {
-        let strides = strides_over(shape, data.len(), "the slice")?;
-        Ok(Self::over(
-            Buffer::from_slice(device, data)?,
-            shape,
-            strides,
-        ))
+        let strided = Strided::over(shape, data.len(), "the slice")?;
+        Ok(Self::new(Buffer::from_slice(device, data)?, strided))
     }
 
     /// Creates a tensor of the shape `shape` that holds zeros, in a new
@@ -105,9 +117,11 @@ impl<T: TensorElement> Tensor<T> {
     ///
     /// Returns an [`Error`] of the kinds that [`Tensor::from_slice`]
     /// returns.
+    ///
+    /// [`Error`]: crate::Error
     pub fn zeroed(device: &Device, shape: &[usize]) -> Result<Self> {
-        let (count, strides) = row_major(shape)?;
-        Ok(Self::over(Buffer::zeroed(device, count)?, shape, strides))
+        let strided = Strided::whole(shape)?;
+        Ok(Self::new(Buffer::zeroed(device, strided.count())?, strided))
     }
 
     /// Creates a tensor of the shape `shape` over the whole of `buffer`,
@@ -135,27 +149,174 @@ impl<T: TensorElement> Tensor<T> {
     /// size of the shape is 0, when the shape has more than 2^32 - 1
     /// elements, or when the length of the buffer is not the number of
     /// elements of the shape.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
     pub fn from_buffer(buffer: &Buffer<T>, shape: &[usize]) -> Result<Self> {
-        let strides = strides_over(shape, buffer.len(), "the buffer")?;
-        Ok(Self::over(buffer.clone(), shape, strides))
+        let strided = Strided::over(shape, buffer.len(), "the buffer")?;
+        Ok(Self::new(buffer.clone(), strided))
     }
 
-    /// Wraps `buffer`, which holds exactly the elements of `shape`, whose
-    /// row-major strides are `strides`.
-    fn over(buffer: Buffer<T>, shape: &[usize], strides: Vec<u32>) -> Self {
+    /// Wraps `buffer`, which holds every element of `strided`.
+    fn new(buffer: Buffer<T>, strided: Strided) -> Self {
         Self {
             buffer,
-            shape: shape.into(),
-            strides: strides.into(),
-            offset: 0,
+            strided,
             thread_bound: PhantomData,
         }
+    }
+
+    /// Returns a view of the elements of `strided`, which lie in the buffer
+    /// of the tensor.
+    fn view(&self, strided: Strided) -> Self {
+        Self::new(self.buffer.clone(), strided)
+    }
+
+    /// Returns a view that keeps the indexes `range` of the dimension `dim`,
+    /// where the first dimension is 0. The view has the rank of the tensor,
+    /// and its size in that dimension is the length of the range.
+    ///
+    /// # Examples
+    ///
+    /// This example clears the last two columns of a matrix. It needs a GPU
+    /// driver or a software driver at run time, so it is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, Tensor};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let matrix = Tensor::from_slice(&device, &[2, 3], &[1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0])?;
+    /// let columns = matrix.slice(1, 1..3)?;
+    /// assert_eq!(columns.read()?, [2.0, 3.0, 5.0, 6.0]);
+    /// columns.fill(0.0)?;
+    /// assert_eq!(matrix.read()?, [1.0, 0.0, 0.0, 4.0, 0.0, 0.0]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
+    /// tensor has no dimension `dim`, or when the range is empty or ends past
+    /// the size of the dimension.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
+    pub fn slice(&self, dim: usize, range: Range<usize>) -> Result<Self> {
+        Ok(self.view(self.strided.slice(dim, range)?))
+    }
+
+    /// Returns a view whose dimension at the position `i` is the dimension
+    /// `dims[i]` of the tensor.
+    ///
+    /// # Examples
+    ///
+    /// This example transposes a matrix. It needs a GPU driver or a software
+    /// driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, Tensor};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let matrix = Tensor::from_slice(&device, &[2, 3], &[1_u32, 2, 3, 4, 5, 6])?;
+    /// let transposed = matrix.permute(&[1, 0])?;
+    /// assert_eq!(transposed.shape(), [3, 2]);
+    /// assert_eq!(transposed.read()?, [1, 4, 2, 5, 3, 6]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when
+    /// `dims` does not name each dimension of the tensor once.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
+    pub fn permute(&self, dims: &[usize]) -> Result<Self> {
+        Ok(self.view(self.strided.permute(dims)?))
+    }
+
+    /// Returns a view of the shape `shape` with the same elements in the same
+    /// row-major order.
+    ///
+    /// The method never copies, so the elements must lie in the buffer in
+    /// that order without gaps. Those of a new tensor do, and those of a view
+    /// from [`Tensor::permute`] or [`Tensor::broadcast_to`] usually do not.
+    ///
+    /// # Examples
+    ///
+    /// This example views six numbers as two rows of three. It needs a GPU
+    /// driver or a software driver at run time, so it is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, Tensor};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let numbers = Tensor::from_slice(&device, &[6], &[1_i32, 2, 3, 4, 5, 6])?;
+    /// let rows = numbers.reshape(&[2, 3])?;
+    /// assert_eq!(rows.slice(0, 1..2)?.read()?, [4, 5, 6]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when a
+    /// size of the shape is 0, when the shape has another number of elements
+    /// than the tensor, or when the elements do not lie in the buffer in
+    /// row-major order without gaps.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
+    pub fn reshape(&self, shape: &[usize]) -> Result<Self> {
+        Ok(self.view(self.strided.reshape(shape)?))
+    }
+
+    /// Returns a view of the shape `shape` that repeats the elements along
+    /// each dimension of size 1 that `shape` makes larger, and along each
+    /// first dimension that `shape` adds.
+    ///
+    /// The repeated elements are the same elements of the buffer, and the
+    /// stride of the dimension is 0. A call reads such a view, and cannot
+    /// write it.
+    ///
+    /// # Examples
+    ///
+    /// This example repeats a row of two numbers. It needs a GPU driver or a
+    /// software driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, Tensor};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let row = Tensor::from_slice(&device, &[2], &[1.0_f32, 2.0])?;
+    /// let rows = row.broadcast_to(&[3, 2])?;
+    /// assert_eq!(rows.strides(), [0, 1]);
+    /// assert_eq!(rows.read()?, [1.0, 2.0, 1.0, 2.0, 1.0, 2.0]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when a
+    /// size of the shape is 0, when the shape has more than 2^32 - 1
+    /// elements or fewer dimensions than the tensor, or when it changes the
+    /// size of a dimension whose size is not 1. The last dimensions of the
+    /// shape are those of the tensor.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
+    pub fn broadcast_to(&self, shape: &[usize]) -> Result<Self> {
+        Ok(self.view(self.strided.broadcast_to(shape)?))
     }
 
     /// Copies the elements of the tensor back in row-major order, after every
     /// run submitted before.
     ///
-    /// The call blocks the thread until the GPU has finished the work.
+    /// The call blocks the thread until the GPU has finished the work. It
+    /// copies the whole buffer and then picks the elements of the tensor. The
+    /// vector has as many elements as the shape, so the read of a view from
+    /// [`Tensor::broadcast_to`] repeats elements.
     ///
     /// # Examples
     ///
@@ -164,9 +325,103 @@ impl<T: TensorElement> Tensor<T> {
     /// # Errors
     ///
     /// Returns an [`Error`] of the kinds that [`Buffer::read`] returns.
+    ///
+    /// [`Error`]: crate::Error
     pub fn read(&self) -> Result<Vec<T>> {
-        self.buffer.read()
+        let elements = self.buffer.read()?;
+        let runs = self.strided.runs();
+        let mut picked = Vec::with_capacity(self.strided.count());
+        for start in runs.starts() {
+            picked.extend_from_slice(&elements[start..start + runs.len]);
+        }
+        Ok(picked)
     }
+
+    /// Replaces the elements of the tensor by those of `data`, in row-major
+    /// order.
+    ///
+    /// The method creates no tensor and no buffer. Elements of the buffer
+    /// that the tensor does not hold stay as they are. A run submitted before
+    /// still uses the old elements, and a later one uses the new ones.
+    ///
+    /// Elements that lie next to each other in the buffer are written at
+    /// once. A view whose elements lie apart, such as a column of a matrix,
+    /// takes one write for each piece, which can be one for each element.
+    ///
+    /// # Examples
+    ///
+    /// This example replaces the second row of a matrix. It needs a GPU
+    /// driver or a software driver at run time, so it is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, Tensor};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let matrix = Tensor::from_slice(&device, &[2, 2], &[1.0_f32, 2.0, 3.0, 4.0])?;
+    /// matrix.slice(0, 1..2)?.write(&[5.0, 6.0])?;
+    /// assert_eq!(matrix.read()?, [1.0, 2.0, 5.0, 6.0]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
+    /// length of `data` is not the number of elements of the shape, or when
+    /// the tensor repeats its elements along a dimension, as a view from
+    /// [`Tensor::broadcast_to`] can, and of kind [`ErrorKind::Backend`] when
+    /// the backend reports an error, such as a lack of memory.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
+    /// [`ErrorKind::Backend`]: crate::ErrorKind::Backend
+    pub fn write(&self, data: &[T]) -> Result<()> {
+        self.strided.check_write(data.len())?;
+        let runs = self.strided.runs();
+        let bytes = bytes_of(data);
+        self.buffer.write(
+            strided::WRITE,
+            runs.starts().zip(bytes.chunks_exact(runs.len * T::STRIDE)),
+        )
+    }
+
+    /// Replaces every element of the tensor by `value`.
+    ///
+    /// The method creates no tensor and no buffer. Elements of the buffer
+    /// that the tensor does not hold stay as they are. A run submitted before
+    /// still uses the old elements, and a later one uses the new ones.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Tensor::slice`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::Backend`] when the backend
+    /// reports an error, such as a lack of memory.
+    ///
+    /// [`Error`]: crate::Error
+    /// [`ErrorKind::Backend`]: crate::ErrorKind::Backend
+    pub fn fill(&self, value: T) -> Result<()> {
+        let runs = self.strided.distinct_runs();
+        let bytes = bytes_of(&[value]).repeat(runs.len);
+        self.buffer
+            .write(FILL, runs.starts().zip(iter::repeat(&*bytes)))
+    }
+
+    /// Returns where the elements of the tensor lie in its buffer.
+    pub(crate) fn strided(&self) -> &Strided {
+        &self.strided
+    }
+}
+
+/// Returns the bytes of `elements` as a buffer stores them.
+fn bytes_of<T: TensorElement>(elements: &[T]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(size_of_val(elements));
+    for element in elements {
+        element.write_bytes(&mut bytes);
+    }
+    bytes
 }
 
 impl<T> Tensor<T> {
@@ -177,18 +432,19 @@ impl<T> Tensor<T> {
     /// See the example of [`Tensor`].
     #[must_use]
     pub fn shape(&self) -> &[usize] {
-        &self.shape
+        &self.strided.shape
     }
 
     /// Returns, for each dimension, how many elements of the buffer lie
-    /// between two elements of the tensor that are neighbours along it.
+    /// between two elements of the tensor that are neighbours along it. The
+    /// stride is 0 along a dimension that repeats the elements.
     ///
     /// # Examples
     ///
     /// See the example of [`Tensor`].
     #[must_use]
     pub fn strides(&self) -> &[u32] {
-        &self.strides
+        &self.strided.strides
     }
 
     /// Returns the position in the buffer of the first element of the
@@ -196,24 +452,26 @@ impl<T> Tensor<T> {
     ///
     /// # Examples
     ///
-    /// This example shows that a tensor over a whole buffer starts at the
-    /// first element of the buffer. It needs a GPU driver or a software driver
-    /// at run time, so it is compiled but not run:
+    /// This example shows that a view of the last two of four elements starts
+    /// at the third one. It needs a GPU driver or a software driver at run
+    /// time, so it is compiled but not run:
     ///
     /// ```no_run
     /// use slango::{Device, DeviceOptions, Tensor};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
-    /// assert_eq!(Tensor::<f32>::zeroed(&device, &[4])?.offset(), 0);
+    /// let zeros = Tensor::<f32>::zeroed(&device, &[4])?;
+    /// assert_eq!(zeros.offset(), 0);
+    /// assert_eq!(zeros.slice(0, 2..4)?.offset(), 2);
     /// # Ok::<(), slango::Error>(())
     /// ```
     #[must_use]
     pub fn offset(&self) -> u32 {
-        self.offset
+        self.strided.offset
     }
 
     /// Returns the buffer that holds the elements, which a [`Call`] of a
-    /// kernel can bind.
+    /// kernel can bind. It holds elements outside a view as well.
     ///
     /// # Examples
     ///
@@ -230,56 +488,9 @@ impl<T> fmt::Debug for Tensor<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Tensor")
             .field("element", &std::any::type_name::<T>())
-            .field("shape", &self.shape)
-            .field("strides", &self.strides)
-            .field("offset", &self.offset)
+            .field("shape", &self.strided.shape)
+            .field("strides", &self.strided.strides)
+            .field("offset", &self.strided.offset)
             .finish_non_exhaustive()
     }
 }
-
-fn invalid(detail: String) -> Error {
-    Error::new(ErrorKind::InvalidArgument, CREATE).with_detail(detail)
-}
-
-/// Returns the number of elements of a tensor of the shape `shape`, which is
-/// 1 for the empty shape, and the strides of one whose elements lie in
-/// row-major order without gaps. A kernel counts the elements with a 32-bit
-/// `uint`, so there are at most as many as it holds.
-pub(crate) fn row_major(shape: &[usize]) -> Result<(usize, Vec<u32>)> {
-    if shape.contains(&0) {
-        return Err(invalid(format!(
-            "the shape {shape:?} has a dimension of size 0"
-        )));
-    }
-    let too_many = || {
-        invalid(format!(
-            "the shape {shape:?} has more than {} elements",
-            u32::MAX
-        ))
-    };
-    let mut strides = vec![1; shape.len()];
-    let mut count = 1_u32;
-    for (stride, &size) in strides.iter_mut().zip(shape).rev() {
-        *stride = count;
-        count = u32::try_from(size)
-            .ok()
-            .and_then(|size| count.checked_mul(size))
-            .ok_or_else(too_many)?;
-    }
-    Ok((shape.iter().product(), strides))
-}
-
-/// Returns the row-major strides of `shape` once `storage`, which holds `len`
-/// elements, holds exactly those of the shape.
-fn strides_over(shape: &[usize], len: usize, storage: &str) -> Result<Vec<u32>> {
-    let (count, strides) = row_major(shape)?;
-    if count == len {
-        return Ok(strides);
-    }
-    Err(invalid(format!(
-        "the shape {shape:?} has {count} elements, and {storage} holds {len}"
-    )))
-}
-
-#[cfg(test)]
-mod tests;

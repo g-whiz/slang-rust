@@ -70,6 +70,25 @@ impl Buffer {
         })
     }
 
+    /// Replaces the bytes at the offset of each run by those of the run, in
+    /// the order of the queue.
+    pub(crate) fn write<'b>(
+        &self,
+        device: &Device,
+        operation: &'static str,
+        runs: impl Iterator<Item = (u64, &'b [u8])>,
+    ) -> Result<()> {
+        let ((), error) = scoped(device.wgpu_device(), || {
+            for (offset, bytes) in runs {
+                device.wgpu_queue().write_buffer(&self.inner, offset, bytes);
+            }
+        });
+        match error {
+            Some(error) => Err(Error::new(ErrorKind::Backend, operation).with_source(error)),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn wgpu_buffer(&self) -> &::wgpu::Buffer {
         &self.inner
     }

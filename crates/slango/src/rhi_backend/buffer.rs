@@ -87,6 +87,28 @@ impl Buffer {
         Ok(bytes)
     }
 
+    /// Replaces the bytes at the offset of each run by those of the run, with
+    /// one submission for all of them.
+    pub(crate) fn write<'b>(
+        &self,
+        device: &Device,
+        operation: &'static str,
+        runs: impl Iterator<Item = (u64, &'b [u8])>,
+    ) -> Result<()> {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        let queue = device.queue();
+        let submit = || {
+            let mut encoder = queue.encoder()?;
+            for (offset, bytes) in runs {
+                encoder.upload_buffer(inner, offset, bytes)?;
+            }
+            queue.submit([encoder.finish()?])
+        };
+        submit().map_err(|error| from_rhi(operation, Call::Other, error))
+    }
+
     /// Returns the buffer of slang-rhi, which a buffer of length zero lacks.
     pub(super) fn rhi_buffer(&self) -> Option<&slang_rhi::Buffer> {
         self.inner.as_ref()
