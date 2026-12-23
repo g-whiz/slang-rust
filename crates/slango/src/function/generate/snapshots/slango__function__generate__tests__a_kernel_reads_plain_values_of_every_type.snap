@@ -1,0 +1,102 @@
+---
+source: crates/slango/src/function/generate/tests.rs
+expression: "text(&every_type(), &VALUES, false)"
+---
+import "two words";
+
+struct slango_Arguments
+{
+    uint count;
+    uint row;
+    uint a0;
+    vector<uint, 1> a1;
+    float2 a2[3];
+    float3 a3[4][2];
+    int4 a4[2][5];
+    uint a5_offset;
+    uint a5_strides[2];
+    uint a6_offset;
+    uint a6_strides[2];
+    uint a7_offset;
+    uint a8_offset;
+    uint a8_strides[2];
+};
+
+ConstantBuffer<slango_Arguments> slango_arguments;
+RWStructuredBuffer<float> slango_a5;
+RWStructuredBuffer<float> slango_a6;
+RWStructuredBuffer<int> slango_a7;
+RWStructuredBuffer<float> slango_a8;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void slango_main(uint3 slango_id : SV_DispatchThreadID)
+{
+    uint slango_rest = slango_id.y * slango_arguments.row + slango_id.x;
+    if (slango_rest >= slango_arguments.count)
+        return;
+
+    bool slango_v0 = slango_arguments.a0 != 0;
+
+    vector<uint, 1> slango_v1 = slango_arguments.a1;
+
+    float3x2 slango_v2 = float3x2(slango_arguments.a2[0], slango_arguments.a2[1], slango_arguments.a2[2]);
+
+    float2x3 slango_v3[4];
+    for (uint slango_k0 = 0; slango_k0 < 4; slango_k0++)
+    {
+        slango_v3[slango_k0] = float2x3(slango_arguments.a3[slango_k0][0], slango_arguments.a3[slango_k0][1]);
+    }
+
+    int4 slango_v4[2][5];
+    for (uint slango_k0 = 0; slango_k0 < 2; slango_k0++)
+    {
+        for (uint slango_k1 = 0; slango_k1 < 5; slango_k1++)
+        {
+            slango_v4[slango_k0][slango_k1] = slango_arguments.a4[slango_k0][slango_k1];
+        }
+    }
+
+    uint slango_p5 = slango_arguments.a5_offset;
+    uint slango_w5 = slango_arguments.a5_strides[0];
+    uint slango_s5 = slango_arguments.a5_strides[1];
+    float2x3 slango_v5 = float2x3(slango_a5[slango_p5], slango_a5[slango_p5 + slango_s5], slango_a5[slango_p5 + 2 * slango_s5], slango_a5[slango_p5 + slango_w5], slango_a5[slango_p5 + slango_w5 + slango_s5], slango_a5[slango_p5 + slango_w5 + 2 * slango_s5]);
+
+    uint slango_p6 = slango_arguments.a6_offset;
+    uint slango_s6 = slango_arguments.a6_strides[1];
+    float2 slango_v6[3];
+    for (uint slango_k0 = 0; slango_k0 < 3; slango_k0++)
+    {
+        uint slango_e6 = slango_p6 + slango_k0 * slango_arguments.a6_strides[0];
+        slango_v6[slango_k0] = float2(slango_a6[slango_e6], slango_a6[slango_e6 + slango_s6]);
+    }
+
+    uint slango_p7 = slango_arguments.a7_offset;
+    int slango_v7;
+
+    uint slango_p8 = slango_arguments.a8_offset;
+    float slango_v8[2][3];
+
+    space::every(slango_v0, slango_v1, slango_v2, slango_v3, slango_v4, slango_v5, slango_v6, slango_v7, slango_v8);
+    slango_a5[slango_p5] = slango_v5[0][0];
+    slango_a5[slango_p5 + slango_s5] = slango_v5[0][1];
+    slango_a5[slango_p5 + 2 * slango_s5] = slango_v5[0][2];
+    slango_a5[slango_p5 + slango_w5] = slango_v5[1][0];
+    slango_a5[slango_p5 + slango_w5 + slango_s5] = slango_v5[1][1];
+    slango_a5[slango_p5 + slango_w5 + 2 * slango_s5] = slango_v5[1][2];
+    for (uint slango_k0 = 0; slango_k0 < 3; slango_k0++)
+    {
+        uint slango_e6 = slango_p6 + slango_k0 * slango_arguments.a6_strides[0];
+        slango_a6[slango_e6] = slango_v6[slango_k0][0];
+        slango_a6[slango_e6 + slango_s6] = slango_v6[slango_k0][1];
+    }
+    slango_a7[slango_p7] = slango_v7;
+    for (uint slango_k0 = 0; slango_k0 < 2; slango_k0++)
+    {
+        for (uint slango_k1 = 0; slango_k1 < 3; slango_k1++)
+        {
+            uint slango_e8 = slango_p8 + slango_k0 * slango_arguments.a8_strides[0] + slango_k1 * slango_arguments.a8_strides[1];
+            slango_a8[slango_e8] = slango_v8[slango_k0][slango_k1];
+        }
+    }
+}

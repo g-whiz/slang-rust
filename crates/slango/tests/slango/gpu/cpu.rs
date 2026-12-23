@@ -6,7 +6,10 @@ use slango::{
     BlasGeometry, BlasOptions, Buffer, ErrorKind, Sampler, SamplerOptions, Texture, TextureFormat,
 };
 
-use super::function::assert_functions_are_found_or_refused;
+use super::function::{
+    assert_a_function_writes_its_outputs, assert_every_type_passes_through_a_function,
+    assert_functions_are_found_or_refused, assert_functions_of_a_file_run,
+};
 use crate::common::{
     assert_a_kernel_needs_a_parameter_that_it_does_not_read,
     assert_a_module_with_render_entry_points_loads_its_kernels,
@@ -37,6 +40,14 @@ fn a_module_with_render_entry_points_loads_its_kernels_on_the_cpu() {
 #[test]
 fn functions_are_found_or_refused_on_the_cpu() {
     assert_functions_are_found_or_refused(&cpu_device());
+}
+
+#[test]
+fn functions_run_on_the_cpu() -> slango::Result<()> {
+    let device = cpu_device();
+    assert_functions_of_a_file_run(&device)?;
+    assert_every_type_passes_through_a_function(&device)?;
+    assert_a_function_writes_its_outputs(&device)
 }
 
 const GLOBALS: &str = r#"

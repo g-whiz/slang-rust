@@ -3,13 +3,13 @@ module field_functions;
 __include "included/functions-part.slang";
 import "functions-imported.slang";
 
-uniform float gain;
+StructuredBuffer<float> gain;
 RWStructuredBuffer<float> output;
 
 public float energy(float3 v, float weight) { return weight * dot(v, v); }
 
-public float lerp(float x) { return x; }
-public float shared(float x) { return x; }
+public float lerp(float x) { return 2.0 * x; }
+public float shared(float x) { return gain[0] * x; }
 
 namespace noise
 {
@@ -20,7 +20,7 @@ public struct Shape
 {
     public float side;
     public float area() { return side * side; }
-    public static float unit(float x) { return x; }
+    public static float unit(float x) { return 4.0 * x; }
 }
 
 public extension Shape
@@ -42,5 +42,5 @@ public float amplify(float gain) { return gain; }
 [numthreads(1, 1, 1)]
 void run(uint3 id : SV_DispatchThreadID)
 {
-    output[id.x] = gain * imported_only(1.0);
+    output[id.x] = gain[0] * imported_only(1.0);
 }

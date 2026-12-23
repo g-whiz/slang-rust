@@ -1126,7 +1126,7 @@ fn walk<'a>(
 }
 
 /// Returns the SPIR-V words of the entry point at `index`.
-fn spirv(
+pub(crate) fn spirv(
     program: &LinkedProgram,
     index: usize,
     target: TargetIndex,

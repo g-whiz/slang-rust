@@ -116,19 +116,23 @@ fn a_signature_holds_the_name_the_direction_and_the_type_of_each_parameter() {
                 rows: 2,
                 columns: 3,
             }),
+            globals: Vec::new(),
         }
     );
 }
 
 #[test]
-fn a_function_without_a_result_or_parameters_has_neither() {
-    let found = signature("void nothing() {}", "nothing").expect("the function is supported");
+fn a_function_without_a_result_or_parameters_has_only_the_globals_of_its_module() {
+    let source =
+        "StructuredBuffer<float> table;\ncbuffer settings { float scale; }\nvoid nothing() {}";
+    let found = signature(source, "nothing").expect("the function is supported");
     assert_eq!(
         found,
         Signature {
             name: "nothing".to_owned(),
             parameters: Vec::new(),
             result: None,
+            globals: vec!["table".to_owned(), "settings".to_owned()],
         }
     );
 }

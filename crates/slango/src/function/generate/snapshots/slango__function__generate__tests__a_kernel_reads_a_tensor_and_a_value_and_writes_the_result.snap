@@ -1,0 +1,37 @@
+---
+source: crates/slango/src/function/generate/tests.rs
+expression: "text(&energy, &[Form::Tensor, Form::Value], true)"
+---
+import "two words";
+
+struct slango_Arguments
+{
+    uint count;
+    uint row;
+    uint a0_offset;
+    uint a0_strides[1];
+    float a1;
+    uint r_offset;
+};
+
+ConstantBuffer<slango_Arguments> slango_arguments;
+StructuredBuffer<float> slango_a0;
+RWStructuredBuffer<float> slango_r;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void slango_main(uint3 slango_id : SV_DispatchThreadID)
+{
+    uint slango_rest = slango_id.y * slango_arguments.row + slango_id.x;
+    if (slango_rest >= slango_arguments.count)
+        return;
+
+    uint slango_p0 = slango_arguments.a0_offset;
+    uint slango_s0 = slango_arguments.a0_strides[0];
+    float3 slango_v0 = float3(slango_a0[slango_p0], slango_a0[slango_p0 + slango_s0], slango_a0[slango_p0 + 2 * slango_s0]);
+
+    float slango_v1 = slango_arguments.a1;
+
+    uint slango_pr = slango_arguments.r_offset;
+    slango_r[slango_pr] = energy(slango_v0, slango_v1);
+}

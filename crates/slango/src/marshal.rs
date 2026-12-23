@@ -59,6 +59,12 @@ mod sealed {
         reason = "the supertrait that seals `Element` is private so that no other crate implements it"
     )]
     pub trait SealedElement {}
+
+    #[expect(
+        unnameable_types,
+        reason = "the supertrait that seals `TensorElement` is private so that no other crate implements it"
+    )]
+    pub trait SealedTensorElement {}
 }
 
 pub(crate) use sealed::ValueType;
@@ -146,6 +152,28 @@ pub trait VertexElement: sealed::SealedVertexElement + Copy + Send + Sync + 'sta
 ///
 /// See the example of [`Buffer::from_slice`](crate::Buffer::from_slice).
 pub trait Element: VertexElement + sealed::SealedElement {}
+
+/// A Rust type that a [`Tensor`](crate::Tensor) holds as its element: `f32`,
+/// `i32`, or `u32`, which stand for the Slang types `float`, `int`, and
+/// `uint`.
+///
+/// This trait is sealed, so code outside this crate cannot implement it. It
+/// is used only as a generic bound, not as a trait object.
+///
+/// # Examples
+///
+/// This example writes a function that is generic over the element of a
+/// tensor. It is compiled but not run:
+///
+/// ```no_run
+/// use slango::{Tensor, TensorElement};
+///
+/// fn first<T: TensorElement>(tensor: &Tensor<T>) -> slango::Result<Option<T>> {
+///     Ok(tensor.read()?.first().copied())
+/// }
+/// # let _ = first::<f32>;
+/// ```
+pub trait TensorElement: Element + sealed::SealedTensorElement {}
 
 impl sealed::SealedValue for bool {
     fn value_type() -> ValueType {
@@ -238,6 +266,10 @@ impl sealed::SealedElement for i32 {}
 
 impl Element for i32 {}
 
+impl sealed::SealedTensorElement for i32 {}
+
+impl TensorElement for i32 {}
+
 impl sealed::SealedVertexElement for u32 {
     const STRIDE: usize = 4;
 
@@ -256,6 +288,10 @@ impl sealed::SealedElement for u32 {}
 
 impl Element for u32 {}
 
+impl sealed::SealedTensorElement for u32 {}
+
+impl TensorElement for u32 {}
+
 impl sealed::SealedVertexElement for f32 {
     const STRIDE: usize = 4;
 
@@ -273,6 +309,10 @@ impl VertexElement for f32 {}
 impl sealed::SealedElement for f32 {}
 
 impl Element for f32 {}
+
+impl sealed::SealedTensorElement for f32 {}
+
+impl TensorElement for f32 {}
 
 impl sealed::SealedVertexElement for [f32; 2] {
     const STRIDE: usize = 8;
@@ -465,7 +505,7 @@ fn read_vector<S: sealed::SealedVertexElement + Copy + Default, const N: usize>(
     Some(vector)
 }
 
-fn scalar_type(scalar: Scalar) -> ValueType {
+pub(crate) fn scalar_type(scalar: Scalar) -> ValueType {
     ValueType::Plain {
         scalar,
         dims: Vec::new(),
@@ -486,6 +526,17 @@ pub(crate) fn marshal<V: Value>(value: &V) -> Marshalled {
     Marshalled {
         ty: V::value_type(),
         scalars,
+    }
+}
+
+/// Marshals an array of `uint` whose length only the call knows.
+pub(crate) fn marshal_uints(values: &[u32]) -> Marshalled {
+    Marshalled {
+        ty: ValueType::Plain {
+            scalar: Scalar::Uint32,
+            dims: vec![values.len()],
+        },
+        scalars: values.iter().map(|value| value.to_le_bytes()).collect(),
     }
 }
 

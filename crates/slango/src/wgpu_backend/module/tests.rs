@@ -3,8 +3,6 @@ use std::path::Path;
 use super::OwnedSource;
 use crate::layout::Source;
 
-mod gpu;
-
 #[test]
 fn a_kept_source_names_its_files_from_the_working_directory_of_the_load() {
     let directory = std::env::current_dir().expect("the working directory");

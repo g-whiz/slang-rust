@@ -5,7 +5,10 @@
 
 use slango::{Buffer, ErrorKind};
 
-use super::function::assert_functions_are_found_or_refused;
+use super::function::{
+    assert_a_function_writes_its_outputs, assert_every_type_passes_through_a_function,
+    assert_functions_are_found_or_refused, assert_functions_of_a_file_run,
+};
 use crate::common::{
     assert_a_kernel_needs_a_parameter_that_it_does_not_read,
     assert_a_module_with_render_entry_points_loads_its_kernels,
@@ -50,6 +53,16 @@ fn functions_are_found_or_refused_on_cuda() {
         return;
     };
     assert_functions_are_found_or_refused(&device);
+}
+
+#[test]
+fn functions_run_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::functions_run_on_cuda") else {
+        return Ok(());
+    };
+    assert_functions_of_a_file_run(&device)?;
+    assert_every_type_passes_through_a_function(&device)?;
+    assert_a_function_writes_its_outputs(&device)
 }
 
 const ROWS: &str = r#"

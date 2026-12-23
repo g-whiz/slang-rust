@@ -4,15 +4,22 @@ use std::marker::PhantomData;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use slang_compiler::LinkedProgram;
 use slang_compiler::reflection::{
     self, Decl, DeclKind, LayoutSize, ModifierId, ProgramLayout, ScalarType, Type, TypeKind,
     Variable,
 };
+use slang_compiler::{LinkedProgram, TargetIndex};
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::Scalar;
+use crate::layout::{self, KernelLayout, Place, Scalar, UsageSource};
 use crate::module::Module;
+
+mod cache;
+mod call;
+mod generate;
+
+pub(crate) use cache::Cache;
+pub use call::FunctionCall;
 
 pub(crate) const FIND: &str = "find a function";
 
@@ -20,10 +27,11 @@ pub(crate) const FIND: &str = "find a function";
 /// the types of its parameters and of its result.
 ///
 /// Get one from [`Module::function`], which checks that the function has
-/// only parameters and a result of types that this crate can carry.
+/// only parameters and a result of types that this crate can carry, and run
+/// it with [`Function::call`].
 ///
 /// Cloning a function is cheap and returns another handle to the same
-/// function.
+/// function. A function keeps its module alive.
 ///
 /// A function is neither [`Send`] nor [`Sync`]: it stays on the thread that
 /// loaded its module, as the [`Module`] itself does. This program does not
@@ -46,6 +54,7 @@ pub(crate) const FIND: &str = "find a function";
 /// See the example of [`Module::function`].
 #[derive(Clone)]
 pub struct Function {
+    module: Module,
     signature: Rc<Signature>,
     thread_bound: PhantomData<*const ()>,
 }
@@ -87,8 +96,8 @@ impl Module {
     /// of them other than `bool`, or `void`:
     ///
     /// - `float`, `int`, `uint`, or `bool`.
-    /// - A vector of `float`, `int`, or `uint`, or a matrix of them with 2 to
-    ///   4 rows and 2 to 4 columns.
+    /// - A vector of 1 to 4 components of `float`, `int`, or `uint`, or a
+    ///   matrix of them with 2 to 4 rows and 2 to 4 columns.
     /// - An array of fixed length of these types other than `bool`, or of
     ///   such arrays. A kernel for a function with a large array, such as one
     ///   of 512 elements, takes seconds to compile.
@@ -167,6 +176,7 @@ impl Module {
     pub fn function(&self, name: &str) -> Result<Function> {
         let signature = self.inner.functions()?.signature(name)?;
         Ok(Function {
+            module: self.clone(),
             signature: Rc::new(signature),
             thread_bound: PhantomData,
         })
@@ -203,6 +213,25 @@ pub(crate) struct Signature {
     name: String,
     parameters: Vec<Parameter>,
     result: Option<ValueType>,
+    /// The names of the global parameters of the module and of the modules
+    /// that it imports.
+    globals: Vec<String>,
+}
+
+impl Signature {
+    fn has_parameter(&self, name: &str) -> bool {
+        self.parameters
+            .iter()
+            .any(|parameter| parameter.name == name)
+    }
+
+    /// Whether the parameter path `path` starts at a global parameter.
+    fn has_global(&self, path: &str) -> bool {
+        let name = path.split('.').next();
+        self.globals
+            .iter()
+            .any(|global| Some(global.as_str()) == name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -248,7 +277,50 @@ fn unsupported(detail: String) -> Error {
     Error::new(ErrorKind::UnsupportedParameter, FIND).with_detail(detail)
 }
 
+/// The program that links a generated module to the module whose function it
+/// calls, with the target to generate its code for.
+pub(crate) struct Generated {
+    pub(crate) program: LinkedProgram,
+    pub(crate) target: TargetIndex,
+}
+
+impl Generated {
+    /// Returns the layout snapshot of the generated kernel and the place of
+    /// each of its bindings, whose usage comes from `usage`.
+    pub(crate) fn walk(&self, usage: UsageSource) -> Result<(KernelLayout, Vec<Place>)> {
+        let (kernels, _) = layout::walk_program(
+            &self.program,
+            self.target,
+            usage,
+            |_, layout, places| Ok((layout, places)),
+            |_, _, _| (),
+            None,
+        )?;
+        kernels.into_iter().next().ok_or_else(|| {
+            Error::new(ErrorKind::Compile, "read a generated kernel").with_detail(
+                "Slang reports no compute entry point for the generated module".to_owned(),
+            )
+        })
+    }
+}
+
 impl FunctionModule<'_> {
+    /// Compiles `text` as the module `name` in the session of the module and
+    /// links both with the one kernel of the text.
+    pub(crate) fn generated(&self, name: &str, text: &str) -> Result<Generated> {
+        let session = self.module.session();
+        let module = session
+            .load_module_from_source(name, format!("{name}.slang"), text)
+            .map_err(Error::compile)?
+            .into_value();
+        let entry_point = module
+            .entry_point(generate::ENTRY_POINT)
+            .map_err(Error::compile)?;
+        let program = layout::link_program(session, &[self.module, &module], [&entry_point])?;
+        let target = session.target_index(0).map_err(Error::compile)?;
+        Ok(Generated { program, target })
+    }
+
     /// Finds the one function named `name` that the module itself declares
     /// and returns its signature, or the error of a function that no call
     /// could serve.
@@ -409,6 +481,7 @@ fn read_signature(
         name: name.to_owned(),
         parameters,
         result: read_result(result, name)?,
+        globals: globals.iter().copied().map(str::to_owned).collect(),
     })
 }
 
@@ -532,4 +605,4 @@ fn within(count: impl TryInto<u32>, range: RangeInclusive<u32>) -> Option<u32> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
