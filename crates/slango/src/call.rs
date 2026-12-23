@@ -333,6 +333,12 @@ impl<'a> Call<'a> {
     /// that runs there as well chooses a plain addition with
     /// `__target_switch` and `case cpp`.
     ///
+    /// Write the loop as the example does, which adds 0 to read the element
+    /// again in each round. With the feature `wgpu`, a loop that keeps `seen`
+    /// as the `old` of the next round fails to load on Direct3D 12 and panics
+    /// on Metal, because wgpu cannot translate a loop that carries the result
+    /// of an atomic operation into its next round.
+    ///
     /// The shader indexes the gradient from 0, so the gradient must start at
     /// the first element of its buffer and lie there in row-major order
     /// without gaps. The elements of the tensor itself bind with
@@ -359,14 +365,13 @@ impl<'a> Call<'a> {
     ///
     ///         void accumulate(uint i, float value)
     ///         {
-    ///             uint old = gradient[i];
     ///             for (;;)
     ///             {
-    ///                 uint seen;
+    ///                 uint old, seen;
+    ///                 InterlockedAdd(gradient[i], 0, old);
     ///                 InterlockedCompareExchange(
     ///                     gradient[i], old, asuint(asfloat(old) + value), seen);
     ///                 if (seen == old) break;
-    ///                 old = seen;
     ///             }
     ///         }
     ///

@@ -214,13 +214,12 @@ void accumulate(uint i, float value)
         gradients[i] = asuint(asfloat(gradients[i]) + value);
         return;
     default:
-        uint old = gradients[i];
         for (;;)
         {
-            uint seen;
+            uint old, seen;
+            InterlockedAdd(gradients[i], 0, old);
             InterlockedCompareExchange(gradients[i], old, asuint(asfloat(old) + value), seen);
             if (seen == old) break;
-            old = seen;
         }
     }
 }
