@@ -2,7 +2,7 @@
 //! checks the losses that it prints. The output of the test holds the adapter
 //! and the losses.
 
-use crate::common::run;
+use crate::common::run_on_adapter;
 
 const BIN: &str = env!("CARGO_BIN_EXE_fit-function");
 
@@ -19,13 +19,14 @@ fn loss(stdout: &str, label: &str) -> f32 {
 
 #[test]
 fn fit_function_lowers_the_loss_of_the_plain_network_below_its_bound() {
-    let output = run(BIN, &["--mode", "plain"]);
+    let output = run_on_adapter::<&str>(BIN, &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     println!("{stderr}{stdout}");
-    assert!(output.status.success(), "{}: {stderr}", output.status);
-    assert!(stderr.starts_with("running on "), "{stderr}");
     let first = loss(&stdout, "step   1: mean loss ");
+    for step in [100, 200, 300, 400, 500] {
+        loss(&stdout, &format!("step {step}: mean loss "));
+    }
     let last = loss(&stdout, "lowest mean loss of the last 10 steps: ");
     assert!(first > 0.1, "the first loss {first:e} is already small");
     assert!(last <= 0.001, "the last loss {last:e} is above 0.001");

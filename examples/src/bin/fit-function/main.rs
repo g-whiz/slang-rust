@@ -21,8 +21,9 @@
 //! no fixed order. The program prints the adapter on standard error, and the
 //! mean loss of the first step and of every 100th step on standard output.
 //! It exits with a failure status when the lowest mean loss of the last 10
-//! steps is above 0.001. On any error, it prints the error and each error
-//! that caused it on standard error and exits with a failure status.
+//! steps is above 0.001, or when one of them is not a number. On any error,
+//! it prints the error and each error that caused it on standard error and
+//! exits with a failure status.
 //!
 //! Run it from the root of the workspace:
 //!
@@ -45,15 +46,16 @@
     reason = "the example prints the adapter and its errors on standard error"
 )]
 
+mod checks;
 #[path = "../../shared/report.rs"]
 mod report;
 
 use std::error::Error;
-use std::ffi::OsString;
 use std::process::ExitCode;
 
 use slango::{Adam, AdamOptions, Buffer, Device, DeviceOptions, Tensor};
 
+use crate::checks::{Mode, check_fit, parse_args};
 use crate::report::report;
 
 const USAGE: &str = "\
@@ -85,16 +87,6 @@ const PRINT_INTERVAL: u32 = 100;
 /// the fit succeeded. One step alone can sit on a short spike of Adam.
 const LAST_STEPS: u32 = 10;
 
-/// The largest mean loss of a successful fit.
-const LOSS_BOUND: f32 = 0.001;
-
-/// How the layers of the network compute.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    /// With loops of plain Slang.
-    Plain,
-}
-
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -112,53 +104,26 @@ fn run() -> Result<(), Box<dyn Error>> {
     };
     let device = Device::new(&DeviceOptions::default())?;
     eprintln!("running on {}", device.adapter_name());
-    let lowest = match mode {
+    let last_losses = match mode {
         Mode::Plain => fit_plain(&device)?,
     };
+    let lowest = check_fit(&last_losses)?;
     println!("lowest mean loss of the last {LAST_STEPS} steps: {lowest:e}");
-    if lowest > LOSS_BOUND {
-        return Err(format!(
-            "the network does not fit the function: the loss {lowest:e} is above {LOSS_BOUND:e}"
-        )
-        .into());
-    }
     Ok(())
 }
 
-/// Reads the arguments and returns the mode, or `None` when they ask for the
-/// usage text.
-fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Mode>, Box<dyn Error>> {
-    let mut mode = Mode::Plain;
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("-h" | "--help") => return Ok(None),
-            Some("--mode") => {
-                mode = match args.next().as_ref().and_then(|mode| mode.to_str()) {
-                    Some("plain") => Mode::Plain,
-                    _ => return Err("--mode needs plain".into()),
-                };
-            }
-            _ => {
-                return Err(
-                    format!("unknown argument `{}`, see --help", arg.to_string_lossy()).into(),
-                );
-            }
-        }
-    }
-    Ok(Some(mode))
-}
-
 /// Trains the network with layers of plain Slang, prints its losses, and
-/// returns the lowest mean loss of the last steps.
-fn fit_plain(device: &Device) -> Result<f32, Box<dyn Error>> {
+/// returns the mean losses of the last steps.
+fn fit_plain(device: &Device) -> Result<Vec<f32>, Box<dyn Error>> {
     let module = device.load_module_from_source(
         "fit-function",
         include_str!("../../../shaders/fit-function.slang"),
     )?;
     let gradient = module.kernel("gradient")?;
 
-    let x: Vec<f32> = (0..POINTS).map(|i| f32::from(i) / 128.0 - 1.0).collect();
+    let x: Vec<f32> = (0..POINTS)
+        .map(|i| 2.0 * f32::from(i) / f32::from(POINTS) - 1.0)
+        .collect();
     let y: Vec<f32> = x.iter().map(|x| (3.0 * x).sin()).collect();
     let inputs = Buffer::from_slice(device, &x)?;
     let targets = Buffer::from_slice(device, &y)?;
@@ -175,7 +140,7 @@ fn fit_plain(device: &Device) -> Result<f32, Box<dyn Error>> {
     )?;
 
     let count = u32::from(POINTS);
-    let mut lowest = f32::INFINITY;
+    let mut last_losses = Vec::new();
     for step in 1..=STEPS {
         gradient
             .call()
@@ -196,11 +161,11 @@ fn fit_plain(device: &Device) -> Result<f32, Box<dyn Error>> {
                 println!("step {step:>3}: mean loss {loss:e}");
             }
             if last {
-                lowest = lowest.min(loss);
+                last_losses.push(loss);
             }
         }
     }
-    Ok(lowest)
+    Ok(last_losses)
 }
 
 /// Returns the initial parameters of every layer, its weights row by row and

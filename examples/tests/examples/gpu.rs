@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::process::Output;
 
-use crate::common::{rewrite, run, scratch_copy};
+use crate::common::{rewrite, run, run_on_adapter, scratch_copy};
 
 fn compute_kernel(file: impl AsRef<OsStr>) -> Output {
     run(env!("CARGO_BIN_EXE_compute-kernel"), &[file])
@@ -17,10 +17,10 @@ fn compute_kernel(file: impl AsRef<OsStr>) -> Output {
 
 #[test]
 fn compute_kernel_runs_a_kernel_and_a_function_and_prints_the_checked_results() {
-    let output = compute_kernel("shaders/saxpy.slang");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{}: {stderr}", output.status);
-    assert!(stderr.starts_with("running on "), "{stderr}");
+    let output = run_on_adapter(
+        env!("CARGO_BIN_EXE_compute-kernel"),
+        &["shaders/saxpy.slang"],
+    );
     let stdout = String::from_utf8(output.stdout).expect("the report is UTF-8");
     insta::assert_snapshot!("compute_kernel", stdout);
 }
@@ -79,10 +79,7 @@ fn compute_kernel_fails_when_the_gpu_and_the_cpu_disagree() {
 
 #[test]
 fn typed_kernel_advances_the_particles_and_prints_the_checked_results() {
-    let output = run::<&str>(env!("CARGO_BIN_EXE_typed-kernel"), &[]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{}: {stderr}", output.status);
-    assert!(stderr.starts_with("running on "), "{stderr}");
+    let output = run_on_adapter::<&str>(env!("CARGO_BIN_EXE_typed-kernel"), &[]);
     let stdout = String::from_utf8(output.stdout).expect("the report is UTF-8");
     insta::assert_snapshot!("particles", stdout);
 }
