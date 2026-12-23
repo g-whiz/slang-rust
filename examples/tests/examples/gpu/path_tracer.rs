@@ -11,7 +11,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use crate::common::{RayTracingFeature, ray_tracing_device, run};
+use crate::common::{RayTracingFeature, ray_tracing_device, run, run_on_adapter};
 
 const BIN: &str = env!("CARGO_BIN_EXE_path-tracer");
 
@@ -74,10 +74,7 @@ impl Render {
         .map(OsString::from)
         .collect();
         args.extend([OsString::from("--output"), path.clone().into_os_string()]);
-        let output = run(BIN, &args);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{}: {stderr}", output.status);
-        assert!(stderr.starts_with("running on "), "{stderr}");
+        run_on_adapter(BIN, &args);
 
         let bytes = fs::read(&path).expect("the program writes the PNG file");
         let mut reader = png::Decoder::new(Cursor::new(&bytes))

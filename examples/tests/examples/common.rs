@@ -19,6 +19,20 @@ pub(crate) fn run<S: AsRef<OsStr>>(bin: &str, args: &[S]) -> Output {
         .expect("the example starts")
 }
 
+/// Runs the example as [`run`] does, asserts that it succeeds and first names
+/// its adapter on standard error, and returns its output.
+pub(crate) fn run_on_adapter<S: AsRef<OsStr>>(bin: &str, args: &[S]) -> Output {
+    let output = run(bin, args);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stderr.starts_with("running on "),
+        "{}: {stderr}{stdout}",
+        output.status
+    );
+    output
+}
+
 /// Asserts that the example prints its usage, which starts with
 /// `first_line`, for `--help` and `-h`, and nothing on standard error.
 pub(crate) fn assert_prints_usage(bin: &str, first_line: &str) {

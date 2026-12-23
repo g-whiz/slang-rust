@@ -1,4 +1,5 @@
 mod compute_kernel;
+mod fit_function;
 #[cfg(feature = "rhi")]
 mod path_tracer;
 #[cfg(feature = "wgpu")]

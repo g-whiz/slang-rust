@@ -142,7 +142,7 @@ TOOL-53. After the commands of TOOL-52, `check-rhi` and `test-rhi` MUST check th
 | `check-rhi` | The examples package | `cargo doc -p slang-rust-examples --no-deps --no-default-features --features rhi,vendored` | The documentation of the generated code, which `cargo doc` builds because it documents the private items of a binary | 4 of Section 15.21 |
 | `test-rhi` | `slango` | `cargo nextest run -p slango --no-default-features --features rhi --profile gpu --no-tests=fail --no-fail-fast` | Every test of `slango` on the backend `rhi`, apart from the skips of SLO-43 | 3 |
 | `test-rhi` | `slango` | `cargo test --doc -p slango --no-default-features --features rhi --no-fail-fast` | The doctests, with the `compile_fail` cases of SLO-17 | 3 |
-| `test-rhi` | The examples package | `cargo nextest run -p slang-rust-examples --no-default-features --features rhi,vendored --profile gpu --no-tests=fail --no-fail-fast` | `compute-kernel`, `typed-kernel`, the generated code of the macro, the scenes of `windowed-renderer` and `shader-playground`, and `path-tracer` on the backend `rhi` | 4 |
+| `test-rhi` | The examples package | `cargo nextest run -p slang-rust-examples --no-default-features --features rhi,vendored --profile gpu --no-tests=fail --no-fail-fast` | `compute-kernel`, `typed-kernel`, the generated code of the macro, the scenes of `windowed-renderer` and `shader-playground`, `path-tracer`, and `fit-function` on the backend `rhi` | 4 |
 
 The column of code steps refers to Section 15.13 of the architecture design, except where it names another section of that design. Each command arrives in the step whose work makes it pass. The commands pass no filter expression. The tests of textures, samplers, and rendering, and the scenes of both windowed examples, carry no skip of SLO-43 under the feature `rhi`. The skips that remain name a limit of slang-rhi on one graphics API (Section 13.7 of `docs/design/slango.md`). A skip reason names the limit and no step, so no test source names a step.
 
@@ -464,7 +464,15 @@ filter = "package(slang-rust-examples) & test(/^gpu::(path_tracer|generated::ray
 success-output = "final"
 ```
 
-A fifth override keeps the output of the `gpu` tests of the CUDA device of `slang-rhi`, which sit in the module `gpu::cuda` of its test binary and print their adapter when they run and the line of ARCH-39 of the architecture design when they skip (TOOL-61):
+A fifth override, for the module `gpu::fit_function` of the same test binary, keeps the output of the `gpu` test of example 9, `fit-function` (Section 13.12 of `docs/design/slango.md`). That test prints its adapter and the losses of the run, so the log of each CI run shows how far the loss fell on each adapter (TOOL-62):
+
+```toml
+[[profile.default.overrides]]
+filter = "package(slang-rust-examples) & test(/^gpu::fit_function::/)"
+success-output = "final"
+```
+
+A sixth override keeps the output of the `gpu` tests of the CUDA device of `slang-rhi`, which sit in the module `gpu::cuda` of its test binary and print their adapter when they run and the line of ARCH-39 of the architecture design when they skip (TOOL-61):
 
 ```toml
 [[profile.default.overrides]]
@@ -1216,7 +1224,7 @@ The tests of cooperative vectors skip on the hosted runners under ARCH-40 of the
 SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 just test-rhi
 ```
 
-TOOL-62. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, because every hosted runner would fail. `.config/nextest.toml` MUST gain two overrides of the form of Section 4, so that the log shows the line of every skip and the losses of example 9: one for the module `gpu::fit_function` of the test binary of the examples package, which comes with the second code step of M17, and one for the module `gpu::cooperative_vector` of that of `slang-rhi`, which comes with the third. The help comment of `test-rhi` names the variable.
+TOOL-62. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, because every hosted runner would fail. `.config/nextest.toml` MUST hold two overrides of the form of Section 4, so that the log shows the line of every skip and the losses of example 9: the one for the module `gpu::fit_function` of the test binary of the examples package, which Section 4 shows, and one for the module `gpu::cooperative_vector` of that of `slang-rhi`, which comes with the third code step of M17. The help comment of `test-rhi` names the variable.
 
 The override of `slango` already keeps the output of every `gpu` test of that crate.
 

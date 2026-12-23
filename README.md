@@ -67,6 +67,8 @@ cargo run -p slang-rust-examples --bin windowed-renderer -- examples/shaders/tex
 cargo run -p slang-rust-examples --bin shader-playground -- examples/shaders/playground.slang
 # Run a compute kernel through the typed bindings of slango-macros and check its results.
 cargo run -p slang-rust-examples --bin typed-kernel
+# Fit a small neural network to a function with the optimizer Adam of slango, and check its loss.
+cargo run -p slang-rust-examples --bin fit-function
 # Render a room by path tracing through the typed bindings of slango-macros with the backend rhi of slango, and write path-tracer.png.
 cargo run -p slang-rust-examples --no-default-features --features rhi,vendored --bin path-tracer
 ```

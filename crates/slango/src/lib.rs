@@ -161,7 +161,7 @@
 //! ```
 //!
 //! The package `slang-rust-examples` in the repository of this crate holds
-//! six complete programs:
+//! seven complete programs:
 //!
 //! - `compile-and-reflect` compiles a Slang file and prints its entry points
 //!   and parameters with `slang-compiler` alone.
@@ -176,6 +176,8 @@
 //! - `typed-kernel` runs a kernel through the typed bindings that the macro
 //!   `shader!` of the crate `slango-macros` generates, and checks its
 //!   results.
+//! - `fit-function` trains a small neural network with [`Adam`] until it fits
+//!   a function, and checks its final loss.
 //! - `path-tracer`, which builds with the feature `rhi` only, renders a room
 //!   with a light and a sphere by path tracing, either through a ray tracing
 //!   pipeline or with the ray queries of a kernel, and writes the image to a
@@ -279,11 +281,17 @@
 //! - With the feature `wgpu`, a kernel or a function with a `continue` in a
 //!   `for` loop never finishes, so the next read of a buffer or a tensor
 //!   blocks forever. The rest of the loop body under the opposite condition
-//!   avoids it, as in the second of these loops:
+//!   avoids it. The array element in the second of these loops avoids the
+//!   wrong values that [Choosing a backend](#choosing-a-backend) describes:
 //!
 //!   ```slang
+//!   // Never finishes.
+//!   float s = x;
 //!   for (int i = 0; i < 4; i++) { if (i == 1) continue; s = s * x; }
-//!   for (int i = 0; i < 4; i++) { if (i != 1) { s = s * x; } }
+//!
+//!   // Finishes.
+//!   float s[1] = { x };
+//!   for (int i = 0; i < 4; i++) { if (i != 1) { s[0] = s[0] * x; } }
 //!   ```
 //!
 //! - A gradient is wrong when a loop of the function runs more often than the
@@ -307,6 +315,10 @@
 //!   fields after the array. An array of `float4` elements or a
 //!   `StructuredBuffer` avoids it. The arguments of a [`FunctionCall`] are
 //!   not affected.
+//! - With the feature `wgpu` on Direct3D 12 and on Metal, a plain variable
+//!   that a loop computes from something else that the loop changes, such as a
+//!   sum of `a[j]` over the counter `j`, can get a wrong value without an
+//!   error. [Choosing a backend](#choosing-a-backend) shows a way around it.
 //!
 //! # Limits
 //!
@@ -433,6 +445,38 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! [dependencies]
 //! slango = { version = "0.2.0-alpha.2", default-features = false, features = ["rhi"] }
 //! ```
+//!
+//! **With the default feature `wgpu`, a loop in a shader can compute a wrong
+//! value on Direct3D 12 and on Metal, and no error appears.** This can happen
+//! to a plain variable, such as a `float` or a `float4`, that keeps its value
+//! from one round to the next, when the loop computes it from something else
+//! that the loop changes. That is one of these:
+//!
+//! - The loop counter, or another such variable.
+//! - An element of a buffer or an array, or a `groupshared` variable, that
+//!   the loop reads and then writes.
+//!
+//! To avoid it, use the form that was right in every test. Keep every value
+//! that lasts from one round to the next in an array element, and assign each
+//! element on its own, never the whole array. The only plain variable that
+//! lasts is then one counter that changes by a constant:
+//!
+//! ```slang
+//! // Wrong: adds a[1] to a[4] where it should add a[0] to a[3].
+//! float s = 0;
+//! for (int j = 0; j < 4; ++j) s += a[j];
+//!
+//! // Right: keeps the sum in an array element.
+//! float t[1];
+//! t[0] = 0;
+//! for (int j = 0; j < 4; ++j) t[0] += a[j];
+//! ```
+//!
+//! The defect concerns kernels, vertex and fragment entry points, the kernels
+//! that the macro `shader!` of `slango-macros` compiles, and the functions
+//! that [`FunctionCall::run`] and [`FunctionCall::evaluate`] call. Vulkan, the
+//! feature `rhi`, [`FunctionCall::backward`], and [`Adam`] are not affected.
+//! The cause is in naga, the shader translator inside wgpu.
 //!
 //! With `rhi`, the build clones the Slang source tree and builds Slang and
 //! slang-rhi from it, which takes minutes on the first build in a Cargo
