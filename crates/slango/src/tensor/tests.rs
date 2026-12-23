@@ -1,15 +1,18 @@
-use super::{check_length, element_count, row_major_strides};
+use super::{row_major, strides_over};
 use crate::error::ErrorKind;
 
 #[test]
-fn the_element_count_is_the_product_of_the_shape() {
-    for (shape, count) in [
-        (&[][..], 1),
-        (&[4], 4),
-        (&[2, 3, 5], 30),
-        (&[65_535, 65_537], 0xffff_ffff),
+fn a_shape_gives_the_element_count_and_the_row_major_strides() {
+    for (shape, count, strides) in [
+        (&[][..], 1, &[][..]),
+        (&[4], 4, &[1]),
+        (&[2, 3, 5], 30, &[15, 5, 1]),
+        (&[65_535, 65_537], 0xffff_ffff, &[65_537, 1]),
     ] {
-        assert_eq!(element_count(shape).expect("a valid shape"), count);
+        assert_eq!(
+            row_major(shape).expect("a valid shape"),
+            (count, strides.to_vec())
+        );
     }
 }
 
@@ -21,7 +24,7 @@ fn a_shape_without_elements_or_with_too_many_is_an_invalid_argument() {
         (&[65_536, 65_536], "has more than 4294967295 elements"),
         (&[usize::MAX, 2], "has more than 4294967295 elements"),
     ] {
-        let error = element_count(shape).expect_err("no tensor has the shape");
+        let error = row_major(shape).expect_err("no tensor has the shape");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(
             error.to_string(),
@@ -32,17 +35,14 @@ fn a_shape_without_elements_or_with_too_many_is_an_invalid_argument() {
 
 #[test]
 fn storage_of_another_length_than_the_shape_is_an_invalid_argument() {
-    assert!(check_length(&[2, 3], 6, "the slice").is_ok());
-    let error = check_length(&[2, 3], 5, "the slice").expect_err("one element is missing");
+    assert_eq!(
+        strides_over(&[2, 3], 6, "the slice").expect("the length fits"),
+        [3, 1]
+    );
+    let error = strides_over(&[2, 3], 5, "the slice").expect_err("one element is missing");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(
         error.to_string(),
         "cannot create a tensor: the shape [2, 3] has 6 elements, and the slice holds 5"
     );
-}
-
-#[test]
-fn the_last_dimension_of_a_new_tensor_has_the_stride_1() {
-    assert_eq!(row_major_strides(&[]), Vec::<usize>::new());
-    assert_eq!(row_major_strides(&[2, 3, 5]), [15, 5, 1]);
 }

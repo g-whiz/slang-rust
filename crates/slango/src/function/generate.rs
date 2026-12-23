@@ -1,7 +1,8 @@
-use std::fmt::Display;
+use std::iter;
 
 use super::{Direction, Signature, ValueType};
-use crate::layout::{Scalar, slang_scalar_name, slang_type};
+use crate::layout::{Scalar, slang_scalar_name, slang_type_name, subscripts};
+use crate::marshal::{self, Marshalled};
 
 /// The name of the entry point of every generated kernel.
 pub(super) const ENTRY_POINT: &str = "slango_main";
@@ -72,10 +73,10 @@ impl Slot {
         format!("{}_offset", self.value())
     }
 
-    /// Returns the path of the strides of the tensor of the slot, which has
-    /// one stride for each dimension.
-    pub(super) fn strides(self) -> String {
-        format!("{}_strides", self.value())
+    /// Returns the path of the stride of the tensor of the slot along the
+    /// dimension `dimension`.
+    pub(super) fn stride(self, dimension: usize) -> String {
+        format!("{}_stride{dimension}", self.value())
     }
 
     /// Returns the path of the buffer of the tensor of the slot.
@@ -123,16 +124,36 @@ impl Text {
 /// vector, or matrix that they hold.
 pub(super) struct Parts {
     pub(super) scalar: Scalar,
-    lengths: Vec<u64>,
+    lengths: Vec<usize>,
     leaf: Leaf,
 }
 
 #[derive(Clone, Copy)]
 enum Leaf {
     Scalar,
-    Vector(u32),
-    Matrix(u32, u32),
+    Vector(usize),
+    Matrix(usize, usize),
 }
+
+impl Leaf {
+    /// Returns the sizes of the dimensions of the leaf.
+    fn sizes(self) -> Vec<usize> {
+        match self {
+            Self::Scalar => Vec::new(),
+            Self::Vector(length) => vec![length],
+            Self::Matrix(rows, columns) => vec![rows, columns],
+        }
+    }
+}
+
+/// The number of components of each element of an array that carries a plain
+/// value in the constant buffer.
+///
+/// An element of four components fills the 16 bytes between two elements of
+/// an array there. naga ignores a larger distance between smaller elements
+/// when it writes the code of Metal, so a kernel would read them from wrong
+/// places.
+const CARRIER: usize = 4;
 
 impl Parts {
     pub(super) fn of(ty: &ValueType) -> Self {
@@ -161,36 +182,68 @@ impl Parts {
     }
 
     /// Returns the sizes of the dimensions of the type, from the outermost
-    /// array to the columns of a matrix. A length past [`usize`] becomes the
-    /// largest one, which no tensor and no value has.
+    /// array to the columns of a matrix.
     pub(super) fn dims(&self) -> Vec<usize> {
-        let leaf = match self.leaf {
-            Leaf::Scalar => [None, None],
-            Leaf::Vector(length) => [Some(length), None],
-            Leaf::Matrix(rows, columns) => [Some(rows), Some(columns)],
+        let mut dims = self.lengths.clone();
+        dims.extend(self.leaf.sizes());
+        dims
+    }
+
+    /// Returns the lengths of the nested arrays of vectors that carry a plain
+    /// value of the type in the constant buffer, which are empty for a value
+    /// that is there as it is. The rows of a matrix are the innermost array.
+    fn carriers(&self) -> Vec<usize> {
+        let mut lengths = self.lengths.clone();
+        if let Leaf::Matrix(rows, _) = self.leaf {
+            lengths.push(rows);
+        }
+        lengths
+    }
+
+    /// Returns `value`, a plain value of the type, as the value of its field
+    /// in the constant buffer. A `bool` is a `uint` of 0 or 1 there, the
+    /// scalar as which it is marshalled, and each row of an array or of a
+    /// matrix ends in zeros up to [`CARRIER`] components.
+    pub(super) fn field_value(&self, value: &Marshalled) -> Marshalled {
+        let scalar = match self.scalar {
+            Scalar::Bool => Scalar::Uint32,
+            scalar => scalar,
         };
-        self.lengths
-            .iter()
-            .copied()
-            .chain(leaf.into_iter().flatten().map(u64::from))
-            .map(|size| usize::try_from(size).unwrap_or(usize::MAX))
-            .collect()
+        let mut dims = self.carriers();
+        if dims.is_empty() {
+            return Marshalled {
+                ty: marshal::ValueType::Plain {
+                    scalar,
+                    dims: self.leaf.sizes(),
+                },
+                scalars: value.scalars.clone(),
+            };
+        }
+        dims.push(CARRIER);
+        let columns = self.leaf.sizes().last().copied().unwrap_or(1);
+        Marshalled {
+            ty: marshal::ValueType::Plain { scalar, dims },
+            scalars: value
+                .scalars
+                .chunks(columns)
+                .flat_map(|row| {
+                    row.iter()
+                        .copied()
+                        .chain(iter::repeat([0; 4]))
+                        .take(CARRIER)
+                })
+                .collect(),
+        }
     }
 
     /// Returns the Slang name of the type, such as `float3[4]`.
     pub(super) fn name(&self) -> String {
-        format!("{}{}", self.leaf_name(), subscripts(&self.lengths))
+        slang_type_name(self.scalar, &self.leaf.sizes(), &self.lengths)
     }
 
     /// Returns the Slang name of the scalar, vector, or matrix.
     fn leaf_name(&self) -> String {
-        match self.leaf {
-            Leaf::Scalar => slang_scalar_name(self.scalar).to_owned(),
-            Leaf::Vector(length) => vector_name(self.scalar, length),
-            Leaf::Matrix(rows, columns) => {
-                format!("{}{rows}x{columns}", slang_scalar_name(self.scalar))
-            }
-        }
+        slang_type_name::<_, usize>(self.scalar, &self.leaf.sizes(), &[])
     }
 
     /// Returns the declaration of a variable of the type with the name
@@ -200,30 +253,37 @@ impl Parts {
     }
 
     /// Returns the declaration of a field that carries a plain value of the
-    /// type in a constant buffer, with a `uint` for a `bool` and the array of
-    /// its rows for a matrix, which every backend reads there.
+    /// type in the constant buffer.
     fn field(&self, name: &str) -> String {
-        let (ty, rows) = match self.leaf {
-            Leaf::Scalar if self.scalar == Scalar::Bool => ("uint".to_owned(), None),
-            Leaf::Scalar | Leaf::Vector(_) => (self.leaf_name(), None),
-            Leaf::Matrix(rows, columns) => {
-                (vector_name(self.scalar, columns), Some(u64::from(rows)))
-            }
+        let lengths = self.carriers();
+        let ty = if self.scalar == Scalar::Bool {
+            slang_scalar_name(Scalar::Uint32).to_owned()
+        } else if lengths.is_empty() {
+            self.leaf_name()
+        } else {
+            slang_type_name::<_, usize>(self.scalar, &[CARRIER], &[])
         };
-        let lengths: Vec<u64> = self.lengths.iter().copied().chain(rows).collect();
         format!("{ty} {name}{}", subscripts(&lengths))
     }
 
     /// Returns the expression of the scalar, vector, or matrix that the plain
     /// value at `path` holds.
     fn expression_of_field(&self, path: &str) -> String {
+        let row = |path: &str, columns: usize| {
+            let components: String = "xyzw".chars().take(columns).collect();
+            format!("{path}.{components}")
+        };
         match self.leaf {
             Leaf::Scalar if self.scalar == Scalar::Bool => format!("{path} != 0"),
-            Leaf::Scalar | Leaf::Vector(_) => path.to_owned(),
-            Leaf::Matrix(rows, _) => {
-                let rows: Vec<String> = (0..rows).map(|row| format!("{path}[{row}]")).collect();
+            Leaf::Matrix(rows, columns) => {
+                let rows: Vec<String> = (0..rows)
+                    .map(|index| row(&format!("{path}[{index}]"), columns))
+                    .collect();
                 format!("{}({})", self.leaf_name(), rows.join(", "))
             }
+            Leaf::Scalar | Leaf::Vector(_) if self.lengths.is_empty() => path.to_owned(),
+            Leaf::Scalar => row(path, 1),
+            Leaf::Vector(length) => row(path, length),
         }
     }
 
@@ -232,7 +292,7 @@ impl Parts {
     /// the first one, for the tensor of `slot`.
     fn components(&self, slot: Slot, base: &str) -> Vec<(String, String)> {
         let suffix = slot.suffix();
-        let term = |index: u32, stride: &str| match index {
+        let term = |index: usize, stride: &str| match index {
             0 => String::new(),
             1 => format!(" + slango_{stride}{suffix}"),
             _ => format!(" + {index} * slango_{stride}{suffix}"),
@@ -305,8 +365,8 @@ impl Parts {
         };
         for (dimension, stride) in (self.lengths.len()..).zip(strides) {
             text.line(&format!(
-                "uint slango_{stride}{suffix} = {}[{dimension}];",
-                slot.strides()
+                "uint slango_{stride}{suffix} = {};",
+                slot.stride(dimension)
             ));
         }
     }
@@ -320,9 +380,8 @@ impl Parts {
         if self.lengths.is_empty() {
             return start;
         }
-        let strides = slot.strides();
         let terms: Vec<String> = (0..self.lengths.len())
-            .map(|dimension| format!("slango_k{dimension} * {strides}[{dimension}]"))
+            .map(|dimension| format!("slango_k{dimension} * {}", slot.stride(dimension)))
             .collect();
         let name = format!("slango_e{suffix}");
         text.line(&format!("uint {name} = {start} + {};", terms.join(" + ")));
@@ -364,20 +423,6 @@ impl Parts {
             }
         });
     }
-}
-
-/// Returns the Slang name of a vector, which has a short form only from two
-/// components on.
-fn vector_name(scalar: Scalar, length: u32) -> String {
-    if length == 1 {
-        return format!("vector<{}, 1>", slang_scalar_name(scalar));
-    }
-    slang_type(scalar, length)
-}
-
-fn subscripts<T: Display>(indexes: &[T]) -> String {
-    let subscripts: Vec<String> = indexes.iter().map(|index| format!("[{index}]")).collect();
-    subscripts.concat()
 }
 
 /// Returns the Slang text of the kernel that calls the function of
@@ -482,9 +527,8 @@ pub(super) fn generate(module: &str, signature: &Signature, key: &Key) -> String
 fn declare_tensor_fields(text: &mut Text, slot: Slot, parts: &Parts) {
     let field = slot.field();
     text.line(&format!("uint {field}_offset;"));
-    let rank = parts.dims().len();
-    if rank > 0 {
-        text.line(&format!("uint {field}_strides[{rank}];"));
+    for dimension in 0..parts.dims().len() {
+        text.line(&format!("uint {field}_stride{dimension};"));
     }
 }
 

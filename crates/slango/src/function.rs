@@ -22,6 +22,7 @@ pub(crate) use cache::Cache;
 pub use call::FunctionCall;
 
 pub(crate) const FIND: &str = "find a function";
+const READ_GENERATED: &str = "read a generated kernel";
 
 /// A plain function of a loaded [`Module`], one that is no entry point, with
 /// the types of its parameters and of its result.
@@ -95,7 +96,7 @@ impl Module {
     /// Each parameter has one of these types, and the function returns one
     /// of them other than `bool`, or `void`:
     ///
-    /// - `float`, `int`, `uint`, or `bool`.
+    /// - `float`, `int`, `uint`, or, for an `in` parameter only, `bool`.
     /// - A vector of 1 to 4 components of `float`, `int`, or `uint`, or a
     ///   matrix of them with 2 to 4 rows and 2 to 4 columns.
     /// - An array of fixed length of these types other than `bool`, or of
@@ -153,8 +154,9 @@ impl Module {
     ///   import it.
     /// - [`ErrorKind::UnsupportedParameter`] when a parameter or the result
     ///   has another type than those above, such as a structure, a texture,
-    ///   or a buffer, or when a parameter has the name of a global parameter,
-    ///   from which a call could not tell it apart.
+    ///   or a buffer, when an `out` or `inout` parameter is a `bool`, or when
+    ///   a parameter has the name of a global parameter, from which a call
+    ///   could not tell it apart.
     /// - [`ErrorKind::Compile`] when Slang cannot compile the module again,
     ///   or cannot link it.
     /// - [`ErrorKind::Unsupported`], with the feature `wgpu` only, for a
@@ -256,15 +258,15 @@ enum ValueType {
     Scalar(Scalar),
     Vector {
         scalar: Scalar,
-        length: u32,
+        length: usize,
     },
     Matrix {
         scalar: Scalar,
-        rows: u32,
-        columns: u32,
+        rows: usize,
+        columns: usize,
     },
     Array {
-        length: u64,
+        length: usize,
         element: Box<ValueType>,
     },
 }
@@ -286,7 +288,8 @@ pub(crate) struct Generated {
 
 impl Generated {
     /// Returns the layout snapshot of the generated kernel and the place of
-    /// each of its bindings, whose usage comes from `usage`.
+    /// each of its bindings, whose usage comes from `usage`, or the error of
+    /// a kernel that no call can give its arguments.
     pub(crate) fn walk(&self, usage: UsageSource) -> Result<(KernelLayout, Vec<Place>)> {
         let (kernels, _) = layout::walk_program(
             &self.program,
@@ -296,11 +299,19 @@ impl Generated {
             |_, _, _| (),
             None,
         )?;
-        kernels.into_iter().next().ok_or_else(|| {
-            Error::new(ErrorKind::Compile, "read a generated kernel").with_detail(
+        let (layout, places) = kernels.into_iter().next().ok_or_else(|| {
+            Error::new(ErrorKind::Compile, READ_GENERATED).with_detail(
                 "Slang reports no compute entry point for the generated module".to_owned(),
             )
-        })
+        })?;
+        if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
+            return Err(
+                Error::new(ErrorKind::Unsupported, READ_GENERATED).with_detail(format!(
+                    "the kernel uses the acceleration structure `{path}`, which a call of a function cannot bind"
+                )),
+            );
+        }
+        Ok((layout, places))
     }
 }
 
@@ -513,9 +524,15 @@ fn read_parameter(
             ty.full_name().map_err(Error::compile)?
         )));
     };
+    let direction = direction_of(variable);
+    if value == ValueType::Scalar(Scalar::Bool) && direction != Direction::In {
+        return Err(unsupported(format!(
+            "the parameter `{name}` of the function `{function}` has the type `bool`, which slango cannot return from a function"
+        )));
+    }
     Ok(Parameter {
         name: name.to_owned(),
-        direction: direction_of(variable),
+        direction,
         ty: value,
     })
 }
@@ -583,24 +600,27 @@ fn value_type(ty: Type<'_>) -> Result<Option<ValueType>> {
                 })
         }
         TypeKind::Array => {
-            let element = ty.element_type().map(value_type).transpose()?.flatten();
-            match (element, ty.element_count()) {
-                (None | Some(ValueType::Scalar(Scalar::Bool)), _) => None,
-                (Some(element), LayoutSize::Finite(length)) if length > 0 => {
-                    Some(ValueType::Array {
-                        length,
-                        element: Box::new(element),
-                    })
-                }
+            let length = match ty.element_count() {
+                LayoutSize::Finite(length) => within(length, 1..=usize::MAX),
                 _ => None,
-            }
+            };
+            ty.element_type()
+                .map(value_type)
+                .transpose()?
+                .flatten()
+                .filter(|element| *element != ValueType::Scalar(Scalar::Bool))
+                .zip(length)
+                .map(|(element, length)| ValueType::Array {
+                    length,
+                    element: Box::new(element),
+                })
         }
         _ => None,
     })
 }
 
 /// Returns `count` when it lies in `range`.
-fn within(count: impl TryInto<u32>, range: RangeInclusive<u32>) -> Option<u32> {
+fn within(count: impl TryInto<usize>, range: RangeInclusive<usize>) -> Option<usize> {
     count.try_into().ok().filter(|count| range.contains(count))
 }
 

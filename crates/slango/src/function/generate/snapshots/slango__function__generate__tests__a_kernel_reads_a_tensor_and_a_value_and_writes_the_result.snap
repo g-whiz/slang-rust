@@ -9,7 +9,7 @@ struct slango_Arguments
     uint count;
     uint row;
     uint a0_offset;
-    uint a0_strides[1];
+    uint a0_stride0;
     float a1;
     uint r_offset;
 };
@@ -27,7 +27,7 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID)
         return;
 
     uint slango_p0 = slango_arguments.a0_offset;
-    uint slango_s0 = slango_arguments.a0_strides[0];
+    uint slango_s0 = slango_arguments.a0_stride0;
     float3 slango_v0 = float3(slango_a0[slango_p0], slango_a0[slango_p0 + slango_s0], slango_a0[slango_p0 + 2 * slango_s0]);
 
     float slango_v1 = slango_arguments.a1;

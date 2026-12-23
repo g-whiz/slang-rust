@@ -9,10 +9,6 @@ use crate::marshal::TensorElement;
 
 const CREATE: &str = "create a tensor";
 
-/// The most elements that the buffer of a tensor holds, because a kernel
-/// counts them with a 32-bit `uint`.
-const MAX_ELEMENTS: usize = 0xffff_ffff;
-
 /// A multidimensional array of numbers in a [`Buffer`] on the GPU of a
 /// [`Device`], which a call of a [`Function`](crate::Function) reads and
 /// writes.
@@ -68,8 +64,8 @@ const MAX_ELEMENTS: usize = 0xffff_ffff;
 pub struct Tensor<T> {
     buffer: Buffer<T>,
     shape: Rc<[usize]>,
-    strides: Rc<[usize]>,
-    offset: usize,
+    strides: Rc<[u32]>,
+    offset: u32,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -90,8 +86,12 @@ impl<T: TensorElement> Tensor<T> {
     /// kind [`ErrorKind::Backend`] when the backend reports another error,
     /// such as a lack of memory.
     pub fn from_slice(device: &Device, shape: &[usize], data: &[T]) -> Result<Self> {
-        check_length(shape, data.len(), "the slice")?;
-        Ok(Self::over(Buffer::from_slice(device, data)?, shape))
+        let strides = strides_over(shape, data.len(), "the slice")?;
+        Ok(Self::over(
+            Buffer::from_slice(device, data)?,
+            shape,
+            strides,
+        ))
     }
 
     /// Creates a tensor of the shape `shape` that holds zeros, in a new
@@ -106,8 +106,8 @@ impl<T: TensorElement> Tensor<T> {
     /// Returns an [`Error`] of the kinds that [`Tensor::from_slice`]
     /// returns.
     pub fn zeroed(device: &Device, shape: &[usize]) -> Result<Self> {
-        let buffer = Buffer::zeroed(device, element_count(shape)?)?;
-        Ok(Self::over(buffer, shape))
+        let (count, strides) = row_major(shape)?;
+        Ok(Self::over(Buffer::zeroed(device, count)?, shape, strides))
     }
 
     /// Creates a tensor of the shape `shape` over the whole of `buffer`,
@@ -136,16 +136,17 @@ impl<T: TensorElement> Tensor<T> {
     /// elements, or when the length of the buffer is not the number of
     /// elements of the shape.
     pub fn from_buffer(buffer: &Buffer<T>, shape: &[usize]) -> Result<Self> {
-        check_length(shape, buffer.len(), "the buffer")?;
-        Ok(Self::over(buffer.clone(), shape))
+        let strides = strides_over(shape, buffer.len(), "the buffer")?;
+        Ok(Self::over(buffer.clone(), shape, strides))
     }
 
-    /// Wraps `buffer`, which holds exactly the elements of `shape`.
-    fn over(buffer: Buffer<T>, shape: &[usize]) -> Self {
+    /// Wraps `buffer`, which holds exactly the elements of `shape`, whose
+    /// row-major strides are `strides`.
+    fn over(buffer: Buffer<T>, shape: &[usize], strides: Vec<u32>) -> Self {
         Self {
             buffer,
             shape: shape.into(),
-            strides: row_major_strides(shape).into(),
+            strides: strides.into(),
             offset: 0,
             thread_bound: PhantomData,
         }
@@ -186,7 +187,7 @@ impl<T> Tensor<T> {
     ///
     /// See the example of [`Tensor`].
     #[must_use]
-    pub fn strides(&self) -> &[usize] {
+    pub fn strides(&self) -> &[u32] {
         &self.strides
     }
 
@@ -207,7 +208,7 @@ impl<T> Tensor<T> {
     /// # Ok::<(), slango::Error>(())
     /// ```
     #[must_use]
-    pub fn offset(&self) -> usize {
+    pub fn offset(&self) -> u32 {
         self.offset
     }
 
@@ -241,47 +242,43 @@ fn invalid(detail: String) -> Error {
 }
 
 /// Returns the number of elements of a tensor of the shape `shape`, which is
-/// 1 for the empty shape.
-fn element_count(shape: &[usize]) -> Result<usize> {
+/// 1 for the empty shape, and the strides of one whose elements lie in
+/// row-major order without gaps. A kernel counts the elements with a 32-bit
+/// `uint`, so there are at most as many as it holds.
+pub(crate) fn row_major(shape: &[usize]) -> Result<(usize, Vec<u32>)> {
     if shape.contains(&0) {
         return Err(invalid(format!(
             "the shape {shape:?} has a dimension of size 0"
         )));
     }
-    shape
-        .iter()
-        .try_fold(1_usize, |count, &size| count.checked_mul(size))
-        .filter(|&count| count <= MAX_ELEMENTS)
-        .ok_or_else(|| {
-            invalid(format!(
-                "the shape {shape:?} has more than {MAX_ELEMENTS} elements"
-            ))
-        })
+    let too_many = || {
+        invalid(format!(
+            "the shape {shape:?} has more than {} elements",
+            u32::MAX
+        ))
+    };
+    let mut strides = vec![1; shape.len()];
+    let mut count = 1_u32;
+    for (stride, &size) in strides.iter_mut().zip(shape).rev() {
+        *stride = count;
+        count = u32::try_from(size)
+            .ok()
+            .and_then(|size| count.checked_mul(size))
+            .ok_or_else(too_many)?;
+    }
+    Ok((shape.iter().product(), strides))
 }
 
-/// Checks that `storage`, which holds `len` elements, holds exactly those of
-/// `shape`.
-fn check_length(shape: &[usize], len: usize, storage: &str) -> Result<()> {
-    let count = element_count(shape)?;
+/// Returns the row-major strides of `shape` once `storage`, which holds `len`
+/// elements, holds exactly those of the shape.
+fn strides_over(shape: &[usize], len: usize, storage: &str) -> Result<Vec<u32>> {
+    let (count, strides) = row_major(shape)?;
     if count == len {
-        return Ok(());
+        return Ok(strides);
     }
     Err(invalid(format!(
         "the shape {shape:?} has {count} elements, and {storage} holds {len}"
     )))
-}
-
-/// Returns the strides of a tensor of the shape `shape` whose elements lie
-/// in row-major order without gaps. The product of the sizes has no
-/// overflow, which [`element_count`] checked.
-fn row_major_strides(shape: &[usize]) -> Vec<usize> {
-    let mut strides = vec![1; shape.len()];
-    let mut stride = 1;
-    for (slot, size) in strides.iter_mut().zip(shape).rev() {
-        *slot = stride;
-        stride *= size;
-    }
-    strides
 }
 
 #[cfg(test)]

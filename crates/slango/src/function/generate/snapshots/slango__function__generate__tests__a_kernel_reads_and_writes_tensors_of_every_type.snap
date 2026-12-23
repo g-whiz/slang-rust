@@ -10,22 +10,36 @@ struct slango_Arguments
     uint row;
     uint a0;
     uint a1_offset;
-    uint a1_strides[1];
+    uint a1_stride0;
     uint a2_offset;
-    uint a2_strides[2];
+    uint a2_stride0;
+    uint a2_stride1;
     uint a3_offset;
-    uint a3_strides[3];
+    uint a3_stride0;
+    uint a3_stride1;
+    uint a3_stride2;
     uint a4_offset;
-    uint a4_strides[3];
+    uint a4_stride0;
+    uint a4_stride1;
+    uint a4_stride2;
     uint a5_offset;
-    uint a5_strides[2];
+    uint a5_stride0;
+    uint a5_stride1;
     uint a6_offset;
-    uint a6_strides[2];
+    uint a6_stride0;
+    uint a6_stride1;
     uint a7_offset;
     uint a8_offset;
-    uint a8_strides[2];
+    uint a8_stride0;
+    uint a8_stride1;
+    uint a9_offset;
+    uint a9_stride0;
+    uint a9_stride1;
+    uint a10_offset;
+    uint a10_stride0;
     uint r_offset;
-    uint r_strides[2];
+    uint r_stride0;
+    uint r_stride1;
 };
 
 ConstantBuffer<slango_Arguments> slango_arguments;
@@ -37,6 +51,8 @@ RWStructuredBuffer<float> slango_a5;
 RWStructuredBuffer<float> slango_a6;
 RWStructuredBuffer<int> slango_a7;
 RWStructuredBuffer<float> slango_a8;
+StructuredBuffer<uint> slango_a9;
+StructuredBuffer<float> slango_a10;
 RWStructuredBuffer<float> slango_r;
 
 [shader("compute")]
@@ -50,47 +66,47 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID)
     bool slango_v0 = slango_arguments.a0 != 0;
 
     uint slango_p1 = slango_arguments.a1_offset;
-    uint slango_s1 = slango_arguments.a1_strides[0];
+    uint slango_s1 = slango_arguments.a1_stride0;
     vector<uint, 1> slango_v1 = vector<uint, 1>(slango_a1[slango_p1]);
 
     uint slango_p2 = slango_arguments.a2_offset;
-    uint slango_w2 = slango_arguments.a2_strides[0];
-    uint slango_s2 = slango_arguments.a2_strides[1];
+    uint slango_w2 = slango_arguments.a2_stride0;
+    uint slango_s2 = slango_arguments.a2_stride1;
     float3x2 slango_v2 = float3x2(slango_a2[slango_p2], slango_a2[slango_p2 + slango_s2], slango_a2[slango_p2 + slango_w2], slango_a2[slango_p2 + slango_w2 + slango_s2], slango_a2[slango_p2 + 2 * slango_w2], slango_a2[slango_p2 + 2 * slango_w2 + slango_s2]);
 
     uint slango_p3 = slango_arguments.a3_offset;
-    uint slango_w3 = slango_arguments.a3_strides[1];
-    uint slango_s3 = slango_arguments.a3_strides[2];
+    uint slango_w3 = slango_arguments.a3_stride1;
+    uint slango_s3 = slango_arguments.a3_stride2;
     float2x3 slango_v3[4];
     for (uint slango_k0 = 0; slango_k0 < 4; slango_k0++)
     {
-        uint slango_e3 = slango_p3 + slango_k0 * slango_arguments.a3_strides[0];
+        uint slango_e3 = slango_p3 + slango_k0 * slango_arguments.a3_stride0;
         slango_v3[slango_k0] = float2x3(slango_a3[slango_e3], slango_a3[slango_e3 + slango_s3], slango_a3[slango_e3 + 2 * slango_s3], slango_a3[slango_e3 + slango_w3], slango_a3[slango_e3 + slango_w3 + slango_s3], slango_a3[slango_e3 + slango_w3 + 2 * slango_s3]);
     }
 
     uint slango_p4 = slango_arguments.a4_offset;
-    uint slango_s4 = slango_arguments.a4_strides[2];
+    uint slango_s4 = slango_arguments.a4_stride2;
     int4 slango_v4[2][5];
     for (uint slango_k0 = 0; slango_k0 < 2; slango_k0++)
     {
         for (uint slango_k1 = 0; slango_k1 < 5; slango_k1++)
         {
-            uint slango_e4 = slango_p4 + slango_k0 * slango_arguments.a4_strides[0] + slango_k1 * slango_arguments.a4_strides[1];
+            uint slango_e4 = slango_p4 + slango_k0 * slango_arguments.a4_stride0 + slango_k1 * slango_arguments.a4_stride1;
             slango_v4[slango_k0][slango_k1] = int4(slango_a4[slango_e4], slango_a4[slango_e4 + slango_s4], slango_a4[slango_e4 + 2 * slango_s4], slango_a4[slango_e4 + 3 * slango_s4]);
         }
     }
 
     uint slango_p5 = slango_arguments.a5_offset;
-    uint slango_w5 = slango_arguments.a5_strides[0];
-    uint slango_s5 = slango_arguments.a5_strides[1];
+    uint slango_w5 = slango_arguments.a5_stride0;
+    uint slango_s5 = slango_arguments.a5_stride1;
     float2x3 slango_v5 = float2x3(slango_a5[slango_p5], slango_a5[slango_p5 + slango_s5], slango_a5[slango_p5 + 2 * slango_s5], slango_a5[slango_p5 + slango_w5], slango_a5[slango_p5 + slango_w5 + slango_s5], slango_a5[slango_p5 + slango_w5 + 2 * slango_s5]);
 
     uint slango_p6 = slango_arguments.a6_offset;
-    uint slango_s6 = slango_arguments.a6_strides[1];
+    uint slango_s6 = slango_arguments.a6_stride1;
     float2 slango_v6[3];
     for (uint slango_k0 = 0; slango_k0 < 3; slango_k0++)
     {
-        uint slango_e6 = slango_p6 + slango_k0 * slango_arguments.a6_strides[0];
+        uint slango_e6 = slango_p6 + slango_k0 * slango_arguments.a6_stride0;
         slango_v6[slango_k0] = float2(slango_a6[slango_e6], slango_a6[slango_e6 + slango_s6]);
     }
 
@@ -100,12 +116,29 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID)
     uint slango_p8 = slango_arguments.a8_offset;
     float slango_v8[2][3];
 
-    uint slango_pr = slango_arguments.r_offset;
-    uint slango_sr = slango_arguments.r_strides[1];
-    float3 slango_vr[2] = space::every(slango_v0, slango_v1, slango_v2, slango_v3, slango_v4, slango_v5, slango_v6, slango_v7, slango_v8);
+    uint slango_p9 = slango_arguments.a9_offset;
+    uint slango_s9 = slango_arguments.a9_stride1;
+    vector<uint, 1> slango_v9[2];
     for (uint slango_k0 = 0; slango_k0 < 2; slango_k0++)
     {
-        uint slango_er = slango_pr + slango_k0 * slango_arguments.r_strides[0];
+        uint slango_e9 = slango_p9 + slango_k0 * slango_arguments.a9_stride0;
+        slango_v9[slango_k0] = vector<uint, 1>(slango_a9[slango_e9]);
+    }
+
+    uint slango_p10 = slango_arguments.a10_offset;
+    float slango_v10[3];
+    for (uint slango_k0 = 0; slango_k0 < 3; slango_k0++)
+    {
+        uint slango_e10 = slango_p10 + slango_k0 * slango_arguments.a10_stride0;
+        slango_v10[slango_k0] = slango_a10[slango_e10];
+    }
+
+    uint slango_pr = slango_arguments.r_offset;
+    uint slango_sr = slango_arguments.r_stride1;
+    float3 slango_vr[2] = space::every(slango_v0, slango_v1, slango_v2, slango_v3, slango_v4, slango_v5, slango_v6, slango_v7, slango_v8, slango_v9, slango_v10);
+    for (uint slango_k0 = 0; slango_k0 < 2; slango_k0++)
+    {
+        uint slango_er = slango_pr + slango_k0 * slango_arguments.r_stride0;
         slango_r[slango_er] = slango_vr[slango_k0][0];
         slango_r[slango_er + slango_sr] = slango_vr[slango_k0][1];
         slango_r[slango_er + 2 * slango_sr] = slango_vr[slango_k0][2];
@@ -118,7 +151,7 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID)
     slango_a5[slango_p5 + slango_w5 + 2 * slango_s5] = slango_v5[1][2];
     for (uint slango_k0 = 0; slango_k0 < 3; slango_k0++)
     {
-        uint slango_e6 = slango_p6 + slango_k0 * slango_arguments.a6_strides[0];
+        uint slango_e6 = slango_p6 + slango_k0 * slango_arguments.a6_stride0;
         slango_a6[slango_e6] = slango_v6[slango_k0][0];
         slango_a6[slango_e6 + slango_s6] = slango_v6[slango_k0][1];
     }
@@ -127,7 +160,7 @@ void slango_main(uint3 slango_id : SV_DispatchThreadID)
     {
         for (uint slango_k1 = 0; slango_k1 < 3; slango_k1++)
         {
-            uint slango_e8 = slango_p8 + slango_k0 * slango_arguments.a8_strides[0] + slango_k1 * slango_arguments.a8_strides[1];
+            uint slango_e8 = slango_p8 + slango_k0 * slango_arguments.a8_stride0 + slango_k1 * slango_arguments.a8_stride1;
             slango_a8[slango_e8] = slango_v8[slango_k0][slango_k1];
         }
     }

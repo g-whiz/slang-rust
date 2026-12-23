@@ -28,7 +28,7 @@ fn signature(source: &str, name: &str) -> Result<Signature> {
 
 const FLOAT: ValueType = ValueType::Scalar(Scalar::Float32);
 
-fn array(length: u64, element: ValueType) -> ValueType {
+fn array(length: usize, element: ValueType) -> ValueType {
     ValueType::Array {
         length,
         element: Box::new(element),
@@ -166,6 +166,8 @@ fn a_parameter_or_a_result_of_another_type_is_unsupported() {
         ("void f(SamplerState x) {}", "SamplerState"),
         ("void f(StructuredBuffer<float> x) {}", "StructuredBuffer"),
         ("bool f() { return true; }", "bool"),
+        ("void f(out bool x) { x = true; }", "bool"),
+        ("void f(inout bool x) {}", "bool"),
         ("struct S { float a; }; S f() { return {}; }", "S"),
     ] {
         let error = signature(source, "f").expect_err("the type is not supported");

@@ -1,12 +1,13 @@
+use super::super::generate::Parts;
 use super::super::{Direction, Parameter, Signature, ValueType};
 use super::{
-    Given, ParameterArgument, Setting, Storage, View, check_storage, check_types, kernel_arguments,
-    parameter_arguments, returned, storage,
+    Given, ParameterArgument, Place, Setting, Storage, View, check_limits, check_types,
+    check_written_once, kernel_arguments, parameter_arguments, returned, storage,
 };
 use crate::call::{self, Bound, Subject};
 use crate::error::{Error, ErrorKind};
 use crate::layout::Scalar;
-use crate::marshal::{Marshalled, Value, marshal, marshal_uints, scalar_type};
+use crate::marshal::{self, Marshalled, Value, marshal, scalar_type};
 
 type Argument = call::Argument<(), (), (), ()>;
 
@@ -44,6 +45,7 @@ fn bound(scalar: Scalar, len: usize, identity: usize) -> Bound<()> {
         stride: 4,
         element: scalar_type(scalar),
         len,
+        size: 4 * u64::try_from(len).expect("the length fits"),
         on_device: true,
         identity,
     }
@@ -61,7 +63,6 @@ fn floats(shape: &'static [usize], identity: usize) -> View<'static, ()> {
 fn tensor(name: &'static str, view: View<'static, ()>) -> Given<'static, (), Argument> {
     Given {
         name,
-        setter: "tensor",
         argument: Setting::Tensor(view),
     }
 }
@@ -69,7 +70,6 @@ fn tensor(name: &'static str, view: View<'static, ()>) -> Given<'static, (), Arg
 fn set(name: &'static str, value: impl Value) -> Given<'static, (), Argument> {
     Given {
         name,
-        setter: "set",
         argument: Setting::Shared(Argument::Value(marshal(&value))),
     }
 }
@@ -77,7 +77,6 @@ fn set(name: &'static str, value: impl Value) -> Given<'static, (), Argument> {
 fn bind(name: &'static str, identity: usize) -> Given<'static, (), Argument> {
     Given {
         name,
-        setter: "bind",
         argument: Setting::Shared(Argument::Buffer(bound(Scalar::Float32, 4, identity))),
     }
 }
@@ -253,76 +252,54 @@ fn every_tensor_and_every_global_buffer_is_a_storage_buffer_of_the_kernel() {
         Some(&result),
         &[("table", &table), ("settings.scale", &scale)],
     );
-    let found: Vec<_> = buffers
-        .iter()
-        .map(|buffer| {
-            (
-                buffer.what.as_str(),
-                buffer.size,
-                buffer.identity,
-                buffer.written,
-            )
-        })
-        .collect();
+    let buffer = |place, size, identity, written| Storage {
+        place,
+        size,
+        identity,
+        written,
+    };
     assert_eq!(
-        found,
+        buffers,
         [
-            ("the parameter `c`", Some(4), 3, true),
-            ("the parameter `d`", Some(12), 4, true),
-            ("the result", Some(4), 6, true),
-            ("the global parameter `table`", Some(16), 5, false),
+            buffer(Place::Parameter("c"), 4, 3, true),
+            buffer(Place::Parameter("d"), 12, 4, true),
+            buffer(Place::Result, 4, 6, true),
+            buffer(Place::Global("table"), 16, 5, false),
         ]
     );
 }
 
 #[test]
 fn storage_buffers_over_a_limit_of_the_device_or_written_twice_are_refused() {
-    let buffer = |what: &str, size, identity, written| Storage {
-        what: what.to_owned(),
+    let subject = Subject::Function("f");
+    let buffer = |place, size, written| Storage {
+        place,
         size,
-        identity,
+        identity: 1,
         written,
     };
     let read = [
-        buffer("`a`", Some(16), 1, false),
-        buffer("`b`", Some(8), 1, false),
+        buffer(Place::Parameter("a"), 16, false),
+        buffer(Place::Global("b"), 8, false),
     ];
-    let shared = [read[0].clone(), buffer("`b`", Some(8), 1, true)];
-    let overflowing = [read[0].clone(), buffer("`b`", None, 2, false)];
-    let check = |buffers: &[Storage], count, size| {
-        check_storage(Subject::Function("f"), buffers, count, size)
-    };
-    check(&read, 2, 16).expect("two reads of one buffer within the limits");
-    for (buffers, count, size, text) in [
+    check_limits(subject, &read, 2, 16).expect("the buffers are within the limits");
+    check_written_once(subject, &read).expect("two parameters read one buffer");
+    let shared = [read[0], buffer(Place::Result, 8, true)];
+    for (outcome, text) in [
         (
-            &read,
-            1,
-            16,
+            check_limits(subject, &read, 1, 16),
             "the call of the function `f` binds 2 storage buffers, one for each tensor and each buffer of a global parameter, and the device allows 1",
         ),
         (
-            &read,
-            2,
-            15,
-            "the buffer for `a` of the function `f` has 16 bytes, and the device can bind at most 15 bytes",
+            check_limits(subject, &read, 2, 15),
+            "the buffer for the parameter `a` of the function `f` has 16 bytes, and the device can bind at most 15 bytes",
         ),
         (
-            &overflowing,
-            2,
-            u64::MAX,
-            "the buffer for `b` of the function `f` has too many bytes, and the device can bind at most 18446744073709551615 bytes",
-        ),
-        (
-            &shared,
-            2,
-            16,
-            "one buffer is given for `a` and for `b` of the function `f`, and the call writes it, so give separate buffers",
+            check_written_once(subject, &shared),
+            "one buffer is given for the parameter `a` and for the result of the function `f`, and the call writes it, so give separate buffers",
         ),
     ] {
-        assert_refused(
-            &check(buffers, count, size).expect_err("the buffers do not fit"),
-            text,
-        );
+        assert_refused(&outcome.expect_err("the buffers do not fit"), text);
     }
 }
 
@@ -334,9 +311,12 @@ fn a_kernel_gets_the_values_the_offsets_the_strides_and_the_buffers_by_path() {
         strides: &[3, 1],
         offset: 2,
     };
-    let result = floats(&[], 6);
+    let signature = signature();
+    let result = floats(&[1], 6);
+    let vector = marshal(&[1.0_f32, 2.0, 3.0]);
     let yes = marshal(&true);
     let arguments = [
+        ParameterArgument::Value(&vector),
         ParameterArgument::Value(&yes),
         ParameterArgument::Tensor(&matrix),
     ];
@@ -344,42 +324,52 @@ fn a_kernel_gets_the_values_the_offsets_the_strides_and_the_buffers_by_path() {
     let expected = [
         ("slango_arguments.count", uint(1)),
         ("slango_arguments.row", uint(64)),
-        (
-            "slango_arguments.a0",
-            Argument::Value(Marshalled {
-                ty: scalar_type(Scalar::Uint32),
-                scalars: vec![[1, 0, 0, 0]],
-            }),
-        ),
-        ("slango_arguments.a1_offset", uint(2)),
-        (
-            "slango_arguments.a1_strides",
-            Argument::Value(marshal_uints(&[3, 1])),
-        ),
-        ("slango_a1", Argument::Buffer(matrix.bound.clone())),
+        ("slango_arguments.a0", Argument::Value(vector.clone())),
+        ("slango_arguments.a1", uint(1)),
+        ("slango_arguments.a2_offset", uint(2)),
+        ("slango_arguments.a2_stride0", uint(3)),
+        ("slango_arguments.a2_stride1", uint(1)),
+        ("slango_a2", Argument::Buffer(matrix.bound.clone())),
         ("slango_arguments.r_offset", uint(0)),
-        ("slango_r", Argument::Buffer(result.bound.clone())),
+        ("slango_arguments.r_stride0", uint(1)),
     ]
     .map(|(path, argument)| (path.to_owned(), argument));
-    let found: Vec<(String, Argument)> =
-        kernel_arguments(Subject::Function("f"), &arguments, Some(&result))
-            .expect("every number fits");
+    let found: Vec<(String, Argument)> = kernel_arguments(&signature, &arguments, Some(&result));
     assert_eq!(found, expected);
 }
 
 #[test]
-fn an_offset_past_the_range_of_uint_is_refused() {
-    let view = View {
-        offset: 0x1_0000_0000,
-        ..floats(&[], 1)
+fn each_row_of_an_array_or_a_matrix_reaches_the_kernel_with_four_components() {
+    let matrix = ValueType::Matrix {
+        scalar: Scalar::Float32,
+        rows: 2,
+        columns: 3,
     };
-    let found: crate::Result<Vec<(String, Argument)>> = kernel_arguments(
-        Subject::Function("f"),
-        &[ParameterArgument::Tensor(&view)],
-        None,
-    );
-    assert_refused(
-        &found.expect_err("the offset does not fit"),
-        "a tensor of the function `f` has the offset or stride 4294967296, which a kernel cannot index with",
-    );
+    let array = |length, element| ValueType::Array {
+        length,
+        element: Box::new(element),
+    };
+    let rows = [[1.0_f32, 2.0, 3.0], [4.0, 5.0, 6.0]];
+    let padded = [1.0_f32, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0, 0.0];
+    for (ty, value, dims, scalars) in [
+        (matrix.clone(), marshal(&rows), vec![2, 4], &padded[..]),
+        (array(1, matrix), marshal(&[rows]), vec![1, 2, 4], &padded),
+        (
+            array(2, FLOAT),
+            marshal(&[7.0_f32, 8.0]),
+            vec![2, 4],
+            &[7.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0],
+        ),
+    ] {
+        assert_eq!(
+            Parts::of(&ty).field_value(&value),
+            Marshalled {
+                ty: marshal::ValueType::Plain {
+                    scalar: Scalar::Float32,
+                    dims
+                },
+                scalars: scalars.iter().map(|scalar| scalar.to_le_bytes()).collect(),
+            }
+        );
+    }
 }

@@ -49,26 +49,37 @@ fn the_kernels_compile_for_spirv() {
     assert_the_kernels_compile_for(Target::new(TargetFormat::Spirv));
 }
 
-/// It checks each target whose downstream compiler Slang finds, and names
-/// the others on standard output.
-#[test]
-fn the_kernels_compile_for_the_targets_with_a_downstream_compiler() {
+/// Checks the kernels for `target`, whose format is `format`, or prints the
+/// line of a skip when Slang finds no downstream compiler for it.
+fn assert_the_kernels_compile_downstream(format: TargetFormat, target: Target) {
     let global = GlobalSession::new().expect("a global session");
-    for (format, target) in [
-        (TargetFormat::Ptx, Target::new(TargetFormat::Ptx)),
-        (
-            TargetFormat::HostCallable,
-            Target::new(TargetFormat::HostCallable),
-        ),
-        (
-            TargetFormat::Dxil,
-            Target::new(TargetFormat::Dxil).profile("sm_6_0"),
-        ),
-    ] {
-        if global.check_target_support(format).is_ok() {
-            assert_the_kernels_compile_for(target);
-        } else {
-            println!("Slang finds no downstream compiler for {format:?}");
-        }
+    if global.check_target_support(format).is_ok() {
+        assert_the_kernels_compile_for(target);
+    } else {
+        println!("slango test skipped: Slang finds no downstream compiler for {format:?}");
     }
+}
+
+#[test]
+fn the_kernels_compile_for_ptx() {
+    let format = TargetFormat::Ptx;
+    assert_the_kernels_compile_downstream(format, Target::new(format));
+}
+
+/// A build of Slang from source needs a C++ compiler, so a build with the
+/// feature `vendored` always finds one here.
+#[test]
+fn the_kernels_compile_for_host_callable_code() {
+    let format = TargetFormat::HostCallable;
+    if cfg!(feature = "vendored") {
+        assert_the_kernels_compile_for(Target::new(format));
+    } else {
+        assert_the_kernels_compile_downstream(format, Target::new(format));
+    }
+}
+
+#[test]
+fn the_kernels_compile_for_dxil() {
+    let format = TargetFormat::Dxil;
+    assert_the_kernels_compile_downstream(format, Target::new(format).profile("sm_6_0"));
 }

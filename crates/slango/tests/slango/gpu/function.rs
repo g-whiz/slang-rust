@@ -4,10 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use slango::{
-    AdapterSelection, Buffer, Device, ErrorKind, FilterMode, Function, Tensor, TensorElement,
-    Texture,
-};
+use slango::{AdapterSelection, Buffer, Device, ErrorKind, FilterMode, Tensor, Texture};
 
 use crate::common::{buffer, device_on, load, sampler, shader};
 
@@ -49,6 +46,7 @@ pub(super) fn assert_functions_are_found_or_refused(device: &Device) {
         ("PartShape::area", ErrorKind::InvalidArgument, "`static`"),
         ("side_of", ErrorKind::UnsupportedParameter, "`Shape`"),
         ("positive", ErrorKind::UnsupportedParameter, "`bool`"),
+        ("flag", ErrorKind::UnsupportedParameter, "`bool`"),
         (
             "amplify",
             ErrorKind::UnsupportedParameter,
@@ -64,10 +62,10 @@ pub(super) fn assert_functions_are_found_or_refused(device: &Device) {
     }
 }
 
-/// Checks on `device` that the functions of `functions.slang` that share
-/// their name with another function, belong to a namespace, a type, or an
-/// included file, or read a global parameter run.
-pub(super) fn assert_functions_of_a_file_run(device: &Device) -> slango::Result<()> {
+#[test]
+fn functions_with_a_shared_or_a_qualified_name_of_an_included_file_or_with_a_global_run()
+-> slango::Result<()> {
+    let device = &device_on(AdapterSelection::Default);
     let module = device.load_module(shader("functions.slang"))?;
     let gain = buffer(device, &[3.0_f32]);
     let output = Buffer::<f32>::zeroed(device, 1)?;
@@ -98,137 +96,162 @@ pub(super) fn assert_functions_of_a_file_run(device: &Device) -> slango::Result<
 }
 
 const TYPES: &str = r"
-float scalars(float a, int b, uint c, bool d) { return d ? a * float(b) + float(c) : a; }
-int3 vectors(int3 a, vector<int, 1> b) { return a * b.x; }
-float2 matrices(float2x3 a, float3 b) { return mul(a, b); }
-float3x2 transposed(float2x3 a) { return transpose(a); }
-uint[2] arrays(uint3 a[2])
+float numbers(
+    float scale, int count, uint bias, bool scaled, int3 direction, vector<int, 1> factor, out int3 vectors)
 {
-    uint sums[2];
-    for (int i = 0; i < 2; i++) { sums[i] = a[i].x + 10 * a[i].y + 100 * a[i].z; }
-    return sums;
+    vectors = direction * factor.x;
+    return scaled ? scale * float(count) + float(bias) : scale;
 }
-float2x2[2] nested(float2x3 a[2], float b[2][2])
+float2x2[2] grids(
+    float2x3 matrix, uint3 rows[2], float2x3 matrices[2], float weights[2][2],
+    out float3x2 transposed, out uint sums[2])
 {
+    transposed = transpose(matrix);
     float2x2 result[2];
     for (int i = 0; i < 2; i++)
     {
-        for (int j = 0; j < 2; j++) { result[i][j] = b[i][j] * float2(a[i][j].x, a[i][j].z); }
+        sums[i] = rows[i].x + 10 * rows[i].y + 100 * rows[i].z;
+        for (int j = 0; j < 2; j++) { result[i][j] = weights[i][j] * float2(matrices[i][j].x, matrices[i][j].z); }
     }
     return result;
 }
 ";
 
-fn result_of<T: TensorElement>(
-    function: &Function,
-    shape: &[usize],
-    result: slango::Result<Tensor<T>>,
-) -> slango::Result<Vec<T>> {
-    let result = result?;
-    assert_eq!(result.shape(), shape, "{}", function.name());
-    result.read()
-}
-
 /// Checks on `device` that scalars, vectors, matrices, and arrays reach a
-/// function as plain values and as tensors and come back as its result, for
-/// a module whose name holds a space.
+/// function as plain values and as tensors and come back from it, for a
+/// module whose name holds a space.
 pub(super) fn assert_every_type_passes_through_a_function(device: &Device) -> slango::Result<()> {
     let module = device.load_module_from_source("two words", TYPES)?;
 
-    let scalars = module.function("scalars")?;
-    let a = Tensor::from_slice(device, &[], &[2.5_f32])?;
-    let b = Tensor::from_slice(device, &[], &[-4_i32])?;
-    let c = Tensor::from_slice(device, &[], &[3_u32])?;
-    for (d, expected) in [(true, -7.0_f32), (false, 2.5)] {
-        let mut call = scalars.call();
-        call.set("a", 2.5_f32)
-            .set("b", -4_i32)
-            .set("c", 3_u32)
-            .set("d", d);
-        assert_eq!(
-            result_of(&scalars, &[], call.evaluate::<f32>())?,
-            [expected]
-        );
-        let mut call = scalars.call();
-        call.tensor("a", &a)
-            .tensor("b", &b)
-            .tensor("c", &c)
-            .set("d", d);
-        assert_eq!(
-            result_of(&scalars, &[], call.evaluate::<f32>())?,
-            [expected]
-        );
-    }
-
-    let vectors = module.function("vectors")?;
-    let a = Tensor::from_slice(device, &[3], &[1_i32, -2, 3])?;
-    let b = Tensor::from_slice(device, &[1], &[5_i32])?;
-    let mut values = vectors.call();
-    values.set("a", [1_i32, -2, 3]).set("b", [5_i32]);
-    let mut tensors = vectors.call();
-    tensors.tensor("a", &a).tensor("b", &b);
-    for call in [values, tensors] {
-        assert_eq!(
-            result_of(&vectors, &[3], call.evaluate::<i32>())?,
-            [5, -10, 15]
-        );
-    }
-
-    let matrices = module.function("matrices")?;
-    let rows = [[1.0_f32, 2.0, 3.0], [4.0, 5.0, 6.0]];
-    let a = Tensor::from_slice(device, &[2, 3], rows.as_flattened())?;
-    let b = Tensor::from_slice(device, &[3], &[1.0_f32, 10.0, 100.0])?;
-    let mut values = matrices.call();
-    values.set("a", rows).set("b", [1.0_f32, 10.0, 100.0]);
-    let mut tensors = matrices.call();
-    tensors.tensor("a", &a).tensor("b", &b);
-    for call in [values, tensors] {
-        assert_eq!(
-            result_of(&matrices, &[2], call.evaluate::<f32>())?,
-            [321.0, 654.0]
-        );
-    }
-
-    let transposed = module.function("transposed")?;
-    let result = transposed.call().tensor("a", &a).evaluate::<f32>();
-    assert_eq!(
-        result_of(&transposed, &[3, 2], result)?,
-        [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]
-    );
-
-    let arrays = module.function("arrays")?;
-    let rows = [[1_u32, 2, 3], [4, 5, 6]];
-    let a = Tensor::from_slice(device, &[2, 3], rows.as_flattened())?;
-    let mut values = arrays.call();
-    values.set("a", rows);
-    let mut tensors = arrays.call();
-    tensors.tensor("a", &a);
-    for call in [values, tensors] {
-        assert_eq!(
-            result_of(&arrays, &[2], call.evaluate::<u32>())?,
-            [321, 654]
-        );
-    }
-
-    let nested = module.function("nested")?;
-    let a = [
-        [[1.0_f32, 2.0, 3.0], [4.0, 5.0, 6.0]],
-        [[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]],
+    let numbers = module.function("numbers")?;
+    let scale = Tensor::from_slice(device, &[], &[2.5_f32])?;
+    let count = Tensor::from_slice(device, &[], &[-4_i32])?;
+    let bias = Tensor::from_slice(device, &[], &[3_u32])?;
+    let direction = Tensor::from_slice(device, &[3], &[1_i32, -2, 3])?;
+    let factor = Tensor::from_slice(device, &[1], &[5_i32])?;
+    let vectors = [
+        Tensor::<i32>::zeroed(device, &[3])?,
+        Tensor::<i32>::zeroed(device, &[3])?,
     ];
-    let b = [[1.0_f32, 10.0], [100.0, 1000.0]];
-    let expected = [1.0_f32, 3.0, 40.0, 60.0, 700.0, 900.0, 10000.0, 12000.0];
-    let mut values = nested.call();
-    values.set("a", a).set("b", b);
-    let a = Tensor::from_slice(device, &[2, 2, 3], a.as_flattened().as_flattened())?;
-    let b = Tensor::from_slice(device, &[2, 2], b.as_flattened())?;
-    let mut tensors = nested.call();
-    tensors.tensor("a", &a).tensor("b", &b);
-    for call in [values, tensors] {
-        assert_eq!(
-            result_of(&nested, &[2, 2, 2], call.evaluate::<f32>())?,
-            expected
-        );
+    let mut values = numbers.call();
+    values
+        .set("scale", 2.5_f32)
+        .set("count", -4_i32)
+        .set("bias", 3_u32)
+        .set("direction", [1_i32, -2, 3])
+        .set("factor", [5_i32]);
+    let mut tensors = numbers.call();
+    tensors
+        .tensor("scale", &scale)
+        .tensor("count", &count)
+        .tensor("bias", &bias)
+        .tensor("direction", &direction)
+        .tensor("factor", &factor);
+    for (mut call, vectors) in [values, tensors].into_iter().zip(&vectors) {
+        call.tensor("vectors", vectors);
+        for (scaled, expected) in [(true, -7.0_f32), (false, 2.5)] {
+            let result = call.set("scaled", scaled).evaluate::<f32>()?;
+            assert_eq!(result.shape(), []);
+            assert_eq!(result.read()?, [expected]);
+            assert_eq!(vectors.read()?, [5, -10, 15]);
+        }
     }
+
+    let grids = module.function("grids")?;
+    let matrix = [[1.0_f32, 2.0, 3.0], [4.0, 5.0, 6.0]];
+    let rows = [[1_u32, 2, 3], [4, 5, 6]];
+    let matrices = [matrix, [[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]]];
+    let weights = [[1.0_f32, 10.0], [100.0, 1000.0]];
+    let mut values = grids.call();
+    values
+        .set("matrix", matrix)
+        .set("rows", rows)
+        .set("matrices", matrices)
+        .set("weights", weights);
+    let matrix = Tensor::from_slice(device, &[2, 3], matrix.as_flattened())?;
+    let rows = Tensor::from_slice(device, &[2, 3], rows.as_flattened())?;
+    let matrices = Tensor::from_slice(device, &[2, 2, 3], matrices.as_flattened().as_flattened())?;
+    let weights = Tensor::from_slice(device, &[2, 2], weights.as_flattened())?;
+    let mut tensors = grids.call();
+    tensors
+        .tensor("matrix", &matrix)
+        .tensor("rows", &rows)
+        .tensor("matrices", &matrices)
+        .tensor("weights", &weights);
+    let transposed = [
+        Tensor::<f32>::zeroed(device, &[3, 2])?,
+        Tensor::<f32>::zeroed(device, &[3, 2])?,
+    ];
+    let sums = [
+        Tensor::<u32>::zeroed(device, &[2])?,
+        Tensor::<u32>::zeroed(device, &[2])?,
+    ];
+    for ((mut call, transposed), sums) in [values, tensors].into_iter().zip(&transposed).zip(&sums)
+    {
+        let result = call
+            .tensor("transposed", transposed)
+            .tensor("sums", sums)
+            .evaluate::<f32>()?;
+        assert_eq!(result.shape(), [2, 2, 2]);
+        assert_eq!(
+            result.read()?,
+            [1.0, 3.0, 40.0, 60.0, 700.0, 900.0, 10000.0, 12000.0]
+        );
+        assert_eq!(transposed.read()?, [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+        assert_eq!(sums.read()?, [321, 654]);
+    }
+    Ok(())
+}
+
+const GLOBALS: &str = r"
+cbuffer settings { float scale; }
+RWStructuredBuffer<float> seen;
+RWStructuredBuffer<float> marks;
+float record(float3 x)
+{
+    seen[0] = x.y;
+    marks[0] = x.z;
+    return scale * x.x;
+}
+";
+
+/// Checks on `device` that a function reads a global constant buffer and
+/// writes global buffers, and that a call refuses one buffer for two places
+/// when the function writes a global parameter there.
+pub(super) fn assert_a_function_uses_global_parameters(device: &Device) -> slango::Result<()> {
+    let module = load(device, GLOBALS);
+    let record = module.function("record")?;
+    let storage = buffer(device, &[2.0_f32, 3.0, 4.0]);
+    let x = Tensor::from_buffer(&storage, &[3])?;
+    let [seen, marks] = [(); 2].map(|()| buffer(device, &[0.0_f32; 2]));
+    let mut call = record.call();
+    call.tensor("x", &x)
+        .set("settings.scale", 5.0_f32)
+        .bind("seen", &seen)
+        .bind("marks", &marks);
+    assert_eq!(call.evaluate::<f32>()?.read()?, [10.0]);
+    assert_eq!(seen.read()?, [3.0, 0.0]);
+    assert_eq!(marks.read()?, [4.0, 0.0]);
+    for (path, shared, text) in [
+        (
+            "marks",
+            &seen,
+            "one buffer is given for the global parameter `seen` and for the global parameter `marks` of the function `record`, and the call writes it",
+        ),
+        (
+            "seen",
+            &storage,
+            "one buffer is given for the parameter `x` and for the global parameter `seen` of the function `record`, and the call writes it",
+        ),
+    ] {
+        let error = call
+            .bind(path, shared)
+            .run()
+            .expect_err("the call writes a shared buffer");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+        assert!(error.to_string().contains(text), "{error}");
+    }
+    assert_eq!(storage.read()?, [2.0, 3.0, 4.0]);
     Ok(())
 }
 
@@ -313,8 +336,8 @@ fn functions_are_found_or_refused() {
 }
 
 #[test]
-fn functions_of_a_file_run() -> slango::Result<()> {
-    assert_functions_of_a_file_run(&device_on(AdapterSelection::Default))
+fn a_function_uses_global_parameters() -> slango::Result<()> {
+    assert_a_function_uses_global_parameters(&device_on(AdapterSelection::Default))
 }
 
 #[test]
@@ -381,6 +404,182 @@ fn a_function_that_no_import_reaches_fails_to_compile_at_each_call() -> slango::
         .set("x", 1.0_f32)
         .evaluate::<f32>()?;
     assert_eq!(seen.read()?, [1.0]);
+    Ok(())
+}
+
+#[test]
+fn a_later_use_of_a_setter_replaces_the_earlier_argument() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let module = load(
+        &device,
+        "float weigh(float x, float2 v) { return x * (v.x + v.y); }",
+    );
+    let weigh = module.function("weigh")?;
+    let [first, second] = [[1.0_f32, 2.0], [3.0, 4.0]].map(|v| buffer(&device, &v));
+    let [first, second] = [
+        Tensor::from_buffer(&first, &[2])?,
+        Tensor::from_buffer(&second, &[2])?,
+    ];
+    let unused = Tensor::<f32>::zeroed(&device, &[])?;
+    let result = Tensor::<f32>::zeroed(&device, &[])?;
+    let mut call = weigh.call();
+    call.set("x", 10.0_f32)
+        .tensor("v", &first)
+        .result(&unused)
+        .set("x", 100.0_f32)
+        .tensor("v", &second)
+        .result(&result)
+        .run()?;
+    assert_eq!(result.read()?, [700.0]);
+    assert_eq!(unused.read()?, [0.0]);
+    Ok(())
+}
+
+#[test]
+fn a_function_with_a_global_that_no_call_can_give_fails_at_its_call() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let volume = load(
+        &device,
+        "Texture3D<float4> volume;\nfloat4 look(uint3 at) { return volume[at]; }",
+    );
+    let error = volume
+        .function("look")?
+        .call()
+        .set("at", [0_u32; 3])
+        .run()
+        .expect_err("no kernel can have the texture");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
+    assert!(error.to_string().contains("`volume`"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn a_function_that_uses_an_acceleration_structure_is_unsupported() -> slango::Result<()> {
+    #[cfg(feature = "wgpu")]
+    let device = device_on(AdapterSelection::Default);
+    #[cfg(feature = "rhi")]
+    let Some(device) = crate::common::ray_tracing_device(
+        "gpu::function::a_function_that_uses_an_acceleration_structure_is_unsupported",
+        &[crate::common::RayTracingFeature::RayQueries],
+    ) else {
+        return Ok(());
+    };
+    let module = load(
+        &device,
+        r"
+            RaytracingAccelerationStructure scene;
+            float hits(float3 from)
+            {
+                RayDesc ray = { from, 0.0, float3(0.0, 0.0, 1.0), 10.0 };
+                RayQuery<RAY_FLAG_NONE> query;
+                query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+                query.Proceed();
+                return query.CommittedStatus() == COMMITTED_NOTHING ? 0.0 : 1.0;
+            }
+        ",
+    );
+    let error = module
+        .function("hits")?
+        .call()
+        .set("from", [0.0_f32; 3])
+        .run()
+        .expect_err("a call binds no acceleration structure");
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert_eq!(
+        error.to_string(),
+        "cannot call a function: cannot create the kernel that calls the function `hits`: the kernel uses the acceleration structure `scene`, which a call of a function cannot bind"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_wrong_argument_is_reported_before_a_result_that_no_tensor_can_hold() -> slango::Result<()> {
+    let module = load(
+        &device_on(AdapterSelection::Default),
+        "float[65536][65536] huge(float x) { return {}; }",
+    );
+    let error = module
+        .function("huge")?
+        .call()
+        .set("x", 1_i32)
+        .evaluate::<f32>()
+        .expect_err("the value has another type");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert!(error.to_string().contains("the parameter `x`"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn a_tensor_whose_shape_does_not_fit_its_storage_is_refused() {
+    let device = device_on(AdapterSelection::Default);
+    let storage = buffer(&device, &[0.0_f32; 2]);
+    for (tensor, text) in [
+        (
+            Tensor::from_slice(&device, &[2, 2], &[0.0_f32; 3]),
+            "the shape [2, 2] has 4 elements, and the slice holds 3",
+        ),
+        (
+            Tensor::from_buffer(&storage, &[3]),
+            "the shape [3] has 3 elements, and the buffer holds 2",
+        ),
+        (
+            Tensor::zeroed(&device, &[2, 0]),
+            "the shape [2, 0] has a dimension of size 0",
+        ),
+    ] {
+        let error = tensor.expect_err("the shape does not fit");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.to_string(), format!("cannot create a tensor: {text}"));
+    }
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_function_that_wgpu_cannot_translate_is_an_unsupported_shader() -> slango::Result<()> {
+    let module = load(
+        &device_on(AdapterSelection::Default),
+        "float split(float x) { int power; float part = frexp(x, power); return part + float(power); }",
+    );
+    let error = module
+        .function("split")?
+        .call()
+        .set("x", 1.0_f32)
+        .evaluate::<f32>()
+        .expect_err("wgpu rejects the kernel");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedShader, "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("cannot create the kernel that calls the function `split`"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_buffer_larger_than_the_device_can_bind_is_refused() -> slango::Result<()> {
+    let device = crate::common::device_without_immediates();
+    let limit = wgpu::Limits::default().max_storage_buffer_binding_size;
+    let len = usize::try_from(limit / 4 + 1).expect("the length fits");
+    let table = Buffer::<f32>::zeroed(&device, len)?;
+    let module = load(
+        &device,
+        "StructuredBuffer<float> table;\nfloat first() { return table[0]; }",
+    );
+    let error = module
+        .function("first")?
+        .call()
+        .bind("table", &table)
+        .run()
+        .expect_err("the buffer is one element too large");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("the device can bind at most {limit} bytes")),
+        "{error}"
+    );
     Ok(())
 }
 

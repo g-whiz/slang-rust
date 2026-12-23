@@ -233,7 +233,9 @@ pub enum ErrorKind {
     /// With the feature `wgpu`,
     /// [`Module::function`](crate::Module::function) returns this kind for a
     /// module that the macro `shader!` of the crate `slango-macros` compiled,
-    /// which holds no Slang source.
+    /// which holds no Slang source. With either feature,
+    /// [`FunctionCall::run`](crate::FunctionCall::run) returns it for a
+    /// function that uses an acceleration structure.
     Unsupported,
 }
 

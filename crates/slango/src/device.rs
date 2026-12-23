@@ -89,8 +89,9 @@ impl Device {
     /// dispatch runs, whenever the adapter offers that feature, and then with
     /// the largest size of immediate data that the adapter allows. It also has
     /// the limits of the adapter on the size of a buffer, on the size of a
-    /// storage buffer, and on the number of storage buffers of one kernel, and
-    /// the default limits of wgpu otherwise.
+    /// storage buffer, which is a buffer that a shader reads or writes as an
+    /// array, and on the number of storage buffers of one
+    /// [`Kernel`](crate::Kernel), and the default limits of wgpu otherwise.
     ///
     /// With the feature `rhi`, the device is a device of slang-rhi on Vulkan
     /// on Linux and on Direct3D 12 on Windows, which receives those

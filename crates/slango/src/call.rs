@@ -93,6 +93,30 @@ pub(crate) enum Argument<B, V, S, A> {
     Tlas(BoundTlas<A>),
 }
 
+impl<B, V, S, A> Argument<B, V, S, A> {
+    /// Returns the argument without its handle, for a check.
+    pub(crate) fn facts(&self) -> Argument<(), (), (), ()> {
+        match self {
+            Self::Value(value) => Argument::Value(value.clone()),
+            Self::Buffer(bound) => Argument::Buffer(bound.facts()),
+            Self::Texture(bound) => Argument::Texture(BoundTexture {
+                handle: (),
+                format: bound.format,
+                sampleable: bound.sampleable,
+                on_device: bound.on_device,
+            }),
+            Self::Sampler(bound) => Argument::Sampler(BoundSampler {
+                handle: (),
+                on_device: bound.on_device,
+            }),
+            Self::Tlas(bound) => Argument::Tlas(BoundTlas {
+                handle: (),
+                on_device: bound.on_device,
+            }),
+        }
+    }
+}
+
 /// A buffer bound to a parameter, with the facts that the checks of a call
 /// need.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,9 +126,30 @@ pub(crate) struct Bound<B> {
     /// The Rust type of the elements of the buffer.
     pub(crate) element: ValueType,
     pub(crate) len: usize,
+    /// The size of the whole buffer in bytes.
+    pub(crate) size: u64,
     pub(crate) on_device: bool,
     /// The identity of the buffer, which its clones share.
     pub(crate) identity: usize,
+}
+
+/// The identity of a buffer that does not exist yet, which differs from that
+/// of every buffer, because the identity of a buffer is an address.
+pub(crate) const NEW_BUFFER: usize = 0;
+
+impl<B> Bound<B> {
+    /// Returns the facts of the buffer without its handle, for a check.
+    pub(crate) fn facts(&self) -> Bound<()> {
+        Bound {
+            handle: (),
+            stride: self.stride,
+            element: self.element.clone(),
+            len: self.len,
+            size: self.size,
+            on_device: self.on_device,
+            identity: self.identity,
+        }
+    }
 }
 
 /// A texture bound to a parameter, with the facts that the checks of a call
@@ -436,12 +481,24 @@ pub(crate) fn run(
     arguments: &[(&str, CallArgument<'_>)],
     groups: [u32; 3],
 ) -> Result<()> {
-    let device = kernel.device.backend();
     let plan = plan(subject, &kernel.layout, arguments)?;
+    submit(subject, kernel, &plan, arguments, groups)
+}
+
+/// Dispatches `groups` thread groups of `kernel` for `subject` with
+/// `arguments`, which `plan` planned.
+pub(crate) fn submit(
+    subject: Subject<'_>,
+    kernel: &Kernel,
+    plan: &Plan,
+    arguments: &[(&str, CallArgument<'_>)],
+    groups: [u32; 3],
+) -> Result<()> {
+    let device = kernel.device.backend();
     check_workgroups(subject, groups, device.max_workgroups())?;
     kernel
         .inner
-        .dispatch(device, subject, &kernel.layout, &plan, arguments, groups)
+        .dispatch(device, subject, &kernel.layout, plan, arguments, groups)
 }
 
 /// Records `argument` for `path`, in place of an earlier argument for the
@@ -471,6 +528,7 @@ pub(crate) fn bound<'a, T: Element>(
         stride: T::STRIDE,
         element: T::value_type(),
         len: buffer.len(),
+        size: buffer.size(),
         on_device: buffer.is_on(device),
         identity: buffer.identity(),
     }

@@ -215,12 +215,37 @@ pub(crate) fn slang_scalar_name(scalar: Scalar) -> &'static str {
 /// Returns the name of the Slang type of `components` scalars of the type
 /// `scalar`, such as `float2`, or `uint` for one component.
 pub(crate) fn slang_type(scalar: Scalar, components: u32) -> String {
+    let vector = [components];
+    slang_type_name::<_, u64>(scalar, if components == 1 { &[] } else { &vector }, &[])
+}
+
+/// Returns the name of a Slang type, such as `float3[4]` or `float2x3[2][5]`:
+/// a scalar, vector, or matrix of the scalar type `scalar`, whose dimensions
+/// have the sizes `components`, none for a scalar, in nested arrays of the
+/// lengths `lengths`, from the outermost to the innermost.
+///
+/// A vector of one component is `vector<float, 1>`, because Slang has no
+/// shorter name for it.
+pub(crate) fn slang_type_name<N, L>(scalar: Scalar, components: &[N], lengths: &[L]) -> String
+where
+    N: fmt::Display + PartialEq + From<u8>,
+    L: fmt::Display,
+{
     let name = slang_scalar_name(scalar);
-    if components == 1 {
-        name.to_owned()
-    } else {
-        format!("{name}{components}")
+    let lengths = subscripts(lengths);
+    match components {
+        [length] if *length == N::from(1) => format!("vector<{name}, 1>{lengths}"),
+        _ => {
+            let sizes: Vec<String> = components.iter().map(ToString::to_string).collect();
+            format!("{name}{}{lengths}", sizes.join("x"))
+        }
     }
+}
+
+/// Returns `indexes` as Slang subscripts, such as `[2][3]`.
+pub(crate) fn subscripts<T: fmt::Display>(indexes: &[T]) -> String {
+    let subscripts: Vec<String> = indexes.iter().map(|index| format!("[{index}]")).collect();
+    subscripts.concat()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

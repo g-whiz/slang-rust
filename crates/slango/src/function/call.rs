@@ -1,23 +1,27 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 
 use super::generate::{COUNT, Form, GROUP_SIZE, Key, Parts, ROW, Slot, generate};
 use super::{Direction, Function, Signature};
 use crate::backend;
-use crate::buffer::Buffer;
-use crate::call::{self, Argument, Bound, CallArgument, Subject, mismatch};
+use crate::buffer::{self, Buffer};
+use crate::call::{self, Argument, Bound, CallArgument, NEW_BUFFER, Plan, Subject, mismatch};
 use crate::device::Device;
 use crate::error::Result;
 use crate::kernel::Kernel;
-use crate::layout::Scalar;
+use crate::layout::{Access, Binding, Resource, Usage};
 use crate::marshal::{
-    self, Element, Marshalled, TensorElement, Value, ValueType, marshal, marshal_uints, scalar_type,
+    self, Element, Marshalled, TensorElement, Value, ValueType, marshal, scalar_type,
 };
 use crate::sampler::Sampler;
-use crate::tensor::Tensor;
+use crate::tensor::{Tensor, row_major};
 use crate::texture::Texture;
 
 /// One run of a [`Function`] on the GPU, as the arguments of its parameters.
+///
+/// A call runs inside a kernel, the program that the GPU runs, which this
+/// crate generates around the function.
 ///
 /// Create one with [`Function::call`], and set every parameter by its name:
 ///
@@ -35,7 +39,8 @@ use crate::texture::Texture;
 /// | A matrix of `R` rows and `C` columns, such as `float2x3` | `[R, C]` |
 /// | An array of the length `N` | `[N]`, then the shape of its element |
 ///
-/// A `bool` parameter takes a plain value only.
+/// A `bool` parameter is always an `in` parameter and takes a plain value
+/// only.
 ///
 /// A function can read and write the global parameters of its module, such as
 /// a `StructuredBuffer`. [`FunctionCall::set`], [`FunctionCall::bind`],
@@ -45,8 +50,7 @@ use crate::texture::Texture;
 ///
 /// [`FunctionCall::run`] and [`FunctionCall::evaluate`] check every argument
 /// before any work reaches the GPU, and then run the function. The first
-/// call of a function compiles a kernel that calls it, and the [`Module`]
-/// keeps that kernel. A later call compiles another one only when it gives a
+/// call of a function compiles its kernel, and the [`Module`] keeps it. A later call compiles another one only when it gives a
 /// tensor where the earlier calls gave a plain value or the reverse, or when
 /// it keeps the return value where they discarded it or the reverse.
 ///
@@ -114,12 +118,11 @@ pub struct FunctionCall<'a> {
     thread_bound: PhantomData<*const ()>,
 }
 
-/// An argument of a call, with the name and the setter that gave it. `B` is
-/// the handle of a buffer and `G` an [`Argument`].
+/// An argument of a call, with the name that the setter got. `B` is the
+/// handle of a buffer and `G` an [`Argument`].
 #[derive(Debug)]
 struct Given<'a, B, G> {
     name: &'a str,
-    setter: &'static str,
     argument: Setting<'a, B, G>,
 }
 
@@ -130,13 +133,71 @@ enum Setting<'a, B, G> {
     Tensor(View<'a, B>),
 }
 
+impl<B, C, V, S, A> Setting<'_, B, Argument<C, V, S, A>> {
+    fn setter(&self) -> Setter {
+        match self {
+            Self::Tensor(_) => Setter::Tensor,
+            Self::Shared(Argument::Value(_)) => Setter::Set,
+            Self::Shared(Argument::Buffer(_)) => Setter::Bind,
+            Self::Shared(Argument::Texture(_)) => Setter::Texture,
+            Self::Shared(Argument::Sampler(_)) => Setter::Sampler,
+            Self::Shared(Argument::Tlas(_)) => Setter::Tlas,
+        }
+    }
+}
+
+/// The method that gives an argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Setter {
+    Set,
+    Tensor,
+    Bind,
+    Texture,
+    Sampler,
+    Tlas,
+}
+
+impl fmt::Display for Setter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Set => "set",
+            Self::Tensor => "tensor",
+            Self::Bind => "bind",
+            Self::Texture => "texture",
+            Self::Sampler => "sampler",
+            Self::Tlas => "tlas",
+        })
+    }
+}
+
 /// A tensor of a call.
 #[derive(Clone, Debug)]
 struct View<'a, B> {
     bound: Bound<B>,
     shape: &'a [usize],
-    strides: &'a [usize],
-    offset: usize,
+    strides: &'a [u32],
+    offset: u32,
+}
+
+impl<'a, B> View<'a, B> {
+    /// Returns the tensor without the handle of its buffer, for a check.
+    fn facts(&self) -> View<'a, ()> {
+        View {
+            bound: self.bound.facts(),
+            shape: self.shape,
+            strides: self.strides,
+            offset: self.offset,
+        }
+    }
+}
+
+/// A call that passed every check, without the buffer of its result.
+struct Prepared<'a> {
+    kernel: Kernel,
+    /// What the dispatch binds, where the buffer of the result follows
+    /// `arguments`.
+    plan: Plan,
+    arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
 }
 
 /// The argument of one parameter of the function.
@@ -204,11 +265,7 @@ impl<'a> FunctionCall<'a> {
     ///
     /// See the example of [`Function::call`].
     pub fn set(&mut self, name: &'a str, value: impl Value) -> &mut Self {
-        self.give(
-            name,
-            "set",
-            Setting::Shared(Argument::Value(marshal(&value))),
-        )
+        self.give(name, Setting::Shared(Argument::Value(marshal(&value))))
     }
 
     /// Gives `tensor` to the parameter `name`, which reads it, writes it, or
@@ -223,7 +280,7 @@ impl<'a> FunctionCall<'a> {
     /// See the example of [`FunctionCall`].
     pub fn tensor<T: TensorElement>(&mut self, name: &'a str, tensor: &'a Tensor<T>) -> &mut Self {
         let view = view(tensor, self.device());
-        self.give(name, "tensor", Setting::Tensor(view))
+        self.give(name, Setting::Tensor(view))
     }
 
     /// Makes [`FunctionCall::run`] write the return value of the function
@@ -279,7 +336,7 @@ impl<'a> FunctionCall<'a> {
     /// ```
     pub fn bind<T: Element>(&mut self, path: &'a str, buffer: &'a Buffer<T>) -> &mut Self {
         let argument = call::buffer_argument(buffer, self.device());
-        self.give(path, "bind", Setting::Shared(argument))
+        self.give(path, Setting::Shared(argument))
     }
 
     /// Binds a texture to the `Texture2D` at the parameter path `path` of a
@@ -317,7 +374,7 @@ impl<'a> FunctionCall<'a> {
     /// ```
     pub fn texture(&mut self, path: &'a str, texture: &'a Texture) -> &mut Self {
         let argument = call::texture_argument(texture, self.device());
-        self.give(path, "texture", Setting::Shared(argument))
+        self.give(path, Setting::Shared(argument))
     }
 
     /// Binds a sampler to the `SamplerState` at the parameter path `path` of
@@ -328,7 +385,7 @@ impl<'a> FunctionCall<'a> {
     /// See the example of [`FunctionCall::texture`].
     pub fn sampler(&mut self, path: &'a str, sampler: &'a Sampler) -> &mut Self {
         let argument = call::sampler_argument(sampler, self.device());
-        self.give(path, "sampler", Setting::Shared(argument))
+        self.give(path, Setting::Shared(argument))
     }
 
     /// Checks every argument and runs the function, and writes its return
@@ -355,15 +412,19 @@ impl<'a> FunctionCall<'a> {
     ///   result is given to a function that returns `void`. It is also the
     ///   kind when a buffer that the call writes is given to it twice, and,
     ///   with the feature `wgpu`, when the call needs more storage buffers or
-    ///   a larger one than the device allows.
+    ///   a larger one than the device allows. A storage buffer is a buffer
+    ///   that a shader reads or writes as an array, one for each tensor and
+    ///   each bound buffer.
     /// - [`ErrorKind::Compile`] when Slang cannot compile the kernel that
     ///   calls the function, for the reasons that
     ///   [`Module::function`](crate::Module::function) lists.
     /// - [`ErrorKind::UnsupportedShader`], with the feature `wgpu` only, when
     ///   wgpu rejects that kernel, such as for a construct in the function
-    ///   that naga rejects.
+    ///   that naga, the shader translator inside wgpu, does not know.
     /// - [`ErrorKind::UnsupportedParameter`] when the function uses a global
     ///   parameter of a type that no kernel of this crate can have.
+    /// - [`ErrorKind::Unsupported`] when the function uses a global
+    ///   `RaytracingAccelerationStructure`, which a call cannot bind.
     /// - [`ErrorKind::Backend`] when the backend reports another error.
     ///
     /// [`Error`]: crate::Error
@@ -371,6 +432,7 @@ impl<'a> FunctionCall<'a> {
     /// [`ErrorKind::Compile`]: crate::ErrorKind::Compile
     /// [`ErrorKind::UnsupportedShader`]: crate::ErrorKind::UnsupportedShader
     /// [`ErrorKind::UnsupportedParameter`]: crate::ErrorKind::UnsupportedParameter
+    /// [`ErrorKind::Unsupported`]: crate::ErrorKind::Unsupported
     /// [`ErrorKind::Backend`]: crate::ErrorKind::Backend
     pub fn run(&self) -> Result<()> {
         let signature = &*self.function.signature;
@@ -378,7 +440,13 @@ impl<'a> FunctionCall<'a> {
         if self.result.is_some() {
             returned(signature)?;
         }
-        self.execute(&arguments, self.result.as_ref())
+        let result = self.result.as_ref().map(View::facts);
+        check_types(signature, &arguments, result.as_ref())?;
+        let prepared = self.prepare(&arguments, result.as_ref())?;
+        self.submit(
+            &prepared,
+            self.result.as_ref().map(|view| view.bound.clone()),
+        )
     }
 
     /// Checks every argument, runs the function, and returns its return
@@ -408,9 +476,28 @@ impl<'a> FunctionCall<'a> {
                 "`evaluate` returns the result of {subject} in a new tensor, and the call also gives a tensor for it, which only `run` takes"
             )));
         }
+        check_types(signature, &arguments, None)?;
         check_element(subject, "the result", &T::value_type(), &ty)?;
-        let tensor = Tensor::zeroed(self.device(), &ty.dims())?;
-        self.execute(&arguments, Some(&view(&tensor, self.device())))?;
+        let device = self.device();
+        let shape = ty.dims();
+        let (len, strides) = row_major(&shape)?;
+        let result = View {
+            bound: Bound {
+                handle: (),
+                stride: T::STRIDE,
+                element: T::value_type(),
+                len,
+                size: buffer::checked_size(device, len, T::STRIDE)?,
+                on_device: true,
+                identity: NEW_BUFFER,
+            },
+            shape: &shape,
+            strides: &strides,
+            offset: 0,
+        };
+        let prepared = self.prepare(&arguments, Some(&result))?;
+        let tensor = Tensor::zeroed(device, &shape)?;
+        self.submit(&prepared, Some(call::bound(tensor.buffer(), device)))?;
         Ok(tensor)
     }
 
@@ -424,18 +511,14 @@ impl<'a> FunctionCall<'a> {
     fn give(
         &mut self,
         name: &'a str,
-        setter: &'static str,
         argument: Setting<'a, &'a backend::Buffer, CallArgument<'a>>,
     ) -> &mut Self {
-        let given = Given {
-            name,
-            setter,
-            argument,
-        };
+        let setter = argument.setter();
+        let given = Given { name, argument };
         match self
             .given
             .iter_mut()
-            .find(|earlier| earlier.name == name && earlier.setter == setter)
+            .find(|earlier| earlier.name == name && earlier.argument.setter() == setter)
         {
             Some(earlier) => *earlier = given,
             None => self.given.push(given),
@@ -443,20 +526,19 @@ impl<'a> FunctionCall<'a> {
         self
     }
 
-    /// Makes the checks that follow those of [`parameter_arguments`], and
-    /// runs the generated kernel, which writes the return value into
-    /// `result`.
-    fn execute(
+    /// Makes the checks that follow those of [`check_types`], creates the
+    /// generated kernel, and plans its dispatch. `result` is the tensor for
+    /// the return value.
+    fn prepare(
         &self,
         arguments: &[ParameterArgument<'_, &'a backend::Buffer>],
-        result: Option<&View<'_, &'a backend::Buffer>>,
-    ) -> Result<()> {
+        result: Option<&View<'_, ()>>,
+    ) -> Result<Prepared<'a>> {
         let Function {
             module, signature, ..
         } = self.function;
         let subject = Subject::Function(&signature.name);
-        check_types(signature, arguments, result)?;
-        let globals: Vec<(&str, &CallArgument<'a>)> = self
+        let globals: Vec<(&'a str, &CallArgument<'a>)> = self
             .given
             .iter()
             .filter(|given| !signature.has_parameter(given.name))
@@ -465,12 +547,15 @@ impl<'a> FunctionCall<'a> {
                 Setting::Tensor(_) => None,
             })
             .collect();
-        check_storage(
+        let buffers = storage(signature, arguments, result, &globals);
+        let device = module.device.backend();
+        check_limits(
             subject,
-            &storage(signature, arguments, result, &globals),
-            module.device.backend().max_storage_buffers(),
-            module.device.backend().max_storage_buffer_size(),
+            &buffers,
+            device.max_storage_buffers(),
+            device.max_storage_buffer_size(),
         )?;
+        check_written_once(subject, &buffers)?;
         let key = Key {
             function: signature.name.clone(),
             arguments: arguments.iter().map(ParameterArgument::form).collect(),
@@ -479,21 +564,52 @@ impl<'a> FunctionCall<'a> {
         let kernel = module
             .generated
             .get_or_create(key, |key, name| self.create(key, name))?;
-        let (paths, values): (Vec<String>, Vec<CallArgument<'a>>) =
-            kernel_arguments(subject, arguments, result)?
+        check_written_once(subject, &with_access(buffers, &kernel.layout.bindings))?;
+        let given: Vec<(Cow<'a, str>, CallArgument<'a>)> =
+            kernel_arguments(signature, arguments, result)
                 .into_iter()
-                .unzip();
-        let bound: Vec<(&str, CallArgument<'a>)> = paths
+                .map(|(path, argument)| (Cow::Owned(path), argument))
+                .chain(
+                    globals
+                        .into_iter()
+                        .map(|(path, argument)| (Cow::Borrowed(path), argument.clone())),
+                )
+                .collect();
+        let name = Slot::Result.buffer();
+        let facts: Vec<_> = given
             .iter()
-            .map(String::as_str)
-            .zip(values)
-            .chain(
-                globals
-                    .into_iter()
-                    .map(|(path, argument)| (path, argument.clone())),
-            )
+            .map(|(path, argument)| (&**path, argument.facts()))
+            .chain(result.map(|view| (name.as_str(), Argument::Buffer(view.bound.clone()))))
             .collect();
-        call::run(subject, &kernel, &bound, [1, 1, 1])
+        let plan = call::plan(subject, &kernel.layout, &facts)?;
+        Ok(Prepared {
+            kernel,
+            plan,
+            arguments: given,
+        })
+    }
+
+    /// Runs the kernel of `prepared`, which writes the return value into the
+    /// buffer `result`.
+    fn submit(
+        &self,
+        prepared: &Prepared<'_>,
+        result: Option<Bound<&backend::Buffer>>,
+    ) -> Result<()> {
+        let name = Slot::Result.buffer();
+        let arguments: Vec<(&str, CallArgument<'_>)> = prepared
+            .arguments
+            .iter()
+            .map(|(path, argument)| (&**path, argument.clone()))
+            .chain(result.map(|bound| (name.as_str(), Argument::Buffer(bound))))
+            .collect();
+        call::submit(
+            Subject::Function(&self.function.signature.name),
+            &prepared.kernel,
+            &prepared.plan,
+            &arguments,
+            [1, 1, 1],
+        )
     }
 
     /// Creates the kernel of `key` from a generated module named `name`.
@@ -544,7 +660,7 @@ fn view<'a, T: TensorElement>(
 type GivenArgument<'a, B, V, S, A> = Given<'a, B, Argument<B, V, S, A>>;
 
 /// An argument for the global parameter at a path.
-type GlobalArgument<'a, B, V, S, A> = (&'a str, &'a Argument<B, V, S, A>);
+type GlobalArgument<'a, 'g, B, V, S, A> = (&'a str, &'g Argument<B, V, S, A>);
 
 /// An argument of a generated kernel with the path of its parameter.
 type KernelArgument<B, V, S, A> = (String, Argument<B, V, S, A>);
@@ -572,7 +688,8 @@ fn parameter_arguments<'g, B, V, S, A>(
         {
             return Err(subject.invalid(format!(
                 "the call of {subject} sets the parameter `{name}` both with `{}` and with `{}`",
-                argument.setter, other.setter
+                argument.argument.setter(),
+                other.argument.setter()
             )));
         }
     }
@@ -640,7 +757,7 @@ fn returned(signature: &Signature) -> Result<Parts> {
 fn check_types<B>(
     signature: &Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<'_, B>>,
+    result: Option<&View<'_, ()>>,
 ) -> Result<()> {
     let subject = Subject::Function(&signature.name);
     let mut tensors = Vec::new();
@@ -649,11 +766,11 @@ fn check_types<B>(
         let what = format!("the parameter `{}`", parameter.name);
         match argument {
             ParameterArgument::Value(value) => check_value(subject, &what, &value.ty, &ty)?,
-            ParameterArgument::Tensor(tensor) => tensors.push((what, *tensor, ty)),
+            ParameterArgument::Tensor(tensor) => tensors.push((what, tensor.facts(), ty)),
         }
     }
     if let Some((tensor, ty)) = result.zip(signature.result.as_ref()) {
-        tensors.push(("the result".to_owned(), tensor, Parts::of(ty)));
+        tensors.push(("the result".to_owned(), tensor.clone(), Parts::of(ty)));
     }
     for (what, tensor, ty) in &tensors {
         if !tensor.bound.on_device {
@@ -702,25 +819,41 @@ fn check_element(subject: Subject<'_>, what: &str, element: &ValueType, ty: &Par
     )))
 }
 
+/// What a storage buffer of a generated kernel is given for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place<'a> {
+    /// The parameter of the function with this name.
+    Parameter(&'a str),
+    Result,
+    /// The global parameter at this path.
+    Global(&'a str),
+}
+
+impl fmt::Display for Place<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parameter(name) => write!(f, "the parameter `{name}`"),
+            Self::Result => f.write_str("the result"),
+            Self::Global(path) => write!(f, "the global parameter `{path}`"),
+        }
+    }
+}
+
 /// One storage buffer of a generated kernel.
-#[derive(Clone, Debug)]
-struct Storage {
-    /// What the buffer is bound to, for a message.
-    what: String,
-    /// The size of the whole buffer in bytes, or `None` when it overflows.
-    size: Option<u64>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Storage<'a> {
+    place: Place<'a>,
+    /// The size of the whole buffer in bytes.
+    size: u64,
     identity: usize,
     written: bool,
 }
 
-impl Storage {
-    fn new<B>(what: String, bound: &Bound<B>, written: bool) -> Self {
+impl<'a> Storage<'a> {
+    fn new<B>(place: Place<'a>, bound: &Bound<B>, written: bool) -> Self {
         Self {
-            what,
-            size: bound
-                .len
-                .checked_mul(bound.stride)
-                .and_then(|size| u64::try_from(size).ok()),
+            place,
+            size: bound.size,
             identity: bound.identity,
             written,
         }
@@ -728,46 +861,65 @@ impl Storage {
 }
 
 /// Returns the storage buffers of a call: one for each tensor, for the
-/// result, and for each buffer that is bound to a global parameter. The call
-/// cannot tell whether the function writes a global one, whose access only
-/// the compiled kernel shows.
-fn storage<B, V, S, A>(
-    signature: &Signature,
+/// result, and for each buffer that is bound to a global parameter. A global
+/// one counts as only read, because only the compiled kernel shows whether
+/// the function writes it, which [`with_access`] adds.
+fn storage<'a, B, V, S, A>(
+    signature: &'a Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<'_, B>>,
-    globals: &[GlobalArgument<'_, B, V, S, A>],
-) -> Vec<Storage> {
+    result: Option<&View<'_, ()>>,
+    globals: &[GlobalArgument<'a, '_, B, V, S, A>],
+) -> Vec<Storage<'a>> {
     let tensors =
         signature.parameters.iter().zip(arguments).filter_map(
             |(parameter, argument)| match argument {
                 ParameterArgument::Value(_) => None,
                 ParameterArgument::Tensor(tensor) => Some(Storage::new(
-                    format!("the parameter `{}`", parameter.name),
+                    Place::Parameter(&parameter.name),
                     &tensor.bound,
                     parameter.direction != Direction::In,
                 )),
             },
         );
-    let result = result.map(|tensor| Storage::new("the result".to_owned(), &tensor.bound, true));
+    let result = result.map(|tensor| Storage::new(Place::Result, &tensor.bound, true));
     let globals = globals
         .iter()
         .filter_map(|(path, argument)| match argument {
-            Argument::Buffer(bound) => Some(Storage::new(
-                format!("the global parameter `{path}`"),
-                bound,
-                false,
-            )),
+            Argument::Buffer(bound) => Some(Storage::new(Place::Global(path), bound, false)),
             _ => None,
         });
     tensors.chain(result).chain(globals).collect()
 }
 
+/// Returns `buffers` with the access of each global one in the kernel with
+/// `bindings`, and without those that the kernel does not use.
+fn with_access<'a>(buffers: Vec<Storage<'a>>, bindings: &[Binding]) -> Vec<Storage<'a>> {
+    buffers
+        .into_iter()
+        .filter_map(|buffer| {
+            let Place::Global(path) = buffer.place else {
+                return Some(buffer);
+            };
+            let binding = bindings
+                .iter()
+                .find(|binding| binding.path == path && binding.usage == Usage::Used)?;
+            let written = matches!(
+                binding.resource,
+                Resource::StorageBuffer {
+                    access: Access::ReadWrite,
+                    ..
+                }
+            );
+            Some(Storage { written, ..buffer })
+        })
+        .collect()
+}
+
 /// Checks that a device that binds at most `max_count` storage buffers to one
-/// kernel, each of at most `max_size` bytes, can bind `buffers`, and that no
-/// buffer that the call writes is among them twice.
-fn check_storage(
+/// kernel, each of at most `max_size` bytes, can bind `buffers`.
+fn check_limits(
     subject: Subject<'_>,
-    buffers: &[Storage],
+    buffers: &[Storage<'_>],
     max_count: u32,
     max_size: u64,
 ) -> Result<()> {
@@ -777,18 +929,17 @@ fn check_storage(
             buffers.len()
         )));
     }
-    if let Some(buffer) = buffers
-        .iter()
-        .find(|buffer| buffer.size.is_none_or(|size| size > max_size))
+    if let Some(Storage { place, size, .. }) = buffers.iter().find(|buffer| buffer.size > max_size)
     {
-        let size = buffer
-            .size
-            .map_or_else(|| "too many".to_owned(), |size| size.to_string());
         return Err(subject.invalid(format!(
-            "the buffer for {} of {subject} has {size} bytes, and the device can bind at most {max_size} bytes",
-            buffer.what
+            "the buffer for {place} of {subject} has {size} bytes, and the device can bind at most {max_size} bytes"
         )));
     }
+    Ok(())
+}
+
+/// Checks that no buffer that the call writes is among `buffers` twice.
+fn check_written_once(subject: Subject<'_>, buffers: &[Storage<'_>]) -> Result<()> {
     for (position, first) in buffers.iter().enumerate() {
         if let Some(second) = buffers
             .iter()
@@ -797,7 +948,7 @@ fn check_storage(
         {
             return Err(subject.invalid(format!(
                 "one buffer is given for {} and for {} of {subject}, and the call writes it, so give separate buffers",
-                first.what, second.what
+                first.place, second.place
             )));
         }
     }
@@ -805,61 +956,42 @@ fn check_storage(
 }
 
 /// Returns the arguments of the parameters that a generated kernel declares,
-/// with their paths, for a call of one element.
+/// with their paths, for a call of one element, apart from the buffer of the
+/// result.
 fn kernel_arguments<B: Clone, V, S, A>(
-    subject: Subject<'_>,
+    signature: &Signature,
     arguments: &[ParameterArgument<'_, B>],
-    result: Option<&View<'_, B>>,
-) -> Result<Vec<KernelArgument<B, V, S, A>>> {
+    result: Option<&View<'_, ()>>,
+) -> Vec<KernelArgument<B, V, S, A>> {
     let uint = |value: u32| Argument::Value(marshal(&value));
-    let mut bound = vec![
+    let mut given = vec![
         (COUNT.to_owned(), uint(1)),
         (ROW.to_owned(), uint(GROUP_SIZE)),
     ];
-    let mut tensors = Vec::new();
-    for (position, argument) in arguments.iter().enumerate() {
+    let place = |given: &mut Vec<_>, slot: Slot, offset: u32, strides: &[u32]| {
+        given.push((slot.offset(), uint(offset)));
+        for (dimension, stride) in strides.iter().enumerate() {
+            given.push((slot.stride(dimension), uint(*stride)));
+        }
+    };
+    for (position, (parameter, argument)) in signature.parameters.iter().zip(arguments).enumerate()
+    {
         let slot = Slot::Argument(position);
         match argument {
             ParameterArgument::Value(value) => {
-                bound.push((slot.value(), Argument::Value(field_value(value))));
+                let value = Parts::of(&parameter.ty).field_value(value);
+                given.push((slot.value(), Argument::Value(value)));
             }
-            ParameterArgument::Tensor(tensor) => tensors.push((slot, *tensor)),
+            ParameterArgument::Tensor(tensor) => {
+                place(&mut given, slot, tensor.offset, tensor.strides);
+                given.push((slot.buffer(), Argument::Buffer(tensor.bound.clone())));
+            }
         }
     }
-    tensors.extend(result.map(|tensor| (Slot::Result, tensor)));
-    for (slot, tensor) in tensors {
-        let index = |value: usize| {
-            u32::try_from(value).map_err(|error| {
-                subject
-                    .invalid(format!(
-                        "a tensor of {subject} has the offset or stride {value}, which a kernel cannot index with"
-                    ))
-                    .with_source(error)
-            })
-        };
-        let strides = tensor
-            .strides
-            .iter()
-            .copied()
-            .map(index)
-            .collect::<Result<Vec<u32>>>()?;
-        bound.push((slot.offset(), uint(index(tensor.offset)?)));
-        if !strides.is_empty() {
-            bound.push((slot.strides(), Argument::Value(marshal_uints(&strides))));
-        }
-        bound.push((slot.buffer(), Argument::Buffer(tensor.bound.clone())));
+    if let Some(tensor) = result {
+        place(&mut given, Slot::Result, tensor.offset, tensor.strides);
     }
-    Ok(bound)
-}
-
-/// Returns the value of the field that carries `value`, in which a `bool` is
-/// a `uint` of 0 or 1, the scalar as which a `bool` is marshalled.
-fn field_value(value: &Marshalled) -> Marshalled {
-    let mut value = value.clone();
-    if value.ty == scalar_type(Scalar::Bool) {
-        value.ty = scalar_type(Scalar::Uint32);
-    }
-    value
+    given
 }
 
 #[cfg(test)]

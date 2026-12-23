@@ -36,6 +36,7 @@ public int twice(int x) { return x * 2; }
 
 public float side_of(Shape shape) { return shape.side; }
 public bool positive(float x) { return x > 0.0; }
+public void flag(out bool set) { set = true; }
 public float amplify(float gain) { return gain; }
 
 [shader("compute")]

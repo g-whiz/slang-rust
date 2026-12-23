@@ -1,8 +1,6 @@
 use crate::__private::{StructElement, StructField, StructFieldType, slang_layout_type};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{
-    ElementType, FieldType, PlainValue, Scalar, Shape, Structure, slang_scalar_name,
-};
+use crate::layout::{ElementType, FieldType, PlainValue, Scalar, Shape, Structure};
 
 const SET: &str = "set a plain value";
 
@@ -529,17 +527,6 @@ pub(crate) fn marshal<V: Value>(value: &V) -> Marshalled {
     }
 }
 
-/// Marshals an array of `uint` whose length only the call knows.
-pub(crate) fn marshal_uints(values: &[u32]) -> Marshalled {
-    Marshalled {
-        ty: ValueType::Plain {
-            scalar: Scalar::Uint32,
-            dims: vec![values.len()],
-        },
-        scalars: values.iter().map(|value| value.to_le_bytes()).collect(),
-    }
-}
-
 /// Checks that a value of the Rust type `ty` matches the reflected plain
 /// value at `path`, and fails with [`ErrorKind::InvalidArgument`] when its
 /// scalar type or its structure differs.
@@ -553,7 +540,7 @@ pub(crate) fn check(path: &str, ty: &ValueType, plain: &PlainValue) -> Result<()
     Err(
         Error::new(ErrorKind::InvalidArgument, SET).with_detail(format!(
             "the parameter `{path}` has the Slang type `{}`, and the value has the Rust type `{}`",
-            slang_type_name(plain.scalar, &plain.shape),
+            slang_layout_type(plain.scalar, &plain.shape),
             rust_type_name(ty),
         )),
     )
@@ -637,7 +624,7 @@ pub(crate) fn element_mismatch(ty: &ValueType, element: &ElementType) -> Option<
                 } => rust_scalar == scalar && shape_matches(&shape, dims),
                 ValueType::Structure { .. } => false,
             };
-            (!same).then(|| slang_type_name(*scalar, &shape))
+            (!same).then(|| slang_layout_type(*scalar, &shape))
         }
         ElementType::OtherPlain { name } => Some(name.clone()),
         ElementType::Structure(_) | ElementType::Composite => None,
@@ -833,28 +820,6 @@ fn rust_scalar_name(scalar: Scalar) -> &'static str {
         Scalar::Int32 => "i32",
         Scalar::Uint32 => "u32",
         Scalar::Float32 => "f32",
-    }
-}
-
-/// Returns the Slang name of a type, such as `float3[4]` or `float[2][3]`,
-/// with the lengths of nested arrays from the outermost to the innermost.
-fn slang_type_name(scalar: Scalar, shape: &Shape) -> String {
-    let mut lengths = String::new();
-    let mut shape = shape;
-    while let Shape::Array {
-        length, element, ..
-    } = shape
-    {
-        lengths.push('[');
-        lengths.push_str(&length.to_string());
-        lengths.push(']');
-        shape = element;
-    }
-    let name = slang_scalar_name(scalar);
-    match shape {
-        Shape::Scalar | Shape::Array { .. } => format!("{name}{lengths}"),
-        Shape::Vector { length } => format!("{name}{length}{lengths}"),
-        Shape::Matrix { rows, columns, .. } => format!("{name}{rows}x{columns}{lengths}"),
     }
 }
 

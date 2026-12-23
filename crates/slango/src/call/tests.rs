@@ -140,6 +140,7 @@ fn buffer_with_identity<T: Element>(len: usize, identity: usize) -> Arg {
         stride: T::STRIDE,
         element: T::value_type(),
         len,
+        size: u64::try_from(T::STRIDE * len).expect("the size fits"),
         on_device: true,
         identity,
     })
@@ -560,6 +561,7 @@ fn a_buffer_of_another_device_is_an_invalid_argument() {
         stride: 4,
         element: marshal(&0.0_f32).ty,
         len: 4,
+        size: 16,
         on_device: false,
         identity: fresh_identity(),
     });
