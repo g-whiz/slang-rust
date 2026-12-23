@@ -72,7 +72,7 @@
 //! # Finding the Slang library
 //!
 //! `slango` links the Slang library through `slang-compiler-sys`, as the
-//! [crate documentation of `slango`](slango) describes. With the Slang
+//! [crate documentation of `slango`](../slango/index.html) describes. With the Slang
 //! shared library of the Vulkan SDK, a program that uses this crate needs
 //! that library when it starts.
 

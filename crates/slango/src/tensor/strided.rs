@@ -6,7 +6,7 @@ use crate::error::{Error, ErrorKind, Result};
 /// What an error of [`Strided::whole`] says that the crate could not do.
 const CREATE: &str = "create a tensor";
 /// What an error of a new view of a tensor says that the crate could not do.
-const VIEW: &str = "create a view of a tensor";
+pub(super) const VIEW: &str = "create a view of a tensor";
 /// What an error of a write to a tensor says that the crate could not do.
 pub(super) const WRITE: &str = "write a tensor";
 

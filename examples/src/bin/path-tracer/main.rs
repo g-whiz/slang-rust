@@ -21,9 +21,9 @@
 //!   which intersects the sphere itself for each of its candidates.
 //!
 //! Both modes run through the typed bindings that `slango_macros::shader!`
-//! generates from the Slang file while the example builds, so an entry point
-//! or a parameter that the Rust code names wrongly, or leaves out, is a
-//! compile error.
+//! generates from the Slang file while the example builds, so a wrong name of
+//! an entry point and a wrong or missing parameter of a trace are compile
+//! errors.
 //!
 //! Each dispatch adds one sample per pixel into a buffer that the program
 //! keeps across the dispatches, so the image converges as the samples

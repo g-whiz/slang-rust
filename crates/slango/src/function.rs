@@ -209,11 +209,22 @@ pub(crate) fn get_or_try_init<T>(
     Ok(cell.get_or_init(|| value))
 }
 
+/// Which function a generated kernel runs for each element of a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Mode {
+    /// The function itself.
+    Primal,
+    /// Its backward derivative.
+    Backward,
+}
+
 /// The name of a function with the types of its parameters, in their order,
 /// and of its result, or `None` for `void`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Signature {
     name: String,
+    /// Whether Slang can generate a derivative of the function.
+    differentiable: bool,
     parameters: Vec<Parameter>,
     result: Option<ValueType>,
     /// The names of the global parameters of the module and of the modules
@@ -241,7 +252,19 @@ impl Signature {
 struct Parameter {
     name: String,
     direction: Direction,
+    /// Whether the parameter is marked `no_diff`, which leaves it out of a
+    /// derivative. Slang also marks each parameter of a differentiable
+    /// function whose type has no derivative.
+    no_diff: bool,
     ty: ValueType,
+}
+
+impl Parameter {
+    /// Whether a derivative of the function has one with respect to the
+    /// parameter.
+    fn is_differentiable(&self) -> bool {
+        !self.no_diff && self.ty.is_differentiable()
+    }
 }
 
 /// Which way the value of a parameter goes in a call.
@@ -272,6 +295,19 @@ enum ValueType {
     },
 }
 
+impl ValueType {
+    /// Whether the values of the type have a derivative, which are those that
+    /// consist of `float`.
+    fn is_differentiable(&self) -> bool {
+        match self {
+            Self::Scalar(scalar) | Self::Vector { scalar, .. } | Self::Matrix { scalar, .. } => {
+                *scalar == Scalar::Float32
+            }
+            Self::Array { element, .. } => element.is_differentiable(),
+        }
+    }
+}
+
 fn invalid(detail: String) -> Error {
     Error::new(ErrorKind::InvalidArgument, FIND).with_detail(detail)
 }
@@ -288,6 +324,23 @@ pub(crate) struct Generated {
 }
 
 impl Generated {
+    /// Compiles `text` as the module `name` in the session of `module`, whose
+    /// function the text calls, and links both with the one kernel of the
+    /// text.
+    pub(crate) fn new(module: &slang_compiler::Module, name: &str, text: &str) -> Result<Self> {
+        let session = module.session();
+        let generated = session
+            .load_module_from_source(name, format!("{name}.slang"), text)
+            .map_err(Error::compile)?
+            .into_value();
+        let entry_point = generated
+            .entry_point(generate::ENTRY_POINT)
+            .map_err(Error::compile)?;
+        let program = layout::link_program(session, &[module, &generated], [&entry_point])?;
+        let target = session.target_index(0).map_err(Error::compile)?;
+        Ok(Self { program, target })
+    }
+
     /// Returns the layout snapshot of the generated kernel and the place of
     /// each of its bindings, whose usage comes from `usage`, or the error of
     /// a kernel that no call can give its arguments.
@@ -317,22 +370,6 @@ impl Generated {
 }
 
 impl FunctionModule<'_> {
-    /// Compiles `text` as the module `name` in the session of the module and
-    /// links both with the one kernel of the text.
-    pub(crate) fn generated(&self, name: &str, text: &str) -> Result<Generated> {
-        let session = self.module.session();
-        let module = session
-            .load_module_from_source(name, format!("{name}.slang"), text)
-            .map_err(Error::compile)?
-            .into_value();
-        let entry_point = module
-            .entry_point(generate::ENTRY_POINT)
-            .map_err(Error::compile)?;
-        let program = layout::link_program(session, &[self.module, &module], [&entry_point])?;
-        let target = session.target_index(0).map_err(Error::compile)?;
-        Ok(Generated { program, target })
-    }
-
     /// Finds the one function named `name` that the module itself declares
     /// and returns its signature, or the error of a function that no call
     /// could serve.
@@ -491,6 +528,7 @@ fn read_signature(
     })?;
     Ok(Signature {
         name: name.to_owned(),
+        differentiable: function.has_modifier(ModifierId::Differentiable),
         parameters,
         result: read_result(result, name)?,
         globals: globals.iter().copied().map(str::to_owned).collect(),
@@ -534,6 +572,7 @@ fn read_parameter(
     Ok(Parameter {
         name: name.to_owned(),
         direction,
+        no_diff: variable.has_modifier(ModifierId::NoDiff),
         ty: value,
     })
 }
