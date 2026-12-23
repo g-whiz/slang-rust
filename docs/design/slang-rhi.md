@@ -247,6 +247,20 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-19 | On Vulkan, the global barrier of slang-rhi makes earlier writes visible to later reads only, so it does not cover a write after a write. By a reading, the smallest input is one command buffer with two dispatches that write the same element of a buffer through its device address, with a global barrier between them | `ICommandEncoder::globalBarrier`, through `CommandEncoder::global_barrier`, on Vulkan | Not observed, because the defect was read in the source and no probe gave a wrong value. By the rules of Vulkan, the second write is not ordered with the first | `cmdGlobalBarrier` in `src/vulkan/vk-command.cpp:1605-1628` sets only `VK_ACCESS_MEMORY_READ_BIT` as the access after the barrier | Not reported |
 | RKB-20 | On Vulkan, slang-rhi records no barrier between two consecutive uploads of one command encoder into one buffer, so uploads whose ranges overlap are not ordered. The smallest input is two calls of `CommandEncoder::upload_buffer` in one encoder with overlapping ranges of one buffer and no other use of the buffer between them | `ICommandEncoder::uploadBufferData`, through `CommandEncoder::upload_buffer`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` for `vkCmdCopyBuffer` on the NVIDIA adapter and on lavapipe. The probe read the expected bytes on both. The crate does not guard against it, and the documentation of `upload_buffer` states the limit | `StateTracking::setBufferState` at `src/state-tracking.h:53`, which adds a barrier only when the state of the buffer changes or is `UnorderedAccess`, while each upload requires the state `CopyDestination` (`src/vulkan/vk-command.cpp:244`) | Not reported |
 
+#### 3.1.1. Defects of the Platform
+
+This table lists the known defects of the platform under slang-rhi, which are defects of neither slang-rhi nor Slang. Its columns are those of the table in Section 3.1, and the next defect takes WKB-2.
+
+| Identifier | Defect and smallest input | Call | Outcome | Source | Report |
+| --- | --- | --- | --- | --- | --- |
+| WKB-1 | WARP, the software adapter of D3D12, crashes when one thread releases a compute pipeline state while another thread's first dispatch of a pipeline is compiled. The smallest known input is a plain D3D12 program with two threads on the WARP adapter, each with its own queue. Each thread repeats these steps 8 times: `CreateComputePipelineState` from a one-line `cs_6_6` kernel, `Dispatch(1, 1, 1)`, a wait on a fence, and the release of the pipeline | `ID3D12CommandQueue::ExecuteCommandLists`, or work on a thread of WARP's pool, while another thread is in the final `Release` of an `ID3D12PipelineState` | The access violation 0xc0000005 ends the process. Observed with `d3d10warp.dll` 10.0.26100.33648 on the hosted Windows runner. With a different shader in each thread, 440 of 806 processes crashed, and with the same shader 24 of 4131. The process held no code of this project, slang-rhi, Slang, or DXC | Every dump of a crash faults in `d3d10warp!JITBaseVariable::OptimizeCopy` or at `d3d10warp!PixelJitProgram::ClassifyVars+0x223`. The source of WARP is closed | Not reported |
+
+The stacks suggest that WARP's cleanup of a deleted shader races with a compile on another thread. This is an inference, because the source of WARP is closed. In thousands of runs, no process crashed with one lock around each repetition of the steps, with the pipelines kept until the thread ends, or with one pipeline for each thread.
+
+A program that releases a pipeline on one thread while another thread dispatches on WARP can meet WKB-1. The crate has no guard and needs none, because D3D12 devices and pipeline states are free-threaded, so such a program uses D3D12 correctly.
+
+Another version of WARP, a hardware adapter, and the D3D12 debug layer were not tested for WKB-1.
+
 ### 3.2. Facts for the CUDA and CPU Device Types
 
 This section is non-normative. It states what a probe of the CUDA and CPU device types found in the development container, on the NVIDIA RTX 4070 Laptop GPU with the driver 620.70.06 and the CUDA 13.5 toolkit. The probe ran `slang-rhi`, built with the CUDA, OptiX, and CPU backends of Section 3.6 of the sys design and changed by hand where the probe needed it, with the vendored Slang and no Vulkan SDK. A fact marked as read comes from the source only. Apart from the CPU device in CI, which the last paragraph of this section states, nothing in this section was run on Windows.
@@ -620,6 +634,10 @@ Objects of two devices are used from two threads at once when a program opens a 
 
 The `gpu` test `devices_on_two_threads_run_the_compute_path_at_once` runs the whole compute path on two threads at once. The reading covers the Vulkan backend and the shared code only, and a test can show a race but not prove its absence.
 
+Each thread of the test creates one pipeline and keeps it until both threads have finished, because on WARP the release of a pipeline on one thread during a dispatch on the other can crash the process (WKB-1 in Section 3.1.1). The crash is a defect of WARP, so it does not contradict the reading above.
+
+When each thread released its pipelines as it went, the test crashed in 6 to 11 percent of its runs on WARP when it ran alone. A form equivalent to the present one ran 2907 times without a crash.
+
 ## 8. Guards Around Native Calls
 
 ### 8.1. The Abort Guard and the Slang Call Guard
@@ -722,7 +740,7 @@ The `gpu` tests run on an adapter of the device type of the platform, which is V
 - A shader program from a program of another session, offsets past the uniform data, past the binding ranges, or of another object, and initial data of the wrong length fail with `InvalidArgument`.
 - A kernel that does not generate code for the device fails with `Compile` and holds the diagnostics, also on a device without a debug callback, which keeps working afterwards.
 - A program without a compute entry point, and a program with a specialization parameter left, are refused before slang-rhi compiles them.
-- Devices on two threads run the compute path at once (Section 7).
+- Devices on two threads run the compute path at once, and the pipelines live until both threads have finished, which avoids WKB-1 on WARP (Section 7).
 - A panic in a compute pass ends the pass, and the encoder still finishes.
 - The objects of a device keep it alive after every `Device` handle is dropped.
 - Clones of a `CompileSession`, created with a slice of `PathBuf` as its search paths, a `ShaderProgram`, a `ComputePipeline`, a `Buffer`, and a `Queue` run a dispatch after their originals are dropped, and read back the expected values with no message of the debug callback.
@@ -776,6 +794,7 @@ These are not verified:
 - What slang-rhi and a driver do with a buffer larger than the device allows (RHQ-8).
 - Arrays of `ParameterBlock` parameters.
 - Two consecutive uploads of one encoder into overlapping ranges, which no test records (RKB-20).
+- The release of a pipeline on one thread while another thread dispatches, which the test of devices on two threads avoids on every adapter (WKB-1). The test also creates one pipeline on each thread, so it covers the concurrent creation of pipelines only once for each thread.
 - The path of a failed rebind, after which slang-rhi returns no root object, which was read in the source and not run.
 - A message of the debug callback from a thread of the driver.
 - That the SPIR-V that the device runs is optimized, beyond the absence of a message about `spirv-opt`.
@@ -1453,6 +1472,7 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | No `g++` on `PATH` on Linux, or no Visual Studio that `vswhere` finds on Windows, for a CPU device | `ErrorKind::Compile` from `create_compute_pipeline`, with `E52002` | Install `g++` or Visual Studio with its C++ tools |
 | A render pipeline or render pass on CUDA or the CPU, a texture or sampler on the CPU, or a call of ray tracing on the CPU or without `optix` on CUDA | `ErrorKind::Unsupported` (RHI-46) | Use a Vulkan or D3D12 device for these calls |
 | A ray query on CUDA | `ErrorKind::Unsupported` from `set_acceleration_structure` in a compute pass (RHI-31) | Trace rays through a ray tracing pipeline on CUDA |
+| A pipeline released on one thread while another thread dispatches on WARP (WKB-1) | Not detected. The access violation 0xc0000005 can end the process | Keep the pipelines until no other thread dispatches |
 | An entry point named `main` on CUDA or the CPU (RKB-15) | `ErrorKind::Compile` from the creation of the pipeline | Rename the entry point |
 | A handle of 0 of a bottom-level structure (RHI-47) | `ErrorKind::Failed` from `create_instance_buffer` | None in the program. The handle comes from slang-rhi |
 | A payload larger than the payload size of the descriptor of a ray tracing pipeline on OptiX (Section 11.6.5) | `ErrorKind::Compile` from `create_ray_tracing_pipeline`, with the error of OptiX in a message of the debug callback | State the payload size as Slang lays out the payload, which rounds a structure with a `float4` up to a multiple of 16 bytes |

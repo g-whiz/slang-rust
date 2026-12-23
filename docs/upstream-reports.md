@@ -8,15 +8,19 @@
 
 ## 1. Introduction
 
-This document is the one to-do list of the bug reports that the project should make to upstream projects. An upstream project is a project whose code the crates build on, such as Slang, and a report is an issue in that project's public tracker.
+This document is the one to-do list of the bug reports that the project should make to upstream projects. An upstream project is a project whose code the crates build on, such as Slang, and a report is an issue in that project's public tracker. The list treats WARP, the software adapter of Direct3D 12 from Microsoft, as an upstream project as well, although its source is closed.
 
-The list exists so that a defect that should be reported is not lost between the change that records it and the owner's decision to report it. Section 2 states the rules for an entry, Section 3 lists the entries, and Sections 4 and 5 hold the drafts written so far.
+The list exists so that a defect that should be reported is not lost between the change that records it and the owner's decision to report it. Section 2 states the rules for an entry, Section 3 lists the entries, and Sections 4 to 6 hold the drafts written so far.
 
 ## 2. Rules for Entries
 
 An agent that records a defect of an upstream project that should be reported adds its entry to Section 3 in the same change, as Hard Rule 14 of `AGENTS.md` requires. An agent that cannot tell whether a defect should be reported adds the entry with the status "Owner to decide" and says why in one sentence, so that the owner decides instead of the agent.
 
-An entry cites the record of the defect by its identifier and does not repeat its input, outcome, or source location, because a second copy diverges from the first (Hard Rule 1 of `AGENTS.md`). The record of a defect is its row in the list of known upstream bugs for its project, which is Section 3.12 of `docs/design/slang-compiler.md` for Slang and Section 3.1 of `docs/design/slang-rhi.md` for slang-rhi. For naga, which is part of the wgpu repository, it is the item in Section 3.5 of `docs/design/slango.md`. The identifiers in Section 3 are the identifiers of those records. A request to an upstream project that is not a defect, such as a request to update a submodule, also gets an entry when the owner decided to make it, with an identifier of the form `REQ-<n>` and the section of the design document that states its facts as its record.
+An entry cites the record of the defect by its identifier and does not repeat its input, outcome, or source location, because a second copy diverges from the first (Hard Rule 1 of `AGENTS.md`).
+
+The record of a defect is its row in the list of known upstream bugs for its project, which is Section 3.12 of `docs/design/slang-compiler.md` for Slang and Section 3.1 of `docs/design/slang-rhi.md` for slang-rhi. For naga, which is part of the wgpu repository, it is the item in Section 3.5 of `docs/design/slango.md`. For WARP, it is the row in Section 3.1.1 of `docs/design/slang-rhi.md`.
+
+The identifiers in Section 3 are the identifiers of those records. A request to an upstream project that is not a defect, such as a request to update a submodule, also gets an entry when the owner decided to make it, with an identifier of the form `REQ-<n>` and the section of the design document that states its facts as its record.
 
 A draft is the one exception, because an issue has to state the facts itself. A draft states what the row and the API documentation of the affected call record as observed, and flags anything that it reconstructs in a note for the owner. A change to the row updates the draft in the same change.
 
@@ -24,11 +28,11 @@ An entry holds the identifier, the upstream project, a one-line title that can s
 
 Nothing in this document is posted without the owner's explicit go-ahead in the current session, because a report speaks for the project in a public repository (Hard Rule 14 of `AGENTS.md`). When a report is posted, the status of its entry and the column "Report" of its row both record the address of the issue, and the section of its draft is removed, because the issue then holds its text.
 
-An entry stays in the list after its report is posted. The entry and its row are removed when the recorded Slang no longer has the defect, and the identifier is never reused.
+An entry stays in the list after its report is posted. The entry and its row are removed when the recorded Slang no longer has the defect, or for WARP when the WARP of the hosted Windows runner no longer has it, and the identifier is never reused.
 
 ## 3. Entries
 
-Each identifier is a record that Section 2 names for the entry's upstream project, or a request of Section 2, and the column "Upstream project" names the project's repository on GitHub.
+Each identifier is a record that Section 2 names for the entry's upstream project, or a request of Section 2, and the column "Upstream project" names the project's repository on GitHub, or Microsoft for WARP.
 
 | Identifier | Upstream project | Title | Status |
 | --- | --- | --- | --- |
@@ -63,6 +67,7 @@ Each identifier is a record that Section 2 names for the entry's upstream projec
 | RKB-18 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, the barriers around `convertCooperativeVectorMatrix` name the shader stages, so they do not order the conversion | Draft not written. The defect was read in the source and is not reproduced yet. It has the same kind of cause as RKB-14, so one issue may cover both |
 | RKB-19 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, `globalBarrier` makes earlier writes visible to later reads only, so a write after a write is not ordered | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-20 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, two consecutive `uploadBufferData` calls into overlapping ranges of one buffer are not ordered | Draft written in Section 5, not posted |
+| WKB-1 | WARP, Microsoft | WARP crashes when one thread releases a compute pipeline state while another thread's first dispatch of a pipeline is compiled | Owner to decide, with low priority, because the crates need no fix and the defect was observed on one version of WARP only. Draft written in Section 6, not posted. The source of the reproduction is the local file `.code-review/warp-crash/two-device-d3d12.cpp` of the main checkout, which git ignores |
 | REQ-1 | Slang, `shader-slang/slang` | Update the submodule `external/metal-cpp` to the metal-cpp for macOS 15.2 that slang-rhi pins, so that slang-rhi builds its Metal backend from the Slang tree | Draft not written. Its record is Section 7.4 of `docs/design/slang-rhi-sys.md` |
 | REQ-2 | slang-rhi, `shader-slang/slang-rhi` | Report the limits of ray tracing in `DeviceLimits`: the maximum recursion depth, the maximum count of rays in one dispatch, the alignment of a scratch buffer, and the maximum sizes of a ray payload and of hit attributes | Draft not written. Its record is Section 3 of `docs/design/slang-rhi.md`, and RHI-38 and RHI-40 of that design state what the crate does without the limits |
 | REQ-3 | slang-rhi, `shader-slang/slang-rhi` | Report the properties of cooperative vectors on Vulkan: the largest number of components, the shader stages, and the component types that accumulate for training | Owner to decide, because a request needs the owner's decision and the crates work without the properties. Its record is Section 3.3 of `docs/design/slang-rhi.md`. Draft not written |
@@ -173,3 +178,59 @@ The layer reports `SYNC-HAZARD-WRITE-AFTER-WRITE` for `vkCmdCopyBuffer` on both 
 ### 5.7. Suspected Cause
 
 `StateTracking::setBufferState` adds a barrier only when the state of the buffer changes or the new state is `UnorderedAccess`, in `src/state-tracking.h`, line 53. Both copies require the state `CopyDestination`, so the second one gets no barrier. The line number is that of the slang-rhi of Section 5.3.
+
+## 6. Draft Report for WKB-1
+
+Section 6.1 lists what the owner checks before posting, and is not part of the report. Sections 6.2 to 6.7 are the text of the report, in its order, and each of their headings becomes a heading of the report.
+
+### 6.1. Checks Before Posting
+
+The row of WKB-1 records the input, the counts of crashes, and the faulting functions. The entry of WKB-1 in Section 3 names the local file that holds the source of the program. The repository holds neither that source, nor its two kernels, nor a dump of a crash.
+
+Before posting, the owner or an agent with the owner's go-ahead does the following:
+
+1. Compile the two kernels, which the program loads from `out/first.dxil` and `out/second.dxil`, and check that the program reproduces the outcome of Section 6.6. The variable `TWO_DEVICE_VARIANT` set to `distinct` gives each thread its own kernel, and without it both threads use the first.
+2. Attach the source, the kernels, and a dump.
+3. Check whether the current version of WARP still has the defect.
+4. Choose where to post, because this repository records no public tracker of WARP.
+
+### 6.2. Title
+
+WARP crashes when one thread releases a compute pipeline state while another thread's first dispatch of a pipeline is compiled
+
+### 6.3. Version and Platform
+
+The `d3d10warp.dll` is version 10.0.26100.33648, on a Windows runner that GitHub hosts. Another version of WARP, a hardware adapter, and the D3D12 debug layer were not tested.
+
+### 6.4. Steps to Reproduce
+
+The attached C++ source, 168 lines, performs steps 2 and 3.
+
+1. Compile two different one-line compute kernels for the profile `cs_6_6` ahead of time.
+2. Start two threads. Each thread opens a device on the WARP adapter and creates its own command queue and fence.
+3. In each thread, repeat these steps 8 times, with one of the two kernels for each thread:
+    1. Create a compute pipeline state from the kernel with `CreateComputePipelineState`.
+    2. Record `Dispatch(1, 1, 1)` with it, and submit the command list with `ExecuteCommandLists`.
+    3. Signal the fence and wait for it.
+    4. Release the pipeline state.
+4. Run the program several hundred times.
+
+### 6.5. Expected Result
+
+Every process ends normally, because D3D12 devices and pipeline states are free-threaded, and each thread releases a pipeline state only after its own work with it has finished.
+
+### 6.6. Observed Result
+
+The process ends with the access violation 0xc0000005 in 440 of 806 runs. When both threads use the same kernel, it does so in 24 of 4131 runs.
+
+Every dump of a crash faults in `d3d10warp!JITBaseVariable::OptimizeCopy` or at `d3d10warp!PixelJitProgram::ClassifyVars+0x223`. The faulting thread is in `ID3D12CommandQueue::ExecuteCommandLists` or is a thread of WARP's pool, while another thread is in the final `Release` of an `ID3D12PipelineState`.
+
+No process crashed in thousands of runs with any one of these changes:
+
+- One lock around each repetition of step 3.
+- Pipeline states kept until the thread ends.
+- One pipeline state for each thread, created once.
+
+### 6.7. Suspected Cause
+
+The stacks suggest, but do not prove, that WARP's cleanup of a deleted shader races with the compilation of a shader on another thread.

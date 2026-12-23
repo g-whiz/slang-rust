@@ -1216,6 +1216,8 @@ Since 2026-12-23, an empty dispatch, which is one of compute with a count of 0 o
 
 An intersection entry point can call `ReportHit` on CUDA with OptiX since the recorded Slang 2026.23.1.
 
+On 2026-12-23, the branch `feature/two-device-test` made the test `gpu::devices_on_two_threads_run_the_compute_path_at_once` of `slang-rhi` keep its pipelines until both threads have finished, which avoids the defect WKB-1 of WARP (Section 3.1.1 of `docs/design/slang-rhi.md`). WKB-1 is not reported upstream. A crash of that test on WARP with 0xc0000005 before this change says nothing about a branch.
+
 The design of M17, neural primitives, exists since 2026-12-22, and no code of it does. Section 15.20 of `docs/design/architecture.md` names its sections and rules, and orders its six code steps. Probes in the development container ran the core of the design, and SOA-31 and SOA-33 of `docs/design/slango.md` and TA-37 of `docs/design/tooling.md` stay open. The design answers CQ-13 of `docs/design/slang-compiler.md`, narrows SOQ-16 and raises SOQ-18 of `docs/design/slango.md`, and records the defects KB-10 to KB-13, RKB-18, and RKB-19 and the request REQ-3, none of which is reported upstream.
 
 The design of M18, typed bindings of `slango-macros` for ray tracing pipelines, exists since 2026-12-22, and the first two of its five code steps are done. It consists of Sections 3.11, 5.5, 7.7 to 7.10, and 14.7 of `docs/design/slango-macros.md` with SLM-27 to SLM-34, and Section 15.21 of `docs/design/architecture.md` orders the steps. The assumption SLMA-9 of the first design is open, and a run on a CUDA device refuted the former assumption SOA-19 of `docs/design/slango.md`, whose Section 3.13 states the result.
