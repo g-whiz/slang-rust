@@ -108,7 +108,7 @@ impl Module {
     pub(crate) fn load(device: &Device, source: &Source<'_>) -> Result<Loaded> {
         Self::load_compiled(
             device,
-            layout::compile(source)?.compiled,
+            layout::compile(source, None)?.compiled,
             Some(OwnedSource::new(source)),
         )
     }

@@ -13,7 +13,7 @@ use slang_compiler::{
     TargetIndex, Toggle,
 };
 
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::{Error, ErrorKind, Result, SourceText};
 
 const LOAD: &str = "load a Slang module";
 
@@ -316,6 +316,9 @@ pub(crate) struct CompiledRayTracing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RayTracingLayout {
     pub(crate) bindings: Vec<Binding>,
+    /// The structures among the global plain values, in the order of the
+    /// walk, which the generator of typed bindings reads.
+    pub(crate) structures: Vec<UniformStructure>,
 }
 
 /// The layout snapshot of one vertex or fragment entry point, the owned facts
@@ -471,6 +474,23 @@ pub(crate) struct Rejection {
     pub(crate) source: Option<String>,
 }
 
+impl Rejection {
+    /// Returns the rejection as the error of `operation`, with the text of
+    /// its source, if any, as the source of the error.
+    pub(crate) fn error(&self, operation: &'static str) -> Error {
+        self.with_source(Error::new(self.kind, operation).with_detail(self.detail.clone()))
+    }
+
+    /// Returns `error` with the text of the source of the rejection, if any,
+    /// as its source.
+    pub(crate) fn with_source(&self, error: Error) -> Error {
+        match &self.source {
+            Some(text) => error.with_source(SourceText(text.clone())),
+            None => error,
+        }
+    }
+}
+
 /// Returns the path of the first binding of `bindings` that its entry point
 /// uses and that is an acceleration structure, or `None` when it uses none.
 pub(crate) fn used_acceleration_structure<P: AsRef<Binding>>(bindings: &[P]) -> Option<&str> {
@@ -493,12 +513,15 @@ pub(crate) struct Compiled {
     pub(crate) render: Vec<CompiledRender>,
 }
 
-/// One compilation of a module: its snapshot, and the paths of the files
-/// that Slang read for it and the modules of its session, which a load does
-/// not need.
+/// One compilation of a module: its snapshot, and the records of its entry
+/// points of ray tracing stages, the paths of the files that Slang read for
+/// it, and the modules of its session, which a load does not need.
 #[derive(Debug)]
 pub(crate) struct Compilation {
     pub(crate) compiled: Compiled,
+    /// The entry points of the ray tracing stages, in the order of the
+    /// module, which is empty when the compilation did not collect them.
+    pub(crate) ray_tracing: Vec<CompiledRayTracing>,
     pub(crate) dependencies: Vec<String>,
     pub(crate) modules: Vec<SessionModule>,
 }
@@ -547,21 +570,35 @@ impl Role {
     }
 }
 
+/// Asks [`compile`] for the records of the entry points of the ray tracing
+/// stages, with every binding taken as used, so that it generates no code for
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RayTracingRecords;
+
 /// Compiles Slang source for SPIR-V and returns the layout snapshot and the
 /// SPIR-V of each compute, vertex, and fragment entry point, with the paths
 /// of the files that Slang read, releasing every Slang object before it
 /// returns.
 ///
+/// With `ray_tracing`, it also returns the record of each entry point of a
+/// ray tracing stage. Without it, it ignores those entry points.
+///
 /// A failure that belongs to one kernel fails the compilation. A failure that
 /// belongs to one vertex or fragment entry point, in its metadata, its walk,
-/// or its SPIR-V, becomes the rejection of its record.
-pub(crate) fn compile(source: &Source<'_>) -> Result<Compilation> {
+/// or its SPIR-V, or to one entry point of a ray tracing stage, becomes the
+/// rejection of its record.
+pub(crate) fn compile(
+    source: &Source<'_>,
+    ray_tracing: Option<RayTracingRecords>,
+) -> Result<Compilation> {
     let Linked {
         program,
         target,
         dependencies,
         modules,
     } = link(source, Target::new(TargetFormat::Spirv), None)?;
+    let mut traced = Vec::new();
     let (kernels, render) = walk_program(
         &program,
         target,
@@ -571,62 +608,78 @@ pub(crate) fn compile(source: &Source<'_>) -> Result<Compilation> {
             Ok(CompiledKernel { layout, spirv })
         },
         |at, name, stage| render_entry(at, name, stage, None, entry_point_spirv).0,
-        None,
+        ray_tracing.map(|RayTracingRecords| (UsageSource::AllUsed, &mut traced)),
     )?;
     Ok(Compilation {
         compiled: Compiled { kernels, render },
+        ray_tracing: records(traced),
         dependencies,
         modules,
     })
 }
 
-/// The structure that is the element of one structured buffer of a kernel,
-/// with the parameter path of the buffer.
+/// The structure that is the element of one structured buffer, with the
+/// parameter path of the buffer.
 pub(crate) type ElementStructure = (String, Structure);
+
+/// The structures that are the elements of the structured buffers of a
+/// module, with the offsets and the sizes of the packed layout.
+#[derive(Debug)]
+pub(crate) struct PackedStructures {
+    /// The structures of each kernel, by the name of the kernel.
+    pub(crate) kernels: Vec<(String, Vec<ElementStructure>)>,
+    /// The structures of the global parameters that every entry point of a
+    /// ray tracing stage shares, which is empty when the module has no such
+    /// entry point that a program can use.
+    pub(crate) ray_tracing: Vec<ElementStructure>,
+}
 
 /// Compiles Slang source for SPIR-V with the scalar layout of buffers and
 /// the row-major matrix layout, as slang-rhi compiles for Vulkan, and
-/// returns, for each kernel by its name, the structure that is the element of
-/// each of its structured buffers, with the offsets and the size of that
-/// layout.
+/// returns the structures that are the elements of its structured buffers
+/// with that layout.
 ///
 /// It reads the layouts of types only, and generates no code, so it reaches
-/// no downstream compiler. The usage of each binding is therefore not read.
-pub(crate) fn packed_structures(
-    source: &Source<'_>,
-) -> Result<Vec<(String, Vec<ElementStructure>)>> {
+/// no downstream compiler.
+pub(crate) fn packed_structures(source: &Source<'_>) -> Result<PackedStructures> {
     let mut options = CompilerOptions::default();
     options.glsl_force_scalar_layout(Toggle::On);
     let target = Target::new(TargetFormat::Spirv).options(options);
     let linked = link(source, target, Some(MatrixLayout::RowMajor))?;
-    let layout = linked
-        .program
-        .layout(linked.target)
-        .map_err(Error::compile)?
-        .into_value();
-    let mut kernels = Vec::new();
-    for entry_point in layout.entry_point_layouts() {
-        if !matches!(role_of(entry_point)?, Some(Role::Kernel)) {
-            continue;
-        }
-        let Some(name) = entry_point_name(entry_point, Role::Kernel)? else {
-            continue;
-        };
-        let walk = walk(layout, entry_point, None, &name, Role::Kernel)?;
-        let structures = walk
-            .bindings
+    let mut traced = Vec::new();
+    let (kernels, _) = walk_program(
+        &linked.program,
+        linked.target,
+        UsageSource::AllUsed,
+        |_, layout, _| Ok(layout),
+        |_, _, _| (),
+        Some((UsageSource::AllUsed, &mut traced)),
+    )?;
+    Ok(PackedStructures {
+        kernels: kernels
             .into_iter()
-            .filter_map(|binding| match binding.resource {
-                Resource::StorageBuffer {
-                    element: ElementType::Structure(structure),
-                    ..
-                } => Some((binding.path, structure)),
-                _ => None,
-            })
-            .collect();
-        kernels.push((name, structures));
-    }
-    Ok(kernels)
+            .map(|kernel| (kernel.name, element_structures(kernel.bindings)))
+            .collect(),
+        ray_tracing: records(traced)
+            .into_iter()
+            .find_map(|record| record.usable.ok())
+            .map_or_else(Vec::new, |layout| element_structures(layout.bindings)),
+    })
+}
+
+/// Returns the structure that is the element of each structured buffer of
+/// `bindings`.
+fn element_structures(bindings: Vec<Binding>) -> Vec<ElementStructure> {
+    bindings
+        .into_iter()
+        .filter_map(|binding| match binding.resource {
+            Resource::StorageBuffer {
+                element: ElementType::Structure(structure),
+                ..
+            } => Some((binding.path, structure)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// One entry point of a linked program, with what its records read.
@@ -851,20 +904,21 @@ fn kernel_layout(
 /// position among the entry points of the program, in the order of the
 /// module. Without it, the walk ignores those entry points.
 ///
-/// Every offset, size, and stride of a snapshot is that of the target. With
-/// [`UsageSource::Metadata`], the usage of each binding of a kernel and of an
-/// entry point of a ray tracing stage is the one that the metadata of the
-/// target reports, and the walk generates the code of each of them for the
-/// target, which its metadata needs. With [`UsageSource::AllUsed`], every
-/// binding of them is used, and the walk generates no code. A failure of a
-/// kernel fails the walk.
+/// Every offset, size, and stride of a snapshot is that of the target. The
+/// usage of each binding of a kernel comes from `usage`, and that of each
+/// binding of an entry point of a ray tracing stage from the source beside
+/// the vector of `ray_tracing`. With [`UsageSource::Metadata`], it is the one
+/// that the metadata of the target reports, and the walk generates the code
+/// of the entry point for the target, which its metadata needs. With
+/// [`UsageSource::AllUsed`], every binding is used, and the walk generates no
+/// code. A failure of a kernel fails the walk.
 pub(crate) fn walk_program<K, R>(
     program: &LinkedProgram,
     target: TargetIndex,
     usage: UsageSource,
     mut kernel: impl FnMut(&LinkedEntryPoint<'_>, KernelLayout, Vec<Place>) -> Result<K>,
     mut render: impl FnMut(&LinkedEntryPoint<'_>, String, RenderStage) -> R,
-    mut ray_tracing: Option<&mut Vec<RayTracingEntry>>,
+    mut ray_tracing: Option<(UsageSource, &mut Vec<RayTracingEntry>)>,
 ) -> Result<(Vec<K>, Vec<R>)> {
     let layout = program.layout(target).map_err(Error::compile)?.into_value();
     let mut kernels = Vec::new();
@@ -891,8 +945,8 @@ pub(crate) fn walk_program<K, R>(
             Role::Vertex => records.push(render(&at, name, RenderStage::Vertex)),
             Role::Fragment => records.push(render(&at, name, RenderStage::Fragment)),
             Role::RayTracing(stage) => {
-                if let Some(traced) = ray_tracing.as_deref_mut() {
-                    traced.push(ray_tracing_entry(&at, name, stage, usage));
+                if let Some((usage, traced)) = &mut ray_tracing {
+                    traced.push(ray_tracing_entry(&at, name, stage, *usage));
                 }
             }
         }
@@ -905,6 +959,12 @@ pub(crate) fn walk_program<K, R>(
 /// place of each binding of the record, in the order of the bindings, which
 /// is empty when the record holds a rejection.
 pub(crate) type RayTracingEntry = (usize, CompiledRayTracing, Vec<Place>);
+
+/// Returns the record of each entry point of a ray tracing stage in
+/// `traced`, without its position and its places.
+fn records(traced: Vec<RayTracingEntry>) -> Vec<CompiledRayTracing> {
+    traced.into_iter().map(|(_, record, _)| record).collect()
+}
 
 /// Returns the walk of the entry point `at` of the ray tracing stage
 /// `stage`, whose name is `name`, with the usage of each binding from
@@ -923,18 +983,21 @@ fn ray_tracing_entry(
     let role = Role::RayTracing(stage);
     let walked = walk(at.layout, at.entry_point, None, &name, role).and_then(|checked| {
         if usage == UsageSource::AllUsed {
-            return Ok((checked.bindings, checked.places));
+            return Ok((checked.bindings, checked.places, checked.structures));
         }
         let metadata = metadata(at)?;
         let used = walk(at.layout, at.entry_point, Some(&metadata), &name, role)?;
-        Ok((used.bindings, used.places))
+        Ok((used.bindings, used.places, used.structures))
     });
     match walked {
-        Ok((bindings, places)) => {
+        Ok((bindings, places, structures)) => {
             let record = CompiledRayTracing {
                 name,
                 stage,
-                usable: Ok(RayTracingLayout { bindings }),
+                usable: Ok(RayTracingLayout {
+                    bindings,
+                    structures,
+                }),
             };
             (at.index, record, places)
         }

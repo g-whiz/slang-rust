@@ -1,13 +1,20 @@
 use std::path::{Path, PathBuf};
 
+use slang_compiler::{
+    CompilerOptions, EntryPoint, GlobalSession, MatrixLayout, Target, TargetFormat, Toggle,
+};
+
 use super::super::interface::describe;
 use super::super::{
-    Access, ElementType, KernelInterface, Parameter, ParameterKind, Precompiled, Scalar, Shape,
-    Structure, ValueType, precompile_file,
+    Access, ElementType, FieldType, Interface, KernelInterface, Parameter, ParameterKind,
+    Precompiled, RayTracingEntryPoint, RayTracingInterface, RayTracingStage, Scalar, Shape,
+    Structure, UniformStructure, ValueType, precompile_file, slang_type, slang_value_type,
 };
 use crate::encoding::decode;
-use crate::error::ErrorKind;
-use crate::layout;
+use crate::error::{ErrorKind, Result};
+use crate::layout::{
+    self, Compilation, Compiled, PackedStructures, RayTracingRecords, Source, UsageSource,
+};
 use crate::module::SourceFile;
 
 fn shaders() -> PathBuf {
@@ -41,7 +48,9 @@ fn every_test_shader_precompiles_to_the_snapshot_and_description_that_a_load_com
     assert!(paths.len() >= 5, "the test shaders {paths:?}");
     for path in paths {
         let file = SourceFile::read(&path).expect("the shader is read");
-        let loaded = layout::compile(&file.source()).expect("the shader compiles");
+        let loaded = layout::compile(&file.source(), None).expect("the shader compiles");
+        let compilation = layout::compile(&file.source(), Some(RayTracingRecords))
+            .expect("the shader compiles for its description");
         let packed =
             layout::packed_structures(&file.source()).expect("the packed structures are read");
         let precompiled = precompile_file(&path).expect("the shader precompiles");
@@ -49,7 +58,7 @@ fn every_test_shader_precompiles_to_the_snapshot_and_description_that_a_load_com
         assert_eq!(decoded, loaded.compiled, "{}", path.display());
         assert_eq!(
             precompiled.interface,
-            describe(&loaded, &packed).expect("the description"),
+            describe(&compilation, &packed).expect("the description"),
             "{}",
             path.display()
         );
@@ -116,7 +125,8 @@ fn element_structures(name: &str) -> (Structure, Structure) {
             ParameterKind::Value(_)
             | ParameterKind::Buffer { .. }
             | ParameterKind::Texture
-            | ParameterKind::Sampler => None,
+            | ParameterKind::Sampler
+            | ParameterKind::AccelerationStructure { .. } => None,
         })
         .expect("a buffer of structures")
 }
@@ -185,4 +195,477 @@ fn a_missing_file_is_an_invalid_argument_and_broken_source_a_compile_error() {
     let broken = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders/broken.slang");
     let error = precompile_file(&broken).expect_err("the source does not compile");
     assert_eq!(error.kind(), ErrorKind::Compile);
+}
+
+/// Returns the type of the elements of a structured buffer without its
+/// layout: the name of a plain type, or the name of a structure with the name
+/// and the type of each of its fields.
+fn element_text(element: &ElementType) -> String {
+    match element {
+        ElementType::Plain { scalar, components } => slang_type(*scalar, *components),
+        ElementType::OtherPlain { name } => name.clone(),
+        ElementType::Structure(structure) => structure_text(structure),
+        ElementType::Composite => "composite".to_owned(),
+    }
+}
+
+fn structure_text(structure: &Structure) -> String {
+    let fields: Vec<String> = structure
+        .fields
+        .iter()
+        .map(|field| {
+            let ty = match &field.ty {
+                FieldType::Value(value) => slang_value_type(value),
+                FieldType::Structure(inner) => structure_text(inner),
+                FieldType::Other { name } => name.clone(),
+            };
+            format!("{ty} {}", field.name)
+        })
+        .collect();
+    format!("{} {{ {} }}", structure.name, fields.join(", "))
+}
+
+/// Returns the path, the kind, and the type of each of `parameters` without
+/// any offset, size, or stride.
+fn parameter_texts(parameters: &[Parameter]) -> Vec<String> {
+    parameters
+        .iter()
+        .map(|parameter| {
+            let kind = match &parameter.kind {
+                ParameterKind::Value(value) => slang_value_type(value),
+                ParameterKind::Buffer {
+                    access, element, ..
+                } => format!("{access:?} buffer of {}", element_text(element)),
+                ParameterKind::Texture => "texture".to_owned(),
+                ParameterKind::Sampler => "sampler".to_owned(),
+                ParameterKind::AccelerationStructure { used } => {
+                    format!("acceleration structure, used: {used}")
+                }
+            };
+            format!("{}: {kind}", parameter.path)
+        })
+        .collect()
+}
+
+fn uniform_structure(path: &str, name: &str) -> UniformStructure {
+    UniformStructure {
+        path: path.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+fn stages(interface: &Interface) -> Vec<(&str, RayTracingStage)> {
+    interface
+        .ray_tracing
+        .entry_points
+        .iter()
+        .map(|RayTracingEntryPoint { name, stage }| (name.as_str(), *stage))
+        .collect()
+}
+
+#[test]
+fn the_description_lists_the_ray_tracing_entry_points_and_every_global_parameter() {
+    let interface = precompile("ray_tracing.slang").interface;
+    assert_eq!(
+        stages(&interface),
+        [
+            ("castRays", RayTracingStage::RayGeneration),
+            ("missSky", RayTracingStage::Miss),
+            ("hitTriangle", RayTracingStage::ClosestHit),
+            ("skipHidden", RayTracingStage::AnyHit),
+            ("hitBox", RayTracingStage::Intersection),
+            ("brighten", RayTracingStage::Callable),
+        ]
+    );
+    let RayTracingInterface {
+        parameters,
+        structures,
+        ..
+    } = interface.ray_tracing;
+    let kernels: Vec<&str> = interface
+        .kernels
+        .iter()
+        .map(|kernel| kernel.name.as_str())
+        .collect();
+    assert_eq!(kernels, ["clearResults"]);
+    assert_eq!(
+        parameter_texts(&parameters),
+        [
+            "camera.position: float3",
+            "camera.lens.centre: float2",
+            "camera.lens.radius: float",
+            "mask: uint",
+            "rays: ReadOnly buffer of Ray { float3 origin, float reach, float3 direction }",
+            "results: ReadWrite buffer of float4",
+            "scene: acceleration structure, used: true",
+            "Settings.gain: float",
+            "Settings.turn: float2x3",
+            "Settings.modes: int4[2]",
+            "Settings.visible: bool",
+            "spare: ReadOnly buffer of uint",
+            "wears: ReadOnly buffer of Wear { float3 colour, float amount }",
+            "surroundings.strength: float",
+            "surroundings.sky: texture",
+            "surroundings.skySampler: sampler",
+            "surroundings.fog.density: float",
+            "surroundings.fog.colour: float3",
+            "surroundings.visits: ReadWrite buffer of uint",
+        ]
+    );
+    assert_eq!(
+        structures,
+        [
+            uniform_structure("camera", "Camera"),
+            uniform_structure("camera.lens", "Lens"),
+        ]
+    );
+    let sizes: Vec<(&str, u64, u64)> = parameters
+        .iter()
+        .filter_map(|parameter| match &parameter.kind {
+            ParameterKind::Buffer {
+                element: ElementType::Structure(element),
+                packed: Some(packed),
+                ..
+            } => Some((parameter.path.as_str(), element.size, packed.size)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sizes, [("rays", 32, 28), ("wears", 16, 16)]);
+}
+
+#[test]
+fn a_kernel_states_whether_its_code_uses_an_acceleration_structure() {
+    let interface = precompile_text(
+        r#"
+RaytracingAccelerationStructure scene;
+RWStructuredBuffer<uint> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void countHits()
+{
+    RayDesc ray = { float3(0.0, 0.0, 0.0), 0.0, float3(0.0, 0.0, 1.0), 1.0 };
+    RayQuery<RAY_FLAG_NONE> query;
+    query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+    query.Proceed();
+    results[0] = query.CommittedStatus();
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void clearResults() { results[0] = 0; }
+"#,
+    )
+    .expect("the module precompiles")
+    .interface;
+    let used: Vec<(&str, Vec<&ParameterKind>)> = interface
+        .kernels
+        .iter()
+        .map(|kernel| {
+            let kinds = kernel
+                .parameters
+                .iter()
+                .filter(|parameter| parameter.path == "scene")
+                .map(|parameter| &parameter.kind)
+                .collect();
+            (kernel.name.as_str(), kinds)
+        })
+        .collect();
+    assert_eq!(
+        used,
+        [
+            (
+                "countHits",
+                vec![&ParameterKind::AccelerationStructure { used: true }]
+            ),
+            (
+                "clearResults",
+                vec![&ParameterKind::AccelerationStructure { used: false }]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_module_without_a_ray_tracing_entry_point_has_an_empty_ray_tracing_description() {
+    assert_eq!(
+        precompile("scale.slang").interface.ray_tracing,
+        RayTracingInterface {
+            entry_points: Vec::new(),
+            parameters: Vec::new(),
+            structures: Vec::new(),
+        }
+    );
+}
+
+/// Compiles Slang source text whose imports resolve among the test shaders.
+fn precompile_text(text: &str) -> Result<Precompiled> {
+    super::super::precompile(&Source {
+        name: "inline",
+        path: "inline.slang",
+        text,
+        search_path: Some(&shaders()),
+    })
+}
+
+#[test]
+fn a_module_with_two_stages_lists_only_their_entry_points() {
+    let interface = precompile_text(
+        r#"
+[raypayload]
+struct Payload { float value : read(caller) : write(caller, miss); };
+RWStructuredBuffer<float> results;
+RaytracingAccelerationStructure scene;
+
+[shader("miss")]
+void missFirst(inout Payload payload) { payload.value = 1.0; }
+
+[shader("raygeneration")]
+void castRays()
+{
+    RayDesc ray = { float3(0.0, 0.0, 0.0), 0.0, float3(0.0, 0.0, 1.0), 1.0 };
+    Payload payload = { 0.0 };
+    TraceRay(scene, RAY_FLAG_NONE, 0xFF, 0, 1, 0, ray, payload);
+    results[0] = payload.value;
+}
+"#,
+    )
+    .expect("the module precompiles")
+    .interface;
+    assert_eq!(
+        stages(&interface),
+        [
+            ("missFirst", RayTracingStage::Miss),
+            ("castRays", RayTracingStage::RayGeneration),
+        ]
+    );
+    assert_eq!(
+        parameter_texts(&interface.ray_tracing.parameters),
+        [
+            "results: ReadWrite buffer of float",
+            "scene: acceleration structure, used: true",
+        ]
+    );
+}
+
+/// A cause that makes the walk refuse a ray tracing entry point: the
+/// declarations of the module, the parameters of its miss entry point after
+/// the payload, and the text of the refusal after the name of the parameter
+/// and the entry point.
+struct Refusal {
+    declarations: &'static str,
+    miss_parameters: &'static str,
+    parameter: &'static str,
+    reason: &'static str,
+}
+
+const REFUSALS: [Refusal; 4] = [
+    Refusal {
+        declarations: "",
+        miss_parameters: ", uniform float scale",
+        parameter: "scale",
+        reason: "a `uniform` parameter of its own, which a ray tracing pipeline of slango does not support, so declare it as a global parameter and set it on the trace",
+    },
+    Refusal {
+        declarations: "[[vk::shader_record]] cbuffer Record { float gain; };",
+        miss_parameters: "",
+        parameter: "Record",
+        reason: "a buffer of the shader record of a ray tracing pipeline, which slango does not support",
+    },
+    Refusal {
+        declarations: r#"
+struct Push { float gain; };
+[[vk::push_constant]] ConstantBuffer<Push> push;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void fill() { results[0] = push.gain; }
+"#,
+        miss_parameters: "",
+        parameter: "push",
+        reason: "a push-constant buffer of a ray tracing pipeline, which slango does not support",
+    },
+    Refusal {
+        declarations: r#"
+uniform double precise;
+
+[shader("fragment")]
+float4 shade() : SV_Target { return float4(float(precise), 0.0, 0.0, 1.0); }
+"#,
+        miss_parameters: "",
+        parameter: "precise",
+        reason: "a plain value of scalar type Float64, which slango does not support",
+    },
+];
+
+impl Refusal {
+    /// Returns the source of a module with this cause, its miss entry point,
+    /// and the entry points of `others` after it.
+    fn source(&self, others: &str) -> String {
+        format!(
+            r#"
+[raypayload]
+struct Payload {{ float value : read(caller) : write(caller, miss); }};
+RWStructuredBuffer<float> results;
+{}
+[shader("miss")]
+void missFirst(inout Payload payload{}) {{ payload.value = 1.0; }}
+{others}
+"#,
+            self.declarations, self.miss_parameters
+        )
+    }
+}
+
+#[test]
+fn a_refused_ray_tracing_entry_point_fails_a_module_with_a_ray_generation_entry_point() {
+    for refusal in &REFUSALS {
+        let source =
+            refusal.source("[shader(\"raygeneration\")] void castRays() { results[0] = 1.0; }");
+        let error = precompile_text(&source).expect_err("the walk refuses an entry point");
+        assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot describe a Slang module: the parameter `{}` of the miss entry point `missFirst` is {}",
+                refusal.parameter, refusal.reason
+            )
+        );
+    }
+}
+
+#[test]
+fn the_first_refused_entry_point_in_module_order_fails_a_module_whose_first_entry_point_is_usable()
+{
+    let error = precompile_text(
+        r#"
+[raypayload]
+struct Payload { float value : read(caller) : write(caller, miss); };
+RWStructuredBuffer<float> results;
+
+[shader("raygeneration")]
+void castRays() { results[0] = 1.0; }
+
+[shader("miss")]
+void missScaled(inout Payload payload, uniform float scale) { payload.value = scale; }
+
+[shader("miss")]
+void missBiased(inout Payload payload, uniform float bias) { payload.value = bias; }
+"#,
+    )
+    .expect_err("the walk refuses two entry points");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
+    let text = error.to_string();
+    assert!(
+        text.contains("the parameter `scale` of the miss entry point `missScaled`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_generation_entry_point() {
+    for refusal in &REFUSALS {
+        let interface = precompile_text(&refusal.source(""))
+            .expect("the module precompiles")
+            .interface;
+        assert_eq!(
+            interface.ray_tracing,
+            RayTracingInterface {
+                entry_points: vec![RayTracingEntryPoint {
+                    name: "missFirst".to_owned(),
+                    stage: RayTracingStage::Miss,
+                }],
+                parameters: Vec::new(),
+                structures: Vec::new(),
+            },
+            "{}",
+            refusal.parameter
+        );
+    }
+}
+
+/// Returns the description of the ray tracing entry points of a test shader
+/// compiled for `target`, from reflection alone, after it checked that every
+/// entry point gives the same parameters.
+fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
+    let path = shaders().join(name);
+    let file = SourceFile::read(&path).expect("the shader is read");
+    let global = GlobalSession::new().expect("the global session");
+    let module = layout::load_module(
+        &global,
+        &file.source(),
+        target,
+        Some(MatrixLayout::RowMajor),
+    )
+    .expect("the shader compiles");
+    let entry_points = module
+        .entry_points()
+        .expect("the entry points")
+        .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
+        .expect("each entry point");
+    let program = layout::link_program(module.session(), &[&module], &entry_points)
+        .expect("the program links");
+    let mut walked = Vec::new();
+    layout::walk_program(
+        &program,
+        module.session().target_index(0).expect("the target"),
+        UsageSource::AllUsed,
+        |_, _, _| Ok(()),
+        |_, _, _| (),
+        Some((UsageSource::AllUsed, &mut walked)),
+    )
+    .expect("the walk");
+    let ray_tracing: Vec<_> = walked.into_iter().map(|(_, record, _)| record).collect();
+    let first = ray_tracing.first().expect("a ray tracing entry point");
+    for record in &ray_tracing {
+        assert_eq!(record.usable, first.usable, "{}", record.name);
+    }
+    let compilation = Compilation {
+        compiled: Compiled {
+            kernels: Vec::new(),
+            render: Vec::new(),
+        },
+        ray_tracing,
+        dependencies: Vec::new(),
+        modules: Vec::new(),
+    };
+    let packed = PackedStructures {
+        kernels: Vec::new(),
+        ray_tracing: Vec::new(),
+    };
+    describe(&compilation, &packed)
+        .expect("the description")
+        .ray_tracing
+}
+
+/// Returns the sorted texts of the parameters and the structures of a
+/// description, whose order follows the bindings of its target.
+fn sorted_texts(interface: &RayTracingInterface) -> Vec<String> {
+    let mut texts = parameter_texts(&interface.parameters);
+    texts.extend(
+        interface
+            .structures
+            .iter()
+            .map(|UniformStructure { path, name }| format!("{path}: structure {name}")),
+    );
+    texts.sort();
+    texts
+}
+
+#[test]
+fn the_ray_tracing_parameters_have_the_same_paths_kinds_and_types_on_every_target() {
+    let expected = sorted_texts(&precompile("ray_tracing.slang").interface.ray_tracing);
+    let mut scalar_layout = CompilerOptions::default();
+    scalar_layout.glsl_force_scalar_layout(Toggle::On);
+    for (name, target) in [
+        (
+            "SPIR-V with the scalar layout",
+            Target::new(TargetFormat::Spirv).options(scalar_layout),
+        ),
+        ("DXIL", Target::new(TargetFormat::Dxil).profile("sm_6_5")),
+        ("PTX", Target::new(TargetFormat::Ptx)),
+    ] {
+        let interface = ray_tracing_in("ray_tracing.slang", target);
+        assert_eq!(sorted_texts(&interface), expected, "{name}");
+    }
 }

@@ -9,6 +9,7 @@ use super::function::{
     assert_a_call_runs_more_elements_than_one_axis_holds, assert_a_function_reads_and_writes_views,
     assert_a_function_uses_global_parameters, assert_a_function_writes_its_outputs,
     assert_every_type_passes_through_a_function, assert_functions_are_found_or_refused,
+    assert_the_leading_dimensions_of_two_tensors_broadcast,
     assert_writes_change_only_the_elements_of_a_view,
 };
 use super::gradient::{
@@ -69,6 +70,7 @@ fn functions_run_on_cuda() -> slango::Result<()> {
     assert_every_type_passes_through_a_function(&device)?;
     assert_a_function_uses_global_parameters(&device)?;
     assert_a_function_writes_its_outputs(&device)?;
+    assert_the_leading_dimensions_of_two_tensors_broadcast(&device)?;
     assert_a_function_reads_and_writes_views(&device)?;
     assert_writes_change_only_the_elements_of_a_view(&device)?;
     assert_a_call_runs_more_elements_than_one_axis_holds(&device)

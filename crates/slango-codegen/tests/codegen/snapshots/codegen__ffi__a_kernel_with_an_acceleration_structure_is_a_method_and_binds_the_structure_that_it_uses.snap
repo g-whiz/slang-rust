@@ -1,0 +1,243 @@
+---
+source: crates/slango-codegen/tests/codegen/ffi.rs
+expression: "bindings(\"acceleration.slang\")"
+---
+const _: &str = ::core::include_str!("<shaders>/acceleration.slang");
+::slango::__private::wgpu_only! {
+    const _: () = ::core::assert!(
+        ::slango::__private::ENCODING_VERSION == 3,
+        "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
+    );
+    /// The module of the bindings for slango with the feature `wgpu`:
+    /// its layout snapshot with its SPIR-V, encoded when the crate
+    /// was built.
+    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+        encoded: b"<encoded snapshot>",
+    };
+}
+::slango::__private::rhi_only! {
+    /// The module of the bindings for slango with the feature `rhi`:
+    /// the Slang source of the module and of each module that it
+    /// imports, each after the modules that it imports, which a load
+    /// compiles for the device.
+    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+        sources: &[
+            ::slango::__private::EmbeddedSource {
+                name: "acceleration",
+                path: "<shaders>/acceleration.slang",
+                text: ::core::include_str!("<shaders>/acceleration.slang"),
+            },
+        ],
+    };
+}
+::slango::__private::rhi_only! {
+    /// The arguments of the kernel `traceQueries`, one field for each parameter.
+    ///
+    /// Each field holds the value or the resource that the call gives the
+    /// parameter of the same name. A parameter that the compiled kernel
+    /// does not use has a field too, so the fields do not change when the
+    /// compiler drops a parameter.
+    #[derive(Clone, Copy, Debug)]
+    pub struct TraceQueriesArgs<'a> {
+        /// The acceleration structure bound to the parameter `scene`, through which the kernel traces rays.
+        pub scene: &'a ::slango::Tlas,
+        /// The buffer bound to the parameter `distances`, which the kernel reads and writes.
+        pub distances: &'a ::slango::Buffer<f32>,
+    }
+    /// The kernel `traceQueries` of the module, which [`TraceQueriesArgs`] gives its arguments.
+    ///
+    /// A kernel is a function of the module that runs on many threads of
+    /// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+    #[derive(Clone, Debug)]
+    pub struct TraceQueries {
+        kernel: ::slango::Kernel,
+    }
+    impl TraceQueries {
+        /// The number of threads in each thread group, a set of threads
+        /// that run together on the GPU, along x, y, and z, which the
+        /// `[numthreads]` attribute of the kernel sets.
+        pub const THREAD_GROUP_SIZE: [u32; 3] = [8, 1, 1];
+        /// Runs the kernel with `args` on at least `elements` threads
+        /// along x, y, and z, in as many thread groups as that needs.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch`] gives, such as a buffer of another
+        /// device.
+        pub fn dispatch(
+            &self,
+            args: &TraceQueriesArgs<'_>,
+            elements: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .tlas("scene", args.scene)
+                .bind("distances", args.distances)
+                .dispatch(elements)
+        }
+        /// Runs the kernel with `args` on `groups` thread groups, sets of
+        /// [`Self::THREAD_GROUP_SIZE`] threads that run together, along
+        /// x, y, and z.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch_groups`] gives, such as a buffer of
+        /// another device.
+        pub fn dispatch_groups(
+            &self,
+            args: &TraceQueriesArgs<'_>,
+            groups: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .tlas("scene", args.scene)
+                .bind("distances", args.distances)
+                .dispatch_groups(groups)
+        }
+        /// Returns the kernel, for a call that sets its parameters by
+        /// name.
+        #[must_use]
+        pub fn kernel(&self) -> &::slango::Kernel {
+            &self.kernel
+        }
+    }
+    impl Shader {
+        /// The kernel `traceQueries`, looked up when this method is called, because
+        /// a device can reject a kernel with a parameter of an acceleration
+        /// structure while it runs the rest of the module.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error of the kind
+        /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+        /// device cannot run the kernel.
+        pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {
+            ::core::result::Result::Ok(TraceQueries {
+                kernel: self.module.kernel("traceQueries")?.clone(),
+            })
+        }
+    }
+}
+/// The arguments of the kernel `clearDistances`, one field for each parameter.
+///
+/// Each field holds the value or the resource that the call gives the
+/// parameter of the same name. A parameter that the compiled kernel
+/// does not use has a field too, so the fields do not change when the
+/// compiler drops a parameter.
+/// The one exception is an acceleration structure that the
+/// kernel does not use, which has no field.
+#[derive(Clone, Copy, Debug)]
+pub struct ClearDistancesArgs<'a> {
+    /// The buffer bound to the parameter `distances`, which the kernel reads and writes.
+    pub distances: &'a ::slango::Buffer<f32>,
+}
+/// The kernel `clearDistances` of the module, which [`ClearDistancesArgs`] gives its arguments.
+///
+/// A kernel is a function of the module that runs on many threads of
+/// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+#[derive(Clone, Debug)]
+pub struct ClearDistances {
+    kernel: ::slango::Kernel,
+}
+impl ClearDistances {
+    /// The number of threads in each thread group, a set of threads
+    /// that run together on the GPU, along x, y, and z, which the
+    /// `[numthreads]` attribute of the kernel sets.
+    pub const THREAD_GROUP_SIZE: [u32; 3] = [8, 1, 1];
+    /// Runs the kernel with `args` on at least `elements` threads
+    /// along x, y, and z, in as many thread groups as that needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Call::dispatch`] gives, such as a buffer of another
+    /// device.
+    pub fn dispatch(
+        &self,
+        args: &ClearDistancesArgs<'_>,
+        elements: [u32; 3],
+    ) -> ::slango::Result<()> {
+        self.kernel.call().bind("distances", args.distances).dispatch(elements)
+    }
+    /// Runs the kernel with `args` on `groups` thread groups, sets of
+    /// [`Self::THREAD_GROUP_SIZE`] threads that run together, along
+    /// x, y, and z.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Call::dispatch_groups`] gives, such as a buffer of
+    /// another device.
+    pub fn dispatch_groups(
+        &self,
+        args: &ClearDistancesArgs<'_>,
+        groups: [u32; 3],
+    ) -> ::slango::Result<()> {
+        self.kernel.call().bind("distances", args.distances).dispatch_groups(groups)
+    }
+    /// Returns the kernel, for a call that sets its parameters by
+    /// name.
+    #[must_use]
+    pub fn kernel(&self) -> &::slango::Kernel {
+        &self.kernel
+    }
+}
+impl Shader {
+    /// The kernel `clearDistances`, looked up when this method is called, because
+    /// a device can reject a kernel with a parameter of an acceleration
+    /// structure while it runs the rest of the module.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of the kind
+    /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+    /// device cannot run the kernel.
+    pub fn clear_distances(&self) -> ::slango::Result<ClearDistances> {
+        ::core::result::Result::Ok(ClearDistances {
+            kernel: self.module.kernel("clearDistances")?.clone(),
+        })
+    }
+}
+/// The Slang module of the bindings, compiled when the crate was
+/// built, with a typed kernel for each of its compute entry points.
+///
+/// A kernel is a function of the module that runs on many threads of
+/// the GPU at once. [`Shader::load`] creates the module on a device,
+/// and each kernel of the module runs with typed arguments.
+///
+/// The method `trace_queries` returns the kernel `traceQueries`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`.
+///
+/// The method [`clear_distances`](Self::clear_distances) returns the kernel `clearDistances`.
+#[derive(Clone, Debug)]
+pub struct Shader {
+    module: ::slango::Module,
+}
+impl Shader {
+    /// Loads the module on `device` and looks up each kernel that is a
+    /// field of `Shader`.
+    ///
+    /// With the feature `wgpu` of `slango`, the load creates the code
+    /// that was compiled when the crate was built, with no call into
+    /// Slang. With the feature `rhi`, it compiles the Slang source of
+    /// the module and of the modules that it imports, embedded when
+    /// the crate was built, for the device.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] when `slango` cannot load the
+    /// module on the device, for the reasons that
+    /// [`slango::Device::load_module`] gives, or when the version of
+    /// `slango` differs from the one that generated the bindings.
+    pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
+        let module = ::slango::__private::load_embedded(device, &EMBEDDED)?;
+        ::core::result::Result::Ok(Self { module })
+    }
+    /// Returns the module, for what the typed kernels do not offer,
+    /// such as its render pipelines.
+    #[must_use]
+    pub fn module(&self) -> &::slango::Module {
+        &self.module
+    }
+}

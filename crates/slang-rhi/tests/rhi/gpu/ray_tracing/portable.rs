@@ -4,19 +4,20 @@
 //! device and expect the same results, so the instance record of each device
 //! gives the same identifier, mask, offset of the hit group, and flags.
 //!
-//! The program names no entry point `main` and reports the hits of boxes
-//! with `ReportHitOptix` and integer attributes, which every device runs.
+//! The program names no entry point `main`, which slang-rhi does not find on
+//! CUDA.
 //!
 //! Each ray writes six values: four values of its hit or miss, the facing of
 //! a triangle hit, 1 for the front and -1 for the back, and 1 when an any-hit
 //! entry point ran. A triangle hit writes 1, the instance identifier, and the
 //! barycentrics. A box hit writes 2, the identifier, the distance 2, and 8
 //! when the eight attributes of 32 bytes arrived in order. A miss writes 10
-//! from the miss record of an even ray index and 20 from that of an odd one.
+//! from the miss record of an even ray index and 20 from that of an odd one,
+//! whose 15 the second of two callable records raises by 5, while the first
+//! would raise it by 100.
 //!
-//! A second ray generation entry point, which the tests of OptiX dispatch,
-//! traces nothing and writes the width of the dispatch for the last ray of
-//! each row.
+//! A second ray generation entry point traces nothing and writes the width of
+//! the dispatch for the last ray of each row.
 
 use slang_rhi::{
     AccelerationStructure, AccelerationStructureKind, BuildFlags, BuildInputs, Device,
@@ -43,14 +44,13 @@ struct Payload
 
 struct BoxAttributes
 {
-    uint a0;
-    uint a1;
-    uint a2;
-    uint a3;
-    uint a4;
-    uint a5;
-    uint a6;
-    uint a7;
+    float4 first;
+    float4 second;
+};
+
+struct CallableData
+{
+    float value;
 };
 
 StructuredBuffer<float> origins;
@@ -101,7 +101,22 @@ void missEven(inout Payload payload)
 [shader("miss")]
 void missOdd(inout Payload payload)
 {
-    payload.value = float4(20.0, 0.0, 0.0, 0.0);
+    CallableData data;
+    data.value = 15.0;
+    CallShader(1, data);
+    payload.value = float4(data.value, 0.0, 0.0, 0.0);
+}
+
+[shader("callable")]
+void addHundred(inout CallableData data)
+{
+    data.value = data.value + 100.0;
+}
+
+[shader("callable")]
+void addFive(inout CallableData data)
+{
+    data.value = data.value + 5.0;
 }
 
 [shader("closesthit")]
@@ -120,25 +135,29 @@ void triangleAnyHit(inout Payload payload, in BuiltInTriangleIntersectionAttribu
 [shader("intersection")]
 void boxIntersect()
 {
-    ReportHitOptix(2.0, 0, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u);
+    BoxAttributes attributes;
+    attributes.first = float4(1.0, 2.0, 3.0, 4.0);
+    attributes.second = float4(5.0, 6.0, 7.0, 8.0);
+    ReportHit(2.0, 0, attributes);
 }
 
 [shader("closesthit")]
 void boxHit(inout Payload payload, in BoxAttributes attributes)
 {
-    bool ordered = attributes.a0 == 1 && attributes.a1 == 2 && attributes.a2 == 3
-        && attributes.a3 == 4 && attributes.a4 == 5 && attributes.a5 == 6
-        && attributes.a6 == 7 && attributes.a7 == 8;
+    bool ordered = all(attributes.first == float4(1.0, 2.0, 3.0, 4.0))
+        && all(attributes.second == float4(5.0, 6.0, 7.0, 8.0));
     payload.value = float4(2.0, float(InstanceID()), RayTCurrent(), ordered ? 8.0 : -1.0);
 }
 "#;
 
 /// The entry points of [`PROGRAM`].
-const ENTRY_POINTS: [&str; 8] = [
+const ENTRY_POINTS: [&str; 10] = [
     "rayGen",
     "rayGenLaunch",
     "missEven",
     "missOdd",
+    "addHundred",
+    "addFive",
     "triangleHit",
     "triangleAnyHit",
     "boxIntersect",
@@ -166,7 +185,8 @@ const LARGEST_ID: u32 = (1 << 24) - 1;
 /// The values of a ray whose miss record is that of an even index.
 const MISS_EVEN: [f32; 6] = [10.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 
-/// The values of a ray whose miss record is that of an odd index.
+/// The values of a ray whose miss record is that of an odd index, which calls
+/// the callable record `addFive`.
 const MISS_ODD: [f32; 6] = [20.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 
 /// The pipeline and the shader table of [`PROGRAM`] on `device`, whose ray
@@ -190,7 +210,8 @@ pub(crate) fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, Shader
         &RayTracingPipelineDesc::new(&groups, PAYLOAD_SIZE, ATTRIBUTE_SIZE),
         &ShaderTableDesc::new(&["rayGen", "rayGenLaunch"])
             .with_miss(&["missEven", "missOdd"])
-            .with_hit_groups(&["triangles", "boxes"]),
+            .with_hit_groups(&["triangles", "boxes"])
+            .with_callable(&["addHundred", "addFive"]),
     )
 }
 
@@ -230,6 +251,35 @@ pub(crate) fn trace(
         },
     );
     read(device, &results).as_chunks::<6>().0.to_vec()
+}
+
+/// Dispatches rays of `rayGenLaunch` with an extent of 0 along each axis in
+/// turn and then 4 by 2 rays, and asserts that only the last dispatch wrote
+/// its width to each of its rows.
+pub(crate) fn assert_empty_dispatches_trace_nothing(device: &Device) {
+    let queue = device.queue().expect("the device has a queue");
+    let (pipeline, table) = pipeline_and_table(device);
+    let vertices = input_buffer(device, &TRIANGLE);
+    let triangle = triangle(device, &queue, &vertices, BuildFlags::empty());
+    let instances = device
+        .create_instance_buffer(&[Instance::new(&triangle, IDENTITY)])
+        .expect("slang-rhi creates the instance buffer");
+    let top = top_level(device, &queue, &instances, BuildFlags::empty());
+    let origins = shader_buffer(device, &[0; 12]);
+    let results = float_buffer(device, &[7.0; 3]);
+    let dispatch = |extent| {
+        let encoder = queue.encoder().expect("slang-rhi creates an encoder");
+        run_rays(&queue, encoder, (&pipeline, &table, 1), extent, |root| {
+            set_buffer(root, "origins", &origins)?;
+            set_buffer(root, "results", &results)?;
+            set_scene(root, &top)
+        });
+        read(device, &results)
+    };
+    for extent in [[0, 2, 1], [4, 0, 1], [4, 2, 0]] {
+        assert_eq!(dispatch(extent), [7.0; 3], "{extent:?}");
+    }
+    assert_eq!(dispatch([4, 2, 1]), [4.0, 4.0, 7.0]);
 }
 
 /// The origins of the rays of [`scene_hits`]: one at each instance, then two
@@ -392,6 +442,18 @@ fn a_portable_pipeline_reads_the_identifier_mask_offset_and_attributes_of_each_i
         return;
     };
     assert_scene_hits(&scene_hits(&device));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_empty_dispatch_of_rays_runs_nothing_and_the_next_one_runs() {
+    let Some((device, messages)) = ray_tracing_device(
+        "an_empty_dispatch_of_rays_runs_nothing_and_the_next_one_runs",
+        PIPELINE_NEEDS,
+    ) else {
+        return;
+    };
+    assert_empty_dispatches_trace_nothing(&device);
     assert_eq!(messages.errors(), []);
 }
 

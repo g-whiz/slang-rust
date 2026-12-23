@@ -16,8 +16,8 @@ use slang_rhi::{
 };
 
 use crate::common::{
-    Messages, compiled, float_buffer, link_entry, options_for, pipeline_entry, read, run,
-    set_buffer, set_floats,
+    Messages, assert_empty_dispatches_run_nothing, compiled, float_buffer, link_entry, options_for,
+    pipeline_entry, read, run, set_buffer, set_floats,
 };
 use crate::gpu::upload;
 
@@ -89,6 +89,13 @@ fn a_kernel_with_a_global_uniform_runs_and_no_limit_of_0_refuses_its_dispatch() 
     });
     let expected: Vec<f32> = input.iter().map(|value| value * 3.0).collect();
     assert_eq!(read(&device, &values), expected);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_empty_dispatch_runs_nothing_on_the_cpu_and_the_next_one_runs() {
+    let (device, messages) = cpu_device();
+    assert_empty_dispatches_run_nothing(&device);
     assert_eq!(messages.errors(), []);
 }
 

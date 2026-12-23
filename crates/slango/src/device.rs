@@ -240,14 +240,12 @@ pub enum DeviceType {
     /// compile a ray query for CUDA.
     ///
     /// With the feature `optix`, the device also builds acceleration
-    /// structures and runs ray tracing pipelines through OptiX, whose
-    /// intersection entry points report a hit with `ReportHitOptix` and
-    /// integer attributes. [`Device::build_tlas`] on this device waits on the
-    /// host until the builds of the [`Blas`](crate::Blas) values of its
-    /// instances have run. The [crate documentation of
-    /// slang-rhi](slang_rhi#ray-tracing-on-cuda) states the other differences
-    /// of ray tracing on OptiX, among them that OptiX refuses a payload larger
-    /// than the size that the pipeline states.
+    /// structures and runs ray tracing pipelines through OptiX.
+    /// [`Device::build_tlas`] on this device waits on the host until the
+    /// builds of the [`Blas`](crate::Blas) values of its instances have run.
+    /// The [crate documentation of slang-rhi](slang_rhi#ray-tracing-on-cuda)
+    /// states the other differences of ray tracing on OptiX, among them that
+    /// OptiX refuses a payload larger than the size that the pipeline states.
     ///
     /// A kernel with an entry point named `main` fails on this device through
     /// a defect of slang-rhi, which the crate does not guard against.

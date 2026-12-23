@@ -110,7 +110,11 @@ fn a_view_that_does_not_fit_the_tensor_is_an_invalid_argument() {
     };
     refused(
         matrix.slice(2, 0..1),
-        "has no dimension 2, because the first one is 0",
+        "has 2 dimensions, counted from 0, and none at the position 2",
+    );
+    assert_refused(
+        whole(&[]).slice(0, 0..1),
+        "cannot create a view of a tensor: the tensor of the shape [] has 0 dimensions, counted from 0, and none at the position 0",
     );
     #[expect(
         clippy::reversed_empty_ranges,
@@ -213,6 +217,35 @@ fn the_distinct_runs_ignore_the_order_of_the_dimensions_and_the_repeats() -> Res
         (whole(&[]).broadcast_to(&[7])?, 1, vec![0]),
     ] {
         assert_eq!(pieces(&view.distinct_runs()), (len, starts), "{view:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_span_reaches_from_the_first_to_the_last_element() -> Result<()> {
+    let cube = whole(&[2, 3, 4]);
+    for (view, span) in [
+        (whole(&[]), 0..1),
+        (cube.clone(), 0..24),
+        (cube.slice(0, 1..2)?, 12..24),
+        (cube.slice(1, 1..2)?.slice(2, 1..3)?, 5..19),
+        (cube.slice(2, 3..4)?.permute(&[2, 1, 0])?, 3..24),
+        (cube.slice(2, 1..2)?.broadcast_to(&[5, 2, 3, 4])?, 1..22),
+    ] {
+        assert_eq!(view.span(), span, "{view:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_pieces_hold_every_element_of_each_run_once() -> Result<()> {
+    let runs = whole(&[2, 7]).slice(1, 1..6)?.distinct_runs();
+    for (most, pieces) in [
+        (2, vec![1..3, 3..5, 5..6, 8..10, 10..12, 12..13]),
+        (5, vec![1..6, 8..13]),
+        (9, vec![1..6, 8..13]),
+    ] {
+        assert!(runs.pieces(most).eq(pieces), "at most {most}");
     }
     Ok(())
 }

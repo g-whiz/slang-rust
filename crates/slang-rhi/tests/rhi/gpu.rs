@@ -5,6 +5,7 @@
 //! The submodules `cpu` and `cuda`, which compile with the features of the
 //! same names, test the CPU and CUDA device types instead.
 
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use slang_compiler::{GlobalSession, Session, Target, TargetFormat, Toggle};
@@ -14,8 +15,8 @@ use slang_rhi::{
 };
 
 use crate::common::{
-    API, DEVICE_TYPE, DOUBLE, Message, bytes, double, float_buffer, link, open, options, pipeline,
-    read,
+    API, DEVICE_TYPE, DOUBLE, Message, assert_empty_dispatches_run_nothing, bytes, double,
+    double_with, float_buffer, link, open, options, pipeline, read,
 };
 
 #[cfg(test)]
@@ -391,21 +392,27 @@ fn a_program_without_a_compute_entry_point_is_refused_before_slang_rhi_compiles_
 
 #[test]
 fn devices_on_two_threads_run_the_compute_path_at_once() {
-    let results: Vec<Vec<f32>> = thread::scope(|scope| {
-        let workers: Vec<_> = (0..2)
-            .map(|_| {
-                scope.spawn(|| {
-                    let (options, messages) = options(Toggle::Off);
-                    let device = open(&options);
-                    let mut results = Vec::new();
-                    for _ in 0..8 {
-                        results.push(double(&device));
-                    }
-                    assert_eq!(messages.errors(), []);
-                    results
-                })
-            })
+    let work = |finished: Sender<()>, other_finished: Receiver<()>| {
+        let (options, messages) = options(Toggle::Off);
+        let device = open(&options);
+        let pipeline_kept_until_both_finish = pipeline(&device, "double", DOUBLE);
+        let results: Vec<Vec<f32>> = (0..8)
+            .map(|_| double_with(&device, &pipeline_kept_until_both_finish))
             .collect();
+        assert_eq!(messages.errors(), []);
+        drop(finished);
+        other_finished
+            .recv()
+            .expect_err("a worker drops its sender and sends nothing");
+        results
+    };
+    let (first_finished, first) = mpsc::channel();
+    let (second_finished, second) = mpsc::channel();
+    let results: Vec<Vec<f32>> = thread::scope(|scope| {
+        let workers = [
+            scope.spawn(|| work(first_finished, second)),
+            scope.spawn(|| work(second_finished, first)),
+        ];
         workers
             .into_iter()
             .flat_map(|worker| worker.join().expect("the worker does not panic"))
@@ -710,7 +717,7 @@ void main(uint3 thread : SV_DispatchThreadID)
 }
 
 #[test]
-fn a_dispatch_past_the_limit_of_the_device_is_refused_and_one_of_zero_runs_nothing() {
+fn a_dispatch_past_the_limit_of_the_device_is_refused() {
     let (options, messages) = options(Toggle::On);
     let device = open(&options);
     let pipeline = pipeline(&device, "double", DOUBLE);
@@ -725,11 +732,8 @@ fn a_dispatch_past_the_limit_of_the_device_is_refused_and_one_of_zero_runs_nothi
             let target = root.offset_of("values")?.expect("values");
             root.set_buffer(target, &values)?;
             drop(root);
-            let kinds = [[u32::MAX, 1, 1], [1, u32::MAX, 1], [1, 1, u32::MAX]]
-                .map(|groups| pass.dispatch(groups).map_err(|error| error.kind()));
-            pass.dispatch([0, 0, 0])?;
-            pass.dispatch([0, 1, 1])?;
-            Ok(kinds)
+            Ok([[u32::MAX, 1, 1], [1, u32::MAX, 1], [1, 1, u32::MAX]]
+                .map(|groups| pass.dispatch(groups).map_err(|error| error.kind())))
         })
         .expect("the pass records");
     assert_eq!(kinds, [Err(ErrorKind::InvalidArgument); 3]);
@@ -738,6 +742,13 @@ fn a_dispatch_past_the_limit_of_the_device_is_refused_and_one_of_zero_runs_nothi
         .expect("the queue receives the work");
     queue.wait_on_host().expect("the queue finishes the work");
     assert_eq!(read(&device, &values), [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_empty_dispatch_runs_nothing_and_the_next_one_runs() {
+    let (options, messages) = options(Toggle::On);
+    assert_empty_dispatches_run_nothing(&open(&options));
     assert_eq!(messages.errors(), []);
 }
 

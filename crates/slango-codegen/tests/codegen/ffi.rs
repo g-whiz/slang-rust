@@ -127,6 +127,11 @@ fn a_uniform_structure_is_set_field_by_field_and_an_element_serves_as_both() {
 }
 
 #[test]
+fn a_kernel_with_an_acceleration_structure_is_a_method_and_binds_the_structure_that_it_uses() {
+    insta::assert_snapshot!(bindings("acceleration.slang"));
+}
+
+#[test]
 fn a_64_bit_scalar_is_unsupported() {
     let (kind, text, causes) = failure("double.slang");
     assert_eq!(kind, ErrorKind::Unsupported);

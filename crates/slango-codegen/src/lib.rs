@@ -30,7 +30,8 @@
 //! Every failure is an [`Error`]. Its [`Error::kind`] is
 //! [`ErrorKind::Compile`] when Slang cannot read or compile the file,
 //! [`ErrorKind::Unsupported`] when the generator has no Rust type for a
-//! parameter or a field, and [`ErrorKind::NameConflict`] when the names of
+//! parameter or a field or `slango` does not support a ray tracing entry
+//! point, and [`ErrorKind::NameConflict`] when the names of
 //! the module give no distinct Rust names. [`Error::report`] gives the text
 //! of an error with each of its causes.
 //!
@@ -104,7 +105,10 @@ const COMPILE: &str = "generate the bindings of the Slang file";
 ///   file.
 /// - [`ErrorKind::Unsupported`] when a kernel has a parameter for which the
 ///   generator has no Rust type, or the path of a file that Slang read is
-///   not valid UTF-8.
+///   not valid UTF-8. In a file with a ray generation entry point, a function
+///   marked `[shader("raygeneration")]`, it is also the kind when `slango`
+///   does not support a ray tracing entry point or a global parameter of the
+///   file.
 /// - [`ErrorKind::NameConflict`] when two names of the module give the same
 ///   Rust name, or a name gives a Rust name that cannot be used.
 pub fn generate(path: impl AsRef<Path>) -> Result<TokenStream> {
@@ -144,7 +148,7 @@ fn generate_file(path: &Path) -> Result<TokenStream> {
 /// ```
 /// use std::path::PathBuf;
 ///
-/// use slango::__private::{Interface, LoadedModule, Precompiled};
+/// use slango::__private::{Interface, LoadedModule, Precompiled, RayTracingInterface};
 ///
 /// let path = PathBuf::from("/tmp/shaders/empty.slang");
 /// let module = LoadedModule {
@@ -157,6 +161,11 @@ fn generate_file(path: &Path) -> Result<TokenStream> {
 ///         kernels: Vec::new(),
 ///         dependencies: Vec::new(),
 ///         modules: vec![module],
+///         ray_tracing: RayTracingInterface {
+///             entry_points: Vec::new(),
+///             parameters: Vec::new(),
+///             structures: Vec::new(),
+///         },
 ///     },
 ///     encoded: Vec::new(),
 /// };

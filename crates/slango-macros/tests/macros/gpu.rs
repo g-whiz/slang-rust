@@ -44,6 +44,10 @@ mod narrow_vector {
     slango_macros::shader!("shaders/narrow-vector.slang");
 }
 
+mod ray_tracing {
+    slango_macros::shader!("shaders/ray-tracing.slang");
+}
+
 fn inputs(count: u16) -> (Vec<f32>, Vec<f32>) {
     let x = (0..count).map(f32::from).collect();
     let y = (0..count)
@@ -214,5 +218,25 @@ fn a_buffer_of_a_struct_with_a_wider_vector_of_the_same_stride_does_not_bind() -
         "cannot call a kernel: the parameter `items` of the kernel `step` has elements of the structure `Narrow` with the field `a` of the Slang type `float3`, and the bound buffer has elements of the Rust struct `Wide` with that field of the Slang type `float4`"
     );
     assert_eq!(buffer.read()?, [wide]);
+    Ok(())
+}
+
+#[test]
+fn a_file_with_an_acceleration_structure_runs_each_kernel_that_does_not_use_it()
+-> slango::Result<()> {
+    let device = Device::new(&DeviceOptions::default())?;
+    let shader = ray_tracing::Shader::load(&device)?;
+    let results = Buffer::from_slice(&device, &[1.0_f32, 2.0, -4.0, 0.5])?;
+    let args = ray_tracing::ScaleResultsArgs {
+        results: &results,
+        scale: 2.5,
+    };
+    shader.scale_results()?.dispatch(&args, [4, 1, 1])?;
+    assert_eq!(results.read()?, [2.5, 5.0, -10.0, 1.25]);
+    let error = shader
+        .module()
+        .kernel("traceQueries")
+        .expect_err("wgpu offers no ray queries to slango");
+    assert_eq!(error.kind(), slango::ErrorKind::Unsupported);
     Ok(())
 }

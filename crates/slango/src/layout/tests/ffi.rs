@@ -10,12 +10,15 @@ use crate::{ErrorKind, Result};
 
 fn compile_all(name: &str, text: &str) -> Result<Compiled> {
     let path = format!("{name}.slang");
-    super::super::compile(&Source {
-        name,
-        path: &path,
-        text,
-        search_path: None,
-    })
+    super::super::compile(
+        &Source {
+            name,
+            path: &path,
+            text,
+            search_path: None,
+        },
+        None,
+    )
     .map(|compilation| compilation.compiled)
 }
 
