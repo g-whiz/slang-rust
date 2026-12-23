@@ -4,6 +4,8 @@ use crate::common::device_on;
 #[cfg(feature = "wgpu")]
 use crate::common::{assert_limits_follow_the_adapter, instance};
 
+#[cfg(test)]
+mod adam;
 mod buffer;
 mod call;
 #[cfg(feature = "cpu")]

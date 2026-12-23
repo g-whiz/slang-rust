@@ -30,18 +30,19 @@
 //! the GPU and copy the results back. [`Module::function`] looks up a
 //! [`Function`], a plain function of the module that is no entry point, which
 //! a [`FunctionCall`] runs with plain values and with [`Tensor`] values as
-//! its arguments, as [Functions](#functions) describes. Every failure is an [`Error`], whose
-//! [`Error::kind`] says what went wrong.
+//! its arguments, or differentiates, as
+//! [Functions and gradients](#functions-and-gradients) describes. Every
+//! failure is an [`Error`], whose [`Error::kind`] says what went wrong.
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
 //! [`Call`], a [`Draw`], and a [`FunctionCall`] hold GPU objects, so none of
 //! them is [`Send`] or [`Sync`], and each stays on the thread that created
-//! its [`Device`]. A program sends results to other threads as plain data. An [`Error`], an [`ErrorKind`], the options
-//! structs, and the enumerations are [`Send`] and [`Sync`], and a [`Device`],
-//! a [`Module`], a [`Kernel`], a [`RenderPipeline`], a [`Buffer`], a
-//! [`Texture`], a [`Sampler`], a [`Function`], and a [`Tensor`] are cheap to
-//! clone. With the feature
+//! its [`Device`]. A program sends results to other threads as plain data. An
+//! [`Error`], an [`ErrorKind`], the options structs, and the enumerations are
+//! [`Send`] and [`Sync`], and a [`Device`], a [`Module`], a [`Kernel`], a
+//! [`RenderPipeline`], a [`Buffer`], a [`Texture`], a [`Sampler`], a
+//! [`Function`], and a [`Tensor`] are cheap to clone. With the feature
 //! `wgpu`, the crate loads every shader through wgpu's validated path. It
 //! contains no unsafe code.
 //!
@@ -160,13 +161,14 @@
 //! ```
 //!
 //! The package `slang-rust-examples` in the repository of this crate holds
-//! six complete programs:
+//! seven complete programs:
 //!
 //! - `compile-and-reflect` compiles a Slang file and prints its entry points
 //!   and parameters with `slang-compiler` alone.
 //! - `compute-kernel` runs a kernel with two input buffers, an output buffer,
-//!   and two `uniform` values, and checks its results against the same
-//!   computation on the CPU.
+//!   and two `uniform` values, then calls a plain function with tensors of
+//!   different shapes and computes its gradients, and checks every result
+//!   against the same computation on the CPU.
 //! - `windowed-renderer` draws a rotating textured quad into a window and
 //!   loads its shader again whenever the file changes.
 //! - `shader-playground` shows what a shader draws in a Slint window with two
@@ -174,6 +176,8 @@
 //! - `typed-kernel` runs a kernel through the typed bindings that the macro
 //!   `shader!` of the crate `slango-macros` generates, and checks its
 //!   results.
+//! - `fit-function` trains a small neural network with [`Adam`] until it fits
+//!   a function, and checks its final loss.
 //! - `path-tracer`, which builds with the feature `rhi` only, renders a room
 //!   with a light and a sphere by path tracing, either through a ray tracing
 //!   pipeline or with the ray queries of a kernel, and writes the image to a
@@ -233,15 +237,16 @@
 //! as when their varyings do not match. The feature `rhi` refuses a few more
 //! parameters, which [Choosing a backend](#choosing-a-backend) lists.
 //!
-//! # Functions
+//! # Functions and gradients
 //!
 //! A module needs no entry point for a program to run its code on the GPU.
 //! [`Module::function`] looks up a plain function by its name, and
 //! [`Function::call`] starts a [`FunctionCall`], which sets every parameter
-//! by name. An `in` parameter takes a plain value or a [`Tensor`], and an
-//! `out` or `inout` parameter takes a [`Tensor`], which the call writes. The
-//! call then runs the function once for each element of its shape, which
-//! follows from the shapes of the tensors as [`FunctionCall`] describes.
+//! by name. An `in` parameter takes a plain value or a [`Tensor`], a
+//! multidimensional array of numbers on the GPU, and an `out` or `inout`
+//! parameter takes a [`Tensor`], which the call writes. The call runs the
+//! function once for each element of the shape of the call, which follows
+//! from the shapes of the tensors as [`FunctionCall`] describes.
 //! [`FunctionCall::evaluate`] returns the return values in a new tensor, and
 //! [`FunctionCall::run`] writes them into a tensor of the program or discards
 //! them.
@@ -251,6 +256,59 @@
 //! calls. Every name that the generated Slang source declares begins with
 //! `slango_`, so a module that declares such a name can make the first call
 //! fail with [`ErrorKind::Compile`].
+//!
+//! A program can also compute the gradient of a tensor, which holds, for each
+//! element of the tensor, the derivative of a weighted sum of the results of
+//! a call with respect to that element. The function has the attribute
+//! `[Differentiable]` in its Slang source, [`Tensor::with_grad`] attaches a
+//! tensor for the gradient to an argument, and [`FunctionCall::backward`]
+//! adds the derivatives to it.
+//!
+//! The weights of the sum are the cotangents. [`FunctionCall::cotangent`]
+//! gives the weight of each number that the function returns. For a function
+//! that returns a `float`, a tensor of the shape `[]` that holds 1 gives the
+//! gradient of the sum of the returned numbers.
+//!
+//! For an `out` or `inout` argument, the gradient of its tensor holds the
+//! weights, and for an `inout` argument, the derivatives then replace them.
+//! [`FunctionCall::backward`] fails with [`ErrorKind::InvalidArgument`] when
+//! the call has neither a cotangent nor such a gradient. The example of that
+//! method fits a number to data.
+//!
+//! The following Slang code compiles and then fails without an error, or
+//! with an error that does not name the cause:
+//!
+//! - With the feature `wgpu`, a kernel or a function with a `continue` in a
+//!   `for` loop never finishes, so the next read of a buffer or a tensor
+//!   blocks forever. The rest of the loop body under the opposite condition
+//!   avoids it, as in the second of these loops:
+//!
+//!   ```slang
+//!   for (int i = 0; i < 4; i++) { if (i == 1) continue; s = s * x; }
+//!   for (int i = 0; i < 4; i++) { if (i != 1) { s = s * x; } }
+//!   ```
+//!
+//! - A gradient is wrong when a loop of the function runs more often than the
+//!   `n` of its attribute `[MaxIters(n)]`. A larger `n` avoids it.
+//! - A gradient is wrong when the function has a `return` inside a `while`
+//!   loop. A `bool` variable that ends the loop, with the `return` after the
+//!   loop, avoids it.
+//! - With the feature `wgpu`, wgpu rejects most kernels that call `bwd_diff`,
+//!   the operator of Slang for a backward derivative, on a function with a
+//!   loop. The load of the module, or the call of a plain function that uses
+//!   `bwd_diff` in this way, fails with [`ErrorKind::UnsupportedShader`] and
+//!   a message such as `Expression [31] can't be introduced`.
+//!   [`FunctionCall::backward`] on the function itself avoids it.
+//! - With the feature `rhi` on Direct3D 12, every call of a function fails
+//!   with [`ErrorKind::Backend`] when its module declares a global `uniform`
+//!   value. A field of a `ConstantBuffer` in place of the global value avoids
+//!   it.
+//! - With the feature `wgpu` on macOS, a kernel or a function reads wrong
+//!   values from an array in a constant buffer whose elements are smaller
+//!   than 16 bytes, such as a `float s[4]` in a `cbuffer`, and from the
+//!   fields after the array. An array of `float4` elements or a
+//!   `StructuredBuffer` avoids it. The arguments of a [`FunctionCall`] are
+//!   not affected.
 //!
 //! # Limits
 //!
@@ -464,6 +522,10 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   and [`Module::render_pipeline`] fails with [`ErrorKind::Compile`]. A
 //!   `ParameterBlock` in place of the constant buffer, or no global `uniform`
 //!   beside it, avoids the failure.
+//! - Some Slang code runs on the backend `rhi` and hangs, is rejected, or
+//!   reads wrong values on the backend `wgpu`, and every function of a module
+//!   with a global `uniform` fails on the backend `rhi` on Direct3D 12.
+//!   [Functions and gradients](#functions-and-gradients) lists these cases.
 //! - Ray tracing needs the backend `rhi`, and there a device that offers it,
 //!   as [`Device::ray_tracing_support`] reports. On the backend `wgpu`, every
 //!   build of a [`Blas`] or of a [`RayTracingPipeline`] fails with
@@ -531,7 +593,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! # Changes from 0.1.0-alpha.1
 //!
 //! The published release `0.1.0-alpha.1` of this crate had the backend
-//! `wgpu` only. A program written for it needs these changes:
+//! `wgpu` only. A program written for it needs these changes for the release
+//! `0.2.0-alpha.1`, and then those of
+//! [Changes from 0.2.0-alpha.1](#changes-from-020-alpha1):
 //!
 //! - [`Device`], [`Module`], [`Kernel`], [`Buffer`], [`Texture`], [`Sampler`],
 //!   [`RenderPipeline`], [`Call`], and [`Draw`] are no longer [`Send`] or
@@ -545,13 +609,11 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   with [`ErrorKind::InvalidArgument`] before any work reaches the GPU,
 //!   where it failed with [`ErrorKind::Backend`] before. Separate buffers
 //!   avoid it.
-//! - [`ErrorKind`] has the new kind [`ErrorKind::Unsupported`], for a call
-//!   that the backend or the device does not support: on the backend `rhi`,
-//!   when slang-rhi or the device does not support what the call asked, on
-//!   either backend, for ray tracing where the backend or the device offers
-//!   none, and on the backend `wgpu`, for a function of a module that
-//!   `shader!` compiled, which holds no Slang source. A `match` with a wildcard arm, which the non-exhaustive
-//!   enumeration already requires, needs no change.
+//! - [`ErrorKind`] has the new kind [`ErrorKind::Unsupported`]. The
+//!   release `0.2.0-alpha.1` returns it only in a build with the feature
+//!   `rhi`, when slang-rhi or the device does not support what a call asked.
+//!   A `match` with a wildcard arm, which the non-exhaustive enumeration
+//!   already requires, needs no change.
 //! - The text of the error of a buffer read whose bytes do not fit its
 //!   elements begins with "the backend read" where it began with "wgpu
 //!   mapped". Code that matches on the kind needs no change.
@@ -573,36 +635,52 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! needs no change of its code. A program that moves to the backend `rhi`
 //! also meets the differences of [Choosing a backend](#choosing-a-backend).
 //!
-//! Version 0.2 also adds ray tracing, through [`Blas`], [`Tlas`],
-//! [`Call::tlas`], and [`Module::ray_tracing_pipeline`]. One behaviour
-//! changes for a module with a kernel that uses a
-//! `RaytracingAccelerationStructure`, whose load failed with
-//! [`ErrorKind::UnsupportedParameter`] before:
+//! # Changes from 0.2.0-alpha.1
 //!
-//! - With the feature `wgpu`, the load succeeds, the other kernels of the
-//!   module load, and [`Module::kernel`] fails with
-//!   [`ErrorKind::Unsupported`] for that kernel.
-//! - With the feature `rhi`, the kernel loads on a device with ray queries.
-//!   On a device without them, the load succeeds and [`Module::kernel`]
-//!   fails with [`ErrorKind::Unsupported`] for that kernel, unless Slang
-//!   cannot generate the code of the ray queries for the device, in which
-//!   case the load fails with [`ErrorKind::Compile`].
+//! The published release `0.2.0-alpha.1` of this crate did not have these
+//! parts. They change nothing for a program that does not use them:
 //!
-//! A program that matched `UnsupportedParameter` for such a kernel matches
-//! `Unsupported`, and with the feature `rhi` also `Compile`.
+//! - Ray tracing, through [`Blas`], [`Tlas`], [`Call::tlas`], and
+//!   [`Module::ray_tracing_pipeline`], as [Ray tracing](#ray-tracing)
+//!   describes.
+//! - The features `cuda`, `optix`, and `cpu`, with [`DeviceType`] and the
+//!   field [`DeviceOptions::device_type`], whose default keeps the graphics
+//!   API of the platform.
+//! - Calls of plain functions, through [`Module::function`],
+//!   [`FunctionCall`], and [`Tensor`], and their gradients, through
+//!   [`Tensor::with_grad`] and [`FunctionCall::backward`], as
+//!   [Functions and gradients](#functions-and-gradients) describes.
 //!
-//! Version 0.2 also adds the features `cuda`, `optix`, and `cpu`, with
-//! [`DeviceType`] and the field [`DeviceOptions::device_type`], whose default
-//! keeps the graphics API of the platform. A program that enables none of
-//! these features needs no change.
+//! A program written for that release can notice these changes:
 //!
-//! Version 0.2 also adds calls of plain functions, through
-//! [`Module::function`], [`FunctionCall`], and [`Tensor`]. With the feature
-//! `wgpu`, a device that [`Device::new`] creates now also has the limits of
-//! its adapter on the size of a buffer, on the size of a storage buffer, and
-//! on the number of storage buffers of one kernel, where it had the default
-//! limits of wgpu, so a program can create buffers that failed with
-//! [`ErrorKind::InvalidArgument`] before.
+//! - The load of a module with a kernel that uses a
+//!   `RaytracingAccelerationStructure` failed with
+//!   [`ErrorKind::UnsupportedParameter`]. With the feature `wgpu`, and with
+//!   the feature `rhi` on a device without ray queries, the load now
+//!   succeeds, and [`Module::kernel`] fails with [`ErrorKind::Unsupported`]
+//!   for that kernel alone. With the feature `rhi`, the kernel loads on a
+//!   device with ray queries, and the load fails with [`ErrorKind::Compile`]
+//!   when Slang cannot generate the code of the ray queries for the device.
+//! - [`ErrorKind::Unsupported`] also occurs with the feature `wgpu`, for ray
+//!   tracing and for a function of a module that the macro `shader!` of
+//!   `slango-macros` compiled.
+//! - The load of a module with a kernel and a global buffer of the shader
+//!   record, the data that a ray tracing pipeline keeps for each of its
+//!   entry points, now fails with [`ErrorKind::UnsupportedParameter`], even
+//!   when the kernel does not use the buffer. Before, such a module could
+//!   load. Move the kernel to a module without the buffer.
+//! - With the feature `wgpu`, a device that [`Device::new`] creates has the
+//!   limits of its adapter on the size of a buffer, on the size of a storage
+//!   buffer, and on the number of storage buffers of one kernel, where it
+//!   had the default limits of wgpu. A program can therefore create buffers
+//!   that failed with [`ErrorKind::InvalidArgument`] before.
+//! - With the feature `rhi`, two errors of a dispatch have other texts: the
+//!   one for a dispatch that slang-rhi rejects and the one for a parameter
+//!   that slang-rhi does not find. Code that matches on the kind needs no
+//!   change.
+//! - With the feature `vendored`, which `rhi` implies, the build compiles a
+//!   newer Slang. On Linux, a build with `rhi` no longer needs the
+//!   development headers of Xlib, the C library of the X Window System.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -687,6 +765,11 @@ pub mod __private;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 mod acceleration;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+mod adam;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
@@ -794,6 +877,11 @@ pub use acceleration::{
     Aabb, Blas, BlasGeometry, BlasOptions, BuildPreference, Instance, InstanceFlags,
     RayTracingSupport, Tlas, TlasOptions,
 };
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use adam::{Adam, AdamOptions};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

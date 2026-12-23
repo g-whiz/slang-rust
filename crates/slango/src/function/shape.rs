@@ -230,23 +230,24 @@ fn size<'a>(
     })
 }
 
-/// The dispatch of a call.
+/// The dispatch of a call of a function or of a step of an optimizer, whose
+/// kernel runs groups of [`GROUP_SIZE`] threads along the first axis.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Grid {
+pub(crate) struct Grid {
     /// The size of each dimension of the call.
-    pub(super) sizes: Vec<u32>,
+    pub(crate) sizes: Vec<u32>,
     /// The number of elements of the call.
-    pub(super) count: u32,
-    pub(super) groups: [u32; 3],
+    pub(crate) count: u32,
+    pub(crate) groups: [u32; 3],
     /// The number of threads along the first axis.
-    pub(super) row: u32,
+    pub(crate) row: u32,
 }
 
 impl Grid {
     /// Returns the dispatch of a call of the shape `sizes` on a device that
     /// takes at most `limits` thread groups along each axis. Groups that do
     /// not fit along the first axis go into further rows along the second.
-    pub(super) fn of(subject: Subject<'_>, sizes: &[usize], limits: [u32; 3]) -> Result<Self> {
+    pub(crate) fn of(subject: Subject<'_>, sizes: &[usize], limits: [u32; 3]) -> Result<Self> {
         let too_many = || {
             subject.invalid(format!(
                 "the call of {subject} has the shape {sizes:?}, which has more than {MAX_ELEMENTS} elements"

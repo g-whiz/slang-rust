@@ -10,6 +10,8 @@ mod common;
 #[cfg(test)]
 mod ffi;
 #[cfg(test)]
+mod fit_function_checks;
+#[cfg(test)]
 #[path = "../../src/shared/frames.rs"]
 #[cfg_attr(
     not(feature = "wgpu"),

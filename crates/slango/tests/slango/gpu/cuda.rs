@@ -5,6 +5,10 @@
 
 use slango::{Buffer, ErrorKind};
 
+use super::adam::{
+    assert_a_fit_reaches_its_known_minimum, assert_a_kernel_accumulates_into_a_gradient,
+    assert_steps_match_the_rule_on_the_host,
+};
 use super::function::{
     assert_a_call_runs_more_elements_than_one_axis_holds, assert_a_function_reads_and_writes_views,
     assert_a_function_uses_global_parameters, assert_a_function_writes_its_outputs,
@@ -87,6 +91,16 @@ fn functions_run_backward_on_cuda() -> slango::Result<()> {
     assert_a_derivative_reads_global_parameters(&device)?;
     assert_a_loop_of_gradient_descent_matches_the_same_loop_on_the_host(&device)?;
     assert_a_gradient_is_the_sum_over_the_elements_that_read_it(&device)
+}
+
+#[test]
+fn adam_trains_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::adam_trains_on_cuda") else {
+        return Ok(());
+    };
+    assert_steps_match_the_rule_on_the_host(&device)?;
+    assert_a_kernel_accumulates_into_a_gradient(&device)?;
+    assert_a_fit_reaches_its_known_minimum(&device)
 }
 
 const ROWS: &str = r#"

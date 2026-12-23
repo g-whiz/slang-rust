@@ -196,6 +196,7 @@ impl<B, C, V, S, A> Setting<B, Argument<C, V, S, A>> {
             Self::Tensor(_) => Setter::Tensor,
             Self::Shared(Argument::Value(_)) => Setter::Set,
             Self::Shared(Argument::Buffer(_)) => Setter::Bind,
+            Self::Shared(Argument::Gradient(_)) => Setter::Gradient,
             Self::Shared(Argument::Texture(_)) => Setter::Texture,
             Self::Shared(Argument::Sampler(_)) => Setter::Sampler,
             Self::Shared(Argument::Tlas(_)) => Setter::Tlas,
@@ -209,6 +210,7 @@ enum Setter {
     Set,
     Tensor,
     Bind,
+    Gradient,
     Texture,
     Sampler,
     Tlas,
@@ -220,6 +222,7 @@ impl fmt::Display for Setter {
             Self::Set => "set",
             Self::Tensor => "tensor",
             Self::Bind => "bind",
+            Self::Gradient => "gradient",
             Self::Texture => "texture",
             Self::Sampler => "sampler",
             Self::Tlas => "tlas",
@@ -1475,13 +1478,9 @@ fn check_limits(
             buffers.len()
         )));
     }
-    if let Some(Storage { place, size, .. }) = buffers.iter().find(|buffer| buffer.size > max_size)
-    {
-        return Err(subject.invalid(format!(
-            "the buffer for {place} of {subject} has {size} bytes, and the device can bind at most {max_size} bytes"
-        )));
-    }
-    Ok(())
+    buffers.iter().try_for_each(|buffer| {
+        call::check_storage_size(subject, buffer.place, buffer.size, max_size)
+    })
 }
 
 /// Checks that no buffer that the call writes is among `buffers` twice.

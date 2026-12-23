@@ -267,7 +267,7 @@ naga rejects these valid Slang constructs, with the same text on every adapter. 
 
 The last two rows were observed in the development container, on the NVIDIA adapter and on lavapipe, and not on the adapters of Section 3.8. A matrix with rows of two components loads among the immediates, where its rows are 8 bytes apart.
 
-Three limits of the validated path are defects or look like them: NKB-1 and NKB-2 in naga or in the SPIR-V of Slang, and NKB-3 in naga. The backend `rhi` runs the constructs of the first two, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. The limits have identifiers, because `docs/upstream-reports.md` cites them:
+Five limits of the validated path are defects or look like them: NKB-1 and NKB-2 in naga or in the SPIR-V of Slang, and NKB-3 to NKB-5 in naga. The backend `rhi` runs the constructs of NKB-1, NKB-2, and NKB-4, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. The limits have identifiers, because `docs/upstream-reports.md` cites them:
 
 - NKB-1. A kernel with a `continue` in a `for` loop loads and never finishes, so the next read of a buffer blocks forever. The smallest known input is the function `f` below, called as `r[0] = f(x[0]);` from a kernel. The same loop with `if (i != 1) { s = s * x; }` runs.
 
@@ -302,6 +302,37 @@ Three limits of the validated path are defects or look like them: NKB-1 and NKB-
   The defect was observed on the hosted macOS runner of CI, in a generated kernel that held its strides in an array and returned the `int3` [15, 0, 0] instead of [5, -10, 15]. The cause was read in naga.
 
   A kernel of a user with such an array is affected on the backend `wgpu` on macOS. Generated kernels hold no such array (SLO-69).
+
+- NKB-4. A loop that carries the result of an atomic operation into its next round fails on D3D12 and on Metal. On D3D12, naga leaves the value out of the HLSL, as in `phi_17_ = ;`, so the load fails with `ErrorKind::UnsupportedShader` and the text "expected expression" of DXC. On Metal, naga panics with "internal error: entered unreachable code". The smallest known input is this kernel:
+
+  ```slang
+  RWStructuredBuffer<uint> r;
+  [shader("compute")]
+  [numthreads(1, 1, 1)]
+  void k()
+  {
+      uint old = 0;
+      for (;;)
+      {
+          uint seen;
+          InterlockedAdd(r[0], old, seen);
+          if (seen > 9) break;
+          old = seen;
+      }
+  }
+  ```
+
+  The direct SPIR-V of Slang turns `old` into a phi, and the SPIR-V reader of naga stores the next value in the `continuing` block of the loop. The HLSL and MSL writers print that block before the body, where the result of the atomic operation has no name yet. In naga 30.0.1, the code is in `src/back/hlsl/writer.rs`, lines 2610 to 2625 and 4649 to 4654, and in `src/back/msl/writer.rs`, lines 4100 to 4114 and 3031. naga 30.0.2 has the same code.
+
+  The defect was observed in CI on WARP and on hosted Metal with a compare-exchange loop. The kernel above reproduces it with the writers of naga 30.0.1 and DXC alone. Vulkan is not affected, the validator of naga accepts the module, and the WGSL that naga writes for it is right.
+
+  A loop that reads the old value again in each round, with `InterlockedAdd(x, 0, old)`, carries no such result. Both writers of naga 30.0.1 write it in full, and DXC compiles the HLSL. The kernels that `slango` generates for `backward` are not affected, because the GLSL route keeps the value in a variable.
+
+- NKB-5. By a reading of the source of naga, a compare-exchange loop could lose an addition on Metal. No run showed it. naga maps the strong compare-exchange of SPIR-V to `atomic_compare_exchange_weak_explicit` of Metal (naga 30.0.1, `src/front/spv/next_block.rs`, line 3005, and `src/back/msl/writer.rs`, line 4900).
+
+  Metal allows that call to fail although the values are equal. The returned value then equals the expected one, so a loop that ends when `seen == old` would end without its addition. The smallest known input is the function `accumulate` of Section 13.12.
+
+  This concerns every accumulation by compare-exchange on the backend `wgpu` on macOS, including that of the generated kernels of `backward` (SLO-76). `slango` does not guard against it.
 
 `double`, `int64_t`, and `half` load only on a device with the matching feature. naga otherwise names the missing capability, such as `Using 'f64' values requires the 'naga::valid::Capabilities::FLOAT64' flag`.
 
@@ -572,7 +603,7 @@ Gradients:
 - `bwd_diff` gives exact values for scalars, vectors, matrices, arrays, structures, `out` and `inout` parameters, and `no_diff` parameters on every tested backend, apart from the loops of NKB-2. No API of Slang returns a derivative, which confirms A-24 of the architecture design.
 - Slang infers the number of iterations of a `for` with constant bounds that steps by a constant with `++`, `--`, `+=`, or `-=`. Any other loop, such as a `while` or a `for` up to a parameter, needs `[MaxIters(n)]` or `[ForceUnroll]`, and without either, Slang refuses the differentiable function when its module loads, with E30510. A loop that runs longer than `n` gives a wrong derivative without a message.
 - A `return` inside a `while` gives a wrong derivative (KB-9 of `docs/design/slang-compiler.md`).
-- An atomic addition of `float` needs `SHADER_FLOAT32_ATOMIC` on wgpu and fails on the CPU. A compare-exchange loop on `uint`, with a plain addition for the target `cpp`, gives exact sums on every tested backend, and so do two passes.
+- An atomic addition of `float` needs `SHADER_FLOAT32_ATOMIC` on wgpu and fails on the CPU. A compare-exchange loop on `uint`, with a plain addition for the target `cpp`, gave exact sums on every backend and device type of the probes, and so did two passes. The probes ran on Linux only. On the backend `wgpu`, the form of the loop decides whether it loads on D3D12 and on Metal (NKB-4). NKB-5 is a possible loss of an addition on Metal, read in the source of naga and not observed.
 - Slang refuses groupshared memory on host-callable code with `error[E36107]`.
 - On wgpu, a binding of a storage buffer above the limit of the device, 128 MiB by default, fails at the dispatch with `Backend`. The adapter of lavapipe offers no more than 128 MiB, and without a larger `max_buffer_size`, the creation of a buffer stops at 256 MiB.
 
@@ -625,7 +656,7 @@ This confirms A-9 of the architecture design for generated kernels, their cache,
 
 These facts concern M17. They come from probes in the development container with Slang 2026.23.1 on the adapters and device types of Section 3.14. A fact marked "(run)" was executed, and one marked "(read)" was only read in a source.
 
-No probe ran on D3D12, on Windows, or on macOS, apart from one compile with DXC on Linux. Section 3.3 of `docs/design/slang-rhi.md` states the facts about slang-rhi, Vulkan, and CUDA that this section builds on.
+No probe ran on D3D12, on Windows, or on macOS, apart from compiles with DXC on Linux. Section 3.3 of `docs/design/slang-rhi.md` states the facts about slang-rhi, Vulkan, and CUDA that this section builds on.
 
 Adam and layers, with a network of the sizes 1, 16, 16, and 1, the activation `tanh`, 321 parameters, a batch of 256 points of sin(3x), and the rate 0.01:
 
@@ -633,7 +664,10 @@ Adam and layers, with a network of the sizes 1, 16, 16, and 1, the activation `t
 - The final loss is noisy, because Adam at the rate 0.01 has spikes and the order of the additions varies from run to run. Over more than 300 runs of the mode `plain` and 300 of the mode `cooperative` of Section 13.12, none ended above 0.001, and one seed ended as high as 9.54e-4 (run).
 - Against a reference in `f64`, the kernel of Section 9.14 differed by at most 5.1e-8 after 1 step and 2.8e-7 after 20 (run). With an `epsilon` of 1e-40, which is subnormal, it gave NaN on the NVIDIA adapter, which flushes the value to 0 (run).
 - The gradient differed by at most 9e-6 from central differences at six of the parameters (run).
-- A layer whose derivative is written by hand with `[BackwardDerivative]`, which reads its weights from a global buffer and adds its gradients to a global `RWStructuredBuffer<uint>`, works on every tested backend, and naga accepts its direct SPIR-V (run).
+- A layer whose derivative is written by hand with `[BackwardDerivative]`, which reads its weights from a global buffer and adds its gradients to a global `RWStructuredBuffer<uint>`, works on every backend and device type of the probes, and naga accepts its direct SPIR-V on Vulkan (run). The loop of the probes carried `seen` into its next round, which fails on the backend `wgpu` on D3D12 and on Metal (NKB-4). The shader of Section 13.12 reads the old value again instead.
+- The program of Section 13.12, with that loop, lowered the mean loss from about 0.809 at the first step to between 1.5323e-5 and 1.5324e-5, the lowest of the last 10 of 500 steps, on both backends on the NVIDIA adapter and on lavapipe (run).
+- naga writes HLSL and MSL for the kernel of Adam and for the kernel of Section 13.12 with that loop, and DXC compiles the HLSL (run).
+- The start of the parameters decides whether 500 steps are enough. A plain Rust program without Slang trained the network from 100 seeds for each of four starts (run). With weights and biases uniform within `1 / sqrt(inputs)` of 0, the median of the lowest loss of the last 10 steps was 2.6e-5 and the maximum 1.14e-4. With three variants of the Glorot initialization, 12 to 18 of the 100 seeds ended above 0.001.
 - A derivative that Slang generates for one structure of all parameters gives the same loss. naga rejects its direct SPIR-V (NKB-2), so on wgpu it runs on the GLSL route only (run).
 
 The next table compares the two forms (run). The machine carried other work, with a load average of 19 to 55, so the times are rough upper bounds. A step was three submissions: the gradient, a copy of the gradient, and Adam.
@@ -845,7 +879,7 @@ The section "Choosing a backend" of the crate-level documentation states the res
 - The consequences of the exclusion above, among them that `slang-slint` cannot sit in a program on `rhi`.
 - That every public item apart from `slango::wgpu` exists on both backends, and each difference of Section 6.5 in plain words, including the defect RKB-2 of `docs/design/slang-rhi.md` on D3D12 of Section 6.4.
 
-The section "Changes from 0.1.0-alpha.1" of the crate-level documentation states every row of Section 17.6, measured against the published release `0.1.0-alpha.1`, and names no other version, because the version that carries the changes is chosen by the release procedure (TOOL-37 of `docs/design/tooling.md`).
+The crate-level documentation has one section of changes for each published release that a program can come from. "Changes from 0.1.0-alpha.1" states every row of the table of Section 17.6, which the release `0.2.0-alpha.1` carries. "Changes from 0.2.0-alpha.1" states what came after that release, which the paragraphs after the table hold. It does not name the version that carries these changes, because the release procedure chooses it (TOOL-37 of `docs/design/tooling.md`).
 
 ### 4.8. Owner Decisions for M14
 
@@ -1393,7 +1427,7 @@ The shared modules call each backend type only through these functions, which bo
 
 | Backend type | What the shared modules call |
 | --- | --- |
-| `backend::Device` | `new` with the `DeviceOptions`, `adapter_name`, `max_buffer_size`, `max_storage_buffers` and `max_storage_buffer_size` for a function call (SLO-74), `max_groupshared_size`, which returns `None` on a device whose target has no groupshared memory (SLO-76), `max_texture_dimension`, `max_workgroups`, which returns the limit of each axis, `check_rendering` and `check_textures`, which fail with the refusals of SLO-60 on the backend `rhi` and succeed on the backend `wgpu`, and `clone` |
+| `backend::Device` | `new` with the `DeviceOptions`, `adapter_name`, `max_buffer_size`, `max_storage_buffers` for a function call (SLO-74), `max_storage_buffer_size` for a function call and for `Adam::new` (Section 9.14), `max_groupshared_size`, which returns `None` on a device whose target has no groupshared memory (SLO-76), `max_texture_dimension`, `max_workgroups`, which returns the limit of each axis, `check_rendering` and `check_textures`, which fail with the refusals of SLO-60 on the backend `rhi` and succeed on the backend `wgpu`, and `clone` |
 | `backend::Module` | `load` with the source of a module and `load_embedded` with the `Embedded` of the backend (SLM-24 of `docs/design/slango-macros.md`), which both return the kernels and the render records of the load (Section 7.6), `functions`, which returns the name of the module and the compiled module for a lookup (Section 7.10), `generated_kernel` with the device, the mode of the call, and the name and the text of a generated module, which returns the layout snapshot and the `backend::Kernel`, and `clone`. The backend `wgpu` keeps its `load_compiled`, which loads a decoded snapshot, private |
 | `backend::Kernel` | `dispatch` with the device, the layout snapshot of the kernel, the plan of the call, the arguments, and the workgroup counts, and `clone` |
 | `backend::Buffer` | `from_elements`, `zeroed` with the size and the element size, `read_bytes` with the device, an offset, and a size, `write` with the device, the operation that an error names, and the offset and the bytes of each run (SLO-79), and `clone` |
@@ -1473,6 +1507,7 @@ The crate documentation states these differences, and this list is their one pla
 - A generated kernel holds a constant buffer, so on D3D12 it fails for a module with a global `uniform` (RKB-2 of `docs/design/slang-rhi.md`). A module of functions that runs everywhere puts its global values in a `ConstantBuffer` of its own.
 - A `continue` in a `for` loop never finishes on the backend `wgpu` and runs on the backend `rhi` (NKB-1 in Section 3.5).
 - On the backend `wgpu` on macOS, a kernel reads wrong values, without an error, from an array in a constant buffer whose elements are smaller than 16 bytes, and from the fields after it (NKB-3 in Section 3.5). `slango` does not guard against it.
+- On the backend `wgpu`, a loop that carries the result of an atomic operation into its next round fails to load on D3D12 and panics on Metal (NKB-4 in Section 3.5). The backend `rhi` runs it. On Metal, a compare-exchange loop could also lose an addition, which was read in the source of naga and not observed (NKB-5).
 - Cooperative vectors work on the backend `rhi` on Vulkan only, on a device that offers them, and pointer parameters on that backend on every device type but D3D12. Elsewhere, the calls of Section 6.9 return `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that needs either, unless Slang refuses the code of the module first, which fails the load with `ErrorKind::Compile`. On D3D12, a pointer parameter counts also when the entry point declares it and does not use it, and a pipeline with a vertex, fragment, or ray tracing entry point that declares one fails with `ErrorKind::UnsupportedParameter`.
 - The layers of `slang.neural` need pointer parameters, and their backward pass fails to compile on the CPU device with `ErrorKind::Compile` (KB-11 of `docs/design/slang-compiler.md`).
 
@@ -2868,7 +2903,9 @@ SLO-76. The generated kernel MUST add to the gradient of an `in` argument withou
 - On a GPU target, for a gradient whose groupshared memory would exceed the bound, each invocation runs the compare-exchange loop for each of its values.
 - On host-callable code, each invocation adds with a plain addition. Slang refuses groupshared memory for that target.
 
-Both forms for a GPU target run on D3D12 as well (Section 3.14).
+Both forms for a GPU target run on D3D12 as well (Section 3.14). On Metal, their compare-exchange could lose an addition through a defect that was read in the source of naga and not observed (NKB-5 in Section 3.5).
+
+The loop of the generated kernel carries `slango_seen` into its next round. The GLSL route of SLO-65 keeps that value in a variable, so NKB-4 does not affect it.
 
 A gradient of `E` values for each element of the call takes `256 * (E + 1)` bytes of groupshared memory: 64 positions, and `64 * E` values. All values of one element share a position, the one of the first value, because two elements of the call read either the same trailing values or none in common (SLO-70).
 
@@ -2901,13 +2938,17 @@ Two behaviours of Slang reach the caller, and SLO-78 documents both. A loop that
 
 `Adam::new` takes the tensors to train, each with the gradient that `step` consumes. A program attaches it with `with_grad`, fills it with `backward` or with a kernel of its own (Section 9.15), and calls `step`.
 
-`Adam::new` MUST fail with `ErrorKind::InvalidArgument`, naming the position of the tensor in the list, in these cases:
+`Adam::new` MUST fail with `ErrorKind::InvalidArgument` in these cases, which it checks in this order:
 
-- The list is empty.
-- A tensor belongs to another device or has no gradient.
-- The elements of a tensor or of its gradient are not contiguous in row-major order. A view with an offset is allowed.
-- Two of the ranges that `step` writes, which are the values and the gradients of all parameters, overlap in one buffer. A shared element would be stepped twice, or lose its gradient before its second use.
-- `rate` is negative, `epsilon` is not a normal positive `f32`, `beta1` or `beta2` is outside 0 up to and excluding 1, or a value is not finite. A device can flush a subnormal `epsilon` to 0, and an element whose gradient is 0 then becomes NaN (Section 3.15).
+1. `rate` is negative, `beta1` or `beta2` is outside 0 up to and excluding 1, `epsilon` is not a normal positive `f32`, or a value is not finite. A device can flush a subnormal `epsilon` to 0, and an element whose gradient is 0 then becomes NaN (Section 3.15).
+2. The list is empty.
+3. A tensor belongs to another device or has no gradient, or its elements or those of its gradient are not contiguous in row-major order. A view with an offset is allowed. The check takes the tensors in the order of the list.
+4. Two of the ranges that `step` writes, which are the values and the gradients of all parameters, overlap in one buffer. A shared element would be stepped twice, or lose its gradient before its second use.
+5. A tensor has more than 2^31 elements or needs more thread groups than the device allows, by check 5 of Section 9.12. Then the buffer of the tensor, of its gradient, or of one of its moments is larger than the device can bind as a storage buffer, or a moment exceeds the largest buffer of the device.
+
+An error about a tensor names it as `parameters[i]` with its index in the list, and an overlap names both tensors. Check 5 runs in `new`, so that a tensor that no dispatch can cover or bind fails before the training starts and not in the first `step`. The kernel loads after all checks.
+
+The bound of a storage buffer applies to the whole buffer, also for a view, because a binding covers it whole. The check comes before the moments of the tensor are allocated. The backend `rhi` reports no such limit, so it refuses nothing there.
 
 `set_rate` checks its argument as `new` does and leaves the rate unchanged on a failure.
 
@@ -2945,7 +2986,9 @@ void slango_adam(uint3 id : SV_DispatchThreadID)
 }
 ```
 
-For the step `k`, which counts from 1, the host computes `correct1 = 1 / (1 - beta1^k)` and `correct2 = 1 / (1 - beta2^k)` in `f64` and rounds them to `f32`. `row` and the dispatch grid are those of Section 9.12, so a parameter can have more elements than one axis of a dispatch covers.
+For the step `k`, which counts from 1, the host computes `correct1 = 1 / (1 - beta1^k)` and `correct2 = 1 / (1 - beta2^k)` in `f64` and rounds them to `f32`. The count of steps is a `u32` that stays at `u32::MAX` once it reaches it. Both corrections are 1 by then for every allowed `beta1` and `beta2`.
+
+`row` and the dispatch grid are those of Section 9.12, so a parameter can have more elements than one axis of a dispatch covers.
 
 The kernel follows from facts of the backends: all plain values sit in one constant buffer because of RKB-2 of `docs/design/slang-rhi.md`, the name is not `main` because of RKB-15 of that design, and the early `return` is outside a loop. It has no derivative, so the backend `wgpu` takes the direct route (SLO-65).
 
@@ -2965,9 +3008,17 @@ SLO-82. `Call::gradient(path, tensor)` MUST bind the storage of the gradient of 
 - The tensor has no gradient or belongs to another device.
 - The gradient is not contiguous or has an offset other than 0.
 
+As every setter does, `gradient` returns no error itself. The call holds the reason for a refusal until the dispatch (Section 9.1).
+
 A kernel that accumulates a gradient by hand needs the compare-exchange loop on `uint`, because no atomic addition of `float` works everywhere (Section 3.14), while the gradient of a tensor is a buffer of `f32` that Adam reads as `float`. Without the setter, the program would accumulate into a buffer of `u32` of its own and copy it in each step, as the probe of Section 3.15 did.
 
-The setter takes the tensor and not its gradient, so that a program cannot pass the weights by mistake. The kernel indexes the buffer from 0, so a view with an offset is refused instead of misread. The binding counts as read-write for SLO-44. The weights themselves bind with `bind(path, tensor.buffer())` to a `StructuredBuffer<float>`, which needs nothing new.
+The loop reads the old value in each round with `InterlockedAdd(x, 0, old)`, as the shader of Section 13.12 and the example of `Call::gradient` do. A loop that keeps `seen` as the `old` of its next round saves that operation, but on the backend `wgpu` it fails to load on D3D12 and panics on Metal (NKB-4 in Section 3.5). The documentation of the setter states this. NKB-5, which was read in the source of naga and not observed, concerns both forms on Metal.
+
+Slang refuses `InterlockedCompareExchange` for host-callable code. A shader that also runs on the CPU device therefore chooses a plain addition there, through `__target_switch` with `case cpp`, as the shader of Section 13.12 does. The threads of that device run one after the other, so the addition loses nothing.
+
+The setter takes the tensor and not its gradient, so that a program cannot pass the weights by mistake. The weights themselves bind with `bind(path, tensor.buffer())` to a `StructuredBuffer<float>`, which needs nothing new. The binding of the gradient counts as read-write for SLO-44.
+
+The kernel indexes the buffer from 0, so a gradient with an offset is refused instead of misread. A contiguous gradient at the offset 0 can be the first part of a longer buffer. The shader then sees the whole buffer, and nothing keeps it within the gradient.
 
 `FunctionCall` does not get the setter. `backward` accumulates the gradients of its arguments itself.
 
@@ -3061,13 +3112,13 @@ The mappings from the kinds `Compile`, `Unsupported`, and `NoDevice` of `slang-r
 - An error of the kind `Unsupported` of `slang-rhi`, which the table maps to it on the backend `rhi`, such as a device or graphics API that does not support an operation. No test produces one.
 - M12 to M14 add pipeline kinds on the backend `rhi` only and report them with this kind on the backend `wgpu` (Section 15.13 of the architecture design). The typed bindings of M18 do not exist on the backend `wgpu`, so they report nothing there (SLM-30 of `docs/design/slango-macros.md`).
 
-The documentation of `ErrorKind::Unsupported` and the bullet of the kind in the section "Changes from 0.1.0-alpha.1" of the crate-level documentation state both cases. They give the first with the example of a Direct3D 12 device below shader model 6.0 and advise another adapter or avoiding what the call asked for. For the second, ray tracing, they state that every call of Section 6.6 returns the kind on the backend `wgpu`, and on the backend `rhi` on a device without the feature that the call needs, which `Device::ray_tracing_support` reports beforehand.
+The documentation of `ErrorKind::Unsupported` states both cases, and the crate-level documentation states in which release each began (Section 4.7). The documentation of the kind gives the first with the example of a Direct3D 12 device below shader model 6.0 and advises another adapter or avoiding what the call asked for. For the second, ray tracing, it states that every call of Section 6.6 returns the kind on the backend `wgpu`, and on the backend `rhi` on a device without the feature that the call needs, which `Device::ray_tracing_support` reports beforehand.
 
 Ray tracing adds no other kind. A check of the arguments of a structure, an instance, a builder, or a dispatch of rays gives `InvalidArgument`, a rejected ray tracing entry point and a parameter of an acceleration structure in a render pipeline give `UnsupportedParameter`, a failure to create a ray tracing pipeline gives `Compile` by the table of SLO-42, and every other failure of `slang-rhi` gives `Backend`.
 
 Functions, tensors, and gradients add no kind either. Sections 7.10, 8.5, and 9.11 to 9.13 give each refusal its kind, and a generated kernel fails as a kernel of the user does at load: `Compile` when Slang refuses it, `UnsupportedShader` when naga or wgpu does, `MissingFeature` for a device feature that the user's function needs, `Unsupported` for an acceleration structure (Section 9.12), and `Backend` otherwise. The message names the user's function and never a name of the generated code, and the source error keeps the text of Slang or of the backend.
 
-M17 adds no kind. A check of the arguments of `Adam`, of a `CooperativeMatrix`, or of the setters of Section 9.15 gives `InvalidArgument`, a feature that the backend or the device lacks gives `Unsupported`, a render pipeline, or a ray tracing pipeline on the backend `rhi`, that uses cooperative vectors or a pointer parameter, or that declares a pointer parameter on D3D12, gives `UnsupportedParameter`, one that uses cooperative vectors on D3D12 gives `Compile`, a kernel that Slang refuses, such as the backward pass of `slang.neural` on the CPU, gives `Compile`, and every other failure of `slang-rhi` gives `Backend`. A failure of the kernel of Adam names `Adam::new` or `Adam::step`.
+M17 adds no kind. A check of the arguments of `Adam`, of a `CooperativeMatrix`, or of the setters of Section 9.15 gives `InvalidArgument`, a feature that the backend or the device lacks gives `Unsupported`, a render pipeline, or a ray tracing pipeline on the backend `rhi`, that uses cooperative vectors or a pointer parameter, or that declares a pointer parameter on D3D12, gives `UnsupportedParameter`, one that uses cooperative vectors on D3D12 gives `Compile`, a kernel that Slang refuses, such as the backward pass of `slang.neural` on the CPU, gives `Compile`, and every other failure of `slang-rhi` gives `Backend`. The text of a failure of the kernel of Adam begins with "cannot create an optimizer" or "cannot step an optimizer".
 
 `slango` returns no warning of Slang on success, on either backend, so the backend `rhi` needs none from `slang-rhi` (RHQ-4 of `docs/design/slang-rhi.md`, which Section 6.5 of that design answers).
 
@@ -3131,11 +3182,11 @@ It exits with a failure status on a mismatch or an error, and on an error it pri
 cargo run -p slang-rust-examples --bin compute-kernel -- examples/shaders/saxpy.slang
 ```
 
-Its `gpu` tests sit in the integration-test binary `examples/tests/examples/`, so they run on any adapter, on lavapipe in CI (ARCH-21). One compares standard output with an `insta` snapshot, and the others check that a compile error and a missing file fail with the error on standard error. The error tests need an adapter too, because the example creates the device before it loads the file.
+Its `gpu` tests sit in the integration-test binary `examples/tests/examples/`, so they run on any adapter, on lavapipe in CI (ARCH-21). One runs the program on `saxpy.slang` and compares its whole standard output, of the kernel and of the function call below, with one `insta` snapshot, which is the same on both backends. The others check that a compile error and a missing file fail with the error on standard error. The error tests need an adapter too, because the example creates the device before it loads the file.
 
 The tests in `ffi/compute_kernel.rs` check `--help` and a wrong number of arguments, which fail before the example creates the device, so they need no adapter.
 
-From M16, the example also calls a plain function after its kernel, with broadcasting and then for its gradients. The function sits in a file of its own, `examples/shaders/energy.slang`, which the program embeds with `include_str!` and loads with `Device::load_module_from_source`, so the command above does not change:
+After its kernel, the example calls a plain function with broadcasting, and then computes the gradients of the call. The function sits in a file of its own, `examples/shaders/energy.slang`, which the program embeds with `include_str!` and loads with `Device::load_module_from_source`, so the command above does not change:
 
 ```slang
 [Differentiable]
@@ -3147,7 +3198,7 @@ float energy(float3 v, float weight)
 
 The function cannot sit in `saxpy.slang`, because the global `uniform` values of that file would fail beside the constant buffer of a generated kernel on D3D12 (RKB-2 of `docs/design/slang-rhi.md`).
 
-This table gives the values, all exact in `f32`, which the example prints and compares exactly. The cotangent is a tensor of rank 0 that holds 1, which stretches over the call. The `insta` snapshot of standard output covers them on both backends.
+This table gives the values, all exact in `f32`, which the example prints and compares exactly. The cotangent is a tensor of rank 0 that holds 1, which stretches over the call.
 
 | Tensor | Shape | Values |
 | --- | --- | --- |
@@ -3487,7 +3538,7 @@ The `ffi` tests of the module `function::generate` compile the generated text, o
 
 The tests for PTX, host-callable code, and DXIL print a line and return when Slang finds no downstream compiler for the target. In a build with `vendored`, the test for host-callable code does not skip, because that build needs a C++ compiler anyway.
 
-No test covers NKB-1, NKB-2, NKB-3, KB-9, or a loop that passes its `[MaxIters]` bound. The first four are defects of other projects, and the fifth is behaviour of Slang (Hard Rule 14 of `AGENTS.md`).
+No test covers NKB-1 to NKB-5, KB-9, or a loop that passes its `[MaxIters]` bound. The last is behaviour of Slang, and the others are defects of other projects (Hard Rule 14 of `AGENTS.md`).
 
 The integration tests of `compute-kernel` run on every backend that Sections 13.3 and 13.7 name for it.
 
@@ -3495,20 +3546,25 @@ The integration tests of `compute-kernel` run on every backend that Sections 13.
 
 SLO-88. The examples package MUST hold example 9 as the binary `fit-function`, which fits a small network to sin(3x) with `Adam` and fails when the loss does not fall far enough. It MUST offer the mode `plain`, which runs on both backends, and the mode `cooperative`, which multiplies with cooperative vectors where the device offers their training. Its `gpu` tests MUST run both modes and check the loss.
 
-The program takes one option, `--mode`, which is `plain` by default, and prints a usage text for a wrong argument as the other examples do. In the mode `cooperative` on a device without the feature, it fails with the error of `CooperativeMatrix::zeroed`. The binary is `examples/src/bin/fit-function/main.rs`. It builds with either backend feature and needs no window.
+The program takes one option besides `--help`, `--mode`, which is `plain` by default. For a wrong argument, it prints an error and exits with a failure. The fourth code step of M17 adds the mode `cooperative` with its shader and its test (Section 15.20 of the architecture design). In the mode `cooperative` on a device without the feature, the program fails with the error of `CooperativeMatrix::zeroed`.
 
-The network has the sizes 1, 16, 16, and 1 with `tanh` between its layers, which makes 321 parameters. The batch is the 256 points `x = i / 128 - 1`, the rate of Adam is 0.01, and the run takes 500 steps. The initial parameters come from a generator of the program with a fixed seed, so two runs start alike.
+The binary is `examples/src/bin/fit-function/main.rs`. It embeds its shader with `include_str!`, builds with either backend feature, runs on the default device, and needs no window. Its module `checks.rs` reads the arguments and checks the last losses, so tests without a device cover both.
 
-The program prints the mean loss every 100 steps, and exits with a failure when the lowest of the mean losses of the last 10 steps is above 0.001. The lowest of ten hides a spike of Adam in the last step.
+The network has the sizes 1, 16, 16, and 1 with `tanh` after each hidden layer, which makes 321 parameters. The batch is the 256 points `x = i / 128 - 1`, the rate of Adam is 0.01, and the run takes 500 steps.
 
-No run of the probes ended above the bound, although the final losses vary with the seed and with the order of the additions (Section 3.15).
+Each initial weight and bias is uniform within `1 / sqrt(inputs)` of 0, where `inputs` is the count of inputs of its layer. With this start, every tested seed ended below the bound, and with each tested variant of the Glorot initialization some did not (Section 3.15). The numbers come from a generator of the program with the seed 1, so two runs start alike.
 
-A layer is a function of plain Slang with a derivative written by hand. It reads its weights from a global buffer and adds its gradients to another, which a function under `bwd_diff` can do without any support of `slango` beyond the setter of SLO-82. In the probes, this form loaded about 3 to 24 times faster than a derivative that Slang generates for a structure of all parameters, on a machine that carried other work, so the ratio is rough. naga accepts this form (Section 3.15). `slango` therefore has no library of layers.
+The program prints the mean loss of the first step and of every 100th step, and then the lowest of the mean losses of the last 10 steps. It exits with a failure when that lowest loss is above 0.001 or when one of the ten is not a number. The lowest of ten hides a spike of Adam in the last step.
+
+The last digits of the losses vary from run to run, because the order of the additions to a gradient does (Section 3.15). The program reads the losses back only in the steps that it prints or checks.
+
+A layer is a function of plain Slang with a derivative written by hand. It reads its weights from a global buffer and adds its gradients to another, which a function under `bwd_diff` can do without any support of `slango` beyond the setter of SLO-82. In the probes, this form loaded about 3 to 24 times faster than a derivative that Slang generates for a structure of all parameters, on a machine that carried other work, so the ratio is rough. naga accepts this form on Vulkan (Section 3.15), and the loop of `accumulate` below carries no result of an atomic operation into its next round, because of NKB-4 (Section 9.15). `slango` therefore has no library of layers.
 
 The shader `examples/shaders/fit-function.slang` holds the mode `plain`:
 
 ```slang
 static const int H = 16;
+
 struct Vec<int N> : IDifferentiable { float v[N]; }
 struct Batch { uint count; };
 
@@ -3527,13 +3583,12 @@ void accumulate(int i, float value)
         gradients[i] = asuint(asfloat(gradients[i]) + value);
         return;
     default:
-        uint old = gradients[i];
         for (;;)
         {
-            uint seen;
+            uint old, seen;
+            InterlockedAdd(gradients[i], 0, old);
             InterlockedCompareExchange(gradients[i], old, asuint(asfloat(old) + value), seen);
             if (seen == old) break;
-            old = seen;
         }
     }
 }
@@ -3658,7 +3713,9 @@ The program sets the scale to 1, because the flow needs no other (Section 3.15),
 
 One cooperative layer shows the whole flow, and the first and the last layer are vectors, for which a matrix product gains nothing.
 
-The `ffi` tests check the usage text and the refusal of a wrong mode. The module `gpu/fit_function.rs` runs the built program in both modes, and the test of the mode `cooperative` takes its device through the helper of SLO-89.
+The test binary of the examples compiles `checks.rs` and tests the reading of the mode and the check of the losses at the bound, above it, and with a loss that is not a number. The `ffi` tests check the usage text and the refusal of a wrong mode and of an unknown argument.
+
+The module `gpu/fit_function.rs` runs the built program in both modes. Its test of the mode `plain` checks that the program succeeds and prints every loss, that the first loss is above 0.1, and that the lowest of the last ten is at most 0.001. The test of the mode `cooperative` takes its device through the helper of SLO-89.
 
 ### 13.13. Tests of Training and of `slang.neural`
 
@@ -3666,14 +3723,19 @@ SLO-89. Every `gpu` test of cooperative vectors of `slango` and of the examples 
 
 The line of a skip is "slango cooperative vector test skipped: {test} needs {part}, which {adapter} lacks". No adapter of CI offers the feature, so these tests run in the development container only, on the NVIDIA RTX 4070 (TOOL-62 of `docs/design/tooling.md`).
 
-The tests of Adam are helpers that each backend and device type calls with its device, as those of SLO-77 are. They cover these cases:
+The tests of Adam and of `Call::gradient` sit in the module `gpu/adam.rs`. These cases are helpers that each backend and device type calls with its device, as those of SLO-77 are, so they also run on the CPU and CUDA devices:
 
-- Three steps on two parameters, compared with the same rule computed on the host, with a change of the rate before the third, and the gradients read as 0 after each step.
-- A parameter that is a contiguous view with an offset, after which the elements outside the view are unchanged.
-- A parameter with more elements than one row of the dispatch grid holds, which a unit test of the grid covers where the limit of the device is too large to reach.
+- Four steps on three parameters, compared with the same rule computed on the host, with a change of the rate before the third, and the gradients read as 0 after each step. One parameter is a contiguous view with an offset, after which the elements outside the view and their gradients are unchanged.
+- `Call::gradient` with a kernel that accumulates by hand from every thread of its groups, through a global parameter and one of the entry point, and a step that reads the sums.
 - A loop of `backward` and `step` on a function of Section 7.10, which reaches a known minimum.
-- `Call::gradient` with a kernel that accumulates by hand from every thread of a group.
-- Each refusal of Sections 9.14 and 9.15.
+
+These cases run on the device of the build only:
+
+- The first two steps, compared with values computed by hand, which differ without the correction of the bias.
+- A parameter of 64 * 65535 + 65 elements, which needs a second row of the dispatch grid on the devices that Section 13.11 names for a call of that size.
+- Each refusal of checks 2 to 4 of Section 9.14, one of check 1, and a refused `set_rate`, which leaves the rate unchanged. The unit tests of the grid cover the bounds of check 5 on elements and thread groups.
+- On the backend `wgpu`, a step on a destroyed device, which fails with `Backend`, names the tensor, and is not counted.
+- Each refusal of Section 9.15 for `Call::gradient`, and a gradient that is the first part of a longer buffer, which gets the sums while the rest of the buffer stays 0.
 
 The tests of cooperative vectors cover these cases:
 
@@ -3697,7 +3759,7 @@ On D3D12, they also check these cases, each with a global pointer that no entry 
 
 The tests of the feature `neural` load a module that imports `slang.neural`, run a network of two layers, and compare its gradients with central differences on Vulkan and CUDA. On the CPU they run the forward pass only, because its backward pass meets KB-11 of `docs/design/slang-compiler.md`, for which no test is written (Hard Rule 14 of `AGENTS.md`). On D3D12, they check the refusal of `Device::new`.
 
-Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, and the corrections of the moments.
+Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, the corrections of the moments, the bound of a storage buffer for each buffer of a step, and the thread group size of the kernel of Adam against that of the grid. Those of `call` cover the binding of a gradient, its refusal for a read-only buffer of `uint` and for read-write buffers of `float` and of `uint2`, and SLO-44 for it.
 
 ## 14. Assumptions to Confirm
 
@@ -3712,7 +3774,7 @@ An identifier is never reused.
 | SOA-14 | On a device of the backend `rhi` without `RayQuery`, the load of a kernel that uses a ray query reaches the check of Section 6.6 and fails with `ErrorKind::Unsupported`, unless Slang refuses its code first for a missing capability of the device session, which gives `ErrorKind::Compile`. Which of the two a device without the feature gives is not known, because both adapters of the development container and the adapters of CI offer it | Section 6.6 | A device without `RayQuery`, if one becomes available. The documentation of the load names both kinds until then |
 | SOA-16 | A box of a `Blas` with a coordinate that is not a number is valid use of Vulkan and of D3D12. A reviewer recalls that Vulkan treats a box whose `minX` is not a number as an inactive primitive, and no specification text was read for it. The check of SLO-48 therefore lets such a box pass and refuses only a `min` above its `max` | SLO-48 | A reading of the Vulkan specification and of the D3D12 ray tracing specification on inactive primitives, by the change that first needs it. A rule that such a box breaks valid use makes SLO-48 refuse it |
 | SOA-24 | naga accepts, through the GLSL route, the derivative kernels that a user writes beyond the cases of Section 3.14 | Section 6.8 | Not confirmable in general. A rejected kernel gives `UnsupportedShader` with the text of naga |
-| SOA-31 | The kernel of Adam, the setter `gradient`, and the layers of example 9 run on WARP through D3D12, on WARP through wgpu, and on hosted Metal. The probes ran on Linux only | Sections 9.14, 9.15, and 13.12 | The tests of Sections 13.12 and 13.13 in CI, by the first two code steps of M17 |
+| SOA-31 | The kernel of Adam, the setter `gradient`, and the layers of example 9 run on WARP through D3D12, on WARP through wgpu, and on hosted Metal. The probes and the example ran on Linux only, where naga writes HLSL and MSL for both kernels and DXC compiles the HLSL (Section 3.15) | Sections 9.14, 9.15, and 13.12 | The tests of Sections 13.12 and 13.13 in CI, by the first two code steps of M17 |
 | SOA-33 | The load order of SLO-86, the embedded text first and the user's module second in one session, works through `slang-rhi` on Windows as on Linux, with a clone whose files keep LF line endings | SLO-85 and SLO-86 | The build with the feature `neural` in the CI job `vendored` on Windows, by the fifth code step of M17. D3D12 refuses the option, so only the CPU device shows it there |
 
 SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-19, SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, SOA-26, SOA-27, SOA-28, SOA-29, SOA-30, and SOA-32 are retired. Section 3.15 confirms SOA-28, SOA-29, SOA-30, and SOA-32. Section 3.14 confirms SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, and SOA-26. It corrects SOA-27, because the kind of a parent alone does not tell a member of an `extension` from a function of an included file, and Section 7.10 states the rule. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure, and a run on CUDA refuted SOA-19 (Section 3.13). Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
@@ -3855,7 +3917,9 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A gradient is wrong although every call succeeds | Not reported. Slang ends a loop silently at its `[MaxIters]` bound, and KB-9 of `docs/design/slang-compiler.md` drops part of a derivative | Raise the bound, and replace a `return` inside a `while` by a flag |
 | A kernel with `continue` in a `for` never finishes on the backend `wgpu` | Not reported. The next read of a buffer blocks (NKB-1 in Section 3.5) | Put the rest of the loop body under the opposite condition |
 | A kernel reads wrong values from an array in a constant buffer, or from the fields after it, on the backend `wgpu` on macOS | Not reported (NKB-3 in Section 3.5) | Make the elements four-component vectors, or move the array to a structured buffer |
-| `Adam::new` gets a tensor without a gradient, one that is not contiguous, or two that share elements | `InvalidArgument`, naming the position in the list (Section 9.14) | Attach a gradient, or train the whole tensor instead of its views |
+| A kernel with a loop that carries the result of an atomic operation into its next round, on the backend `wgpu` on D3D12 or on Metal | `UnsupportedShader` from the load on D3D12, with the text of DXC, and a panic of naga on Metal (NKB-4 in Section 3.5) | Read the old value again in each round with `InterlockedAdd(x, 0, old)` (Section 9.15) |
+| A gradient could lack an addition on the backend `wgpu` on macOS, which was read in the source of naga and not observed (NKB-5 in Section 3.5) | Not reported | None is known on that backend |
+| `Adam::new` gets a tensor without a gradient, one that is not contiguous, or two that share elements | `InvalidArgument`, naming the tensor as `parameters[i]` (Section 9.14) | Attach a gradient, or train the whole tensor instead of its views |
 | A cooperative matrix, or a kernel that uses one, on the backend `wgpu` or on a device without the feature | `Unsupported` from `CooperativeMatrix::zeroed` and `Module::kernel`, or `Compile` from the load when Slang refuses the code first (Section 6.9) | Ask `Device::cooperative_vector_support` first, and use a plain layer without it |
 | A kernel multiplies with types that the device does not list, such as a matrix of `float` | `Unsupported` from `Module::kernel` (SLO-83) | Use `half` for the matrix and the vectors |
 | A render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses cooperative vectors | `UnsupportedParameter` when the pipeline is created, or `Compile` on D3D12 (Section 6.9) | Compute the product in a kernel and pass the result in a buffer |
@@ -3885,7 +3949,7 @@ Each `Adam::new` loads one small module, which on the backend `wgpu` includes a 
 
 ### 17.6. Migration to Version 0.2
 
-This section is non-normative. It lists the changes of M10 that break a program written for version 0.1, so that the crate documentation and the notes of the release that M11 publishes can state them. The version number that carries them is chosen by the release procedure of M11 (TOOL-37 of `docs/design/tooling.md`).
+This section is non-normative. The table lists the changes of M10 that break a program written for version 0.1, which the release `0.2.0-alpha.1` carries. The paragraphs after the table state what M14 to M17 add or change after that release. The release procedure chooses the version that carries them (TOOL-37 of `docs/design/tooling.md`). Section 4.7 names the section of the crate documentation that states each part.
 
 | Change | What a program does |
 | --- | --- |
@@ -3900,9 +3964,15 @@ This section is non-normative. It lists the changes of M10 that break a program 
 
 A program that only uses `slango` on one thread with its default features needs no change of its code.
 
-The ray tracing of M14 adds public items and breaks no program of version 0.2 (SLO-47). One behaviour changes for a module with a kernel that uses a `RaytracingAccelerationStructure`, whose load failed with `ErrorKind::UnsupportedParameter` in version 0.2. On the backend `wgpu`, and on the backend `rhi` on a device without ray queries, the load succeeds and `Module::kernel` returns `ErrorKind::Unsupported` for that kernel, and on such a device of the backend `rhi` the load can fail with `ErrorKind::Compile` first (SOA-14, Section 6.6).
+The ray tracing of M14 adds public items and changes no signature of the release `0.2.0-alpha.1` (SLO-47). The load of a module with a kernel and a global buffer of the shader record now fails with `ErrorKind::UnsupportedParameter`, where such a module could load in the release. A module with a kernel that uses a `RaytracingAccelerationStructure` failed to load with that kind in the release. On the backend `wgpu`, and on the backend `rhi` on a device without ray queries, the load succeeds and `Module::kernel` returns `ErrorKind::Unsupported` for that kernel, and on such a device of the backend `rhi` the load can fail with `ErrorKind::Compile` first (SOA-14, Section 6.6).
 
-A program that matched `UnsupportedParameter` for such a kernel matches `Unsupported`, and `Compile` on the backend `rhi`. The crate documentation states this beside the section "Changes from 0.1.0-alpha.1", and the release procedure decides the version that carries the additions (TOOL-37 of `docs/design/tooling.md`).
+A program that matched `UnsupportedParameter` for such a kernel matches `Unsupported`, and `Compile` on the backend `rhi`. M14 also changed the texts of two errors of a dispatch on the backend `rhi`, the rejection by slang-rhi and the missing parameter.
+
+M15 adds the features `cuda`, `optix`, and `cpu` with `DeviceType` and `DeviceOptions::device_type`. A program that enables none of them needs no change (SLO-58 and SLO-59).
+
+M16 adds calls of plain functions, tensors, and gradients (Section 5.7), which need no change of a program. One behaviour changes on the backend `wgpu`: `Device::new` requests the adapter's limits on the size of a buffer, on the size of a storage buffer, and on the number of storage buffers of one kernel, where the device had the defaults of wgpu (SLO-18). A program can then create buffers that failed with `InvalidArgument` before. On the backend `wgpu`, `Module::function` returns `Unsupported` for a module that `shader!` compiled (SLO-66).
+
+The recorded Slang moved to `2026.23.1` after the release, so a build with `vendored` or `rhi` compiles a newer Slang, and a build with `rhi` on Linux no longer needs the Xlib headers.
 
 M17 adds public items only. A module whose kernel uses a `ByteAddressBuffer` or a pointer failed to load with `UnsupportedParameter` before. It now loads where the device runs such a kernel, and elsewhere `Module::kernel` returns `Unsupported` for it.
 
