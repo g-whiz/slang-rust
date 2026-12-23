@@ -78,10 +78,16 @@
 //! lint `clippy::partial_pub_fields` therefore puts an `#[expect]` of that
 //! lint, with a reason, on the module that calls the macro.
 //!
-//! In a file whose kernels all have a parameter of an acceleration structure,
-//! each kernel is a method, so `Shader` has no public field. When such a file
+//! In a file with no kernel, or whose kernels all have a parameter of an
+//! acceleration structure, `Shader` has no public field. When such a file
 //! also has no structured buffer of a structure, leave the `#[expect]` out,
 //! because the compiler reports it as unfulfilled.
+//!
+//! The generated structs and the enumerations of ray tracing entry points are
+//! exhaustive, so a crate that enables `clippy::exhaustive_structs` or
+//! `clippy::exhaustive_enums` gets these lints where the module that calls
+//! the macro is public. A new entry point then adds a variant to a public
+//! enumeration, which can break a crate that matches on it.
 //!
 //! A generated `new` with more than seven arguments carries an `#[expect]`
 //! of `clippy::too_many_arguments`. A crate that raises the Clippy setting
@@ -126,10 +132,15 @@
 //!   that file does not exist. A module that `import` names is embedded and
 //!   has no such limit.
 //! - The method, the kernel struct, and the arguments struct of a kernel that
-//!   uses an acceleration structure exist only with the feature `rhi` of
-//!   `slango`. With the feature `wgpu`, a program that names one of them
-//!   fails to compile with an error such as `E0432` or `E0599`, whose text
-//!   does not name the feature.
+//!   uses an acceleration structure, and every item for ray tracing
+//!   pipelines, exist only with the feature `rhi` of `slango`. With the
+//!   feature `wgpu`, a program that names one of them fails to compile with an
+//!   error such as `E0432` or `E0599`, whose text does not name the feature.
+//! - The size of a ray payload or of hit attributes and the depth of
+//!   recursion that a `RayTracingDesc` states are not checked against the
+//!   Slang file, and the order of its hit groups is not checked against the
+//!   offsets of the instances. A size or a depth that is too small, or another
+//!   order, can give a wrong image with no error.
 //! - On a CUDA device, a structure in a structured buffer can have another
 //!   layout than its generated struct, because the device aligns some vectors
 //!   more strictly. A buffer of such a struct then fails to bind with the
@@ -254,6 +265,15 @@
 //! - The file has a global parameter of a type that `slango` does not
 //!   support, even when no ray tracing entry point uses it.
 //!
+//! Such a file can also fail in the macro itself, because the macro now
+//! generates the items for its ray tracing pipelines:
+//!
+//! - A global parameter has a type for which the macro has no Rust type, such
+//!   as a structured buffer of `float3`, even when no kernel uses it.
+//! - A kernel or a structure has the Rust name of one of these items, such as
+//!   a kernel `miss` beside a miss entry point, which both give `Miss`, or two
+//!   entry points of one stage give one Rust name. Rename one of the two.
+//!
 //! A file that the published release accepted still loads with
 //! [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module),
 //! except a file with a kernel and a global buffer of the shader record.
@@ -267,7 +287,7 @@ use syn::LitStr;
 const EXPECTED: &str = "shader! takes one string literal, the path of a Slang file";
 
 /// Compiles the Slang file at a path and generates typed bindings to its
-/// compute kernels where the macro is called.
+/// compute kernels and ray tracing pipelines where the macro is called.
 ///
 /// Call the macro once in a module of its own, with one string literal, the
 /// path of the `.slang` file, relative to the directory of the Rust file
@@ -314,10 +334,31 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///   use has no field. A structure among the values or the elements of a
 ///   structured buffer has the generated struct of that structure as its
 ///   type.
-/// - For each Slang structure that a kernel takes, a struct of the same name
-///   with one public field for each field of the structure and a `const fn
-///   new` that takes them all. Each structure is generated once, however
-///   many kernels take it.
+/// - For a file with a ray generation entry point, a function marked
+///   `[shader("raygeneration")]` that starts the tracing of rays, the items for
+///   its ray tracing pipelines, which exist only with the feature `rhi` of
+///   `slango`:
+///   - An enumeration for each stage that the file has an entry point of,
+///     which are `RayGeneration`, `Miss`, `ClosestHit`, `AnyHit`,
+///     `Intersection`, and `Callable`. It has one variant for each entry point,
+///     such as `Miss::MissSky` for `missSky`, and `name` returns the Slang
+///     name.
+///   - `HitGroup`, which names the entry points that run where a ray hits a
+///     geometry, when the file has one that a hit group can name.
+///   - `RayTracingDesc`, the entry points, hit groups, and limits of a
+///     pipeline, which `Shader::ray_tracing_pipeline` takes. `HitGroup` and
+///     `RayTracingDesc` have a field for a stage only when the file has an
+///     entry point of the stage, and no field has a default.
+///   - `RayTracingPipeline`, whose method `trace` traces rays from a ray
+///     generation entry point, and whose method `pipeline` returns the
+///     [`slango::RayTracingPipeline`](../slango/struct.RayTracingPipeline.html).
+///   - `RayTracingArgs`, the arguments of a trace, with one public field for
+///     each global parameter of the file, by the rules of the arguments of a
+///     kernel. A parameter that no entry point uses has a field too.
+/// - For each Slang structure that a kernel or a trace takes, a struct of the
+///   same name with one public field for each field of the structure and a
+///   `const fn new` that takes them all. Each structure is generated once,
+///   however many kernels and traces take it.
 ///
 /// A structure that is the element of a structured buffer gets the layout
 /// that Slang gives it there, the size of the structure and the offset in
@@ -378,9 +419,10 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// as an `int3` where the struct holds a `float3`, fails even at the same
 /// offset.
 ///
-/// `Shader`, the kernel structs, and the arguments structs hold objects of
-/// `slango` that stay on the thread of their device, so none of them is
-/// [`Send`] or [`Sync`].
+/// `Shader`, the kernel structs, `RayTracingPipeline`, and the arguments
+/// structs that refer to a buffer or another resource hold objects of `slango`
+/// that stay on the thread of their device, so none of them is [`Send`] or
+/// [`Sync`].
 ///
 /// The crate builds again whenever the Slang file or a file that it imports
 /// changes.
@@ -392,8 +434,7 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// - A parameter for which the macro has no Rust type, such as a structured
 ///   buffer of `float3` or a 64-bit scalar.
 /// - A global buffer of the shader record, marked `[[vk::shader_record]]`, in
-///   a file with a kernel or a ray generation entry point, a function marked
-///   `[shader("raygeneration")]` that starts the tracing of rays.
+///   a file with a kernel or a ray generation entry point.
 /// - In a file with a ray generation entry point, a global push-constant
 ///   buffer, marked `[[vk::push_constant]]`, a global parameter of a type that
 ///   `slango` does not support, or a `uniform` parameter of a ray tracing
@@ -401,8 +442,9 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// - A field of a structure in a structured buffer that a Rust struct cannot
 ///   lay out as Slang does, such as a `bool`, a matrix, or a `float3[2]`.
 /// - Two Slang names that give the same Rust name, such as two different
-///   structures of one name, or a Slang name that gives no usable Rust name,
-///   such as `self`.
+///   structures of one name, a Slang name that gives the name of another
+///   generated item, such as a kernel `miss` beside a miss entry point, or a
+///   Slang name that gives no usable Rust name, such as `self`.
 ///
 /// # Examples
 ///

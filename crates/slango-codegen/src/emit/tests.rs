@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use slango::__private::{
     Access, ElementType, Interface, KernelInterface, LoadedModule, Parameter, ParameterKind,
-    Precompiled, RayTracingInterface, Scalar, Shape, ValueType,
+    Precompiled, RayTracingEntryPoint, RayTracingInterface, RayTracingStage, Scalar, Shape,
+    Structure, UniformStructure, ValueType,
 };
 
 use crate::{ErrorKind, generate_precompiled};
@@ -638,6 +639,307 @@ fn a_method_of_a_kernel_takes_part_in_the_search_for_conflicts() {
             (
                 ErrorKind::NameConflict,
                 format!("cannot name an item of the bindings: {detail}")
+            )
+        );
+    }
+}
+
+const STAGES: [(RayTracingStage, &str); 6] = [
+    (RayTracingStage::RayGeneration, "castRays"),
+    (RayTracingStage::Miss, "missBlack"),
+    (RayTracingStage::ClosestHit, "roomHit"),
+    (RayTracingStage::AnyHit, "rejectOne"),
+    (RayTracingStage::Intersection, "sphereIntersect"),
+    (RayTracingStage::Callable, "shade_surface"),
+];
+
+fn ray_tracing(
+    entry_points: &[(RayTracingStage, &str)],
+    parameters: Vec<Parameter>,
+    kernels: Vec<KernelInterface>,
+) -> Precompiled {
+    let mut precompiled = precompiled(kernels);
+    precompiled.interface.ray_tracing = RayTracingInterface {
+        entry_points: entry_points
+            .iter()
+            .map(|(stage, name)| RayTracingEntryPoint {
+                name: (*name).to_owned(),
+                stage: *stage,
+            })
+            .collect(),
+        parameters,
+        structures: Vec::new(),
+    };
+    precompiled
+}
+
+/// The text by which each ray tracing item starts, apart from the
+/// enumerations of the stages.
+const RAY_TRACING_ITEMS: [&str; 6] = [
+    "pub struct HitGroup<'a> {",
+    "pub struct RayTracingDesc<'a> {",
+    "pub struct RayTracingArgs",
+    "pub struct RayTracingPipeline {",
+    "impl RayTracingPipeline {",
+    "pub fn ray_tracing_pipeline(",
+];
+
+#[test]
+fn a_module_with_every_stage_gets_every_ray_tracing_item_on_the_backend_rhi_only() {
+    let text = format(&ray_tracing(
+        &STAGES,
+        vec![scene(true), results()],
+        vec![saxpy()],
+    ));
+    let (rhi, outside) = split_at_helpers(&text);
+    for line in RAY_TRACING_ITEMS.into_iter().chain([
+        "pub enum RayGeneration {\n        /// The entry point `castRays`.\n        CastRays,",
+        "pub enum Miss {",
+        "Self::MissBlack => \"missBlack\",",
+        "pub enum ClosestHit {",
+        "Self::RoomHit => \"roomHit\",",
+        "pub enum AnyHit {",
+        "Self::RejectOne => \"rejectOne\",",
+        "pub enum Intersection {",
+        "Self::SphereIntersect => \"sphereIntersect\",",
+        "pub enum Callable {",
+        "Self::ShadeSurface => \"shade_surface\",",
+        "pub closest_hit: ::core::option::Option<ClosestHit>,",
+        "pub any_hit: ::core::option::Option<AnyHit>,",
+        "pub intersection: ::core::option::Option<Intersection>,",
+        "hit_group = hit_group.with_closest_hit(entry.name());",
+        "hit_group = hit_group.with_any_hit(entry.name());",
+        "hit_group = hit_group.with_intersection(entry.name());",
+        "pub miss: &'a [Miss],",
+        "pub callable: &'a [Callable],",
+        "pub hit_groups: &'a [HitGroup<'a>],",
+        "builder = builder.miss(entry.name());",
+        "builder = builder.callable(entry.name());",
+        "args: &RayTracingArgs<'_>,",
+        "which a ray tracing entry point reads and writes.",
+        "through which a ray tracing entry point traces rays.",
+    ]) {
+        assert!(rhi.contains(line), "{line}\n{text}");
+        assert!(!outside.contains(line), "{line}\n{text}");
+    }
+    for name in ["RayGeneration", "Tlas", "HitGroup"] {
+        assert!(!outside.contains(name), "{name}\n{text}");
+    }
+    assert!(
+        outside
+            .contains("such as\n/// `ray_tracing_pipeline` and `RayTracingDesc`, exist only when"),
+        "{text}"
+    );
+    assert!(outside.contains("pub saxpy: Saxpy,"), "{text}");
+}
+
+#[test]
+fn a_stage_that_the_module_lacks_has_no_enumeration_no_field_and_no_loop() {
+    let text = format(&ray_tracing(
+        &[
+            (RayTracingStage::RayGeneration, "castRays"),
+            (RayTracingStage::ClosestHit, "roomHit"),
+        ],
+        Vec::new(),
+        Vec::new(),
+    ));
+    assert!(text.contains("pub closest_hit:"), "{text}");
+    for absent in [
+        "enum Miss",
+        "enum AnyHit",
+        "enum Intersection",
+        "enum Callable",
+        "pub any_hit:",
+        "pub intersection:",
+        "pub miss:",
+        "pub callable:",
+        "desc.miss",
+        "desc.callable",
+        "group.any_hit",
+        "group.intersection",
+    ] {
+        assert!(!text.contains(absent), "{absent}\n{text}");
+    }
+    assert!(text.contains("pub struct RayTracingArgs {}"), "{text}");
+    assert!(
+        text.contains("args: &RayTracingArgs,\n            size: [u32; 3],"),
+        "{text}"
+    );
+    assert!(text.contains("let RayTracingArgs {} = args;"), "{text}");
+}
+
+#[test]
+fn a_module_without_a_stage_of_a_hit_group_has_no_hit_groups() {
+    let text = format(&ray_tracing(
+        &[(RayTracingStage::RayGeneration, "castRays")],
+        Vec::new(),
+        Vec::new(),
+    ));
+    assert!(text.contains("pub struct RayTracingDesc<'a> {"), "{text}");
+    for absent in ["HitGroup", "hit_group"] {
+        assert!(!text.contains(absent), "{absent}\n{text}");
+    }
+}
+
+#[test]
+fn a_module_without_a_ray_generation_entry_point_gets_no_ray_tracing_item() {
+    let without = format(&ray_tracing(&STAGES[1..], Vec::new(), vec![saxpy()]));
+    assert_eq!(without, format(&precompiled(vec![saxpy()])));
+}
+
+#[test]
+fn a_structure_that_only_a_trace_takes_gets_its_struct_and_is_set_field_by_field() {
+    let mut precompiled = ray_tracing(
+        &STAGES[..1],
+        vec![parameter("fade.near", scalar(Scalar::Float32))],
+        Vec::new(),
+    );
+    precompiled.interface.ray_tracing.structures = vec![UniformStructure {
+        path: "fade".to_owned(),
+        name: "Fade".to_owned(),
+    }];
+    let text = format(&precompiled);
+    let (rhi, outside) = split_at_helpers(&text);
+    assert!(rhi.contains("pub fade: Fade,"), "{text}");
+    assert!(
+        rhi.contains(".set(\"fade.near\", args.fade.near)"),
+        "{text}"
+    );
+    assert!(
+        outside.contains("which a trace takes as a plain value."),
+        "{text}"
+    );
+    assert!(outside.contains("pub struct Fade {"), "{text}");
+}
+
+#[test]
+fn the_names_of_the_ray_tracing_items_take_part_in_the_search_for_conflicts() {
+    let with_kernel = |name: &str| ray_tracing(&STAGES, Vec::new(), vec![kernel(name, Vec::new())]);
+    let cases = [
+        (
+            with_kernel("miss"),
+            "the enumeration `Miss` of the miss entry points and the kernel `miss` both become the Rust name `Miss`",
+        ),
+        (
+            with_kernel("hitGroup"),
+            "the struct `HitGroup` of the ray tracing pipelines and the kernel `hitGroup` both become the Rust name `HitGroup`",
+        ),
+        (
+            with_kernel("rayTracing"),
+            "the struct `RayTracingArgs` of the ray tracing pipelines and the arguments of the kernel `rayTracing` both become the Rust name `RayTracingArgs`",
+        ),
+        (
+            with_kernel("rayTracingDesc"),
+            "the struct `RayTracingDesc` of the ray tracing pipelines and the kernel `rayTracingDesc` both become the Rust name `RayTracingDesc`",
+        ),
+        (
+            with_kernel("ray_tracing_pipeline"),
+            "the struct `RayTracingPipeline` of the ray tracing pipelines and the kernel `ray_tracing_pipeline` both become the Rust name `RayTracingPipeline`",
+        ),
+        (
+            ray_tracing(
+                &[
+                    (RayTracingStage::RayGeneration, "castRays"),
+                    (RayTracingStage::Miss, "missBlack"),
+                    (RayTracingStage::Miss, "miss_black"),
+                ],
+                Vec::new(),
+                Vec::new(),
+            ),
+            "the miss entry point `missBlack` and the miss entry point `miss_black` both become the Rust name `MissBlack`",
+        ),
+        (
+            ray_tracing(
+                &[(RayTracingStage::RayGeneration, "self")],
+                Vec::new(),
+                Vec::new(),
+            ),
+            "the ray generation entry point `self` becomes the Rust name `Self`, which is not a Rust identifier",
+        ),
+        (
+            ray_tracing(
+                &STAGES,
+                vec![
+                    parameter("cb.scale", scalar(Scalar::Float32)),
+                    parameter("cb_scale", scalar(Scalar::Float32)),
+                ],
+                Vec::new(),
+            ),
+            "the parameter `cb.scale` of the ray tracing entry points and the parameter `cb_scale` of the ray tracing entry points both become the Rust name `cb_scale`",
+        ),
+    ];
+    for (precompiled, detail) in cases {
+        assert_eq!(
+            error(&precompiled),
+            (
+                ErrorKind::NameConflict,
+                format!("cannot name an item of the bindings: {detail}")
+            )
+        );
+    }
+}
+
+#[test]
+fn a_kernel_may_take_the_name_of_an_item_that_the_module_does_not_get() {
+    let kernels = || vec![kernel("miss", Vec::new()), kernel("hitGroup", Vec::new())];
+    let text = format(&ray_tracing(&STAGES[..1], Vec::new(), kernels()));
+    assert!(text.contains("pub miss: Miss,"), "{text}");
+    let text = format(&precompiled(vec![kernel("rayGeneration", Vec::new())]));
+    assert!(
+        text.contains("pub ray_generation: RayGeneration,"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_structure_named_like_a_ray_tracing_item_conflicts() {
+    let mut precompiled = ray_tracing(&STAGES, Vec::new(), Vec::new());
+    precompiled.interface.ray_tracing.structures = vec![UniformStructure {
+        path: "group".to_owned(),
+        name: "HitGroup".to_owned(),
+    }];
+    assert_eq!(
+        error(&precompiled),
+        (
+            ErrorKind::NameConflict,
+            "cannot name an item of the bindings: the struct `HitGroup` of the ray tracing pipelines and the structure `HitGroup` both become the Rust name `HitGroup`".to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_unsupported_parameter_of_a_trace_names_the_ray_tracing_entry_points() {
+    let empty = Structure {
+        name: "Empty".to_owned(),
+        size: 0,
+        fields: Vec::new(),
+    };
+    let cases = [
+        (
+            buffer(Access::ReadOnly, Scalar::Float32, 3),
+            "it is a structured buffer of `float3`, which has no built-in element type in slango",
+        ),
+        (
+            ParameterKind::Buffer {
+                access: Access::ReadOnly,
+                element: ElementType::Structure(empty),
+                packed: None,
+            },
+            "it is a structured buffer of the structure `Empty`, whose size is 0 bytes",
+        ),
+    ];
+    for (kind, reason) in cases {
+        assert_eq!(
+            error(&ray_tracing(
+                &STAGES,
+                vec![parameter("data", kind)],
+                Vec::new()
+            )),
+            (
+                ErrorKind::Unsupported,
+                format!(
+                    "cannot generate the bindings: the parameter `data` of the ray tracing entry points is not supported, because {reason}"
+                )
             )
         );
     }

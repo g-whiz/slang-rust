@@ -4,15 +4,16 @@ use std::path::Path;
 
 use slango::__private::{
     Access, ElementType, Interface, KernelInterface, LoadedModule, Parameter, ParameterKind,
-    Precompiled, Scalar, UniformStructure, slang_type,
+    Precompiled, RayTracingStage, Scalar, UniformStructure, slang_type,
 };
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::names::{Scope, ident, snake_case, upper_camel_case};
-use types::{GENERATE, scalar_type, struct_type, unsupported, value_type};
+use types::{GENERATE, Inputs, Owner, scalar_type, struct_type, unsupported, value_type};
 
 #[cfg(test)]
 mod pretty;
+mod ray_tracing;
 mod structs;
 mod types;
 
@@ -26,7 +27,7 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         kernels,
         dependencies,
         modules,
-        ray_tracing: _,
+        ray_tracing,
     } = interface;
     let tracking = dependencies
         .iter()
@@ -36,14 +37,36 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         })
         .collect::<Result<Vec<_>>>()?;
     let embedded = embedded(encoded, modules)?;
-    let structures = structs::Structures::collect(kernels)?;
+    let ray_tracing = ray_tracing
+        .entry_points
+        .iter()
+        .any(|entry_point| entry_point.stage == RayTracingStage::RayGeneration)
+        .then_some(ray_tracing);
+    let inputs: Vec<Inputs<'_>> = kernels
+        .iter()
+        .map(Inputs::of_kernel)
+        .chain(ray_tracing.map(Inputs::of_ray_tracing))
+        .collect();
+    let structures = structs::Structures::collect(&inputs)?;
     let mut types = Scope::reserving(&["Shader"], "the struct `Shader`");
+    let mut shader_items = Scope::reserving(&SHADER_ITEMS, "an item of `Shader`");
+    let ray_tracing = ray_tracing
+        .map(|ray_tracing| ray_tracing::items(ray_tracing, &mut types, &mut shader_items))
+        .transpose()?;
+    let ray_tracing_doc = ray_tracing.as_ref().map(|_| {
+        quote! {
+            ///
+            /// The items for its ray tracing pipelines, such as
+            /// `ray_tracing_pipeline` and `RayTracingDesc`, exist only when
+            /// `slango` is built with its feature `rhi`.
+        }
+    });
     let Kernels {
         items,
         fields,
         lookups,
         methods,
-    } = Kernels::generate(kernels, &mut types)?;
+    } = Kernels::generate(kernels, &mut types, &mut shader_items)?;
     let structure_items = structures.items(&mut types)?;
 
     Ok(quote! {
@@ -55,6 +78,8 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
 
         #(#items)*
 
+        #ray_tracing
+
         /// The Slang module of the bindings, compiled when the crate was
         /// built, with a typed kernel for each of its compute entry points.
         ///
@@ -62,6 +87,7 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         /// the GPU at once. [`Shader::load`] creates the module on a device,
         /// and each kernel of the module runs with typed arguments.
         #(#methods)*
+        #ray_tracing_doc
         #[derive(Clone, Debug)]
         pub struct Shader {
             #(#fields)*
@@ -163,9 +189,12 @@ struct Kernels {
 
 impl Kernels {
     /// Generates the code of `kernels`, and takes the names of their types
-    /// in `types`.
-    fn generate(kernels: &[KernelInterface], types: &mut Scope) -> Result<Self> {
-        let mut shader_fields = Scope::reserving(&SHADER_ITEMS, "an item of `Shader`");
+    /// in `types` and those of their fields and methods in `shader_items`.
+    fn generate(
+        kernels: &[KernelInterface],
+        types: &mut Scope,
+        shader_items: &mut Scope,
+    ) -> Result<Self> {
         let mut items = Vec::with_capacity(kernels.len());
         let mut fields = Vec::with_capacity(kernels.len());
         let mut lookups = Vec::with_capacity(kernels.len());
@@ -178,7 +207,7 @@ impl Kernels {
                 format!("{name}Args"),
                 format!("the arguments of the kernel `{}`", kernel.name),
             )?;
-            let field = shader_fields.take(snake_case(&kernel.name), what)?;
+            let field = shader_items.take(snake_case(&kernel.name), what)?;
             let kernel_items = kernel_items(kernel, &type_name, &args_name)?;
             let slang_name = &kernel.name;
             match Reach::of(kernel) {
@@ -273,7 +302,7 @@ fn kernel_method(slang_name: &str, method: &Ident, type_name: &Ident) -> TokenSt
     }
 }
 
-/// A field of the arguments of a kernel.
+/// A field of the arguments of a kernel or of a trace.
 struct Argument {
     name: Ident,
     ty: TokenStream,
@@ -281,16 +310,54 @@ struct Argument {
     borrows: bool,
 }
 
-/// The fields of the arguments of a kernel, and the calls that give each
-/// parameter its value, in the order of the parameters. An acceleration
-/// structure that the kernel does not use has neither, because no device
-/// needs it set and a program with the backend wgpu cannot create one.
+/// The fields of the arguments of a kernel or of a trace, and the calls that
+/// give each parameter its value, in the order of the parameters. An
+/// acceleration structure that a kernel does not use has neither, because no
+/// device needs it set and a program with the backend wgpu cannot create one.
 struct Plan {
     arguments: Vec<Argument>,
     calls: Vec<TokenStream>,
 }
 
-/// A structure among the plain values of a kernel that no other structure
+impl Plan {
+    /// Returns the fields of the arguments struct with their documentation.
+    fn declarations(&self) -> TokenStream {
+        let fields = self.arguments.iter().map(|argument| {
+            let Argument { name, ty, doc, .. } = argument;
+            quote! {
+                #[doc = #doc]
+                pub #name: #ty,
+            }
+        });
+        quote!(#(#fields)*)
+    }
+
+    fn borrows(&self) -> bool {
+        self.arguments.iter().any(|argument| argument.borrows)
+    }
+
+    /// Returns the lifetime parameter of the arguments struct, which it has
+    /// only when it holds a reference.
+    fn lifetime(&self) -> Option<TokenStream> {
+        self.borrows().then(|| quote!(<'a>))
+    }
+
+    /// Returns the lifetime argument that a function names the arguments
+    /// struct with.
+    fn elided(&self) -> Option<TokenStream> {
+        self.borrows().then(|| quote!(<'_>))
+    }
+
+    /// Returns a statement that reads `args`, for an arguments struct named
+    /// `args_name` with no field that a call would read.
+    fn use_args(&self, args_name: &Ident) -> Option<TokenStream> {
+        self.arguments
+            .is_empty()
+            .then(|| quote!(let #args_name {} = args;))
+    }
+}
+
+/// A structure among the plain values of one owner that no other structure
 /// holds, with its field of the arguments once a parameter has reached it.
 struct Outermost<'a> {
     structure: &'a UniformStructure,
@@ -302,14 +369,14 @@ impl Outermost<'_> {
     /// the first parameter reaches the structure.
     fn field(
         &mut self,
-        kernel: &str,
+        owner: Owner<'_>,
         scope: &mut Scope,
         arguments: &mut Vec<Argument>,
     ) -> Result<Ident> {
         if let Some(field) = &self.field {
             return Ok(field.clone());
         }
-        let argument = structure_argument(kernel, self.structure, scope)?;
+        let argument = structure_argument(owner, self.structure, scope)?;
         let field = argument.name.clone();
         arguments.push(argument);
         self.field = Some(field.clone());
@@ -317,15 +384,14 @@ impl Outermost<'_> {
     }
 }
 
-/// Returns the fields of the arguments of a kernel and the calls that set
+/// Returns the fields of the arguments of one owner and the calls that set
 /// its parameters from them.
-fn plan_arguments(kernel: &KernelInterface) -> Result<Plan> {
-    let KernelInterface {
-        name,
+fn plan_arguments(inputs: Inputs<'_>) -> Result<Plan> {
+    let Inputs {
+        owner,
         parameters,
         structures,
-        ..
-    } = kernel;
+    } = inputs;
     let mut outermost: Vec<Outermost<'_>> = structures
         .iter()
         .filter(|structure| {
@@ -350,15 +416,15 @@ fn plan_arguments(kernel: &KernelInterface) -> Result<Plan> {
             .iter_mut()
             .find_map(|outer| inside(path, &outer.structure.path).map(|rest| (outer, rest)));
         if let Some((outer, rest)) = found {
-            let field = outer.field(name, &mut scope, &mut arguments)?;
-            let what = parameter_description(name, path);
+            let field = outer.field(owner, &mut scope, &mut arguments)?;
+            let what = parameter_description(owner, path);
             let access = rest
                 .split('.')
                 .map(|part| ident(&snake_case(part), &what))
                 .collect::<Result<Vec<_>>>()?;
             calls.push(quote!(.set(#path, args.#field #(.#access)*)));
         } else {
-            let argument = argument(name, parameter, &mut scope)?;
+            let argument = argument(owner, parameter, &mut scope)?;
             let field = &argument.name;
             let method = format_ident!("{}", call_method(&parameter.kind));
             calls.push(quote!(.#method(#path, args.#field)));
@@ -367,7 +433,7 @@ fn plan_arguments(kernel: &KernelInterface) -> Result<Plan> {
     }
     for outer in &outermost {
         if outer.field.is_none() {
-            arguments.push(structure_argument(name, outer.structure, &mut scope)?);
+            arguments.push(structure_argument(owner, outer.structure, &mut scope)?);
         }
     }
     Ok(Plan { arguments, calls })
@@ -385,7 +451,7 @@ fn kernel_items(
     type_name: &Ident,
     args_name: &Ident,
 ) -> Result<TokenStream> {
-    let Plan { arguments, calls } = plan_arguments(kernel)?;
+    let plan = plan_arguments(Inputs::of_kernel(kernel))?;
     let KernelInterface {
         name,
         thread_group_size,
@@ -401,22 +467,12 @@ fn kernel_items(
                 /// kernel does not use, which has no field.
             }
         });
-    let lifetime = arguments
-        .iter()
-        .any(|argument| argument.borrows)
-        .then(|| quote!(<'a>));
-    let elided = lifetime.as_ref().map(|_| quote!(<'_>));
-    let declarations = arguments.iter().map(|argument| {
-        let Argument { name, ty, doc, .. } = argument;
-        quote! {
-            #[doc = #doc]
-            pub #name: #ty,
-        }
-    });
+    let declarations = plan.declarations();
+    let lifetime = plan.lifetime();
+    let elided = plan.elided();
+    let use_args = plan.use_args(args_name);
+    let calls = plan.calls;
     let calls = quote!(#(#calls)*);
-    let use_args = arguments
-        .is_empty()
-        .then(|| quote!(let #args_name {} = args;));
     let [x, y, z] = thread_group_size.map(Literal::u32_unsuffixed);
     let args_doc = format!(" The arguments of the kernel `{name}`, one field for each parameter.");
     let kernel_doc =
@@ -432,7 +488,7 @@ fn kernel_items(
         #exception
         #[derive(Clone, Copy, Debug)]
         pub struct #args_name #lifetime {
-            #(#declarations)*
+            #declarations
         }
 
         #[doc = #kernel_doc]
@@ -487,7 +543,8 @@ fn kernel_items(
     })
 }
 
-fn argument(kernel: &str, parameter: &Parameter, scope: &mut Scope) -> Result<Argument> {
+fn argument(owner: Owner<'_>, parameter: &Parameter, scope: &mut Scope) -> Result<Argument> {
+    let reader = owner.reader();
     let Parameter { path, kind } = parameter;
     let (ty, doc, borrows) = match kind {
         ParameterKind::Value(value) => (
@@ -498,46 +555,47 @@ fn argument(kernel: &str, parameter: &Parameter, scope: &mut Scope) -> Result<Ar
         ParameterKind::Buffer {
             access, element, ..
         } => {
-            let element = element_type(kernel, path, element)?;
+            let element = element_type(owner, path, element)?;
             let access = match access {
                 Access::ReadOnly => "reads",
                 Access::ReadWrite => "reads and writes",
             };
             (
                 quote!(&'a ::slango::Buffer<#element>),
-                format!(" The buffer bound to the parameter `{path}`, which the kernel {access}."),
+                format!(" The buffer bound to the parameter `{path}`, which {reader} {access}."),
                 true,
             )
         }
         ParameterKind::Texture => (
             quote!(&'a ::slango::Texture),
-            format!(" The texture bound to the parameter `{path}`, which the kernel samples."),
+            format!(" The texture bound to the parameter `{path}`, which {reader} samples."),
             true,
         ),
         ParameterKind::Sampler => (
             quote!(&'a ::slango::Sampler),
             format!(
-                " The sampler bound to the parameter `{path}`, which states how the kernel reads a texture."
+                " The sampler bound to the parameter `{path}`, which states how {reader} reads a texture."
             ),
             true,
         ),
         ParameterKind::AccelerationStructure { .. } => (
             quote!(&'a ::slango::Tlas),
             format!(
-                " The acceleration structure bound to the parameter `{path}`, through which the kernel traces rays."
+                " The acceleration structure bound to the parameter `{path}`, through which {reader} traces rays."
             ),
             true,
         ),
     };
     Ok(Argument {
-        name: argument_name(kernel, path, scope)?,
+        name: argument_name(owner, path, scope)?,
         ty,
         doc,
         borrows,
     })
 }
 
-/// Returns the method of `slango::Call` that gives a parameter of `kind`.
+/// Returns the method of `slango::Call` and `slango::Trace` that gives a
+/// parameter of `kind`.
 fn call_method(kind: &ParameterKind) -> &'static str {
     match kind {
         ParameterKind::Value(_) => "set",
@@ -548,16 +606,16 @@ fn call_method(kind: &ParameterKind) -> &'static str {
     }
 }
 
-/// Returns the field of the arguments of a kernel for a structure among its
+/// Returns the field of the arguments of one owner for a structure among its
 /// plain values that no other structure holds.
 fn structure_argument(
-    kernel: &str,
+    owner: Owner<'_>,
     structure: &UniformStructure,
     scope: &mut Scope,
 ) -> Result<Argument> {
     let UniformStructure { path, name } = structure;
     Ok(Argument {
-        name: argument_name(kernel, path, scope)?,
+        name: argument_name(owner, path, scope)?,
         ty: struct_type(name)?,
         doc: format!(
             " The value of the parameter `{path}`, whose fields the call sets one by one."
@@ -566,15 +624,15 @@ fn structure_argument(
     })
 }
 
-/// Returns the field of the arguments of a kernel for the parameter at
+/// Returns the field of the arguments of one owner for the parameter at
 /// `path`, named in `scope`.
-fn argument_name(kernel: &str, path: &str, scope: &mut Scope) -> Result<Ident> {
-    scope.take(snake_case(path), parameter_description(kernel, path))
+fn argument_name(owner: Owner<'_>, path: &str, scope: &mut Scope) -> Result<Ident> {
+    scope.take(snake_case(path), parameter_description(owner, path))
 }
 
 /// Returns the text that names the parameter at `path` in an error.
-fn parameter_description(kernel: &str, path: &str) -> String {
-    format!("the parameter `{path}` of the kernel `{kernel}`")
+fn parameter_description(owner: Owner<'_>, path: &str) -> String {
+    format!("the parameter `{path}` of {owner}")
 }
 
 /// Returns the path of a field inside the value at `outer` relative to
@@ -586,7 +644,7 @@ fn inside<'a>(path: &'a str, outer: &str) -> Option<&'a str> {
 /// Returns the Rust type of the elements of the structured buffer at `path`,
 /// or an error when no element type of `slango` and no generated struct
 /// matches them.
-fn element_type(kernel: &str, path: &str, element: &ElementType) -> Result<TokenStream> {
+fn element_type(owner: Owner<'_>, path: &str, element: &ElementType) -> Result<TokenStream> {
     let reason = match element {
         ElementType::Plain { scalar, components } => {
             let rust = match scalar {
@@ -606,7 +664,7 @@ fn element_type(kernel: &str, path: &str, element: &ElementType) -> Result<Token
                 .to_owned()
         }
     };
-    Err(unsupported(kernel, path, &reason))
+    Err(unsupported(owner, path, &reason))
 }
 
 /// Returns the text of a path of a file that Slang read, or an error when it
