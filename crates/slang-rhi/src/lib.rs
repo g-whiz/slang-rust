@@ -407,10 +407,11 @@
 //!   of the device has run every command buffer that it received. A later
 //!   build of the structure, or a copy into it, may change the handle, so
 //!   create the [`InstanceBuffer`] again after it.
-//! - An update of a top-level structure may not change the handles of its
-//!   instances, which the crate does not check. After a build of a
-//!   bottom-level structure or a copy into it, and to name other structures,
-//!   build the top-level structure with [`BuildMode::Build`].
+//! - An update of a top-level structure cannot change the handles of its
+//!   instances, so [`CommandEncoder::build_acceleration_structure`] refuses
+//!   one whose instance names another bottom-level structure than before, or
+//!   one that was built or copied into since. Build the top-level structure
+//!   with [`BuildMode::Build`] instead.
 //! - An update works only in place, and a copy with [`CopyMode::Clone`] needs
 //!   a source that was built with [`BuildFlags::ALLOW_COMPACTION`].
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the

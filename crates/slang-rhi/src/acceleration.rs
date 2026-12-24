@@ -263,12 +263,31 @@ impl Shape {
     }
 }
 
-/// The shape and the flags of the last build of a structure.
+/// The shape and the flags of the last build of a structure, and the handles
+/// of its instances where the instance records hold them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Built {
     shape: Shape,
     flags: BuildFlags,
+    handles: InstanceHandles,
 }
+
+/// The handle that an instance record of OptiX holds: the state of the
+/// structure that the instance names, and the count of handles of that
+/// structure when the record was written.
+///
+/// The state is compared and never read. Whoever compares two handles keeps
+/// both structures alive, so no two of them share an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InstanceHandle {
+    state: *const RefCell<StructureState>,
+    count: u64,
+}
+
+/// The handles of the instances of an instance buffer in their order, or
+/// `None` when its records hold no handles. A build may read only the first
+/// of them.
+type InstanceHandles = Option<Rc<[InstanceHandle]>>;
 
 /// The state that the clones of one acceleration structure share.
 ///
@@ -467,6 +486,7 @@ impl StateProbe {
                 built: Built {
                     shape: Shape::Instances(1),
                     flags: BuildFlags::empty(),
+                    handles: None,
                 },
                 bottom_levels: BottomLevels::Read(Vec::new()),
                 query: None,
@@ -1059,6 +1079,13 @@ pub enum BuildMode<'a> {
     /// and the same flags, into the destination, which is `source` or a
     /// structure of the same kind.
     ///
+    /// On Vulkan and Direct3D 12, an update may change every field of an
+    /// instance, the bottom-level structure that it names included. On CUDA,
+    /// each instance keeps the handle of the instance at its position in
+    /// `source`, so it names the same structure, which was not built or copied
+    /// into since the build of `source`. An update in place of that structure
+    /// keeps its handle.
+    ///
     /// On CUDA, slang-rhi ignores a source other than the destination and
     /// updates what the destination holds, so update in place there.
     Update {
@@ -1391,6 +1418,22 @@ impl RecordLayout {
         Named { structure, handle }
     }
 
+    /// Returns the handles that instance records of the layout hold when they
+    /// name the structures of `states` now.
+    fn handles<'a>(self, states: impl Iterator<Item = &'a SharedState>) -> InstanceHandles {
+        match self {
+            Self::Standard => None,
+            Self::Optix => Some(
+                states
+                    .map(|state| InstanceHandle {
+                        state: Rc::as_ptr(state),
+                        count: state.borrow().handle,
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
     fn of(device_type: DeviceType) -> Self {
         if device_type == DeviceType::Cuda {
             Self::Optix
@@ -1527,6 +1570,7 @@ pub struct InstanceBuffer {
     /// Each structure that an instance names, once, with the index of the
     /// first instance that names it, in the order of these indexes.
     structures: Vec<(u32, Named)>,
+    handles: InstanceHandles,
 }
 
 /// Returns those of `structures` that the first `count` instances name, where
@@ -1723,6 +1767,7 @@ enum InputFacts {
         available: u32,
         count: u32,
         bottom_levels: Vec<NonNull<IAccelerationStructure>>,
+        handles: InstanceHandles,
     },
 }
 
@@ -1787,6 +1832,7 @@ impl InputFacts {
                     .structures_of(count)
                     .map(|named| named.structure.structure.as_non_null())
                     .collect(),
+                handles: buffer.handles.clone(),
             },
         }
     }
@@ -2016,7 +2062,7 @@ fn check_inputs(
             device: buffer_device,
             available,
             count,
-            bottom_levels: _,
+            ..
         } => {
             check_device(*buffer_device, device, "the instance buffer", operation)?;
             if *count == 0 || count > available {
@@ -2185,36 +2231,7 @@ fn check_build(
         ));
     }
     if let Some(source) = &facts.source {
-        check_device(source.device, device, "the source", operation)?;
-        let built = check_built(source, "the source", operation)?;
-        if !built.flags.contains(BuildFlags::ALLOW_UPDATE) {
-            return Err(Error::invalid(
-                operation,
-                "the build of the source did not have ALLOW_UPDATE",
-            ));
-        }
-        if built.flags != facts.flags {
-            return Err(Error::invalid(
-                operation,
-                format!(
-                    "the update has the flags {:?}, and the build of the source had {:?}",
-                    facts.flags, built.flags
-                ),
-            ));
-        }
-        if built.shape != shape {
-            return Err(Error::invalid(
-                operation,
-                "the inputs of the update differ in shape from those of the build of the source: the kind and number of geometries, their counts and flags, and whether they have indices",
-            ));
-        }
-        if source.raw != facts.destination.raw && source.kind != facts.destination.kind {
-            return Err(Error::invalid(
-                operation,
-                "the destination of the update is neither the source nor a structure of its kind",
-            ));
-        }
-        check_not_written(recording, source.raw, "the source", operation)?;
+        check_update(source, facts, &shape, device, recording)?;
     }
     if facts.query.is_some() && !facts.flags.contains(BuildFlags::ALLOW_COMPACTION) {
         return Err(Error::invalid(
@@ -2233,6 +2250,83 @@ fn check_build(
         }
     }
     Ok(shape)
+}
+
+/// Checks the update `facts` of the contents of `source` with inputs of the
+/// shape `shape`.
+fn check_update(
+    source: &StructureFacts,
+    facts: &BuildFacts,
+    shape: &Shape,
+    device: NonNull<IDevice>,
+    recording: &Recording,
+) -> Result<()> {
+    let operation = Operation::BuildAccelerationStructure;
+    check_device(source.device, device, "the source", operation)?;
+    let built = check_built(source, "the source", operation)?;
+    if !built.flags.contains(BuildFlags::ALLOW_UPDATE) {
+        return Err(Error::invalid(
+            operation,
+            "the build of the source did not have ALLOW_UPDATE",
+        ));
+    }
+    if built.flags != facts.flags {
+        return Err(Error::invalid(
+            operation,
+            format!(
+                "the update has the flags {:?}, and the build of the source had {:?}",
+                facts.flags, built.flags
+            ),
+        ));
+    }
+    if built.shape != *shape {
+        return Err(Error::invalid(
+            operation,
+            "the inputs of the update differ in shape from those of the build of the source: the kind and number of geometries, their counts and flags, and whether they have indices",
+        ));
+    }
+    if source.raw != facts.destination.raw && source.kind != facts.destination.kind {
+        return Err(Error::invalid(
+            operation,
+            "the destination of the update is neither the source nor a structure of its kind",
+        ));
+    }
+    check_kept_handles(built, &facts.inputs)?;
+    check_not_written(recording, source.raw, "the source", operation)
+}
+
+/// Checks that each instance of an update of the contents `built` holds the
+/// handle that the instance at its position had in these contents, because
+/// OptiX lets an update change no handle.
+///
+/// The records of the other graphics APIs hold no handle, and an update may
+/// change the structure that an instance names there.
+fn check_kept_handles(built: &Built, inputs: &InputFacts) -> Result<()> {
+    let InputFacts::Instances {
+        handles: Some(handles),
+        count,
+        ..
+    } = inputs
+    else {
+        return Ok(());
+    };
+    let kept = built.handles.iter().flat_map(|handles| handles.iter());
+    for ((position, handle), kept) in (0..*count).zip(handles.iter()).zip(kept) {
+        let change = if handle.state != kept.state {
+            "names another bottom-level structure than the instance at its position in the source"
+        } else if handle.count != kept.count {
+            "names a bottom-level structure that was built or copied into after the build of the source"
+        } else {
+            continue;
+        };
+        return Err(Error::invalid(
+            Operation::BuildAccelerationStructure,
+            format!(
+                "the instance {position} of the update {change}, and an update on CUDA cannot change the handle of an instance, so build the top-level structure with BuildMode::Build"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Checks that a destination of `destination_size` bytes and a scratch
@@ -2731,6 +2825,7 @@ impl Device {
             count,
             layout,
             structures,
+            handles: layout.handles(instances.iter().map(|instance| &instance.structure.state)),
         })
     }
 
@@ -2919,7 +3014,8 @@ impl CommandEncoder {
     /// - For an update, the source is built, its build had
     ///   [`BuildFlags::ALLOW_UPDATE`] and the same flags, the inputs have the
     ///   shape of that build, and the destination is the source or a
-    ///   structure of the same kind.
+    ///   structure of the same kind. On CUDA, each instance has the handle
+    ///   that [`BuildMode::Update`] asks for.
     /// - A query comes with [`BuildFlags::ALLOW_COMPACTION`].
     /// - No build or copy of the encoder writes the source or a structure of
     ///   an instance.
@@ -2992,11 +3088,12 @@ impl CommandEncoder {
                 );
             }
         });
-        let bottom_levels = match build.inputs {
-            BuildInputs::Instances { buffer, count } => {
-                buffer.structures_of(count).cloned().collect()
-            }
-            BuildInputs::Triangles(_) | BuildInputs::Aabbs(_) => Vec::new(),
+        let (bottom_levels, handles) = match build.inputs {
+            BuildInputs::Instances { buffer, count } => (
+                buffer.structures_of(count).cloned().collect(),
+                buffer.handles.clone(),
+            ),
+            BuildInputs::Triangles(_) | BuildInputs::Aabbs(_) => (Vec::new(), None),
         };
         let bottom_levels = BottomLevels::Read(bottom_levels);
         self.recording().borrow_mut().record(
@@ -3006,6 +3103,7 @@ impl CommandEncoder {
                 built: Built {
                     shape,
                     flags: build.flags,
+                    handles,
                 },
                 bottom_levels,
                 query: build.query.map(|query| Rc::clone(&query.target)),
@@ -3119,11 +3217,11 @@ mod tests {
     use super::{
         AabbFacts, AabbShape, AccelerationStructureKind, AccelerationStructureSizes, BottomLevel,
         BottomLevels, BuildFacts, BuildFlags, Built, CopyMode, GeometryFlags, InputFacts,
-        InstanceFlags, InstanceRecord, QueryTarget, RecordLayout, Recording, Region, Retained,
-        Shape, SharedState, SharedTarget, SourceRead, StateUpdate, StructureFacts, TriangleFacts,
-        TriangleShape, check_bindable, check_build, check_copy, check_flags, check_handle,
-        check_instance, check_reads, check_sizes, check_span, named_by, optix_record,
-        record_compacted_size, write_optix_record,
+        InstanceFlags, InstanceHandles, InstanceRecord, QueryTarget, RecordLayout, Recording,
+        Region, Retained, Shape, SharedState, SharedTarget, SourceRead, StateUpdate,
+        StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build, check_copy,
+        check_flags, check_handle, check_instance, check_reads, check_sizes, check_span, named_by,
+        optix_record, record_compacted_size, write_optix_record,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType};
@@ -3181,7 +3279,11 @@ mod tests {
     }
 
     fn built(shape: Shape, flags: BuildFlags) -> Built {
-        Built { shape, flags }
+        Built {
+            shape,
+            flags,
+            handles: None,
+        }
     }
 
     fn region(size: u64) -> Region {
@@ -3388,6 +3490,7 @@ mod tests {
             available: 2,
             count: 2,
             bottom_levels: vec![structure(32)],
+            handles: None,
         };
         let shape = check_build(
             &build_of(
@@ -3519,6 +3622,7 @@ mod tests {
                 available,
                 count,
                 bottom_levels: Vec::new(),
+                handles: None,
             };
             let error = check_build(&build_of(instances, top()), device(8), &recording)
                 .expect_err(fragment);
@@ -3755,6 +3859,68 @@ mod tests {
         );
     }
 
+    /// Returns the result of the check of an update whose instances hold
+    /// `handles`, of contents whose instances held `kept`.
+    fn check_update_of_handles(
+        kept: &InstanceHandles,
+        handles: &InstanceHandles,
+        count: u32,
+    ) -> crate::Result<Shape> {
+        let flags = BuildFlags::ALLOW_UPDATE;
+        let contents = Built {
+            handles: kept.clone(),
+            ..built(Shape::Instances(count), flags)
+        };
+        let top = facts(16, AccelerationStructureKind::TopLevel, Some(contents));
+        let instances = InputFacts::Instances {
+            device: device(8),
+            available: 2,
+            count,
+            bottom_levels: Vec::new(),
+            handles: handles.clone(),
+        };
+        let mut update = build_of(instances, top.clone());
+        update.flags = flags;
+        update.source = Some(top);
+        check_build(&update, device(8), &Recording::default())
+    }
+
+    #[test]
+    fn check_build_refuses_an_update_that_changes_the_handle_of_an_optix_instance() {
+        let (first, second) = (SharedState::default(), SharedState::default());
+        let optix = |states: [&SharedState; 2]| RecordLayout::Optix.handles(states.into_iter());
+        let kept = optix([&first, &second]);
+        let refused = |handles: &InstanceHandles, text| {
+            let error =
+                check_update_of_handles(&kept, handles, 2).expect_err("the handle has changed");
+            assert_invalid_with(&error, Operation::BuildAccelerationStructure, text);
+        };
+        let other = "the instance 1 of the update names another bottom-level structure";
+        let rebuilt = "the instance 1 of the update names a bottom-level structure that was built";
+
+        check_update_of_handles(&kept, &optix([&first, &second]), 2).expect("the same handles");
+        refused(&optix([&first, &first]), other);
+        check_update_of_handles(&kept, &optix([&first, &first]), 1)
+            .expect("the update reads the first instance only");
+        read_of(&second, &second).apply();
+        check_update_of_handles(&kept, &optix([&first, &second]), 2)
+            .expect("an update in place keeps the handle");
+        build_over(&second, Vec::new()).apply();
+        refused(&optix([&first, &second]), rebuilt);
+        let kept = optix([&first, &second]);
+        copy_of(&first, &second).apply();
+        check_update_of_handles(&kept, &optix([&first, &second]), 2)
+            .expect_err("a copy may change the handle");
+    }
+
+    #[test]
+    fn check_build_takes_an_update_that_changes_the_structures_of_standard_records() {
+        let (first, second) = (SharedState::default(), SharedState::default());
+        let standard = |state| RecordLayout::Standard.handles([state].into_iter());
+        check_update_of_handles(&standard(&first), &standard(&second), 1)
+            .expect("the record holds an address");
+    }
+
     #[test]
     fn check_build_refuses_instances_of_a_structure_that_the_encoder_writes() {
         let mut recording = Recording::default();
@@ -3764,6 +3930,7 @@ mod tests {
             available: 1,
             count: 1,
             bottom_levels: vec![structure(32)],
+            handles: None,
         };
         assert_invalid(
             check_build(
@@ -4252,6 +4419,7 @@ mod tests {
             built: Built {
                 shape: Shape::Instances(1),
                 flags: BuildFlags::ALLOW_COMPACTION,
+                handles: None,
             },
             bottom_levels: read_by(RecordLayout::Standard, bottom_levels),
             query,
@@ -4540,6 +4708,7 @@ mod tests {
             Some(Built {
                 shape: Shape::Instances(1),
                 flags: BuildFlags::ALLOW_COMPACTION,
+                handles: None,
             })
         );
         drop(current);

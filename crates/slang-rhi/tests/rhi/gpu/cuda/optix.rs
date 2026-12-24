@@ -23,7 +23,7 @@ use crate::gpu::ray_tracing::portable::{
 };
 use crate::gpu::ray_tracing::stale::{
     RecordTrace, check_a_change_after_the_trace, check_a_changed_bottom_level_structure,
-    check_an_old_instance_buffer, check_frames,
+    check_an_old_instance_buffer, check_an_update_of_the_references, check_frames,
 };
 use crate::gpu::ray_tracing::{
     IDENTITY, TRIANGLE, build_top, create, input_buffer, one_instance, submit_build, top_level,
@@ -293,5 +293,13 @@ fn rays_before_a_change_of_a_bottom_level_structure_in_their_submission_are_vali
     with_rays(
         "gpu::cuda::optix::rays_before_a_change_of_a_bottom_level_structure_in_their_submission_are_valid_on_optix",
         check_a_change_after_the_trace,
+    );
+}
+
+#[test]
+fn an_update_that_changes_the_handle_of_an_instance_is_refused_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::an_update_that_changes_the_handle_of_an_instance_is_refused_on_optix",
+        |device, record_trace| check_an_update_of_the_references(device, record_trace, true),
     );
 }

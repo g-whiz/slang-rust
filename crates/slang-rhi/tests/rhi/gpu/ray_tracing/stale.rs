@@ -262,6 +262,60 @@ pub(crate) fn check_an_old_instance_buffer(
     }
 }
 
+/// Checks an update of the top-level structure whose instance names another
+/// bottom-level structure than its build, or the same one after a build of it
+/// or a copy into it. The update is refused when the instances hold
+/// `handles`, and a build then takes its place.
+pub(crate) fn check_an_update_of_the_references(
+    device: &Device,
+    record_trace: RecordTrace<'_>,
+    handles: bool,
+) {
+    let cases = [
+        (None, "names another bottom-level structure"),
+        (Some(Change::Rebuild), "was built or copied into"),
+        (Some(Change::Copy), "was built or copied into"),
+    ];
+    for (change, reason) in cases {
+        let (moving, _instances) = Moving::new(device, record_trace);
+        let (other, _scratch) = triangle_at(device, &moving.queue, &moving.vertices[1]);
+        let named = match change {
+            Some(change) => {
+                moving.change(change);
+                &moving.bottom
+            }
+            None => &other,
+        };
+        let instances = one_instance(device, named, 1);
+        let build = record(&moving.queue, |encoder| {
+            if handles {
+                let inputs = BuildInputs::Instances {
+                    buffer: &instances,
+                    count: 1,
+                };
+                let update = Build::new(&moving.top, inputs, &moving.top_scratch)
+                    .with_flags(FLAGS)
+                    .with_mode(BuildMode::Update {
+                        source: &moving.top,
+                    });
+                let error = assert_refused(
+                    encoder.build_acceleration_structure(&update),
+                    ErrorKind::InvalidArgument,
+                    Operation::BuildAccelerationStructure,
+                    reason,
+                );
+                assert!(error.to_string().contains(reason), "{error}");
+            }
+            moving.build_top(encoder, &instances, !handles);
+        });
+        moving
+            .queue
+            .submit([build, moving.trace_of(&moving.top)])
+            .expect("the top-level structure is up to date");
+        moving.assert_at(1, &format!("{change:?}"));
+    }
+}
+
 /// Checks frames that change the bottom-level structure, build the top-level
 /// structure, and trace it, each in a command buffer of its own, in one
 /// submission and in three. The bottom-level structure is updated in place
@@ -345,6 +399,14 @@ fn an_instance_buffer_older_than_a_change_of_its_bottom_level_structure_builds()
     with_ray_queries(
         "an_instance_buffer_older_than_a_change_of_its_bottom_level_structure_builds",
         |device, record_trace| check_an_old_instance_buffer(device, record_trace, false),
+    );
+}
+
+#[test]
+fn an_update_of_a_top_level_structure_takes_other_bottom_level_structures() {
+    with_ray_queries(
+        "an_update_of_a_top_level_structure_takes_other_bottom_level_structures",
+        |device, record_trace| check_an_update_of_the_references(device, record_trace, false),
     );
 }
 
