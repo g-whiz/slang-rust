@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem;
 use std::ptr::{self, NonNull};
 use std::rc::{Rc, Weak};
@@ -278,14 +279,35 @@ struct QueryTarget {
 
 type SharedTarget = Rc<RefCell<Option<QueryTarget>>>;
 
+/// The state of the source of an update or a copy, with its count of builds
+/// and copies when the command was recorded.
+///
+/// The checks of the command and the state that it gives its destination
+/// describe the contents of the source at that count only.
+#[derive(Debug)]
+struct SourceRead {
+    state: SharedState,
+    generation: u64,
+}
+
+impl SourceRead {
+    fn of(state: &SharedState) -> Self {
+        Self {
+            state: Rc::clone(state),
+            generation: state.borrow().generation,
+        }
+    }
+}
+
 /// A change of the state of a structure that a build or a copy records and
-/// that a submission applies.
+/// that a submission applies, with the source that the command reads.
 #[derive(Debug)]
 struct StateUpdate {
     state: SharedState,
     built: Built,
     bottom_levels: Vec<Owned<IAccelerationStructure>>,
     query: Option<SharedTarget>,
+    source: Option<SourceRead>,
 }
 
 impl StateUpdate {
@@ -295,6 +317,7 @@ impl StateUpdate {
             built,
             bottom_levels,
             query,
+            source: _,
         } = self;
         let (generation, replaced) = {
             let mut current = state.borrow_mut();
@@ -321,7 +344,7 @@ impl StateUpdate {
 #[derive(Debug)]
 pub(crate) struct Retained {
     _structure: Owned<IAccelerationStructure>,
-    _state: SharedState,
+    state: SharedState,
 }
 
 /// The state of one structure, for the tests of other modules, which records
@@ -334,16 +357,30 @@ pub(crate) struct StateProbe(SharedState);
 impl StateProbe {
     /// Returns a recording of one build of the structure.
     pub(crate) fn recording(&self) -> Recording {
+        self.recording_from(None)
+    }
+
+    /// Returns a recording of one update of the structure in place, which
+    /// reads its contents.
+    pub(crate) fn update_in_place(&self) -> Recording {
+        self.recording_from(Some(SourceRead::of(&self.0)))
+    }
+
+    fn recording_from(&self, source: Option<SourceRead>) -> Recording {
         let mut recording = Recording::default();
-        recording.updates.push(StateUpdate {
-            state: Rc::clone(&self.0),
-            built: Built {
-                shape: Shape::Instances(1),
-                flags: BuildFlags::empty(),
+        recording.record(
+            NonNull::dangling(),
+            StateUpdate {
+                state: Rc::clone(&self.0),
+                built: Built {
+                    shape: Shape::Instances(1),
+                    flags: BuildFlags::empty(),
+                },
+                bottom_levels: Vec::new(),
+                query: None,
+                source,
             },
-            bottom_levels: Vec::new(),
-            query: None,
-        });
+        );
         recording
     }
 
@@ -361,7 +398,7 @@ impl Retained {
     pub(crate) fn of(structure: Owned<IAccelerationStructure>) -> Self {
         Self {
             _structure: structure,
-            _state: SharedState::default(),
+            state: SharedState::default(),
         }
     }
 }
@@ -371,11 +408,14 @@ impl Retained {
 /// submission of its command buffer applies, and the structures that its
 /// shader objects bind. It also keeps the buffers whose addresses the shader
 /// objects hold, because slang-rhi keeps no reference to such a buffer.
+///
+/// Each bound structure comes with the number of structures in `written` at
+/// its binding.
 #[derive(Debug, Default)]
 pub(crate) struct Recording {
     written: Vec<NonNull<IAccelerationStructure>>,
     updates: Vec<StateUpdate>,
-    retained: Vec<Retained>,
+    retained: Vec<(usize, Retained)>,
     addressed: Vec<Owned<IBuffer>>,
 }
 
@@ -385,7 +425,7 @@ impl Recording {
     }
 
     pub(crate) fn retain(&mut self, retained: Retained) {
-        self.retained.push(retained);
+        self.retained.push((self.written.len(), retained));
     }
 
     fn writes(&self, structure: NonNull<IAccelerationStructure>) -> bool {
@@ -413,6 +453,64 @@ impl Recording {
         }
         drop((retained, addressed));
     }
+}
+
+/// Checks that what each command of `recordings`, the recordings of the
+/// command buffers of one submission in their order, read of an acceleration
+/// structure still holds when the queue runs the command.
+///
+/// A submission can change a structure after another command buffer has
+/// recorded a command that reads it. The source of an update or a copy must
+/// have the contents that it had at the recording, because the size and the
+/// shape that the command was checked for, and the bottom-level structures
+/// that its destination keeps, are those of these contents. A bound
+/// structure may have other contents, but they must name no bottom-level
+/// structure that the command buffer writes before the binding.
+///
+/// The changes that earlier commands of the submission make count as made.
+pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
+    let operation = Operation::Submit;
+    let mut changes: HashMap<*const RefCell<StructureState>, (u64, &StateUpdate)> = HashMap::new();
+    for recording in recordings {
+        for (written, bound) in &recording.retained {
+            let state = bound.state.borrow();
+            let bottom_levels = changes
+                .get(&Rc::as_ptr(&bound.state))
+                .map_or(&state.bottom_levels, |(_, update)| &update.bottom_levels);
+            if recording.written.iter().take(*written).any(|written| {
+                bottom_levels
+                    .iter()
+                    .any(|bottom_level| bottom_level.as_non_null() == *written)
+            }) {
+                return Err(Error::invalid(
+                    operation,
+                    "a bound acceleration structure was changed after its binding was recorded, and names a bottom-level structure that the same command buffer writes",
+                ));
+            }
+        }
+        for update in &recording.updates {
+            if let Some(source) = &update.source {
+                let pending = changes
+                    .get(&Rc::as_ptr(&source.state))
+                    .map_or(0, |(count, _)| *count);
+                let current = source.state.borrow().generation.wrapping_add(pending);
+                if current != source.generation {
+                    return Err(Error::invalid(
+                        operation,
+                        "the source of an update or a copy of an acceleration structure was built or copied into after the command was recorded, so record the command again",
+                    ));
+                }
+            }
+            changes
+                .entry(Rc::as_ptr(&update.state))
+                .and_modify(|(count, last)| {
+                    *count = count.wrapping_add(1);
+                    *last = update;
+                })
+                .or_insert((1, update));
+        }
+    }
+    Ok(())
 }
 
 /// What the checks read of an acceleration structure.
@@ -444,6 +542,11 @@ struct StructureFacts {
 /// may drop the [`InstanceBuffer`] of a build and every handle of its
 /// bottom-level structures, and still trace rays against the top-level
 /// structure.
+///
+/// An update and a copy are recorded for the contents that their source has
+/// then, so [`Queue::submit`](crate::Queue::submit) refuses a command buffer
+/// with an update or a copy whose source was built, updated, or copied into
+/// since the recording.
 ///
 /// [`Clone`] returns another handle to the same structure, which adds a
 /// reference to it in slang-rhi and shares its state.
@@ -522,7 +625,7 @@ impl AccelerationStructure {
     pub(crate) fn retained(&self) -> Retained {
         Retained {
             _structure: self.raw.clone(),
-            _state: Rc::clone(&self.state),
+            state: Rc::clone(&self.state),
         }
     }
 
@@ -2402,6 +2505,9 @@ impl CommandEncoder {
     /// copy of the same encoder writes cannot be the source of an update or a
     /// bottom-level structure of an instance of the build, because slang-rhi
     /// orders no read of it after that write within one command buffer.
+    /// [`Queue::submit`](crate::Queue::submit) refuses an update whose source
+    /// was built, updated, or copied into after the update was recorded, so
+    /// submit each update of a structure before recording the next.
     ///
     /// The crate asks slang-rhi for the sizes of the build, and checks that
     /// the destination and the scratch buffer hold them. A build of instances
@@ -2605,6 +2711,7 @@ impl CommandEncoder {
                 },
                 bottom_levels,
                 query: build.query.map(|query| Rc::clone(&query.target)),
+                source: source.map(|source| SourceRead::of(&source.state)),
             },
         );
         Ok(())
@@ -2623,7 +2730,8 @@ impl CommandEncoder {
     /// command buffer, the destination counts as built, with the shape and
     /// the flags of the source, and a top-level destination keeps the clones
     /// of the bottom-level structures that the source kept when the copy was
-    /// recorded.
+    /// recorded. The submission is refused when the source was built,
+    /// updated, or copied into after the copy was recorded.
     ///
     /// # Examples
     ///
@@ -2690,6 +2798,7 @@ impl CommandEncoder {
                 built,
                 bottom_levels,
                 query: None,
+                source: Some(SourceRead::of(&source.state)),
             },
         );
         Ok(())
@@ -2711,9 +2820,9 @@ mod tests {
         AabbFacts, AabbShape, AccelerationStructureKind, AccelerationStructureSizes, BuildFacts,
         BuildFlags, Built, CopyMode, GeometryFlags, InputFacts, InstanceFlags, InstanceRecord,
         QueryTarget, RecordLayout, Recording, Region, Retained, Shape, SharedState, SharedTarget,
-        StateUpdate, StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build,
-        check_copy, check_flags, check_handle, check_instance, check_sizes, check_span,
-        optix_record, record_compacted_size, write_optix_record,
+        SourceRead, StateUpdate, StructureFacts, TriangleFacts, TriangleShape, check_bindable,
+        check_build, check_copy, check_flags, check_handle, check_instance, check_reads,
+        check_sizes, check_span, optix_record, record_compacted_size, write_optix_record,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType};
@@ -3797,7 +3906,115 @@ mod tests {
             },
             bottom_levels,
             query,
+            source: None,
         }
+    }
+
+    /// Returns a recording of a command that writes `destination` and reads
+    /// the contents that `source` has now.
+    fn read_of(source: &SharedState, destination: &SharedState) -> Recording {
+        let mut recording = Recording::default();
+        recording.record(
+            structure(64),
+            StateUpdate {
+                source: Some(SourceRead::of(source)),
+                ..update(destination, Vec::new(), None)
+            },
+        );
+        recording
+    }
+
+    /// Returns a recording of a build of the structure of `state` over
+    /// `bottom_levels`.
+    fn build_over(
+        state: &SharedState,
+        bottom_levels: Vec<Owned<IAccelerationStructure>>,
+    ) -> Recording {
+        let mut recording = Recording::default();
+        recording.record(structure(48), update(state, bottom_levels, None));
+        recording
+    }
+
+    #[test]
+    fn check_reads_refuses_a_source_that_an_earlier_command_buffer_changed() {
+        let source = SharedState::default();
+        let destination = SharedState::default();
+        let stale = "the source of an update or a copy";
+
+        let copy = read_of(&source, &destination);
+        check_reads(std::slice::from_ref(&copy)).expect("the source is unchanged");
+        build_over(&source, Vec::new()).apply();
+        let error = check_reads(&[copy]).expect_err("an earlier submission changed the source");
+        assert_invalid_with(&error, Operation::Submit, stale);
+
+        let copy = read_of(&source, &destination);
+        let error = check_reads(&[build_over(&source, Vec::new()), copy])
+            .expect_err("the same submission changes the source first");
+        assert_invalid_with(&error, Operation::Submit, stale);
+
+        let error = check_reads(&[read_of(&source, &source), read_of(&source, &source)])
+            .expect_err("the first update in place changes the source of the second");
+        assert_invalid_with(&error, Operation::Submit, stale);
+    }
+
+    #[test]
+    fn check_reads_accepts_a_source_that_only_a_later_command_changes() {
+        let source = SharedState::default();
+        let destination = SharedState::default();
+        check_reads(&[
+            read_of(&source, &destination),
+            build_over(&source, Vec::new()),
+        ])
+        .expect("a later command buffer changes the source");
+        let mut one = read_of(&source, &destination);
+        one.record(structure(48), update(&source, Vec::new(), None));
+        check_reads(&[one]).expect("a later command of the same buffer changes the source");
+        check_reads(&[
+            build_over(&destination, Vec::new()),
+            read_of(&source, &destination),
+        ])
+        .expect("a change of the destination leaves the source as it is");
+    }
+
+    #[test]
+    fn check_reads_refuses_a_bound_structure_that_names_a_bottom_level_structure_written_before_it()
+    {
+        let log = Log::new();
+        let top = SharedState::default();
+        let bottom_level = owned(&log, "bottom");
+        let bind = |writes_first: bool| {
+            let write = |recording: &mut Recording| {
+                recording.record(
+                    bottom_level.as_non_null(),
+                    update(&SharedState::default(), Vec::new(), None),
+                );
+            };
+            let mut recording = Recording::default();
+            if writes_first {
+                write(&mut recording);
+            }
+            recording.retain(Retained {
+                _structure: owned(&log, "top"),
+                state: Rc::clone(&top),
+            });
+            if !writes_first {
+                write(&mut recording);
+            }
+            recording
+        };
+        check_reads(&[bind(true)]).expect("the bound structure names nothing");
+        let fragment = "names a bottom-level structure that the same command buffer writes";
+
+        let rebuild = || build_over(&top, vec![bottom_level.clone()]);
+        let error = check_reads(&[rebuild(), bind(true)])
+            .expect_err("the same submission changes what the bound structure names");
+        assert_invalid_with(&error, Operation::Submit, fragment);
+        check_reads(&[rebuild(), bind(false)]).expect("the write follows the binding");
+
+        rebuild().apply();
+        let error = check_reads(&[bind(true)])
+            .expect_err("an earlier submission changed what the bound structure names");
+        assert_invalid_with(&error, Operation::Submit, fragment);
     }
 
     #[test]
@@ -3863,7 +4080,7 @@ mod tests {
         let mut recording = Recording::default();
         recording.retain(Retained {
             _structure: top.clone(),
-            _state: Rc::clone(&state),
+            state: Rc::clone(&state),
         });
         drop(top);
         drop(state);

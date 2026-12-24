@@ -1239,7 +1239,10 @@ impl ShaderObject<'_> {
     /// The shader object keeps its own reference to the structure, and the
     /// command encoder keeps the structure and the bottom-level structures
     /// that it names until the queue has received its command buffer, so
-    /// they stay alive while the device may read them.
+    /// they stay alive while the device may read them. A command buffer that
+    /// is submitted earlier may change the structure, and the pass then reads
+    /// the changed structure, under the condition that
+    /// [`Queue::submit`](crate::Queue::submit) states.
     ///
     /// # Examples
     ///

@@ -13,10 +13,13 @@
 //! The submodule `pipeline` holds the tests of ray tracing pipelines, shader
 //! tables, and the ray tracing pass. The submodule `portable` holds a ray
 //! tracing program that OptiX runs as well, with its tests, and the tests of
-//! OptiX share the program.
+//! OptiX share the program. The submodule `stale` holds the tests of command
+//! buffers that a program submits after it has changed a structure that they
+//! read.
 
 mod pipeline;
 pub(super) mod portable;
+mod stale;
 
 use slang_rhi::{
     AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
@@ -140,7 +143,7 @@ pub(super) fn input_buffer(device: &Device, values: &[f32]) -> Buffer {
 }
 
 /// A scratch buffer of `size` bytes, or 1 byte for a size of 0.
-fn scratch(device: &Device, size: u64) -> Buffer {
+pub(super) fn scratch(device: &Device, size: u64) -> Buffer {
     device
         .create_buffer(
             &BufferDesc::new(size.max(1), BufferUsage::UNORDERED_ACCESS),
@@ -312,7 +315,7 @@ fn trace(
 }
 
 /// Binds `structure` to the parameter `scene` of `object`.
-fn set_scene(
+pub(super) fn set_scene(
     object: &mut ShaderObject<'_>,
     structure: &AccelerationStructure,
 ) -> slang_rhi::Result<()> {

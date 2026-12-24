@@ -8,21 +8,22 @@
 use std::path::Path;
 
 use slang_rhi::{
-    AccelerationStructureKind, BuildFlags, BuildInputs, Device, ErrorKind, GeometryFlags, Instance,
-    Operation, TriangleGeometry,
+    AccelerationStructureKind, Build, BuildFlags, BuildInputs, Device, ErrorKind, GeometryFlags,
+    Instance, Operation, TriangleGeometry,
 };
 
 use super::{BACKEND, SCALE};
 use crate::common::{
-    Messages, compiled, cuda_device_with, float_buffer, link_entry, optix_include_dir,
-    pipeline_entry, read, run, run_rays, set_buffer,
+    Messages, bytes, compiled, cuda_device_with, float_buffer, link_entry, optix_include_dir,
+    pipeline_entry, read, run, run_rays, set_buffer, shader_buffer, submit,
 };
 use crate::gpu::ray_tracing::portable::{
     assert_empty_dispatches_trace_nothing, assert_flag_hits, assert_scene_hits, flag_hits,
     pipeline_and_table, scene_hits, trace,
 };
 use crate::gpu::ray_tracing::{
-    IDENTITY, TRIANGLE, input_buffer, submit_build, top_level, translation, triangle,
+    IDENTITY, TRIANGLE, input_buffer, scratch, set_scene, submit_build, top_level, translation,
+    triangle,
 };
 
 /// Opens the CUDA device of the test `test` with the OptiX headers, or
@@ -203,5 +204,65 @@ fn a_cuda_device_with_optix_refuses_a_ray_query_as_unsupported() {
     let error = refused.expect_err("CUDA has no ray queries");
     assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
     assert_eq!(error.operation(), Operation::SetAccelerationStructure);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn rays_recorded_before_a_rebuild_of_their_structure_trace_the_rebuilt_structure_on_optix() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::rays_recorded_before_a_rebuild_of_their_structure_trace_the_rebuilt_structure_on_optix",
+    ) else {
+        return;
+    };
+    let queue = device.queue().expect("the device has a queue");
+    let (pipeline, table) = pipeline_and_table(&device);
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let instances_of = |id| {
+        let triangle = triangle(&device, &queue, &vertices, BuildFlags::empty());
+        device
+            .create_instance_buffer(&[Instance::new(&triangle, IDENTITY).with_id(id)])
+            .expect("slang-rhi creates the instance buffer")
+    };
+    let first = instances_of(3);
+    let top = top_level(&device, &queue, &first, BuildFlags::empty());
+    let origins = shader_buffer(&device, &bytes(&[0.25, 0.25, -1.0]));
+    let results = float_buffer(&device, &[7.0; 6]);
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    encoder
+        .ray_tracing_pass(|pass| {
+            let mut root = pass.bind_pipeline(&pipeline, &table)?;
+            set_buffer(&mut root, "origins", &origins)?;
+            set_buffer(&mut root, "results", &results)?;
+            for (name, value) in [("mask", 0xFF_u32), ("flags", 0)] {
+                let offset = root.offset_of(name)?.expect("the program has the uniform");
+                root.set_data(offset, &value.to_le_bytes())?;
+            }
+            set_scene(&mut root, &top)?;
+            drop(root);
+            pass.dispatch_rays(0, [1, 1, 1])
+        })
+        .expect("the pass records");
+    let commands = encoder.finish().expect("the encoder finishes");
+
+    let second = instances_of(5);
+    let inputs = BuildInputs::Instances {
+        buffer: &second,
+        count: 1,
+    };
+    let sizes = device
+        .acceleration_structure_sizes(&inputs, BuildFlags::empty())
+        .expect("slang-rhi reports the sizes");
+    let scratch = scratch(&device, sizes.build_scratch_size());
+    submit(&queue, |encoder| {
+        encoder
+            .build_acceleration_structure(&Build::new(&top, inputs, &scratch))
+            .expect("the rebuild records");
+    });
+    drop((top, first, second));
+    queue
+        .submit([commands])
+        .expect("the queue receives the pass");
+    let hit = read(&device, &results);
+    assert_eq!(hit[..2], [1.0, 5.0], "{hit:?}");
     assert_eq!(messages.errors(), []);
 }

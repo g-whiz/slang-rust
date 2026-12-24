@@ -9,7 +9,7 @@ use slang_rhi_sys::{
     IDevice,
 };
 
-use crate::acceleration::Recording;
+use crate::acceleration::{Recording, check_reads};
 use crate::buffer::{Buffer, BufferUsage, MemoryType, Region, check_range, check_region};
 use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
@@ -255,8 +255,17 @@ impl Queue {
     ///
     /// Once the queue has received them, each acceleration structure that a
     /// build or a copy of a command buffer writes counts as built, in the
-    /// order of the command buffers and of their commands. After a failed
-    /// submission, none does.
+    /// order of the command buffers and of their commands. After a refused or
+    /// failed submission, the crate counts none of them as built.
+    ///
+    /// An update and a copy of an acceleration structure were checked against
+    /// the contents that their source had at the recording. The call
+    /// therefore refuses all the command buffers, and submits none, when a
+    /// command buffer that was submitted since then, or an earlier one of
+    /// `command_buffers`, builds, updates, or copies into that source. Record
+    /// the update or the copy again in that case. A pass may trace a
+    /// top-level structure that was changed after its binding was recorded,
+    /// and it then traces the changed structure.
     ///
     /// # Examples
     ///
@@ -278,9 +287,16 @@ impl Queue {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
-    /// before any call into slang-rhi, when a command buffer belongs to
-    /// another device, and the error that slang-rhi reports for the
-    /// submission.
+    /// before any call into slang-rhi, when one of these holds:
+    ///
+    /// - A command buffer belongs to another device.
+    /// - The source of an update or a copy of an acceleration structure was
+    ///   built, updated, or copied into after the command was recorded.
+    /// - A bound top-level structure was changed after its binding was
+    ///   recorded, and names a bottom-level structure that the command
+    ///   buffer writes before the binding.
+    ///
+    /// Returns the error that slang-rhi reports for the submission.
     pub fn submit(&self, command_buffers: impl IntoIterator<Item = CommandBuffer>) -> Result<()> {
         let command_buffers: Vec<CommandBuffer> = command_buffers.into_iter().collect();
         if command_buffers
@@ -635,8 +651,9 @@ unsafe fn submit_owned(
     error::check(Operation::Submit, result, None)
 }
 
-/// Submits the command buffers `command_buffers` to the queue `queue` with
-/// [`submit_owned`], and applies `recordings`, the recordings of the command
+/// Checks with [`check_reads`] that the commands of `recordings` can still
+/// run, submits the command buffers `command_buffers` to the queue `queue`
+/// with [`submit_owned`], and applies `recordings`, the recordings of the command
 /// buffers in their order, after the queue has received them, so that every
 /// structure that a recording releases is released after the submission.
 ///
@@ -648,6 +665,7 @@ unsafe fn submit_recorded(
     command_buffers: Vec<Owned<ICommandBuffer>>,
     recordings: Vec<Recording>,
 ) -> Result<()> {
+    check_reads(&recordings)?;
     // SAFETY: the caller guarantees the conditions of `submit_owned`.
     unsafe { submit_owned(queue, command_buffers) }?;
     for recording in recordings {
@@ -1428,6 +1446,35 @@ mod tests {
                 Event::release("commands", 0),
                 Event::freed("commands"),
             ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn submit_recorded_refuses_a_stale_update_before_the_submission_and_changes_no_state() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let raw = FakeCommandBuffer::create(&log, "commands");
+        // SAFETY: the fake command buffer is live, and its one reference
+        // passes to the owning pointer.
+        let commands = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        let probe = StateProbe::default();
+        let stale = probe.update_in_place();
+        probe.recording().apply();
+        let other = StateProbe::default();
+        // SAFETY: the fake queue is live, and the fake command buffer has no
+        // device that the queue checks.
+        let error =
+            unsafe { submit_recorded(queue, vec![commands], vec![other.recording(), stale]) }
+                .expect_err("the source of the update has changed");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.operation(), Operation::Submit);
+        assert_eq!(probe.generation(), Some(1));
+        assert_eq!(other.generation(), None);
+        assert_eq!(
+            log.events(),
+            [Event::release("commands", 0), Event::freed("commands")]
         );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeQueue::release_raw(queue) };
