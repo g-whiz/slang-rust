@@ -3,7 +3,8 @@
 //! trace the scene of the tests of ray tracing pipelines with its program.
 
 use slango::{
-    Blas, BlasGeometry, BlasOptions, Buffer, Instance, RayTracingPipeline, Tlas, TlasOptions,
+    Blas, BlasGeometry, BlasOptions, Buffer, ErrorKind, Instance, RayTracingPipeline, Tlas,
+    TlasOptions,
 };
 
 use crate::common::optix_device;
@@ -11,7 +12,7 @@ use crate::gpu::ray_tracing::pipeline::{
     ADD_FIVE_MISS, NEEDS, PLAIN_MISS, RAYS, Scene, TRIANGLE_HIT, assert_each_record_runs,
     assert_results,
 };
-use crate::gpu::ray_tracing::triangle;
+use crate::gpu::ray_tracing::{check_updates_of_compacted_structures, triangle};
 
 /// Returns the scene of the test `test` on a CUDA device with OptiX, or
 /// `None` when the test skips.
@@ -96,11 +97,54 @@ fn an_update_and_a_compaction_of_a_blas_on_optix_move_and_keep_its_hits() {
     assert_results(&hits(&tlas), &[TRIANGLE_HIT, ADD_FIVE_MISS]);
     blas.update(&[BlasGeometry::triangles(&triangle(2.0, 1.0))])
         .expect("the bottom-level structure updates");
+    let origins = Buffer::from_slice(&scene.device, &RAYS[..2]).expect("the origins");
+    let results = Buffer::<[f32; 4]>::zeroed(&scene.device, 2).expect("the results");
+    let error = pipeline
+        .trace("rayGen")
+        .tlas("scene", &tlas)
+        .bind("origins", &origins)
+        .bind("results", &results)
+        .set("callable", 0_u32)
+        .dispatch([2, 1, 1])
+        .expect_err("the top-level structure is stale");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert!(error.to_string().contains("is stale"), "{error}");
     tlas.update(&[Instance::new(&blas).with_id(3)])
         .expect("the top-level structure updates");
     assert_results(&hits(&tlas), &[PLAIN_MISS, TRIANGLE_HIT]);
     let compact = blas.compact().expect("the bottom-level structure compacts");
+    let error = tlas
+        .update(&[Instance::new(&compact).with_id(3)])
+        .expect_err("the compacted copy is another structure");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(
+        error
+            .to_string()
+            .contains("the instance 0 names another bottom-level acceleration structure"),
+        "{error}"
+    );
+    assert_results(&hits(&tlas), &[PLAIN_MISS, TRIANGLE_HIT]);
+    tlas.update(&[Instance::new(&blas.clone()).with_id(3)])
+        .expect("a clone is the same structure");
     let compacted = build(&compact, &TlasOptions::default());
     drop((tlas, blas));
     assert_results(&hits(&compacted), &[PLAIN_MISS, TRIANGLE_HIT]);
+}
+
+#[test]
+fn updates_of_a_compacted_blas_and_tlas_on_optix_move_what_a_ray_hits() {
+    let Some(scene) = optix_scene(
+        "gpu::cuda::optix::updates_of_a_compacted_blas_and_tlas_on_optix_move_what_a_ray_hits",
+    ) else {
+        return;
+    };
+    let pipeline = scene.pipeline();
+    check_updates_of_compacted_structures(&scene.device, |tlas, x| {
+        let expected = if x < 1.0 {
+            [TRIANGLE_HIT, ADD_FIVE_MISS]
+        } else {
+            [PLAIN_MISS, TRIANGLE_HIT]
+        };
+        assert_results(&trace(&scene, &pipeline, tlas, &[[2, 1, 1]]), &expected);
+    });
 }

@@ -1234,12 +1234,18 @@ impl ShaderObject<'_> {
     /// command encoder writes is refused, and so is one that names a
     /// bottom-level structure that such a build or copy writes, because
     /// slang-rhi orders no read of them after that write within one command
-    /// buffer.
+    /// buffer. Submit that command buffer first. A top-level structure that
+    /// names the written bottom-level structure is then stale, so update or
+    /// build it as well before the trace.
     ///
     /// The shader object keeps its own reference to the structure, and the
     /// command encoder keeps the structure and the bottom-level structures
     /// that it names until the queue has received its command buffer, so
-    /// they stay alive while the device may read them.
+    /// they stay alive while the device may read them. A command buffer that
+    /// is submitted earlier may change the structure, and the pass then reads
+    /// the changed structure. [`Queue::submit`](crate::Queue::submit) refuses
+    /// the pass when the structure is stale, as
+    /// [`AccelerationStructure`](crate::AccelerationStructure) describes.
     ///
     /// # Examples
     ///
@@ -1254,10 +1260,11 @@ impl ShaderObject<'_> {
     /// pass, because the crate offers ray tracing in compute kernels and ray
     /// tracing passes only, when the structure belongs to another device, is
     /// bottom-level, is not built, or is written by this command encoder or
-    /// names a structure that it writes, when the parameter has no binding range or is a structure of
-    /// several resources, when the object has no binding range at the binding
-    /// range index of `offset` or that range has no binding at its array
-    /// index, or when the range does not take an acceleration structure.
+    /// names a structure that it writes, when the parameter has no binding
+    /// range or is a structure of several resources, when the object has no
+    /// binding range at the binding range index of `offset` or that range has
+    /// no binding at its array index, or when the range does not take an
+    /// acceleration structure.
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
     /// call into slang-rhi, when the device of a compute pass offers no ray

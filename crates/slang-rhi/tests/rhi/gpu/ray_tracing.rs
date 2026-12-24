@@ -13,10 +13,13 @@
 //! The submodule `pipeline` holds the tests of ray tracing pipelines, shader
 //! tables, and the ray tracing pass. The submodule `portable` holds a ray
 //! tracing program that OptiX runs as well, with its tests, and the tests of
-//! OptiX share the program.
+//! OptiX share the program. The submodule `stale` holds the tests of command
+//! buffers that a program submits after it has changed a structure that they
+//! read, and the tests of OptiX share some of its checks.
 
 mod pipeline;
 pub(super) mod portable;
+pub(super) mod stale;
 
 use slang_rhi::{
     AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
@@ -27,8 +30,8 @@ use slang_rhi::{
 };
 
 use crate::common::{
-    Messages, RayTracingFeature, bytes, float_buffer, pipeline, ray_tracing_device, read, run,
-    set_buffer, shader_buffer, submit,
+    Messages, RayTracingFeature, bytes, float_buffer, pipeline, ray_tracing_device, read, record,
+    record_run, run, set_buffer, shader_buffer, submit,
 };
 
 const TRACE: &str = r#"
@@ -140,7 +143,7 @@ pub(super) fn input_buffer(device: &Device, values: &[f32]) -> Buffer {
 }
 
 /// A scratch buffer of `size` bytes, or 1 byte for a size of 0.
-fn scratch(device: &Device, size: u64) -> Buffer {
+pub(super) fn scratch(device: &Device, size: u64) -> Buffer {
     device
         .create_buffer(
             &BufferDesc::new(size.max(1), BufferUsage::UNORDERED_ACCESS),
@@ -149,10 +152,28 @@ fn scratch(device: &Device, size: u64) -> Buffer {
         .expect("slang-rhi creates the scratch buffer")
 }
 
-/// Creates a structure of the kind `kind` for `inputs` with `flags` and
-/// submits its build without waiting for it. Returns the structure, its
-/// sizes, and the scratch buffer of the build, which the caller keeps until
-/// the build has run.
+/// Creates a structure of the kind `kind` that a build of `inputs` with
+/// `flags` fits, and returns it with its sizes and a scratch buffer for that
+/// build.
+pub(super) fn create(
+    device: &Device,
+    inputs: &BuildInputs<'_>,
+    kind: AccelerationStructureKind,
+    flags: BuildFlags,
+) -> (AccelerationStructure, AccelerationStructureSizes, Buffer) {
+    let sizes = device
+        .acceleration_structure_sizes(inputs, flags)
+        .expect("slang-rhi reports the sizes");
+    let structure = device
+        .create_acceleration_structure(kind, sizes.structure_size(), flags)
+        .expect("slang-rhi creates the structure");
+    let scratch = scratch(device, sizes.build_scratch_size());
+    (structure, sizes, scratch)
+}
+
+/// Creates a structure as [`create`] does and submits its build without
+/// waiting for it. The caller keeps the returned scratch buffer until the
+/// build has run.
 pub(super) fn submit_build(
     device: &Device,
     queue: &Queue,
@@ -160,19 +181,16 @@ pub(super) fn submit_build(
     kind: AccelerationStructureKind,
     flags: BuildFlags,
 ) -> (AccelerationStructure, AccelerationStructureSizes, Buffer) {
-    let sizes = device
-        .acceleration_structure_sizes(&inputs, flags)
-        .expect("slang-rhi reports the sizes");
-    let structure = device
-        .create_acceleration_structure(kind, sizes.structure_size(), flags)
-        .expect("slang-rhi creates the structure");
-    let scratch = scratch(device, sizes.build_scratch_size());
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-    encoder
-        .build_acceleration_structure(&Build::new(&structure, inputs, &scratch).with_flags(flags))
-        .expect("the build records");
+    let (structure, sizes, scratch) = create(device, &inputs, kind, flags);
+    let commands = record(queue, |encoder| {
+        encoder
+            .build_acceleration_structure(
+                &Build::new(&structure, inputs, &scratch).with_flags(flags),
+            )
+            .expect("the build records");
+    });
     queue
-        .submit([encoder.finish().expect("the encoder finishes")])
+        .submit([commands])
         .expect("the queue receives the build");
     (structure, sizes, scratch)
 }
@@ -261,6 +279,37 @@ pub(super) fn top_level(
     .0
 }
 
+/// Creates an instance buffer of one instance of `bottom` with the identifier
+/// `id`.
+pub(super) fn one_instance(
+    device: &Device,
+    bottom: &AccelerationStructure,
+    id: u32,
+) -> InstanceBuffer {
+    device
+        .create_instance_buffer(&[Instance::new(bottom, IDENTITY).with_id(id)])
+        .expect("slang-rhi creates the instance buffer")
+}
+
+/// Builds the existing structure `top` over all the instances of `instances`
+/// and waits.
+pub(super) fn build_top(
+    queue: &Queue,
+    top: &AccelerationStructure,
+    instances: &InstanceBuffer,
+    scratch: &Buffer,
+) {
+    let inputs = BuildInputs::Instances {
+        buffer: instances,
+        count: instances.count(),
+    };
+    submit(queue, |encoder| {
+        encoder
+            .build_acceleration_structure(&Build::new(top, inputs, scratch))
+            .expect("the build records");
+    });
+}
+
 /// The scene: the triangle at the origin with the identifier 3, the mask
 /// 0x01, and the offset of the hit group 5, and the box at x = 4 with the
 /// identifier 9, the mask 0x02, and the offset 2.
@@ -302,17 +351,27 @@ fn trace(
     let results = float_buffer(device, &vec![7.0; origins.len() * 6]);
     let count = u32::try_from(origins.len()).expect("a few rays");
     run(device, kernel, [count, 1, 1], |root| {
-        set_buffer(root, "origins", &origin_buffer)?;
-        set_buffer(root, "results", &results)?;
-        set_scene(root, structure)?;
-        let offset = root.offset_of("mask")?.expect("mask");
-        root.set_data(offset, &mask.to_le_bytes())
+        set_trace(root, (&origin_buffer, &results), structure, mask)
     });
     read(device, &results).as_chunks::<6>().0.to_vec()
 }
 
+/// Sets every parameter of the kernel [`TRACE`].
+fn set_trace(
+    root: &mut ShaderObject<'_>,
+    (origins, results): (&Buffer, &Buffer),
+    structure: &AccelerationStructure,
+    mask: u32,
+) -> slang_rhi::Result<()> {
+    set_buffer(root, "origins", origins)?;
+    set_buffer(root, "results", results)?;
+    set_scene(root, structure)?;
+    let offset = root.offset_of("mask")?.expect("mask");
+    root.set_data(offset, &mask.to_le_bytes())
+}
+
 /// Binds `structure` to the parameter `scene` of `object`.
-fn set_scene(
+pub(super) fn set_scene(
     object: &mut ShaderObject<'_>,
     structure: &AccelerationStructure,
 ) -> slang_rhi::Result<()> {
@@ -398,10 +457,6 @@ fn the_record_of_an_instance_carries_the_largest_identifier_and_offset() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the test builds, updates, and traces the same structures in the order that a program follows"
-)]
 fn an_update_moves_the_vertices_and_the_instances_that_a_ray_query_hits() {
     let Some((device, queue, messages, kernel)) =
         setup("an_update_moves_the_vertices_and_the_instances_that_a_ray_query_hits")
@@ -417,9 +472,7 @@ fn an_update_moves_the_vertices_and_the_instances_that_a_ray_query_hits() {
         AccelerationStructureKind::BottomLevel,
         BuildFlags::ALLOW_UPDATE,
     );
-    let instances = device
-        .create_instance_buffer(&[Instance::new(&bottom, IDENTITY).with_id(1)])
-        .expect("slang-rhi creates the instance buffer");
+    let instances = one_instance(&device, &bottom, 1);
     let (top, top_sizes) = build(
         &device,
         &queue,
@@ -452,9 +505,7 @@ fn an_update_moves_the_vertices_and_the_instances_that_a_ray_query_hits() {
             )
             .expect("the update of the vertices records");
     });
-    let shifted = device
-        .create_instance_buffer(&[Instance::new(&bottom, IDENTITY).with_id(1)])
-        .expect("slang-rhi creates the instance buffer");
+    let shifted = one_instance(&device, &bottom, 1);
     let top_scratch = scratch(&device, top_sizes.update_scratch_size());
     submit(&queue, |encoder| {
         encoder
@@ -607,7 +658,7 @@ fn a_compacted_copy_is_at_most_the_size_of_its_build_and_a_ray_query_hits_it() {
             .build_acceleration_structure(
                 &Build::new(&bottom, inputs, &build_scratch)
                     .with_flags(flags)
-                    .with_compacted_size_query(&query),
+                    .with_compacted_size_query(&query.clone()),
             )
             .expect("the build records");
     });
@@ -640,9 +691,7 @@ fn a_compacted_copy_is_at_most_the_size_of_its_build_and_a_ray_query_hits_it() {
             .expect("the copy records");
     });
     drop(bottom);
-    let instances = device
-        .create_instance_buffer(&[Instance::new(&compact, IDENTITY).with_id(4)])
-        .expect("an instance of the copy, which counts as built");
+    let instances = one_instance(&device, &compact, 4);
     let top = top_level(&device, &queue, &instances, BuildFlags::empty());
     assert_hits(
         &trace(&device, &kernel, &top, &RAYS, 0xFF),
@@ -889,23 +938,11 @@ fn objects_dropped_after_the_submission_and_before_the_wait_stay_alive_for_the_d
     {
         let origin_buffer = shader_buffer(&device, &data);
         let top = scene(&device, &queue, BuildFlags::empty());
-        let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-        encoder
-            .compute_pass(|pass| {
-                let mut root = pass.bind_pipeline(&kernel)?;
-                let offset = root.offset_of("origins")?.expect("origins");
-                root.set_buffer(offset, &origin_buffer)?;
-                let offset = root.offset_of("results")?.expect("results");
-                root.set_buffer(offset, &results)?;
-                let offset = root.offset_of("scene")?.expect("scene");
-                root.set_acceleration_structure(offset, &top)?;
-                let offset = root.offset_of("mask")?.expect("mask");
-                root.set_data(offset, &0xFF_u32.to_le_bytes())?;
-                drop(root);
-                pass.dispatch([3, 1, 1])
-            })
-            .expect("the pass records");
-        let commands = encoder.finish().expect("the encoder finishes");
+        let commands = record(&queue, |encoder| {
+            record_run(encoder, &kernel, [3, 1, 1], |root| {
+                set_trace(root, (&origin_buffer, &results), &top, 0xFF)
+            });
+        });
         drop(top);
         drop(origin_buffer);
         drop(kernel);
@@ -1029,9 +1066,9 @@ fn each_refusal_of_a_structure_an_instance_a_build_and_a_copy_has_its_kind_and_o
         sizes,
         "vertices without the use of a build input",
     );
-    let four = [TriangleGeometry::new(&vertices, 4)];
+    let six = [TriangleGeometry::new(&vertices, 6)];
     assert_refused(
-        device.acceleration_structure_sizes(&BuildInputs::Triangles(&four), BuildFlags::empty()),
+        device.acceleration_structure_sizes(&BuildInputs::Triangles(&six), BuildFlags::empty()),
         invalid,
         sizes,
         "vertices past the end of the buffer",
@@ -1209,6 +1246,58 @@ fn each_refusal_of_a_structure_an_instance_a_build_and_a_copy_has_its_kind_and_o
 }
 
 #[test]
+fn a_scratch_buffer_that_is_also_a_vertex_an_index_or_a_box_buffer_of_the_build_is_refused() {
+    let Some((device, queue, messages, _kernel)) = setup(
+        "a_scratch_buffer_that_is_also_a_vertex_an_index_or_a_box_buffer_of_the_build_is_refused",
+    ) else {
+        return;
+    };
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let shared = device
+        .create_buffer(
+            &BufferDesc::new(
+                1 << 20,
+                BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT | BufferUsage::UNORDERED_ACCESS,
+            ),
+            None,
+        )
+        .expect("slang-rhi creates the buffer");
+    let of_vertices = [TriangleGeometry::new(&shared, 3)];
+    let of_indices = [TriangleGeometry::new(&vertices, 3).with_indices(&shared, 3)];
+    let of_boxes = [AabbGeometry::new(&shared, 1)];
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    for (inputs, what) in [
+        (BuildInputs::Triangles(&of_vertices), "a vertex buffer"),
+        (BuildInputs::Triangles(&of_indices), "an index buffer"),
+        (BuildInputs::Aabbs(&of_boxes), "a box buffer"),
+    ] {
+        let sizes = device
+            .acceleration_structure_sizes(&inputs, BuildFlags::empty())
+            .expect("slang-rhi reports the sizes");
+        let structure = device
+            .create_acceleration_structure(
+                AccelerationStructureKind::BottomLevel,
+                sizes.structure_size(),
+                BuildFlags::empty(),
+            )
+            .expect("slang-rhi creates the structure");
+        let error = assert_refused(
+            encoder.build_acceleration_structure(&Build::new(&structure, inputs, &shared)),
+            ErrorKind::InvalidArgument,
+            Operation::BuildAccelerationStructure,
+            what,
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("the scratch buffer is also a vertex, index, or box buffer"),
+            "{what}: {error}"
+        );
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
 fn a_structure_that_the_encoder_writes_is_refused_as_an_instance_and_as_a_binding() {
     let Some((device, queue, messages, kernel)) =
         setup("a_structure_that_the_encoder_writes_is_refused_as_an_instance_and_as_a_binding")
@@ -1263,6 +1352,12 @@ fn a_structure_that_the_encoder_writes_is_refused_as_an_instance_and_as_a_bindin
         let error = root
             .set_acceleration_structure(offset, &top)
             .expect_err("the scene names a structure that the encoder writes");
+        assert!(
+            error
+                .to_string()
+                .contains("and then update or build the top-level structure before the trace"),
+            "{error}"
+        );
         let unbuilt = device
             .create_acceleration_structure(
                 AccelerationStructureKind::TopLevel,

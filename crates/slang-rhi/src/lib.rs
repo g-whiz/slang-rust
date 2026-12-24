@@ -290,10 +290,16 @@
 //! - A build of an acceleration structure does not read its indices, so an
 //!   index past the vertex count of its geometry reaches the device, which is
 //!   not valid use of the graphics API.
-//! - On Vulkan, slang-rhi orders no two builds of acceleration structures in
-//!   one command buffer that share a scratch buffer, so give each build of a
-//!   command encoder its own scratch buffer. The crate does not refuse a
-//!   shared one.
+//! - On Vulkan, slang-rhi orders no two builds of acceleration structures
+//!   that share a scratch buffer, no read after an update in place, and no two
+//!   builds of one command buffer into one structure.
+//!   [`CommandEncoder::build_acceleration_structure`] states what a program
+//!   does instead. The crate does not refuse these uses.
+//! - On WARP, the software adapter of Windows, rays can miss geometry of an
+//!   acceleration structure after an update of a compacted or cloned copy, or
+//!   after an update into another structure, without an error.
+//!   [`BuildMode::Update`] states what a program does instead. Hardware
+//!   adapters are not known to be affected, but none was tested on Direct3D 12.
 //! - On Vulkan, slang-rhi orders no two uploads into one buffer that follow
 //!   each other in one command buffer, so give such uploads ranges that do
 //!   not overlap. The crate does not refuse an overlap.
@@ -403,7 +409,16 @@
 //!   80 bytes, in place of the record of 64 bytes of Vulkan and Direct3D 12.
 //!   A bottom-level structure on CUDA gets its handle only when its build has
 //!   run on the device, so the call first waits on the host until the queue
-//!   of the device has run every command buffer that it received.
+//!   of the device has run every command buffer that it received. A later
+//!   build of the structure, or a copy into it, may change the handle, so
+//!   create the [`InstanceBuffer`] again after it.
+//! - An update of a top-level structure cannot change the handles of its
+//!   instances, so [`CommandEncoder::build_acceleration_structure`] refuses
+//!   one whose instance names another bottom-level structure than before, or
+//!   one that was built or copied into since. Build the top-level structure
+//!   with [`BuildMode::Build`] instead.
+//! - An update works only in place, and a copy with [`CopyMode::Clone`] needs
+//!   a source that was built with [`BuildFlags::ALLOW_COMPACTION`].
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the
 //!   payload size of its [`RayTracingPipelineDesc`], with the kind
 //!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload
@@ -476,8 +491,8 @@ pub use callback::{DebugMessage, DebugMessageSource, DebugMessageType};
 pub use command::{CommandBuffer, CommandEncoder, ComputePass, Queue};
 pub use compile_session::{CompileSession, CompileSessionDesc};
 pub use cooperative_vector::{
-    CooperativeVectorComponentType, CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout,
-    CooperativeVectorProperties,
+    CooperativeVectorComponentType, CooperativeVectorConversionDesc, CooperativeVectorMatrixDesc,
+    CooperativeVectorMatrixLayout, CooperativeVectorProperties,
 };
 pub use device::{Adapter, AdapterType, Device, DeviceInfo, DeviceOptions, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};

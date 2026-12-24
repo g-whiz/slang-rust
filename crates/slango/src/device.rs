@@ -277,6 +277,9 @@ pub enum DeviceType {
     /// structures and runs ray tracing pipelines through OptiX.
     /// [`Device::build_tlas`] on this device waits on the host until the
     /// builds of the [`Blas`](crate::Blas) values of its instances have run.
+    /// [`Tlas::update`](crate::Tlas::update) fails with
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when an
+    /// instance names another [`Blas`](crate::Blas) than before.
     /// The [crate documentation of slang-rhi](slang_rhi#ray-tracing-on-cuda)
     /// states the other differences of ray tracing on OptiX, among them that
     /// OptiX refuses a payload larger than the size that the pipeline states.

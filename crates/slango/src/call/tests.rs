@@ -6,6 +6,7 @@ use super::{
     Plan, Source, Subject, check_workgroups, insert, workgroup_counts,
 };
 use crate::__private::{StructElement, StructField, StructFieldType};
+use crate::acceleration::{ReadUpdates, Updates};
 use crate::cooperative::CooperativeLayout;
 use crate::error::{ErrorKind, Result};
 use crate::layout::{
@@ -1099,6 +1100,7 @@ fn queried() -> KernelLayout {
 fn tlas(on_device: bool) -> Arg {
     Argument::Tlas(BoundTlas {
         handle: (),
+        updates: ReadUpdates::default(),
         on_device,
     })
 }
@@ -1158,6 +1160,32 @@ fn an_acceleration_structure_of_another_device_is_an_invalid_argument() {
         queried_rejected(&[("hits", buffer::<f32>(1)), ("scene", tlas(false))]),
         "cannot call a kernel: the acceleration structure bound to the parameter `scene` of the kernel `query` belongs to another device"
     );
+}
+
+#[test]
+fn an_acceleration_structure_that_goes_stale_after_it_was_bound_is_an_invalid_argument() {
+    let blas = Updates::default();
+    let read = ReadUpdates::default();
+    read.read([&blas]);
+    let arguments = [
+        ("hits", buffer::<f32>(1)),
+        (
+            "scene",
+            Argument::Tlas(BoundTlas {
+                handle: (),
+                updates: read.clone(),
+                on_device: true,
+            }),
+        ),
+    ];
+    plan(&queried(), &arguments).expect("the structure is up to date");
+    blas.add();
+    assert_eq!(
+        queried_rejected(&arguments),
+        "cannot call a kernel: the acceleration structure bound to the parameter `scene` of the kernel `query` is stale, because a bottom-level structure that its instances name was updated after its last build or update, so update it with `Tlas::update` or build it again before the dispatch"
+    );
+    read.read([&blas]);
+    plan(&queried(), &arguments).expect("the structure has read the update");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use super::{
     Aabb, Aabbs, BUILD_BLAS, BlasGeometry, Geometries, GeometryShape, IDENTITY, InstanceFlags,
-    RayTracingSupport, Triangles, UPDATE, check_geometries, check_instance, count,
-    shape_difference,
+    RayTracingSupport, ReadUpdates, Triangles, UPDATE, Updates, check_geometries, check_instance,
+    count, shape_difference,
 };
 use crate::error::ErrorKind;
 
@@ -385,7 +385,13 @@ fn an_instance_takes_the_identifier_of_its_position_unless_it_has_its_own() {
         Ok(5)
     );
     assert_eq!(
-        check_instance(5, Some(9), 0, &IDENTITY, InstanceFlags::all()),
+        check_instance(
+            5,
+            Some(9),
+            0,
+            &IDENTITY,
+            InstanceFlags::all() - InstanceFlags::NO_OPAQUE
+        ),
         Ok(9)
     );
 }
@@ -440,6 +446,49 @@ fn a_transform_with_a_value_that_is_not_finite_is_refused() {
 }
 
 #[test]
+fn a_transform_without_an_inverse_is_refused_and_the_smallest_and_largest_scales_pass() {
+    let mut flat = IDENTITY;
+    flat[2][2] = 0.0;
+    let dependent = [
+        [1.0, 2.0, 3.0, 0.0],
+        [2.0, 4.0, 6.0, 0.0],
+        [0.0, 1.0, 5.0, 0.0],
+    ];
+    for transform in [flat, dependent] {
+        assert_eq!(
+            check_instance(0, None, 0, &transform, InstanceFlags::empty()),
+            Err(
+                "has a transform without an inverse, whose first three columns have the determinant 0"
+                    .to_owned()
+            )
+        );
+    }
+    for scale in [f32::from_bits(1), f32::MAX, -1.0] {
+        let scaled = IDENTITY.map(|row| row.map(|value| value * scale));
+        assert_eq!(
+            check_instance(0, None, 0, &scaled, InstanceFlags::empty()),
+            Ok(0)
+        );
+    }
+}
+
+#[test]
+fn the_flags_force_opaque_and_no_opaque_are_refused_together() {
+    assert_eq!(
+        check_instance(
+            0,
+            None,
+            0,
+            &IDENTITY,
+            InstanceFlags::FORCE_OPAQUE | InstanceFlags::NO_OPAQUE
+        ),
+        Err(
+            "has both of the flags FORCE_OPAQUE and NO_OPAQUE, which exclude each other".to_owned()
+        )
+    );
+}
+
+#[test]
 fn flags_with_a_bit_that_no_instance_flag_defines_are_refused() {
     assert_eq!(
         check_instance(
@@ -476,4 +525,47 @@ fn the_value_types_of_ray_tracing_are_send_and_sync() {
     assert_send_sync::<super::TlasOptions>();
     assert_send_sync::<super::BuildPreference>();
     assert_send_sync::<InstanceFlags>();
+}
+
+#[test]
+fn a_structure_is_stale_after_an_update_of_any_blas_until_it_reads_them_again() {
+    let (first, second) = (Updates::default(), Updates::default());
+    let read = ReadUpdates::default();
+    assert!(!read.is_stale());
+    first.add();
+    read.read([&first, &second, &second]);
+    assert!(!read.is_stale());
+    second.clone().add();
+    assert!(read.is_stale());
+    read.read([&first]);
+    assert!(!read.is_stale());
+    second.add();
+    assert!(!read.is_stale());
+}
+
+#[test]
+fn a_compacted_copy_reads_the_updates_on_its_own_and_a_clone_with_its_original() {
+    let blas = Updates::default();
+    let read = ReadUpdates::default();
+    read.read([&blas]);
+    let (clone, copy) = (read.clone(), read.copied());
+    assert!(!copy.is_stale());
+    blas.add();
+    assert!(clone.is_stale() && copy.is_stale());
+    assert!(read.copied().is_stale());
+    read.read([&blas]);
+    assert!(!clone.is_stale());
+    assert!(copy.is_stale());
+}
+
+#[test]
+fn the_first_position_with_another_blas_is_found_by_identity_and_not_by_count() {
+    let (first, second) = (Updates::default(), Updates::default());
+    let read = ReadUpdates::default();
+    read.read([&first, &second]);
+    assert_eq!(read.first_other([&first.clone(), &second]), None);
+    assert_eq!(read.first_other([&first, &first]), Some(1));
+    assert_eq!(read.first_other([&second, &first]), Some(0));
+    second.add();
+    assert_eq!(read.first_other([&first, &second]), None);
 }

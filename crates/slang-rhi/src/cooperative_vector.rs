@@ -416,6 +416,45 @@ impl CooperativeVectorMatrixDesc {
     }
 }
 
+/// One matrix that
+/// [`CommandEncoder::convert_cooperative_vector_matrices`] converts: where
+/// and how the conversion writes it, and where and how it reads it.
+///
+/// A program builds one with a struct literal, so that the name of each field
+/// tells the two descriptions apart.
+///
+/// # Examples
+///
+/// This example describes the conversion of a matrix from rows into the
+/// layout in which a shader accumulates into it:
+///
+/// ```
+/// use slang_rhi::{
+///     CooperativeVectorComponentType, CooperativeVectorConversionDesc,
+///     CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout,
+/// };
+///
+/// let matrix = |layout| {
+///     CooperativeVectorMatrixDesc::new(16, 12, CooperativeVectorComponentType::Float16, layout)
+/// };
+/// let conversion = CooperativeVectorConversionDesc {
+///     destination: matrix(CooperativeVectorMatrixLayout::TrainingOptimal),
+///     source: matrix(CooperativeVectorMatrixLayout::RowMajor),
+/// };
+/// # let _ = conversion;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a program builds a conversion with a struct literal, whose field names keep the destination and the source apart"
+)]
+pub struct CooperativeVectorConversionDesc {
+    /// The matrix that the conversion writes, in the destination buffer.
+    pub destination: CooperativeVectorMatrixDesc,
+    /// The matrix that the conversion reads, in the source buffer.
+    pub source: CooperativeVectorMatrixDesc,
+}
+
 /// Checks that the device converts between the types and shapes of
 /// `destination` and `source`, given the combinations `offered` that it
 /// lists.
@@ -979,10 +1018,10 @@ impl CommandEncoder {
     /// Records the conversion of matrices in `source` into matrices in
     /// `destination`, on the device.
     ///
-    /// Each pair of `matrices` holds the description of the matrix in
-    /// `destination` first and that of the matrix in `source` second. A
-    /// conversion gives the same bytes as
-    /// [`Device::convert_cooperative_vector_matrix`]. The bytes of
+    /// Each conversion of `matrices` reads the matrix that its `source`
+    /// describes in the buffer `source`, and writes the one that its
+    /// `destination` describes in the buffer `destination`. It gives the same
+    /// bytes as [`Device::convert_cooperative_vector_matrix`]. The bytes of
     /// `destination` before, between, and after the matrices stay as they are,
     /// and the driver may overwrite the padding inside a matrix.
     ///
@@ -1002,7 +1041,8 @@ impl CommandEncoder {
     /// ```no_run
     /// use slang_compiler::GlobalSession;
     /// use slang_rhi::{
-    ///     BufferDesc, BufferUsage, CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
+    ///     BufferDesc, BufferUsage, CooperativeVectorComponentType,
+    ///     CooperativeVectorConversionDesc, CooperativeVectorMatrixDesc,
     ///     CooperativeVectorMatrixLayout, Device, DeviceOptions,
     /// };
     ///
@@ -1034,7 +1074,11 @@ impl CommandEncoder {
     ///
     /// let queue = device.queue()?;
     /// let mut encoder = queue.encoder()?;
-    /// encoder.convert_cooperative_vector_matrices(&output, &input, &[(destination, source)])?;
+    /// encoder.convert_cooperative_vector_matrices(
+    ///     &output,
+    ///     &input,
+    ///     &[CooperativeVectorConversionDesc { destination, source }],
+    /// )?;
     /// queue.submit([encoder.finish()?])?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -1047,7 +1091,7 @@ impl CommandEncoder {
     /// [`DeviceInfo::cooperative_vectors`](crate::DeviceInfo::cooperative_vectors)
     /// is false. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
-    /// before it records anything, when a pair breaks a rule of
+    /// before it records anything, when a conversion breaks a rule of
     /// [`Device::convert_cooperative_vector_matrix`], with the buffers in
     /// place of the slices, or when one of these does not hold:
     ///
@@ -1075,7 +1119,7 @@ impl CommandEncoder {
         &mut self,
         destination: &Buffer,
         source: &Buffer,
-        matrices: &[(CooperativeVectorMatrixDesc, CooperativeVectorMatrixDesc)],
+        matrices: &[CooperativeVectorConversionDesc],
     ) -> Result<()> {
         let operation = Operation::ConvertCooperativeVectorMatrix;
         let device = self.device();
@@ -1087,7 +1131,7 @@ impl CommandEncoder {
         check_buffers(device.as_non_null(), &to, &from)?;
         let (destinations, sources): (Vec<_>, Vec<_>) = matrices
             .iter()
-            .map(|(to, from)| device.sized_pair(to, from, &offered))
+            .map(|matrix| device.sized_pair(&matrix.destination, &matrix.source, &offered))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .unzip();

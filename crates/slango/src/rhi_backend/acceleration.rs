@@ -3,7 +3,7 @@ use std::rc::Rc;
 use slang_rhi::{
     AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
     BufferDesc, BufferUsage, Build, BuildFlags, BuildInputs, BuildMode, CompactedSizeQuery,
-    CopyMode, GeometryFlags, InstanceBuffer, TriangleGeometry,
+    CopyMode, DeviceType, GeometryFlags, InstanceBuffer, TriangleGeometry,
 };
 
 use super::device::Device;
@@ -94,13 +94,16 @@ impl Structure {
     }
 
     /// Refits the top-level structure in place to the checked instances, as
-    /// many as its build had.
+    /// many as its build had, of which the one at the position `other` is the
+    /// first that names another bottom-level structure than before.
     pub(crate) fn update_tlas(
         &self,
         device: &Device,
         instances: &[InstanceRecord<'_>],
+        other: Option<usize>,
     ) -> Result<()> {
         check_feature(device, UPDATE)?;
+        check_references(device.info().device_type(), other)?;
         let buffer = instance_buffer(device, instances, UPDATE)?;
         record(
             device,
@@ -208,6 +211,20 @@ fn check_feature(device: &Device, operation: &'static str) -> Result<()> {
             device.adapter_name()
         )),
     )
+}
+
+/// Fails with [`ErrorKind::Unsupported`] when an update on a CUDA device
+/// changes the bottom-level structure of an instance, at the position
+/// `other`, because OptiX cannot change its handle in an update.
+fn check_references(device_type: DeviceType, other: Option<usize>) -> Result<()> {
+    match other {
+        Some(position) if device_type == DeviceType::Cuda => {
+            Err(Error::new(ErrorKind::Unsupported, UPDATE).with_detail(format!(
+                "the instance {position} names another bottom-level acceleration structure than before, which an update on a CUDA device cannot change, so build the top-level acceleration structure again with `Device::build_tlas`"
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn failed(operation: &'static str, error: slang_rhi::Error) -> Error {

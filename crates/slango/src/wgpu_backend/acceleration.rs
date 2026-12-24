@@ -57,6 +57,7 @@ impl Structure {
         &self,
         _device: &Device,
         _instances: &[InstanceRecord<'_>],
+        _other: Option<usize>,
     ) -> Result<()> {
         match *self {}
     }

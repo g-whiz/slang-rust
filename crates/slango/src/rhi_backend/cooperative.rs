@@ -1,8 +1,8 @@
 use slang_compiler::reflection::ScalarType;
 use slang_compiler::{CooperativeVectorCombination, Metadata};
 use slang_rhi::{
-    BufferDesc, BufferUsage, CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
-    CooperativeVectorMatrixLayout, CooperativeVectorProperties,
+    BufferDesc, BufferUsage, CooperativeVectorComponentType, CooperativeVectorConversionDesc,
+    CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout, CooperativeVectorProperties,
 };
 
 use super::device::Device;
@@ -98,7 +98,10 @@ impl CooperativeMatrix {
             encoder.convert_cooperative_vector_matrices(
                 &self.buffer,
                 buffer,
-                &[(self.desc, tensor_desc(source, self.rows, self.columns))],
+                &[CooperativeVectorConversionDesc {
+                    destination: self.desc,
+                    source: tensor_desc(source, self.rows, self.columns),
+                }],
             )
         })
     }
@@ -113,7 +116,10 @@ impl CooperativeMatrix {
             encoder.convert_cooperative_vector_matrices(
                 buffer,
                 &self.buffer,
-                &[(tensor_desc(target, self.rows, self.columns), self.desc)],
+                &[CooperativeVectorConversionDesc {
+                    destination: tensor_desc(target, self.rows, self.columns),
+                    source: self.desc,
+                }],
             )
         })
     }

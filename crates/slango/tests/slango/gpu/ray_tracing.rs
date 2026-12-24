@@ -87,6 +87,55 @@ pub(super) fn triangle(x: f32, z: f32) -> [[f32; 3]; 3] {
     [[x, 0.0, z], [x + 1.0, 0.0, z], [x, 1.0, z]]
 }
 
+/// Builds a bottom-level structure of a column of triangles and a top-level
+/// structure of one instance of its compacted copy with the identifier 3, and
+/// updates the compacted copies of both over some frames.
+///
+/// The triangles stand in a column along the y axis, whose lowest one is
+/// [`triangle`] at the depth 1. `check` traces the top-level structure and
+/// asserts that the lowest triangle is at the `x` that it gets, 0 or 2.
+///
+/// The column has 128 triangles, so that its compacted copy is smaller than
+/// its build on an NVIDIA adapter. On Windows it has one, because WARP, the
+/// software adapter of Direct3D 12, loses geometry of a structure with
+/// several triangles or instances when the structure is updated after a copy.
+/// The compacted copy of one triangle is smaller than its build there as
+/// well.
+#[cfg(feature = "rhi")]
+pub(super) fn check_updates_of_compacted_structures(device: &Device, check: impl Fn(&Tlas, f32)) {
+    let count: u8 = if cfg!(windows) { 1 } else { 128 };
+    let column = |x: f32| -> Vec<[f32; 3]> {
+        (0..count)
+            .flat_map(|row| triangle(x, 1.0).map(|[x, y, z]| [x, y + 2.0 * f32::from(row), z]))
+            .collect()
+    };
+    let options = BlasOptions::default()
+        .with_allow_update(true)
+        .with_allow_compaction(true);
+    let blas = device
+        .build_blas(&[BlasGeometry::triangles(&column(0.0))], &options)
+        .and_then(|blas| blas.compact())
+        .expect("the bottom-level structure builds and compacts");
+    let instances = [Instance::new(&blas).with_id(3)];
+    let options = TlasOptions::default()
+        .with_allow_update(true)
+        .with_allow_compaction(true);
+    let tlas = device
+        .build_tlas(&instances, &options)
+        .and_then(|tlas| tlas.compact())
+        .expect("the top-level structure builds and compacts");
+    check(&tlas, 0.0);
+    for x in [2.0, 0.0, 2.0] {
+        blas.update(&[BlasGeometry::triangles(&column(x))])
+            .expect("the compacted bottom-level structure updates");
+        tlas.update(&instances)
+            .expect("the compacted top-level structure updates");
+        check(&tlas, x);
+    }
+    let again = tlas.compact().expect("the updated copy compacts again");
+    check(&again, 2.0);
+}
+
 /// The transform that moves by `x` along the x axis and by `z` along the z
 /// axis.
 #[cfg(feature = "rhi")]
@@ -421,6 +470,21 @@ fn a_compacted_blas_and_tlas_are_hit_as_the_originals_are_and_compact_again() {
 
 #[cfg(feature = "rhi")]
 #[test]
+fn updates_of_a_compacted_blas_and_tlas_move_what_a_query_hits() {
+    let Some(query) = Query::new("updates_of_a_compacted_blas_and_tlas_move_what_a_query_hits")
+    else {
+        return;
+    };
+    check_updates_of_compacted_structures(&query.device, |tlas, x| {
+        assert_eq!(
+            query.trace(tlas, &[[x + 0.25, 0.25], [2.25 - x, 0.25]], 0xFF),
+            [hit(1.0, 0, 0, 3), MISS]
+        );
+    });
+}
+
+#[cfg(feature = "rhi")]
+#[test]
 fn a_tlas_keeps_a_dropped_blas_and_a_call_keeps_what_it_binds_until_the_read() {
     let Some(query) = Query::new("a_tlas_keeps_a_dropped_blas_and_a_call_keeps_what_it_binds")
     else {
@@ -697,4 +761,63 @@ void rayGen() { values[DispatchRaysIndex().x] = 1.0; }
         ),
         "cannot create a ray tracing pipeline: ray tracing needs the feature `rhi` of slango, and this build has the feature `wgpu`"
     );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_dispatch_refuses_a_tlas_after_an_update_of_its_blas_until_the_tlas_updates() {
+    let Some(query) =
+        Query::new("a_dispatch_refuses_a_tlas_after_an_update_of_its_blas_until_the_tlas_updates")
+    else {
+        return;
+    };
+    let device = &query.device;
+    let here = triangle(0.0, 1.0);
+    let there = triangle(2.0, 1.0);
+    let updatable = BlasOptions::default()
+        .with_allow_update(true)
+        .with_allow_compaction(true);
+    let blas = query.blas(&[BlasGeometry::triangles(&here)], &updatable);
+    let options = TlasOptions::default()
+        .with_allow_update(true)
+        .with_allow_compaction(true);
+    let tlas = query.tlas(&[Instance::new(&blas)], &options);
+    let compacted_blas = blas.compact().expect("the bottom-level structure compacts");
+    let over_compacted = query.alone(&compacted_blas);
+    let compacted = tlas.compact().expect("the top-level structure compacts");
+
+    let origins = Buffer::from_slice(device, &[[2.25, 0.25, 0.0, 1.0_f32]]).expect("the origins");
+    let distances = Buffer::<f32>::zeroed(device, 1).expect("the distances");
+    let ids = Buffer::<[u32; 4]>::zeroed(device, 1).expect("the ids");
+    let mut call = query.kernel.call();
+    call.tlas("scene", &tlas)
+        .bind("origins", &origins)
+        .bind("distances", &distances)
+        .bind("ids", &ids)
+        .set("mask", 0xFF_u32);
+    call.dispatch([1, 1, 1]).expect("the structure is current");
+    blas.clone()
+        .update(&[BlasGeometry::triangles(&there)])
+        .expect("the bottom-level structure updates");
+    let stale =
+        "the acceleration structure bound to the parameter `scene` of the kernel `query` is stale";
+    let message = refused(call.dispatch([1, 1, 1]), ErrorKind::InvalidArgument);
+    assert!(message.contains(stale), "{message}");
+
+    tlas.update(&[Instance::new(&blas)])
+        .expect("the top-level structure updates");
+    call.dispatch([1, 1, 1]).expect("the structure is current");
+    let rays = [[0.25, 0.25], [2.25, 0.25]];
+    assert_eq!(query.trace(&tlas, &rays, 0xFF), [MISS, hit(1.0, 0, 0, 0)]);
+    assert_eq!(
+        query.trace(&over_compacted, &rays, 0xFF),
+        [hit(1.0, 0, 0, 0), MISS]
+    );
+    call.tlas("scene", &compacted);
+    let message = refused(call.dispatch([1, 1, 1]), ErrorKind::InvalidArgument);
+    assert!(message.contains(stale), "{message}");
+
+    tlas.update(&[Instance::new(&compacted_blas)])
+        .expect("an update may name another bottom-level structure");
+    assert_eq!(query.trace(&tlas, &rays, 0xFF), [hit(1.0, 0, 0, 0), MISS]);
 }

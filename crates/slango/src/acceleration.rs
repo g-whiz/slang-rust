@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -368,7 +368,8 @@ bitflags::bitflags! {
         const TRIANGLE_FACING_CULL_DISABLE = 1;
         /// Counter-clockwise triangles of the instance face the front.
         const TRIANGLE_FRONT_COUNTER_CLOCKWISE = 1 << 1;
-        /// Every geometry of the instance counts as opaque.
+        /// Every geometry of the instance counts as opaque. It does not go
+        /// together with [`InstanceFlags::NO_OPAQUE`].
         const FORCE_OPAQUE = 1 << 2;
         /// No geometry of the instance counts as opaque.
         const NO_OPAQUE = 1 << 3;
@@ -385,9 +386,10 @@ bitflags::bitflags! {
 ///
 /// The transform is a matrix of 3 rows and 4 columns, by rows, which maps the
 /// coordinates of the bottom-level structure to those of the scene, with the
-/// translation in its fourth column. The identifier and the offset of the hit
-/// group are below 2^24, because the record of an instance on the device
-/// holds each in 24 bits.
+/// translation in its fourth column. Its first three columns form a matrix
+/// that has an inverse, so an instance cannot be flattened to a plane. The
+/// identifier and the offset of the hit group are below 2^24, because the
+/// record of an instance on the device holds each in 24 bits.
 ///
 /// # Examples
 ///
@@ -421,7 +423,8 @@ impl<'a> Instance<'a> {
     }
 
     /// Returns a copy with the transform `transform`, a matrix of 3 rows and
-    /// 4 columns given by rows, whose values are finite.
+    /// 4 columns given by rows, whose values are finite and whose first three
+    /// columns form a matrix that has an inverse.
     ///
     /// # Examples
     ///
@@ -521,28 +524,93 @@ pub struct Blas {
     /// structure whose options allow an update holds.
     shape: Option<Rc<[GeometryShape]>>,
     options: BuildOptions,
+    updates: Updates,
     thread_bound: PhantomData<*const ()>,
+}
+
+/// The number of updates of a [`Blas`], which its clones share.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Updates(Rc<Cell<u64>>);
+
+impl Updates {
+    /// Counts one more update.
+    pub(crate) fn add(&self) {
+        self.0.set(self.0.get().wrapping_add(1));
+    }
+}
+
+/// The number of updates of each [`Blas`] that the instances of a [`Tlas`]
+/// name, as the last build or update of the [`Tlas`] read them, which the
+/// clones of the [`Tlas`] share.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReadUpdates(Rc<RefCell<Vec<(Updates, u64)>>>);
+
+impl ReadUpdates {
+    /// Records the current number of each of `updates`, in place of the
+    /// earlier ones.
+    pub(crate) fn read<'a>(&self, updates: impl IntoIterator<Item = &'a Updates>) {
+        let read = updates
+            .into_iter()
+            .map(|updates| (updates.clone(), updates.0.get()))
+            .collect();
+        *self.0.borrow_mut() = read;
+    }
+
+    /// Returns a copy with the same numbers, which a later
+    /// [`ReadUpdates::read`] of `self` leaves as it is.
+    pub(crate) fn copied(&self) -> Self {
+        Self(Rc::new(RefCell::new(self.0.borrow().clone())))
+    }
+
+    /// Returns the first position at which `updates` belong to another
+    /// [`Blas`] than the recorded ones.
+    pub(crate) fn first_other<'a>(
+        &self,
+        updates: impl IntoIterator<Item = &'a Updates>,
+    ) -> Option<usize> {
+        self.0
+            .borrow()
+            .iter()
+            .zip(updates)
+            .position(|((read, _), updates)| !Rc::ptr_eq(&read.0, &updates.0))
+    }
+
+    /// Returns whether a [`Blas`] had an update after its number was read.
+    pub(crate) fn is_stale(&self) -> bool {
+        self.0
+            .borrow()
+            .iter()
+            .any(|(updates, read)| updates.0.get() != *read)
+    }
 }
 
 impl Blas {
     /// Refits the structure in place to the moved data of `geometries`,
     /// which have the shape of the build of the structure.
     ///
-    /// An update keeps the structure, so every [`Tlas`] whose instances name
-    /// it traces the moved geometry, after its own update or build. It runs
-    /// after every earlier dispatch of the device, which the one queue of the
-    /// device orders. An update is faster than a build, and a structure that
-    /// moves far traces faster when it is built again.
+    /// Every [`Tlas`] whose instances name the structure is stale after the
+    /// update, and so is a copy that [`Tlas::compact`] made of it. A dispatch
+    /// with a stale [`Tlas`] fails, so call [`Tlas::update`] or build the
+    /// [`Tlas`] again first. A copy that [`Blas::compact`] made of the
+    /// structure stays as it is.
+    ///
+    /// The update runs after every earlier dispatch of the device, which the
+    /// one queue of the device orders. An update is faster than a build, and a
+    /// structure that moves far traces faster when it is built again.
     ///
     /// # Examples
     ///
-    /// This example builds a structure of one triangle that may be updated,
-    /// and refits it after its triangle moved by 1 along the x axis. It needs
-    /// a GPU driver with ray tracing at run time, so it is compiled but not
-    /// run:
+    /// This example builds a structure of one triangle and a [`Tlas`] of one
+    /// instance of it, both of which may be updated. It refits the structure
+    /// after its triangle moved by 1 along the x axis, and then the [`Tlas`],
+    /// which is stale until then. It needs a GPU driver with ray tracing at
+    /// run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slango::{BlasGeometry, BlasOptions, BuildPreference, Device, DeviceOptions};
+    /// use slango::{
+    ///     BlasGeometry, BlasOptions, BuildPreference, Device, DeviceOptions, Instance,
+    ///     TlasOptions,
+    /// };
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let options = BlasOptions::default()
@@ -551,8 +619,12 @@ impl Blas {
     ///     .with_preference(BuildPreference::FastBuild);
     /// let triangle = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
     /// let blas = device.build_blas(&[BlasGeometry::triangles(&triangle)], &options)?;
+    /// let options = TlasOptions::default().with_allow_update(true);
+    /// let tlas = device.build_tlas(&[Instance::new(&blas)], &options)?;
+    ///
     /// let moved = [[1.0, 0.0, 1.0], [2.0, 0.0, 1.0], [1.0, 1.0, 1.0]];
     /// blas.update(&[BlasGeometry::triangles(&moved)])?;
+    /// tlas.update(&[Instance::new(&blas)])?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -577,18 +649,25 @@ impl Blas {
         if let Some(difference) = shape_difference(shape, &checked) {
             return Err(invalid(UPDATE, difference));
         }
-        self.inner.update_blas(self.device.backend(), &checked)
+        self.inner.update_blas(self.device.backend(), &checked)?;
+        self.updates.add();
+        Ok(())
     }
 
     /// Returns a compacted copy of the structure, which takes less memory
     /// on the device and which rays trace as they trace the structure.
     ///
-    /// The copy has the shape and the options of the structure, and the
-    /// structure stays as it is, so every [`Tlas`] whose instances name it
-    /// still names it. A program builds its top-level structures again from
-    /// the compacted copies to free the memory of the originals. The call
-    /// waits until the device has finished every earlier submission, to read
-    /// the compacted size of the last build or update.
+    /// The copy has the shape and the options of the structure, so it can be
+    /// updated when the structure can. An update refits the copy in its
+    /// compacted size. The structure stays as it is, so every [`Tlas`] whose
+    /// instances name it still names it. A program builds its top-level
+    /// structures again from the compacted copies to free the memory of the
+    /// originals. The call waits until the device has finished every earlier
+    /// submission, to read the compacted size of the last build or update.
+    ///
+    /// On WARP, the software adapter of Windows, rays can miss geometry of the
+    /// copy after the copy is updated, without an error, as the section
+    /// [Ray tracing](crate#ray-tracing) states.
     ///
     /// # Examples
     ///
@@ -627,6 +706,7 @@ impl Blas {
             inner,
             shape: self.shape.clone(),
             options: self.options,
+            updates: Updates::default(),
             thread_bound: PhantomData,
         })
     }
@@ -648,6 +728,13 @@ impl fmt::Debug for Blas {
 /// every [`Blas`] that its instances name, so a bottom-level structure lives
 /// while a top-level structure that names it does, and a program may drop
 /// its own handles of them.
+///
+/// The structure holds the bounds that its [`Blas`] values had at its last
+/// build or update, so it is stale after a later [`Blas::update`] of one of
+/// them. A dispatch with a stale structure fails with an error of kind
+/// [`ErrorKind::InvalidArgument`] until [`Tlas::update`] refits it, and a
+/// structure that was built without [`TlasOptions::with_allow_update`] has
+/// to be built again.
 ///
 /// Cloning a structure is cheap and returns another handle to the same
 /// structure, which an update of either refits. A structure keeps its
@@ -682,12 +769,19 @@ pub struct Tlas {
     /// The bottom-level structures that the instances of the last build or
     /// update name, which the clones of the structure share.
     bottom_levels: Rc<RefCell<Vec<Blas>>>,
+    updates: ReadUpdates,
     thread_bound: PhantomData<*const ()>,
 }
 
 impl Tlas {
     /// Refits the structure in place to `instances`, as many as its build
     /// had, such as with moved transforms or other bottom-level structures.
+    ///
+    /// On a device of the type `DeviceType::Cuda`, each instance names the
+    /// same [`Blas`], or a clone of it, as the instance at its position in the
+    /// last build or update, because OptiX cannot change it in an update. A
+    /// copy that [`Blas::compact`] returns is another [`Blas`]. Build the
+    /// structure again with [`Device::build_tlas`] to name another one there.
     ///
     /// The structure then keeps clones of the [`Blas`] values of
     /// `instances` in place of those of its build. An update runs after
@@ -724,8 +818,10 @@ impl Tlas {
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// instances break a rule of [`Device::build_tlas`], when the options of
     /// the build did not allow an update, or when the number of instances
-    /// differs from that of the build. Returns the errors of
-    /// [`Device::build_tlas`] for the device and the backend.
+    /// differs from that of the build. Returns an [`Error`] of kind
+    /// [`ErrorKind::Unsupported`] on a device of the type `DeviceType::Cuda`
+    /// when an instance names another [`Blas`] than before. Returns the errors
+    /// of [`Device::build_tlas`] for the device and the backend.
     pub fn update(&self, instances: &[Instance<'_>]) -> Result<()> {
         let checked = check_instances(&self.device, instances, UPDATE)?;
         if !self.options.allow_update {
@@ -744,12 +840,15 @@ impl Tlas {
                 ),
             ));
         }
-        self.inner.update_tlas(self.device.backend(), &checked)?;
+        let other = self.updates.first_other(updates_of(instances));
+        self.inner
+            .update_tlas(self.device.backend(), &checked, other)?;
         let bottom_levels = instances
             .iter()
             .map(|instance| instance.blas.clone())
             .collect();
         *self.bottom_levels.borrow_mut() = bottom_levels;
+        self.updates.read(updates_of(instances));
         Ok(())
     }
 
@@ -757,9 +856,15 @@ impl Tlas {
     /// on the device and which rays trace as they trace the structure.
     ///
     /// The copy has the options of the structure and clones of the same
-    /// [`Blas`] values, and the structure stays as it is. The call waits
+    /// [`Blas`] values, so it can be updated when the structure can. The
+    /// structure stays as it is. A copy of a stale structure is stale, and a
+    /// later update of the structure leaves the copy as it is. The call waits
     /// until the device has finished every earlier submission, to read the
     /// compacted size of the last build or update.
+    ///
+    /// On WARP, the software adapter of Windows, rays can miss geometry of the
+    /// copy after the copy is updated, without an error, as the section
+    /// [Ray tracing](crate#ray-tracing) states.
     ///
     /// # Examples
     ///
@@ -787,8 +892,15 @@ impl Tlas {
             count: self.count,
             options: self.options,
             bottom_levels: Rc::new(RefCell::new(bottom_levels)),
+            updates: self.updates.copied(),
             thread_bound: PhantomData,
         })
+    }
+
+    /// Returns the updates of the [`Blas`] values that the structure has
+    /// read.
+    pub(crate) fn updates(&self) -> &ReadUpdates {
+        &self.updates
     }
 
     /// Returns whether the structure was built on `device` or a clone of it.
@@ -867,6 +979,7 @@ impl Device {
             inner,
             shape: options.options.allow_update.then(|| checked.shape().into()),
             options: options.options,
+            updates: Updates::default(),
             thread_bound: PhantomData,
         })
     }
@@ -943,14 +1056,16 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], before
-    /// any work reaches the device, when the list is empty or holds more than
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], before any
+    /// work reaches the device, when the list is empty or holds more than
     /// `u32::MAX` instances, or when an instance names a [`Blas`] of another
     /// device, has an identifier or an offset of the hit group of 2^24 or
-    /// more, a transform with a value that is not finite, or flags with a bit
-    /// that [`InstanceFlags`] does not define, with a message that names the
-    /// instance. Returns the errors of [`Device::build_blas`] for the device
-    /// and the backend.
+    /// more, a transform with a value that is not finite or whose first three
+    /// columns have the determinant 0 in double precision, or flags with a bit
+    /// that [`InstanceFlags`] does not define or with both
+    /// [`InstanceFlags::FORCE_OPAQUE`] and [`InstanceFlags::NO_OPAQUE`], with
+    /// a message that names the instance. Returns the errors of
+    /// [`Device::build_blas`] for the device and the backend.
     pub fn build_tlas(&self, instances: &[Instance<'_>], options: &TlasOptions) -> Result<Tlas> {
         let checked = check_instances(self, instances, BUILD_TLAS)?;
         let inner = backend::Tlas::build_tlas(self.backend(), &checked, options.options)?;
@@ -958,15 +1073,23 @@ impl Device {
             .iter()
             .map(|instance| instance.blas.clone())
             .collect();
+        let updates = ReadUpdates::default();
+        updates.read(updates_of(instances));
         Ok(Tlas {
             device: self.clone(),
             inner,
             count: instances.len(),
             options: options.options,
             bottom_levels: Rc::new(RefCell::new(bottom_levels)),
+            updates,
             thread_bound: PhantomData,
         })
     }
+}
+
+/// Returns the updates of the [`Blas`] of each of `instances`.
+fn updates_of<'a>(instances: &'a [Instance<'a>]) -> impl Iterator<Item = &'a Updates> {
+    instances.iter().map(|instance| &instance.blas.updates)
 }
 
 /// The checked geometries of one build or update, all of one kind, which
@@ -1387,13 +1510,34 @@ pub(crate) fn check_instance(
             "has the value {value} in its transform, which is not finite"
         ));
     }
+    if determinant(transform) == 0.0 {
+        return Err(
+            "has a transform without an inverse, whose first three columns have the determinant 0"
+                .to_owned(),
+        );
+    }
     if InstanceFlags::from_bits(flags.bits()).is_none() {
         return Err(format!(
             "has the flags {:#x}, with a bit that no instance flag defines",
             flags.bits()
         ));
     }
+    if flags.contains(InstanceFlags::FORCE_OPAQUE | InstanceFlags::NO_OPAQUE) {
+        return Err(
+            "has both of the flags FORCE_OPAQUE and NO_OPAQUE, which exclude each other".to_owned(),
+        );
+    }
     Ok(id)
+}
+
+/// Returns the determinant of the first three columns of `transform`.
+///
+/// It is finite for finite values, and it is 0 for no scale above 0, because
+/// no product of three `f32` values overflows or underflows an `f64`.
+fn determinant(transform: &[[f32; 4]; 3]) -> f64 {
+    let [u, v, w] = transform.map(|[x, y, z, _]| [x, y, z].map(f64::from));
+    u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
+        + u[2] * (v[0] * w[1] - v[1] * w[0])
 }
 
 #[cfg(test)]

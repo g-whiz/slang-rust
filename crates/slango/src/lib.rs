@@ -479,8 +479,9 @@
 //! bottom-level acceleration structure, a [`Blas`], from triangles or from
 //! axis-aligned boxes in host memory with [`Device::build_blas`], and a
 //! top-level one, a [`Tlas`], from [`Instance`] values of them with
-//! [`Device::build_tlas`]. It can update and compact both. It then traces
-//! the [`Tlas`] in one of two ways:
+//! [`Device::build_tlas`]. It can update and compact both. After an update of
+//! a [`Blas`], it updates each [`Tlas`] that names the [`Blas`], or builds it
+//! again, before the next trace. It traces a [`Tlas`] in one of two ways:
 //!
 //! - A kernel with ray queries, whose `RaytracingAccelerationStructure`
 //!   parameter [`Call::tlas`] binds.
@@ -488,6 +489,12 @@
 //!   from ray generation, miss, and callable entry points and [`HitGroup`]
 //!   values, and whose [`Trace`] sets the parameters by name and dispatches
 //!   rays.
+//!
+//! On WARP, the software adapter of Windows, rays can miss geometry of a
+//! compacted copy of a [`Blas`] or a [`Tlas`] after an update of the copy,
+//! without an error. On that adapter, do not compact a structure that the
+//! program updates. Hardware adapters are not known to be affected, but none
+//! was tested on Direct3D 12.
 //!
 //! Slang reports neither the size of a ray payload nor that of hit
 //! attributes, so a pipeline states both. On Direct3D 12, a payload

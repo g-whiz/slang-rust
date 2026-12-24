@@ -14,15 +14,21 @@ use slang_rhi::{
 
 use super::{BACKEND, SCALE};
 use crate::common::{
-    Messages, compiled, cuda_device_with, float_buffer, link_entry, optix_include_dir,
-    pipeline_entry, read, run, run_rays, set_buffer,
+    Messages, bytes, compiled, cuda_device_with, float_buffer, link_entry, optix_include_dir,
+    pipeline_entry, read, record, record_rays, run, run_rays, set_buffer, shader_buffer,
 };
 use crate::gpu::ray_tracing::portable::{
     assert_empty_dispatches_trace_nothing, assert_flag_hits, assert_scene_hits, flag_hits,
-    pipeline_and_table, scene_hits, trace,
+    pipeline_and_table, scene_hits, set_trace, trace,
+};
+use crate::gpu::ray_tracing::stale::{
+    RecordTrace, check_a_change_after_the_trace, check_a_changed_bottom_level_structure,
+    check_an_old_instance_buffer, check_an_update_of_the_references, check_frames,
+    check_updates_of_compacted_structures,
 };
 use crate::gpu::ray_tracing::{
-    IDENTITY, TRIANGLE, input_buffer, submit_build, top_level, translation, triangle,
+    IDENTITY, TRIANGLE, build_top, create, input_buffer, one_instance, submit_build, top_level,
+    translation, triangle,
 };
 
 /// Opens the CUDA device of the test `test` with the OptiX headers, or
@@ -204,4 +210,105 @@ fn a_cuda_device_with_optix_refuses_a_ray_query_as_unsupported() {
     assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
     assert_eq!(error.operation(), Operation::SetAccelerationStructure);
     assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn rays_recorded_before_a_rebuild_of_their_structure_trace_the_rebuilt_structure_on_optix() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::rays_recorded_before_a_rebuild_of_their_structure_trace_the_rebuilt_structure_on_optix",
+    ) else {
+        return;
+    };
+    let queue = device.queue().expect("the device has a queue");
+    let (pipeline, table) = pipeline_and_table(&device);
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let first = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let second = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let of_first = one_instance(&device, &first, 3);
+    let of_second = one_instance(&device, &second, 5);
+    let inputs = BuildInputs::Instances {
+        buffer: &of_first,
+        count: 1,
+    };
+    let kind = AccelerationStructureKind::TopLevel;
+    let (top, _sizes, build_scratch) = create(&device, &inputs, kind, BuildFlags::empty());
+    build_top(&queue, &top, &of_first, &build_scratch);
+    let origins = shader_buffer(&device, &bytes(&[0.25, 0.25, -1.0]));
+    let results = float_buffer(&device, &[7.0; 6]);
+    let commands = record(&queue, |encoder| {
+        record_rays(encoder, (&pipeline, &table, 0), [1, 1, 1], |root| {
+            set_trace(root, (&origins, &results), &top, (0xFF, 0))
+        });
+    });
+    build_top(&queue, &top, &of_second, &build_scratch);
+    drop((top, first, second, of_first, of_second));
+    queue
+        .submit([commands])
+        .expect("the queue receives the pass");
+    let hit = read(&device, &results);
+    assert_eq!(hit[..2], [1.0, 5.0], "{hit:?}");
+    assert_eq!(messages.errors(), []);
+}
+
+/// Runs `check` with the rays of the portable pipeline on the OptiX device of
+/// the test `test`, and asserts that slang-rhi reported no error.
+fn with_rays(test: &str, check: impl FnOnce(&Device, RecordTrace<'_>)) {
+    let Some((device, messages)) = optix_device(test) else {
+        return;
+    };
+    let (pipeline, table) = pipeline_and_table(&device);
+    check(&device, &|encoder, buffers, top| {
+        record_rays(encoder, (&pipeline, &table, 0), [2, 1, 1], |root| {
+            set_trace(root, buffers, top, (0xFF, 0))
+        });
+    });
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_top_level_structure_is_refused_after_a_change_of_its_bottom_level_structure_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::a_top_level_structure_is_refused_after_a_change_of_its_bottom_level_structure_on_optix",
+        check_a_changed_bottom_level_structure,
+    );
+}
+
+#[test]
+fn an_instance_buffer_older_than_a_build_or_a_copy_of_its_structure_is_refused_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::an_instance_buffer_older_than_a_build_or_a_copy_of_its_structure_is_refused_on_optix",
+        |device, record_trace| check_an_old_instance_buffer(device, record_trace, true),
+    );
+}
+
+#[test]
+fn a_frame_of_an_update_a_build_and_a_trace_runs_in_one_submission_and_in_three_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::a_frame_of_an_update_a_build_and_a_trace_runs_in_one_submission_and_in_three_on_optix",
+        |device, record_trace| check_frames(device, record_trace, true),
+    );
+}
+
+#[test]
+fn rays_before_a_change_of_a_bottom_level_structure_in_their_submission_are_valid_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::rays_before_a_change_of_a_bottom_level_structure_in_their_submission_are_valid_on_optix",
+        check_a_change_after_the_trace,
+    );
+}
+
+#[test]
+fn updates_of_compacted_structures_move_what_a_ray_hits_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::updates_of_compacted_structures_move_what_a_ray_hits_on_optix",
+        check_updates_of_compacted_structures,
+    );
+}
+
+#[test]
+fn an_update_that_changes_the_handle_of_an_instance_is_refused_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::an_update_that_changes_the_handle_of_an_instance_is_refused_on_optix",
+        |device, record_trace| check_an_update_of_the_references(device, record_trace, true),
+    );
 }
