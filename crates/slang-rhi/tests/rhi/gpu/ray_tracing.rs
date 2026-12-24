@@ -1212,6 +1212,58 @@ fn each_refusal_of_a_structure_an_instance_a_build_and_a_copy_has_its_kind_and_o
 }
 
 #[test]
+fn a_scratch_buffer_that_is_also_a_vertex_an_index_or_a_box_buffer_of_the_build_is_refused() {
+    let Some((device, queue, messages, _kernel)) = setup(
+        "a_scratch_buffer_that_is_also_a_vertex_an_index_or_a_box_buffer_of_the_build_is_refused",
+    ) else {
+        return;
+    };
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let shared = device
+        .create_buffer(
+            &BufferDesc::new(
+                1 << 20,
+                BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT | BufferUsage::UNORDERED_ACCESS,
+            ),
+            None,
+        )
+        .expect("slang-rhi creates the buffer");
+    let of_vertices = [TriangleGeometry::new(&shared, 3)];
+    let of_indices = [TriangleGeometry::new(&vertices, 3).with_indices(&shared, 3)];
+    let of_boxes = [AabbGeometry::new(&shared, 1)];
+    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    for (inputs, what) in [
+        (BuildInputs::Triangles(&of_vertices), "a vertex buffer"),
+        (BuildInputs::Triangles(&of_indices), "an index buffer"),
+        (BuildInputs::Aabbs(&of_boxes), "a box buffer"),
+    ] {
+        let sizes = device
+            .acceleration_structure_sizes(&inputs, BuildFlags::empty())
+            .expect("slang-rhi reports the sizes");
+        let structure = device
+            .create_acceleration_structure(
+                AccelerationStructureKind::BottomLevel,
+                sizes.structure_size(),
+                BuildFlags::empty(),
+            )
+            .expect("slang-rhi creates the structure");
+        let error = assert_refused(
+            encoder.build_acceleration_structure(&Build::new(&structure, inputs, &shared)),
+            ErrorKind::InvalidArgument,
+            Operation::BuildAccelerationStructure,
+            what,
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("the scratch buffer is also a vertex, index, or box buffer"),
+            "{what}: {error}"
+        );
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
 fn a_structure_that_the_encoder_writes_is_refused_as_an_instance_and_as_a_binding() {
     let Some((device, queue, messages, kernel)) =
         setup("a_structure_that_the_encoder_writes_is_refused_as_an_instance_and_as_a_binding")
