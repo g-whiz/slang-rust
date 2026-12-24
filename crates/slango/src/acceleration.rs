@@ -368,7 +368,8 @@ bitflags::bitflags! {
         const TRIANGLE_FACING_CULL_DISABLE = 1;
         /// Counter-clockwise triangles of the instance face the front.
         const TRIANGLE_FRONT_COUNTER_CLOCKWISE = 1 << 1;
-        /// Every geometry of the instance counts as opaque.
+        /// Every geometry of the instance counts as opaque. It does not go
+        /// together with [`InstanceFlags::NO_OPAQUE`].
         const FORCE_OPAQUE = 1 << 2;
         /// No geometry of the instance counts as opaque.
         const NO_OPAQUE = 1 << 3;
@@ -385,9 +386,10 @@ bitflags::bitflags! {
 ///
 /// The transform is a matrix of 3 rows and 4 columns, by rows, which maps the
 /// coordinates of the bottom-level structure to those of the scene, with the
-/// translation in its fourth column. The identifier and the offset of the hit
-/// group are below 2^24, because the record of an instance on the device
-/// holds each in 24 bits.
+/// translation in its fourth column. Its first three columns form a matrix
+/// that has an inverse, so an instance cannot be flattened to a plane. The
+/// identifier and the offset of the hit group are below 2^24, because the
+/// record of an instance on the device holds each in 24 bits.
 ///
 /// # Examples
 ///
@@ -421,7 +423,8 @@ impl<'a> Instance<'a> {
     }
 
     /// Returns a copy with the transform `transform`, a matrix of 3 rows and
-    /// 4 columns given by rows, whose values are finite.
+    /// 4 columns given by rows, whose values are finite and whose first three
+    /// columns form a matrix that has an inverse.
     ///
     /// # Examples
     ///
@@ -943,14 +946,16 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], before
-    /// any work reaches the device, when the list is empty or holds more than
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], before any
+    /// work reaches the device, when the list is empty or holds more than
     /// `u32::MAX` instances, or when an instance names a [`Blas`] of another
     /// device, has an identifier or an offset of the hit group of 2^24 or
-    /// more, a transform with a value that is not finite, or flags with a bit
-    /// that [`InstanceFlags`] does not define, with a message that names the
-    /// instance. Returns the errors of [`Device::build_blas`] for the device
-    /// and the backend.
+    /// more, a transform with a value that is not finite or whose first three
+    /// columns have the determinant 0 in double precision, or flags with a bit
+    /// that [`InstanceFlags`] does not define or with both
+    /// [`InstanceFlags::FORCE_OPAQUE`] and [`InstanceFlags::NO_OPAQUE`], with
+    /// a message that names the instance. Returns the errors of
+    /// [`Device::build_blas`] for the device and the backend.
     pub fn build_tlas(&self, instances: &[Instance<'_>], options: &TlasOptions) -> Result<Tlas> {
         let checked = check_instances(self, instances, BUILD_TLAS)?;
         let inner = backend::Tlas::build_tlas(self.backend(), &checked, options.options)?;
@@ -1387,13 +1392,34 @@ pub(crate) fn check_instance(
             "has the value {value} in its transform, which is not finite"
         ));
     }
+    if determinant(transform) == 0.0 {
+        return Err(
+            "has a transform without an inverse, whose first three columns have the determinant 0"
+                .to_owned(),
+        );
+    }
     if InstanceFlags::from_bits(flags.bits()).is_none() {
         return Err(format!(
             "has the flags {:#x}, with a bit that no instance flag defines",
             flags.bits()
         ));
     }
+    if flags.contains(InstanceFlags::FORCE_OPAQUE | InstanceFlags::NO_OPAQUE) {
+        return Err(
+            "has both of the flags FORCE_OPAQUE and NO_OPAQUE, which exclude each other".to_owned(),
+        );
+    }
     Ok(id)
+}
+
+/// Returns the determinant of the first three columns of `transform`.
+///
+/// It is finite for finite values, and it is 0 for no scale above 0, because
+/// no product of three `f32` values overflows or underflows an `f64`.
+fn determinant(transform: &[[f32; 4]; 3]) -> f64 {
+    let [u, v, w] = transform.map(|[x, y, z, _]| [x, y, z].map(f64::from));
+    u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
+        + u[2] * (v[0] * w[1] - v[1] * w[0])
 }
 
 #[cfg(test)]

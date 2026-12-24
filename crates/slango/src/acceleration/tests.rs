@@ -385,7 +385,13 @@ fn an_instance_takes_the_identifier_of_its_position_unless_it_has_its_own() {
         Ok(5)
     );
     assert_eq!(
-        check_instance(5, Some(9), 0, &IDENTITY, InstanceFlags::all()),
+        check_instance(
+            5,
+            Some(9),
+            0,
+            &IDENTITY,
+            InstanceFlags::all() - InstanceFlags::NO_OPAQUE
+        ),
         Ok(9)
     );
 }
@@ -437,6 +443,49 @@ fn a_transform_with_a_value_that_is_not_finite_is_refused() {
             ))
         );
     }
+}
+
+#[test]
+fn a_transform_without_an_inverse_is_refused_and_the_smallest_and_largest_scales_pass() {
+    let mut flat = IDENTITY;
+    flat[2][2] = 0.0;
+    let dependent = [
+        [1.0, 2.0, 3.0, 0.0],
+        [2.0, 4.0, 6.0, 0.0],
+        [0.0, 1.0, 5.0, 0.0],
+    ];
+    for transform in [flat, dependent] {
+        assert_eq!(
+            check_instance(0, None, 0, &transform, InstanceFlags::empty()),
+            Err(
+                "has a transform without an inverse, whose first three columns have the determinant 0"
+                    .to_owned()
+            )
+        );
+    }
+    for scale in [f32::from_bits(1), f32::MAX, -1.0] {
+        let scaled = IDENTITY.map(|row| row.map(|value| value * scale));
+        assert_eq!(
+            check_instance(0, None, 0, &scaled, InstanceFlags::empty()),
+            Ok(0)
+        );
+    }
+}
+
+#[test]
+fn the_flags_force_opaque_and_no_opaque_are_refused_together() {
+    assert_eq!(
+        check_instance(
+            0,
+            None,
+            0,
+            &IDENTITY,
+            InstanceFlags::FORCE_OPAQUE | InstanceFlags::NO_OPAQUE
+        ),
+        Err(
+            "has both of the flags FORCE_OPAQUE and NO_OPAQUE, which exclude each other".to_owned()
+        )
+    );
 }
 
 #[test]

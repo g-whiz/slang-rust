@@ -140,7 +140,8 @@ bitflags::bitflags! {
         const TRIANGLE_FACING_CULL_DISABLE = 1;
         /// Counter-clockwise triangles of the instance face the front.
         const TRIANGLE_FRONT_COUNTER_CLOCKWISE = 1 << 1;
-        /// Every geometry of the instance counts as opaque.
+        /// Every geometry of the instance counts as opaque. It does not go
+        /// together with [`InstanceFlags::NO_OPAQUE`].
         const FORCE_OPAQUE = 1 << 2;
         /// No geometry of the instance counts as opaque.
         const NO_OPAQUE = 1 << 3;
@@ -1011,13 +1012,14 @@ impl<'a> Build<'a> {
 ///
 /// The transform is a matrix of 3 rows and 4 columns, which maps the
 /// coordinates of the bottom-level structure to those of the top-level
-/// structure, with the translation in its fourth column. The identifier and
-/// the offset of the hit group are below 2^24 on every device type. The
-/// record that Vulkan and Direct3D 12 read holds each in 24 bits. The record
-/// of OptiX on a CUDA device holds each in 32 bits, and the crate keeps the
-/// same bound there, so that one program gives the same errors on every
-/// device. A ray hits the instance only when its mask and the mask of the
-/// instance share a bit.
+/// structure, with the translation in its fourth column. Its first three
+/// columns form a matrix that has an inverse, so an instance cannot be
+/// flattened to a plane. The identifier and the offset of the hit group are
+/// below 2^24 on every device type. The record that Vulkan and Direct3D 12
+/// read holds each in 24 bits. The record of OptiX on a CUDA device holds each
+/// in 32 bits, and the crate keeps the same bound there, so that one program
+/// gives the same errors on every device. A ray hits the instance only when
+/// its mask and the mask of the instance share a bit.
 ///
 /// # Examples
 ///
@@ -2078,6 +2080,16 @@ fn check_copy(
     Ok(())
 }
 
+/// Returns the determinant of the first three columns of `transform`.
+///
+/// It is finite for finite values, and it is 0 for no scale above 0, because
+/// no product of three `f32` values overflows or underflows an `f64`.
+fn determinant(transform: &[[f32; 4]; 3]) -> f64 {
+    let [u, v, w] = transform.map(|[x, y, z, _]| [x, y, z].map(f64::from));
+    u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
+        + u[2] * (v[0] * w[1] - v[1] * w[0])
+}
+
 /// Checks one instance of a structure of `facts` for an instance buffer of
 /// `device`.
 fn check_instance(
@@ -2115,10 +2127,22 @@ fn check_instance(
             format!("the instance flags hold the unknown bits {unknown:#x}"),
         ));
     }
+    if flags.contains(InstanceFlags::FORCE_OPAQUE | InstanceFlags::NO_OPAQUE) {
+        return Err(Error::invalid(
+            operation,
+            "the instance flags hold both FORCE_OPAQUE and NO_OPAQUE, which Vulkan forbids together",
+        ));
+    }
     if !transform.iter().flatten().all(|value| value.is_finite()) {
         return Err(Error::invalid(
             operation,
             "the transform of an instance holds a value that is not finite",
+        ));
+    }
+    if determinant(transform) == 0.0 {
+        return Err(Error::invalid(
+            operation,
+            "the first three columns of the transform of an instance have the determinant 0, so the transform has no inverse",
         ));
     }
     Ok(())
@@ -2384,15 +2408,17 @@ impl Device {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
-    /// call into slang-rhi, when the device offers no acceleration
-    /// structures. Returns an error of kind
+    /// call into slang-rhi, when the device offers no acceleration structures.
+    /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
-    /// before any call into slang-rhi, when the list is empty or has more
-    /// than `u32::MAX` instances, or when an instance names a structure of
-    /// another device, a top-level structure, or a structure that is not
-    /// built, has an identifier or an offset of the hit group of 2^24 or
-    /// more, flags with an unknown bit, or a transform with a value that is
-    /// not finite. On CUDA, returns the error of the queue or of its wait,
+    /// before any call into slang-rhi, when the list is empty or has more than
+    /// `u32::MAX` instances, or when an instance names a structure of another
+    /// device, a top-level structure, or a structure that is not built, has an
+    /// identifier or an offset of the hit group of 2^24 or more, flags with an
+    /// unknown bit or with both [`InstanceFlags::FORCE_OPAQUE`] and
+    /// [`InstanceFlags::NO_OPAQUE`], or a transform with a value that is not
+    /// finite or whose first three columns have the determinant 0 in double
+    /// precision. On CUDA, returns the error of the queue or of its wait,
     /// whose operation is [`Operation::GetQueue`] or
     /// [`Operation::WaitOnHost`]. Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi gives a
@@ -3657,10 +3683,26 @@ mod tests {
                 &identity,
                 (1 << 24) - 1,
                 (1 << 24) - 1,
-                InstanceFlags::all(),
+                InstanceFlags::all() - InstanceFlags::NO_OPAQUE,
             ),
         )
         .expect("the largest values fit");
+        for scale in [f32::from_bits(1), f32::MAX, -1.0] {
+            let scaled = identity.map(|row| row.map(|value| value * scale));
+            check_instance(
+                &bottom_level,
+                device(8),
+                (&scaled, 0, 0, InstanceFlags::empty()),
+            )
+            .expect("a scale has an inverse");
+        }
+        let mut flat = identity;
+        flat[1][1] = 0.0;
+        let dependent = [
+            [1.0, 2.0, 3.0, 0.0],
+            [2.0, 4.0, 6.0, 0.0],
+            [0.0, 1.0, 5.0, 0.0],
+        ];
         let mut nan = identity;
         nan[1][3] = f32::NAN;
         let mut infinite = identity;
@@ -3669,6 +3711,14 @@ mod tests {
             (identity, 1 << 24, 0, InstanceFlags::empty()),
             (identity, 0, 1 << 24, InstanceFlags::empty()),
             (identity, 0, 0, InstanceFlags::from_bits_retain(1 << 4)),
+            (
+                identity,
+                0,
+                0,
+                InstanceFlags::FORCE_OPAQUE | InstanceFlags::NO_OPAQUE,
+            ),
+            (flat, 0, 0, InstanceFlags::empty()),
+            (dependent, 0, 0, InstanceFlags::empty()),
             (nan, 0, 0, InstanceFlags::empty()),
             (infinite, 0, 0, InstanceFlags::empty()),
         ] {
