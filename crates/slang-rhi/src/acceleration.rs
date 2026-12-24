@@ -2163,13 +2163,15 @@ fn check_bindable(
         "the acceleration structure",
         operation,
     )?;
-    for bottom_level in &facts.bottom_levels {
-        check_not_written(
-            recording,
-            *bottom_level,
-            "a bottom-level structure that the acceleration structure names",
+    if facts
+        .bottom_levels
+        .iter()
+        .any(|bottom_level| recording.writes(*bottom_level))
+    {
+        return Err(Error::invalid(
             operation,
-        )?;
+            "a bottom-level structure that the acceleration structure names is written by a build or a copy of the same command encoder, so submit that command buffer first, and then update or build the top-level structure before the trace",
+        ));
     }
     Ok(())
 }
@@ -4135,10 +4137,20 @@ mod tests {
             check_bindable(&bottom_level, device(8), &recording),
             operation,
         );
-        for written in [structure(16), structure(32)] {
+        for (written, stale) in [(structure(16), false), (structure(32), true)] {
             let mut recording = Recording::default();
             recording.written.push(written);
-            assert_invalid(check_bindable(&top, device(8), &recording), operation);
+            let result = check_bindable(&top, device(8), &recording);
+            let text = result
+                .as_ref()
+                .map_or_else(ToString::to_string, |()| String::new());
+            assert!(text.contains("submit that command buffer first"), "{text}");
+            assert_eq!(
+                text.contains("update or build the top-level structure"),
+                stale,
+                "{text}"
+            );
+            assert_invalid(result, operation);
         }
     }
 

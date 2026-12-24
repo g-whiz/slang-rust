@@ -1352,6 +1352,12 @@ fn a_structure_that_the_encoder_writes_is_refused_as_an_instance_and_as_a_bindin
         let error = root
             .set_acceleration_structure(offset, &top)
             .expect_err("the scene names a structure that the encoder writes");
+        assert!(
+            error
+                .to_string()
+                .contains("and then update or build the top-level structure before the trace"),
+            "{error}"
+        );
         let unbuilt = device
             .create_acceleration_structure(
                 AccelerationStructureKind::TopLevel,
