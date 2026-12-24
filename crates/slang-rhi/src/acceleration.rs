@@ -708,6 +708,8 @@ impl<'a> TriangleGeometry<'a> {
     /// Creates a geometry of `vertex_count` vertices at the start of
     /// `vertices`, 12 bytes apart, without indices and without flags.
     ///
+    /// Without indices, `vertex_count` is a multiple of 3.
+    ///
     /// # Examples
     ///
     /// See the example of
@@ -925,9 +927,11 @@ impl<'a> Build<'a> {
     /// scratch buffer, no flags, the mode [`BuildMode::Build`], and no query.
     ///
     /// The scratch buffer is in [`MemoryType::DeviceLocal`] memory, has the
-    /// use [`BufferUsage::UNORDERED_ACCESS`], and is at least as large as the
+    /// use [`BufferUsage::UNORDERED_ACCESS`], is at least as large as the
     /// scratch size of the mode that
-    /// [`Device::acceleration_structure_sizes`] reports.
+    /// [`Device::acceleration_structure_sizes`] reports, and is not a buffer
+    /// that `inputs` name, because the build overwrites it while it reads its
+    /// inputs.
     ///
     /// # Examples
     ///
@@ -1522,6 +1526,29 @@ enum InputFacts {
     },
 }
 
+impl BuildInputs<'_> {
+    /// Returns the vertex, index, and box buffers that a build of the inputs
+    /// reads. The buffer of an [`InstanceBuffer`] is missing, because no
+    /// caller can name it as another buffer of a build.
+    fn buffers(&self) -> Vec<NonNull<IBuffer>> {
+        match *self {
+            Self::Triangles(geometries) => geometries
+                .iter()
+                .flat_map(|geometry| {
+                    let indices = geometry.indices.map(|(indices, _)| indices);
+                    std::iter::once(geometry.vertices).chain(indices)
+                })
+                .map(Buffer::as_non_null)
+                .collect(),
+            Self::Aabbs(geometries) => geometries
+                .iter()
+                .map(|geometry| geometry.boxes.as_non_null())
+                .collect(),
+            Self::Instances { .. } => Vec::new(),
+        }
+    }
+}
+
 impl InputFacts {
     fn of(inputs: &BuildInputs<'_>) -> Self {
         match *inputs {
@@ -1713,6 +1740,14 @@ fn check_triangles(
             "the indices",
             operation,
         )?;
+    } else if !facts.count.is_multiple_of(3) {
+        return Err(Error::invalid(
+            operation,
+            format!(
+                "the vertex count {} of a geometry without indices is not a multiple of 3",
+                facts.count
+            ),
+        ));
     }
     Ok(TriangleShape {
         vertex_count: facts.count,
@@ -1888,6 +1923,8 @@ fn check_bindable(
 struct BuildFacts {
     destination: StructureFacts,
     scratch: Region,
+    scratch_buffer: NonNull<IBuffer>,
+    input_buffers: Vec<NonNull<IBuffer>>,
     flags: BuildFlags,
     source: Option<StructureFacts>,
     query: Option<NonNull<IDevice>>,
@@ -1936,6 +1973,12 @@ fn check_build(
         return Err(Error::invalid(
             operation,
             "the scratch buffer needs the use UNORDERED_ACCESS and DeviceLocal memory",
+        ));
+    }
+    if facts.input_buffers.contains(&facts.scratch_buffer) {
+        return Err(Error::invalid(
+            operation,
+            "the scratch buffer is also a vertex, index, or box buffer of the build",
         ));
     }
     if let Some(source) = &facts.source {
@@ -2652,11 +2695,12 @@ impl CommandEncoder {
     ///   element, and the stride and the offset are multiples of 4 for
     ///   vertices and of 8 for boxes. An index count is a multiple of 3
     ///   above 0, and the index buffer holds that many `u32` indices from
-    ///   its start.
+    ///   its start. Without indices, a vertex count is a multiple of 3.
     /// - The build reads at most the instances of its instance buffer.
     /// - The scratch buffer has the use [`BufferUsage::UNORDERED_ACCESS`] and
-    ///   [`MemoryType::DeviceLocal`] memory, and it and the destination hold
-    ///   the sizes that slang-rhi reports for the build.
+    ///   [`MemoryType::DeviceLocal`] memory, and is not a vertex, index, or
+    ///   box buffer of the build. It and the destination hold the sizes that
+    ///   slang-rhi reports for the build.
     /// - For an update, the source is built, its build had
     ///   [`BuildFlags::ALLOW_UPDATE`] and the same flags, the inputs have the
     ///   shape of that build, and the destination is the source or a
@@ -2682,6 +2726,8 @@ impl CommandEncoder {
         let facts = BuildFacts {
             destination: build.destination.facts(),
             scratch: Region::of(build.scratch),
+            scratch_buffer: build.scratch.as_non_null(),
+            input_buffers: build.inputs.buffers(),
             flags: build.flags,
             source: source.map(AccelerationStructure::facts),
             query: build.query.map(|query| query.device.as_non_null()),
@@ -2847,7 +2893,8 @@ mod tests {
     use std::rc::Rc;
 
     use slang_rhi_sys::{
-        AccelerationStructureInstanceDescOptix, BufferOffsetPair, IAccelerationStructure, IDevice,
+        AccelerationStructureInstanceDescOptix, BufferOffsetPair, IAccelerationStructure, IBuffer,
+        IDevice,
     };
 
     use super::{
@@ -2882,6 +2929,10 @@ mod tests {
     }
 
     fn structure(address: usize) -> NonNull<IAccelerationStructure> {
+        NonNull::new(std::ptr::without_provenance_mut(address)).expect("non-zero")
+    }
+
+    fn buffer(address: usize) -> NonNull<IBuffer> {
         NonNull::new(std::ptr::without_provenance_mut(address)).expect("non-zero")
     }
 
@@ -2942,6 +2993,8 @@ mod tests {
                 usage: BufferUsage::UNORDERED_ACCESS,
                 memory: MemoryType::DeviceLocal,
             },
+            scratch_buffer: buffer(64),
+            input_buffers: vec![buffer(80), buffer(96)],
             flags: BuildFlags::empty(),
             source: None,
             query: None,
@@ -3149,6 +3202,10 @@ mod tests {
             (
                 InputFacts::Triangles(Vec::new()),
                 "the build has no geometry",
+            ),
+            (
+                InputFacts::Triangles(vec![triangles(48, 0, 12, 4)]),
+                "the vertex count 4 of a geometry without indices is not a multiple of 3",
             ),
             (
                 InputFacts::Triangles(vec![triangles(36, 0, 12, 0)]),
@@ -3387,6 +3444,15 @@ mod tests {
         let mut facts_of = build_of(one(), bottom());
         facts_of.scratch.memory = MemoryType::Upload;
         assert_invalid(check_build(&facts_of, device(8), &recording), operation);
+        let mut facts_of = build_of(one(), bottom());
+        facts_of.scratch_buffer = buffer(96);
+        let error = check_build(&facts_of, device(8), &recording)
+            .expect_err("the scratch buffer is an input");
+        assert_invalid_with(
+            &error,
+            operation,
+            "the scratch buffer is also a vertex, index, or box buffer",
+        );
         let mut facts_of = build_of(one(), bottom());
         facts_of.query = Some(device(8));
         assert_invalid(check_build(&facts_of, device(8), &recording), operation);

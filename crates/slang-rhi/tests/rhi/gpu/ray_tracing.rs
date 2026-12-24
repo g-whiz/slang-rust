@@ -1032,9 +1032,9 @@ fn each_refusal_of_a_structure_an_instance_a_build_and_a_copy_has_its_kind_and_o
         sizes,
         "vertices without the use of a build input",
     );
-    let four = [TriangleGeometry::new(&vertices, 4)];
+    let six = [TriangleGeometry::new(&vertices, 6)];
     assert_refused(
-        device.acceleration_structure_sizes(&BuildInputs::Triangles(&four), BuildFlags::empty()),
+        device.acceleration_structure_sizes(&BuildInputs::Triangles(&six), BuildFlags::empty()),
         invalid,
         sizes,
         "vertices past the end of the buffer",
