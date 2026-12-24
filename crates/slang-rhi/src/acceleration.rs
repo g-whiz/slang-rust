@@ -82,7 +82,7 @@ bitflags::bitflags! {
     /// assert!(flags.contains(BuildFlags::ALLOW_UPDATE));
     /// ```
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub struct BuildFlags: i32 {
+    pub struct BuildFlags: u32 {
         /// A later build may update the structure.
         const ALLOW_UPDATE = 1;
         /// A later copy may compact the structure.
@@ -97,6 +97,12 @@ bitflags::bitflags! {
     }
 }
 
+impl BuildFlags {
+    fn to_raw(self) -> slang_rhi_sys::AccelerationStructureBuildFlags {
+        slang_rhi_sys::AccelerationStructureBuildFlags(self.bits().cast_signed())
+    }
+}
+
 bitflags::bitflags! {
     /// The options of one geometry of a bottom-level acceleration structure,
     /// which a caller combines with `|`.
@@ -106,12 +112,18 @@ bitflags::bitflags! {
     /// See the example of
     /// [`CommandEncoder::build_acceleration_structure`].
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub struct GeometryFlags: i32 {
+    pub struct GeometryFlags: u32 {
         /// The geometry is opaque, so no any-hit shader runs for it.
         const OPAQUE = 1;
         /// An any-hit shader runs at most once for each primitive of the
         /// geometry and ray.
         const NO_DUPLICATE_ANY_HIT_INVOCATION = 1 << 1;
+    }
+}
+
+impl GeometryFlags {
+    fn to_raw(self) -> slang_rhi_sys::AccelerationStructureGeometryFlags {
+        slang_rhi_sys::AccelerationStructureGeometryFlags(self.bits().cast_signed())
     }
 }
 
@@ -2144,9 +2156,7 @@ impl RawInputs {
                         vertexFormat: slang_rhi_sys::Format::RGB32Float,
                         vertexCount: geometry.vertex_count,
                         vertexStride: geometry.stride,
-                        flags: slang_rhi_sys::AccelerationStructureGeometryFlags(
-                            geometry.flags.bits(),
-                        ),
+                        flags: geometry.flags.to_raw(),
                         ..AccelerationStructureBuildInputTriangles::default()
                     };
                     triangles.vertexBuffers[0] = pair(geometry.vertices, geometry.offset)?;
@@ -2168,9 +2178,7 @@ impl RawInputs {
                         aabbBufferCount: 1,
                         aabbStride: geometry.stride,
                         primitiveCount: geometry.count,
-                        flags: slang_rhi_sys::AccelerationStructureGeometryFlags(
-                            geometry.flags.bits(),
-                        ),
+                        flags: geometry.flags.to_raw(),
                         ..AccelerationStructureBuildInputProceduralPrimitives::default()
                     };
                     procedural.aabbBuffers[0] = pair(geometry.boxes, geometry.offset)?;
@@ -2211,7 +2219,7 @@ impl RawInputs {
             } else {
                 slang_rhi_sys::AccelerationStructureBuildMode::Build
             },
-            flags: slang_rhi_sys::AccelerationStructureBuildFlags(flags.bits()),
+            flags: flags.to_raw(),
             ..AccelerationStructureBuildDesc::default()
         })
     }
@@ -2326,7 +2334,7 @@ impl Device {
         let desc = slang_rhi_sys::AccelerationStructureDesc {
             kind: kind.to_raw(),
             size,
-            flags: slang_rhi_sys::AccelerationStructureBuildFlags(flags.bits()),
+            flags: flags.to_raw(),
             ..slang_rhi_sys::AccelerationStructureDesc::default()
         };
         let device = self.as_ptr();
@@ -2935,7 +2943,7 @@ mod tests {
         for flags in [
             BuildFlags::PREFER_FAST_TRACE | BuildFlags::PREFER_FAST_BUILD,
             BuildFlags::from_bits_retain(1 << 5),
-            BuildFlags::from_bits_retain(-1),
+            BuildFlags::from_bits_retain(u32::MAX),
         ] {
             assert_invalid(
                 check_flags(flags, Operation::CreateAccelerationStructure),
@@ -2947,7 +2955,7 @@ mod tests {
     #[test]
     fn each_flag_and_kind_has_the_value_of_the_header() {
         assert_eq!(
-            BuildFlags::all().bits(),
+            BuildFlags::all().to_raw().0,
             slang_rhi_sys::AccelerationStructureBuildFlags::AllowUpdate.0
                 | slang_rhi_sys::AccelerationStructureBuildFlags::AllowCompaction.0
                 | slang_rhi_sys::AccelerationStructureBuildFlags::PreferFastTrace.0
@@ -2955,16 +2963,16 @@ mod tests {
                 | slang_rhi_sys::AccelerationStructureBuildFlags::MinimizeMemory.0
         );
         assert_eq!(
-            BuildFlags::MINIMIZE_MEMORY.bits(),
-            slang_rhi_sys::AccelerationStructureBuildFlags::MinimizeMemory.0
+            BuildFlags::MINIMIZE_MEMORY.to_raw(),
+            slang_rhi_sys::AccelerationStructureBuildFlags::MinimizeMemory
         );
         assert_eq!(
-            GeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION.bits(),
-            slang_rhi_sys::AccelerationStructureGeometryFlags::NoDuplicateAnyHitInvocation.0
+            GeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION.to_raw(),
+            slang_rhi_sys::AccelerationStructureGeometryFlags::NoDuplicateAnyHitInvocation
         );
         assert_eq!(
-            GeometryFlags::OPAQUE.bits(),
-            slang_rhi_sys::AccelerationStructureGeometryFlags::Opaque.0
+            GeometryFlags::OPAQUE.to_raw(),
+            slang_rhi_sys::AccelerationStructureGeometryFlags::Opaque
         );
         assert_eq!(
             InstanceFlags::NO_OPAQUE.bits(),
