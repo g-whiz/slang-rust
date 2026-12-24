@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-11-21 |
+| Date | 2026-12-24 |
 | Applies to | `crates/slang-slint` and the Slint example |
 
 ## Abstract
@@ -79,7 +79,7 @@ This section is non-normative. It states each fact about Slint, wgpu, and the pl
 
 Each fact carries one of these marks:
 
-- (run): Observed by running code with Slint 1.18.1 and wgpu 30.0.1 on x86_64 Linux with Vulkan, on lavapipe and on a hardware NVIDIA GPU, with the same result on both unless the fact says otherwise. A fact about dependencies means a run of `cargo deny` or `cargo tree`.
+- (run): Observed by running code with Slint 1.18.1 and wgpu 30.0.1 on x86_64 Linux with Vulkan, on lavapipe and on a hardware NVIDIA GPU, with the same result on both unless the fact says otherwise. A fact about dependencies means a run of `cargo deny` or `cargo tree`. Section 3.5 of `docs/design/slango.md` states the version of wgpu in `Cargo.lock`.
 - (read): Read in the source of the named crate of Slint 1.18.1, or in the named source.
 - (inferred): Concluded from other facts and not verified. Section 11 lists the assumptions on which a requirement depends.
 
@@ -93,7 +93,7 @@ A library that enables no windowing backend and no renderer needs the features `
 
 `compat-1-2` adds only features of the linuxkms backend to `compat-1-18` (read). `unsafe-single-threaded` gives up thread safety, as its name says, which a library cannot impose on an application (inferred).
 
-A Linux build links `libfontconfig` through `yeslogic-fontconfig-sys` 6.0.1 of `fontique` 0.11.1 of `i-slint-common`, found through pkg-config, so it needs the development files of fontconfig (run). This holds for the library alone, without a renderer, and the hosted Linux runner of CI lacks them (run). The build script of `yeslogic-fontconfig-sys` also runs in a documentation build, so a documentation build without fontconfig fails (run).
+A Linux build links `libfontconfig` through `yeslogic-fontconfig-sys` 6.0.2 of `fontique` 0.11.1 of `i-slint-common`, found through pkg-config, so it needs the development files of fontconfig (run). This holds for the library alone, without a renderer, and the hosted Linux runner of CI lacks them (run). The build script of `yeslogic-fontconfig-sys` also runs in a documentation build, so a documentation build without fontconfig fails (run).
 
 The build environment of docs.rs, the repository `rust-lang/crates-build-env`, lists `libfontconfig1`, `libfontconfig1-dev`, and `pkg-config` in `linux/packages.txt` on its default branch (read). docs.rs is not supported, and CI builds and hosts the documentation instead (Section 13 of `docs/design/architecture.md`), so whether docs.rs could build `slang-slint` no longer matters.
 
@@ -146,7 +146,7 @@ Slint renders only when something requests a frame (run). Either of two ways dri
 
 The licence expression of Slint's crates is `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` (run). Section 4.2 states the option this design takes.
 
-The library alone, with the features of SLS-1, brings seven of the crates of Slint, no crate under a BSD or BSL licence, some duplicate versions, and the advisory RUSTSEC-2026-0441 for the unmaintained `pin-utils` (run). It also brings the advisory RUSTSEC-2026-0543 for `chrono`, which is unmaintained in every version. `chrono` 0.4.45 enters through `i-slint-core` 1.18.1, which `slint` 1.18.1 requires (run). Cargo resolves the lock file with every feature of every package, so the lock file also holds optional dependencies of Slint that are not built.
+The library alone, with the features of SLS-1, brings seven of the crates of Slint, no crate under a BSD or BSL licence, some duplicate versions, and the advisory RUSTSEC-2026-0441 for the unmaintained `pin-utils` (run). It also brings the advisory RUSTSEC-2026-0543 for `chrono`, which is unmaintained in every version. `chrono` 0.4.46 enters through `i-slint-core` 1.18.1, which `slint` 1.18.1 requires (run). Cargo resolves the lock file with every feature of every package, so the lock file also holds optional dependencies of Slint that are not built.
 
 The windowing backend on winit and the FemtoVG renderer on wgpu, which the examples package enables for example 4, bring the rest (run). They bring crates under `BSD-2-Clause`, `BSD-3-Clause`, and `BSL-1.0` and more duplicate versions. They also bring four advisories, each for an unmaintained crate with no upgrade available and no vulnerability reported:
 
