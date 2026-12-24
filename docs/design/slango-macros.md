@@ -1084,6 +1084,7 @@ Further `ffi` tests of `slango-codegen` check:
 - Two structures of one name in two namespaces, with the conflict.
 - A kernel with a byte-address buffer that it does not use, in `byte_address.slang`, which gets a method outside both helper macros and no field for the buffer, and one that uses such a buffer, in `byte_address_used.slang`, which fails with kind `Unsupported`.
 - A kernel that uses a pointer, in `pointer.slang`, which fails with kind `Unsupported`.
+- A kernel with a `Tuple` parameter, in `tuple.slang`, which fails with kind `Unsupported` and a cause that names the parameter and the kernel.
 
 `slango-macros` has one integration-test binary, `tests/macros/`:
 

@@ -371,20 +371,11 @@
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
-//! A Slang file with a kernel that has a parameter of an acceleration
-//! structure, which the published release `0.2.0-alpha.1` of this crate
-//! refused, now compiles. Each such kernel is a method of `Shader`, as the
-//! documentation of [`shader!`] describes, and every other kernel stays a
-//! field.
-//!
-//! A Slang file with a global `ByteAddressBuffer` or `RWByteAddressBuffer`
-//! that no kernel uses, which that release also refused, now compiles in the
-//! same way.
-//!
 //! A Slang file with a ray generation entry point, a function marked
-//! `[shader("raygeneration")]`, can fail to compile although that release
-//! accepted it. The macro reports an error when `slango` does not support one
-//! of the ray tracing entry points of the file, for one of these reasons:
+//! `[shader("raygeneration")]`, can fail to compile although the published
+//! release `0.2.0-alpha.1` of this crate accepted it. The macro reports an
+//! error when `slango` does not support one of the ray tracing entry points
+//! of the file, for one of these reasons:
 //!
 //! - A ray tracing entry point has a `uniform` parameter of its own. Declare
 //!   it as a global parameter.
@@ -412,12 +403,28 @@
 //!   reserved, such as a parameter `self` or a structure `Shader`. Rename one
 //!   of the two, or the item with the reserved name.
 //!
-//! A file that the published release accepted still loads with
+//! A file that the macro now refuses for one of these reasons still loads
+//! with
 //! [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module),
 //! except a file with a kernel and a global buffer of the shader record.
 //! `load_module` refuses that file too, even when the kernel does not use the
 //! buffer, on every device for which Slang reports the buffer as one of the
 //! shader record. A CUDA device still loads it.
+//!
+//! The macro still refuses a file with a kernel that has a `Tuple` among its
+//! parameters, because the fields of a `Tuple` have no names. Its error now
+//! says so, where it was about a Rust name before. `load_module` accepted such
+//! a file and now refuses it too. Declare a structure instead.
+//!
+//! The macro now accepts two kinds of file that the published release
+//! refused: a file with a kernel that has a parameter of an acceleration
+//! structure, and a file with a global `ByteAddressBuffer` or
+//! `RWByteAddressBuffer` that no kernel uses. Each kernel with such a
+//! parameter is a method of `Shader`, as the documentation of [`shader!`]
+//! describes, and every other kernel stays a field.
+//!
+//! The generated items for ray tracing pipelines are new, as
+//! [Ray tracing](#ray-tracing) describes.
 
 use proc_macro::TokenStream;
 use syn::LitStr;

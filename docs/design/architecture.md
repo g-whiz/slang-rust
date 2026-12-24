@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-23 |
+| Date | 2026-12-24 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -1020,7 +1020,7 @@ Several milestones replace requirements of this document that the code satisfies
     - `slango` refuses a combination of cooperative vectors that the device does not list, because the driver can end the process for one, and also a training layout on a device without training and cooperative vectors in render and ray tracing pipelines (Section 6.9, SLO-83). `slang-rhi` only reports the combinations of the device (RHI-51 of `docs/design/slang-rhi.md`).
     - `slang.neural` is embedded from the clone of `slang-src` by a build script, and an option of the device turns it on (SLO-85 and SLO-86).
     - A call can bind a buffer to a pointer parameter on Vulkan, CUDA, and the CPU, which the layers of `slang.neural` need and which does not depend on the feature `neural` (SLO-87).
-    - The defects that the probes and the code steps of the milestone met are recorded and not guarded against: KB-10 to KB-17 of `docs/design/slang-compiler.md`, RKB-18, RKB-19, and RKB-21 of `docs/design/slang-rhi.md`, and NKB-4 to NKB-6 of Section 3.5 of `docs/design/slango.md`. SOQ-19 of that design asks whether NKB-6 changes decision 2 of Section 15.19.
+    - The defects that the probes and the code steps of the milestone met are recorded and not guarded against: KB-10 to KB-20 of `docs/design/slang-compiler.md`, RKB-18, RKB-19, and RKB-21 of `docs/design/slang-rhi.md`, and NKB-4 to NKB-6 of Section 3.5 of `docs/design/slango.md`. NKB-6 changes nothing in decision 2 of Section 15.19, by the owner's decision of 2026-12-23 (Section 4.12 of that design).
 - Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
   1. `Adam` on both backends and every device type, with `Call::gradient` (SLO-80 to SLO-82, for the parts without cooperative vectors).
   2. Example 9 in its mode `plain`, with its shader, its automated check on both backends (SLO-88), and the override of TOOL-62 for `gpu::fit_function`. Its CI run, with that of step 1, settles SOA-31.
@@ -1031,7 +1031,7 @@ Several milestones replace requirements of this document that the code satisfies
 
   The tests of cooperative vectors and of the CUDA device run in each step that adds them, in the development container with `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1` and `SLANG_RUST_REQUIRE_CUDA=1`, and the step records their result. Hard Rules 13 and 14 of `AGENTS.md` bind every step.
 - Depends on: M16, and M9 for the metadata of cooperative types.
-- Design document, which exists before any code of the milestone: Sections 3.15, 4.11, 5.8, 6.9, 7.13, 8.6, 9.14, 9.15, 13.12, and 13.13 of `docs/design/slango.md`, with SLO-80 to SLO-89, Sections 3.3 and 11.8 of `docs/design/slang-rhi.md`, with RHI-50 to RHI-57, and Section 7.8 of `docs/design/tooling.md`, within ARCH-23 and ARCH-40 of this document.
+- Design document, which exists before any code of the milestone: Sections 3.15, 4.11, 4.12, 5.8, 6.9, 7.13, 8.6, 9.14, 9.15, 13.12, and 13.13 of `docs/design/slango.md`, with SLO-80 to SLO-89, Sections 3.3 and 11.8 of `docs/design/slang-rhi.md`, with RHI-50 to RHI-57, and Section 7.8 of `docs/design/tooling.md`, within ARCH-23 and ARCH-40 of this document.
 - Exit criteria: every check passes, including the automated check of example 9 on both backends (ARCH-21), and the tests of cooperative vectors and of the CUDA device in the development container with both variables set. SOA-31 and SOA-33 of `docs/design/slango.md` are settled. `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.21. M18: Typed Bindings for the New Pipeline Kinds

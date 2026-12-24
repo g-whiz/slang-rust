@@ -44,7 +44,7 @@ The crate builds on Linux with the GNU C library and on x86_64 Windows with the 
 
 ## Documentation
 
-The [API documentation](https://g-whiz.github.io/slang-rust/slang_rhi/) describes every item, the compute path, the textures, render pipelines, and render passes of a draw, ray tracing, the matrices of cooperative vectors, the CUDA and CPU devices, ownership and threads, debug messages, and the limits of the crate. The [project README](https://github.com/g-whiz/slang-rust) lists the other crates.
+The [API documentation](https://g-whiz.github.io/slang-rust/slang_rhi/) describes every item, the compute path, the textures, render pipelines, and render passes of a draw, ray tracing, the matrices of cooperative vectors, the addresses of buffers, the CUDA and CPU devices, ownership and threads, debug messages, and the limits of the crate. The [project README](https://github.com/g-whiz/slang-rust) lists the other crates.
 
 ## Licence
 

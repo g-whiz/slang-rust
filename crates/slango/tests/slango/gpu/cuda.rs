@@ -146,7 +146,8 @@ fn a_network_of_two_layers_runs_forward_and_backward_on_cuda() -> slango::Result
         return Ok(());
     };
     super::neural::assert_a_network_of_two_layers_runs(&device)?;
-    super::neural::assert_the_gradients_of_a_network_match_central_differences(&device)
+    super::neural::assert_the_gradients_of_a_network_match_central_differences(&device)?;
+    super::neural::assert_an_optimizer_trains_a_network(&device)
 }
 
 const ROWS: &str = r#"

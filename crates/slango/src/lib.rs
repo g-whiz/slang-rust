@@ -36,15 +36,16 @@
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
-//! [`Call`], a [`Draw`], and a [`FunctionCall`] hold GPU objects, so none of
-//! them is [`Send`] or [`Sync`], and each stays on the thread that created
-//! its [`Device`]. A program sends results to other threads as plain data. An
-//! [`Error`], an [`ErrorKind`], the options structs, and the enumerations are
-//! [`Send`] and [`Sync`], and a [`Device`], a [`Module`], a [`Kernel`], a
+//! [`CooperativeMatrix`], an [`Adam`], a [`Call`], a [`Draw`], and a
+//! [`FunctionCall`] hold GPU objects, so none of them is [`Send`] or
+//! [`Sync`], and each stays on the thread that created its [`Device`]. A
+//! program sends results to other threads as plain data. An [`Error`], an
+//! [`ErrorKind`], the options structs, and the enumerations are [`Send`] and
+//! [`Sync`], and a [`Device`], a [`Module`], a [`Kernel`], a
 //! [`RenderPipeline`], a [`Buffer`], a [`Texture`], a [`Sampler`], a
-//! [`Function`], and a [`Tensor`] are cheap to clone. With the feature
-//! `wgpu`, the crate loads every shader through wgpu's validated path. It
-//! contains no unsafe code.
+//! [`Function`], a [`Tensor`], and a [`CooperativeMatrix`] are cheap to
+//! clone. With the feature `wgpu`, the crate loads every shader through
+//! wgpu's validated path. It contains no unsafe code.
 //!
 //! # Examples
 //!
@@ -308,9 +309,13 @@
 //!
 //! - A gradient is wrong when a loop of the function runs more often than the
 //!   `n` of its attribute `[MaxIters(n)]`. A larger `n` avoids it.
-//! - A gradient is wrong when the function has a `return` inside a `while`
-//!   loop. A `bool` variable that ends the loop, with the `return` after the
-//!   loop, avoids it.
+//! - A gradient is wrong when a `return` or a `break` leaves a `while` loop of
+//!   the function early, and the result or another value used after the loop
+//!   differs between that exit and the normal end of the loop. A `for` loop
+//!   with the same `return` or `break` avoids it. A `bool` flag that ends the
+//!   `while` loop avoids it as well, but a condition such as
+//!   `s < 100 && !hit` can crash the compiler, while `(s < 100) & !hit`
+//!   compiles.
 //! - With the feature `wgpu`, wgpu rejects most kernels that call `bwd_diff`,
 //!   the operator of Slang for a backward derivative, on a function with a
 //!   loop. The load of the module, or the call of a plain function that uses
@@ -331,6 +336,59 @@
 //!   that a loop computes from something else that the loop changes, such as a
 //!   sum of `a[j]` over the counter `j`, can get a wrong value without an
 //!   error. [Choosing a backend](#choosing-a-backend) shows a way around it.
+//! - With the feature `wgpu` on Direct3D 12 and on Metal, a kernel does not
+//!   load when a loop keeps the result of an atomic operation for its next
+//!   round, as the usual compare-exchange loop does. On Direct3D 12, the load
+//!   fails with [`ErrorKind::UnsupportedShader`], and on Metal it panics. A
+//!   loop that reads the value again in each round avoids it, as in the
+//!   example of [`Call::gradient`].
+//! - With the feature `wgpu` on Metal, an addition to a gradient could be
+//!   lost without an error, both in [`FunctionCall::backward`] and in a kernel
+//!   with a compare-exchange loop of its own. This follows from the source of
+//!   naga, the shader translator inside wgpu, and was not observed. No way
+//!   around it is known with that feature.
+//!
+//! # Training a neural network
+//!
+//! Training needs gradients and an optimizer. A program attaches a gradient to
+//! each tensor of parameters with [`Tensor::with_grad`] and gives these
+//! tensors to [`Adam::new`].
+//!
+//! Each round of the training then does two things. It adds the derivative of
+//! the error of the network with respect to each parameter to the gradients,
+//! and it calls [`Adam::step`], which moves the parameters against their
+//! gradients and sets the gradients to 0. The example of [`Adam`] is such a
+//! loop, which fits a line to three points.
+//!
+//! What adds to the gradients depends on where the parameters are:
+//!
+//! - When they are arguments of a `[Differentiable]` function,
+//!   [`FunctionCall::backward`] adds to their gradients.
+//! - When they sit in a global buffer, as the weights of a network usually
+//!   do, a kernel of the program calls `bwd_diff`, the operator of Slang for
+//!   a backward derivative, and adds to the gradients itself.
+//!   [`Call::gradient`] binds the gradient of a tensor to that kernel.
+//!
+//! The layers of a network can come from three places:
+//!
+//! - Plain Slang runs on both backends and on every device type. A layer is a
+//!   function with a derivative written by hand, which reads its weights from
+//!   a buffer and adds to their gradient.
+//! - [Cooperative vectors](#cooperative-vectors) multiply with the whole
+//!   matrix of a layer in one operation. They need the feature `rhi` and a
+//!   Vulkan device for which [`CooperativeVectorSupport::training`] returns
+//!   `true`. The matrix holds 16-bit numbers, while [`Adam`] keeps the
+//!   weights in a [`Tensor`] of `f32`, so each round converts between the
+//!   two, as [`CooperativeMatrix`] describes.
+//! - [Slang's neural module](#slangs-neural-module) has ready-made layers. It
+//!   trains on Vulkan and CUDA with the feature `neural`, and Slang marks it
+//!   experimental. A layer reads its weights and adds to their gradient
+//!   through pointers, so [`Call::address`] binds the buffers of both, which
+//!   [`Tensor::buffer`] returns, in place of [`Call::gradient`].
+//!
+//! The example `fit-function` trains one network in two modes: `plain`, with
+//! layers of plain Slang, and `cooperative`, in which one layer uses
+//! cooperative vectors.
 //!
 //! # Cooperative vectors
 //!
@@ -788,28 +846,21 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
-//! The published release `0.2.0-alpha.1` of this crate did not have these
-//! parts. They change nothing for a program that does not use them:
+//! A program written for the published release `0.2.0-alpha.1` of this crate
+//! can notice these changes, of which the first two make a load fail that
+//! succeeded before:
 //!
-//! - Ray tracing, through [`Blas`], [`Tlas`], [`Call::tlas`], and
-//!   [`Module::ray_tracing_pipeline`], as [Ray tracing](#ray-tracing)
-//!   describes.
-//! - The features `cuda`, `optix`, and `cpu`, with [`DeviceType`] and the
-//!   field [`DeviceOptions::device_type`], whose default keeps the graphics
-//!   API of the platform.
-//! - Calls of plain functions, through [`Module::function`],
-//!   [`FunctionCall`], and [`Tensor`], and their gradients, through
-//!   [`Tensor::with_grad`] and [`FunctionCall::backward`], as
-//!   [Functions and gradients](#functions-and-gradients) describes.
-//! - Pointer parameters of a kernel, through [`Call::address`], and the
-//!   feature `neural`, as [Slang's neural module](#slangs-neural-module)
-//!   describes.
-//! - Cooperative vectors, through [`CooperativeMatrix`] and
-//!   [`Call::cooperative_matrix`], as
-//!   [Cooperative vectors](#cooperative-vectors) describes.
-//!
-//! A program written for that release can notice these changes:
-//!
+//! - The load of a module with a kernel that has a `Tuple` among its
+//!   parameters now fails with [`ErrorKind::UnsupportedParameter`]. Before,
+//!   it succeeded, but a call could not tell the fields apart, because they
+//!   have no names. Declare a structure instead. A module with only vertex or
+//!   ray tracing entry points still loads, but [`Module::render_pipeline`]
+//!   fails with the same kind for a vertex entry point with a global `Tuple`.
+//! - The load of a module with a kernel and a global buffer of the shader
+//!   record, the data that a ray tracing pipeline keeps for each of its
+//!   entry points, now fails with [`ErrorKind::UnsupportedParameter`], even
+//!   when the kernel does not use the buffer. Before, such a module could
+//!   load. Move the kernel to a module without the buffer.
 //! - The load of a module with a kernel and a `ByteAddressBuffer` or an
 //!   `RWByteAddressBuffer` failed with [`ErrorKind::UnsupportedParameter`].
 //!   The load now succeeds, and [`Module::kernel`] fails with
@@ -832,18 +883,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   feature `wgpu`, [`Module::kernel`] fails with
 //!   [`ErrorKind::Unsupported`] for that kernel alone. With the feature `rhi`
 //!   on Direct3D 12, where such a load could also fail with
-//!   [`ErrorKind::Compile`], [`Module::kernel`] fails with that kind for each
-//!   kernel that declares a pointer or whose module has a global one, whether
-//!   or not the kernel uses it.
-//! - The load of a module with an entry point that has a `Tuple` among its
-//!   parameters now fails with [`ErrorKind::UnsupportedParameter`]. Before,
-//!   it succeeded, but a call could not tell the fields apart, because they
-//!   have no names. Declare a structure instead.
-//! - The load of a module with a kernel and a global buffer of the shader
-//!   record, the data that a ray tracing pipeline keeps for each of its
-//!   entry points, now fails with [`ErrorKind::UnsupportedParameter`], even
-//!   when the kernel does not use the buffer. Before, such a module could
-//!   load. Move the kernel to a module without the buffer.
+//!   [`ErrorKind::Compile`], [`Module::kernel`] now fails with
+//!   [`ErrorKind::Unsupported`] for each kernel that declares a pointer or
+//!   whose module has a global one, whether or not the kernel uses it.
 //! - With the feature `wgpu`, a device that [`Device::new`] creates has the
 //!   limits of its adapter on the size of a buffer, on the size of a storage
 //!   buffer, and on the number of storage buffers of one kernel, where it
@@ -856,6 +898,28 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - With the feature `vendored`, which `rhi` implies, the build compiles a
 //!   newer Slang. On Linux, a build with `rhi` no longer needs the
 //!   development headers of Xlib, the C library of the X Window System.
+//!
+//! That release did not have these parts, which change nothing for a program
+//! that does not use them:
+//!
+//! - Ray tracing, through [`Blas`], [`Tlas`], [`Call::tlas`], and
+//!   [`Module::ray_tracing_pipeline`], as [Ray tracing](#ray-tracing)
+//!   describes.
+//! - The features `cuda`, `optix`, and `cpu`, with [`DeviceType`] and the
+//!   field [`DeviceOptions::device_type`], whose default keeps the graphics
+//!   API of the platform.
+//! - Calls of plain functions, through [`Module::function`],
+//!   [`FunctionCall`], and [`Tensor`], and their gradients, through
+//!   [`Tensor::with_grad`] and [`FunctionCall::backward`], as
+//!   [Functions and gradients](#functions-and-gradients) describes.
+//! - The optimizer [`Adam`] and the setter [`Call::gradient`], as
+//!   [Training a neural network](#training-a-neural-network) describes.
+//! - Cooperative vectors, through [`CooperativeMatrix`] and
+//!   [`Call::cooperative_matrix`], as
+//!   [Cooperative vectors](#cooperative-vectors) describes.
+//! - Pointer parameters of a kernel, through [`Call::address`], and the
+//!   feature `neural`, as [Slang's neural module](#slangs-neural-module)
+//!   describes.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),

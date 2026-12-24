@@ -193,6 +193,19 @@ fn a_64_bit_scalar_is_unsupported() {
 }
 
 #[test]
+fn a_tuple_is_unsupported() {
+    let (kind, text, causes) = failure("tuple.slang");
+    assert_eq!(kind, ErrorKind::Unsupported);
+    assert_eq!(text, "cannot generate the bindings of the Slang file");
+    assert!(
+        causes.iter().any(|cause| cause.contains(
+            "the parameter `pair` of the kernel `addPair` is a tuple or another structure whose fields have no names"
+        )),
+        "{causes:?}"
+    );
+}
+
+#[test]
 fn each_field_kind_that_a_generated_struct_does_not_support_is_unsupported() {
     let shaders = [
         ("field_bool.slang", "a `bool`"),

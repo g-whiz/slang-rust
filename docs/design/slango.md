@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-23 |
+| Date | 2026-12-24 |
 | Applies to | `crates/slango`, the compute kernel example, the windowed renderer example, the path tracer example, and the function fitting example |
 
 ## Abstract
@@ -383,7 +383,7 @@ Six limits of the validated path are defects or look like them: NKB-1 and NKB-2 
   - A whole vector, as in `float4 t; t += a[j]`.
   - `[ForceUnroll]` on an inner loop when the loop around it carries the same sum. The loop `for (i < 2) { [ForceUnroll] for (j < 4) t += a[i*4+j]; }` gave 11110000 instead of 11111111. Without a loop around it, the unrolled loop was right.
 
-  `slango` does not guard against the defect, and SOQ-19 asks how its kernels should avoid it.
+  `slango` documents the defect and does not guard against it, by the owner's decision of Section 4.12. The fix belongs in naga.
 
 `double`, `int64_t`, and `half` load only on a device with the matching feature. naga otherwise names the missing capability, such as `Using 'f64' values requires the 'naga::valid::Capabilities::FLOAT64' flag`.
 
@@ -654,7 +654,7 @@ Gradients:
 
 - `bwd_diff` gives exact values for scalars, vectors, matrices, arrays, structures, `out` and `inout` parameters, and `no_diff` parameters on every tested backend, apart from the loops of NKB-2. No API of Slang returns a derivative, which confirms A-24 of the architecture design.
 - Slang infers the number of iterations of a `for` with constant bounds that steps by a constant with `++`, `--`, `+=`, or `-=`. Any other loop, such as a `while` or a `for` up to a parameter, needs `[MaxIters(n)]` or `[ForceUnroll]`, and without either, Slang refuses the differentiable function when its module loads, with E30510. A loop that runs longer than `n` gives a wrong derivative without a message.
-- A `return` inside a `while` gives a wrong derivative (KB-9 of `docs/design/slang-compiler.md`).
+- A `while` loop that a `return` or a `break` leaves early gives a wrong backward derivative when a value used after the loop differs between the early and the normal exit (KB-9 of `docs/design/slang-compiler.md`). A `for` loop with the same `return` or `break` was right in every variant tested. A `while` loop that ends through a flag was right as well, but a condition with `&&` can crash the compiler (KB-18 of that design).
 - An atomic addition of `float` needs `SHADER_FLOAT32_ATOMIC` on wgpu and fails on the CPU. A compare-exchange loop on `uint`, with a plain addition for the target `cpp`, gave exact sums on every backend and device type of the probes, and so did two passes. The probes ran on Linux only. On the backend `wgpu`, the form of the loop decides whether it loads on D3D12 and on Metal (NKB-4). NKB-5 is a possible loss of an addition on Metal, read in the source of naga and not observed.
 - Slang refuses groupshared memory on host-callable code with `error[E36107]`.
 - On wgpu, a binding of a storage buffer above the limit of the device, 128 MiB by default, fails at the dispatch with `Backend`. The adapter of lavapipe offers no more than 128 MiB, and without a larger `max_buffer_size`, the creation of a buffer stops at 256 MiB.
@@ -995,6 +995,16 @@ The text is under the licence `Apache-2.0 WITH LLVM-exception`, while `slango` i
 - The feature is off by default, implies `rhi`, and embeds the source of `slang.neural` with its licence, which a distributor of the program carries as for the Slang that the program links.
 - Slang marks the module experimental and warns against production use, and the module can change with each Slang.
 - The device types on which its layers run (Section 7.13).
+
+### 4.12. Owner Decision on NKB-6
+
+On 2026-12-23, the owner decided that `slango` documents NKB-6 of Section 3.5 and that the fix goes upstream into naga. `slango` neither rewrites the SPIR-V of a program's shaders nor sends more kernels through Slang's GLSL route to avoid the defect, so decision 2 of Section 15.19 of the architecture design and SLO-65 stay as they are.
+
+The decision has two reasons. This project documents the defects of other projects and does not guard against them, as Hard Rule 14 of `AGENTS.md` states for Slang, and it does not want to maintain a rewriter of shaders.
+
+A move to wgpu 31 does not avoid the defect, because naga 31.0.1 is right for MSL only. Slint 1.19.1, the latest, offers wgpu 29 and 30 only, so `slang-slint` cannot move to wgpu 31 either.
+
+The owner submits the fix for naga, and Section 9.3 of `docs/upstream-reports.md` holds its state and the reason.
 
 ## 5. Public Types and Ownership
 
@@ -1647,18 +1657,22 @@ This is the owner's decision 2 (Section 4.10). The backend `rhi` keeps the direc
 
 The mode of the call alone decides. A primal call of a function that itself calls `bwd_diff` or `fwd_diff` takes the direct route, as does a kernel of the user that does so, and naga can reject both (NKB-2).
 
-The direct route also exposes every kernel other than those of `backward` to NKB-1, NKB-4, and NKB-6. SOQ-19 asks whether they should take the GLSL route as well, or whether `slango` should rewrite their SPIR-V.
+The direct route also exposes every kernel other than those of `backward` to NKB-1, NKB-4, and NKB-6. They stay on that route by the owner's decision of Section 4.12.
 
 The GLSL route needs slang-glslang, which the Vulkan SDK ships as a library beside Slang and which the feature `vendored` links with its loader. The route works in both builds, and naga accepts its SPIR-V on Vulkan, on WARP, and on hosted Metal (Section 3.14).
 
 SLO-78. The crate-level documentation of `slango` MUST have a section on functions and gradients that states the failures that give no error or a surprising one, because a program cannot find their cause from a message:
 
 - A `continue` in a `for` loop hangs on the backend `wgpu`. The section shows the form of NKB-1 with the opposite condition and an array element, which avoids NKB-6 as well.
-- A loop that runs longer than its `[MaxIters]` bound, and a `return` inside a `while`, give a wrong gradient.
+- A loop that runs longer than its `[MaxIters]` bound gives a wrong gradient, and so can a `while` loop that a `return` or a `break` leaves early (KB-9 of `docs/design/slang-compiler.md`). The section advises a `for` loop for the second case, and says that a condition with `&&` and a flag can crash the compiler while `&` compiles (KB-18 of that design).
 - naga can reject a kernel that calls `bwd_diff` itself on the backend `wgpu`.
 - A module with a global `uniform` fails on D3D12 (Section 6.5).
 - On the backend `wgpu` on macOS, a constant buffer with an array of elements smaller than 16 bytes reads wrong values (NKB-3).
 - On the backend `wgpu` on D3D12 and on Metal, a plain variable that a loop computes from something else that the loop changes can get a wrong value (NKB-6). The section "Choosing a backend" MUST hold this warning, because it concerns every entry point and not only functions, and the section on functions links it. The warning names the condition, the platforms, that no error appears, and the one form of the loop that was right in every test.
+- On the backend `wgpu` on D3D12 and on Metal, a kernel with a loop that keeps the result of an atomic operation for its next round does not load (NKB-4). The section links the example of `Call::gradient`, whose loop avoids it.
+- On the backend `wgpu` on Metal, an addition to a gradient could be lost without an error (NKB-5). The section says that this comes from a reading of naga and was not observed.
+
+The documentation MUST also have a section on training a neural network, which leads from a differentiable function to a step of `Adam`. It states when a program uses `Call::gradient` instead of `backward`, and which of plain Slang, cooperative vectors, and `slang.neural` fits which case, because the documentation of each item covers only its own part.
 
 ### 6.9. Training on Each Backend
 
@@ -3018,7 +3032,7 @@ These alternatives were considered:
 - A merge can also sum in place in groupshared memory, or mark the matching positions in a bit mask, and no form is the fastest everywhere. For a `float[60]` that every element reads, sums in place took 0.38 ms on the backend `wgpu` with the NVIDIA adapter, where the present form took 0.96 ms, but about twice as long as the present form on CUDA, and also on lavapipe for a `float` that is not stretched. The bit mask was the fastest in that case on lavapipe and more than three times as slow as the present form for the `float[60]` on Vulkan and CUDA (minimum of 2 rounds on a loaded machine). The present form was chosen because it does not slow down a gradient that is not stretched, which is the most common case.
 - A plain addition where no input is stretched would save the merge and the loop in that case. It needs one more form of the code and a proof that no two elements share a location, so it waits for a measured need.
 
-Two behaviours of Slang reach the caller, and SLO-78 documents both. A loop that runs longer than its `[MaxIters(n)]` bound gives a wrong derivative silently (Section 3.14), and so does a `return` inside a `while` (KB-9 of `docs/design/slang-compiler.md`).
+Two behaviours of Slang reach the caller, and SLO-78 documents both. A loop that runs longer than its `[MaxIters(n)]` bound gives a wrong derivative silently (Section 3.14), and so can a `while` loop that a `return` or a `break` leaves early (KB-9 of `docs/design/slang-compiler.md`).
 
 ### 9.14. Adam
 
@@ -3630,7 +3644,7 @@ The `ffi` tests of the module `function::generate` compile the generated text, o
 
 The tests for PTX, host-callable code, and DXIL print a line and return when Slang finds no downstream compiler for the target. In a build with `vendored`, the test for host-callable code does not skip, because that build needs a C++ compiler anyway.
 
-No test covers NKB-1 to NKB-6, KB-9, or a loop that passes its `[MaxIters]` bound. The last is behaviour of Slang, and the others are defects of other projects (Hard Rule 14 of `AGENTS.md`).
+No test covers NKB-1 to NKB-6, KB-9, KB-18 to KB-20, or a loop that passes its `[MaxIters]` bound. The last is behaviour of Slang, and the others are defects of other projects (Hard Rule 14 of `AGENTS.md`).
 
 The integration tests of `compute-kernel` run on every backend that Sections 13.3 and 13.7 name for it.
 
@@ -3886,7 +3900,7 @@ On D3D12, they also check these cases, each with a global pointer that no entry 
 - A function, which `Module::function` finds and whose call fails with `Unsupported`, also when the call leaves an argument unset.
 - A kernel and a function of a module that declares no pointer and imports a module with a global pointer, for which `Module::kernel` and the call of the function return `Unsupported`.
 
-The tests of the feature `neural` load a module that imports `slang.neural`, run a network of two layers, and compare its gradients with central differences on Vulkan and CUDA. On the CPU they run the forward pass only, because its backward pass meets KB-11 of `docs/design/slang-compiler.md`, for which no test is written (Hard Rule 14 of `AGENTS.md`). On Vulkan, they also run `Adam` on a device with the option, and check that a shader on a device without it does not find the module.
+The tests of the feature `neural` load a module that imports `slang.neural`, run a network of two layers, and compare its gradients with central differences on Vulkan and CUDA. On the CPU they run the forward pass only, because its backward pass meets KB-11 of `docs/design/slang-compiler.md`, for which no test is written (Hard Rule 14 of `AGENTS.md`). On Vulkan and CUDA, they also train the network with `Adam`, with the buffers of the weights and of their gradient bound through `Call::address`, and check that the loss falls. On Vulkan, they also run `Adam` alone on a device with the option, and check that a shader on a device without it does not find the module.
 
 A unit test checks that the option is refused on D3D12, and another that only a load of the program's own module gets `slang.neural`. The walk of pointers, with the size of the pointee and the first declared pointer, has `ffi` tests in `src/layout/tests/ffi/targets.rs`. The `ffi` tests in `src/layout/tests/ffi.rs` check the refusal of a `Tuple` parameter and of a `Tuple` field in a constant buffer. The checks of an address and the writing of a structure with a pointer value by value have unit tests in `call` and `rhi_backend::kernel`.
 
@@ -3926,6 +3940,8 @@ The owner's decision 7 of Section 4.6 answers SOQ-12, whose row is removed: the 
 
 The owner's decision 5 of Section 4.6 answers SOQ-10, on the layout of structures on the backend `rhi`, whose row is removed: a build has one backend, so a structure has the one layout of that backend, a generated struct has the encoding of that layout, and a mismatch fails the check of its element (Section 8.3).
 
+The owner's decision of Section 4.12 answers SOQ-19, whose row is removed: the kernels and render entry points on the backend `wgpu` do not avoid NKB-6, `slango` documents the defect, and the fix belongs in naga.
+
 The design of M10 answers SOQ-9, as far as the backend `rhi` needs it, by these choices:
 
 - The conventions of a draw of Section 3.9 become conventions of `slango` that every backend keeps, because a shader written for one backend then draws the same pixels on the other, and the `gpu` tests check them on both (Section 9.7). The depth clamping of slang-rhi on Vulkan is their one stated difference, which Section 6.5 lists with the other differences between the backends.
@@ -3946,7 +3962,6 @@ SOQ-5 to SOQ-8 come from the review of the public API before the first release (
 | SOQ-16 | Which parameter types of a function come after those of Section 7.10? The candidates are structures, a tensor passed whole, textures and buffers, and the element types `f16` and `f64`, which need device features. M17 needs none of them, because a layer reads its weights from a global buffer (Section 13.12) | The owner of the project, by a decision | Not assigned |
 | SOQ-17 | Should `Module::function` accept a generic function with its arguments written out, such as `lerp<float3>`, and choose among several functions of one name in the module by the types of the arguments, as SlangPy does? A wrapper function serves both today | The owner of the project, by a decision | Not assigned |
 | SOQ-18 | Should a program be able to read and restore the moments and the step count of an `Adam`, so that a training run can stop and resume exactly (Section 9.14)? Without it, a program saves the parameters only and starts the moments anew | The owner of the project, by a decision | Not assigned |
-| SOQ-19 | How should every kernel and every render entry point on the backend `wgpu` avoid NKB-6 of Section 3.5, which gives wrong values without an error? Three ways are open: Slang's GLSL route on every adapter, the GLSL route only on D3D12 and Metal, or a rewrite in `slango` that turns the phis of the SPIR-V into variables before it hands the module to wgpu. The GLSL route would also avoid NKB-1, NKB-2, and NKB-4, and it would change decision 2 of 2026-12-22, by which only the kernels of `backward` take that route (SLO-65). The cost of each way and its effect on the other kernels have to be measured first. A move to wgpu 31 is no fourth way, because naga 31.0.1 is right for MSL only. Slint 1.19.1, the latest, also offers wgpu 29 and 30 only, so `slang-slint` cannot follow yet | The owner of the project, by a decision | Not assigned |
 
 Of the questions of the architecture design that name this document, these sections answer or defer each:
 
@@ -4027,7 +4042,7 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | The module does not compile | `Compile`, with Slang's diagnostics | Fix the shader |
 | naga or the backend rejects a kernel | `UnsupportedShader`, with the backend's text as the source error (Section 10) | Avoid the construct (Section 3.5) |
 | A kernel has a parameter that the walk rejects (Section 7.1) | `UnsupportedParameter` | Wait for the milestone that supports it |
-| A parameter of an entry point is or holds a `Tuple` or another structure whose fields have no names (Section 7.1) | `UnsupportedParameter`, naming the path of the structure | Declare a structure with named fields instead |
+| A parameter of a kernel, or a global parameter of a vertex entry point, is or holds a `Tuple` or another structure whose fields have no names (Section 7.1) | `UnsupportedParameter`, naming the path of the structure, from the load for a kernel and from `Module::render_pipeline` for a vertex entry point | Declare a structure with named fields instead |
 | On the backend `rhi`, a call sets a `ConstantBuffer` of a structure that inherits, or a structure that inherits and holds a pointer (Section 6.5) | Not detected. The process crashes in `dispatch` (KB-17 of `docs/design/slang-compiler.md`) | Declare a field of the type of the base instead of inheriting |
 | A kernel needs a feature the device lacks | `MissingFeature` | Create the wgpu device with the feature and pass it to `slango::wgpu::from_device_and_queue` (Section 12), or use another adapter |
 | A call has a wrong name, value, buffer, texture, or sampler, or more workgroups than the device allows (Section 9.3) | `InvalidArgument`, naming the parameter | Fix the call |
@@ -4048,7 +4063,7 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | Two arguments of a call share a buffer that the call writes | `InvalidArgument` (SLO-74) | Give each written argument and each gradient a buffer of its own |
 | `backward` on a function without `[Differentiable]`, without a cotangent, with one that does not stretch to the call, without an input that has a gradient, or with `result` set, and `run` or `evaluate` with `cotangent` set | `InvalidArgument` (SLO-75) | Add the attribute, set or reshape the cotangent, attach the gradients, or leave out the setter that the call does not take |
 | A module with a differentiable function fails to load with E30510 | `Compile`, with Slang's text (Section 3.14) | Add `[MaxIters(n)]` or `[ForceUnroll]` to the loop |
-| A gradient is wrong although every call succeeds | Not reported. Slang ends a loop silently at its `[MaxIters]` bound, and KB-9 of `docs/design/slang-compiler.md` drops part of a derivative | Raise the bound, and replace a `return` inside a `while` by a flag |
+| A gradient is wrong although every call succeeds | Not reported. Slang ends a loop silently at its `[MaxIters]` bound, and for a `while` loop that a `return` or a `break` leaves early, the backward pass can take the value of the normal exit (KB-9 of `docs/design/slang-compiler.md`) | Raise the bound, and write a `while` loop with an early exit as a `for` loop |
 | A kernel with `continue` in a `for` never finishes on the backend `wgpu` | Not reported. The next read of a buffer blocks (NKB-1 in Section 3.5) | Put the rest of the loop body under the opposite condition, and keep each value that the loop carries in an array element, because of NKB-6 |
 | A kernel reads wrong values from an array in a constant buffer, or from the fields after it, on the backend `wgpu` on macOS | Not reported (NKB-3 in Section 3.5) | Make the elements four-component vectors, or move the array to a structured buffer |
 | A kernel with a loop that carries the result of an atomic operation into its next round, on the backend `wgpu` on D3D12 or on Metal | `UnsupportedShader` from the load on D3D12, with the text of DXC, and a panic of naga on Metal (NKB-4 in Section 3.5) | Read the old value again in each round with `InterlockedAdd(x, 0, old)` (Section 9.15) |
@@ -4111,7 +4126,9 @@ M16 adds calls of plain functions, tensors, and gradients (Section 5.7), which n
 
 The recorded Slang moved to `2026.23.1` after the release, so a build with `vendored` or `rhi` compiles a newer Slang, and a build with `rhi` on Linux no longer needs the Xlib headers.
 
-M17 changes no signature of the release and adds public items. The load of a module with an entry point that has a `Tuple` among its parameters now fails with `UnsupportedParameter`. Before, the load succeeded, and a call could set a field without a name only through a path that ends in a full stop, such as `p.`, which all fields of a tuple share.
+M17 changes no signature of the release and adds public items. The load of a module with a kernel that has a `Tuple` among its parameters now fails with `UnsupportedParameter`. Before, the load succeeded, and a call could set a field without a name only through a path that ends in a full stop, such as `p.`, which all fields of a tuple share.
+
+A module with only vertex or ray tracing entry points still loads, but `Module::render_pipeline` fails with `UnsupportedParameter` for a vertex entry point with a global `Tuple`.
 
 A module whose kernel uses a `ByteAddressBuffer` or a pointer failed to load with `UnsupportedParameter` before. It now loads where the device runs such a kernel, and elsewhere `Module::kernel` returns `Unsupported` for the kernels that Section 6.9 names.
 

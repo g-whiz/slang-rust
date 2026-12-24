@@ -661,9 +661,13 @@ impl<'a> FunctionCall<'a> {
     /// `++`, `--`, `+=`, or `-=` needs no other attribute. Any other loop, such
     /// as a `while` loop, a `for` loop up to a parameter, or one that steps with
     /// `*=`, needs the attribute `[MaxIters(n)]` or `[ForceUnroll]`, without
-    /// which the module does not load. A loop that runs more often than `n`
-    /// times, and a `return` inside a `while` loop, give wrong derivatives
-    /// without an error.
+    /// which the module does not load.
+    ///
+    /// A loop that runs more often than `n` times gives wrong derivatives
+    /// without an error. So does a `while` loop that a `return` or a `break`
+    /// leaves early, when the result or another value used after the loop
+    /// differs between that exit and the normal end of the loop. A `for` loop
+    /// with the same `return` or `break` avoids it.
     ///
     /// The call returns when the work is submitted. [`Tensor::read`] waits
     /// for it.

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-23 |
+| Date | 2026-12-24 |
 | Applies to | Every defect of an upstream project that this repository records and that should be reported to that project, and every request to an upstream project that the owner decided to make |
 
 ## 1. Introduction
@@ -42,21 +42,24 @@ Each identifier is a record that Section 2 names for the entry's upstream projec
 | KB-5 | Slang, `shader-slang/slang` | A static Slang without `slang-glslang` reports the missing library only in the diagnostics of a successful generation of SPIR-V | Owner to decide. The row records this as a behaviour of Slang rather than a defect, so it may not be worth an issue. Draft not written |
 | KB-6 | Slang, `shader-slang/slang` | `spReflectionType_GetElementCount` returns 0 instead of `SLANG_UNBOUNDED_SIZE` for an array without a length | Draft not written |
 | KB-7 | Slang, `shader-slang/slang` | `spReflection_getGlobalConstantBufferBinding` returns 0 on SPIR-V when the global constant buffer is at another binding | Draft written in Section 4, not posted |
-| KB-9 | Slang, `shader-slang/slang` | `bwd_diff` gives a wrong derivative without a diagnostic for a function with a `return` inside a `while` loop | Draft not written. The defect is reproduced on Vulkan, CUDA, and the CPU |
+| KB-9 | Slang, `shader-slang/slang` | `bwd_diff` gives a wrong derivative without a diagnostic for a function that leaves a `while` loop early by `return` or `break` | Reported, <https://github.com/shader-slang/slang/issues/15380> |
 | KB-10 | Slang, `shader-slang/slang` | `bwd_diff` of a function with a `no_diff coopVecMatMul` fails with an internal compiler error for SPIR-V | Draft not written |
 | KB-11 | Slang, `shader-slang/slang` | The backward pass of a `slang.neural` layer fails to compile to host-callable code with "unexpected IR opcode during code emit" | Draft not written. The input has to be reduced to one layer before a report |
 | KB-12 | Slang, `shader-slang/slang` | The cooperative vector accumulate functions are not atomic on a target that lowers them to loops | Draft not written. The defect is reproduced on CUDA |
 | KB-13 | Slang, `shader-slang/slang` | Native cooperative vectors for OptiX do not compile through NVRTC with the headers of OptiX 9.0 | Owner to decide. The headers of NVIDIA turn the feature off under NVRTC, so the cause may lie outside Slang, and it was seen only with the capability forced. Draft not written |
 | KB-14 | Slang, `shader-slang/slang` | `coopVecMatMul` with a matrix in a `StructuredBuffer` or an `RWStructuredBuffer` fails for the targets `ptx` and `cuda` with an internal error of IR validation, E40007 | Draft not written. The defect is reproduced with `slangc` 2026.23.1, and the row holds the smallest input |
 | KB-15 | Slang, `shader-slang/slang` | On PTX, reflection gives the pointee of a pointer another size and alignment than the generated code uses | Draft not written. The row holds the input |
-| KB-16 | Slang, `shader-slang/slang` | An array of arrays of a resource, or an array of a resource inside an array of structures, gives invalid SPIR-V | Draft not written. The defect is reproduced with `slangc` and `spirv-val`, and its cause was read in the source and not confirmed by a patch |
-| KB-17 | Slang, `shader-slang/slang` | `spReflectionTypeLayout_findFieldIndexByName` crashes for every name in a structure that inherits | Draft not written. The defect is reproduced through `slang-compiler` and `slang-rhi`, and its cause was read in the source without a backtrace. The fix to suggest is to skip a field whose variable is null, or to match it against `$base` |
+| KB-16 | Slang, `shader-slang/slang` | An array of arrays of a resource, or an array of a resource inside an array of structures, gives invalid SPIR-V | Reported, <https://github.com/shader-slang/slang/issues/15056>. Others opened the issue, and the project added a comment, <https://github.com/shader-slang/slang/issues/15056#issuecomment-8014601166> |
+| KB-17 | Slang, `shader-slang/slang` | `spReflectionTypeLayout_findFieldIndexByName` crashes for every name in a structure that inherits | Reported, <https://github.com/shader-slang/slang/issues/15379> |
+| KB-18 | Slang, `shader-slang/slang` | `bwd_diff` of a loop with `&&` and a flag in its condition crashes the compiler | Draft not written |
+| KB-19 | Slang, `shader-slang/slang` | `bwd_diff` of a `while` loop with a `return` and a `continue` crashes the compiler | Draft not written |
+| KB-20 | Slang, `shader-slang/slang` | `bwd_diff` of a `while (true)` loop with a `return` inside fails with the internal compiler error E99997, "Unhandled control flow inst" | Draft not written |
 | NKB-1 | wgpu, `gfx-rs/wgpu` | A compute shader from Slang's SPIR-V with a `continue` in a `for` loop passes naga and never finishes | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` and reduced before a report. Draft not written |
 | NKB-2 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of a backward derivative with a loop with "Expression can't be introduced - it's already in scope" | Owner to decide, for the same reason as NKB-1. Draft not written |
 | NKB-3 | wgpu, `gfx-rs/wgpu` | naga ignores the stride of an array in a uniform buffer when it writes Metal code, so a shader reads wrong values | Draft not written. The smallest input of the record has to be run on Metal before a report, because the defect was observed in a larger kernel and its cause was read in the source |
-| NKB-4 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, fails on a loop whose `continuing` block uses the result of an atomic operation of the body | Draft written in Section 7, not posted |
+| NKB-4 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, fails on a loop whose `continuing` block uses the result of an atomic operation of the body | Fix written, not sent (Section 9.3). Its cause is that of NKB-6, and the same fix covers both. The draft of a separate report is in Section 7, not posted |
 | NKB-5 | wgpu, `gfx-rs/wgpu` | naga writes the strong compare-exchange of SPIR-V as `atomic_compare_exchange_weak_explicit` in Metal code, which can fail spuriously | Draft written in Section 8, not posted. The defect was read in the source and not observed |
-| NKB-6 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, computes a wrong value for a loop whose `continuing` block stores a value that depends on something else that the loop changes | Draft written in Section 9, not posted. It is a comment on issue <https://github.com/gfx-rs/wgpu/issues/4558>, which describes the fault and which pull request 10459 fixed for MSL only |
+| NKB-6 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, computes a wrong value for a loop whose `continuing` block stores a value that depends on something else that the loop changes | Fix written, not sent. The owner submits it as a pull request (Section 9.3). The draft of a comment is in Section 9.2, not posted. It belongs to issue <https://github.com/gfx-rs/wgpu/issues/4558>, which describes the fault and which pull request 10459 fixed for MSL only |
 | RKB-1 | slang-rhi, `shader-slang/slang-rhi` | The range check of `readBuffer` can overflow, so a range past the end of a buffer passes it | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-2 | slang-rhi, `shader-slang/slang-rhi` | `createComputePipeline` and `createRenderPipeline` fail on D3D12 with `SLANG_FAIL` and no diagnostics for a program with a `ConstantBuffer` and a global uniform | Draft not written. Before a draft, the failing `HRESULT` of the creation of the D3D12 pipeline and the message of the D3D12 debug layer have to be captured on Windows, because the row records neither. One report covers both kinds of pipeline, which share the root signature of the program |
 | RKB-3 | slang-rhi, `shader-slang/slang-rhi` | An exhausted GPU descriptor heap on D3D12 leaves an empty chunk in the arena of a command buffer, whose reset then aborts the process in an assertion | Draft not written. The defect was read in the source and is not reproduced yet |
@@ -84,6 +87,7 @@ The status of an entry is one of these values:
 
 - Draft not written: The defect should be reported or the request made, and no draft exists yet.
 - Draft written: The draft is in a section of this document and is not posted.
+- Fix written: A change to the upstream project exists as local commits and is not sent.
 - Owner to decide: The agent that added the entry could not tell whether the defect should be reported.
 - Reported: The issue is posted, and the status gives its address.
 
@@ -255,7 +259,7 @@ Before posting, the owner or an agent with the owner's go-ahead does the followi
 
 1. Check that Section 7.4 reproduces the HLSL of Section 7.6 with the current naga. On 2026-12-23, naga 31.0.1 wrote the same faulty assignment for this kernel, and its MSL assigned the result of the atomic operation, which was read and not run.
 2. Attach the SPIR-V that step 1 of Section 7.4 writes, so that a reader needs no Slang.
-3. Decide whether to add this report to issue 4558 of `gfx-rs/wgpu` instead of a new issue, because NKB-6 has the same root cause and its draft in Section 9 is a comment on that issue.
+3. Decide whether a separate report is still needed, because the fix of Section 9.3 covers this defect as well. If the pull request is sent, its description can name this input instead.
 
 ### 7.2. Title
 
@@ -384,7 +388,9 @@ The SPIR-V reader gives `OpAtomicCompareExchange` the result type `AtomicCompare
 
 ## 9. Draft Comment for NKB-6
 
-This draft is a comment on issue 4558 of `gfx-rs/wgpu`, "Mistranslation of `loop` with `continuing` block", which dates from 2023. Pull request 10459, merged on 2026-10-27, says that it fixes the issue partially. It changed the MSL writer, and a comment of that day by its author says that the issue still tracks the HLSL and GLSL writers. Section 9.1 lists what the owner checks before posting, and is not part of the comment. Section 9.2 is the text of the comment.
+This draft is a comment on issue 4558 of `gfx-rs/wgpu`, "Mistranslation of `loop` with `continuing` block", which dates from 2023. Pull request 10459, merged on 2026-10-27, says that it fixes the issue partially. It changed the MSL writer, and a comment of that day by its author says that the issue still tracks the HLSL and GLSL writers.
+
+Section 9.1 lists what the owner checks before posting, and is not part of the comment. Section 9.2 is the text of the comment. Section 9.3 states the fix, which the owner submits.
 
 ### 9.1. Checks Before Posting
 
@@ -430,3 +436,9 @@ The HLSL writer prints that block at the start of the loop, before the body (`sr
 The same happens when the body writes memory after it reads it, such as an element of a buffer or a `groupshared` variable: the expression printed again reads the new contents.
 
 We saw the wrong values at run time through wgpu 30.0.1 on D3D12 with WARP, in a larger kernel with such a sum. We also ran 113 small loops through the HLSL of naga and DXC to SPIR-V on Vulkan. With 30.0.1 and with 31.0.1, the same 26 of them gave wrong values, and DXC refused the HLSL of three more, whose `continuing` block uses the result of an atomic operation. The MSL of 31.0.1 was right for all 106 loops that we compiled for the CPU, with a stand-in for the Metal library.
+
+### 9.3. The Fix
+
+On 2026-12-23, the owner decided to fix NKB-6 in naga (Section 4.12 of `docs/design/slango.md`). A fix exists as local commits and is not sent. It covers the HLSL and GLSL writers, which pull request 10459 left open, and it also fixes NKB-4, which has the same cause.
+
+The rules of wgpu ask that the person who submits a change understands it, writes the description by hand, and states the use of AI. The owner therefore submits the pull request, and no agent does. Sections 7 and 9.2 hold facts for the description, not its text.

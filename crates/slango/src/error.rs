@@ -143,9 +143,9 @@ impl StdError for SourceText {}
 #[non_exhaustive]
 pub enum ErrorKind {
     /// Slang failed to compile or link a module, or the kernel that this
-    /// crate generates to call a function. The source error is the
-    /// error of `slang-compiler`, with the messages that Slang printed. Fix
-    /// the shader.
+    /// crate generates to call a function. The source error is the error of
+    /// `slang-compiler`, with the messages that Slang printed. Fix the
+    /// shader.
     ///
     /// An error of this kind for a vertex or fragment entry point that Slang
     /// failed on, which [`Module::render_pipeline`](crate::Module::render_pipeline)
@@ -158,8 +158,8 @@ pub enum ErrorKind {
     /// render pipeline.
     Compile,
     /// The backend found no adapter, a GPU or a software implementation of
-    /// one, that matches the options. Install a GPU driver or a software driver such as
-    /// lavapipe, or choose another adapter.
+    /// one, that matches the options. Install a GPU driver or a software
+    /// driver such as lavapipe, or choose another adapter.
     NoAdapter,
     /// The adapter refused the device that the options request. The source
     /// error is the error of wgpu, or of slang-rhi with the feature `rhi`.
@@ -179,12 +179,11 @@ pub enum ErrorKind {
     /// entry point of a render or ray tracing pipeline uses cooperative
     /// vectors, or Slang reports a layout that this crate cannot use, such as
     /// two different layouts for one binding of the two entry points of a
-    /// render pipeline. At a call or a draw, this kind
-    /// also reports a plain value that the layout that Slang reports for it
-    /// cannot hold. [`Module::function`](crate::Module::function) returns this
-    /// kind for a function with a parameter or a result of a type that this
-    /// crate cannot carry, or with a parameter that has the name of a global
-    /// parameter.
+    /// render pipeline. At a call or a draw, this kind also reports a plain
+    /// value that the layout that Slang reports for it cannot hold.
+    /// [`Module::function`](crate::Module::function) returns this kind for a
+    /// function with a parameter or a result of a type that this crate cannot
+    /// carry, or with a parameter that has the name of a global parameter.
     ///
     /// With the feature `rhi`, this kind also reports a vertex attribute
     /// without a semantic, and a used resource inside a structure that is
@@ -197,13 +196,13 @@ pub enum ErrorKind {
     /// `wgpu` returns this kind.
     MissingFeature,
     /// An argument was invalid, such as an unknown kernel, entry point, or
-    /// function name, a wrong option of a render pipeline, an argument that does not
-    /// fit the parameters of a call or a draw, a tensor whose shape does not
-    /// fit its data or its parameter, a vertex buffer, index
-    /// buffer, target, or count that does not fit a draw, a file that cannot
-    /// be read as text, a buffer or texture of a size that the device does
-    /// not allow, a texture that cannot be read, or a wgpu texture view that
-    /// cannot serve as a texture. Correct the call.
+    /// function name, a wrong option of a render pipeline, an argument that
+    /// does not fit the parameters of a call or a draw, a tensor whose shape
+    /// does not fit its data or its parameter, a vertex buffer, index buffer,
+    /// target, or count that does not fit a draw, a file that cannot be read
+    /// as text, a buffer or texture of a size that the device does not allow,
+    /// a texture that cannot be read, or a wgpu texture view that cannot serve
+    /// as a texture. Correct the call.
     InvalidArgument,
     /// wgpu, or slang-rhi with the feature `rhi`, reported an error, such as
     /// a validation error or a lack of memory, while this crate created a

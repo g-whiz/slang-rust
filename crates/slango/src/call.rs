@@ -621,7 +621,8 @@ impl<'a> Call<'a> {
     /// Keep kernels that multiply with a matrix in a module of their own.
     /// Slang refuses such a kernel for some devices, those of Direct3D 12
     /// among them, and the load of the whole module then fails with
-    /// [`ErrorKind::Compile`]. On other devices without cooperative vectors, [`Module::kernel`](crate::Module::kernel) fails with
+    /// [`ErrorKind::Compile`]. On other devices without cooperative vectors,
+    /// [`Module::kernel`](crate::Module::kernel) fails with
     /// [`ErrorKind::Unsupported`] for that kernel alone.
     ///
     /// # Examples
