@@ -649,12 +649,13 @@ impl Blas {
     /// Returns a compacted copy of the structure, which takes less memory
     /// on the device and which rays trace as they trace the structure.
     ///
-    /// The copy has the shape and the options of the structure, and the
-    /// structure stays as it is, so every [`Tlas`] whose instances name it
-    /// still names it. A program builds its top-level structures again from
-    /// the compacted copies to free the memory of the originals. The call
-    /// waits until the device has finished every earlier submission, to read
-    /// the compacted size of the last build or update.
+    /// The copy has the shape and the options of the structure, so it can be
+    /// updated when the structure can. An update refits the copy in its
+    /// compacted size. The structure stays as it is, so every [`Tlas`] whose
+    /// instances name it still names it. A program builds its top-level
+    /// structures again from the compacted copies to free the memory of the
+    /// originals. The call waits until the device has finished every earlier
+    /// submission, to read the compacted size of the last build or update.
     ///
     /// # Examples
     ///
@@ -843,10 +844,11 @@ impl Tlas {
     /// on the device and which rays trace as they trace the structure.
     ///
     /// The copy has the options of the structure and clones of the same
-    /// [`Blas`] values, and the structure stays as it is. A copy of a stale
-    /// structure is stale, and a later update of the structure leaves the copy
-    /// as it is. The call waits until the device has finished every earlier
-    /// submission, to read the compacted size of the last build or update.
+    /// [`Blas`] values, so it can be updated when the structure can. The
+    /// structure stays as it is. A copy of a stale structure is stale, and a
+    /// later update of the structure leaves the copy as it is. The call waits
+    /// until the device has finished every earlier submission, to read the
+    /// compacted size of the last build or update.
     ///
     /// # Examples
     ///

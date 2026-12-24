@@ -1088,6 +1088,11 @@ pub enum BuildMode<'a> {
     /// structure again with [`BuildMode::Build`] when an instance gets another
     /// bottom-level structure there.
     ///
+    /// The destination has at least the size of `source`, or the size that
+    /// [`Device::acceleration_structure_sizes`] reports for the inputs when
+    /// that is smaller. So a compacted copy, which is smaller than its build,
+    /// can be updated in place, and into a structure of its size.
+    ///
     /// On CUDA, slang-rhi ignores a source other than the destination and
     /// updates what the destination holds, so update in place there.
     Update {
@@ -2333,32 +2338,35 @@ fn check_kept_handles(built: &Built, inputs: &InputFacts) -> Result<()> {
 
 /// Checks that a destination of `destination_size` bytes and a scratch
 /// buffer of `scratch_size` bytes hold what `sizes` asks for a build, or for
-/// an update when `update` is true.
+/// an update of a source of `source_size` bytes when it is given.
+///
+/// An update writes contents of the size of those of its source, which a
+/// compacted source holds in less than the size of a build.
 fn check_sizes(
     destination_size: u64,
     scratch_size: u64,
     sizes: &AccelerationStructureSizes,
-    update: bool,
+    source_size: Option<u64>,
 ) -> Result<()> {
     let operation = Operation::BuildAccelerationStructure;
-    if destination_size < sizes.structure {
+    let (what, structure, scratch) = match source_size {
+        Some(size) => (
+            "the update",
+            sizes.structure.min(size),
+            sizes.update_scratch,
+        ),
+        None => ("the build", sizes.structure, sizes.build_scratch),
+    };
+    if destination_size < structure {
         return Err(Error::invalid(
             operation,
-            format!(
-                "the destination has {destination_size} bytes, and the build needs {}",
-                sizes.structure
-            ),
+            format!("the destination has {destination_size} bytes, and {what} needs {structure}"),
         ));
     }
-    let needed = if update {
-        sizes.update_scratch
-    } else {
-        sizes.build_scratch
-    };
-    if scratch_size < needed {
+    if scratch_size < scratch {
         return Err(Error::invalid(
             operation,
-            format!("the scratch buffer has {scratch_size} bytes, and the build needs {needed}"),
+            format!("the scratch buffer has {scratch_size} bytes, and {what} needs {scratch}"),
         ));
     }
     Ok(())
@@ -2661,7 +2669,9 @@ impl Device {
     /// copy fills it.
     ///
     /// Take the size from [`Device::acceleration_structure_sizes`] for a
-    /// build, or from a [`CompactedSizeQuery`] for a compacted copy.
+    /// build, or from a [`CompactedSizeQuery`] for a compacted copy. The
+    /// destination of an update may have the size of its source, as
+    /// [`BuildMode::Update`] describes.
     ///
     /// # Examples
     ///
@@ -2890,11 +2900,13 @@ impl CommandEncoder {
     /// submit each update of a structure before recording the next.
     ///
     /// The crate asks slang-rhi for the sizes of the build, and checks that
-    /// the destination and the scratch buffer hold them. A build of instances
-    /// passes the clones of the bottom-level structures of its
-    /// [`InstanceBuffer`] to the destination at the submission, where they
-    /// replace those of an earlier build, so the instance buffer and every
-    /// handle of those structures may be dropped afterwards.
+    /// the destination and the scratch buffer hold them. For an update, the
+    /// size of the source is enough for the destination, as
+    /// [`BuildMode::Update`] describes. A build of instances passes the clones
+    /// of the bottom-level structures of its [`InstanceBuffer`] to the
+    /// destination at the submission, where they replace those of an earlier
+    /// build, so the instance buffer and every handle of those structures may
+    /// be dropped afterwards.
     ///
     /// On Vulkan, slang-rhi leaves out three orders between commands, and the
     /// crate refuses none of these uses:
@@ -3012,7 +3024,8 @@ impl CommandEncoder {
     /// - The scratch buffer has the use [`BufferUsage::UNORDERED_ACCESS`] and
     ///   [`MemoryType::DeviceLocal`] memory, and is not a vertex, index, or
     ///   box buffer of the build. It and the destination hold the sizes that
-    ///   slang-rhi reports for the build.
+    ///   slang-rhi reports for the build. The destination of an update may
+    ///   also have the size of the source.
     /// - For an update, the source is built, its build had
     ///   [`BuildFlags::ALLOW_UPDATE`] and the same flags, the inputs have the
     ///   shape of that build, and the destination is the source or a
@@ -3050,7 +3063,12 @@ impl CommandEncoder {
         let update = source.is_some();
         let raw = RawInputs::new(&build.inputs, operation)?;
         let sizes = device.sizes(&raw, build.flags, update, operation)?;
-        check_sizes(build.destination.size, build.scratch.size(), &sizes, update)?;
+        check_sizes(
+            build.destination.size,
+            build.scratch.size(),
+            &sizes,
+            source.map(|source| source.size),
+        )?;
         let desc = raw.desc(build.flags, update)?;
         let destination = build.destination.raw.as_ptr();
         let source_raw = source.map_or(ptr::null_mut(), |source| source.raw.as_ptr());
@@ -3949,20 +3967,26 @@ mod tests {
 
     #[test]
     fn check_sizes_compares_the_destination_and_the_scratch_of_the_mode() {
+        let operation = Operation::BuildAccelerationStructure;
         let sizes = AccelerationStructureSizes {
             structure: 256,
             build_scratch: 128,
             update_scratch: 64,
         };
-        check_sizes(256, 128, &sizes, false).expect("a build fits");
-        check_sizes(256, 64, &sizes, true).expect("an update fits");
-        for (destination, scratch, update) in
-            [(255, 128, false), (256, 127, false), (256, 63, true)]
-        {
-            assert_invalid(
-                check_sizes(destination, scratch, &sizes, update),
-                Operation::BuildAccelerationStructure,
-            );
+        check_sizes(256, 128, &sizes, None).expect("a build fits");
+        for (destination, source) in [(256, 256), (256, 512), (100, 100), (256, 100)] {
+            check_sizes(destination, 64, &sizes, Some(source)).expect("an update fits");
+        }
+        for (destination, scratch, source) in [
+            (255, 128, None),
+            (256, 127, None),
+            (256, 63, Some(256)),
+            (100, 63, Some(100)),
+            (99, 64, Some(100)),
+            (255, 64, Some(256)),
+            (255, 64, Some(512)),
+        ] {
+            assert_invalid(check_sizes(destination, scratch, &sizes, source), operation);
         }
     }
 

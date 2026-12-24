@@ -12,7 +12,7 @@ use crate::gpu::ray_tracing::pipeline::{
     ADD_FIVE_MISS, NEEDS, PLAIN_MISS, RAYS, Scene, TRIANGLE_HIT, assert_each_record_runs,
     assert_results,
 };
-use crate::gpu::ray_tracing::triangle;
+use crate::gpu::ray_tracing::{check_updates_of_compacted_structures, triangle};
 
 /// Returns the scene of the test `test` on a CUDA device with OptiX, or
 /// `None` when the test skips.
@@ -129,4 +129,22 @@ fn an_update_and_a_compaction_of_a_blas_on_optix_move_and_keep_its_hits() {
     let compacted = build(&compact, &TlasOptions::default());
     drop((tlas, blas));
     assert_results(&hits(&compacted), &[PLAIN_MISS, TRIANGLE_HIT]);
+}
+
+#[test]
+fn updates_of_a_compacted_blas_and_tlas_on_optix_move_what_a_ray_hits() {
+    let Some(scene) = optix_scene(
+        "gpu::cuda::optix::updates_of_a_compacted_blas_and_tlas_on_optix_move_what_a_ray_hits",
+    ) else {
+        return;
+    };
+    let pipeline = scene.pipeline();
+    check_updates_of_compacted_structures(&scene.device, |tlas, x| {
+        let expected = if x < 1.0 {
+            [TRIANGLE_HIT, ADD_FIVE_MISS]
+        } else {
+            [PLAIN_MISS, TRIANGLE_HIT]
+        };
+        assert_results(&trace(&scene, &pipeline, tlas, &[[2, 1, 1]]), &expected);
+    });
 }

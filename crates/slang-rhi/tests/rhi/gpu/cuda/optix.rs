@@ -24,6 +24,7 @@ use crate::gpu::ray_tracing::portable::{
 use crate::gpu::ray_tracing::stale::{
     RecordTrace, check_a_change_after_the_trace, check_a_changed_bottom_level_structure,
     check_an_old_instance_buffer, check_an_update_of_the_references, check_frames,
+    check_updates_of_compacted_structures,
 };
 use crate::gpu::ray_tracing::{
     IDENTITY, TRIANGLE, build_top, create, input_buffer, one_instance, submit_build, top_level,
@@ -293,6 +294,14 @@ fn rays_before_a_change_of_a_bottom_level_structure_in_their_submission_are_vali
     with_rays(
         "gpu::cuda::optix::rays_before_a_change_of_a_bottom_level_structure_in_their_submission_are_valid_on_optix",
         check_a_change_after_the_trace,
+    );
+}
+
+#[test]
+fn updates_of_compacted_structures_move_what_a_ray_hits_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::updates_of_compacted_structures_move_what_a_ray_hits_on_optix",
+        check_updates_of_compacted_structures,
     );
 }
 

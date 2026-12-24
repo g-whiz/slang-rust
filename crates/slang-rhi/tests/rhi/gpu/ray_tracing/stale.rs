@@ -1,6 +1,7 @@
 //! The tests of command buffers that read an acceleration structure and that
 //! a program submits after another command buffer has changed the structure,
-//! or a bottom-level structure that it names.
+//! or a bottom-level structure that it names, and the tests of frames that
+//! change such structures, compacted ones included.
 //!
 //! The functions whose names start with `check_` take the way to trace as an
 //! argument, and the tests of OptiX call them as well.
@@ -59,9 +60,11 @@ const FLAGS: BuildFlags = BuildFlags::ALLOW_UPDATE.union(BuildFlags::ALLOW_COMPA
 /// By the place of the triangle of a [`Moving`], whether each ray hits it.
 const PLACES: [[bool; 2]; 2] = [[true, false], [false, true]];
 
-/// A bottom-level structure of one triangle that moves between two places,
+/// A bottom-level structure whose first triangle moves between two places,
 /// each of which one ray hits, and a top-level structure of one instance of
-/// it. Both are built with the triangle at the first place.
+/// it. Both are built with the triangle at the first place. It is the one
+/// triangle of [`Moving::new`] and the lowest of the column of
+/// [`Moving::compacted`].
 struct Moving<'a> {
     device: &'a Device,
     queue: Queue,
@@ -80,9 +83,7 @@ impl<'a> Moving<'a> {
     /// the top-level structure.
     fn new(device: &'a Device, record_trace: RecordTrace<'a>) -> (Self, InstanceBuffer) {
         let queue = device.queue().expect("the device has a queue");
-        let mut moved = TRIANGLE;
-        moved.iter_mut().step_by(3).for_each(|x| *x += 4.0);
-        let vertices = [&TRIANGLE, &moved].map(|corners| input_buffer(device, corners));
+        let vertices = [0.0, 4.0].map(|x| input_buffer(device, &column(x, 1)));
         let (bottom, bottom_scratch) = triangle_at(device, &queue, &vertices[0]);
         let instances = one_instance(device, &bottom, 1);
         let inputs = BuildInputs::Instances {
@@ -92,7 +93,45 @@ impl<'a> Moving<'a> {
         let kind = AccelerationStructureKind::TopLevel;
         let (top, _sizes, top_scratch) = submit_build(device, &queue, inputs, kind, FLAGS);
         queue.wait_on_host().expect("the queue finishes the build");
-        let moving = Self {
+        let bottom = (bottom, bottom_scratch);
+        let top = (top, top_scratch);
+        let moving = Self::of(device, record_trace, (queue, vertices), bottom, top);
+        (moving, instances)
+    }
+
+    /// Builds a bottom-level structure of a column of triangles and a
+    /// top-level structure of its compacted copy, and returns the compacted
+    /// copies of both as [`Moving::new`] returns its structures.
+    ///
+    /// The column has so many triangles that its compacted copy is smaller
+    /// than its build on an NVIDIA adapter.
+    fn compacted(device: &'a Device, record_trace: RecordTrace<'a>) -> (Self, InstanceBuffer) {
+        let queue = device.queue().expect("the device has a queue");
+        let vertices = [0.0, 4.0].map(|x| input_buffer(device, &column(x, 128)));
+        let geometry = opaque(&vertices[0]);
+        let kind = AccelerationStructureKind::BottomLevel;
+        let bottom = compacted(device, &queue, BuildInputs::Triangles(&geometry), kind);
+        let instances = one_instance(device, &bottom.0, 1);
+        let inputs = BuildInputs::Instances {
+            buffer: &instances,
+            count: 1,
+        };
+        let kind = AccelerationStructureKind::TopLevel;
+        let top = compacted(device, &queue, inputs, kind);
+        let moving = Self::of(device, record_trace, (queue, vertices), bottom, top);
+        (moving, instances)
+    }
+
+    /// Returns the two structures, each with its scratch buffer, with the
+    /// buffers of a trace.
+    fn of(
+        device: &'a Device,
+        record_trace: RecordTrace<'a>,
+        (queue, vertices): (Queue, [Buffer; 2]),
+        (bottom, bottom_scratch): (AccelerationStructure, Buffer),
+        (top, top_scratch): (AccelerationStructure, Buffer),
+    ) -> Self {
+        Self {
             device,
             queue,
             vertices,
@@ -103,8 +142,7 @@ impl<'a> Moving<'a> {
             origins: shader_buffer(device, &bytes(&[0.25, 0.25, -1.0, 4.25, 0.25, -1.0])),
             results: float_buffer(device, &[7.0; 12]),
             record_trace,
-        };
-        (moving, instances)
+        }
     }
 
     /// Records a build of the bottom-level structure with the triangle at
@@ -162,9 +200,63 @@ impl<'a> Moving<'a> {
     }
 }
 
-/// Returns the geometry of the one opaque triangle of `vertices`.
+/// Returns the corners of `count` copies of [`TRIANGLE`] at `x`, each 2 above
+/// the one before it along the y axis, so that the rays of a [`Moving`] reach
+/// the first one only.
+fn column(x: f32, count: u16) -> Vec<f32> {
+    (0..count)
+        .flat_map(|row| {
+            let y = 2.0 * f32::from(row);
+            TRIANGLE
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(move |corner| [corner[0] + x, corner[1] + y, corner[2]])
+        })
+        .collect()
+}
+
+/// Returns the geometry of the opaque triangles of `vertices`.
 fn opaque(vertices: &Buffer) -> [TriangleGeometry<'_>; 1] {
-    [TriangleGeometry::new(vertices, 3).with_flags(GeometryFlags::OPAQUE)]
+    let count = u32::try_from(vertices.size() / 12).expect("a small count");
+    [TriangleGeometry::new(vertices, count).with_flags(GeometryFlags::OPAQUE)]
+}
+
+/// Builds a structure of `inputs` with [`FLAGS`], and returns its compacted
+/// copy with a scratch buffer for updates of it.
+fn compacted(
+    device: &Device,
+    queue: &Queue,
+    inputs: BuildInputs<'_>,
+    kind: AccelerationStructureKind,
+) -> (AccelerationStructure, Buffer) {
+    let (source, sizes, build_scratch) = create(device, &inputs, kind, FLAGS);
+    let query = device
+        .create_compacted_size_query()
+        .expect("slang-rhi creates the query");
+    submit(queue, |encoder| {
+        encoder
+            .build_acceleration_structure(
+                &Build::new(&source, inputs, &build_scratch)
+                    .with_flags(FLAGS)
+                    .with_compacted_size_query(&query),
+            )
+            .expect("the build records");
+    });
+    let size = query
+        .read()
+        .expect("the query reads")
+        .expect("the device has run the build");
+    let compact = device
+        .create_acceleration_structure(kind, size, FLAGS)
+        .expect("slang-rhi creates the structure");
+    submit(queue, |encoder| {
+        encoder
+            .copy_acceleration_structure(&compact, &source, CopyMode::Compact)
+            .expect("the copy records");
+    });
+    println!("{kind:?}: {size} of {} bytes", sizes.structure_size());
+    (compact, scratch(device, sizes.update_scratch_size()))
 }
 
 /// Builds a structure of the triangle of `vertices` with [`FLAGS`], waits,
@@ -348,6 +440,26 @@ pub(crate) fn check_frames(device: &Device, record_trace: RecordTrace<'_>, updat
     }
 }
 
+/// Checks frames that update compacted copies of both structures in place,
+/// each in a submission that the device finishes before the next, and trace
+/// them.
+pub(crate) fn check_updates_of_compacted_structures(
+    device: &Device,
+    record_trace: RecordTrace<'_>,
+) {
+    let (moving, instances) = Moving::compacted(device, record_trace);
+    let queue = &moving.queue;
+    submit(queue, |encoder| moving.trace(encoder, &moving.top));
+    moving.assert_at(0, "before the updates");
+    for frame in 0..4 {
+        let place = (frame + 1) % 2;
+        submit(queue, |encoder| moving.build_bottom(encoder, place, true));
+        submit(queue, |encoder| moving.build_top(encoder, &instances, true));
+        submit(queue, |encoder| moving.trace(encoder, &moving.top));
+        moving.assert_at(place, &format!("frame {frame}"));
+    }
+}
+
 /// Checks that a trace is valid before a change of the bottom-level
 /// structure in the same submission, in the same command buffer and in
 /// another.
@@ -415,6 +527,43 @@ fn a_frame_of_a_change_a_build_and_a_trace_runs_in_one_submission_and_in_three()
     with_ray_queries(
         "a_frame_of_a_change_a_build_and_a_trace_runs_in_one_submission_and_in_three",
         |device, record_trace| check_frames(device, record_trace, false),
+    );
+}
+
+#[test]
+fn updates_of_compacted_structures_move_what_a_ray_query_hits() {
+    with_ray_queries(
+        "updates_of_compacted_structures_move_what_a_ray_query_hits",
+        check_updates_of_compacted_structures,
+    );
+}
+
+#[test]
+fn an_update_of_a_compacted_structure_into_another_of_its_size_is_hit() {
+    with_ray_queries(
+        "an_update_of_a_compacted_structure_into_another_of_its_size_is_hit",
+        |device, record_trace| {
+            let (moving, instances) = Moving::compacted(device, record_trace);
+            let source = &moving.top;
+            let updated = device
+                .create_acceleration_structure(source.kind(), source.size(), FLAGS)
+                .expect("slang-rhi creates the structure");
+            let inputs = BuildInputs::Instances {
+                buffer: &instances,
+                count: 1,
+            };
+            submit(&moving.queue, |encoder| {
+                encoder
+                    .build_acceleration_structure(
+                        &Build::new(&updated, inputs, &moving.top_scratch)
+                            .with_flags(FLAGS)
+                            .with_mode(BuildMode::Update { source }),
+                    )
+                    .expect("the update records");
+            });
+            submit(&moving.queue, |encoder| moving.trace(encoder, &updated));
+            moving.assert_at(0, "the other structure");
+        },
     );
 }
 

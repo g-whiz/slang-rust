@@ -87,6 +87,50 @@ pub(super) fn triangle(x: f32, z: f32) -> [[f32; 3]; 3] {
     [[x, 0.0, z], [x + 1.0, 0.0, z], [x, 1.0, z]]
 }
 
+/// Builds a bottom-level structure of 128 triangles and a top-level structure
+/// of one instance of its compacted copy with the identifier 3, and updates
+/// the compacted copies of both over some frames.
+///
+/// The triangles stand in a column along the y axis, whose lowest one is
+/// [`triangle`] at the depth 1. `check` traces the top-level structure and
+/// asserts that the lowest triangle is at the `x` that it gets, 0 or 2.
+///
+/// The column has so many triangles that its compacted copy is smaller than
+/// its build on an NVIDIA adapter.
+#[cfg(feature = "rhi")]
+pub(super) fn check_updates_of_compacted_structures(device: &Device, check: impl Fn(&Tlas, f32)) {
+    let column = |x: f32| -> Vec<[f32; 3]> {
+        (0..128_u8)
+            .flat_map(|row| triangle(x, 1.0).map(|[x, y, z]| [x, y + 2.0 * f32::from(row), z]))
+            .collect()
+    };
+    let options = BlasOptions::default()
+        .with_allow_update(true)
+        .with_allow_compaction(true);
+    let blas = device
+        .build_blas(&[BlasGeometry::triangles(&column(0.0))], &options)
+        .and_then(|blas| blas.compact())
+        .expect("the bottom-level structure builds and compacts");
+    let instances = [Instance::new(&blas).with_id(3)];
+    let options = TlasOptions::default()
+        .with_allow_update(true)
+        .with_allow_compaction(true);
+    let tlas = device
+        .build_tlas(&instances, &options)
+        .and_then(|tlas| tlas.compact())
+        .expect("the top-level structure builds and compacts");
+    check(&tlas, 0.0);
+    for x in [2.0, 0.0, 2.0] {
+        blas.update(&[BlasGeometry::triangles(&column(x))])
+            .expect("the compacted bottom-level structure updates");
+        tlas.update(&instances)
+            .expect("the compacted top-level structure updates");
+        check(&tlas, x);
+    }
+    let again = tlas.compact().expect("the updated copy compacts again");
+    check(&again, 2.0);
+}
+
 /// The transform that moves by `x` along the x axis and by `z` along the z
 /// axis.
 #[cfg(feature = "rhi")]
@@ -417,6 +461,21 @@ fn a_compacted_blas_and_tlas_are_hit_as_the_originals_are_and_compact_again() {
         .compact()
         .expect("a compacted copy compacts again");
     assert_eq!(query.trace(&again, &rays, 0xFF), expected);
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn updates_of_a_compacted_blas_and_tlas_move_what_a_query_hits() {
+    let Some(query) = Query::new("updates_of_a_compacted_blas_and_tlas_move_what_a_query_hits")
+    else {
+        return;
+    };
+    check_updates_of_compacted_structures(&query.device, |tlas, x| {
+        assert_eq!(
+            query.trace(tlas, &[[x + 0.25, 0.25], [2.25 - x, 0.25]], 0xFF),
+            [hit(1.0, 0, 0, 3), MISS]
+        );
+    });
 }
 
 #[cfg(feature = "rhi")]
