@@ -54,8 +54,8 @@ Each identifier is a record that Section 2 names for the entry's upstream projec
 | KB-18 | Slang, `shader-slang/slang` | `bwd_diff` of a loop with `&&` and a flag in its condition crashes the compiler | Draft not written |
 | KB-19 | Slang, `shader-slang/slang` | `bwd_diff` of a `while` loop with a `return` and a `continue` crashes the compiler | Draft not written |
 | KB-20 | Slang, `shader-slang/slang` | `bwd_diff` of a `while (true)` loop with a `return` inside fails with the internal compiler error E99997, "Unhandled control flow inst" | Draft not written |
-| NKB-1 | wgpu, `gfx-rs/wgpu` | A compute shader from Slang's SPIR-V with a `continue` in a `for` loop passes naga and never finishes | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` and reduced before a report. Draft not written |
-| NKB-2 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of a backward derivative with a loop with "Expression can't be introduced - it's already in scope" | Owner to decide, for the same reason as NKB-1. Draft not written |
+| NKB-1 | wgpu, `gfx-rs/wgpu` | A compute shader from Slang's SPIR-V with a `continue` in a `for` loop passes naga and never finishes | Draft not written. The SPIR-V has to be reduced before a report. The fault appears to lie in naga, but its cause was not traced in the source of naga |
+| NKB-2 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of a backward derivative with a loop with "Expression can't be introduced - it's already in scope" | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` and reduced before a report. Draft not written |
 | NKB-3 | wgpu, `gfx-rs/wgpu` | naga ignores the stride of an array in a uniform buffer when it writes Metal code, so a shader reads wrong values | Draft not written. The smallest input of the record has to be run on Metal before a report, because the defect was observed in a larger kernel and its cause was read in the source |
 | NKB-4 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, fails on a loop whose `continuing` block uses the result of an atomic operation of the body | Fix written, not sent (Section 9.3). Its cause is that of NKB-6, and the same fix covers both. The draft of a separate report is in Section 7, not posted |
 | NKB-5 | wgpu, `gfx-rs/wgpu` | naga writes the strong compare-exchange of SPIR-V as `atomic_compare_exchange_weak_explicit` in Metal code, which can fail spuriously | Draft written in Section 8, not posted. The defect was read in the source and not observed |
@@ -267,7 +267,7 @@ The HLSL writer of naga fails on a loop whose `continuing` block uses the result
 
 ### 7.3. Version and Platform
 
-The naga is version 30.0.1, and version 30.0.2 has the same code. In version 31.0.1, the HLSL writer still fails, and the MSL writer, which pull request 10459 changed, writes the kernel correctly. The kernel below fails with the writers of naga alone, on x86_64 Linux. A larger kernel with a compare-exchange loop of the same shape fails through wgpu 30.0.1, on D3D12 with WARP and on Metal. The SPIR-V comes from Slang `v2026.23.1`.
+The naga is version 30.0.2, and version 30.0.1 has the same code. In version 31.0.1, the HLSL writer still fails, and the MSL writer, which pull request 10459 changed, writes the kernel correctly. The kernel below fails with the writers of naga alone, on x86_64 Linux. A larger kernel with a compare-exchange loop of the same shape fails through wgpu 30.0.1, on D3D12 with WARP and on Metal. The SPIR-V comes from Slang `v2026.23.1`.
 
 ### 7.4. Steps to Reproduce
 
@@ -340,7 +340,7 @@ naga writes the strong compare-exchange of SPIR-V as `atomic_compare_exchange_we
 
 ### 8.3. Version and Platform
 
-The naga is version 30.0.1, and version 30.0.2 has the same code. The platform is Metal. The SPIR-V comes from Slang `v2026.23.1`.
+The naga is version 30.0.2, and version 30.0.1 has the same code. The platform is Metal. The SPIR-V comes from Slang `v2026.23.1`.
 
 ### 8.4. Expected Result
 

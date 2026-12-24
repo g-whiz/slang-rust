@@ -183,7 +183,7 @@ This section is non-normative. It states each fact about Slang, naga, wgpu, and 
 
 ### 3.1. Sources and Evidence
 
-Each fact holds for wgpu 30.0.1 with the feature `spirv`, naga 30.0.1, and the recorded Slang, compiled with the session settings of Section 7.1. A fact is known in one of three ways:
+Each fact was established with wgpu 30.0.1 and its feature `spirv`, naga 30.0.1, and the recorded Slang, compiled with the session settings of Section 7.1. Section 3.5 states the versions of wgpu and naga in `Cargo.lock`. A fact is known in one of three ways:
 
 - Run: A program or a test observed it. Such a fact holds on Vulkan with lavapipe and with a hardware GPU, and on the three adapters of Section 3.8 where it says so. A fact without a mark is of this kind.
 - Read: A source states it, and the fact names the source with the mark (read).
@@ -207,8 +207,8 @@ These facts about wgpu shape the ownership, the identity of a device, and the th
 - `Device`, `Queue`, `Buffer`, `ComputePipeline`, and `BindGroup` are `Send` and `Sync`.
 - All wgpu types are `Clone` through internal reference counting since wgpu 24 [WGPU-CHANGELOG] (read).
 - Two devices from two device requests compare equal with `==`, so `==` cannot tell two wgpu devices apart.
-- Error scopes are per thread, because `Device::push_error_scope` pushes onto the device's thread-local stack of error scopes (read, source of wgpu 30.0.1).
-- `Device::create_shader_module` passes `ShaderRuntimeChecks::checked()`, whose `bounds_checks` is `true`. The documentation of that field promises that a shader can only read or write the accessible region of the buffers that a bind group binds, through checks that wgpu injects where the platform cannot enforce them itself (read, source of wgpu 30.0.1 and wgpu-types 30.0.1). `slango` creates every shader module through that method.
+- Error scopes are per thread, because `Device::push_error_scope` pushes onto the device's thread-local stack of error scopes (read, source of wgpu 30.0.2).
+- `Device::create_shader_module` passes `ShaderRuntimeChecks::checked()`, whose `bounds_checks` is `true`. The documentation of that field promises that a shader can only read or write the accessible region of the buffers that a bind group binds, through checks that wgpu injects where the platform cannot enforce them itself (read, source of wgpu 30.0.2 and wgpu-types 30.0.2). `slango` creates every shader module through that method.
 
 By default, Slang renames every SPIR-V entry point to `main`. With `vulkan_use_entry_point_name(Toggle::On)`, the SPIR-V entry point keeps the Slang name, as Slang's documentation also states [SLANG-SPIRV] (read).
 
@@ -267,7 +267,9 @@ naga rejects these valid Slang constructs, with the same text on every adapter. 
 
 The last two rows were observed in the development container, on the NVIDIA adapter and on lavapipe, and not on the adapters of Section 3.8. A matrix with rows of two components loads among the immediates, where its rows are 8 bytes apart.
 
-Six limits of the validated path are defects or look like them: NKB-1 and NKB-2 in naga or in the SPIR-V of Slang, and NKB-3 to NKB-6 in naga. NKB-6 is the most serious, because it gives a wrong value without an error for common loops. The backend `rhi` runs the constructs of NKB-1, NKB-2, NKB-4, and NKB-6, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. The limits have identifiers, because `docs/upstream-reports.md` cites them:
+`Cargo.lock` has wgpu 30.0.2 and naga 30.0.2. Between naga 30.0.1 and 30.0.2, the only change in the source is one `cfg` for the feature `glsl-in`. The defects below are therefore the same in both, and a line number given for one version holds for the other. On 2026-12-24 in the development container, for the inputs of NKB-1 to NKB-6, both versions wrote byte for byte the same HLSL, MSL, WGSL, and SPIR-V and gave the same messages.
+
+Six limits of the validated path are defects or look like them: NKB-1 apparently in naga, NKB-2 in naga or in the SPIR-V of Slang, and NKB-3 to NKB-6 in naga. NKB-6 is the most serious, because it gives a wrong value without an error for common loops. The backend `rhi` runs the constructs of NKB-1, NKB-2, NKB-4, and NKB-6, and so does the backend `wgpu` when Slang generates the SPIR-V through its GLSL route, which `CompilerOptions::emit_spirv_directly(Toggle::Off)` selects. The limits have identifiers, because `docs/upstream-reports.md` cites them:
 
 - NKB-1. A kernel with a `continue` in a `for` loop loads and never finishes, so the next read of a buffer blocks forever. The smallest known input is the function `f` below, called as `r[0] = f(x[0]);` from a kernel.
 
@@ -285,10 +287,14 @@ Six limits of the validated path are defects or look like them: NKB-1 and NKB-2 
   }
   ```
 
+  Slang writes the `continue` as an `OpSwitch` with one case inside the loop, and the exit of the loop branches out of that switch. `spirv-val` accepts the module. In the WGSL that naga writes for it, that exit is a `break` inside a `switch`, which leaves only the switch, so the loop never ends.
+
+  The fault therefore appears to lie in naga and not in the SPIR-V of Slang. This was read in the SPIR-V and in the WGSL, and not traced in the source of naga.
+
   The same loop with `if (i != 1) { s = s * x; }` runs and gives the right value. When the loop also changes a sum outside the `if`, that form gives a wrong value through NKB-6. With `float s[1]`, the form `if (i != 1) { s[0] = s[0] * x; }` avoids both defects.
 
 - NKB-2. naga rejects most kernels that call `bwd_diff` on a function with a loop, with the text `Expression [31] can't be introduced - it's already in scope`, whose number varies. The SPIR-V of Slang 2026.17 passed, and that of Slang 2026.23.1 does not. Every rejected case that was tried again through the GLSL route gave the right values.
-- NKB-3. On Metal, a kernel reads wrong values, without an error, from an array of scalars in a constant buffer. naga 30.0.1 ignores the stride of an array when it writes Metal code (`src/back/msl/writer.rs`, line 4745, `stride: _`). The stride is 16 bytes in the SPIR-V, and Metal reads the array with a stride of 4, so every element after the first and every field after the array is misplaced.
+- NKB-3. On Metal, a kernel reads wrong values, without an error, from an array of scalars in a constant buffer. naga 30.0.2 ignores the stride of an array when it writes Metal code (`src/back/msl/writer.rs`, line 4745, `stride: _`). The stride is 16 bytes in the SPIR-V, and Metal reads the array with a stride of 4, so every element after the first and every field after the array is misplaced.
 
   In the smallest known input, which was not run, `args.s[1]` and `args.z` would read wrong values:
 
@@ -324,7 +330,7 @@ Six limits of the validated path are defects or look like them: NKB-1 and NKB-2 
   }
   ```
 
-  The direct SPIR-V of Slang turns `old` into a phi, and the SPIR-V reader of naga stores the next value in the `continuing` block of the loop. The HLSL and MSL writers print that block before the body, where the result of the atomic operation has no name yet. In naga 30.0.1, the code is in `src/back/hlsl/writer.rs`, lines 2610 to 2625 and 4649 to 4654, and in `src/back/msl/writer.rs`, lines 4100 to 4114 and 3031. naga 30.0.2 has the same code. NKB-6 has the same root cause. The result of an atomic operation cannot be printed a second time as an expression, so NKB-4 fails with an error where NKB-6 gives a wrong value.
+  The direct SPIR-V of Slang turns `old` into a phi, and the SPIR-V reader of naga stores the next value in the `continuing` block of the loop. The HLSL and MSL writers print that block before the body, where the result of the atomic operation has no name yet. In naga 30.0.2, the code is in `src/back/hlsl/writer.rs`, lines 2610 to 2625 and 4649 to 4654, and in `src/back/msl/writer.rs`, lines 4100 to 4114 and 3031. NKB-6 has the same root cause. The result of an atomic operation cannot be printed a second time as an expression, so NKB-4 fails with an error where NKB-6 gives a wrong value.
 
   naga 31.0.1 has the defect in HLSL only. Its MSL for a compare-exchange loop that carries the returned value is right, and DXC refuses its HLSL for the same loop. NKB-6 names the change.
 
@@ -332,7 +338,7 @@ Six limits of the validated path are defects or look like them: NKB-1 and NKB-2 
 
   A loop that reads the old value again in each round, with `InterlockedAdd(x, 0, old)`, carries no such result. Both writers of naga 30.0.1 write it in full, and DXC compiles the HLSL. The kernels that `slango` generates for `backward` are not affected, because the GLSL route keeps the value in a variable.
 
-- NKB-5. By a reading of the source of naga, a compare-exchange loop could lose an addition on Metal. No run showed it. naga maps the strong compare-exchange of SPIR-V to `atomic_compare_exchange_weak_explicit` of Metal (naga 30.0.1, `src/front/spv/next_block.rs`, line 3005, and `src/back/msl/writer.rs`, line 4900).
+- NKB-5. By a reading of the source of naga, a compare-exchange loop could lose an addition on Metal. No run showed it. naga maps the strong compare-exchange of SPIR-V to `atomic_compare_exchange_weak_explicit` of Metal (naga 30.0.2, `src/front/spv/next_block.rs`, line 3005, and `src/back/msl/writer.rs`, line 4900).
 
   Metal allows that call to fail although the values are equal. The returned value then equals the expected one, so a loop that ends when `seen == old` would end without its addition. The smallest known input is the function `accumulate` of Section 13.12.
 
@@ -360,7 +366,7 @@ Six limits of the validated path are defects or look like them: NKB-1 and NKB-2 
 
   The direct SPIR-V of Slang turns `s` and `j` into phis. The SPIR-V reader of naga stores their next values in the `continuing` block of the loop, which is correct (`src/front/spv/function.rs`, lines 204 to 298).
 
-  The HLSL and MSL writers print that block before the body, where a value that the body computes has no name yet. They therefore print its expression again, and the shader evaluates it after an earlier store of the same block. Here, `a[j]` is read after `j` has its next value. In naga 30.0.1, the code is in `src/back/hlsl/writer.rs`, lines 2588 to 2633, and in `src/back/msl/writer.rs`, lines 4079 to 4118. naga 30.0.2 has the same code.
+  The HLSL and MSL writers print that block before the body, where a value that the body computes has no name yet. They therefore print its expression again, and the shader evaluates it after an earlier store of the same block. Here, `a[j]` is read after `j` has its next value. In naga 30.0.2, the code is in `src/back/hlsl/writer.rs`, lines 2588 to 2633, and in `src/back/msl/writer.rs`, lines 4079 to 4118.
 
   naga 31.0.1 has the defect in HLSL only, in `src/back/hlsl/writer.rs`, lines 2834 to 2879. Pull request 10459 of `gfx-rs/wgpu`, merged on 2026-10-27, changed the MSL writer and says that it fixes issue 4558 partially. wgpu 31.0.0 of 2026-12-04 takes naga 31.
 
@@ -400,7 +406,7 @@ The global session dominates the cost of a load, which is why Section 7.2 bounds
 
 ### 3.7. Versions and Prior Art
 
-Slint 1.18.1 declares the features `unstable-wgpu-29` and `unstable-wgpu-30`, and wgpu 30.0.1 declares `rust-version` 1.87 (read, `cargo info`). SlangPy's documentation shows kernels generated around plain functions, broadcasting with `map()`, tensors, and differentiation through `bwds` [SLANGPY] (read). Section 3.14 states what its source shows of the kernel cache, broadcasting, and gradients. Its device layer was not read.
+Slint 1.18.1 declares the features `unstable-wgpu-29` and `unstable-wgpu-30`, and wgpu 30.0.2 declares `rust-version` 1.87 (read, its manifest). SlangPy's documentation shows kernels generated around plain functions, broadcasting with `map()`, tensors, and differentiation through `bwds` [SLANGPY] (read). Section 3.14 states what its source shows of the kernel cache, broadcasting, and gradients. Its device layer was not read.
 
 vulkano uses `Arc` ownership with children that hold their parents, structs of creation options, and validated calls with named unchecked variants. A maintainer describes `GpuFuture` as hard to chain correctly while building an experimental replacement [VULKANO-2540] (read).
 
@@ -430,11 +436,11 @@ This table states what reflection reports for the inputs and resources of render
 | --- | --- | --- |
 | A field of a structure parameter of the vertex entry point, such as `float3 position : POSITION` in `VIn input` | Through `EntryPointLayout::parameter_layouts` and the fields of the parameter's type: the name, the semantic, the scalar type and element count, and the location as the sum of `offset(VaryingInput)` along the path. The locations equal those in the SPIR-V and from `slangc` | A vertex attribute at that location, with the format of the scalar type and count, such as `Float32x3`. Reflection gives no stride, offset, or step mode |
 | A vertex attribute that the code never reads | Still listed at its location. `Metadata::is_parameter_location_used` with `ParameterCategory::VaryingInput`, space 0, and the location returns `false`. The SPIR-V drops it and renumbers nothing | Accepted with or without the attribute |
-| Attributes that step per instance, such as `float2 offset : INSTANCE_OFFSET`, in the same input structure | Listed like the other attributes, so reflection does not say which attributes step per instance | Correct from a second buffer with `VertexStepMode::Instance`. The step mode is part of the render pipeline (read, `VertexBufferLayout::step_mode` in wgpu 30.0.1) |
+| Attributes that step per instance, such as `float2 offset : INSTANCE_OFFSET`, in the same input structure | Listed like the other attributes, so reflection does not say which attributes step per instance | Correct from a second buffer with `VertexStepMode::Instance`. The step mode is part of the render pipeline (read, `VertexBufferLayout::step_mode` in wgpu 30.0.2) |
 | `SV_Position` as a vertex output or a fragment input | No category and no location | Nothing |
 | Varyings | Locations in declaration order, within each entry point's own structure | Matched by location. When two structures declare the same varyings in another order, `create_render_pipeline` fails with a validation error that starts `Error matching ShaderStages(FRAGMENT) shader requirements against the pipeline` |
 | A global `uniform`, a `ConstantBuffer`, and a `ParameterBlock`, used by two entry points | The bindings of Section 3.3, unchanged. The metadata of each entry point reports which bindings that stage uses | One layout entry for each binding, visible to the stages that use it. A narrower visibility fails `create_render_pipeline` with `Visibility flags don't include the shader stage`, and a wider one is accepted |
-| `uniform` parameters of the vertex and of the fragment entry point | One push constant block for each entry point, each at byte offset 0 | The two blocks alias: the fragment stage reads the bytes written for the vertex stage. `RenderPass::set_immediates` takes no stage (read, wgpu 30.0.1) |
+| `uniform` parameters of the vertex and of the fragment entry point | One push constant block for each entry point, each at byte offset 0 | The two blocks alias: the fragment stage reads the bytes written for the vertex stage. `RenderPass::set_immediates` takes no stage (read, wgpu 30.0.2) |
 | `Texture2D<float4>` | `TypeKind::Resource`, base shape `Texture2d`, not combined, access `Read`, result type `vector<float,4>`, category DTS | A texture entry with `sample_type: Float { filterable: true }` and `view_dimension: D2` |
 | `SamplerState` | `TypeKind::SamplerState`, category DTS, at its own binding | A `Filtering` sampler entry |
 | `Sampler2D` | `TypeKind::Resource`, combined, with one binding | Rejected by naga, as the last table of this section shows |
@@ -2449,7 +2455,7 @@ These rules settle samplers. `Sampler::new` takes a device and a `SamplerOptions
 
 The other settings of a sampler, such as its mipmap filter, are wgpu's defaults, with no comparison and no anisotropy.
 
-The module `slango::wgpu` has `texture`, which returns the wgpu texture of a `Texture` as an `Option` (SLO-31), and `texture_from_view`, which wraps a wgpu texture view of a device, such as the view of a surface texture, as a `Texture` (SLO-4). No function returns the view of a `Texture`. `texture_from_view` takes the size, format, and usages from the viewed texture through `TextureView::texture` (read, wgpu 30.0.1).
+The module `slango::wgpu` has `texture`, which returns the wgpu texture of a `Texture` as an `Option` (SLO-31), and `texture_from_view`, which wraps a wgpu texture view of a device, such as the view of a surface texture, as a `Texture` (SLO-4). No function returns the view of a `Texture`. `texture_from_view` takes the size, format, and usages from the viewed texture through `TextureView::texture` (read, wgpu 30.0.2).
 
 `texture_from_view` gives `ErrorKind::InvalidArgument` for a format that `TextureFormat` lacks. It does the same for a texture that is not two-dimensional with one sample, one mip level, and one array layer, so that `size` and `read` describe what a kernel samples.
 
@@ -4014,7 +4020,7 @@ The crate runs on Linux with Vulkan, on a software and on a hardware adapter. On
 
 The backend `rhi` builds and runs on Linux with the GNU C library with Vulkan and on x86_64 Windows with D3D12, where a program needs `dxcompiler.dll` at run time, and on no other platform (Section 3.11). CI runs its `gpu` tests on lavapipe and on WARP (Section 13.7). With the features of SLO-58, it also opens CUDA and CPU devices on both platforms. CI runs the tests of the CPU device on Linux and Windows, and the tests of the CUDA device run in the development container only (Section 13.10).
 
-wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supported Rust version (MSRV) of 1.99.
+wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supported Rust version (MSRV) of 1.99.
 
 ### 17.3. Failure Modes
 

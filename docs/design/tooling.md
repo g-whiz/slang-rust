@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-23 |
+| Date | 2026-12-24 |
 | Applies to | The repository's configuration, recipes, hooks, and continuous integration |
 
 ## Abstract
@@ -1321,7 +1321,7 @@ The licence allow-list holds `Apache-2.0 WITH LLVM-exception`, the licence of `s
 | `Apache-2.0` | `clang` and `clang-sys`, and `glob`, `libc`, `cfg-if`, and `windows-link`, whose licence `MIT OR Apache-2.0` it satisfies | `slang-bindgen` |
 | `BSD-2-Clause` | `arrayref` 0.3.9 | `tiny-skia` 0.11 and 0.12, and `tiny-skia-path` 0.11 |
 | `BSD-3-Clause` | `tiny-skia` and `tiny-skia-path` 0.11.4 and 0.12.0, and `bindgen` 0.72.1 | `tiny-skia` 0.11 through `sctk-adwaita` 0.10, `tiny-skia` 0.12 through `resvg` of `i-slint-common`, and `bindgen` as a build dependency of `skia-bindings` of Slint's Skia renderer, which `i-slint-backend-winit` uses only on Apple targets other than macOS |
-| `BSL-1.0` | `clipboard-win` 5.4.3 and `error-code` 3.4.0 | `arboard` of `i-slint-backend-winit`, on Windows |
+| `BSL-1.0` | `clipboard-win` 5.5.0 and `error-code` 3.4.0 | `arboard` of `i-slint-backend-winit`, on Windows |
 | `GPL-3.0-only` | The seven crates of Slint 1.18.1 in the graph, `slint`, `slint-macros`, `i-slint-backend-selector`, `i-slint-common`, `i-slint-compiler`, `i-slint-core`, and `i-slint-core-macros`, each under `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | `slint`, which only `slang-slint` and the examples package depend on (TOOL-34), on all four tested targets |
 | `ISC` | `libloading` | `slang-bindgen` |
 | `MIT` | The crates under MIT alone, which are `block2`, `cfg_aliases`, `crunchy`, `dlib`, `libm`, `objc2`, `objc2-encode`, `objc2-foundation`, `ordered-float`, `redox_syscall`, `slab`, `tokio`, which only the WebAssembly target reaches, `wayland-sys`, and `xml-rs`. It also satisfies `termcolor` and `winapi-util`, under `Unlicense OR MIT` | wgpu and winit |
@@ -1347,18 +1347,17 @@ The owner also approved `BSD-2-Clause`, `BSD-3-Clause`, and `BSL-1.0`.
 
 The dependencies bring duplicate versions that no change to the workspace can remove, because the lock file already resolves each crate to its newest compatible version. Each older version has its own `skip` entry, with its reason in `deny.toml`, under TOOL-26.
 
-No exception covers a subtree such as that of winit. Such an exception would stop the check for about 120 crates under winit, most of which are not duplicated, while the single entries admit exactly the duplicated versions. `deny.toml` holds these 31 entries:
+No exception covers a subtree such as that of winit. Such an exception would stop the check for about 120 crates under winit, most of which are not duplicated, while the single entries admit exactly the duplicated versions. `deny.toml` holds these 34 entries:
 
 | Skip | Needed by | Other versions in the tree |
 | --- | --- | --- |
 | `bitflags@1.3.2` | `core-graphics` 0.23 in the macOS backend and `redox_syscall` 0.4 in the Redox backend of winit | 2, of wgpu 30 and winit |
 | `block2@0.5.1` | `objc2-foundation` 0.2 and the macOS backend of winit | 0.6, of `wgpu-hal` 30 |
 | `foldhash@0.1.5` | `hashbrown` 0.15.5 of `petgraph` 0.8, which naga 30 requires | 0.2.0, of `hashbrown` 0.16.1 |
-| `getrandom@0.3.4` | `ahash` 0.8 of the Wayland backend of winit | 0.4, of `jobserver` |
 | `glow@0.17.0` | `wgpu-hal` 30 | 0.18, of `femtovg` 0.27 and `i-slint-renderer-femtovg` 1.18 |
-| `hashbrown@0.14.5` | `rowan` 0.17 of `i-slint-compiler` 1.18 of `slint-macros` | 0.15.5 and 0.16.1, which have their own entries, and 0.17.1, of `fontique` and `indexmap` 2 |
-| `hashbrown@0.15.5` | `petgraph` 0.8 of naga 30 | 0.16.1 and 0.17.1 |
-| `hashbrown@0.16.1` | `gpu-allocator` 0.28 of `wgpu-hal` 30 | 0.17.1, of `indexmap` 2 of naga |
+| `hashbrown@0.14.5` | `rowan` 0.17 of `i-slint-compiler` 1.18 of `slint-macros` | 0.15.5 and 0.16.1, which have their own entries, and 0.17.2, of `fontique` and `indexmap` 2 |
+| `hashbrown@0.15.5` | `petgraph` 0.8 of naga 30 | 0.16.1 and 0.17.2 |
+| `hashbrown@0.16.1` | `gpu-allocator` 0.28 of `wgpu-hal` 30 | 0.17.2, of `indexmap` 2 of naga |
 | `itertools@0.13.0` | `bindgen` 0.72, a build dependency of `skia-bindings` on Apple targets other than macOS | 0.15, of `femtovg` 0.27 and `i-slint-compiler` 1.18 |
 | `jni-sys@0.3.1` | `ndk-sys` 0.6 of `wgpu-hal` and `ndk` 0.9 of winit, as a shim over 0.4 | 0.4, of `jni` 0.22 of `android-activity` in the Android backend of winit |
 | `linux-raw-sys@0.4.15` | `rustix` 0.38 of winit and its Wayland backend | 0.12, of `rustix` 1 |
@@ -1368,20 +1367,24 @@ No exception covers a subtree such as that of winit. Such an exception would sto
 | `objc2-app-kit@0.2.2` | The macOS backend of winit 0.30 of the examples package | 0.3.2, of `i-slint-core` on macOS |
 | `objc2-foundation@0.2.2` | The macOS backend of winit | 0.3, of `objc2-metal` 0.3 of `wgpu-hal` 30 |
 | `objc2-ui-kit@0.2.2` | The iOS backend of winit 0.30 | 0.3, of `i-slint-backend-winit` 1.18 |
-| `r-efi@5.3.0` | `getrandom` 0.3 of `ahash` of winit | 6, of `getrandom` 0.4 |
+| `read-fonts@0.41.0` | `fontique` 0.11, `harfrust` 0.12, `i-slint-renderer-skia` 1.18, and `skrifa` 0.44 in the tree of Slint | 0.47, of `skrifa` 0.50 of `swash` 0.2 of `femtovg` 0.27 |
 | `redox_syscall@0.4.1` | The Redox backend of winit | 0.5, of `parking_lot_core` of wgpu, and 0.9, of `libredox` of `orbclient` |
 | `redox_syscall@0.5.18` | `parking_lot_core` 0.9 of wgpu 30 | 0.9, of `libredox` 0.1 of `orbclient` in the Redox backend of winit |
 | `rustc-hash@1.1.0` | naga 30, `naga-types` 30, and `wgpu-core` 30, and `rowan` 0.17 of `i-slint-compiler` | 2, of `bindgen` 0.72 |
 | `rustix@0.38.44` | winit, `calloop` 0.13, and `smithay-client-toolkit` 0.19 | 1, of `wayland-backend`, `x11rb`, and `polling` |
 | `shlex@1.3.0` | `bindgen` 0.72 | 2, of `cc` |
+| `skrifa@0.44.0` | `i-slint-common` 1.18, `i-slint-core` 1.18, `parley` 0.11, and `usvg` 0.48 | 0.50, of `swash` 0.2 of `femtovg` 0.27 |
 | `smol_str@0.2.2` | winit 0.30 of the examples package | 0.3.7, of `i-slint-compiler` |
 | `syn@2.0.119` | `jni-sys-macros`, `windows-implement`, `windows-interface`, and `zerocopy-derive`, and `slango-codegen`, `slango-macros`, and `prettyplease` 0.2 (SLM-3 of `docs/design/slango-macros.md`) | 3.0.10, of `bytemuck_derive`, `thiserror-impl`, and `wasm-bindgen-macro-support` |
 | `thiserror@1.0.69` | `calloop` 0.13, `ndk` 0.9, and `smithay-client-toolkit` 0.19 of winit | 2, of wgpu 30 |
 | `thiserror-impl@1.0.69` | `thiserror` 1 | 2, of `thiserror` 2 |
 | `tiny-skia@0.11.4` | `sctk-adwaita` 0.10 | 0.12, of `resvg` 0.48 of `i-slint-common` |
 | `tiny-skia-path@0.11.4` | `tiny-skia` 0.11 | 0.12, of `tiny-skia` 0.12 and `usvg` 0.48 |
-| `windows-sys@0.52.0` | The Windows backend of winit | 0.59.0, and 0.61, of `rustix` 1, `polling`, and `errno` |
-| `windows-sys@0.59.0` | `rustix` 0.38 of winit | 0.52.0, and 0.61, of `rustix` 1, `polling`, and `errno` |
+| `windows-link@0.2.1` | `libloading` 0.8 and `windows-result` 0.4 in the tree of wgpu 30, and `windows-sys` 0.61 | 0.100.0, which has its own entry, and 0.101, of `windows-sys` 0.101 |
+| `windows-link@0.100.0` | `jni` 0.22 of `android-activity` in the Android backend of winit and of `webbrowser` 1.2 of Slint | 0.2.1, which has its own entry, and 0.101, of `windows-sys` 0.101 |
+| `windows-sys@0.52.0` | The Windows backend of winit | 0.59.0 and 0.61.2, which have their own entries, and 0.101, of `rustix` 1 and `polling` |
+| `windows-sys@0.59.0` | `rustix` 0.38 of winit | 0.52.0 and 0.61.2, which have their own entries, and 0.101, of `rustix` 1 and `polling` |
+| `windows-sys@0.61.2` | `errno` 0.3, `tempfile` 3, `winapi-util` 0.1, and `arboard` 3 of `i-slint-backend-winit` | 0.52.0 and 0.59.0, which have their own entries, and 0.101, of `rustix` 1 and `polling` |
 
 The `ignore` list of the `[advisories]` table holds six advisories by the owner's decisions, each with its reason, as TOOL-26 permits. Each is for a crate that is unmaintained, with no upgrade available and no vulnerability reported. TOOL-31 fails the check once an entry no longer applies, so each entry is removed when its condition holds:
 
@@ -1392,7 +1395,7 @@ The `ignore` list of the `[advisories]` table holds six advisories by the owner'
 | RUSTSEC-2026-0371 | `zbus_names` 4.3 | As for RUSTSEC-2026-0370 | `Cargo.lock` no longer holds `zbus_names` 4.3, as for RUSTSEC-2026-0370 |
 | RUSTSEC-2026-0372 | `zvariant_derive` 5.15 | As for RUSTSEC-2026-0370 | `Cargo.lock` no longer holds `zvariant_derive` 5.15, as for RUSTSEC-2026-0370 |
 | RUSTSEC-2026-0192 | `ttf-parser` 0.25 | Slint's winit backend, through `sctk-adwaita` 0.10, in the unpublished examples package only | `Cargo.lock` no longer holds `ttf-parser` 0.25, such as after a release of winit or Slint without `sctk-adwaita` 0.10 |
-| RUSTSEC-2026-0543 | `chrono` 0.4.45. The advisory affects every version of `chrono` | `i-slint-core` 1.18.1, which `slint` 1.18.1 requires in `slang-slint` and the unpublished examples package. No published crate depends on it | A release of Slint no longer depends on `chrono` |
+| RUSTSEC-2026-0543 | `chrono` 0.4.46. The advisory affects every version of `chrono` | `i-slint-core` 1.18.1, which `slint` 1.18.1 requires in `slang-slint` and the unpublished examples package. No published crate depends on it | A release of Slint no longer depends on `chrono` |
 
 The `[advisories]` table sets `unmaintained = "all"`, so cargo-deny reports every unmaintained crate in the graph, transitive dependencies included. The scope is explicit because its default differs between versions. CI installs the latest cargo-deny, which was 0.20.2 in run 46203225513 on 2026-11-28, and the development container has 0.22.0, whose default `workspace` reports only the direct dependencies of a workspace crate. All six crates above are transitive, so under that default none of the six entries matched an advisory, and TOOL-31 turned each into an error. With the explicit scope, both versions report the same advisories, and the check stays as strict as under 0.20.2.
 
