@@ -510,7 +510,7 @@ pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
                 if current != source.generation {
                     return Err(Error::invalid(
                         operation,
-                        "the source of an update or a copy of an acceleration structure was built or copied into after the command was recorded, so record the command again",
+                        "the source of an update or a copy of an acceleration structure was built, updated, or copied into after the command was recorded, so record the command again",
                     ));
                 }
             }

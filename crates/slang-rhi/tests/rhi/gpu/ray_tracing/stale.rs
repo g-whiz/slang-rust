@@ -32,7 +32,7 @@ fn assert_stale(queue: &Queue, commands: CommandBuffer) {
     assert!(
         error
             .to_string()
-            .contains("built or copied into after the command was recorded"),
+            .contains("built, updated, or copied into after the command was recorded"),
         "{error}"
     );
 }
