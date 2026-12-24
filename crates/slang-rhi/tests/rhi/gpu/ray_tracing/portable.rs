@@ -20,9 +20,9 @@
 //! the dispatch for the last ray of each row.
 
 use slang_rhi::{
-    AccelerationStructure, AccelerationStructureKind, BuildFlags, BuildInputs, Device,
+    AccelerationStructure, AccelerationStructureKind, Buffer, BuildFlags, BuildInputs, Device,
     GeometryFlags, HitGroupDesc, Instance, InstanceFlags, RayTracingPipeline,
-    RayTracingPipelineDesc, ShaderTable, ShaderTableDesc, TriangleGeometry,
+    RayTracingPipelineDesc, ShaderObject, ShaderTable, ShaderTableDesc, TriangleGeometry,
 };
 
 use super::{
@@ -240,17 +240,25 @@ pub(crate) fn trace(
         encoder,
         (pipeline, table, 0),
         [count, 1, 1],
-        |root| {
-            set_buffer(root, "origins", &origin_buffer)?;
-            set_buffer(root, "results", &results)?;
-            for (name, value) in [("mask", mask), ("flags", flags)] {
-                let offset = root.offset_of(name)?.expect("the program has the uniform");
-                root.set_data(offset, &value.to_le_bytes())?;
-            }
-            set_scene(root, structure)
-        },
+        |root| set_trace(root, (&origin_buffer, &results), structure, (mask, flags)),
     );
     read(device, &results).as_chunks::<6>().0.to_vec()
+}
+
+/// Sets every parameter of `rayGen`.
+pub(crate) fn set_trace(
+    root: &mut ShaderObject<'_>,
+    (origins, results): (&Buffer, &Buffer),
+    structure: &AccelerationStructure,
+    (mask, flags): (u32, u32),
+) -> slang_rhi::Result<()> {
+    set_buffer(root, "origins", origins)?;
+    set_buffer(root, "results", results)?;
+    for (name, value) in [("mask", mask), ("flags", flags)] {
+        let offset = root.offset_of(name)?.expect("the program has the uniform");
+        root.set_data(offset, &value.to_le_bytes())?;
+    }
+    set_scene(root, structure)
 }
 
 /// Dispatches rays of `rayGenLaunch` with an extent of 0 along each axis in

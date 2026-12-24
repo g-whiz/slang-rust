@@ -8,22 +8,22 @@
 use std::path::Path;
 
 use slang_rhi::{
-    AccelerationStructureKind, Build, BuildFlags, BuildInputs, Device, ErrorKind, GeometryFlags,
-    Instance, Operation, TriangleGeometry,
+    AccelerationStructureKind, BuildFlags, BuildInputs, Device, ErrorKind, GeometryFlags, Instance,
+    Operation, TriangleGeometry,
 };
 
 use super::{BACKEND, SCALE};
 use crate::common::{
     Messages, bytes, compiled, cuda_device_with, float_buffer, link_entry, optix_include_dir,
-    pipeline_entry, read, run, run_rays, set_buffer, shader_buffer, submit,
+    pipeline_entry, read, record, record_rays, run, run_rays, set_buffer, shader_buffer,
 };
 use crate::gpu::ray_tracing::portable::{
     assert_empty_dispatches_trace_nothing, assert_flag_hits, assert_scene_hits, flag_hits,
-    pipeline_and_table, scene_hits, trace,
+    pipeline_and_table, scene_hits, set_trace, trace,
 };
 use crate::gpu::ray_tracing::{
-    IDENTITY, TRIANGLE, input_buffer, scratch, set_scene, submit_build, top_level, translation,
-    triangle,
+    IDENTITY, TRIANGLE, build_top, create, input_buffer, one_instance, submit_build, top_level,
+    translation, triangle,
 };
 
 /// Opens the CUDA device of the test `test` with the OptiX headers, or
@@ -217,48 +217,26 @@ fn rays_recorded_before_a_rebuild_of_their_structure_trace_the_rebuilt_structure
     let queue = device.queue().expect("the device has a queue");
     let (pipeline, table) = pipeline_and_table(&device);
     let vertices = input_buffer(&device, &TRIANGLE);
-    let instances_of = |id| {
-        let triangle = triangle(&device, &queue, &vertices, BuildFlags::empty());
-        device
-            .create_instance_buffer(&[Instance::new(&triangle, IDENTITY).with_id(id)])
-            .expect("slang-rhi creates the instance buffer")
-    };
-    let first = instances_of(3);
-    let top = top_level(&device, &queue, &first, BuildFlags::empty());
-    let origins = shader_buffer(&device, &bytes(&[0.25, 0.25, -1.0]));
-    let results = float_buffer(&device, &[7.0; 6]);
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-    encoder
-        .ray_tracing_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline, &table)?;
-            set_buffer(&mut root, "origins", &origins)?;
-            set_buffer(&mut root, "results", &results)?;
-            for (name, value) in [("mask", 0xFF_u32), ("flags", 0)] {
-                let offset = root.offset_of(name)?.expect("the program has the uniform");
-                root.set_data(offset, &value.to_le_bytes())?;
-            }
-            set_scene(&mut root, &top)?;
-            drop(root);
-            pass.dispatch_rays(0, [1, 1, 1])
-        })
-        .expect("the pass records");
-    let commands = encoder.finish().expect("the encoder finishes");
-
-    let second = instances_of(5);
+    let first = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let second = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let of_first = one_instance(&device, &first, 3);
+    let of_second = one_instance(&device, &second, 5);
     let inputs = BuildInputs::Instances {
-        buffer: &second,
+        buffer: &of_first,
         count: 1,
     };
-    let sizes = device
-        .acceleration_structure_sizes(&inputs, BuildFlags::empty())
-        .expect("slang-rhi reports the sizes");
-    let scratch = scratch(&device, sizes.build_scratch_size());
-    submit(&queue, |encoder| {
-        encoder
-            .build_acceleration_structure(&Build::new(&top, inputs, &scratch))
-            .expect("the rebuild records");
+    let kind = AccelerationStructureKind::TopLevel;
+    let (top, _sizes, build_scratch) = create(&device, &inputs, kind, BuildFlags::empty());
+    build_top(&queue, &top, &of_first, &build_scratch);
+    let origins = shader_buffer(&device, &bytes(&[0.25, 0.25, -1.0]));
+    let results = float_buffer(&device, &[7.0; 6]);
+    let commands = record(&queue, |encoder| {
+        record_rays(encoder, (&pipeline, &table, 0), [1, 1, 1], |root| {
+            set_trace(root, (&origins, &results), &top, (0xFF, 0))
+        });
     });
-    drop((top, first, second));
+    build_top(&queue, &top, &of_second, &build_scratch);
+    drop((top, first, second, of_first, of_second));
     queue
         .submit([commands])
         .expect("the queue receives the pass");

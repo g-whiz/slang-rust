@@ -3,18 +3,19 @@
 //! and CPU device types: devices whose debug callback records every message,
 //! the device of a test of ray tracing, the device of a test of cooperative
 //! vectors, the CUDA device of a test, the linking of a program, buffers of
-//! `float` values and of other 4-byte values, a submission, a compute pass, and
-//! a ray tracing pass that run and wait, the kernel that doubles four values,
-//! and the check of empty dispatches.
+//! `float` values and of other 4-byte values, a command buffer that the test
+//! submits later, a submission, a compute pass, and a ray tracing pass that run
+//! and wait, the kernel that doubles four values, and the check of empty
+//! dispatches.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use slang_compiler::{Component, GlobalSession, LinkedProgram, Session, TargetFormat, Toggle};
 use slang_rhi::{
-    Buffer, BufferDesc, BufferUsage, CommandEncoder, ComputePipeline, DebugMessageSource,
-    DebugMessageType, Device, DeviceOptions, DeviceType, Queue, RayTracingPipeline, ShaderObject,
-    ShaderTable,
+    Buffer, BufferDesc, BufferUsage, CommandBuffer, CommandEncoder, ComputePipeline,
+    DebugMessageSource, DebugMessageType, Device, DeviceOptions, DeviceType, Queue,
+    RayTracingPipeline, ShaderObject, ShaderTable,
 };
 
 /// The device type of the platform, whose backend `slang-rhi-sys` builds.
@@ -337,19 +338,42 @@ pub(crate) fn pipeline_entry(
         .expect("slang-rhi creates the compute pipeline")
 }
 
-/// Records commands with `record`, submits them to `queue`, and waits for the
-/// queue.
-pub(crate) fn submit(queue: &Queue, record: impl FnOnce(&mut CommandEncoder)) {
+/// Records commands with `commands` and returns the finished command buffer,
+/// which the caller submits.
+pub(crate) fn record(queue: &Queue, commands: impl FnOnce(&mut CommandEncoder)) -> CommandBuffer {
     let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-    record(&mut encoder);
+    commands(&mut encoder);
+    encoder.finish().expect("the encoder finishes")
+}
+
+/// Records commands with `commands`, submits them to `queue`, and waits for
+/// the queue.
+pub(crate) fn submit(queue: &Queue, commands: impl FnOnce(&mut CommandEncoder)) {
     queue
-        .submit([encoder.finish().expect("the encoder finishes")])
+        .submit([record(queue, commands)])
         .expect("the queue receives the work");
     queue.wait_on_host().expect("the queue finishes the work");
 }
 
-/// Binds `pipeline` in a compute pass, lets `set` set its parameters,
-/// dispatches `thread_groups`, and waits for the queue.
+/// Records a compute pass that binds `pipeline`, lets `set` set its
+/// parameters, and dispatches `thread_groups`.
+pub(crate) fn record_run(
+    encoder: &mut CommandEncoder,
+    pipeline: &ComputePipeline,
+    thread_groups: [u32; 3],
+    set: impl FnOnce(&mut ShaderObject<'_>) -> slang_rhi::Result<()>,
+) {
+    encoder
+        .compute_pass(|pass| {
+            let mut root = pass.bind_pipeline(pipeline)?;
+            set(&mut root)?;
+            drop(root);
+            pass.dispatch(thread_groups)
+        })
+        .expect("the pass records");
+}
+
+/// Records the pass of [`record_run`], submits it, and waits for the queue.
 pub(crate) fn run(
     device: &Device,
     pipeline: &ComputePipeline,
@@ -358,26 +382,15 @@ pub(crate) fn run(
 ) {
     submit(
         &device.queue().expect("the device has a queue"),
-        |encoder| {
-            encoder
-                .compute_pass(|pass| {
-                    let mut root = pass.bind_pipeline(pipeline)?;
-                    set(&mut root)?;
-                    drop(root);
-                    pass.dispatch(thread_groups)
-                })
-                .expect("the pass records");
-        },
+        |encoder| record_run(encoder, pipeline, thread_groups, set),
     );
 }
 
-/// Binds `pipeline` and `table` in a ray tracing pass that `encoder`
-/// records, lets `set` set its parameters, dispatches `extent` rays from the
-/// ray generation record `ray_generation`, submits the encoder to `queue`,
-/// and waits for the queue.
-pub(crate) fn run_rays(
-    queue: &Queue,
-    mut encoder: CommandEncoder,
+/// Records a ray tracing pass that binds `pipeline` and `table`, lets `set`
+/// set its parameters, and dispatches `extent` rays from the ray generation
+/// record `ray_generation`.
+pub(crate) fn record_rays(
+    encoder: &mut CommandEncoder,
     (pipeline, table, ray_generation): (&RayTracingPipeline, &ShaderTable, u32),
     extent: [u32; 3],
     set: impl FnOnce(&mut ShaderObject<'_>) -> slang_rhi::Result<()>,
@@ -390,6 +403,18 @@ pub(crate) fn run_rays(
             pass.dispatch_rays(ray_generation, extent)
         })
         .expect("the pass records");
+}
+
+/// Records the pass of [`record_rays`] with `encoder`, submits the encoder to
+/// `queue`, and waits for the queue.
+pub(crate) fn run_rays(
+    queue: &Queue,
+    mut encoder: CommandEncoder,
+    program: (&RayTracingPipeline, &ShaderTable, u32),
+    extent: [u32; 3],
+    set: impl FnOnce(&mut ShaderObject<'_>) -> slang_rhi::Result<()>,
+) {
+    record_rays(&mut encoder, program, extent, set);
     queue
         .submit([encoder.finish().expect("the encoder finishes")])
         .expect("the queue receives the work");

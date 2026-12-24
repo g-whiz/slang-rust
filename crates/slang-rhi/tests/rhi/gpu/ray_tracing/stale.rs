@@ -2,24 +2,16 @@
 //! a program submits after another command buffer has changed the structure.
 
 use slang_rhi::{
-    AabbGeometry, AccelerationStructure, AccelerationStructureKind, Buffer, Build, BuildFlags,
-    BuildInputs, BuildMode, CommandBuffer, CommandEncoder, CopyMode, Device, ErrorKind,
-    GeometryFlags, Instance, InstanceBuffer, Operation, Queue, TriangleGeometry,
+    AabbGeometry, AccelerationStructureKind, Buffer, Build, BuildFlags, BuildInputs, BuildMode,
+    CommandBuffer, CommandEncoder, CopyMode, ErrorKind, GeometryFlags, Operation, Queue,
+    TriangleGeometry,
 };
 
 use super::{
-    BOX, IDENTITY, MISS, TRIANGLE, assert_hits, input_buffer, scratch, set_scene, setup, trace,
-    triangle, triangle_hit,
+    BOX, MISS, TRIANGLE, assert_hits, build_top, create, input_buffer, one_instance, scratch,
+    set_trace, setup, trace, triangle, triangle_hit,
 };
-use crate::common::{bytes, float_buffer, read, set_buffer, shader_buffer, submit};
-
-/// Records commands with `f` and returns the finished command buffer, which
-/// the caller submits later.
-fn record(queue: &Queue, f: impl FnOnce(&mut CommandEncoder)) -> CommandBuffer {
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
-    f(&mut encoder);
-    encoder.finish().expect("the encoder finishes")
-}
+use crate::common::{bytes, float_buffer, read, record, record_run, shader_buffer, submit};
 
 /// Asserts that `queue` refuses `commands`, because the source of its one
 /// command has changed.
@@ -35,50 +27,6 @@ fn assert_stale(queue: &Queue, commands: CommandBuffer) {
             .contains("built, updated, or copied into after the command was recorded"),
         "{error}"
     );
-}
-
-/// Creates a structure that a build of `inputs` with `flags` fills, and a
-/// scratch buffer for that build.
-fn create(
-    device: &Device,
-    kind: AccelerationStructureKind,
-    inputs: &BuildInputs<'_>,
-    flags: BuildFlags,
-) -> (AccelerationStructure, Buffer) {
-    let sizes = device
-        .acceleration_structure_sizes(inputs, flags)
-        .expect("slang-rhi reports the sizes");
-    let structure = device
-        .create_acceleration_structure(kind, sizes.structure_size(), flags)
-        .expect("slang-rhi creates the structure");
-    (structure, scratch(device, sizes.build_scratch_size()))
-}
-
-/// Returns an instance buffer of one instance of `bottom` with the
-/// identifier `id`.
-fn one_instance(device: &Device, bottom: &AccelerationStructure, id: u32) -> InstanceBuffer {
-    device
-        .create_instance_buffer(&[Instance::new(bottom, IDENTITY).with_id(id)])
-        .expect("slang-rhi creates the instance buffer")
-}
-
-/// Submits a build of `top` over the one instance of `instances`, and waits
-/// for it.
-fn build_top(
-    queue: &Queue,
-    top: &AccelerationStructure,
-    instances: &InstanceBuffer,
-    scratch: &Buffer,
-) {
-    submit(queue, |encoder| {
-        let inputs = BuildInputs::Instances {
-            buffer: instances,
-            count: 1,
-        };
-        encoder
-            .build_acceleration_structure(&Build::new(top, inputs, scratch))
-            .expect("the build records");
-    });
 }
 
 #[test]
@@ -98,7 +46,7 @@ fn a_clone_copy_recorded_before_a_rebuild_of_its_source_is_refused() {
         buffer: &of_first,
         count: 1,
     };
-    let (source, build_scratch) = create(&device, kind, &inputs, BuildFlags::empty());
+    let (source, _sizes, build_scratch) = create(&device, &inputs, kind, BuildFlags::empty());
     build_top(&queue, &source, &of_first, &build_scratch);
     let copy = device
         .create_acceleration_structure(kind, source.size(), BuildFlags::empty())
@@ -139,7 +87,8 @@ fn a_compacted_copy_recorded_before_a_larger_rebuild_of_its_source_is_refused() 
     let vertices = input_buffer(&device, &TRIANGLE.repeat(256));
     let small = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
     let large = [TriangleGeometry::new(&vertices, 3 * 256).with_flags(GeometryFlags::OPAQUE)];
-    let (source, build_scratch) = create(&device, kind, &BuildInputs::Triangles(&large), flags);
+    let (source, _sizes, build_scratch) =
+        create(&device, &BuildInputs::Triangles(&large), kind, flags);
     let query = device
         .create_compacted_size_query()
         .expect("slang-rhi creates the query");
@@ -248,23 +197,14 @@ fn a_ray_query_recorded_before_a_rebuild_of_its_structure_traces_the_rebuilt_str
         count: 1,
     };
     let kind = AccelerationStructureKind::TopLevel;
-    let (top, build_scratch) = create(&device, kind, &inputs, BuildFlags::empty());
+    let (top, _sizes, build_scratch) = create(&device, &inputs, kind, BuildFlags::empty());
     build_top(&queue, &top, &of_first, &build_scratch);
     let origins = shader_buffer(&device, &bytes(&[0.25, 0.25, -1.0]));
     let results = float_buffer(&device, &MISS);
     let commands = record(&queue, |encoder| {
-        encoder
-            .compute_pass(|pass| {
-                let mut root = pass.bind_pipeline(&kernel)?;
-                set_buffer(&mut root, "origins", &origins)?;
-                set_buffer(&mut root, "results", &results)?;
-                set_scene(&mut root, &top)?;
-                let offset = root.offset_of("mask")?.expect("mask");
-                root.set_data(offset, &0xFF_u32.to_le_bytes())?;
-                drop(root);
-                pass.dispatch([1, 1, 1])
-            })
-            .expect("the pass records");
+        record_run(encoder, &kernel, [1, 1, 1], |root| {
+            set_trace(root, (&origins, &results), &top, 0xFF)
+        });
     });
     build_top(&queue, &top, &of_second, &build_scratch);
     drop((top, first, second, of_first, of_second));
