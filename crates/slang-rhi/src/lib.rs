@@ -476,8 +476,8 @@ pub use callback::{DebugMessage, DebugMessageSource, DebugMessageType};
 pub use command::{CommandBuffer, CommandEncoder, ComputePass, Queue};
 pub use compile_session::{CompileSession, CompileSessionDesc};
 pub use cooperative_vector::{
-    CooperativeVectorComponentType, CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout,
-    CooperativeVectorProperties,
+    CooperativeVectorComponentType, CooperativeVectorConversionDesc, CooperativeVectorMatrixDesc,
+    CooperativeVectorMatrixLayout, CooperativeVectorProperties,
 };
 pub use device::{Adapter, AdapterType, Device, DeviceInfo, DeviceOptions, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
