@@ -15,11 +15,11 @@
 //! tracing program that OptiX runs as well, with its tests, and the tests of
 //! OptiX share the program. The submodule `stale` holds the tests of command
 //! buffers that a program submits after it has changed a structure that they
-//! read.
+//! read, and the tests of OptiX share some of its checks.
 
 mod pipeline;
 pub(super) mod portable;
-mod stale;
+pub(super) mod stale;
 
 use slang_rhi::{
     AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,

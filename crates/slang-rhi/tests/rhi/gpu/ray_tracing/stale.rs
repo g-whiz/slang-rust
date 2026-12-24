@@ -1,10 +1,14 @@
 //! The tests of command buffers that read an acceleration structure and that
-//! a program submits after another command buffer has changed the structure.
+//! a program submits after another command buffer has changed the structure,
+//! or a bottom-level structure that it names.
+//!
+//! The functions whose names start with `check_` take the way to trace as an
+//! argument, and the tests of OptiX call them as well.
 
 use slang_rhi::{
-    AabbGeometry, AccelerationStructureKind, Buffer, Build, BuildFlags, BuildInputs, BuildMode,
-    CommandBuffer, CommandEncoder, CopyMode, ErrorKind, GeometryFlags, Operation, Queue,
-    TriangleGeometry,
+    AabbGeometry, AccelerationStructure, AccelerationStructureKind, Buffer, Build, BuildFlags,
+    BuildInputs, BuildMode, CommandBuffer, CommandEncoder, CopyMode, Device, ErrorKind,
+    GeometryFlags, InstanceBuffer, Operation, Queue, TriangleGeometry,
 };
 
 use super::{
@@ -27,6 +31,338 @@ fn assert_submit_refused(queue: &Queue, commands: CommandBuffer, reason: &str) {
 
 /// The reason of the refusal of an update or a copy whose source changed.
 const STALE: &str = "built, updated, or copied into after the command was recorded";
+
+/// The reason of the refusal of a bound top-level structure that names a
+/// changed bottom-level structure.
+const STALE_TOP: &str = "a bound top-level acceleration structure is stale";
+
+/// The reason of the refusal of an instance buffer whose handles are old.
+const OLD_HANDLE: &str = "an instance buffer holds the handle";
+
+/// Records a trace of one ray along +z from each of the two origins of the
+/// first buffer against the structure, and writes six values for each ray
+/// into the second, of which the first is 1 for a hit of a triangle.
+pub(crate) type RecordTrace<'a> =
+    &'a dyn Fn(&mut CommandEncoder, (&Buffer, &Buffer), &AccelerationStructure);
+
+/// A command that changes a bottom-level structure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Update,
+    Rebuild,
+    Copy,
+}
+
+/// The flags of every structure of a [`Moving`].
+const FLAGS: BuildFlags = BuildFlags::ALLOW_UPDATE.union(BuildFlags::ALLOW_COMPACTION);
+
+/// By the place of the triangle of a [`Moving`], whether each ray hits it.
+const PLACES: [[bool; 2]; 2] = [[true, false], [false, true]];
+
+/// A bottom-level structure of one triangle that moves between two places,
+/// each of which one ray hits, and a top-level structure of one instance of
+/// it. Both are built with the triangle at the first place.
+struct Moving<'a> {
+    device: &'a Device,
+    queue: Queue,
+    vertices: [Buffer; 2],
+    bottom: AccelerationStructure,
+    bottom_scratch: Buffer,
+    top: AccelerationStructure,
+    top_scratch: Buffer,
+    origins: Buffer,
+    results: Buffer,
+    record_trace: RecordTrace<'a>,
+}
+
+impl<'a> Moving<'a> {
+    /// Builds both structures, and returns them with the instance buffer of
+    /// the top-level structure.
+    fn new(device: &'a Device, record_trace: RecordTrace<'a>) -> (Self, InstanceBuffer) {
+        let queue = device.queue().expect("the device has a queue");
+        let mut moved = TRIANGLE;
+        moved.iter_mut().step_by(3).for_each(|x| *x += 4.0);
+        let vertices = [&TRIANGLE, &moved].map(|corners| input_buffer(device, corners));
+        let (bottom, bottom_scratch) = triangle_at(device, &queue, &vertices[0]);
+        let instances = one_instance(device, &bottom, 1);
+        let inputs = BuildInputs::Instances {
+            buffer: &instances,
+            count: 1,
+        };
+        let kind = AccelerationStructureKind::TopLevel;
+        let (top, _sizes, top_scratch) = submit_build(device, &queue, inputs, kind, FLAGS);
+        queue.wait_on_host().expect("the queue finishes the build");
+        let moving = Self {
+            device,
+            queue,
+            vertices,
+            bottom,
+            bottom_scratch,
+            top,
+            top_scratch,
+            origins: shader_buffer(device, &bytes(&[0.25, 0.25, -1.0, 4.25, 0.25, -1.0])),
+            results: float_buffer(device, &[7.0; 12]),
+            record_trace,
+        };
+        (moving, instances)
+    }
+
+    /// Records a build of the bottom-level structure with the triangle at
+    /// `place`, or its update in place.
+    fn build_bottom(&self, encoder: &mut CommandEncoder, place: usize, update: bool) {
+        let geometry = opaque(&self.vertices[place]);
+        let inputs = BuildInputs::Triangles(&geometry);
+        record_build(encoder, &self.bottom, inputs, &self.bottom_scratch, update);
+    }
+
+    /// Records a build of the top-level structure over `instances`, or its
+    /// update in place.
+    fn build_top(&self, encoder: &mut CommandEncoder, instances: &InstanceBuffer, update: bool) {
+        let inputs = BuildInputs::Instances {
+            buffer: instances,
+            count: 1,
+        };
+        record_build(encoder, &self.top, inputs, &self.top_scratch, update);
+    }
+
+    /// Moves the triangle to the second place with `change` and waits.
+    fn change(&self, change: Change) {
+        if change == Change::Copy {
+            let (source, _scratch) = triangle_at(self.device, &self.queue, &self.vertices[1]);
+            submit(&self.queue, |encoder| {
+                encoder
+                    .copy_acceleration_structure(&self.bottom, &source, CopyMode::Clone)
+                    .expect("the copy records");
+            });
+        } else {
+            submit(&self.queue, |encoder| {
+                self.build_bottom(encoder, 1, change == Change::Update);
+            });
+        }
+    }
+
+    /// Records a trace against `structure`.
+    fn trace(&self, encoder: &mut CommandEncoder, structure: &AccelerationStructure) {
+        (self.record_trace)(encoder, (&self.origins, &self.results), structure);
+    }
+
+    /// Returns the recording of a trace against `structure`.
+    fn trace_of(&self, structure: &AccelerationStructure) -> CommandBuffer {
+        record(&self.queue, |encoder| self.trace(encoder, structure))
+    }
+
+    /// Waits and asserts that the last trace found the triangle at `place`.
+    fn assert_at(&self, place: usize, what: &str) {
+        self.queue
+            .wait_on_host()
+            .expect("the queue finishes the work");
+        let results = read(self.device, &self.results);
+        let hits = [0, 6].map(|first| results[first].to_bits() == 1.0_f32.to_bits());
+        assert_eq!(hits, PLACES[place], "{what}: {results:?}");
+    }
+}
+
+/// Returns the geometry of the one opaque triangle of `vertices`.
+fn opaque(vertices: &Buffer) -> [TriangleGeometry<'_>; 1] {
+    [TriangleGeometry::new(vertices, 3).with_flags(GeometryFlags::OPAQUE)]
+}
+
+/// Builds a structure of the triangle of `vertices` with [`FLAGS`], waits,
+/// and returns it with its scratch buffer.
+fn triangle_at(
+    device: &Device,
+    queue: &Queue,
+    vertices: &Buffer,
+) -> (AccelerationStructure, Buffer) {
+    let geometry = opaque(vertices);
+    let inputs = BuildInputs::Triangles(&geometry);
+    let kind = AccelerationStructureKind::BottomLevel;
+    let (structure, _sizes, scratch) = submit_build(device, queue, inputs, kind, FLAGS);
+    queue.wait_on_host().expect("the queue finishes the build");
+    (structure, scratch)
+}
+
+/// Records a build of `structure` with [`FLAGS`], or its update in place.
+fn record_build(
+    encoder: &mut CommandEncoder,
+    structure: &AccelerationStructure,
+    inputs: BuildInputs<'_>,
+    scratch: &Buffer,
+    update: bool,
+) {
+    let mut build = Build::new(structure, inputs, scratch).with_flags(FLAGS);
+    if update {
+        build = build.with_mode(BuildMode::Update { source: structure });
+    }
+    encoder
+        .build_acceleration_structure(&build)
+        .expect("the build records");
+}
+
+/// Checks that a trace of a top-level structure, and of a copy of it, is
+/// refused after each change of its bottom-level structure, until the
+/// top-level structure is updated or built again.
+pub(crate) fn check_a_changed_bottom_level_structure(
+    device: &Device,
+    record_trace: RecordTrace<'_>,
+) {
+    for change in [Change::Update, Change::Rebuild, Change::Copy] {
+        let (moving, _instances) = Moving::new(device, record_trace);
+        let (queue, top) = (&moving.queue, &moving.top);
+        let copy = device
+            .create_acceleration_structure(top.kind(), top.size(), FLAGS)
+            .expect("slang-rhi creates the structure");
+        let recorded_before = moving.trace_of(top);
+        moving.change(change);
+        assert_submit_refused(queue, recorded_before, STALE_TOP);
+        assert_submit_refused(queue, moving.trace_of(top), STALE_TOP);
+        submit(queue, |encoder| {
+            encoder
+                .copy_acceleration_structure(&copy, top, CopyMode::Clone)
+                .expect("the copy of a stale structure records");
+        });
+        assert_submit_refused(queue, moving.trace_of(&copy), STALE_TOP);
+
+        let instances = one_instance(device, &moving.bottom, 1);
+        submit(queue, |encoder| {
+            moving.build_top(encoder, &instances, change == Change::Update);
+        });
+        queue
+            .submit([moving.trace_of(top)])
+            .expect("the top-level structure is up to date");
+        moving.assert_at(1, &format!("{change:?}"));
+        assert_submit_refused(queue, moving.trace_of(&copy), STALE_TOP);
+    }
+}
+
+/// Checks a build of the top-level structure from an instance buffer that is
+/// older than a change of its bottom-level structure. Such a build is refused
+/// after a build of that structure and a copy into it when the instance
+/// buffer holds `handles`.
+pub(crate) fn check_an_old_instance_buffer(
+    device: &Device,
+    record_trace: RecordTrace<'_>,
+    handles: bool,
+) {
+    for change in [Change::Update, Change::Rebuild, Change::Copy] {
+        let (moving, instances) = Moving::new(device, record_trace);
+        moving.change(change);
+        let build = record(&moving.queue, |encoder| {
+            moving.build_top(encoder, &instances, false);
+        });
+        if handles && change != Change::Update {
+            assert_submit_refused(&moving.queue, build, OLD_HANDLE);
+        } else {
+            moving
+                .queue
+                .submit([build, moving.trace_of(&moving.top)])
+                .expect("the instance buffer is up to date");
+            moving.assert_at(1, &format!("{change:?}"));
+        }
+    }
+}
+
+/// Checks frames that change the bottom-level structure, build the top-level
+/// structure, and trace it, each in a command buffer of its own, in one
+/// submission and in three. The bottom-level structure is updated in place
+/// with `update`, and built again otherwise.
+pub(crate) fn check_frames(device: &Device, record_trace: RecordTrace<'_>, update: bool) {
+    let (moving, instances) = Moving::new(device, record_trace);
+    let queue = &moving.queue;
+    for frame in 0..6 {
+        let place = (frame + 1) % 2;
+        let trace = moving.trace_of(&moving.top);
+        let bottom = record(queue, |encoder| {
+            moving.build_bottom(encoder, place, update);
+        });
+        let top = record(queue, |encoder| {
+            moving.build_top(encoder, &instances, false);
+        });
+        let commands = [bottom, top, trace];
+        if frame < 3 {
+            queue
+                .submit(commands)
+                .expect("the frame is valid in one submission");
+        } else {
+            for commands in commands {
+                queue
+                    .submit([commands])
+                    .expect("the frame is valid in three submissions");
+            }
+        }
+        moving.assert_at(place, &format!("frame {frame}"));
+    }
+}
+
+/// Checks that a trace is valid before a change of the bottom-level
+/// structure in the same submission, in the same command buffer and in
+/// another.
+pub(crate) fn check_a_change_after_the_trace(device: &Device, record_trace: RecordTrace<'_>) {
+    for same_buffer in [true, false] {
+        let (moving, _instances) = Moving::new(device, record_trace);
+        let queue = &moving.queue;
+        let commands = if same_buffer {
+            vec![record(queue, |encoder| {
+                moving.trace(encoder, &moving.top);
+                moving.build_bottom(encoder, 1, false);
+            })]
+        } else {
+            let change = record(queue, |encoder| moving.build_bottom(encoder, 1, false));
+            vec![moving.trace_of(&moving.top), change]
+        };
+        queue
+            .submit(commands)
+            .expect("the trace runs before the change");
+        moving.assert_at(0, &format!("same command buffer: {same_buffer}"));
+        assert_submit_refused(queue, moving.trace_of(&moving.top), STALE_TOP);
+    }
+}
+
+/// Runs `check` with the ray queries of the kernel on the device of the test
+/// `test`, and asserts that slang-rhi reported no error.
+fn with_ray_queries(test: &str, check: impl FnOnce(&Device, RecordTrace<'_>)) {
+    let Some((device, _queue, messages, kernel)) = setup(test) else {
+        return;
+    };
+    check(&device, &|encoder, buffers, top| {
+        record_run(encoder, &kernel, [2, 1, 1], |root| {
+            set_trace(root, buffers, top, 0xFF)
+        });
+    });
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_top_level_structure_is_refused_after_a_change_of_its_bottom_level_structure() {
+    with_ray_queries(
+        "a_top_level_structure_is_refused_after_a_change_of_its_bottom_level_structure",
+        check_a_changed_bottom_level_structure,
+    );
+}
+
+#[test]
+fn an_instance_buffer_older_than_a_change_of_its_bottom_level_structure_builds() {
+    with_ray_queries(
+        "an_instance_buffer_older_than_a_change_of_its_bottom_level_structure_builds",
+        |device, record_trace| check_an_old_instance_buffer(device, record_trace, false),
+    );
+}
+
+#[test]
+fn a_frame_of_a_change_a_build_and_a_trace_runs_in_one_submission_and_in_three() {
+    with_ray_queries(
+        "a_frame_of_a_change_a_build_and_a_trace_runs_in_one_submission_and_in_three",
+        |device, record_trace| check_frames(device, record_trace, false),
+    );
+}
+
+#[test]
+fn a_ray_query_before_a_change_of_a_bottom_level_structure_in_its_submission_is_valid() {
+    with_ray_queries(
+        "a_ray_query_before_a_change_of_a_bottom_level_structure_in_its_submission_is_valid",
+        check_a_change_after_the_trace,
+    );
+}
 
 #[test]
 fn a_clone_copy_recorded_before_a_rebuild_of_its_source_is_refused() {
@@ -267,11 +603,7 @@ fn a_pass_whose_structure_was_rebuilt_over_one_that_its_command_buffer_writes_is
 
     let refused = record_pass();
     build_top(&queue, &top, &of_second, &build_scratch);
-    assert_submit_refused(
-        &queue,
-        refused,
-        "names a bottom-level structure that the same command buffer writes",
-    );
+    assert_submit_refused(&queue, refused, STALE_TOP);
     queue.wait_on_host().expect("the queue has no more work");
     assert_hits(&hit(), &[triangle_hit(1, 0.25, 0.25, 0)]);
     assert_eq!(messages.errors(), []);

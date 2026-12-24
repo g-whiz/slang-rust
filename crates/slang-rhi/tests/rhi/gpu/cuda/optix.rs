@@ -21,6 +21,10 @@ use crate::gpu::ray_tracing::portable::{
     assert_empty_dispatches_trace_nothing, assert_flag_hits, assert_scene_hits, flag_hits,
     pipeline_and_table, scene_hits, set_trace, trace,
 };
+use crate::gpu::ray_tracing::stale::{
+    RecordTrace, check_a_change_after_the_trace, check_a_changed_bottom_level_structure,
+    check_an_old_instance_buffer, check_frames,
+};
 use crate::gpu::ray_tracing::{
     IDENTITY, TRIANGLE, build_top, create, input_buffer, one_instance, submit_build, top_level,
     translation, triangle,
@@ -243,4 +247,51 @@ fn rays_recorded_before_a_rebuild_of_their_structure_trace_the_rebuilt_structure
     let hit = read(&device, &results);
     assert_eq!(hit[..2], [1.0, 5.0], "{hit:?}");
     assert_eq!(messages.errors(), []);
+}
+
+/// Runs `check` with the rays of the portable pipeline on the OptiX device of
+/// the test `test`, and asserts that slang-rhi reported no error.
+fn with_rays(test: &str, check: impl FnOnce(&Device, RecordTrace<'_>)) {
+    let Some((device, messages)) = optix_device(test) else {
+        return;
+    };
+    let (pipeline, table) = pipeline_and_table(&device);
+    check(&device, &|encoder, buffers, top| {
+        record_rays(encoder, (&pipeline, &table, 0), [2, 1, 1], |root| {
+            set_trace(root, buffers, top, (0xFF, 0))
+        });
+    });
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_top_level_structure_is_refused_after_a_change_of_its_bottom_level_structure_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::a_top_level_structure_is_refused_after_a_change_of_its_bottom_level_structure_on_optix",
+        check_a_changed_bottom_level_structure,
+    );
+}
+
+#[test]
+fn an_instance_buffer_older_than_a_build_or_a_copy_of_its_structure_is_refused_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::an_instance_buffer_older_than_a_build_or_a_copy_of_its_structure_is_refused_on_optix",
+        |device, record_trace| check_an_old_instance_buffer(device, record_trace, true),
+    );
+}
+
+#[test]
+fn a_frame_of_an_update_a_build_and_a_trace_runs_in_one_submission_and_in_three_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::a_frame_of_an_update_a_build_and_a_trace_runs_in_one_submission_and_in_three_on_optix",
+        |device, record_trace| check_frames(device, record_trace, true),
+    );
+}
+
+#[test]
+fn rays_before_a_change_of_a_bottom_level_structure_in_their_submission_are_valid_on_optix() {
+    with_rays(
+        "gpu::cuda::optix::rays_before_a_change_of_a_bottom_level_structure_in_their_submission_are_valid_on_optix",
+        check_a_change_after_the_trace,
+    );
 }
