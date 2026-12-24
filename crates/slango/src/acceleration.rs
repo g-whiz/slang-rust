@@ -562,6 +562,19 @@ impl ReadUpdates {
         Self(Rc::new(RefCell::new(self.0.borrow().clone())))
     }
 
+    /// Returns the first position at which `updates` belong to another
+    /// [`Blas`] than the recorded ones.
+    pub(crate) fn first_other<'a>(
+        &self,
+        updates: impl IntoIterator<Item = &'a Updates>,
+    ) -> Option<usize> {
+        self.0
+            .borrow()
+            .iter()
+            .zip(updates)
+            .position(|((read, _), updates)| !Rc::ptr_eq(&read.0, &updates.0))
+    }
+
     /// Returns whether a [`Blas`] had an update after its number was read.
     pub(crate) fn is_stale(&self) -> bool {
         self.0
@@ -752,6 +765,12 @@ impl Tlas {
     /// Refits the structure in place to `instances`, as many as its build
     /// had, such as with moved transforms or other bottom-level structures.
     ///
+    /// On a device of the type `DeviceType::Cuda`, each instance names the
+    /// same [`Blas`], or a clone of it, as the instance at its position in the
+    /// last build or update, because OptiX cannot change it in an update. A
+    /// copy that [`Blas::compact`] returns is another [`Blas`]. Build the
+    /// structure again with [`Device::build_tlas`] to name another one there.
+    ///
     /// The structure then keeps clones of the [`Blas`] values of
     /// `instances` in place of those of its build. An update runs after
     /// every earlier dispatch of the device, which the one queue of the
@@ -787,8 +806,10 @@ impl Tlas {
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// instances break a rule of [`Device::build_tlas`], when the options of
     /// the build did not allow an update, or when the number of instances
-    /// differs from that of the build. Returns the errors of
-    /// [`Device::build_tlas`] for the device and the backend.
+    /// differs from that of the build. Returns an [`Error`] of kind
+    /// [`ErrorKind::Unsupported`] on a device of the type `DeviceType::Cuda`
+    /// when an instance names another [`Blas`] than before. Returns the errors
+    /// of [`Device::build_tlas`] for the device and the backend.
     pub fn update(&self, instances: &[Instance<'_>]) -> Result<()> {
         let checked = check_instances(&self.device, instances, UPDATE)?;
         if !self.options.allow_update {
@@ -807,7 +828,9 @@ impl Tlas {
                 ),
             ));
         }
-        self.inner.update_tlas(self.device.backend(), &checked)?;
+        let other = self.updates.first_other(updates_of(instances));
+        self.inner
+            .update_tlas(self.device.backend(), &checked, other)?;
         let bottom_levels = instances
             .iter()
             .map(|instance| instance.blas.clone())

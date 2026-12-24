@@ -557,3 +557,15 @@ fn a_compacted_copy_reads_the_updates_on_its_own_and_a_clone_with_its_original()
     assert!(!clone.is_stale());
     assert!(copy.is_stale());
 }
+
+#[test]
+fn the_first_position_with_another_blas_is_found_by_identity_and_not_by_count() {
+    let (first, second) = (Updates::default(), Updates::default());
+    let read = ReadUpdates::default();
+    read.read([&first, &second]);
+    assert_eq!(read.first_other([&first.clone(), &second]), None);
+    assert_eq!(read.first_other([&first, &first]), Some(1));
+    assert_eq!(read.first_other([&second, &first]), Some(0));
+    second.add();
+    assert_eq!(read.first_other([&first, &second]), None);
+}

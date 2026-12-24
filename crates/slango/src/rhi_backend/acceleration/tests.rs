@@ -1,7 +1,8 @@
-use slang_rhi::{BuildFlags, GeometryFlags};
+use slang_rhi::{BuildFlags, DeviceType, GeometryFlags};
 
-use super::{build_flags, geometry_flags, instance_flags};
+use super::{build_flags, check_references, geometry_flags, instance_flags};
 use crate::acceleration::{BuildOptions, BuildPreference, InstanceFlags};
+use crate::error::ErrorKind;
 
 fn options(
     allow_update: bool,
@@ -73,4 +74,20 @@ fn each_flag_of_an_instance_maps_to_the_flag_of_slang_rhi_of_its_name() {
         instance_flags(InstanceFlags::all()),
         slang_rhi::InstanceFlags::all()
     );
+}
+
+#[test]
+fn only_a_cuda_device_refuses_an_update_with_another_bottom_level_structure() {
+    let error = check_references(DeviceType::Cuda, Some(2)).expect_err("OptiX cannot change it");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(
+        error
+            .to_string()
+            .contains("the instance 2 names another bottom-level acceleration structure"),
+        "{error}"
+    );
+    check_references(DeviceType::Cuda, None).expect("the same structures");
+    for device_type in [DeviceType::Vulkan, DeviceType::D3d12] {
+        check_references(device_type, Some(2)).expect("an update may change the structure");
+    }
 }

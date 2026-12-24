@@ -113,6 +113,19 @@ fn an_update_and_a_compaction_of_a_blas_on_optix_move_and_keep_its_hits() {
         .expect("the top-level structure updates");
     assert_results(&hits(&tlas), &[PLAIN_MISS, TRIANGLE_HIT]);
     let compact = blas.compact().expect("the bottom-level structure compacts");
+    let error = tlas
+        .update(&[Instance::new(&compact).with_id(3)])
+        .expect_err("the compacted copy is another structure");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(
+        error
+            .to_string()
+            .contains("the instance 0 names another bottom-level acceleration structure"),
+        "{error}"
+    );
+    assert_results(&hits(&tlas), &[PLAIN_MISS, TRIANGLE_HIT]);
+    tlas.update(&[Instance::new(&blas.clone()).with_id(3)])
+        .expect("a clone is the same structure");
     let compacted = build(&compact, &TlasOptions::default());
     drop((tlas, blas));
     assert_results(&hits(&compacted), &[PLAIN_MISS, TRIANGLE_HIT]);

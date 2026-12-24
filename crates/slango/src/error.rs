@@ -228,7 +228,9 @@ pub enum ErrorKind {
     /// `rhi`. With the feature `rhi`, such a call returns it on a device that
     /// lacks the part of ray tracing that the call needs, which
     /// [`Device::ray_tracing_support`](crate::Device::ray_tracing_support)
-    /// reports beforehand.
+    /// reports beforehand. On a device of the type `DeviceType::Cuda`,
+    /// [`Tlas::update`](crate::Tlas::update) returns it when an instance names
+    /// another [`Blas`](crate::Blas) than before.
     ///
     /// With the feature `wgpu`,
     /// [`Module::function`](crate::Module::function) returns this kind for a

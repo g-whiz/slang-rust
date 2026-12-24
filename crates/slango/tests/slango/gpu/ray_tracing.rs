@@ -752,4 +752,8 @@ fn a_dispatch_refuses_a_tlas_after_an_update_of_its_blas_until_the_tlas_updates(
     call.tlas("scene", &compacted);
     let message = refused(call.dispatch([1, 1, 1]), ErrorKind::InvalidArgument);
     assert!(message.contains(stale), "{message}");
+
+    tlas.update(&[Instance::new(&compacted_blas)])
+        .expect("an update may name another bottom-level structure");
+    assert_eq!(query.trace(&tlas, &rays, 0xFF), [hit(1.0, 0, 0, 0), MISS]);
 }
