@@ -1,7 +1,7 @@
 use super::{
     Aabb, Aabbs, BUILD_BLAS, BlasGeometry, Geometries, GeometryShape, IDENTITY, InstanceFlags,
-    RayTracingSupport, Triangles, UPDATE, check_geometries, check_instance, count,
-    shape_difference,
+    RayTracingSupport, ReadUpdates, Triangles, UPDATE, Updates, check_geometries, check_instance,
+    count, shape_difference,
 };
 use crate::error::ErrorKind;
 
@@ -525,4 +525,35 @@ fn the_value_types_of_ray_tracing_are_send_and_sync() {
     assert_send_sync::<super::TlasOptions>();
     assert_send_sync::<super::BuildPreference>();
     assert_send_sync::<InstanceFlags>();
+}
+
+#[test]
+fn a_structure_is_stale_after_an_update_of_any_blas_until_it_reads_them_again() {
+    let (first, second) = (Updates::default(), Updates::default());
+    let read = ReadUpdates::default();
+    assert!(!read.is_stale());
+    first.add();
+    read.read([&first, &second, &second]);
+    assert!(!read.is_stale());
+    second.clone().add();
+    assert!(read.is_stale());
+    read.read([&first]);
+    assert!(!read.is_stale());
+    second.add();
+    assert!(!read.is_stale());
+}
+
+#[test]
+fn a_compacted_copy_reads_the_updates_on_its_own_and_a_clone_with_its_original() {
+    let blas = Updates::default();
+    let read = ReadUpdates::default();
+    read.read([&blas]);
+    let (clone, copy) = (read.clone(), read.copied());
+    assert!(!copy.is_stale());
+    blas.add();
+    assert!(clone.is_stale() && copy.is_stale());
+    assert!(read.copied().is_stale());
+    read.read([&blas]);
+    assert!(!clone.is_stale());
+    assert!(copy.is_stale());
 }

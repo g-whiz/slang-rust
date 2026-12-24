@@ -698,3 +698,58 @@ void rayGen() { values[DispatchRaysIndex().x] = 1.0; }
         "cannot create a ray tracing pipeline: ray tracing needs the feature `rhi` of slango, and this build has the feature `wgpu`"
     );
 }
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_dispatch_refuses_a_tlas_after_an_update_of_its_blas_until_the_tlas_updates() {
+    let Some(query) =
+        Query::new("a_dispatch_refuses_a_tlas_after_an_update_of_its_blas_until_the_tlas_updates")
+    else {
+        return;
+    };
+    let device = &query.device;
+    let here = triangle(0.0, 1.0);
+    let there = triangle(2.0, 1.0);
+    let updatable = BlasOptions::default()
+        .with_allow_update(true)
+        .with_allow_compaction(true);
+    let blas = query.blas(&[BlasGeometry::triangles(&here)], &updatable);
+    let options = TlasOptions::default()
+        .with_allow_update(true)
+        .with_allow_compaction(true);
+    let tlas = query.tlas(&[Instance::new(&blas)], &options);
+    let compacted_blas = blas.compact().expect("the bottom-level structure compacts");
+    let over_compacted = query.alone(&compacted_blas);
+    let compacted = tlas.compact().expect("the top-level structure compacts");
+
+    let origins = Buffer::from_slice(device, &[[2.25, 0.25, 0.0, 1.0_f32]]).expect("the origins");
+    let distances = Buffer::<f32>::zeroed(device, 1).expect("the distances");
+    let ids = Buffer::<[u32; 4]>::zeroed(device, 1).expect("the ids");
+    let mut call = query.kernel.call();
+    call.tlas("scene", &tlas)
+        .bind("origins", &origins)
+        .bind("distances", &distances)
+        .bind("ids", &ids)
+        .set("mask", 0xFF_u32);
+    call.dispatch([1, 1, 1]).expect("the structure is current");
+    blas.clone()
+        .update(&[BlasGeometry::triangles(&there)])
+        .expect("the bottom-level structure updates");
+    let stale =
+        "the acceleration structure bound to the parameter `scene` of the kernel `query` is stale";
+    let message = refused(call.dispatch([1, 1, 1]), ErrorKind::InvalidArgument);
+    assert!(message.contains(stale), "{message}");
+
+    tlas.update(&[Instance::new(&blas)])
+        .expect("the top-level structure updates");
+    call.dispatch([1, 1, 1]).expect("the structure is current");
+    let rays = [[0.25, 0.25], [2.25, 0.25]];
+    assert_eq!(query.trace(&tlas, &rays, 0xFF), [MISS, hit(1.0, 0, 0, 0)]);
+    assert_eq!(
+        query.trace(&over_compacted, &rays, 0xFF),
+        [hit(1.0, 0, 0, 0), MISS]
+    );
+    call.tlas("scene", &compacted);
+    let message = refused(call.dispatch([1, 1, 1]), ErrorKind::InvalidArgument);
+    assert!(message.contains(stale), "{message}");
+}

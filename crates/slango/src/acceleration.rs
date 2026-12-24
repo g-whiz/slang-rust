@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -524,18 +524,67 @@ pub struct Blas {
     /// structure whose options allow an update holds.
     shape: Option<Rc<[GeometryShape]>>,
     options: BuildOptions,
+    updates: Updates,
     thread_bound: PhantomData<*const ()>,
+}
+
+/// The number of updates of a [`Blas`], which its clones share.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Updates(Rc<Cell<u64>>);
+
+impl Updates {
+    /// Counts one more update.
+    pub(crate) fn add(&self) {
+        self.0.set(self.0.get().wrapping_add(1));
+    }
+}
+
+/// The number of updates of each [`Blas`] that the instances of a [`Tlas`]
+/// name, as the last build or update of the [`Tlas`] read them, which the
+/// clones of the [`Tlas`] share.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReadUpdates(Rc<RefCell<Vec<(Updates, u64)>>>);
+
+impl ReadUpdates {
+    /// Records the current number of each of `updates`, in place of the
+    /// earlier ones.
+    pub(crate) fn read<'a>(&self, updates: impl IntoIterator<Item = &'a Updates>) {
+        let read = updates
+            .into_iter()
+            .map(|updates| (updates.clone(), updates.0.get()))
+            .collect();
+        *self.0.borrow_mut() = read;
+    }
+
+    /// Returns a copy with the same numbers, which a later
+    /// [`ReadUpdates::read`] of `self` leaves as it is.
+    pub(crate) fn copied(&self) -> Self {
+        Self(Rc::new(RefCell::new(self.0.borrow().clone())))
+    }
+
+    /// Returns whether a [`Blas`] had an update after its number was read.
+    pub(crate) fn is_stale(&self) -> bool {
+        self.0
+            .borrow()
+            .iter()
+            .any(|(updates, read)| updates.0.get() != *read)
+    }
 }
 
 impl Blas {
     /// Refits the structure in place to the moved data of `geometries`,
     /// which have the shape of the build of the structure.
     ///
-    /// An update keeps the structure, so every [`Tlas`] whose instances name
-    /// it traces the moved geometry, after its own update or build. It runs
-    /// after every earlier dispatch of the device, which the one queue of the
-    /// device orders. An update is faster than a build, and a structure that
-    /// moves far traces faster when it is built again.
+    /// Every [`Tlas`] whose instances name the structure is stale after the
+    /// update, because it holds the bounds of the earlier geometry, and so is
+    /// a copy that [`Tlas::compact`] made of it. A dispatch with a stale
+    /// [`Tlas`] fails, so call [`Tlas::update`] or build the [`Tlas`] again
+    /// first. A copy that [`Blas::compact`] made of the structure stays as it
+    /// is.
+    ///
+    /// The update runs after every earlier dispatch of the device, which the
+    /// one queue of the device orders. An update is faster than a build, and a
+    /// structure that moves far traces faster when it is built again.
     ///
     /// # Examples
     ///
@@ -580,7 +629,9 @@ impl Blas {
         if let Some(difference) = shape_difference(shape, &checked) {
             return Err(invalid(UPDATE, difference));
         }
-        self.inner.update_blas(self.device.backend(), &checked)
+        self.inner.update_blas(self.device.backend(), &checked)?;
+        self.updates.add();
+        Ok(())
     }
 
     /// Returns a compacted copy of the structure, which takes less memory
@@ -630,6 +681,7 @@ impl Blas {
             inner,
             shape: self.shape.clone(),
             options: self.options,
+            updates: Updates::default(),
             thread_bound: PhantomData,
         })
     }
@@ -651,6 +703,13 @@ impl fmt::Debug for Blas {
 /// every [`Blas`] that its instances name, so a bottom-level structure lives
 /// while a top-level structure that names it does, and a program may drop
 /// its own handles of them.
+///
+/// The structure holds the bounds that its [`Blas`] values had at its last
+/// build or update, so it is stale after a later [`Blas::update`] of one of
+/// them. A dispatch with a stale structure fails with an error of kind
+/// [`ErrorKind::InvalidArgument`] until [`Tlas::update`] refits it, and a
+/// structure that was built without [`TlasOptions::with_allow_update`] has
+/// to be built again.
 ///
 /// Cloning a structure is cheap and returns another handle to the same
 /// structure, which an update of either refits. A structure keeps its
@@ -685,6 +744,7 @@ pub struct Tlas {
     /// The bottom-level structures that the instances of the last build or
     /// update name, which the clones of the structure share.
     bottom_levels: Rc<RefCell<Vec<Blas>>>,
+    updates: ReadUpdates,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -753,6 +813,7 @@ impl Tlas {
             .map(|instance| instance.blas.clone())
             .collect();
         *self.bottom_levels.borrow_mut() = bottom_levels;
+        self.updates.read(updates_of(instances));
         Ok(())
     }
 
@@ -760,9 +821,10 @@ impl Tlas {
     /// on the device and which rays trace as they trace the structure.
     ///
     /// The copy has the options of the structure and clones of the same
-    /// [`Blas`] values, and the structure stays as it is. The call waits
-    /// until the device has finished every earlier submission, to read the
-    /// compacted size of the last build or update.
+    /// [`Blas`] values, and the structure stays as it is. A copy of a stale
+    /// structure is stale, and a later update of the structure leaves the copy
+    /// as it is. The call waits until the device has finished every earlier
+    /// submission, to read the compacted size of the last build or update.
     ///
     /// # Examples
     ///
@@ -790,8 +852,15 @@ impl Tlas {
             count: self.count,
             options: self.options,
             bottom_levels: Rc::new(RefCell::new(bottom_levels)),
+            updates: self.updates.copied(),
             thread_bound: PhantomData,
         })
+    }
+
+    /// Returns the updates of the [`Blas`] values that the structure has
+    /// read.
+    pub(crate) fn updates(&self) -> &ReadUpdates {
+        &self.updates
     }
 
     /// Returns whether the structure was built on `device` or a clone of it.
@@ -870,6 +939,7 @@ impl Device {
             inner,
             shape: options.options.allow_update.then(|| checked.shape().into()),
             options: options.options,
+            updates: Updates::default(),
             thread_bound: PhantomData,
         })
     }
@@ -963,15 +1033,23 @@ impl Device {
             .iter()
             .map(|instance| instance.blas.clone())
             .collect();
+        let updates = ReadUpdates::default();
+        updates.read(updates_of(instances));
         Ok(Tlas {
             device: self.clone(),
             inner,
             count: instances.len(),
             options: options.options,
             bottom_levels: Rc::new(RefCell::new(bottom_levels)),
+            updates,
             thread_bound: PhantomData,
         })
     }
+}
+
+/// Returns the updates of the [`Blas`] of each of `instances`.
+fn updates_of<'a>(instances: &'a [Instance<'a>]) -> impl Iterator<Item = &'a Updates> {
+    instances.iter().map(|instance| &instance.blas.updates)
 }
 
 /// The checked geometries of one build or update, all of one kind, which

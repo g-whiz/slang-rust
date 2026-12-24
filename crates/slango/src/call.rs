@@ -3,7 +3,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::mem;
 
-use crate::acceleration::Tlas;
+use crate::acceleration::{ReadUpdates, Tlas};
 use crate::backend;
 use crate::buffer::Buffer;
 use crate::cooperative::{CooperativeLayout, CooperativeMatrix};
@@ -130,6 +130,7 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
             }),
             Self::Tlas(bound) => Argument::Tlas(BoundTlas {
                 handle: (),
+                updates: bound.updates.clone(),
                 on_device: bound.on_device,
             }),
             Self::Address(bound) => Argument::Address(bound.facts()),
@@ -215,11 +216,14 @@ pub(crate) struct BoundSampler<S> {
 /// order in which the setters gave them.
 pub(crate) type Arguments<'p, B, V, S, A, M> = [(&'p str, Argument<B, V, S, A, M>)];
 
-/// A top-level acceleration structure bound to a parameter, with the fact
+/// A top-level acceleration structure bound to a parameter, with the facts
 /// that the checks of a call need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoundTlas<A> {
     pub(crate) handle: A,
+    /// The updates of its bottom-level structures that the structure has
+    /// read, which show at the dispatch whether it is stale.
+    pub(crate) updates: ReadUpdates,
     pub(crate) on_device: bool,
 }
 
@@ -510,8 +514,10 @@ impl<'a> Call<'a> {
     /// the ray queries of the kernel.
     ///
     /// The dispatch checks that the structure belongs to the device of the
-    /// kernel. The structure stays alive while the work that reads it runs,
-    /// even when the program drops every handle to it after the dispatch.
+    /// kernel, and that no [`Blas`](crate::Blas) that its instances name was
+    /// updated since the last build or update of the structure. The structure
+    /// stays alive while the work that reads it runs, even when the program
+    /// drops every handle to it after the dispatch.
     ///
     /// # Examples
     ///
@@ -665,7 +671,9 @@ impl<'a> Call<'a> {
     ///   kind is given for a parameter of another, such as a value for a
     ///   buffer parameter or a sampler for a texture, a buffer, texture,
     ///   sampler, acceleration structure, or cooperative matrix belongs to
-    ///   another device, a cooperative matrix without the layout
+    ///   another device, a [`Blas`](crate::Blas) that an acceleration
+    ///   structure names was updated after the last build or update of that
+    ///   structure, a cooperative matrix without the layout
     ///   [`CooperativeLayout::Training`] is bound for accumulation, a
     ///   buffer is empty, has elements of another size than the parameter,
     ///   or has elements of another scalar type or number of components than
@@ -827,6 +835,7 @@ pub(crate) fn texture_argument<'a>(texture: &'a Texture, device: &Device) -> Cal
 pub(crate) fn tlas_argument<'a>(tlas: &'a Tlas, device: &Device) -> CallArgument<'a> {
     Argument::Tlas(BoundTlas {
         handle: tlas.backend(),
+        updates: tlas.updates().clone(),
         on_device: tlas.is_on(device),
     })
 }
@@ -1087,13 +1096,13 @@ fn zeroed_blocks<P: AsRef<Binding>>(bindings: &[P]) -> Vec<Vec<u8>> {
 ///
 /// It fails with [`ErrorKind::InvalidArgument`] on the first argument whose
 /// path names no parameter, whose kind differs from that of its parameter,
-/// whose value does not match, whose buffer, texture, sampler,
-/// acceleration structure, or cooperative matrix belongs to another device,
-/// whose cooperative matrix does not have the layout that the access of its
-/// parameter needs, whose buffer is empty, has another stride, or has
-/// elements of another scalar or vector type, or whose texture cannot be
-/// sampled. An argument for a parameter that is not used gets the same
-/// checks.
+/// whose value does not match, whose buffer, texture, sampler, acceleration
+/// structure, or cooperative matrix belongs to another device, whose
+/// acceleration structure is stale, whose cooperative matrix does not have the
+/// layout that the access of its parameter needs, whose buffer is empty, has
+/// another stride, or has elements of another scalar or vector type, or whose
+/// texture cannot be sampled. An argument for a parameter that is not used
+/// gets the same checks.
 pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A, M>(
     parameters: Parameters<'_, P>,
     arguments: &Arguments<'p, B, V, S, A, M>,
@@ -1147,6 +1156,7 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A, M>(
                     ));
                 };
                 check_on_device(subject, path, "acceleration structure", bound.on_device)?;
+                check_not_stale(subject, path, &bound.updates)?;
                 binding
             }
             Target::CooperativeMatrix(binding, access) => {
@@ -1568,6 +1578,15 @@ fn check_on_device(subject: Subject<'_>, path: &str, what: &str, on_device: bool
     }
     Err(subject.invalid(format!(
         "the {what} bound to the parameter `{path}` of {subject} belongs to another device"
+    )))
+}
+
+fn check_not_stale(subject: Subject<'_>, path: &str, updates: &ReadUpdates) -> Result<()> {
+    if !updates.is_stale() {
+        return Ok(());
+    }
+    Err(subject.invalid(format!(
+        "the acceleration structure bound to the parameter `{path}` of {subject} is stale, because a bottom-level structure that its instances name was updated after its last build or update, so update it with `Tlas::update` or build it again before the dispatch"
     )))
 }
 

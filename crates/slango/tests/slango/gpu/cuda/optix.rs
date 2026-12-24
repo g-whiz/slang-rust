@@ -3,7 +3,8 @@
 //! trace the scene of the tests of ray tracing pipelines with its program.
 
 use slango::{
-    Blas, BlasGeometry, BlasOptions, Buffer, Instance, RayTracingPipeline, Tlas, TlasOptions,
+    Blas, BlasGeometry, BlasOptions, Buffer, ErrorKind, Instance, RayTracingPipeline, Tlas,
+    TlasOptions,
 };
 
 use crate::common::optix_device;
@@ -96,6 +97,18 @@ fn an_update_and_a_compaction_of_a_blas_on_optix_move_and_keep_its_hits() {
     assert_results(&hits(&tlas), &[TRIANGLE_HIT, ADD_FIVE_MISS]);
     blas.update(&[BlasGeometry::triangles(&triangle(2.0, 1.0))])
         .expect("the bottom-level structure updates");
+    let origins = Buffer::from_slice(&scene.device, &RAYS[..2]).expect("the origins");
+    let results = Buffer::<[f32; 4]>::zeroed(&scene.device, 2).expect("the results");
+    let error = pipeline
+        .trace("rayGen")
+        .tlas("scene", &tlas)
+        .bind("origins", &origins)
+        .bind("results", &results)
+        .set("callable", 0_u32)
+        .dispatch([2, 1, 1])
+        .expect_err("the top-level structure is stale");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert!(error.to_string().contains("is stale"), "{error}");
     tlas.update(&[Instance::new(&blas).with_id(3)])
         .expect("the top-level structure updates");
     assert_results(&hits(&tlas), &[PLAIN_MISS, TRIANGLE_HIT]);

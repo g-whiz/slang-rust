@@ -697,9 +697,10 @@ impl<'a> Trace<'a> {
     /// which `TraceRay` traces against.
     ///
     /// The dispatch checks that the structure belongs to the device of the
-    /// pipeline. The structure stays alive while the work that reads it
-    /// runs, even when the program drops every handle to it after the
-    /// dispatch.
+    /// pipeline, and that no [`Blas`](crate::Blas) that its instances name was
+    /// updated since the last build or update of the structure. The structure
+    /// stays alive while the work that reads it runs, even when the program
+    /// drops every handle to it after the dispatch.
     ///
     /// # Examples
     ///
