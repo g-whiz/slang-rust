@@ -600,13 +600,17 @@ impl Blas {
     ///
     /// # Examples
     ///
-    /// This example builds a structure of one triangle that may be updated,
-    /// and refits it after its triangle moved by 1 along the x axis. It needs
-    /// a GPU driver with ray tracing at run time, so it is compiled but not
-    /// run:
+    /// This example builds a structure of one triangle and a [`Tlas`] of one
+    /// instance of it, both of which may be updated. It refits the structure
+    /// after its triangle moved by 1 along the x axis, and then the [`Tlas`],
+    /// which is stale until then. It needs a GPU driver with ray tracing at
+    /// run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slango::{BlasGeometry, BlasOptions, BuildPreference, Device, DeviceOptions};
+    /// use slango::{
+    ///     BlasGeometry, BlasOptions, BuildPreference, Device, DeviceOptions, Instance,
+    ///     TlasOptions,
+    /// };
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let options = BlasOptions::default()
@@ -615,8 +619,12 @@ impl Blas {
     ///     .with_preference(BuildPreference::FastBuild);
     /// let triangle = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
     /// let blas = device.build_blas(&[BlasGeometry::triangles(&triangle)], &options)?;
+    /// let options = TlasOptions::default().with_allow_update(true);
+    /// let tlas = device.build_tlas(&[Instance::new(&blas)], &options)?;
+    ///
     /// let moved = [[1.0, 0.0, 1.0], [2.0, 0.0, 1.0], [1.0, 1.0, 1.0]];
     /// blas.update(&[BlasGeometry::triangles(&moved)])?;
+    /// tlas.update(&[Instance::new(&blas)])?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
