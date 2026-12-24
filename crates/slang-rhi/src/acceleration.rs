@@ -161,6 +161,11 @@ bitflags::bitflags! {
 pub enum CopyMode {
     /// The copy holds the same contents in a structure at least as large as
     /// the source.
+    ///
+    /// On CUDA, slang-rhi makes this copy with the call of OptiX that
+    /// compacts, so build the source with [`BuildFlags::ALLOW_COMPACTION`]
+    /// there. Without the flag, every ray misses the copy, and the crate does
+    /// not refuse it.
     Clone,
     /// The copy holds the contents of the source in the compacted size that a
     /// [`CompactedSizeQuery`] reported for it.
@@ -1053,6 +1058,9 @@ pub enum BuildMode<'a> {
     /// build had [`BuildFlags::ALLOW_UPDATE`], with inputs of the same shape
     /// and the same flags, into the destination, which is `source` or a
     /// structure of the same kind.
+    ///
+    /// On CUDA, slang-rhi ignores a source other than the destination and
+    /// updates what the destination holds, so update in place there.
     Update {
         /// The structure whose contents the build updates.
         source: &'a AccelerationStructure,
@@ -1082,10 +1090,11 @@ impl<'a> Build<'a> {
     ///
     /// The scratch buffer is in [`MemoryType::DeviceLocal`] memory, has the
     /// use [`BufferUsage::UNORDERED_ACCESS`], is at least as large as the
-    /// scratch size of the mode that
-    /// [`Device::acceleration_structure_sizes`] reports, and is not a buffer
-    /// that `inputs` name, because the build overwrites it while it reads its
-    /// inputs.
+    /// scratch size of the mode that [`Device::acceleration_structure_sizes`]
+    /// reports, and is not a buffer that `inputs` name, because the build
+    /// overwrites it while it reads its inputs. On Vulkan, it serves no other
+    /// build until the device has finished this one, as
+    /// [`CommandEncoder::build_acceleration_structure`] states.
     ///
     /// # Examples
     ///
@@ -2790,9 +2799,18 @@ impl CommandEncoder {
     /// replace those of an earlier build, so the instance buffer and every
     /// handle of those structures may be dropped afterwards.
     ///
-    /// On Vulkan, slang-rhi orders no two builds of one command buffer that
-    /// share a scratch buffer, so give each build of an encoder its own
-    /// scratch buffer. The crate does not refuse a shared one.
+    /// On Vulkan, slang-rhi leaves out three orders between commands, and the
+    /// crate refuses none of these uses:
+    ///
+    /// - It orders no two builds that share a scratch buffer, in one command
+    ///   buffer or across submissions. Use a scratch buffer for a second
+    ///   build only once the device has finished the first, such as after
+    ///   [`Queue::wait_on_host`](crate::Queue::wait_on_host).
+    /// - It orders no read after an update in place, neither a trace nor the
+    ///   build of a top-level structure that names the updated one. Record
+    ///   [`CommandEncoder::global_barrier`] after the update.
+    /// - It orders no two builds of one command buffer into one destination,
+    ///   so record them into two command buffers.
     ///
     /// # Examples
     ///

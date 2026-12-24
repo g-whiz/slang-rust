@@ -290,10 +290,11 @@
 //! - A build of an acceleration structure does not read its indices, so an
 //!   index past the vertex count of its geometry reaches the device, which is
 //!   not valid use of the graphics API.
-//! - On Vulkan, slang-rhi orders no two builds of acceleration structures in
-//!   one command buffer that share a scratch buffer, so give each build of a
-//!   command encoder its own scratch buffer. The crate does not refuse a
-//!   shared one.
+//! - On Vulkan, slang-rhi orders no two builds of acceleration structures
+//!   that share a scratch buffer, no read after an update in place, and no two
+//!   builds of one command buffer into one structure.
+//!   [`CommandEncoder::build_acceleration_structure`] states what a program
+//!   does instead. The crate does not refuse these uses.
 //! - On Vulkan, slang-rhi orders no two uploads into one buffer that follow
 //!   each other in one command buffer, so give such uploads ranges that do
 //!   not overlap. The crate does not refuse an overlap.
@@ -406,6 +407,12 @@
 //!   of the device has run every command buffer that it received. A later
 //!   build of the structure, or a copy into it, may change the handle, so
 //!   create the [`InstanceBuffer`] again after it.
+//! - An update of a top-level structure may not change the handles of its
+//!   instances, which the crate does not check. After a build of a
+//!   bottom-level structure or a copy into it, and to name other structures,
+//!   build the top-level structure with [`BuildMode::Build`].
+//! - An update works only in place, and a copy with [`CopyMode::Clone`] needs
+//!   a source that was built with [`BuildFlags::ALLOW_COMPACTION`].
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the
 //!   payload size of its [`RayTracingPipelineDesc`], with the kind
 //!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload
