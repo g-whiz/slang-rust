@@ -610,7 +610,7 @@ fn a_compacted_copy_is_at_most_the_size_of_its_build_and_a_ray_query_hits_it() {
             .build_acceleration_structure(
                 &Build::new(&bottom, inputs, &build_scratch)
                     .with_flags(flags)
-                    .with_compacted_size_query(&query),
+                    .with_compacted_size_query(&query.clone()),
             )
             .expect("the build records");
     });
