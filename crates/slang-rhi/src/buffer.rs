@@ -1,9 +1,9 @@
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
-use slang_rhi_sys::{IBuffer, IDevice};
+use slang_rhi_sys::{Capability, IBuffer, IDevice};
 
-use crate::device::Device;
+use crate::device::{Device, DeviceType, has_capability};
 use crate::error::{self, Error, Operation, Result, check_device};
 use crate::guard;
 use crate::owned::Owned;
@@ -13,8 +13,9 @@ bitflags::bitflags! {
     ///
     /// slang-rhi creates the buffer with the access that these uses need, and
     /// the crate checks each use of a buffer against them. A buffer needs at
-    /// least one use. A buffer that a kernel writes needs
-    /// [`BufferUsage::UNORDERED_ACCESS`], a buffer that a kernel only reads
+    /// least one use. A buffer that a kernel writes, or whose address
+    /// [`ShaderObject::set_buffer_address`](crate::ShaderObject::set_buffer_address)
+    /// gives a shader, needs [`BufferUsage::UNORDERED_ACCESS`], a buffer that a kernel only reads
     /// needs [`BufferUsage::SHADER_RESOURCE`] or
     /// [`BufferUsage::UNORDERED_ACCESS`], and a buffer that
     /// [`Device::read_buffer`] reads needs [`BufferUsage::COPY_SOURCE`], a
@@ -251,18 +252,6 @@ fn check_initial_memory(memory: MemoryType) -> Result<()> {
     }
 }
 
-/// Checks that a buffer with the uses `usage` can be read back.
-fn check_readable(usage: BufferUsage) -> Result<()> {
-    if usage.contains(BufferUsage::COPY_SOURCE) {
-        Ok(())
-    } else {
-        Err(Error::invalid(
-            Operation::ReadBuffer,
-            "the buffer does not have the use COPY_SOURCE",
-        ))
-    }
-}
-
 /// Checks that initial data of `len` bytes fills a buffer of `size` bytes.
 fn check_initial(len: usize, size: u64) -> Result<()> {
     if u64::try_from(len).ok() == Some(size) {
@@ -369,6 +358,29 @@ impl Buffer {
         self.raw.clone()
     }
 
+    /// Returns the address of the buffer on its device for `operation`, which
+    /// is 0 when slang-rhi has none for it, or an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the
+    /// device offers none.
+    pub(crate) fn device_address(&self, operation: Operation) -> Result<u64> {
+        check_offers_addresses(self.device_type(), operation, || {
+            has_capability(self.device_ptr(), Capability::spvPhysicalStorageBufferEXT)
+        })?;
+        let raw = self.raw.as_ptr();
+        Ok(guard::call("IBuffer::getDeviceAddress", || {
+            // SAFETY: `raw` is live while `self` lives. Vulkan permits the
+            // call only on a device with the feature `bufferDeviceAddress`,
+            // which the check above requires, and for a buffer with the usage
+            // of device addresses, which slang-rhi gives every buffer of such
+            // a device.
+            unsafe { IBuffer::getDeviceAddress(raw) }
+        }))
+    }
+
+    pub(crate) fn device_type(&self) -> DeviceType {
+        self.device.info().device_type()
+    }
+
     pub(crate) fn device_ptr(&self) -> NonNull<IDevice> {
         self.device.as_non_null()
     }
@@ -412,6 +424,24 @@ pub(crate) fn check_region(
             format!("{what} does not have the use {}", needed.0),
         ))
     }
+}
+
+/// Checks that a device of the type `device_type` offers the addresses of its
+/// buffers, where `has_physical_storage` returns whether a Vulkan device has
+/// the capability of physical storage buffers, which slang-rhi reports only
+/// for a device with the feature `bufferDeviceAddress`.
+fn check_offers_addresses(
+    device_type: DeviceType,
+    operation: Operation,
+    has_physical_storage: impl FnOnce() -> bool,
+) -> Result<()> {
+    if device_type == DeviceType::Vulkan && !has_physical_storage() {
+        return Err(Error::unsupported(
+            operation,
+            "the device does not offer the Vulkan feature `bufferDeviceAddress`",
+        ));
+    }
+    Ok(())
 }
 
 impl Device {
@@ -510,13 +540,13 @@ impl Device {
     /// when the range ends past the end of the buffer, and the error that
     /// slang-rhi reports for the read.
     pub fn read_buffer(&self, buffer: &Buffer, offset: u64, out: &mut [u8]) -> Result<()> {
-        if buffer.device_ptr() != self.as_non_null() {
-            return Err(Error::invalid(
-                Operation::ReadBuffer,
-                "the buffer belongs to another device",
-            ));
-        }
-        check_readable(buffer.usage)?;
+        check_region(
+            &Region::of(buffer),
+            self.as_non_null(),
+            BufferUsage::COPY_SOURCE,
+            "the buffer",
+            Operation::ReadBuffer,
+        )?;
         let size = out.len();
         let offset = check_range(offset, size, buffer.size, Operation::ReadBuffer)?;
         let device = self.as_ptr();
@@ -542,8 +572,9 @@ mod tests {
 
     use super::{
         BufferDesc, BufferUsage, MemoryType, Region, check_build_input, check_desc, check_initial,
-        check_initial_memory, check_range, check_readable, check_region,
+        check_initial_memory, check_offers_addresses, check_range, check_region,
     };
+    use crate::device::DeviceType;
     use crate::error::Operation;
     use crate::{ErrorKind, ShaderOffset};
 
@@ -638,16 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn check_readable_requires_the_use_copy_source() {
-        check_readable(BufferUsage::COPY_SOURCE | BufferUsage::UNORDERED_ACCESS)
-            .expect("it can be copied");
-        let error = check_readable(BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_DESTINATION)
-            .expect_err("it cannot be copied");
-        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-        assert_eq!(error.operation(), Operation::ReadBuffer);
-    }
-
-    #[test]
     fn check_region_requires_the_device_and_the_use() {
         let device = |address| {
             NonNull::<IDevice>::new(std::ptr::without_provenance_mut(address)).expect("non-zero")
@@ -687,6 +708,26 @@ mod tests {
             assert_eq!(error.operation(), Operation::SetVertexBuffers);
             assert!(error.to_string().ends_with(reason), "{error}");
         }
+    }
+
+    #[test]
+    fn only_a_vulkan_device_without_physical_storage_offers_no_addresses() {
+        let check = |device_type, physical_storage| {
+            check_offers_addresses(device_type, Operation::SetBufferAddress, || {
+                physical_storage
+            })
+        };
+        check(DeviceType::Vulkan, true).expect("the device has the feature");
+        for device_type in [DeviceType::Cuda, DeviceType::Cpu] {
+            check(device_type, false).expect("the capability belongs to Vulkan");
+        }
+        let error = check(DeviceType::Vulkan, false).expect_err("the feature is missing");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(error.operation(), Operation::SetBufferAddress);
+        assert!(
+            error.to_string().contains("`bufferDeviceAddress`"),
+            "{error}"
+        );
     }
 
     #[test]

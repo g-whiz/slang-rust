@@ -8,7 +8,7 @@ use crate::call::{CallArgument, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Access, Binding, KernelLayout, Resource, Usage};
 
-const LOAD: &str = "load a Slang module";
+pub(super) const LOAD: &str = "load a Slang module";
 
 /// The wgpu bind group layouts and compute pipeline of a
 /// [`crate::Kernel`].

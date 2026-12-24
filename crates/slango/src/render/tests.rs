@@ -55,6 +55,7 @@ fn uniform(size: u64) -> Resource {
     Resource::UniformBuffer(UniformBlock {
         size,
         values: Vec::new(),
+        pointers: Vec::new(),
     })
 }
 
@@ -249,6 +250,7 @@ fn uniform_parameters_of_either_entry_point_are_unsupported() {
     with_immediates.layout.immediates = Some(UniformBlock {
         size: 16,
         values: Vec::new(),
+        pointers: Vec::new(),
     });
     let options = RenderPipelineOptions::default();
     assert_error(
@@ -382,6 +384,7 @@ fn the_options_are_checked_after_the_uniform_parameters() {
     with_immediates.layout.immediates = Some(UniformBlock {
         size: 4,
         values: Vec::new(),
+        pointers: Vec::new(),
     });
     let options = RenderPipelineOptions {
         colour_format: TextureFormat::Depth32Float,

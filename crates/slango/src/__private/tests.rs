@@ -506,6 +506,7 @@ fn compilation() -> Compilation {
                 },
             ),
         ],
+        pointers: Vec::new(),
     };
     let immediates = layout::UniformBlock {
         size: 8,
@@ -518,6 +519,7 @@ fn compilation() -> Compilation {
                 element: Box::new(layout::Shape::Scalar),
             },
         )],
+        pointers: Vec::new(),
     };
     let kernel = CompiledKernel {
         layout: KernelLayout {

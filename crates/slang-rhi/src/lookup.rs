@@ -1,13 +1,17 @@
 use std::ffi::CStr;
+use std::ops::Range;
 use std::ptr::NonNull;
 
 use slang_compiler_sys::{
-    SlangBindingType, SlangParameterCategory, SlangReflectionType, SlangReflectionTypeLayout,
-    SlangResourceShape, SlangScalarType, SlangTypeKind, TypeLayoutReflection,
+    SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE, SlangBindingType, SlangParameterCategory,
+    SlangReflectionType, SlangReflectionTypeLayout, SlangResourceShape, SlangScalarType,
+    SlangTypeKind, TypeLayoutReflection, spReflectionType_GetElementCount,
     spReflectionType_GetName, spReflectionType_GetResourceResultType,
     spReflectionType_GetResourceShape, spReflectionType_GetScalarType,
-    spReflectionTypeLayout_GetFieldByIndex, spReflectionTypeLayout_GetSize,
-    spReflectionTypeLayout_GetType, spReflectionTypeLayout_findFieldIndexByName,
+    spReflectionTypeLayout_GetElementStride, spReflectionTypeLayout_GetElementTypeLayout,
+    spReflectionTypeLayout_GetFieldByIndex, spReflectionTypeLayout_GetFieldCount,
+    spReflectionTypeLayout_GetSize, spReflectionTypeLayout_GetType,
+    spReflectionTypeLayout_findFieldIndexByName, spReflectionTypeLayout_getAlignment,
     spReflectionTypeLayout_getBindingRangeBindingCount,
     spReflectionTypeLayout_getBindingRangeCount,
     spReflectionTypeLayout_getBindingRangeLeafTypeLayout,
@@ -44,24 +48,30 @@ impl ElementLayout {
         }
     }
 
+    /// Finds a field of the layout by its path, the names of the fields of
+    /// nested structures with a full stop between them, as the shader cursor
+    /// of slang-rhi adds the offsets of the fields along the path, or returns
+    /// `None` when [`ElementLayout::find_field`] finds no field for a name or
+    /// a sum does not fit a `u32`.
+    pub(crate) fn find_path(self, path: &str) -> Option<ShaderOffset> {
+        let mut names = path.split('.');
+        let (mut offset, mut layout) = self.find_field(names.next()?)?;
+        for name in names {
+            let (field, inner) = layout.find_field(name)?;
+            offset = field.within(offset)?;
+            layout = inner;
+        }
+        Some(offset)
+    }
+
     /// Finds a field of the layout by its name, as the shader cursor of
     /// slang-rhi finds a field of a structure, with the size of its uniform
-    /// data and the number of its binding ranges, or returns `None` when the
-    /// layout is not a structure or has no field of that name, or when a
-    /// number of the field does not fit a `u32`.
-    pub(crate) fn find_field(self, name: &str) -> Option<ShaderOffset> {
+    /// data, the number of its binding ranges, and its layout, or returns
+    /// `None` when the layout is not a structure or has no field of that name,
+    /// or when a number of the field does not fit a `u32`.
+    fn find_field(self, name: &str) -> Option<(ShaderOffset, Self)> {
         let raw = self.raw.as_ptr();
-        let kind = guard::call("spReflectionTypeLayout_getKind", || {
-            // SAFETY: the invariant of `ElementLayout` keeps `raw` live.
-            unsafe {
-                #[expect(
-                    ffi_unwind_calls,
-                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
-                )]
-                spReflectionTypeLayout_getKind(raw)
-            }
-        });
-        if kind != SlangTypeKind::SLANG_TYPE_KIND_STRUCT {
+        if self.kind() != SlangTypeKind::SLANG_TYPE_KIND_STRUCT {
             return None;
         }
         let range = name.as_bytes().as_ptr_range();
@@ -81,16 +91,87 @@ impl ElementLayout {
                 )
             }
         });
-        let field_index = u32::try_from(index).ok()?;
-        let field = guard::call("spReflectionTypeLayout_GetFieldByIndex", || {
-            // SAFETY: `raw` is live, and `field_index` is an index that Slang
-            // returned for this layout, so the field exists.
+        let index = u32::try_from(index).ok()?;
+        let (uniform_offset, field_type) = self.field(index)?;
+        let binding_range = self.field_binding_range(index)?;
+        let offset = ShaderOffset::new(
+            u32::try_from(uniform_offset).ok()?,
+            u32::try_from(field_type.uniform_size()).ok()?,
+            u32::try_from(binding_range).ok()?,
+            u32::try_from(field_type.binding_range_count()).ok()?,
+        )
+        .array(field_type.kind() == SlangTypeKind::SLANG_TYPE_KIND_ARRAY);
+        Some((offset, field_type))
+    }
+
+    /// Returns the index of the first binding range of the field at `index`,
+    /// which the caller has found in the layout, or `None` when `index` does
+    /// not fit an `isize`.
+    fn field_binding_range(self, index: u32) -> Option<isize> {
+        let raw = self.raw.as_ptr();
+        let index = isize::try_from(index).ok()?;
+        let range = guard::call("spReflectionTypeLayout_getFieldBindingRangeOffset", || {
+            // SAFETY: the invariant of `ElementLayout` keeps `raw` live,
+            // and `index` is the index of one of its fields.
             unsafe {
                 #[expect(
                     ffi_unwind_calls,
                     reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
                 )]
-                spReflectionTypeLayout_GetFieldByIndex(raw, field_index)
+                spReflectionTypeLayout_getFieldBindingRangeOffset(raw, index)
+            }
+        });
+        Some(range)
+    }
+
+    /// Returns the kind of the type of the layout.
+    fn kind(self) -> SlangTypeKind {
+        let raw = self.raw.as_ptr();
+        guard::call("spReflectionTypeLayout_getKind", || {
+            // SAFETY: the invariant of `ElementLayout` keeps `raw` live.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionTypeLayout_getKind(raw)
+            }
+        })
+    }
+
+    /// Returns the number of fields of the layout, which is 0 for a layout
+    /// that is not a structure.
+    fn field_count(self) -> u32 {
+        let raw = self.raw.as_ptr();
+        guard::call("spReflectionTypeLayout_GetFieldCount", || {
+            // SAFETY: the invariant of `ElementLayout` keeps `raw` live.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionTypeLayout_GetFieldCount(raw)
+            }
+        })
+    }
+
+    /// Returns the byte offset of the uniform data of the field at `index`,
+    /// and the layout of the field, or `None` when `index` is not below the
+    /// number of fields.
+    fn field(self, index: u32) -> Option<(usize, Self)> {
+        if index >= self.field_count() {
+            return None;
+        }
+        let raw = self.raw.as_ptr();
+        let field = guard::call("spReflectionTypeLayout_GetFieldByIndex", || {
+            // SAFETY: `raw` is live, and `index` is below the count of fields
+            // that Slang reported for it.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionTypeLayout_GetFieldByIndex(raw, index)
             }
         });
         let field = NonNull::new(field)?;
@@ -108,20 +189,6 @@ impl ElementLayout {
                 )
             }
         });
-        let binding_range = guard::call(
-            "spReflectionTypeLayout_getFieldBindingRangeOffset",
-            || {
-                // SAFETY: `raw` is live, and `index` is a field index that Slang
-                // returned for this layout.
-                unsafe {
-                    #[expect(
-                        ffi_unwind_calls,
-                        reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
-                    )]
-                    spReflectionTypeLayout_getFieldBindingRangeOffset(raw, index)
-                }
-            },
-        );
         let field_type = guard::call("spReflectionVariableLayout_GetTypeLayout", || {
             // SAFETY: `field` is a non-null variable layout that the live
             // type layout owns.
@@ -136,12 +203,127 @@ impl ElementLayout {
         let field_type = Self {
             raw: NonNull::new(field_type)?,
         };
-        Some(ShaderOffset::new(
-            u32::try_from(uniform_offset).ok()?,
-            u32::try_from(field_type.uniform_size()).ok()?,
-            u32::try_from(binding_range).ok()?,
-            u32::try_from(field_type.binding_range_count()).ok()?,
-        ))
+        Some((uniform_offset, field_type))
+    }
+
+    /// Returns the layout of the elements of an array, or of the values that
+    /// a pointer points to, or `None` when Slang reports none.
+    fn element(self) -> Option<Self> {
+        let raw = self.raw.as_ptr();
+        let element = guard::call("spReflectionTypeLayout_GetElementTypeLayout", || {
+            // SAFETY: the invariant of `ElementLayout` keeps `raw` live.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionTypeLayout_GetElementTypeLayout(raw)
+            }
+        });
+        NonNull::new(element).map(|raw| Self { raw })
+    }
+
+    /// Returns the distance in bytes between two elements of an array in its
+    /// uniform data.
+    fn element_stride(self) -> usize {
+        let raw = self.raw.as_ptr();
+        guard::call("spReflectionTypeLayout_GetElementStride", || {
+            // SAFETY: the invariant of `ElementLayout` keeps `raw` live.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionTypeLayout_GetElementStride(
+                    raw,
+                    SlangParameterCategory::SLANG_PARAMETER_CATEGORY_UNIFORM,
+                )
+            }
+        })
+    }
+
+    /// Returns the alignment in bytes of the uniform data of the layout,
+    /// which is not positive when Slang knows none.
+    fn uniform_alignment(self) -> i32 {
+        let raw = self.raw.as_ptr();
+        guard::call("spReflectionTypeLayout_getAlignment", || {
+            // SAFETY: the invariant of `ElementLayout` keeps `raw` live.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionTypeLayout_getAlignment(
+                    raw,
+                    SlangParameterCategory::SLANG_PARAMETER_CATEGORY_UNIFORM,
+                )
+            }
+        })
+    }
+
+    /// Returns the first value that holds an address or a handle of the
+    /// device among those whose uniform data overlaps the bytes `range` of
+    /// the layout, with the byte offset of the value, or `None` when the
+    /// bytes hold plain numbers only.
+    ///
+    /// Every kind other than a number, a vector, a matrix, an enumeration,
+    /// and a structure or an array of them counts as such a value. A pointer
+    /// is one on every device that has pointers, and so is a resource on a
+    /// device that keeps the address of a buffer in the uniform data, such
+    /// as CUDA and the CPU.
+    pub(crate) fn address_in(self, range: Range<usize>) -> Option<AddressAt> {
+        let range = range.start..range.end.min(self.uniform_size());
+        if range.is_empty() {
+            return None;
+        }
+        match self.kind() {
+            SlangTypeKind::SLANG_TYPE_KIND_SCALAR
+            | SlangTypeKind::SLANG_TYPE_KIND_VECTOR
+            | SlangTypeKind::SLANG_TYPE_KIND_MATRIX
+            | SlangTypeKind::SLANG_TYPE_KIND_ENUM => None,
+            SlangTypeKind::SLANG_TYPE_KIND_STRUCT => (0..self.field_count()).find_map(|index| {
+                let (offset, field) = self.field(index)?;
+                let start = range.start.saturating_sub(offset);
+                let end = range.end.saturating_sub(offset);
+                field.address_in(start..end)?.moved(offset)
+            }),
+            SlangTypeKind::SLANG_TYPE_KIND_ARRAY => {
+                let Some(element) = self.element() else {
+                    return Some(AddressAt {
+                        offset: 0,
+                        pointee: None,
+                        in_array: false,
+                    });
+                };
+                elements_in(&range, self.element_stride())
+                    .into_iter()
+                    .find_map(|(offset, range)| {
+                        let address = element.address_in(range)?.moved(offset)?;
+                        Some(AddressAt {
+                            in_array: true,
+                            ..address
+                        })
+                    })
+            }
+            SlangTypeKind::SLANG_TYPE_KIND_POINTER => Some(AddressAt {
+                offset: 0,
+                pointee: Some(self.pointee()),
+                in_array: false,
+            }),
+            _ => Some(AddressAt {
+                offset: 0,
+                pointee: None,
+                in_array: false,
+            }),
+        }
+    }
+
+    /// Returns what a place in a buffer has to offer for the values that the
+    /// pointer of the layout points to.
+    fn pointee(self) -> Pointee {
+        self.element().map_or(Pointee::UNKNOWN, |element| {
+            Pointee::new(element.uniform_size(), element.uniform_alignment())
+        })
     }
 
     /// Returns the number of binding ranges of the layout.
@@ -177,9 +359,57 @@ impl ElementLayout {
         })
     }
 
-    /// Returns the binding range at `index`, or `None` when the layout has no
-    /// range at that index.
-    pub(crate) fn binding_range(self, index: u32) -> Option<BindingRange> {
+    /// Returns the place in the uniform data of the bindings of the binding
+    /// range at `range`, which it finds from the start of the layout as the
+    /// shader cursor of slang-rhi does, or `None` when no resource of the
+    /// layout has that range.
+    fn uniform_place(self, mut range: isize) -> Option<UniformPlace> {
+        let mut place = UniformPlace::default();
+        let mut layout = self;
+        loop {
+            match layout.kind() {
+                SlangTypeKind::SLANG_TYPE_KIND_STRUCT => {
+                    let (start, field, inside) = (0..layout.field_count()).find_map(|index| {
+                        let inside = range.checked_sub(layout.field_binding_range(index)?)?;
+                        let (start, field) = layout.field(index)?;
+                        (0..field.binding_range_count())
+                            .contains(&inside)
+                            .then_some((start, field, inside))
+                    })?;
+                    place.start = place.start.checked_add(start)?;
+                    (layout, range) = (field, inside);
+                }
+                SlangTypeKind::SLANG_TYPE_KIND_ARRAY => {
+                    place
+                        .arrays
+                        .push((layout.element_count()?, layout.element_stride()));
+                    layout = layout.element()?;
+                }
+                _ => return (range == 0).then_some(place),
+            }
+        }
+    }
+
+    /// Returns the number of elements of an array, or `None` when Slang
+    /// reports no type for the layout.
+    fn element_count(self) -> Option<usize> {
+        let ty = self.type_of()?;
+        Some(guard::call("spReflectionType_GetElementCount", || {
+            // SAFETY: `ty` is a live type of the live type layout.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionType_GetElementCount(ty.as_ptr())
+            }
+        }))
+    }
+
+    /// Returns the binding range at `index` with the place of its binding
+    /// `element` in the uniform data, or `None` when the layout has no range
+    /// at that index.
+    pub(crate) fn binding_range(self, index: u32, element: u32) -> Option<BindingRange> {
         let raw = self.raw.as_ptr();
         let count = self.binding_range_count();
         let index = isize::try_from(index).ok().filter(|index| *index < count)?;
@@ -224,6 +454,9 @@ impl ElementLayout {
         Some(BindingRange {
             binding_count,
             kind: range_kind(binding_type, texture, comparison),
+            uniform_offset: self
+                .uniform_place(index)
+                .and_then(|place| place.binding(element)),
         })
     }
 
@@ -246,20 +479,129 @@ impl ElementLayout {
                 }
             },
         );
-        let leaf = NonNull::new(leaf)?;
+        Self {
+            raw: NonNull::new(leaf)?,
+        }
+        .type_of()
+    }
+
+    /// Returns the type of the layout, or `None` when Slang reports none.
+    fn type_of(self) -> Option<NonNull<SlangReflectionType>> {
+        let raw = self.raw.as_ptr();
         let ty = guard::call("spReflectionTypeLayout_GetType", || {
-            // SAFETY: `leaf` is a non-null type layout that the live type
-            // layout owns.
+            // SAFETY: the invariant of `ElementLayout` keeps `raw` live.
             unsafe {
                 #[expect(
                     ffi_unwind_calls,
                     reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
                 )]
-                spReflectionTypeLayout_GetType(leaf.as_ptr())
+                spReflectionTypeLayout_GetType(raw)
             }
         });
         NonNull::new(ty)
     }
+}
+
+/// The place in the uniform data of a shader object of the bindings of one
+/// binding range, on a device that keeps an address or a handle of each
+/// resource there. On another device, slang-rhi does not read the place.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct UniformPlace {
+    /// The byte offset of the first binding.
+    start: usize,
+    /// The number of elements and the distance in bytes between them of each
+    /// array around the resource, the outermost array first.
+    arrays: Vec<(usize, usize)>,
+}
+
+impl UniformPlace {
+    /// Returns the byte offset of the binding `element` of the range, which
+    /// counts through the elements of the innermost array first, or `None`
+    /// when the arrays have no such element or the offset does not fit a
+    /// `u32`.
+    fn binding(&self, element: u32) -> Option<u32> {
+        let mut rest = usize::try_from(element).ok()?;
+        let mut offset = self.start;
+        for (count, stride) in self.arrays.iter().rev() {
+            let index = rest.checked_rem(*count)?;
+            offset = offset.checked_add(index.checked_mul(*stride)?)?;
+            rest /= count;
+        }
+        u32::try_from(offset).ok().filter(|_| rest == 0)
+    }
+}
+
+/// A value in the uniform data of a shader object that holds an address or a
+/// handle of the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AddressAt {
+    /// The byte offset of the value.
+    pub(crate) offset: usize,
+    /// What the value points to when it is a pointer, or `None` for another
+    /// value, such as a resource.
+    pub(crate) pointee: Option<Pointee>,
+    /// Whether the value is in an element of an array.
+    pub(crate) in_array: bool,
+}
+
+impl AddressAt {
+    /// Returns the value with its offset from a place `outer` bytes before,
+    /// or `None` when the sum does not fit a `usize`.
+    fn moved(self, outer: usize) -> Option<Self> {
+        Some(Self {
+            offset: self.offset.checked_add(outer)?,
+            ..self
+        })
+    }
+}
+
+/// The size and the alignment in bytes of the values that a pointer points
+/// to, neither of which is 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pointee {
+    pub(crate) size: u64,
+    pub(crate) alignment: u64,
+}
+
+impl Pointee {
+    /// The size and the alignment for values whose layout Slang does not
+    /// know, such as those of a `void*`: those of a vector of four 32-bit
+    /// numbers, the largest vector of such numbers.
+    const UNKNOWN: Self = Self {
+        size: 16,
+        alignment: 16,
+    };
+
+    /// Returns the size and the alignment that Slang reports, or
+    /// [`Pointee::UNKNOWN`] when `size` is 0 or one of the values with which
+    /// Slang marks an unknown size, or when `alignment` is not positive.
+    fn new(size: usize, alignment: i32) -> Self {
+        let unknown = [0, SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE];
+        match (u64::try_from(size), u64::try_from(alignment)) {
+            (Ok(bytes), Ok(alignment)) if !unknown.contains(&size) && alignment > 0 => Self {
+                size: bytes,
+                alignment,
+            },
+            _ => Self::UNKNOWN,
+        }
+    }
+}
+
+/// Returns the elements of an array with the stride `stride` that the bytes
+/// `range` of the array overlap, each with its offset and the bytes of the
+/// range inside it, as at most two elements: the first one, and the second
+/// one, which covers every byte of an element that a later one covers.
+fn elements_in(range: &Range<usize>, stride: usize) -> Vec<(usize, Range<usize>)> {
+    let Some(inside) = range.start.checked_rem(stride) else {
+        return Vec::new();
+    };
+    let first = range.start - inside;
+    let end = range.end - first;
+    let mut elements = vec![(first, inside..end.min(stride))];
+    if end > stride {
+        elements.push((first + stride, 0..(end - stride).min(stride)));
+    }
+    elements
 }
 
 /// Returns the resource shape of the type `ty`, a type that the live type
@@ -372,17 +714,67 @@ fn range_kind(binding_type: SlangBindingType, texture: TextureType, comparison: 
 
 #[cfg(test)]
 mod tests {
-    use slang_compiler_sys::SlangBindingType;
+    use slang_compiler_sys::{
+        SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE, SlangBindingType, SlangResourceShape,
+        SlangScalarType,
+    };
 
-    use slang_compiler_sys::{SlangResourceShape, SlangScalarType};
-
-    use super::{is_comparison_sampler, range_kind, texture_type};
+    use super::{
+        Pointee, UniformPlace, elements_in, is_comparison_sampler, range_kind, texture_type,
+    };
     use crate::shader_object::{RangeKind, TextureType};
 
     const PLAIN: TextureType = TextureType {
         plain_2d: true,
         float: true,
     };
+
+    #[test]
+    fn a_pointee_has_the_reported_layout_or_that_of_a_vector_when_slang_knows_none() {
+        let pointee = |size, alignment| Pointee { size, alignment };
+        assert_eq!(Pointee::new(40, 8), pointee(40, 8));
+        assert_eq!(Pointee::new(1, 1), pointee(1, 1));
+        for (size, alignment) in [
+            (0, 1),
+            (SLANG_UNBOUNDED_SIZE, 4),
+            (SLANG_UNKNOWN_SIZE, 4),
+            (4, 0),
+            (4, -1),
+        ] {
+            assert_eq!(
+                Pointee::new(size, alignment),
+                pointee(16, 16),
+                "{size} {alignment}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_binding_lies_at_the_strides_of_the_arrays_around_it_innermost_first() {
+        let place = |start, arrays: &[_]| UniformPlace {
+            start,
+            arrays: arrays.to_vec(),
+        };
+        let one = place(8, &[]);
+        assert_eq!([0, 1].map(|element| one.binding(element)), [Some(8), None]);
+        let nested = place(8, &[(2, 100), (3, 16)]);
+        assert_eq!(
+            [0, 2, 3, 5, 6].map(|element| nested.binding(element)),
+            [Some(8), Some(40), Some(108), Some(140), None]
+        );
+        assert_eq!(place(0, &[(0, 16)]).binding(0), None);
+        assert_eq!(place(usize::MAX, &[(2, 1)]).binding(1), None);
+        assert_eq!(place(0, &[(2, usize::MAX)]).binding(1), None);
+    }
+
+    #[test]
+    fn elements_in_covers_each_byte_of_an_element_that_the_range_overlaps() {
+        assert_eq!(elements_in(&(0..4), 16), [(0, 0..4)]);
+        assert_eq!(elements_in(&(36..48), 16), [(32, 4..16)]);
+        assert_eq!(elements_in(&(12..20), 16), [(0, 12..16), (16, 0..4)]);
+        assert_eq!(elements_in(&(20..160), 16), [(16, 4..16), (32, 0..16)]);
+        assert_eq!(elements_in(&(0..4), 0), []);
+    }
 
     #[test]
     fn range_kind_tells_buffers_objects_textures_and_samplers_apart_from_the_rest() {

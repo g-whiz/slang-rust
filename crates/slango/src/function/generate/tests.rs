@@ -46,6 +46,7 @@ fn signature(
             .collect(),
         result,
         globals: Vec::new(),
+        global_pointer: None,
     }
 }
 

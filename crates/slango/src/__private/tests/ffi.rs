@@ -671,3 +671,30 @@ fn the_ray_tracing_parameters_have_the_same_paths_kinds_and_types_on_every_targe
         assert_eq!(sorted_texts(&interface), expected, "{name}");
     }
 }
+
+#[test]
+fn a_kernel_that_uses_a_pointer_does_not_precompile() {
+    for source in [
+        r#"
+uniform float* values;
+
+[shader("compute")]
+[numthreads(4, 1, 1)]
+void run(uint3 id : SV_DispatchThreadID) { values[id.x] = 1.0; }
+"#,
+        r#"
+[shader("compute")]
+[numthreads(4, 1, 1)]
+void run(uint3 id : SV_DispatchThreadID, uniform float* values) { values[id.x] = 1.0; }
+"#,
+    ] {
+        let error = precompile_text(source).expect_err("generated code cannot set a pointer");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(
+            error
+                .to_string()
+                .contains("the kernel `run` uses the pointer `values`"),
+            "{error}"
+        );
+    }
+}

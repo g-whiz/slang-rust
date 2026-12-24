@@ -989,8 +989,8 @@ struct EncoderState {
     fail_uploads: Cell<bool>,
 }
 
-/// A fake `ICommandEncoder`, which records uploads and conversions of matrices
-/// only.
+/// A fake `ICommandEncoder`, which records uploads, conversions of matrices,
+/// and global barriers only.
 pub(crate) struct FakeEncoder;
 
 static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl {
@@ -1019,7 +1019,7 @@ static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl 
     convertCooperativeVectorMatrix: unwinding6(encoder_convert_cooperative_vector_matrix),
     setBufferState: unwinding3(unexpected3),
     setTextureState: ptr::null(),
-    globalBarrier: unwinding1(unexpected1),
+    globalBarrier: unwinding1(encoder_global_barrier),
     aliasResources: unwinding5(unexpected5),
     pushDebugGroup: unwinding3(unexpected3),
     popDebugGroup: unwinding1(unexpected1),
@@ -1092,6 +1092,12 @@ unsafe extern "system" fn encoder_convert_cooperative_vector_matrix(
             .map(|(to, from)| (NativeMatrix::of(to), NativeMatrix::of(from)))
             .collect(),
     ));
+}
+
+unsafe extern "system" fn encoder_global_barrier(this: *mut ICommandEncoder) {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
+    let header = unsafe { header(this) };
+    header.log.push(Event::call(header.name, "globalBarrier"));
 }
 
 impl FakeEncoder {

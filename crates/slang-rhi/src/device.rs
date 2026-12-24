@@ -1154,6 +1154,15 @@ pub(crate) fn within_limit(value: u64, limit: u64) -> bool {
     limit == 0 || value <= limit
 }
 
+/// Returns whether the device reports `capability`.
+pub(crate) fn has_capability(device: NonNull<IDevice>, capability: Capability) -> bool {
+    guard::call("IDevice::hasCapability", || {
+        // SAFETY: `device` is live while the owner that the caller borrows
+        // lives, and `capability` is a value of the enumeration.
+        unsafe { IDevice::hasCapability(device.as_ptr(), capability) }
+    })
+}
+
 /// Reads the information of the device `raw`, with the features of ray
 /// tracing that its device type can offer.
 fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
@@ -1177,16 +1186,13 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         })
     };
     let traces = |feature: Feature| ray_tracing_offered && has_feature(feature);
-    let has_capability = |capability: Capability| {
-        guard::call("IDevice::hasCapability", || {
-            // SAFETY: `device` is live while `raw` lives.
-            unsafe { IDevice::hasCapability(device, capability) }
-        })
-    };
     let cooperative_vectors = cooperative_vector_support(
         device_type,
         has_feature(Feature::CooperativeVector),
-        has_capability(Capability::spvCooperativeVectorTrainingNV),
+        has_capability(
+            raw.as_non_null(),
+            Capability::spvCooperativeVectorTrainingNV,
+        ),
     );
     Ok(DeviceInfo {
         device_type,

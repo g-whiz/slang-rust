@@ -19,7 +19,7 @@ use crate::common::{
     Messages, assert_empty_dispatches_run_nothing, compiled, float_buffer, link_entry, options_for,
     pipeline_entry, read, run, set_buffer, set_floats,
 };
-use crate::gpu::{cooperative_vector, upload};
+use crate::gpu::{address, compile_session, cooperative_vector, places, upload};
 
 /// Opens a CPU device and prints its adapter.
 fn cpu_device() -> (Device, Messages) {
@@ -184,6 +184,29 @@ fn a_compile_session_gives_the_layouts_of_the_device_session_and_defines_the_cpu
         set_buffer(root, "values", &values)
     });
     assert_eq!(read(&device, &values), [2.0]);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_kernel_reads_and_writes_buffers_through_their_addresses_on_the_cpu() {
+    let (device, messages) = cpu_device();
+    address::check_addresses(&device);
+    address::check_refusals(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_buffer_is_bound_only_at_its_place_in_the_object_on_the_cpu() {
+    let (device, messages) = cpu_device();
+    places::check_array_elements(&device);
+    places::check_foreign_offsets(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_module_that_imports_an_experimental_one_loads_on_the_cpu_only_with_the_features() {
+    let (device, messages) = cpu_device();
+    compile_session::check_experimental_features(&device);
     assert_eq!(messages.errors(), []);
 }
 

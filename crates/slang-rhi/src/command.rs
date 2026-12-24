@@ -449,6 +449,32 @@ impl CommandEncoder {
         }
     }
 
+    /// Records a barrier over all memory of the device: a read after it sees
+    /// every write before it.
+    ///
+    /// slang-rhi orders the uses of a buffer that a program binds, uploads
+    /// into, or reads back by itself. It does not order an access through an
+    /// address that [`ShaderObject::set_buffer_address`] wrote, so a program
+    /// records this barrier around the passes that make one, as that method
+    /// states.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ShaderObject::set_buffer_address`].
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, the barrier does not order a write before it with a write
+    /// after it, so when both write the same bytes, which of the two values
+    /// stays is undefined. On CUDA, where the commands of a queue run in
+    /// order, slang-rhi records nothing.
+    pub fn global_barrier(&mut self) {
+        // SAFETY: the encoder is live while `self` lives, it is not finished,
+        // because `finish` consumes `self`, and no pass of it is open, because
+        // every pass ends before its method returns or unwinds.
+        unsafe { record_global_barrier(self.raw.as_non_null()) }
+    }
+
     /// Ends the recording and returns the command buffer that holds the
     /// recorded commands.
     ///
@@ -556,6 +582,21 @@ unsafe fn upload(
         unsafe { ICommandEncoder::uploadBufferData(encoder, destination, offset, size, source) }
     });
     error::check(Operation::UploadBuffer, result, None)
+}
+
+/// Records a barrier over all memory of the device with the encoder
+/// `encoder`.
+///
+/// # Safety
+///
+/// `encoder` points to a live command encoder that is not finished and has no
+/// open pass. Breaking this is undefined behaviour.
+unsafe fn record_global_barrier(encoder: NonNull<ICommandEncoder>) {
+    guard::call("ICommandEncoder::globalBarrier", || {
+        // SAFETY: the caller guarantees that `encoder` is live, not finished,
+        // and without an open pass.
+        unsafe { ICommandEncoder::globalBarrier(encoder.as_ptr()) }
+    });
 }
 
 /// Submits the command buffers `command_buffers` to the queue `queue`, and
@@ -743,7 +784,9 @@ impl ComputePass<'_> {
     /// dispatch. A parameter left without a buffer works on Direct3D 12, where
     /// slang-rhi binds a null descriptor, and on Vulkan only on a device whose
     /// driver offers the feature `nullDescriptor`, which this crate does not
-    /// check.
+    /// check. On the CPU device, such a kernel crashes the process, and on a
+    /// CUDA device, it makes the device unusable, as
+    /// [`ShaderObject::set_buffer`] describes.
     ///
     /// # Examples
     ///
@@ -807,7 +850,8 @@ mod tests {
     use slang_rhi_sys::IDevice;
 
     use super::{
-        check_thread_groups, run_pass, run_then_end, submit_owned, submit_recorded, upload,
+        check_thread_groups, record_global_barrier, run_pass, run_then_end, submit_owned,
+        submit_recorded, upload,
     };
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained, StateProbe};
@@ -1143,6 +1187,17 @@ mod tests {
         // once.
         unsafe { FakeBuffer::release_raw(buffer) };
         // SAFETY: as above.
+        unsafe { FakeEncoder::release_raw(encoder) };
+    }
+
+    #[test]
+    fn a_global_barrier_reaches_the_encoder() {
+        let log = Log::new();
+        let encoder = FakeEncoder::create(&log, "encoder");
+        // SAFETY: the fake encoder is live, and no pass is open.
+        unsafe { record_global_barrier(encoder) };
+        assert_eq!(log.events(), [Event::call("encoder", "globalBarrier")]);
+        // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeEncoder::release_raw(encoder) };
     }
 

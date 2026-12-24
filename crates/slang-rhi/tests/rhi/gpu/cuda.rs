@@ -23,7 +23,7 @@ use crate::common::{
     assert_empty_dispatches_run_nothing, compiled, cuda_device, float_buffer, link_entry,
     pipeline_entry, read, run, set_buffer, set_floats,
 };
-use crate::gpu::{cooperative_vector, upload};
+use crate::gpu::{address, compile_session, cooperative_vector, places, upload};
 
 /// A kernel that scales each value by a field of a constant buffer and adds
 /// a `uniform` parameter of its entry point.
@@ -89,6 +89,41 @@ fn a_cuda_device_refuses_every_call_of_cooperative_vectors() {
         return;
     };
     cooperative_vector::check_refusals(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_kernel_reads_and_writes_buffers_through_their_addresses_on_cuda() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::a_kernel_reads_and_writes_buffers_through_their_addresses_on_cuda")
+    else {
+        return;
+    };
+    address::check_addresses(&device);
+    address::check_refusals(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_buffer_is_bound_only_at_its_place_in_the_object_on_cuda() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::a_buffer_is_bound_only_at_its_place_in_the_object_on_cuda")
+    else {
+        return;
+    };
+    places::check_array_elements(&device);
+    places::check_foreign_offsets(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_module_that_imports_an_experimental_one_loads_on_cuda_only_with_the_features() {
+    let Some((device, messages)) = cuda_device(
+        "gpu::cuda::a_module_that_imports_an_experimental_one_loads_on_cuda_only_with_the_features",
+    ) else {
+        return;
+    };
+    compile_session::check_experimental_features(&device);
     assert_eq!(messages.errors(), []);
 }
 

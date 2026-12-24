@@ -157,6 +157,19 @@ fn a_kernel_that_uses_a_byte_address_buffer_is_unsupported() {
 }
 
 #[test]
+fn a_kernel_that_uses_a_pointer_is_unsupported() {
+    let (kind, text, causes) = failure("pointer.slang");
+    assert_eq!(kind, ErrorKind::Unsupported);
+    assert_eq!(text, "cannot generate the bindings of the Slang file");
+    assert!(
+        causes
+            .iter()
+            .any(|cause| cause.contains("the kernel `fillValues` uses the pointer `values`")),
+        "{causes:?}"
+    );
+}
+
+#[test]
 fn a_file_with_only_ray_tracing_entry_points_gives_the_items_of_its_pipelines() {
     insta::assert_snapshot!(bindings("ray_tracing.slang"));
 }

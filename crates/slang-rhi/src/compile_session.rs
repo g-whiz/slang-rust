@@ -18,7 +18,8 @@ use crate::program::ShaderProgram;
 /// A Slang session of `slang-compiler` with the target and the settings of
 /// the session of a device, whose programs the device takes.
 ///
-/// Create one with [`Device::create_slang_session`], load and link programs
+/// Create one with [`Device::create_slang_session`] or
+/// [`Device::create_slang_session_with`], load and link programs
 /// through [`CompileSession::session`], and create their shader programs with
 /// [`CompileSession::create_shader_program`]. A program that loads each
 /// shader in a session of its own, such as to load a changed file again,
@@ -97,6 +98,78 @@ impl CompileSession {
         }
         self.device
             .shader_program(program, &self.session, Some(self.session.clone()))
+    }
+}
+
+/// The description of a [`CompileSession`], for
+/// [`Device::create_slang_session_with`].
+///
+/// # Examples
+///
+/// ```
+/// use slang_rhi::CompileSessionDesc;
+///
+/// let desc = CompileSessionDesc::new()
+///     .with_search_paths(["shaders"])
+///     .with_experimental_features(true);
+/// # drop(desc);
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub struct CompileSessionDesc {
+    search_paths: Vec<PathBuf>,
+    experimental_features: bool,
+}
+
+impl CompileSessionDesc {
+    /// Creates a description without search paths and without the
+    /// experimental features of Slang.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`CompileSessionDesc`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns a copy with the search paths `search_paths` in place of the
+    /// earlier ones, for the modules that a program loads by name or imports.
+    ///
+    /// `search_paths` is any sequence of paths, as in
+    /// [`Device::create_slang_session`].
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`CompileSessionDesc`].
+    pub fn with_search_paths(
+        self,
+        search_paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Self {
+        Self {
+            search_paths: search_paths
+                .into_iter()
+                .map(|path| path.as_ref().to_path_buf())
+                .collect(),
+            ..self
+        }
+    }
+
+    /// Returns a copy that turns the experimental features of Slang on or
+    /// off, which are off by default.
+    ///
+    /// With them, a program of the session can import a module that Slang
+    /// marks as experimental, such as `slang.neural`, and use every other
+    /// experimental part of Slang. Slang can change such a part in any
+    /// version.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`CompileSessionDesc`].
+    pub fn with_experimental_features(self, experimental_features: bool) -> Self {
+        Self {
+            experimental_features,
+            ..self
+        }
     }
 }
 
@@ -339,14 +412,38 @@ impl Device {
         &self,
         search_paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<CompileSession> {
-        let search_paths: Vec<PathBuf> = search_paths
-            .into_iter()
-            .map(|path| path.as_ref().to_path_buf())
-            .collect();
-        self.slang_session_with(&search_paths)
+        self.create_slang_session_with(&CompileSessionDesc::new().with_search_paths(search_paths))
     }
 
-    fn slang_session_with(&self, search_paths: &[PathBuf]) -> Result<CompileSession> {
+    /// Creates a new Slang session as [`Device::create_slang_session`] does,
+    /// with the search paths of `desc` and, when `desc` turns them on, the
+    /// experimental features of Slang.
+    ///
+    /// # Examples
+    ///
+    /// This example creates a session that can import modules that Slang marks
+    /// as experimental. It needs a GPU driver at run time, so it is compiled
+    /// but not run:
+    ///
+    /// ```no_run
+    /// use slang_compiler::GlobalSession;
+    /// use slang_rhi::{CompileSessionDesc, Device, DeviceOptions};
+    ///
+    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let desc = CompileSessionDesc::new().with_experimental_features(true);
+    /// let compile = device.create_slang_session_with(&desc)?;
+    /// # drop(compile);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Device::create_slang_session`].
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`Device::create_slang_session`] does.
+    pub fn create_slang_session_with(&self, desc: &CompileSessionDesc) -> Result<CompileSession> {
         let slang = |error| Error::slang(Operation::CreateSlangSession, error);
         let device = self.as_non_null();
         let target = session_target(self.info().device_type(), |feature| {
@@ -366,6 +463,13 @@ impl Device {
             // for a name that it knows.
             unsafe { options.set_int(capability, id.0, 0) };
         }
+        if desc.experimental_features {
+            let experimental =
+                OptionName::new(CompilerOptionName::ExperimentalFeature.0).map_err(slang)?;
+            // SAFETY: Slang reads the option `ExperimentalFeature` as an
+            // integer, where 1 turns it on.
+            unsafe { options.set_int(experimental, 1, 0) };
+        }
         let mut target_options = CompilerOptions::default();
         target_options.glsl_force_scalar_layout(Toggle::On);
         let mut slang_target = Target::new(target.format).options(target_options);
@@ -377,7 +481,7 @@ impl Device {
             .define(target.define, "1")
             .matrix_layout(MatrixLayout::RowMajor)
             .options(options);
-        for path in search_paths {
+        for path in &desc.search_paths {
             builder = builder.search_path(path);
         }
         let session = builder.build().map_err(slang)?;

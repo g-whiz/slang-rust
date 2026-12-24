@@ -87,13 +87,18 @@ fn full_block() -> UniformBlock {
             Shape::Vector { length: 3 },
         )
     });
-    UniformBlock { size: 1024, values }
+    UniformBlock {
+        size: 1024,
+        values,
+        pointers: Vec::new(),
+    }
 }
 
 fn empty_block() -> UniformBlock {
     UniformBlock {
         size: 0,
         values: Vec::new(),
+        pointers: Vec::new(),
     }
 }
 
@@ -351,12 +356,14 @@ fn small() -> Compiled {
                         },
                     ),
                 ],
+                pointers: Vec::new(),
             }),
         ),
     ];
     let immediates = UniformBlock {
         size: 4,
         values: vec![value("n", 0, Scalar::Uint32, Shape::Scalar)],
+        pointers: Vec::new(),
     };
     Compiled {
         kernels: vec![kernel("k", bindings, Some(immediates))],
@@ -379,6 +386,7 @@ fn small_render() -> Compiled {
                     immediates: Some(UniformBlock {
                         size: 4,
                         values: vec![value("n", 0, Scalar::Uint32, Shape::Scalar)],
+                        pointers: Vec::new(),
                     }),
                     attributes: vec![Attribute {
                         path: "p".to_owned(),
@@ -715,6 +723,7 @@ fn with_value_shape(shape: Shape) -> Compiled {
             Some(UniformBlock {
                 size: 4,
                 values: vec![value("v", 0, Scalar::Float32, shape)],
+                pointers: Vec::new(),
             }),
         )],
         render: Vec::new(),

@@ -50,6 +50,11 @@
 //! buffer of the converted matrix to the shader like any other. On every other
 //! device, these calls return an error of kind [`ErrorKind::Unsupported`].
 //!
+//! For a shader that takes a pointer to a buffer, a program writes the address
+//! of the buffer with [`ShaderObject::set_buffer_address`], on every device
+//! but one of Direct3D 12, and orders the accesses through the address with
+//! [`CommandEncoder::global_barrier`].
+//!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
 //! higher-level API that sets parameters by name and checks them. It runs on
@@ -243,16 +248,35 @@
 //!   writes none, and slang-rhi aborts the process when it later resets that
 //!   command buffer. This was read in the source of slang-rhi and not
 //!   observed.
-//! - [`ShaderObject::offset_of`] finds only the parameters at the top level
-//!   of a shader object by name, and not a field of a structure or an element
-//!   of an array. The fields of a `ConstantBuffer` or a `ParameterBlock`
-//!   parameter are found and set on the object that [`ShaderObject::object`]
-//!   returns. A parameter that is a structure of several resources, such as
-//!   a structure with a `ConstantBuffer` and a buffer, is refused, because
-//!   its fields cannot be addressed by name.
+//! - [`ShaderObject::offset_of`] finds a parameter and a field of a structure
+//!   by its path, and not an element of an array. The fields of a
+//!   `ConstantBuffer` or a `ParameterBlock` parameter are found and set on the
+//!   object that [`ShaderObject::object`] returns.
+//! - A parameter that is a structure of several resources, such as a structure
+//!   with a `ConstantBuffer` and a buffer, cannot be set as a whole, so set
+//!   each of its fields by the path of the field. In an array of such
+//!   structures, no field has a path, so declare an array of its own for each
+//!   resource.
+//! - [`ShaderObject::offset_of`] crashes the process inside Slang when it looks
+//!   for any field, also one that exists, of a structure that inherits from
+//!   another one, such as `struct S : B { float y; };`. Give the structure a
+//!   field of the type of the base instead of inheriting. Otherwise, a
+//!   parameter `uniform S t;` can only be set as a whole, with
+//!   [`ShaderObject::set_data`] at the offset of `t`, and the contents of a
+//!   `ConstantBuffer<S>` cannot be set.
 //! - On Vulkan, slang-rhi binds an array of `ConstantBuffer` parameters, such
 //!   as `ConstantBuffer<Params> constants[3];`, as if it had one element, so
 //!   every element after the first holds wrong values in the kernel.
+//! - On Vulkan, an array of arrays of a resource, such as
+//!   `RWStructuredBuffer<float> table[2][2];` or `Texture2D images[2][2];`,
+//!   gives wrong values without an error or crashes the process, because Slang
+//!   generates invalid SPIR-V for it. An array of resources inside an array of
+//!   structures has the same fault. A one-dimensional array of buffers or
+//!   textures works.
+//! - On CUDA and the CPU, a `ConstantBuffer` inside an array of structures
+//!   crashes the process, because slang-rhi binds it at the wrong place. An
+//!   array of `ConstantBuffer` parameters that is not in a structure works
+//!   there.
 //! - Push-constant buffers, which a kernel declares with
 //!   `[vk::push_constant]`, are not supported, because the crate offers no
 //!   call that sets their values.
@@ -261,6 +285,8 @@
 //!   point, and both no specialization parameter left.
 //! - On Vulkan, a parameter that is left without a buffer works only on a
 //!   driver with the feature `nullDescriptor`, which the crate does not check.
+//!   On CUDA and the CPU, a kernel that uses such a parameter fails, as
+//!   [`ShaderObject::set_buffer`] describes.
 //! - A build of an acceleration structure does not read its indices, so an
 //!   index past the vertex count of its geometry reaches the device, which is
 //!   not valid use of the graphics API.
@@ -280,6 +306,11 @@
 //! - On Vulkan, slang-rhi does not order a conversion of matrices in a command
 //!   encoder with the commands around it, as
 //!   [`CommandEncoder::convert_cooperative_vector_matrices`] states.
+//! - A shader has to stay within the buffer whose address
+//!   [`ShaderObject::set_buffer_address`] wrote. The crate checks no access
+//!   through a pointer, and it does not recognize an address that a shader
+//!   computes from an integer or reads from the contents of a buffer, as
+//!   [`ShaderObject::set_data`] states.
 //! - Slang reports no size of a ray payload or of hit attributes, and
 //!   slang-rhi reports no limit of the recursion of rays, so the crate checks
 //!   neither the payload and attribute structures of the entry points of a
@@ -339,6 +370,26 @@
 //! [`ErrorKind::Unsupported`]. The CPU device reports every limit of
 //! [`DeviceInfo`] as 0 except the largest count of thread groups, and the
 //! crate reads a 0 as a limit that the device does not report.
+//!
+//! On CUDA and the CPU, a resource, such as a buffer, takes bytes of the
+//! uniform data, which hold its address or handle. [`ShaderObject::set_data`]
+//! therefore refuses the bytes of a structure as a whole when the structure
+//! holds a resource. Set each field of such a structure by its path, such as
+//! `parameters.gain`, which works on every device type.
+//!
+//! In an array of structures that hold a resource, such as `uniform S s[2];`
+//! with `struct S { float g; RWStructuredBuffer<float> a; };`, the plain values
+//! cannot be set on CUDA and the CPU, because no path reaches `s[1].g`. Vulkan
+//! accepts the bytes of the whole array. To run on every device type, declare
+//! an array of its own for the plain values, beside the array that holds the
+//! resources, such as `uniform float g[2];` beside
+//! `RWStructuredBuffer<float> a[2];`.
+//!
+//! CUDA limits the uniform data of a program. The global `uniform` parameters
+//! take at most 65536 bytes, above which the creation of the pipeline fails
+//! with an error of CUDA about invalid PTX. The `uniform` parameters of an entry
+//! point take at most about 32 KB, above which the kernel fails. Move larger
+//! data to a buffer.
 //!
 //! On CUDA and the CPU, an entry point named `main` fails, because slang-rhi
 //! looks it up under a name that Slang changes.
@@ -423,7 +474,7 @@ pub use acceleration::{
 pub use buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
 pub use callback::{DebugMessage, DebugMessageSource, DebugMessageType};
 pub use command::{CommandBuffer, CommandEncoder, ComputePass, Queue};
-pub use compile_session::CompileSession;
+pub use compile_session::{CompileSession, CompileSessionDesc};
 pub use cooperative_vector::{
     CooperativeVectorComponentType, CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout,
     CooperativeVectorProperties,

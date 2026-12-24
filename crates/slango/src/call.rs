@@ -42,6 +42,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 /// - [`Call::sampler`] binds a [`Sampler`] to a `SamplerState`.
 /// - [`Call::tlas`] binds a [`Tlas`] to a
 ///   `RaytracingAccelerationStructure`.
+/// - [`Call::address`] gives the address of a [`Buffer`] to a pointer, such
+///   as `uniform float* values;`.
 ///
 /// Every setter always succeeds, and a later setter for the same path
 /// replaces the earlier one. [`Call::dispatch`] or [`Call::dispatch_groups`]
@@ -102,6 +104,8 @@ pub(crate) enum Argument<B, V, S, A, M> {
     Texture(BoundTexture<V>),
     Sampler(BoundSampler<S>),
     Tlas(BoundTlas<A>),
+    /// The buffer whose address a pointer takes.
+    Address(Bound<B>),
     CooperativeMatrix(BoundMatrix<M>),
 }
 
@@ -128,6 +132,7 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
                 handle: (),
                 on_device: bound.on_device,
             }),
+            Self::Address(bound) => Argument::Address(bound.facts()),
             Self::CooperativeMatrix(bound) => Argument::CooperativeMatrix(BoundMatrix {
                 handle: (),
                 layout: bound.layout,
@@ -147,7 +152,8 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
             | Self::Value(_)
             | Self::Texture(_)
             | Self::Sampler(_)
-            | Self::Tlas(_) => None,
+            | Self::Tlas(_)
+            | Self::Address(_) => None,
         }
     }
 }
@@ -235,6 +241,20 @@ pub(crate) struct BoundMatrix<M> {
 pub(crate) struct Plan {
     pub(crate) entries: Vec<Entry>,
     pub(crate) immediates: Vec<u8>,
+    /// The addresses of buffers, in the order of the arguments, which are
+    /// written after the bytes of the block that holds each.
+    pub(crate) addresses: Vec<Address>,
+}
+
+/// One pointer of a used block of a [`Plan`], which takes the address of the
+/// buffer of an argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Address {
+    /// The index of the uniform buffer that holds the pointer among the
+    /// bindings of the kernel, or `None` for the immediates.
+    pub(crate) binding: Option<usize>,
+    /// The index of the argument, whose path is that of the pointer.
+    pub(crate) argument: usize,
 }
 
 /// One used binding of a [`Plan`].
@@ -502,6 +522,77 @@ impl<'a> Call<'a> {
         self
     }
 
+    /// Gives the address of a buffer to the pointer parameter at a parameter
+    /// path, for a kernel that reads or writes the buffer through the
+    /// pointer.
+    ///
+    /// The parameter is a pointer such as `uniform float* values;`, or a
+    /// pointer in a structure, whose path names the field, such as
+    /// `weights.ptr` for a `uniform PointerAddress<float> weights` of
+    /// `slang.neural`. The address is that of the first element of the
+    /// buffer.
+    ///
+    /// The shader has to stay within the buffer. Nothing checks an access
+    /// through a pointer, as [Pointers in a shader](crate#pointers-in-a-shader)
+    /// states, and the dispatch does not compare the type of the pointer with
+    /// the elements of the buffer.
+    ///
+    /// The dispatch checks that the buffer belongs to the device of the
+    /// kernel, has at least the bytes of one value of the type that the
+    /// pointer points to, and is not also bound to a buffer parameter of the
+    /// same call. For a type without a size, such as that of a `void*`, the
+    /// buffer has at least 16 bytes. Two pointers can take the address of one
+    /// buffer. The buffer stays alive while the work that uses it runs, even
+    /// when the program drops every handle to it after the dispatch.
+    ///
+    /// # Examples
+    ///
+    /// This example doubles the elements of a buffer through a pointer. It
+    /// needs the feature `rhi` and a Vulkan driver at run time, so it is
+    /// compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Buffer, Device, DeviceOptions};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let module = device.load_module_from_source(
+    ///     "double",
+    ///     r#"
+    ///         uniform float* values;
+    ///
+    ///         [shader("compute")]
+    ///         [numthreads(4, 1, 1)]
+    ///         void double_each(uint3 id : SV_DispatchThreadID) { values[id.x] *= 2.0; }
+    ///     "#,
+    /// )?;
+    /// let values = Buffer::from_slice(&device, &[1.0_f32, 2.0, 3.0, 4.0])?;
+    /// module
+    ///     .kernel("double_each")?
+    ///     .call()
+    ///     .address("values", &values)
+    ///     .dispatch([4, 1, 1])?;
+    /// assert_eq!(values.read()?, [2.0, 4.0, 6.0, 8.0]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Platform support
+    ///
+    /// A kernel with a pointer runs with the feature `rhi` on Vulkan, on CUDA,
+    /// and on the CPU. With the feature `wgpu`, and on Direct3D 12, for which
+    /// Slang compiles no pointers, [`Module::kernel`](crate::Module::kernel)
+    /// returns an error of kind [`ErrorKind::Unsupported`] for it.
+    ///
+    /// The dispatch runs after the work that was submitted before it and
+    /// before the work submitted after it, as far as one of the two reads what
+    /// the other writes. On Vulkan, two dispatches that write the same
+    /// elements through an address are not ordered, so which of the two values
+    /// stays is undefined.
+    pub fn address<T: Element>(&mut self, path: &'a str, buffer: &'a Buffer<T>) -> &mut Self {
+        let argument = Argument::Address(bound(buffer, &self.kernel.device));
+        insert(&mut self.arguments, path, argument);
+        self
+    }
+
     /// Binds a cooperative matrix to the `ByteAddressBuffer` or
     /// `RWByteAddressBuffer` parameter at a parameter path.
     ///
@@ -581,7 +672,8 @@ impl<'a> Call<'a> {
     ///   bound belongs to another device, has no gradient, or has one that
     ///   [`Call::gradient`] does not take, one buffer or cooperative matrix
     ///   is bound to a parameter that the kernel only reads and to one that
-    ///   it writes, a texture has the depth format or cannot be sampled, or
+    ///   it writes, one buffer gives its address to a pointer and is bound to
+    ///   a parameter, a texture has the depth format or cannot be sampled, or
     ///   the number of thread groups along an axis exceeds the limit of the
     ///   device.
     /// - [`ErrorKind::UnsupportedParameter`] when the reflected layout of a
@@ -931,17 +1023,22 @@ enum Target<'l> {
     Uniform(usize, &'l PlainValue),
     /// A plain value of the immediates.
     Immediate(&'l PlainValue),
+    /// A pointer of the uniform buffer at this index of the bindings, or of
+    /// the immediates for `None`, and the size in bytes of one of its values.
+    Pointer(Option<usize>, u64),
 }
 
 /// The state of the checks after each given argument passed: the bytes of
 /// each binding, which are empty for a binding that is no uniform buffer, and
-/// of the immediates, the argument that gives each binding, and the paths of
-/// the plain values that the arguments set.
+/// of the immediates, the argument that gives each binding, the paths of
+/// the plain values and the pointers that the arguments set, and the
+/// addresses for those pointers.
 pub(crate) struct Checked<'p> {
     blocks: Vec<Vec<u8>>,
     immediates: Vec<u8>,
     given: Vec<Option<usize>>,
     set: HashSet<&'p str>,
+    addresses: Vec<Address>,
 }
 
 /// A use of a buffer that the work only reads.
@@ -969,6 +1066,22 @@ pub(crate) fn plan<B, V, S, A, M>(
     finish(parameters, arguments, checked, &[])
 }
 
+/// Returns the bytes of the uniform block of each of `bindings`, all 0, which
+/// are none for a binding of another resource.
+fn zeroed_blocks<P: AsRef<Binding>>(bindings: &[P]) -> Vec<Vec<u8>> {
+    bindings
+        .iter()
+        .map(|binding| match &binding.as_ref().resource {
+            Resource::UniformBuffer(block) => zeroed(block),
+            Resource::StorageBuffer { .. }
+            | Resource::SampledTexture
+            | Resource::Sampler
+            | Resource::AccelerationStructure
+            | Resource::CooperativeMatrix { .. } => Vec::new(),
+        })
+        .collect()
+}
+
 /// Checks each given argument, in the order of the arguments.
 ///
 /// It fails with [`ErrorKind::InvalidArgument`] on the first argument whose
@@ -985,21 +1098,11 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A, M>(
     arguments: &Arguments<'p, B, V, S, A, M>,
 ) -> Result<Checked<'p>> {
     let subject = parameters.subject;
-    let mut blocks: Vec<Vec<u8>> = parameters
-        .bindings
-        .iter()
-        .map(|binding| match &binding.as_ref().resource {
-            Resource::UniformBuffer(block) => zeroed(block),
-            Resource::StorageBuffer { .. }
-            | Resource::SampledTexture
-            | Resource::Sampler
-            | Resource::AccelerationStructure
-            | Resource::CooperativeMatrix { .. } => Vec::new(),
-        })
-        .collect();
+    let mut blocks = zeroed_blocks(parameters.bindings);
     let mut immediates = parameters.immediates.map_or_default(zeroed);
     let mut given: Vec<Option<usize>> = vec![None; parameters.bindings.len()];
     let mut set: HashSet<&str> = HashSet::new();
+    let mut addresses = Vec::new();
     for (index, (path, argument)) in arguments.iter().enumerate() {
         let path = *path;
         let target = find(parameters, path).ok_or_else(|| {
@@ -1068,6 +1171,20 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A, M>(
                 set.insert(path);
                 continue;
             }
+            Target::Pointer(binding, pointee_size) => {
+                let Argument::Address(bound) = argument else {
+                    return Err(mismatch(subject, path, "a pointer", argument));
+                };
+                check_on_device(subject, path, "buffer", bound.on_device)?;
+                check_not_empty(subject, path, bound)?;
+                check_holds_one_value(subject, path, bound, pointee_size)?;
+                addresses.push(Address {
+                    binding,
+                    argument: index,
+                });
+                set.insert(path);
+                continue;
+            }
         };
         given[binding] = Some(index);
     }
@@ -1076,6 +1193,7 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, B, V, S, A, M>(
         immediates,
         given,
         set,
+        addresses,
     })
 }
 
@@ -1098,9 +1216,16 @@ pub(crate) fn finish<P: AsRef<Binding>, B, V, S, A, M>(
         immediates,
         given,
         set,
+        mut addresses,
     } = checked;
+    addresses.retain(|address| {
+        address
+            .binding
+            .is_none_or(|binding| parameters.bindings[binding].as_ref().usage == Usage::Used)
+    });
     require_arguments(parameters, &given, &set)?;
     check_shared_buffers(parameters, arguments, &given, reads)?;
+    check_addressed_buffers(parameters, arguments, &given, &addresses)?;
     let entries = parameters
         .bindings
         .iter()
@@ -1117,13 +1242,15 @@ pub(crate) fn finish<P: AsRef<Binding>, B, V, S, A, M>(
     Ok(Plan {
         entries,
         immediates,
+        addresses,
     })
 }
 
 /// Fails with [`ErrorKind::InvalidArgument`] on the first parameter, in the
 /// order of the bindings and then the immediates, that is used and that no
 /// argument gives, where `given` holds the argument of each binding and
-/// `set` the paths of the plain values that the arguments set.
+/// `set` the paths of the plain values and the pointers that the arguments
+/// set.
 fn require_arguments<P: AsRef<Binding>>(
     parameters: Parameters<'_, P>,
     given: &[Option<usize>],
@@ -1227,6 +1354,41 @@ fn check_shared_buffers<P: AsRef<Binding>, B, V, S, A, M>(
     Ok(())
 }
 
+/// Fails with [`ErrorKind::InvalidArgument`] when a buffer whose address one
+/// of `addresses` gives is also bound to a used parameter, naming both, where
+/// `given` holds the argument of each binding. A backend tracks the uses of a
+/// bound buffer, and would not see the one through the address.
+fn check_addressed_buffers<P: AsRef<Binding>, B, V, S, A, M>(
+    parameters: Parameters<'_, P>,
+    arguments: &Arguments<'_, B, V, S, A, M>,
+    given: &[Option<usize>],
+    addresses: &[Address],
+) -> Result<()> {
+    let subject = parameters.subject;
+    for address in addresses {
+        let Some((pointer, Argument::Address(target))) = arguments.get(address.argument) else {
+            continue;
+        };
+        let bound = parameters
+            .bindings
+            .iter()
+            .zip(given)
+            .find(|(binding, given)| {
+                binding.as_ref().usage == Usage::Used
+                    && given
+                        .and_then(|argument| arguments.get(argument)?.1.identity())
+                        .is_some_and(|identity| identity == target.identity)
+            });
+        if let Some((binding, _)) = bound {
+            return Err(subject.invalid(format!(
+                "one buffer gives its address to the pointer `{pointer}` and is bound to the parameter `{}` of {subject}, so use separate buffers or two pointers",
+                binding.as_ref().path
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Option<Target<'l>> {
     for (index, binding) in parameters.bindings.iter().map(AsRef::as_ref).enumerate() {
         match &binding.resource {
@@ -1256,15 +1418,51 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
                 if let Some(plain) = block.values.iter().find(|plain| plain.path == path) {
                     return Some(Target::Uniform(index, plain));
                 }
+                if let Some(pointer) = block.pointers.iter().find(|pointer| pointer.path == path) {
+                    return Some(Target::Pointer(Some(index), pointer.pointee_size));
+                }
             }
         }
     }
-    parameters
-        .immediates?
+    let immediates = parameters.immediates?;
+    if let Some(pointer) = immediates
+        .pointers
+        .iter()
+        .find(|pointer| pointer.path == path)
+    {
+        return Some(Target::Pointer(None, pointer.pointee_size));
+    }
+    immediates
         .values
         .iter()
         .find(|plain| plain.path == path)
         .map(Target::Immediate)
+}
+
+/// Checks that the buffer `bound`, whose address the pointer at `path` takes,
+/// holds at least one value of the pointer, which has `pointee_size` bytes.
+fn check_holds_one_value<B>(
+    subject: Subject<'_>,
+    path: &str,
+    bound: &Bound<B>,
+    pointee_size: u64,
+) -> Result<()> {
+    if bound.size < pointee_size {
+        return Err(subject.invalid(format!(
+            "the buffer for the pointer `{path}` of {subject} has {} bytes, less than the {pointee_size} bytes of one value of the pointer",
+            bound.size
+        )));
+    }
+    Ok(())
+}
+
+fn check_not_empty<B>(subject: Subject<'_>, path: &str, bound: &Bound<B>) -> Result<()> {
+    if bound.len == 0 {
+        return Err(subject.invalid(format!(
+            "the buffer bound to the parameter `{path}` of {subject} is empty"
+        )));
+    }
+    Ok(())
 }
 
 fn check_buffer<B>(
@@ -1275,11 +1473,7 @@ fn check_buffer<B>(
     bound: &Bound<B>,
 ) -> Result<()> {
     check_on_device(subject, path, "buffer", bound.on_device)?;
-    if bound.len == 0 {
-        return Err(subject.invalid(format!(
-            "the buffer bound to the parameter `{path}` of {subject} is empty"
-        )));
-    }
+    check_not_empty(subject, path, bound)?;
     if !u64::try_from(bound.stride).is_ok_and(|given| given == stride) {
         return Err(subject.invalid(format!(
             "the parameter `{path}` of {subject} has elements of {stride} bytes, and the bound buffer has elements of {} bytes",
@@ -1391,6 +1585,7 @@ pub(crate) fn mismatch<B, V, S, A, M>(
         Argument::Texture(_) => "binds a texture to it",
         Argument::Sampler(_) => "binds a sampler to it",
         Argument::Tlas(_) => "binds an acceleration structure to it",
+        Argument::Address(_) => "gives the address of a buffer for it",
         Argument::CooperativeMatrix(_) => "binds a cooperative matrix to it",
     };
     subject.invalid(format!(
@@ -1400,15 +1595,15 @@ pub(crate) fn mismatch<B, V, S, A, M>(
 }
 
 fn require_values(subject: Subject<'_>, block: &UniformBlock, set: &HashSet<&str>) -> Result<()> {
-    match block
+    let mut paths = block
         .values
         .iter()
-        .find(|plain| !set.contains(plain.path.as_str()))
-    {
-        Some(plain) => Err(subject.invalid(format!(
-            "the parameter `{}` of {subject} is not set",
-            plain.path
-        ))),
+        .map(|plain| plain.path.as_str())
+        .chain(block.pointers.iter().map(|pointer| pointer.path.as_str()));
+    match paths.find(|path| !set.contains(path)) {
+        Some(path) => {
+            Err(subject.invalid(format!("the parameter `{path}` of {subject} is not set")))
+        }
         None => Ok(()),
     }
 }

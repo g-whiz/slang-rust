@@ -10,13 +10,15 @@ use std::path::Path;
 
 pub use crate::backend::Embedded;
 use crate::device::Device;
-use crate::error::Result;
-use crate::layout::{RayTracingRecords, Source};
+use crate::error::{Error, ErrorKind, Result};
+use crate::layout::{KernelLayout, RayTracingRecords, Source};
 use crate::module::{Module, SourceFile};
 use crate::{encoding, layout};
 pub use crate::{rhi_only, wgpu_only};
 
 mod interface;
+
+const PRECOMPILE: &str = "compile a Slang module ahead of time";
 
 pub(crate) use interface::slang_layout_type;
 pub use interface::{
@@ -211,12 +213,13 @@ pub struct Precompiled {
 ///   with a ray generation entry point, it also returns this kind when a ray
 ///   tracing entry point has a `uniform` parameter of its own, or when the
 ///   module has a global buffer of the shader record, a global push-constant
-///   buffer, a global buffer for a cooperative matrix, or a global parameter
-///   of a kind that this crate does not support, even when no ray tracing
-///   entry point uses it.
+///   buffer, a global pointer, a global buffer for a cooperative matrix, or a
+///   global parameter of a kind that this crate does not support, even when
+///   no ray tracing entry point uses it.
 /// - [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when a kernel
-///   uses cooperative vectors or a buffer for a cooperative matrix. A buffer
-///   that a kernel declares and does not use is a parameter of the kind
+///   uses a pointer, which generated code cannot set, cooperative vectors, or
+///   a buffer for a cooperative matrix. A buffer that a kernel declares and
+///   does not use is a parameter of the kind
 ///   [`ParameterKind::UnusedCooperativeMatrix`].
 pub fn precompile_file(path: &Path) -> Result<Precompiled> {
     precompile(&SourceFile::read(path)?.source())
@@ -225,6 +228,19 @@ pub fn precompile_file(path: &Path) -> Result<Precompiled> {
 /// Compiles the module of `source` as [`precompile_file`] does for a file.
 fn precompile(source: &Source<'_>) -> Result<Precompiled> {
     let compilation = layout::compile(source, Some(RayTracingRecords))?;
+    for kernel in &compilation.compiled.kernels {
+        let KernelLayout {
+            name,
+            bindings,
+            immediates,
+            ..
+        } = &kernel.layout;
+        if let Some(path) = layout::used_pointer(bindings, immediates.as_ref()) {
+            return Err(Error::new(ErrorKind::Unsupported, PRECOMPILE).with_detail(format!(
+                "the kernel `{name}` uses the pointer `{path}`, which generated code cannot set, so load the module at run time and set the pointer with `Call::address`"
+            )));
+        }
+    }
     let packed = layout::packed_structures(source)?;
     let encoded = encoding::encode(&compilation.compiled)?;
     Ok(Precompiled {

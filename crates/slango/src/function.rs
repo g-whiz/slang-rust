@@ -231,6 +231,9 @@ pub(crate) struct Signature {
     /// The names of the global parameters of the module and of the modules
     /// that it imports.
     globals: Vec<String>,
+    /// The path of the first pointer among those global parameters, which
+    /// every generated kernel of the function declares.
+    global_pointer: Option<String>,
 }
 
 impl Signature {
@@ -371,12 +374,9 @@ impl Generated {
 }
 
 impl FunctionModule<'_> {
-    /// Finds the one function named `name` that the module itself declares
-    /// and returns its signature, or the error of a function that no call
-    /// could serve.
-    pub(crate) fn signature(&self, name: &str) -> Result<Signature> {
-        check_module_name(self.name)?;
-        check_name(name)?;
+    /// Returns the layout of the program linked from the module, which holds
+    /// the global parameters of the module and of those that it imports.
+    fn layout(&self) -> Result<ProgramLayout<'_>> {
         let program = get_or_try_init(self.linked, || {
             Ok(self.module.link().map_err(Error::compile)?.into_value())
         })?;
@@ -385,10 +385,23 @@ impl FunctionModule<'_> {
             .session()
             .target_index(0)
             .map_err(Error::compile)?;
-        let layout = program.layout(target).map_err(Error::compile)?.into_value();
+        Ok(program.layout(target).map_err(Error::compile)?.into_value())
+    }
+
+    /// Finds the one function named `name` that the module itself declares
+    /// and returns its signature, or the error of a function that no call
+    /// could serve.
+    pub(crate) fn signature(&self, name: &str) -> Result<Signature> {
+        check_module_name(self.name)?;
+        check_name(name)?;
+        let layout = self.layout()?;
         let function = self.find(layout, name)?;
         self.check_callable(function, name)?;
-        read_signature(function, name, &global_names(layout)?)
+        let signature = read_signature(function, name, &global_names(layout)?)?;
+        Ok(Signature {
+            global_pointer: layout::global_pointer(layout),
+            ..signature
+        })
     }
 
     /// Returns the only function named `name` whose outermost declaration is
@@ -533,6 +546,7 @@ fn read_signature(
         parameters,
         result: read_result(result, name)?,
         globals: globals.iter().copied().map(str::to_owned).collect(),
+        global_pointer: None,
     })
 }
 

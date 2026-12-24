@@ -102,7 +102,17 @@ pub(super) fn spirv_usage(
         target,
         layout::UsageSource::Metadata,
         |_, _| Ok(()),
-        |at, name, stage| layout::render_entry(at, name, stage, None, |_, _| Ok(Vec::new())).0,
+        |at, name, stage| {
+            layout::render_entry(
+                at,
+                name,
+                stage,
+                layout::UsageSource::Metadata,
+                None,
+                |_, _| Ok(Vec::new()),
+            )
+            .0
+        },
         None,
     )?;
     Ok(records

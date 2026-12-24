@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{
@@ -9,10 +10,11 @@ use slang_rhi_sys::{
 };
 
 use crate::acceleration::{AccelerationStructure, Recording, Retained};
-use crate::buffer::{Buffer, BufferUsage};
+use crate::buffer::{Buffer, BufferUsage, Region, check_region};
+use crate::device::DeviceType;
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
-use crate::lookup::ElementLayout;
+use crate::lookup::{AddressAt, ElementLayout, Pointee};
 use crate::owned::Owned;
 use crate::sampler::Sampler;
 use crate::texture::{Texture, TextureUsage};
@@ -34,11 +36,26 @@ pub(crate) enum Pass<'p> {
         ray_queries: bool,
     },
     /// A render pass, with the record of the textures that its shader objects
-    /// bound.
-    Render(&'p TextureRecord),
+    /// bound and the recording of its command encoder.
+    Render {
+        textures: &'p TextureRecord,
+        recording: &'p RefCell<Recording>,
+    },
     /// A ray tracing pass, with the recording of its command encoder, which
     /// keeps the acceleration structures that its shader objects bind.
     RayTracing(&'p RefCell<Recording>),
+}
+
+impl<'p> Pass<'p> {
+    /// Returns the recording of the command encoder of the pass, which keeps
+    /// what the shader objects of the pass name until the submission.
+    fn recording(self) -> &'p RefCell<Recording> {
+        match self {
+            Self::Compute { recording, .. }
+            | Self::Render { recording, .. }
+            | Self::RayTracing(recording) => recording,
+        }
+    }
 }
 
 /// The position of a parameter in a shader object.
@@ -56,6 +73,11 @@ pub(crate) enum Pass<'p> {
 /// in the array of bindings can change, through
 /// [`ShaderOffset::with_binding_array_index`], so that an offset always
 /// describes a parameter that the layout of the program declares.
+///
+/// Use an offset only on the object that returned it, or on another object of
+/// the same parameters. An object of other parameters checks the offset
+/// against its own layout, and either refuses it or sets the parameter that
+/// it has at that place.
 ///
 /// # Examples
 ///
@@ -81,6 +103,7 @@ pub struct ShaderOffset {
     binding_range_index: u32,
     binding_range_count: u32,
     binding_array_index: u32,
+    is_array: bool,
 }
 
 impl ShaderOffset {
@@ -96,7 +119,26 @@ impl ShaderOffset {
             binding_range_index,
             binding_range_count,
             binding_array_index: 0,
+            is_array: false,
         }
+    }
+
+    /// Returns the offset with the note whether its parameter is an array,
+    /// whose elements have no path.
+    pub(crate) fn array(self, is_array: bool) -> Self {
+        Self { is_array, ..self }
+    }
+
+    /// Returns the offset in the object of this field of the structure at
+    /// `outer`, or `None` when a sum does not fit a `u32`.
+    pub(crate) fn within(self, outer: Self) -> Option<Self> {
+        Some(Self {
+            uniform_offset: outer.uniform_offset.checked_add(self.uniform_offset)?,
+            binding_range_index: outer
+                .binding_range_index
+                .checked_add(self.binding_range_index)?,
+            ..self
+        })
     }
 
     /// Returns the byte offset of the parameter in the uniform data of the
@@ -164,6 +206,11 @@ impl ShaderOffset {
     /// Returns a copy at the position `index` in the array of bindings of the
     /// binding range, for a parameter that is an array of resources.
     ///
+    /// In an array of arrays, the position counts through the elements of the
+    /// innermost array first. [`ShaderOffset::uniform_offset`] stays that of
+    /// the first element, also on a CUDA device and on the CPU device, where
+    /// each element has uniform data of its own.
+    ///
     /// # Examples
     ///
     /// ```
@@ -184,14 +231,6 @@ impl ShaderOffset {
         Self {
             binding_array_index: index,
             ..self
-        }
-    }
-
-    fn to_raw(self) -> slang_rhi_sys::ShaderOffset {
-        slang_rhi_sys::ShaderOffset {
-            uniformOffset: self.uniform_offset,
-            bindingRangeIndex: self.binding_range_index,
-            bindingArrayIndex: self.binding_array_index,
         }
     }
 }
@@ -250,21 +289,31 @@ pub(crate) struct BindingRange {
     pub(crate) binding_count: isize,
     /// What the range takes.
     pub(crate) kind: RangeKind,
+    /// The byte offset in the uniform data of the object of the binding that
+    /// the caller asked for, by the layout of the object, or `None` when the
+    /// layout gives none. slang-rhi reads it only on a device that keeps the
+    /// address or a handle of a resource in the uniform data.
+    pub(crate) uniform_offset: Option<u32>,
 }
 
 /// Checks that `offset` names a parameter with uniform data, and that `len`
 /// bytes at its uniform offset lie inside both the uniform data of the
 /// parameter and the uniform data of `uniform_size` bytes of the object.
-fn check_data(offset: ShaderOffset, len: usize, uniform_size: usize) -> Result<()> {
+fn check_data(
+    operation: Operation,
+    offset: ShaderOffset,
+    len: usize,
+    uniform_size: usize,
+) -> Result<()> {
     if offset.uniform_size == 0 {
         return Err(Error::invalid(
-            Operation::SetData,
+            operation,
             "the parameter has no uniform data, as a buffer, a ConstantBuffer, or a ParameterBlock has none",
         ));
     }
     if usize::try_from(offset.uniform_size).map_or(true, |size| len > size) {
         return Err(Error::invalid(
-            Operation::SetData,
+            operation,
             format!(
                 "{len} bytes do not fit the {} bytes of uniform data of the parameter",
                 offset.uniform_size
@@ -276,7 +325,7 @@ fn check_data(offset: ShaderOffset, len: usize, uniform_size: usize) -> Result<(
     match end {
         Some(end) if end <= uniform_size => Ok(()),
         _ => Err(Error::invalid(
-            Operation::SetData,
+            operation,
             format!(
                 "{len} bytes at the offset {} do not fit the {uniform_size} bytes of uniform data of the object",
                 offset.uniform_offset
@@ -285,23 +334,157 @@ fn check_data(offset: ShaderOffset, len: usize, uniform_size: usize) -> Result<(
     }
 }
 
-/// Returns the range of `offset` after the checks that the parameter has
-/// exactly one binding range, that the object has a range at its binding
-/// range index, and that the array index is below the binding count of that
-/// range, where `range` is the range at that index, or `None` when the object
-/// has no range there.
+/// Returns the bytes of the uniform data of an object that the first `len`
+/// bytes of the parameter of `offset` take, up to its last byte.
+fn uniform_range(offset: ShaderOffset, len: usize) -> Range<usize> {
+    let bytes = |number: u32| usize::try_from(number).unwrap_or(usize::MAX);
+    let start = bytes(offset.uniform_offset);
+    start..start.saturating_add(len.min(bytes(offset.uniform_size)))
+}
+
+/// Checks that no byte that a program writes as plain data belongs to
+/// `address`, the first value among them that holds an address, or `None`
+/// when they hold plain numbers only.
+fn check_plain(address: Option<AddressAt>) -> Result<()> {
+    let operation = Operation::SetData;
+    match address {
+        None => Ok(()),
+        Some(AddressAt {
+            offset,
+            pointee: Some(_),
+            ..
+        }) => Err(Error::invalid(
+            operation,
+            format!(
+                "the bytes cover the pointer at the offset {offset} of the object, which only the address of a buffer sets"
+            ),
+        )),
+        Some(AddressAt {
+            offset,
+            pointee: None,
+            ..
+        }) => Err(Error::invalid(
+            operation,
+            format!(
+                "the bytes cover the resource at the offset {offset} of the object, which only a binding sets"
+            ),
+        )),
+    }
+}
+
+/// The size in bytes of a pointer in the uniform data of a shader.
+const POINTER_SIZE: u32 = 8;
+
+/// Checks that a shader object of the device `device` can take an address of
+/// the buffer of `region`, a buffer of a device of the type `device_type`,
+/// in the parameter of `offset`, where `address` is the first value of the
+/// object that holds an address in the bytes of the parameter, and returns
+/// what the pointer points to.
+fn check_buffer_address(
+    offset: ShaderOffset,
+    address: Option<AddressAt>,
+    device: NonNull<IDevice>,
+    (region, device_type): (&Region, DeviceType),
+) -> Result<Pointee> {
+    let operation = Operation::SetBufferAddress;
+    check_region(
+        region,
+        device,
+        BufferUsage::UNORDERED_ACCESS,
+        "the buffer",
+        operation,
+    )?;
+    if device_type == DeviceType::D3d12 {
+        return Err(Error::unsupported(
+            operation,
+            "Slang compiles no pointers for Direct3D 12",
+        ));
+    }
+    match address {
+        Some(AddressAt {
+            offset: at,
+            pointee: Some(pointee),
+            in_array: false,
+        }) if offset.uniform_size == POINTER_SIZE
+            && u32::try_from(at) == Ok(offset.uniform_offset) =>
+        {
+            Ok(pointee)
+        }
+        _ => Err(Error::invalid(
+            operation,
+            format!(
+                "the {} bytes of uniform data at the offset {} of the object are not a pointer",
+                offset.uniform_size, offset.uniform_offset
+            ),
+        )),
+    }
+}
+
+/// Returns the address `byte_offset` bytes into a buffer of `size` bytes at
+/// `address`, which is 0 when slang-rhi has none for the buffer, after the
+/// checks that a value of `pointee` fits the rest of the buffer and that the
+/// result is a multiple of its alignment.
+fn address_in_buffer(address: u64, size: u64, byte_offset: u64, pointee: Pointee) -> Result<u64> {
+    let operation = Operation::SetBufferAddress;
+    if address == 0 {
+        return Err(Error::unsupported(
+            operation,
+            "slang-rhi has no device address of the buffer",
+        ));
+    }
+    if byte_offset
+        .checked_add(pointee.size)
+        .is_none_or(|end| end > size)
+    {
+        return Err(Error::invalid(
+            operation,
+            format!(
+                "a value of {} bytes at the byte offset {byte_offset} does not fit the {size} bytes of the buffer",
+                pointee.size
+            ),
+        ));
+    }
+    let place = address + byte_offset;
+    if !place.is_multiple_of(pointee.alignment) {
+        return Err(Error::invalid(
+            operation,
+            format!(
+                "the byte offset {byte_offset} gives an address that is not a multiple of {}, the alignment of the values of the pointer",
+                pointee.alignment
+            ),
+        ));
+    }
+    Ok(place)
+}
+
+/// Returns what the range of `offset` takes and the native offset of the
+/// binding, after the checks that the parameter has exactly one binding
+/// range, that the object has a range at its binding range index, and that
+/// the array index is below the binding count of that range, where `range` is
+/// the range at that index, or `None` when the object has no range there.
+///
+/// The byte offset of the native offset comes from the layout of the object
+/// and never from `offset`, because the CPU and CUDA devices write the
+/// address of the resource there without a check, and `offset` can come from
+/// an object with another layout.
 fn existing_range(
     offset: ShaderOffset,
     range: Option<BindingRange>,
     operation: Operation,
-) -> Result<BindingRange> {
+) -> Result<(RangeKind, slang_rhi_sys::ShaderOffset)> {
     let invalid = |detail: String| Err(Error::invalid(operation, detail));
     if offset.binding_range_count == 0 {
         return invalid(String::from("the parameter has no binding range"));
     }
+    if offset.binding_range_count > 1 && offset.is_array {
+        return invalid(format!(
+            "the parameter is an array whose elements hold several resources, with {} binding ranges, and an element of an array has no path, so declare an array of its own for each resource",
+            offset.binding_range_count
+        ));
+    }
     if offset.binding_range_count > 1 {
         return invalid(format!(
-            "the parameter is a structure of several resources, with {} binding ranges, and its fields cannot be addressed by name",
+            "the parameter is a structure of several resources, with {} binding ranges, so set each of its fields by the path of the field",
             offset.binding_range_count
         ));
     }
@@ -319,10 +502,22 @@ fn existing_range(
             offset.binding_range_index, offset.binding_array_index
         ));
     }
-    Ok(range)
+    let Some(uniform_offset) = range.uniform_offset else {
+        return invalid(format!(
+            "the layout of the object gives no place for the binding {} of the binding range {}",
+            offset.binding_array_index, offset.binding_range_index
+        ));
+    };
+    let place = slang_rhi_sys::ShaderOffset {
+        uniformOffset: uniform_offset,
+        bindingRangeIndex: offset.binding_range_index,
+        bindingArrayIndex: offset.binding_array_index,
+    };
+    Ok((range.kind, place))
 }
 
-/// Checks that `offset` names an existing binding of a range that takes a
+/// Returns the native offset of the binding that `offset` names, after the
+/// checks that it is an existing binding of a range that takes a
 /// raw buffer, and that a buffer with the uses `usage` suits the access of
 /// that range, where `range` is the range at its binding range index, or
 /// `None` when the object has no range there.
@@ -330,10 +525,10 @@ fn check_buffer_binding(
     offset: ShaderOffset,
     range: Option<BindingRange>,
     usage: BufferUsage,
-) -> Result<()> {
+) -> Result<slang_rhi_sys::ShaderOffset> {
     let invalid = |detail: String| Err(Error::invalid(Operation::SetBuffer, detail));
-    let range = existing_range(offset, range, Operation::SetBuffer)?;
-    match range.kind {
+    let (kind, place) = existing_range(offset, range, Operation::SetBuffer)?;
+    match kind {
         RangeKind::MutableBuffer if !usage.contains(BufferUsage::UNORDERED_ACCESS) => invalid(
             String::from("a buffer that the kernel writes needs the use UNORDERED_ACCESS"),
         ),
@@ -344,7 +539,7 @@ fn check_buffer_binding(
                 "a buffer that the kernel reads needs the use SHADER_RESOURCE or UNORDERED_ACCESS",
             ))
         }
-        RangeKind::MutableBuffer | RangeKind::ReadOnlyBuffer => Ok(()),
+        RangeKind::MutableBuffer | RangeKind::ReadOnlyBuffer => Ok(place),
         RangeKind::TypedBuffer => invalid(format!(
             "the binding range {} is a typed buffer, which needs a buffer with a format, and this crate creates no buffer with a format",
             offset.binding_range_index
@@ -365,14 +560,18 @@ fn check_buffer_binding(
     }
 }
 
-/// Checks that `offset` names an existing binding of a range of the objects
+/// Returns the native offset of the binding that `offset` names, after the
+/// checks that it is an existing binding of a range of the objects
 /// of a `ConstantBuffer`, a `cbuffer`, or a `ParameterBlock`, where `range`
 /// is the range at its binding range index, or `None` when the object has no
 /// range there.
-fn check_object(offset: ShaderOffset, range: Option<BindingRange>) -> Result<()> {
-    let range = existing_range(offset, range, Operation::GetObject)?;
-    match range.kind {
-        RangeKind::SubObject => Ok(()),
+fn check_object(
+    offset: ShaderOffset,
+    range: Option<BindingRange>,
+) -> Result<slang_rhi_sys::ShaderOffset> {
+    let (kind, place) = existing_range(offset, range, Operation::GetObject)?;
+    match kind {
+        RangeKind::SubObject => Ok(place),
         RangeKind::ReadOnlyBuffer
         | RangeKind::MutableBuffer
         | RangeKind::TypedBuffer
@@ -407,7 +606,8 @@ fn buffer_binding(buffer: NonNull<IBuffer>) -> Binding {
     }
 }
 
-/// Checks that `offset` names an existing binding of a range that takes a
+/// Returns the native offset of the binding that `offset` names, after the
+/// checks that it is an existing binding of a range that takes a
 /// texture that shaders only read, and that a texture with the uses `usage`
 /// can be read by a shader, where `range` is the range at its binding range
 /// index, or `None` when the object has no range there.
@@ -415,10 +615,10 @@ fn check_texture_binding(
     offset: ShaderOffset,
     range: Option<BindingRange>,
     usage: TextureUsage,
-) -> Result<()> {
+) -> Result<slang_rhi_sys::ShaderOffset> {
     let invalid = |detail: String| Err(Error::invalid(Operation::SetTexture, detail));
-    let range = existing_range(offset, range, Operation::SetTexture)?;
-    match range.kind {
+    let (kind, place) = existing_range(offset, range, Operation::SetTexture)?;
+    match kind {
         RangeKind::ReadOnlyTexture(texture) if !texture.plain_2d => invalid(format!(
             "the binding range {} is a texture of another shape than a two-dimensional texture without array layers or several samples, the only shape that this crate creates",
             offset.binding_range_index
@@ -427,7 +627,7 @@ fn check_texture_binding(
             "the binding range {} is a texture whose elements are not floating-point numbers, while a shader reads every format that this crate creates as floating-point numbers",
             offset.binding_range_index
         )),
-        RangeKind::ReadOnlyTexture(_) if usage.contains(TextureUsage::SHADER_RESOURCE) => Ok(()),
+        RangeKind::ReadOnlyTexture(_) if usage.contains(TextureUsage::SHADER_RESOURCE) => Ok(place),
         RangeKind::ReadOnlyTexture(_) => invalid(String::from(
             "a texture that a shader reads needs the use SHADER_RESOURCE",
         )),
@@ -452,13 +652,17 @@ fn check_texture_binding(
     }
 }
 
-/// Checks that `offset` names an existing binding of a range that takes a
+/// Returns the native offset of the binding that `offset` names, after the
+/// checks that it is an existing binding of a range that takes a
 /// sampler, where `range` is the range at its binding range index, or `None`
 /// when the object has no range there.
-fn check_sampler_binding(offset: ShaderOffset, range: Option<BindingRange>) -> Result<()> {
-    let range = existing_range(offset, range, Operation::SetSampler)?;
-    match range.kind {
-        RangeKind::Sampler { comparison: false } => Ok(()),
+fn check_sampler_binding(
+    offset: ShaderOffset,
+    range: Option<BindingRange>,
+) -> Result<slang_rhi_sys::ShaderOffset> {
+    let (kind, place) = existing_range(offset, range, Operation::SetSampler)?;
+    match kind {
+        RangeKind::Sampler { comparison: false } => Ok(place),
         RangeKind::Sampler { comparison: true } => Err(Error::invalid(
             Operation::SetSampler,
             format!(
@@ -490,13 +694,17 @@ fn check_sampler_binding(offset: ShaderOffset, range: Option<BindingRange>) -> R
     }
 }
 
-/// Checks that `offset` names an existing binding of a range that takes an
+/// Returns the native offset of the binding that `offset` names, after the
+/// checks that it is an existing binding of a range that takes an
 /// acceleration structure, where `range` is the range at its binding range
 /// index, or `None` when the object has no range there.
-fn check_structure_binding(offset: ShaderOffset, range: Option<BindingRange>) -> Result<()> {
-    let range = existing_range(offset, range, Operation::SetAccelerationStructure)?;
-    match range.kind {
-        RangeKind::AccelerationStructure => Ok(()),
+fn check_structure_binding(
+    offset: ShaderOffset,
+    range: Option<BindingRange>,
+) -> Result<slang_rhi_sys::ShaderOffset> {
+    let (kind, place) = existing_range(offset, range, Operation::SetAccelerationStructure)?;
+    match kind {
+        RangeKind::AccelerationStructure => Ok(place),
         RangeKind::ReadOnlyBuffer
         | RangeKind::MutableBuffer
         | RangeKind::TypedBuffer
@@ -532,7 +740,7 @@ fn structure_recording(pass: Pass<'_>) -> Result<&RefCell<Recording>> {
             operation,
             "ray queries in a compute kernel need the feature RayQuery, which the device does not offer",
         )),
-        Pass::Render(_) => Err(Error::invalid(
+        Pass::Render { .. } => Err(Error::invalid(
             operation,
             "a shader object of a render pass binds no acceleration structure, because this crate offers ray tracing in compute kernels and ray tracing passes only",
         )),
@@ -648,21 +856,27 @@ impl ShaderObject<'_> {
         }
     }
 
-    /// Finds a parameter of the top level of the object by its name, and
-    /// returns its offset, or `None` when the object has no such parameter.
+    /// Finds a parameter of the object by its name, and returns its offset,
+    /// or `None` when the object has no such parameter.
     ///
     /// For the root object, the parameters are the global parameters of the
     /// program, which a Slang module declares outside every function, such as
     /// `uniform float factor;` and `RWStructuredBuffer<float> values;`. For
     /// the object of an entry point, they are the `uniform` parameters of that
-    /// function. A field of a structure parameter and an element of an array
-    /// are not found by name, and an offset of an array starts at its first
+    /// function. Find a field of a structure parameter with a full stop
+    /// between the names, such as `light.colour`. An element of an array is
+    /// not found by name, and an offset of an array starts at its first
     /// element.
     ///
     /// The fields of a `ConstantBuffer`, a `cbuffer`, or a `ParameterBlock`
     /// parameter live in an object of their own. Find the parameter here,
     /// get its object with [`ShaderObject::object`], and find and set its
     /// fields on that object.
+    ///
+    /// The search for any field of a structure that inherits from another one
+    /// crashes the process inside Slang, also for a field that exists. The
+    /// [limits of the crate](crate#what-the-crate-does-not-cover) state what
+    /// works instead.
     ///
     /// # Examples
     ///
@@ -673,7 +887,7 @@ impl ShaderObject<'_> {
     /// Returns an error of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed)
     /// when slang-rhi returns no layout for the object.
     pub fn offset_of(&self, name: &str) -> Result<Option<ShaderOffset>> {
-        Ok(self.element_layout(Operation::FindOffset)?.find_field(name))
+        Ok(self.element_layout(Operation::FindOffset)?.find_path(name))
     }
 
     /// Writes `data` into the uniform data of the object at the uniform
@@ -683,6 +897,17 @@ impl ShaderObject<'_> {
     /// gives it, which for a `float` is the four bytes of
     /// [`f32::to_le_bytes`] on every platform that this crate supports. They
     /// start at the start of the parameter and fit its uniform data.
+    ///
+    /// The bytes cover no pointer, also not one inside a structure or an
+    /// array, because safe code could otherwise make a shader read and write
+    /// any address. Set a pointer with [`ShaderObject::set_buffer_address`],
+    /// and set the other fields of its structure one by one, each by its
+    /// path. The element of an array has no path, so a pointer in an array
+    /// cannot be set.
+    ///
+    /// The crate knows a pointer by the type that Slang reports for it. It
+    /// does not recognize an address that a shader computes from an integer
+    /// parameter, or that a shader reads from the contents of a buffer.
     ///
     /// # Examples
     ///
@@ -694,15 +919,140 @@ impl ShaderObject<'_> {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the parameter has no uniform
     /// data, such as a buffer, a `ConstantBuffer`, or a `ParameterBlock`,
-    /// when the bytes are more than the uniform data of the parameter, or
-    /// when they end past the uniform data of the object, such as for an
-    /// offset of another object. Returns an error of kind
+    /// when the bytes are more than the uniform data of the parameter, when
+    /// they end past the uniform data of the object, such as for an offset of
+    /// another object, or when they cover a pointer. Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi
     /// returns no layout for the object, and the error that slang-rhi reports
     /// for the write.
+    ///
+    /// # Platform support
+    ///
+    /// On a CUDA device and on the CPU device, a buffer, a texture, a
+    /// `ConstantBuffer`, and every other resource also takes uniform data,
+    /// which holds an address or a handle of the device. The method refuses
+    /// bytes that cover it with the same kind of error. A plain value in an
+    /// array of structures that also hold a resource can therefore not be set
+    /// there, because the element of an array has no path. Declare an array of
+    /// its own for the plain values, beside the array that holds the
+    /// resources, which works on every device type. On Direct3D 12, a
+    /// pointer takes no uniform data, so no bytes cover one.
     pub fn set_data(&mut self, offset: ShaderOffset, data: &[u8]) -> Result<()> {
-        let uniform_size = self.element_layout(Operation::SetData)?.uniform_size();
-        self.write_data(offset, data, uniform_size)
+        let layout = self.element_layout(Operation::SetData)?;
+        check_plain(layout.address_in(uniform_range(offset, data.len())))?;
+        self.write_data(Operation::SetData, offset, data, layout.uniform_size())
+    }
+
+    /// Writes the address of `buffer` on the device, plus `byte_offset`, into
+    /// the pointer parameter at `offset`.
+    ///
+    /// The parameter is a pointer, such as `uniform float* values;`, or a
+    /// field of a structure that is one, by its path. A structure whose only
+    /// field is a pointer has the same offset as that field, so the method
+    /// takes it as well. A pointer in an array is refused, also in an array of
+    /// one element. The buffer needs the use
+    /// [`BufferUsage::UNORDERED_ACCESS`](crate::BufferUsage::UNORDERED_ACCESS),
+    /// because the type of a pointer does not say whether the shader writes
+    /// through it.
+    ///
+    /// The address has to be a multiple of the alignment of the type that the
+    /// pointer points to, and at least one value of that type has to fit the
+    /// rest of the buffer after `byte_offset`, both in the layout that Slang
+    /// reports. For a type without a size, such as that of a `void*`, both
+    /// numbers are 16.
+    ///
+    /// The shader has to stay within the buffer. Neither this crate nor the
+    /// device checks an access through a pointer.
+    ///
+    /// slang-rhi orders no access through an address with the commands before
+    /// and after it. Record a
+    /// [`CommandEncoder::global_barrier`](crate::CommandEncoder::global_barrier)
+    /// between a command that writes the buffer and a pass that reads it
+    /// through the address, and between a pass that writes through the
+    /// address and a command that reads the buffer.
+    ///
+    /// The command encoder keeps the buffer until the queue has received its
+    /// command buffer, so the program can drop its handles before.
+    ///
+    /// # Examples
+    ///
+    /// This example fills a buffer through a pointer that a kernel declares as
+    /// `uniform float* output;`, and then runs a kernel that reads the buffer
+    /// through a pointer that it declares as `uniform float* input;`:
+    ///
+    /// ```
+    /// use slang_rhi::{Buffer, CommandEncoder, ComputePipeline};
+    ///
+    /// fn fill_and_read(
+    ///     encoder: &mut CommandEncoder,
+    ///     fill: &ComputePipeline,
+    ///     read: &ComputePipeline,
+    ///     values: &Buffer,
+    /// ) -> slang_rhi::Result<()> {
+    ///     for (pipeline, name) in [(fill, "output"), (read, "input")] {
+    ///         encoder.compute_pass(|pass| {
+    ///             let mut root = pass.bind_pipeline(pipeline)?;
+    ///             if let Some(offset) = root.offset_of(name)? {
+    ///                 root.set_buffer_address(offset, values, 0)?;
+    ///             }
+    ///             drop(root);
+    ///             pass.dispatch([1, 1, 1])
+    ///         })?;
+    ///         encoder.global_barrier();
+    ///     }
+    ///     Ok(())
+    /// }
+    /// # let _ = fill_and_read;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// the buffer belongs to another device or lacks the use
+    /// [`BufferUsage::UNORDERED_ACCESS`](crate::BufferUsage::UNORDERED_ACCESS),
+    /// when the parameter is not a pointer, or when `byte_offset` gives an
+    /// address that is not a multiple of the alignment or leaves less than one
+    /// value in the buffer. Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) on a device
+    /// that offers no address of a buffer, as the next section states, and
+    /// when slang-rhi has no address for the buffer. Returns an error of kind
+    /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
+    /// no layout for the object, and the error that slang-rhi reports for the
+    /// write.
+    ///
+    /// # Platform support
+    ///
+    /// The method works on a Vulkan device whose driver offers the feature
+    /// `bufferDeviceAddress`, on a CUDA device, and on the CPU device. It is
+    /// unavailable on Direct3D 12, for which Slang compiles no pointers.
+    ///
+    /// On CUDA, the compiled code lays out a vector, and a structure that
+    /// holds one, as the vector types of CUDA. The alignment and the size can
+    /// both be larger than those that Slang reports, which are the only ones
+    /// that the method checks. A `float4` has the alignment 16 instead of 4,
+    /// a structure of a `float3`, a `double`, and a `float4` has 48 bytes
+    /// instead of 40, and the code can write past the reported size of a
+    /// structure that holds a `half3`. A program gives such a pointer an
+    /// address with the larger alignment, in a buffer with room for the
+    /// larger size.
+    pub fn set_buffer_address(
+        &mut self,
+        offset: ShaderOffset,
+        buffer: &Buffer,
+        byte_offset: u64,
+    ) -> Result<()> {
+        let operation = Operation::SetBufferAddress;
+        let layout = self.element_layout(operation)?;
+        let pointee = check_buffer_address(
+            offset,
+            layout.address_in(uniform_range(offset, usize::MAX)),
+            self.device,
+            (&Region::of(buffer), buffer.device_type()),
+        )?;
+        let address = buffer.device_address(operation)?;
+        let place = address_in_buffer(address, buffer.size(), byte_offset, pointee)?;
+        self.write_address(offset, buffer.owned(), place, layout.uniform_size())
     }
 
     /// Binds the whole of `buffer` at `offset`.
@@ -730,7 +1080,13 @@ impl ShaderObject<'_> {
     /// the dispatch. A parameter left without a buffer reads zeros and drops
     /// writes on Direct3D 12, where slang-rhi binds a null descriptor, and on
     /// Vulkan, where it works only on a device whose driver offers the feature
-    /// `nullDescriptor`, which this crate does not check.
+    /// `nullDescriptor`, which this crate does not check. On the CPU device
+    /// and on a CUDA device, its address is null. A kernel that uses it
+    /// crashes the process on the CPU. On CUDA, the wait for the queue and
+    /// every later use of the device fail, and the process can abort when it
+    /// drops the device. The same holds for each element of an array of
+    /// buffers, so bind every element that the kernel uses, with
+    /// [`ShaderOffset::with_binding_array_index`].
     ///
     /// # Examples
     ///
@@ -742,18 +1098,18 @@ impl ShaderObject<'_> {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the buffer belongs to another
     /// device, when the parameter has no binding range, when it is a
-    /// structure of several resources, whose fields cannot be addressed by
-    /// name, when the object has
-    /// no binding range at the binding range index of `offset` or that range
-    /// has no binding at its array index, when the range does not take a raw
-    /// buffer, or when the buffer lacks the use that the range needs. Returns
-    /// an error of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed) when
-    /// slang-rhi returns no layout for the object, and the error that
-    /// slang-rhi reports for the binding.
+    /// structure of several resources, whose fields are set one by one, each
+    /// by its path, when the object has no binding range at the binding range
+    /// index of `offset` or that range has no binding at its array index, when
+    /// the range does not take a raw buffer, or when the buffer lacks the use
+    /// that the range needs. Returns an error of kind
+    /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
+    /// no layout for the object, and the error that slang-rhi reports for the
+    /// binding.
     pub fn set_buffer(&mut self, offset: ShaderOffset, buffer: &Buffer) -> Result<()> {
         let range = self
             .element_layout(Operation::SetBuffer)?
-            .binding_range(offset.binding_range_index);
+            .binding_range(offset.binding_range_index, offset.binding_array_index);
         self.bind_buffer(
             offset,
             range,
@@ -822,7 +1178,7 @@ impl ShaderObject<'_> {
     pub fn set_texture(&mut self, offset: ShaderOffset, texture: &Texture) -> Result<()> {
         let range = self
             .element_layout(Operation::SetTexture)?
-            .binding_range(offset.binding_range_index);
+            .binding_range(offset.binding_range_index, offset.binding_array_index);
         self.bind_texture(
             offset,
             range,
@@ -863,7 +1219,7 @@ impl ShaderObject<'_> {
     pub fn set_sampler(&mut self, offset: ShaderOffset, sampler: &Sampler) -> Result<()> {
         let range = self
             .element_layout(Operation::SetSampler)?
-            .binding_range(offset.binding_range_index);
+            .binding_range(offset.binding_range_index, offset.binding_array_index);
         self.bind_sampler(offset, range, sampler.as_non_null(), sampler.device_ptr())
     }
 
@@ -919,7 +1275,7 @@ impl ShaderObject<'_> {
         structure.check_bindable(self.device, &recording.borrow())?;
         let range = self
             .element_layout(operation)?
-            .binding_range(offset.binding_range_index);
+            .binding_range(offset.binding_range_index, offset.binding_array_index);
         self.bind_structure(
             offset,
             range,
@@ -1012,7 +1368,8 @@ impl ShaderObject<'_> {
     ///
     /// A parameter that is a structure of several resources, such as a
     /// structure with a `ConstantBuffer` field and a buffer field, is
-    /// refused, because its fields cannot be addressed by name.
+    /// refused. Find its field with the path of the field instead, such as
+    /// `parameter.field`.
     ///
     /// # Examples
     ///
@@ -1058,7 +1415,7 @@ impl ShaderObject<'_> {
     pub fn object(&mut self, offset: ShaderOffset) -> Result<ShaderObject<'_>> {
         let range = self
             .element_layout(Operation::GetObject)?
-            .binding_range(offset.binding_range_index);
+            .binding_range(offset.binding_range_index, offset.binding_array_index);
         self.sub_object(offset, range)
     }
 
@@ -1070,17 +1427,16 @@ impl ShaderObject<'_> {
         offset: ShaderOffset,
         range: Option<BindingRange>,
     ) -> Result<ShaderObject<'_>> {
-        check_object(offset, range)?;
+        let place = check_object(offset, range)?;
         let raw = self.raw.as_ptr();
-        let offset = offset.to_raw();
         let mut out: *mut IShaderObject = ptr::null_mut();
         let result = guard::call("IShaderObject::getObject", || {
             // SAFETY: the invariant of `ShaderObject` keeps `raw` live, the
             // mutable borrow of `self` keeps every other use of it out,
-            // `offset` names an existing binding of a range of objects by
+            // `place` names an existing binding of a range of objects by
             // the checks above, so slang-rhi reads an entry of its array of
             // objects, and `out` is a live out-pointer.
-            unsafe { IShaderObject::getObject(raw, &raw const offset, &raw mut out) }
+            unsafe { IShaderObject::getObject(raw, &raw const place, &raw mut out) }
         });
         error::check(Operation::GetObject, result, None)?;
         // SAFETY: the call succeeded, and slang-rhi returns the object with
@@ -1117,10 +1473,20 @@ impl ShaderObject<'_> {
 
     /// Writes `data` after the check against `uniform_size`, the size of the
     /// uniform data that the layout of the object reports.
-    fn write_data(&mut self, offset: ShaderOffset, data: &[u8], uniform_size: usize) -> Result<()> {
-        check_data(offset, data.len(), uniform_size)?;
+    fn write_data(
+        &mut self,
+        operation: Operation,
+        offset: ShaderOffset,
+        data: &[u8],
+        uniform_size: usize,
+    ) -> Result<()> {
+        check_data(operation, offset, data.len(), uniform_size)?;
         let raw = self.raw.as_ptr();
-        let offset = offset.to_raw();
+        let offset = slang_rhi_sys::ShaderOffset {
+            uniformOffset: offset.uniform_offset,
+            bindingRangeIndex: 0,
+            bindingArrayIndex: 0,
+        };
         let result = guard::call("IShaderObject::setData", || {
             // SAFETY: `raw` is live, `offset` is a live offset, and the
             // pointer and length describe `data`, which lie inside the
@@ -1135,7 +1501,27 @@ impl ShaderObject<'_> {
                 )
             }
         });
-        error::check(Operation::SetData, result, None)
+        error::check(operation, result, None)
+    }
+
+    /// Writes `pointer`, an address inside `buffer`, with
+    /// [`ShaderObject::write_data`], and gives `buffer` to the recording of
+    /// the command encoder of the pass.
+    fn write_address(
+        &mut self,
+        offset: ShaderOffset,
+        buffer: Owned<IBuffer>,
+        pointer: u64,
+        uniform_size: usize,
+    ) -> Result<()> {
+        self.write_data(
+            Operation::SetBufferAddress,
+            offset,
+            &pointer.to_le_bytes(),
+            uniform_size,
+        )?;
+        self.pass.recording().borrow_mut().retain_buffer(buffer);
+        Ok(())
     }
 
     /// Binds the buffer `buffer` of the device `buffer_device` with the uses
@@ -1156,12 +1542,11 @@ impl ShaderObject<'_> {
                 "the buffer belongs to another device",
             ));
         }
-        check_buffer_binding(offset, range, usage)?;
+        let place = check_buffer_binding(offset, range, usage)?;
         let raw = self.raw.as_ptr();
-        let offset = offset.to_raw();
         let binding = buffer_binding(buffer);
         let result = guard::call("IShaderObject::setBinding", || {
-            // SAFETY: `raw` is live, `offset` names an existing binding of a
+            // SAFETY: `raw` is live, `place` names an existing binding of a
             // range that takes a raw buffer by the checks above, the buffer
             // has the use that the access of the range needs, and `binding`
             // names the live buffer, whose interface derives from the
@@ -1169,7 +1554,7 @@ impl ShaderObject<'_> {
             // pointer is a valid resource pointer. The caller keeps its own
             // reference to the buffer through the call, and slang-rhi adds
             // its own.
-            unsafe { IShaderObject::setBinding(raw, &raw const offset, &raw const binding) }
+            unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
         error::check(Operation::SetBuffer, result, None)
     }
@@ -1191,12 +1576,11 @@ impl ShaderObject<'_> {
                 "the texture belongs to another device",
             ));
         }
-        check_texture_binding(offset, range, texture.usage)?;
+        let place = check_texture_binding(offset, range, texture.usage)?;
         let raw = self.raw.as_ptr();
-        let offset = offset.to_raw();
         let binding = texture_binding(texture.view);
         let result = guard::call("IShaderObject::setBinding", || {
-            // SAFETY: `raw` is live, `offset` names an existing binding of a
+            // SAFETY: `raw` is live, `place` names an existing binding of a
             // range that takes a texture that shaders only read by the checks
             // above, the texture has the use of a shader resource, and
             // `binding` names the live default view of the texture, whose
@@ -1204,10 +1588,10 @@ impl ShaderObject<'_> {
             // only base, so the cast pointer is a valid resource pointer. The
             // caller keeps its own reference to the view through the call, and
             // slang-rhi adds its own.
-            unsafe { IShaderObject::setBinding(raw, &raw const offset, &raw const binding) }
+            unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
         error::check(Operation::SetTexture, result, None)?;
-        if let Pass::Render(textures) = self.pass {
+        if let Pass::Render { textures, .. } = self.pass {
             textures.borrow_mut().push(texture.texture);
         }
         Ok(())
@@ -1230,19 +1614,18 @@ impl ShaderObject<'_> {
                 "the sampler belongs to another device",
             ));
         }
-        check_sampler_binding(offset, range)?;
+        let place = check_sampler_binding(offset, range)?;
         let raw = self.raw.as_ptr();
-        let offset = offset.to_raw();
         let binding = sampler_binding(sampler);
         let result = guard::call("IShaderObject::setBinding", || {
-            // SAFETY: `raw` is live, `offset` names an existing binding of a
+            // SAFETY: `raw` is live, `place` names an existing binding of a
             // range that takes a sampler by the checks above, and `binding`
             // names the live sampler, whose interface derives from the
             // resource interface as its first and only base, so the cast
             // pointer is a valid resource pointer. The caller keeps its own
             // reference to the sampler through the call, and slang-rhi adds
             // its own.
-            unsafe { IShaderObject::setBinding(raw, &raw const offset, &raw const binding) }
+            unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
         error::check(Operation::SetSampler, result, None)
     }
@@ -1262,19 +1645,18 @@ impl ShaderObject<'_> {
         recording: &RefCell<Recording>,
         retained: Retained,
     ) -> Result<()> {
-        check_structure_binding(offset, range)?;
+        let place = check_structure_binding(offset, range)?;
         let raw = self.raw.as_ptr();
-        let offset = offset.to_raw();
         let binding = structure_binding(structure);
         let result = guard::call("IShaderObject::setBinding", || {
-            // SAFETY: `raw` is live, `offset` names an existing binding of a
+            // SAFETY: `raw` is live, `place` names an existing binding of a
             // range that takes an acceleration structure by the checks above,
             // and `binding` names the live structure, whose interface derives
             // from the resource interface as its first and only base, so the
             // cast pointer is a valid resource pointer. The caller keeps its
             // own reference to the structure through the call, and slang-rhi
             // adds its own.
-            unsafe { IShaderObject::setBinding(raw, &raw const offset, &raw const binding) }
+            unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
         error::check(Operation::SetAccelerationStructure, result, None)?;
         recording.borrow_mut().retain(retained);
@@ -1301,15 +1683,18 @@ mod tests {
 
     use super::{
         BindingRange, BoundTexture, Pass, RangeKind, ShaderObject, ShaderOffset, TextureRecord,
-        TextureType, buffer_binding, check_buffer_binding, check_data, check_object,
-        check_sampler_binding, check_structure_binding, check_texture_binding, sampler_binding,
-        structure_binding, structure_recording, texture_binding,
+        TextureType, address_in_buffer, buffer_binding, check_buffer_address, check_buffer_binding,
+        check_data, check_object, check_plain, check_sampler_binding, check_structure_binding,
+        check_texture_binding, sampler_binding, structure_binding, structure_recording,
+        texture_binding, uniform_range,
     };
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained};
-    use crate::buffer::BufferUsage;
+    use crate::buffer::{BufferUsage, MemoryType, Region};
+    use crate::device::DeviceType;
     use crate::error::Operation;
     use crate::fake::{Event, FakeAccelerationStructure, FakeBuffer, FakeShaderObject, Log};
+    use crate::lookup::{AddressAt, Pointee};
     use crate::owned::Owned;
     use crate::texture::TextureUsage;
 
@@ -1327,16 +1712,22 @@ mod tests {
         ShaderOffset::new(uniform, 4, 0, 0)
     }
 
-    /// The offset of the binding `element` of a buffer parameter whose one
-    /// binding range is `range`.
+    /// The byte offset that the layout of the object gives for every binding
+    /// of the tests.
+    const PLACE: u32 = 48;
+
+    /// The offset of the binding `element` of a resource parameter whose one
+    /// binding range is `range`, at a byte offset that is not the one of the
+    /// object, as an offset of another object has.
     fn binding(range: u32, element: u32) -> ShaderOffset {
-        ShaderOffset::new(0, 0, range, 1).with_binding_array_index(element)
+        ShaderOffset::new(65_536, 0, range, 1).with_binding_array_index(element)
     }
 
     fn buffer_range(binding_count: isize) -> BindingRange {
         BindingRange {
             binding_count,
             kind: RangeKind::MutableBuffer,
+            uniform_offset: Some(PLACE),
         }
     }
 
@@ -1348,10 +1739,11 @@ mod tests {
 
     #[test]
     fn check_data_accepts_data_inside_the_parameter_and_the_object() {
-        check_data(uniform(12), 4, 16).expect("it fits");
-        check_data(uniform(12), 2, 16).expect("a prefix fits");
-        check_data(uniform(0), 0, 4).expect("nothing fits");
-        check_data(ShaderOffset::new(0, 16, 0, 0), 16, 16).expect("a vector fits");
+        check_data(Operation::SetData, uniform(12), 4, 16).expect("it fits");
+        check_data(Operation::SetData, uniform(12), 2, 16).expect("a prefix fits");
+        check_data(Operation::SetData, uniform(0), 0, 4).expect("nothing fits");
+        check_data(Operation::SetData, ShaderOffset::new(0, 16, 0, 0), 16, 16)
+            .expect("a vector fits");
     }
 
     #[test]
@@ -1368,7 +1760,8 @@ mod tests {
             ),
         ];
         for (offset, len, size) in cases {
-            let error = check_data(offset, len, size).expect_err("it does not fit");
+            let error =
+                check_data(Operation::SetData, offset, len, size).expect_err("it does not fit");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{offset:?} {len}");
             assert_eq!(error.operation(), Operation::SetData);
             assert_eq!(error.code(), None);
@@ -1382,6 +1775,7 @@ mod tests {
             let range = BindingRange {
                 binding_count: 1,
                 kind: RangeKind::ReadOnlyBuffer,
+                uniform_offset: Some(PLACE),
             };
             check_buffer_binding(binding(0, 0), Some(range), usage).expect("it can be read");
         }
@@ -1393,6 +1787,7 @@ mod tests {
             Some(BindingRange {
                 binding_count: 1,
                 kind,
+                uniform_offset: Some(PLACE),
             })
         };
         let cases = [
@@ -1435,10 +1830,51 @@ mod tests {
     }
 
     #[test]
+    fn every_binding_takes_the_place_that_the_layout_of_the_object_gives_or_is_refused() {
+        let (buffer, texture) = (WRITABLE, SAMPLED);
+        let plain = RangeKind::ReadOnlyTexture(PLAIN_2D);
+        let check = |kind, uniform_offset| {
+            let offset = binding(3, 1);
+            let range = Some(BindingRange {
+                uniform_offset,
+                ..kind_range(kind)
+            });
+            match kind {
+                RangeKind::MutableBuffer => check_buffer_binding(offset, range, buffer),
+                RangeKind::ReadOnlyTexture(_) => check_texture_binding(offset, range, texture),
+                RangeKind::Sampler { .. } => check_sampler_binding(offset, range),
+                RangeKind::AccelerationStructure => check_structure_binding(offset, range),
+                _ => check_object(offset, range),
+            }
+        };
+        for kind in [
+            RangeKind::MutableBuffer,
+            plain,
+            RangeKind::Sampler { comparison: false },
+            RangeKind::AccelerationStructure,
+            RangeKind::SubObject,
+        ] {
+            let place = check(kind, Some(PLACE)).expect("the binding exists");
+            assert_eq!(
+                (
+                    place.uniformOffset,
+                    place.bindingRangeIndex,
+                    place.bindingArrayIndex
+                ),
+                (PLACE, 3, 1),
+                "{kind:?}"
+            );
+            let error = check(kind, None).map(drop).expect_err("no place");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn a_typed_buffer_range_is_refused_with_the_reason() {
         let range = Some(BindingRange {
             binding_count: 1,
             kind: RangeKind::TypedBuffer,
+            uniform_offset: Some(PLACE),
         });
         let error = check_buffer_binding(binding(0, 0), range, WRITABLE).expect_err("typed");
         assert!(error.to_string().contains("format"), "{error}");
@@ -1450,12 +1886,15 @@ mod tests {
         let buffer = check_buffer_binding(offset, Some(buffer_range(1)), WRITABLE)
             .expect_err("two binding ranges");
         let object = check_object(offset, Some(object_range(1))).expect_err("two binding ranges");
-        for error in [buffer, object] {
+        let array = check_object(offset.array(true), Some(object_range(1)))
+            .expect_err("two binding ranges in each element");
+        for (error, reason) in [
+            (buffer, "structure of several resources"),
+            (object, "structure of several resources"),
+            (array, "an element of an array has no path"),
+        ] {
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-            assert!(
-                error.to_string().contains("structure of several resources"),
-                "{error}"
-            );
+            assert!(error.to_string().contains(reason), "{error}");
         }
     }
 
@@ -1475,6 +1914,253 @@ mod tests {
         unsafe { FakeBuffer::release_raw(raw) };
     }
 
+    /// The offset of a pointer parameter at `uniform`.
+    fn pointer(uniform: u32) -> ShaderOffset {
+        ShaderOffset::new(uniform, 8, 0, 0)
+    }
+
+    const FLOAT: Pointee = Pointee {
+        size: 4,
+        alignment: 4,
+    };
+
+    /// A pointer to floating-point numbers at `offset`.
+    fn float_at(offset: usize) -> AddressAt {
+        AddressAt {
+            offset,
+            pointee: Some(FLOAT),
+            in_array: false,
+        }
+    }
+
+    fn resource_at(offset: usize) -> AddressAt {
+        AddressAt {
+            offset,
+            pointee: None,
+            in_array: false,
+        }
+    }
+
+    #[test]
+    fn within_adds_the_offsets_of_a_field_and_its_structure() {
+        let field = ShaderOffset::new(4, 8, 1, 2);
+        let outer = ShaderOffset::new(16, 32, 3, 5);
+        assert_eq!(field.within(outer), Some(ShaderOffset::new(20, 8, 4, 2)));
+        assert_eq!(field.within(ShaderOffset::new(u32::MAX, 8, 0, 0)), None);
+    }
+
+    #[test]
+    fn uniform_range_names_the_bytes_of_the_parameter_that_the_data_covers() {
+        assert_eq!(uniform_range(pointer(4), 3), 4..7);
+        assert_eq!(uniform_range(pointer(4), usize::MAX), 4..12);
+        assert!(uniform_range(binding(0, 0), 8).is_empty());
+    }
+
+    #[test]
+    fn check_plain_refuses_bytes_that_cover_a_pointer_or_a_resource() {
+        check_plain(None).expect("plain numbers");
+        for (address, reason) in [
+            (float_at(24), "cover the pointer at the offset 24"),
+            (resource_at(8), "cover the resource at the offset 8"),
+        ] {
+            let error = check_plain(Some(address)).expect_err(reason);
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::SetData);
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn check_buffer_address_requires_a_pointer_and_a_writable_buffer_of_the_device() {
+        let region = |address, usage| Region {
+            device: device(address),
+            size: 16,
+            usage,
+            memory: MemoryType::DeviceLocal,
+        };
+        let check = |offset, address, region: &Region, device_type| {
+            check_buffer_address(offset, address, device(8), (region, device_type))
+        };
+        let valid = region(8, WRITABLE);
+        for device_type in [DeviceType::Vulkan, DeviceType::Cuda, DeviceType::Cpu] {
+            let pointee = check(pointer(4), Some(float_at(4)), &valid, device_type);
+            assert_eq!(pointee.expect("valid"), FLOAT);
+        }
+        for (offset, address, reason) in [
+            (
+                pointer(4),
+                None,
+                "the 8 bytes of uniform data at the offset 4 of the object are not a pointer",
+            ),
+            (
+                pointer(4),
+                Some(float_at(8)),
+                "the 8 bytes of uniform data at the offset 4 of the object are not a pointer",
+            ),
+            (
+                pointer(4),
+                Some(AddressAt {
+                    in_array: true,
+                    ..float_at(4)
+                }),
+                "the 8 bytes of uniform data at the offset 4 of the object are not a pointer",
+            ),
+            (
+                pointer(4),
+                Some(resource_at(4)),
+                "the 8 bytes of uniform data at the offset 4 of the object are not a pointer",
+            ),
+            (
+                ShaderOffset::new(0, 16, 0, 0),
+                Some(float_at(0)),
+                "the 16 bytes of uniform data at the offset 0 of the object are not a pointer",
+            ),
+        ] {
+            let error = check(offset, address, &valid, DeviceType::Vulkan).expect_err(reason);
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{reason}");
+            assert_eq!(error.operation(), Operation::SetBufferAddress);
+            assert!(error.to_string().ends_with(reason), "{error}");
+        }
+        for (region, reason) in [
+            (region(16, WRITABLE), "the buffer belongs to another device"),
+            (
+                region(8, BufferUsage::SHADER_RESOURCE),
+                "the buffer does not have the use UNORDERED_ACCESS",
+            ),
+        ] {
+            for device_type in [DeviceType::Vulkan, DeviceType::D3d12] {
+                let error =
+                    check(pointer(0), Some(float_at(0)), &region, device_type).expect_err(reason);
+                assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{reason}");
+                assert!(error.to_string().ends_with(reason), "{error}");
+            }
+        }
+        let error = check(pointer(0), None, &valid, DeviceType::D3d12).expect_err("no pointers");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn address_in_buffer_requires_an_aligned_address_with_room_for_one_value() {
+        let place = |byte_offset, pointee| address_in_buffer(0x1_0000, 16, byte_offset, pointee);
+        for byte_offset in [0, 4, 12] {
+            assert_eq!(
+                place(byte_offset, FLOAT).expect("a float fits"),
+                0x1_0000 + byte_offset
+            );
+        }
+        let vector = Pointee {
+            size: 12,
+            alignment: 4,
+        };
+        assert_eq!(place(4, vector).expect("a float3 fits"), 0x1_0004);
+        for (byte_offset, pointee, reason) in [
+            (
+                15,
+                FLOAT,
+                "a value of 4 bytes at the byte offset 15 does not fit the 16 bytes of the buffer",
+            ),
+            (
+                16,
+                FLOAT,
+                "a value of 4 bytes at the byte offset 16 does not fit the 16 bytes of the buffer",
+            ),
+            (
+                u64::MAX,
+                FLOAT,
+                "a value of 4 bytes at the byte offset 18446744073709551615 does not fit the 16 bytes of the buffer",
+            ),
+            (
+                8,
+                vector,
+                "a value of 12 bytes at the byte offset 8 does not fit the 16 bytes of the buffer",
+            ),
+            (
+                2,
+                FLOAT,
+                "the byte offset 2 gives an address that is not a multiple of 4, the alignment of the values of the pointer",
+            ),
+        ] {
+            let error = place(byte_offset, pointee).expect_err(reason);
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{reason}");
+            assert_eq!(error.operation(), Operation::SetBufferAddress);
+            assert!(error.to_string().ends_with(reason), "{error}");
+        }
+        let error = address_in_buffer(2, 16, 0, FLOAT).expect_err("the buffer is misaligned");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        let error = address_in_buffer(0, 16, 0, FLOAT).expect_err("no address");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn write_address_writes_the_address_and_keeps_the_buffer_until_the_recording_is_applied() {
+        let textures = TextureRecord::default();
+        for kind in ["compute", "render", "ray tracing"] {
+            let log = Log::new();
+            let root = FakeShaderObject::create(&log, "root");
+            let raw = FakeBuffer::create(&log, "buffer");
+            // SAFETY: the new fake buffer carries one reference, which
+            // `adopt` takes.
+            let buffer = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+            let recording = RefCell::default();
+            let pass = match kind {
+                "compute" => compute(&recording),
+                "render" => Pass::Render {
+                    textures: &textures,
+                    recording: &recording,
+                },
+                _ => Pass::RayTracing(&recording),
+            };
+            // SAFETY: the fake object lives until the test releases it below,
+            // and nothing else uses it while the wrapper lives.
+            let mut object = unsafe { ShaderObject::borrowed(root, device(8), pass) };
+            object
+                .write_address(pointer(8), buffer, 0x1_0004, 16)
+                .expect("the pointer fits");
+            drop(object);
+            assert_eq!(
+                log.events(),
+                [Event::set_data(
+                    "root",
+                    (8, 0, 0),
+                    &[4, 0, 1, 0, 0, 0, 0, 0]
+                )],
+                "{kind}"
+            );
+            recording.into_inner().apply();
+            assert_eq!(
+                log.events()[1..],
+                [Event::release("buffer", 0), Event::freed("buffer")],
+                "{kind}"
+            );
+            // SAFETY: the test owns the reference of `create` and releases it
+            // once.
+            unsafe { FakeShaderObject::release_raw(root) };
+        }
+    }
+
+    #[test]
+    fn write_address_keeps_no_buffer_after_a_refusal() {
+        let log = Log::new();
+        let root = FakeShaderObject::create(&log, "root");
+        let raw = FakeBuffer::create(&Log::new(), "buffer");
+        // SAFETY: the new fake buffer carries one reference, which `adopt`
+        // takes.
+        let buffer = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        let recording = RefCell::default();
+        // SAFETY: the fake object lives until the test releases it below,
+        // and nothing else uses it while the wrapper lives.
+        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let outside = object
+            .write_address(pointer(8), buffer, 64, 8)
+            .expect_err("the object has 8 bytes");
+        assert_eq!(outside.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(outside.operation(), Operation::SetBufferAddress);
+        drop(object);
+        assert_eq!(log.events(), []);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeShaderObject::release_raw(root) };
+    }
+
     #[test]
     fn write_data_passes_the_offset_and_bytes_and_refuses_before_the_call() {
         let log = Log::new();
@@ -1484,10 +2170,10 @@ mod tests {
         // and nothing else uses it while the wrapper lives.
         let mut object = unsafe { ShaderObject::borrowed(raw, device(8), compute(&recording)) };
         object
-            .write_data(uniform(4), &[1, 2, 3, 4], 8)
+            .write_data(Operation::SetData, uniform(4), &[1, 2, 3, 4], 8)
             .expect("the data fits");
         let error = object
-            .write_data(uniform(6), &[1, 2, 3, 4], 8)
+            .write_data(Operation::SetData, uniform(6), &[1, 2, 3, 4], 8)
             .expect_err("the data does not fit");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         drop(object);
@@ -1522,7 +2208,7 @@ mod tests {
             log.events(),
             [
                 Event::add_ref("buffer", 2),
-                Event::set_binding("root", (0, 1, 2), "buffer", 2),
+                Event::set_binding("root", (PLACE, 1, 2), "buffer", 2),
             ]
         );
         // SAFETY: the test owns the reference of `create` of each fake and
@@ -1579,6 +2265,7 @@ mod tests {
         BindingRange {
             binding_count,
             kind: RangeKind::SubObject,
+            uniform_offset: Some(PLACE),
         }
     }
 
@@ -1594,6 +2281,7 @@ mod tests {
             Some(BindingRange {
                 binding_count: 1,
                 kind,
+                uniform_offset: Some(PLACE),
             })
         };
         let cases = [
@@ -1633,7 +2321,7 @@ mod tests {
             .sub_object(binding(1, 2), Some(object_range(3)))
             .expect("the object exists");
         found
-            .write_data(uniform(0), &[7, 7], 4)
+            .write_data(Operation::SetData, uniform(0), &[7, 7], 4)
             .expect("the data fits");
         drop(found);
         drop(object);
@@ -1709,7 +2397,7 @@ mod tests {
         assert_eq!(missing.operation(), Operation::GetEntryPoint);
         let mut first = object.entry_point(0).expect("the entry point exists");
         first
-            .write_data(uniform(0), &[9], 4)
+            .write_data(Operation::SetData, uniform(0), &[9], 4)
             .expect("the data fits");
         drop(first);
         drop(object);
@@ -1744,6 +2432,7 @@ mod tests {
         BindingRange {
             binding_count: 2,
             kind,
+            uniform_offset: Some(PLACE),
         }
     }
 
@@ -1927,7 +2616,11 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Unsupported);
         assert_eq!(error.operation(), Operation::SetAccelerationStructure);
         let record = TextureRecord::default();
-        let error = structure_recording(Pass::Render(&record)).expect_err("a render pass");
+        let error = structure_recording(Pass::Render {
+            textures: &record,
+            recording: &recording,
+        })
+        .expect_err("a render pass");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(error.operation(), Operation::SetAccelerationStructure);
     }
@@ -1970,7 +2663,7 @@ mod tests {
             [
                 Event::add_ref("structure", 2),
                 Event::add_ref("structure", 3),
-                Event::set_binding("root", (0, 1, 0), "structure", 3),
+                Event::set_binding("root", (PLACE, 1, 0), "structure", 3),
                 Event::add_ref("structure", 4),
                 Event::release("structure", 3),
                 Event::release("structure", 2),
@@ -2034,9 +2727,19 @@ mod tests {
             device: device(8),
             usage: SAMPLED,
         };
+        let recording = RefCell::default();
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), Pass::Render(&record)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(
+                root,
+                device(8),
+                Pass::Render {
+                    textures: &record,
+                    recording: &recording,
+                },
+            )
+        };
         object
             .bind_texture(
                 binding(2, 0),
@@ -2079,9 +2782,9 @@ mod tests {
             log.events(),
             [
                 Event::add_ref("view", 2),
-                Event::set_binding("root", (0, 2, 0), "view", 2),
+                Event::set_binding("root", (PLACE, 2, 0), "view", 2),
                 Event::add_ref("view", 3),
-                Event::set_binding("root", (0, 3, 0), "view", 3),
+                Event::set_binding("root", (PLACE, 3, 0), "view", 3),
             ]
         );
         // SAFETY: the test owns the reference of `create` of each fake and

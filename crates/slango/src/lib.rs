@@ -201,18 +201,26 @@
 //!   entry point, or as fields of a `ConstantBuffer`, a `cbuffer`, or a
 //!   `ParameterBlock`, which a call sets from the Rust types that [`Value`]
 //!   lists.
+//! - Pointers, such as `uniform float* values;`, as plain values are declared,
+//!   to which a call gives the address of a [`Buffer`] with
+//!   [`Call::address`]. They need the feature `rhi` and a device of Vulkan,
+//!   CUDA, or the CPU, and a shader is
+//!   [trusted with them](#pointers-in-a-shader).
 //! - `ByteAddressBuffer` and `RWByteAddressBuffer`, to which
 //!   [`Call::cooperative_matrix`] binds a [`CooperativeMatrix`] and nothing
 //!   else, on a device with [cooperative vectors](#cooperative-vectors).
 //! - System values such as `SV_DispatchThreadID`, which the GPU provides.
 //!
+//! A `Tuple` is no such parameter, because its fields have no names. Declare
+//! a structure instead.
+//!
 //! The vertex and fragment entry points of a render pipeline, functions
 //! marked `[shader("vertex")]` and `[shader("fragment")]`, support these
 //! parameters:
 //!
-//! - The parameters of a kernel above, except `uniform` parameters of an
-//!   entry point and buffers for a cooperative matrix. The two entry points
-//!   share the global parameters, constant buffers, parameter blocks,
+//! - The parameters of a kernel above, except pointers, `uniform` parameters
+//!   of an entry point, and buffers for a cooperative matrix. The two entry
+//!   points share the global parameters, constant buffers, parameter blocks,
 //!   textures, and samplers of the module, and each binding is visible to the
 //!   entry points that use it.
 //! - Vertex attributes, the inputs of the vertex entry point of the types
@@ -385,6 +393,12 @@
 //! - Every pipeline draws a list of triangles with one sample per pixel. The
 //!   crate offers no multisampling, no storage textures, and no texture
 //!   arrays.
+//! - In a structure that inherits from another one, a field of the base has
+//!   the name `$base` in its path, such as `t.$base.x` for `uniform S t;`. With
+//!   the feature `rhi`, a correct call crashes the process inside Slang when
+//!   such a structure is the element of a `ConstantBuffer` or a
+//!   `ParameterBlock`, or holds a pointer. Give the structure a field of the
+//!   type of the base instead of inheriting.
 //!
 //! # Conventions of a draw
 //!
@@ -464,11 +478,64 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   states.
 //! - `cpu`, off by default: implies `rhi` and adds `DeviceType::Cpu`,
 //!   which runs kernels on the central processing unit.
+//! - `neural`, off by default: implies `rhi`, adds the field
+//!   `DeviceOptions::neural`, and embeds the source of Slang's module
+//!   `slang.neural` in the program, under the licence
+//!   `Apache-2.0 WITH LLVM-exception`.
+//!   [Slang's neural module](#slangs-neural-module) says what follows from
+//!   it.
 //! - `vendored`, off by default: enables the feature `vendored` of
 //!   slang-compiler, so that a program that depends on this crate alone
 //!   links a Slang built from source statically, in place of the Slang shared
 //!   library of a Vulkan SDK. It adds and removes no item of the API. The
 //!   crate documentation of slang-compiler says what that build needs.
+//!
+//! # Slang's neural module
+//!
+//! `slang.neural` is a module of Slang with the layers, activation functions,
+//! and encodings of small neural networks that run inside a shader. With the
+//! feature `neural`, a program opens a device with the option
+//! `DeviceOptions::neural`, and every shader that it loads on that device
+//! can import the module:
+//!
+//! ```slang
+//! import slang.neural;
+//! ```
+//!
+//! A layer reads its weights through a pointer, to which [`Call::address`]
+//! gives the address of a [`Buffer`].
+//!
+//! Slang marks the module as experimental and warns against its use in
+//! production, and the module can change with each version of Slang.
+//!
+//! The feature is off by default and implies `rhi`. The build joins the
+//! source of the module from the Slang source tree that it links and embeds
+//! it in the program. That source is under the licence
+//! `Apache-2.0 WITH LLVM-exception`, while this crate is under
+//! `MIT OR Apache-2.0`, so a program that is distributed carries the licence
+//! of the module, as it does for the Slang that it links.
+//!
+//! The layers run on these devices:
+//!
+//! - On Vulkan and on CUDA, with their backward pass.
+//! - On the CPU, without it: the load of a module with the backward pass of a
+//!   layer fails with [`ErrorKind::Compile`].
+//! - Not on Direct3D 12, for which Slang compiles no pointers.
+//!   [`Device::new`] fails there with [`ErrorKind::Unsupported`] for the
+//!   option.
+//!
+//! # Pointers in a shader
+//!
+//! Neither this crate nor the device checks an access through a pointer, so a
+//! shader has to stay within the buffer whose address it gets. A dispatch
+//! takes the address of a pointer parameter only from a [`Buffer`], through
+//! [`Call::address`].
+//!
+//! The crate does not recognize an address that a shader takes from anywhere
+//! else, such as a pointer that it reads from the contents of a buffer or
+//! computes from an integer. Such a shader trusts those contents, and a wrong
+//! address among them makes it read or write any memory, on the CPU that of
+//! the program. Load one only when the program controls what the buffer holds.
 //!
 //! # Choosing a backend
 //!
@@ -655,10 +722,10 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! Microsoft toolchain, where it runs on Direct3D 12. Its tests run in
 //! continuous integration on lavapipe and on WARP.
 //!
-//! The features `cuda`, `optix`, and `cpu` build on the same two targets as
-//! `rhi`. The tests of the CPU device run in continuous integration on both,
-//! and those of the CUDA device, with OptiX, run only on Linux on an NVIDIA
-//! GPU.
+//! The features `cuda`, `optix`, `cpu`, and `neural` build on the same two
+//! targets as `rhi`. The tests of the CPU device run in continuous
+//! integration on both, and those of the CUDA device, with OptiX, run only on
+//! Linux on an NVIDIA GPU.
 //!
 //! # Finding the Slang library
 //!
@@ -734,6 +801,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   [`FunctionCall`], and [`Tensor`], and their gradients, through
 //!   [`Tensor::with_grad`] and [`FunctionCall::backward`], as
 //!   [Functions and gradients](#functions-and-gradients) describes.
+//! - Pointer parameters of a kernel, through [`Call::address`], and the
+//!   feature `neural`, as [Slang's neural module](#slangs-neural-module)
+//!   describes.
 //! - Cooperative vectors, through [`CooperativeMatrix`] and
 //!   [`Call::cooperative_matrix`], as
 //!   [Cooperative vectors](#cooperative-vectors) describes.
@@ -757,6 +827,18 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - [`ErrorKind::Unsupported`] also occurs with the feature `wgpu`, for ray
 //!   tracing and for a function of a module that the macro `shader!` of
 //!   `slango-macros` compiled.
+//! - The load of a module with a kernel that uses a pointer failed with
+//!   [`ErrorKind::UnsupportedParameter`]. The load now succeeds, and with the
+//!   feature `wgpu`, [`Module::kernel`] fails with
+//!   [`ErrorKind::Unsupported`] for that kernel alone. With the feature `rhi`
+//!   on Direct3D 12, where such a load could also fail with
+//!   [`ErrorKind::Compile`], [`Module::kernel`] fails with that kind for each
+//!   kernel that declares a pointer or whose module has a global one, whether
+//!   or not the kernel uses it.
+//! - The load of a module with an entry point that has a `Tuple` among its
+//!   parameters now fails with [`ErrorKind::UnsupportedParameter`]. Before,
+//!   it succeeded, but a call could not tell the fields apart, because they
+//!   have no names. Declare a structure instead.
 //! - The load of a module with a kernel and a global buffer of the shader
 //!   record, the data that a ray tracing pipeline keeps for each of its
 //!   entry points, now fails with [`ErrorKind::UnsupportedParameter`], even
@@ -846,6 +928,9 @@ macro_rules! rhi_only {
 macro_rules! rhi_only {
     ($($item:item)*) => {};
 }
+
+#[cfg(feature = "neural")]
+use slang_src as _;
 
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),

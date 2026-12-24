@@ -27,6 +27,7 @@ fn uniform(set: u32, index: u32, usage: Usage, size: u64) -> Binding {
         resource: Resource::UniformBuffer(UniformBlock {
             size,
             values: Vec::new(),
+            pointers: Vec::new(),
         }),
     }
 }

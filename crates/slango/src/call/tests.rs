@@ -2,15 +2,15 @@ use std::error::Error as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    Argument, Arguments, Bound, BoundMatrix, BoundSampler, BoundTexture, BoundTlas, Entry, Plan,
-    Source, Subject, check_workgroups, insert, workgroup_counts,
+    Address, Argument, Arguments, Bound, BoundMatrix, BoundSampler, BoundTexture, BoundTlas, Entry,
+    Plan, Source, Subject, check_workgroups, insert, workgroup_counts,
 };
 use crate::__private::{StructElement, StructField, StructFieldType};
 use crate::cooperative::CooperativeLayout;
 use crate::error::{ErrorKind, Result};
 use crate::layout::{
-    Access, Binding, ElementType, Field, FieldType, KernelLayout, PlainValue, Resource, Scalar,
-    Shape, Structure, UniformBlock, Usage,
+    Access, Binding, ElementType, Field, FieldType, KernelLayout, PlainValue, Pointer, Resource,
+    Scalar, Shape, Structure, UniformBlock, Usage,
 };
 use crate::marshal::{Element, Value, marshal};
 use crate::texture::TextureFormat;
@@ -87,6 +87,7 @@ fn layout() -> KernelLayout {
                         plain("factor", 0, 4, Scalar::Float32, Shape::Scalar),
                         plain("count", 4, 4, Scalar::Uint32, Shape::Scalar),
                     ],
+                    pointers: Vec::new(),
                 },
             ),
             storage(
@@ -117,6 +118,7 @@ fn layout() -> KernelLayout {
         immediates: Some(UniformBlock {
             size: 16,
             values: vec![plain("offset", 0, 4, Scalar::Int32, Shape::Scalar)],
+            pointers: Vec::new(),
         }),
         structures: Vec::new(),
     }
@@ -191,6 +193,7 @@ fn a_complete_call_binds_each_used_binding_and_fills_its_blocks() {
                 },
             ],
             immediates: le(&[(-3_i32).to_le_bytes()]),
+            addresses: Vec::new()
         }
     );
 }
@@ -604,6 +607,7 @@ fn a_kernel_without_parameters_has_no_groups_and_no_immediates() {
         Plan {
             entries: Vec::new(),
             immediates: Vec::new(),
+            addresses: Vec::new()
         }
     );
 }
@@ -744,6 +748,7 @@ fn a_texture_and_a_sampler_are_bound_from_their_arguments() {
                 },
             ],
             immediates: Vec::new(),
+            addresses: Vec::new()
         }
     );
 }
@@ -1121,6 +1126,7 @@ fn an_acceleration_structure_is_bound_from_its_argument() {
                 },
             ],
             immediates: Vec::new(),
+            addresses: Vec::new()
         }
     );
 }
@@ -1426,5 +1432,178 @@ fn a_gradient_that_the_kernel_also_only_reads_is_an_invalid_argument() {
     assert!(
         message.contains("read-only parameter `ids` and to the read-write parameter `gradient`"),
         "{message}"
+    );
+}
+
+/// A kernel with a pointer beside a plain value among the globals, a pointer
+/// in a constant buffer that the kernel does not use, a pointer of its entry
+/// point, and a buffer.
+fn pointing() -> KernelLayout {
+    let block = |values, pointers: &[&str]| UniformBlock {
+        size: 16,
+        values,
+        pointers: pointers
+            .iter()
+            .map(|path| Pointer {
+                path: (*path).to_owned(),
+                pointee_size: 8,
+            })
+            .collect(),
+    };
+    let count = plain("count", 8, 4, Scalar::Uint32, Shape::Scalar);
+    KernelLayout {
+        name: "pointing".to_owned(),
+        thread_group_size: [1, 1, 1],
+        bindings: vec![
+            uniform("", 0, 0, Usage::Used, block(vec![count], &["weights.ptr"])),
+            uniform(
+                "spare",
+                0,
+                1,
+                Usage::Unused,
+                block(Vec::new(), &["spare.ptr"]),
+            ),
+            storage(
+                "data",
+                0,
+                2,
+                Usage::Used,
+                4,
+                plain_element(Scalar::Float32, 1),
+            ),
+        ],
+        immediates: Some(block(Vec::new(), &["target"])),
+        structures: Vec::new(),
+    }
+}
+
+fn address(identity: usize) -> Arg {
+    Argument::Address(bound::<f32>(4, identity))
+}
+
+fn pointing_call() -> Vec<(&'static str, Arg)> {
+    vec![
+        ("weights.ptr", address(fresh_identity())),
+        ("count", value(4_u32)),
+        ("data", buffer::<f32>(4)),
+        ("target", address(fresh_identity())),
+    ]
+}
+
+fn pointing_rejected(arguments: &[(&str, Arg)]) -> String {
+    let error = plan(&pointing(), arguments).expect_err("the arguments do not match");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    error.to_string()
+}
+
+fn pointing_replaced(path: &str, argument: Arg) -> Vec<(&'static str, Arg)> {
+    let mut arguments = pointing_call();
+    let (_, given) = arguments
+        .iter_mut()
+        .find(|(given, _)| *given == path)
+        .expect("the call has the argument");
+    *given = argument;
+    arguments
+}
+
+#[test]
+fn a_plan_holds_the_address_for_each_pointer_of_a_used_block() {
+    let mut arguments = pointing_call();
+    arguments.push(("spare.ptr", address(fresh_identity())));
+    let plan = plan(&pointing(), &arguments).expect("the arguments match");
+    assert_eq!(
+        plan.addresses,
+        [
+            Address {
+                binding: Some(0),
+                argument: 0
+            },
+            Address {
+                binding: None,
+                argument: 3
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_missing_address_is_an_invalid_argument() {
+    for path in ["weights.ptr", "target"] {
+        let mut arguments = pointing_call();
+        arguments.retain(|(given, _)| *given != path);
+        assert_eq!(
+            pointing_rejected(&arguments),
+            format!(
+                "cannot call a kernel: the parameter `{path}` of the kernel `pointing` is not set"
+            )
+        );
+    }
+}
+
+#[test]
+fn an_address_and_another_argument_do_not_take_each_others_parameters() {
+    for path in ["weights.ptr", "target"] {
+        for argument in [value(1_u32), buffer::<f32>(4)] {
+            let text = pointing_rejected(&pointing_replaced(path, argument));
+            assert!(text.contains("a pointer"), "{text}");
+        }
+    }
+    for path in ["count", "data"] {
+        let text = pointing_rejected(&pointing_replaced(path, address(fresh_identity())));
+        assert!(
+            text.contains("gives the address of a buffer for it"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_address_of_a_buffer_without_room_for_one_value_is_an_invalid_argument() {
+    for path in ["weights.ptr", "target"] {
+        let short = Argument::Address(bound::<f32>(1, fresh_identity()));
+        let text = pointing_rejected(&pointing_replaced(path, short));
+        assert!(
+            text.ends_with(&format!(
+                "the buffer for the pointer `{path}` of the kernel `pointing` has 4 bytes, less than the 8 bytes of one value of the pointer"
+            )),
+            "{text}"
+        );
+        let exact = Argument::Address(bound::<f32>(2, fresh_identity()));
+        plan(&pointing(), &pointing_replaced(path, exact)).expect("one value fits");
+    }
+}
+
+#[test]
+fn an_address_of_an_empty_buffer_or_of_one_of_another_device_is_an_invalid_argument() {
+    let empty = Argument::Address(bound::<f32>(0, fresh_identity()));
+    let text = pointing_rejected(&pointing_replaced("target", empty));
+    assert!(
+        text.contains("`target`") && text.contains("is empty"),
+        "{text}"
+    );
+    let elsewhere = Argument::Address(Bound {
+        on_device: false,
+        ..bound::<f32>(4, fresh_identity())
+    });
+    let text = pointing_rejected(&pointing_replaced("weights.ptr", elsewhere));
+    assert!(
+        text.contains("`weights.ptr`") && text.contains("another device"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_buffer_that_gives_its_address_is_not_also_bound_and_may_give_it_twice() {
+    let identity = fresh_identity();
+    let mut arguments = pointing_replaced("weights.ptr", address(identity));
+    arguments.retain(|(path, _)| *path != "target");
+    arguments.push(("target", address(identity)));
+    plan(&pointing(), &arguments).expect("two pointers take one address");
+    arguments.retain(|(path, _)| *path != "data");
+    arguments.push(("data", buffer_with_identity::<f32>(4, identity)));
+    let text = pointing_rejected(&arguments);
+    assert!(
+        text.contains("the pointer `weights.ptr`") && text.contains("the parameter `data`"),
+        "{text}"
     );
 }

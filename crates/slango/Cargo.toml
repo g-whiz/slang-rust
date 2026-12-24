@@ -16,6 +16,7 @@ readme = "README.md"
 cpu = ["rhi", "slang-rhi/cpu"]
 cuda = ["rhi", "slang-rhi/cuda"]
 default = ["wgpu"]
+neural = ["rhi", "dep:slang-src"]
 optix = ["cuda", "slang-rhi/optix"]
 rhi = ["dep:slang-rhi", "vendored"]
 vendored = ["slang-compiler/vendored"]
@@ -26,6 +27,7 @@ bitflags.workspace = true
 pollster = { workspace = true, optional = true }
 slang-compiler.workspace = true
 slang-rhi = { workspace = true, optional = true }
+slang-src = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]

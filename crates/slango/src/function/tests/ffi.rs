@@ -121,6 +121,7 @@ fn a_signature_holds_what_a_call_and_a_derivative_need_of_each_parameter() {
                 columns: 3,
             }),
             globals: Vec::new(),
+            global_pointer: None,
         }
     );
 }
@@ -138,6 +139,7 @@ fn a_function_without_a_result_or_parameters_has_only_the_globals_of_its_module(
             parameters: Vec::new(),
             result: None,
             globals: vec!["table".to_owned(), "settings".to_owned()],
+            global_pointer: None,
         }
     );
 }

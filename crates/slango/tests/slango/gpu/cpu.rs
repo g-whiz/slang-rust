@@ -10,6 +10,7 @@ use super::adam::{
     assert_a_fit_reaches_its_known_minimum, assert_a_kernel_accumulates_into_a_gradient,
     assert_steps_match_the_rule_on_the_host,
 };
+use super::address::assert_kernels_read_and_write_through_addresses;
 use super::cooperative::{
     assert_a_byte_address_buffer_refuses_every_kernel_and_function,
     assert_vectors_without_a_matrix_run,
@@ -96,6 +97,21 @@ fn adam_trains_on_the_cpu() -> slango::Result<()> {
     assert_steps_match_the_rule_on_the_host(&device)?;
     assert_a_kernel_accumulates_into_a_gradient(&device)?;
     assert_a_fit_reaches_its_known_minimum(&device)
+}
+
+#[test]
+fn kernels_read_and_write_through_addresses_on_the_cpu() -> slango::Result<()> {
+    assert_kernels_read_and_write_through_addresses(&cpu_device())
+}
+
+#[cfg(feature = "neural")]
+#[test]
+fn a_network_of_two_layers_runs_forward_on_the_cpu() -> slango::Result<()> {
+    let device = crate::common::device_with(|options| {
+        options.device_type = slango::DeviceType::Cpu;
+        options.neural = true;
+    });
+    super::neural::assert_a_network_of_two_layers_runs(&device)
 }
 
 const GLOBALS: &str = r#"

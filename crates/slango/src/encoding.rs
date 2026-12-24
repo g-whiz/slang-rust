@@ -332,7 +332,11 @@ impl Writer {
     }
 
     fn block(&mut self, block: &UniformBlock) {
-        let UniformBlock { size, values } = block;
+        let UniformBlock {
+            size,
+            values,
+            pointers: _,
+        } = block;
         self.u64(*size);
         self.list(values, |writer, value| {
             let PlainValue {
@@ -661,7 +665,11 @@ impl<'a> Reader<'a> {
                 shape: reader.shape(0)?,
             })
         })?;
-        Some(UniformBlock { size, values })
+        Some(UniformBlock {
+            size,
+            values,
+            pointers: Vec::new(),
+        })
     }
 
     fn shape(&mut self, depth: u32) -> Option<Shape> {

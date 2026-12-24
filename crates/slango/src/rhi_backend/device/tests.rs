@@ -53,3 +53,26 @@ fn a_cpu_device_refuses_render_pipelines_textures_and_samplers() {
         "cannot create a sampler: a device of the type CPU offers no textures or samplers"
     );
 }
+
+#[cfg(feature = "neural")]
+#[test]
+fn the_module_slang_neural_is_refused_on_direct3d_12_only_when_the_options_ask_for_it() {
+    use slang_rhi::DeviceType::{D3d12, Vulkan};
+
+    let error = super::neural_source(true, D3d12).expect_err("no layer runs on Direct3D 12");
+    assert_eq!(error.kind(), crate::ErrorKind::Unsupported);
+    let text = error.to_string();
+    assert!(
+        text.contains("`neural`") && text.contains("Direct3D 12"),
+        "{text}"
+    );
+    assert_eq!(super::neural_source(false, D3d12).expect("no module"), None);
+    assert_eq!(
+        super::neural_source(false, Vulkan).expect("no module"),
+        None
+    );
+    let source = super::neural_source(true, Vulkan)
+        .expect("Vulkan has pointers")
+        .expect("the module");
+    assert_eq!(source.name, "slang/neural");
+}

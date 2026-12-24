@@ -314,7 +314,9 @@ pub enum Operation {
     /// [`ShaderObject::object`](crate::ShaderObject::object).
     GetObject,
     /// The creation of a Slang session like the session of a device, by
-    /// [`Device::create_slang_session`](crate::Device::create_slang_session).
+    /// [`Device::create_slang_session`](crate::Device::create_slang_session)
+    /// or
+    /// [`Device::create_slang_session_with`](crate::Device::create_slang_session_with).
     CreateSlangSession,
     /// The creation of a texture, by
     /// [`Device::create_texture`](crate::Device::create_texture).
@@ -331,6 +333,9 @@ pub enum Operation {
     /// The binding of a sampler, by
     /// [`ShaderObject::set_sampler`](crate::ShaderObject::set_sampler).
     SetSampler,
+    /// The write of the address of a buffer into a pointer parameter, by
+    /// [`ShaderObject::set_buffer_address`](crate::ShaderObject::set_buffer_address).
+    SetBufferAddress,
     /// The creation of a render pipeline, by
     /// [`Device::create_render_pipeline`](crate::Device::create_render_pipeline).
     CreateRenderPipeline,
@@ -432,6 +437,7 @@ impl Operation {
             Self::CreateSampler => "create a sampler",
             Self::SetTexture => "bind a texture",
             Self::SetSampler => "bind a sampler",
+            Self::SetBufferAddress => "set the address of a buffer",
             Self::CreateRenderPipeline => "create a render pipeline",
             Self::BeginRenderPass => "begin a render pass",
             Self::BindRenderPipeline => "bind a render pipeline",

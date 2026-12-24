@@ -31,6 +31,7 @@ fn entries_are_grouped_by_set_with_an_empty_group_for_a_set_between_used_sets() 
             },
         ],
         immediates: Vec::new(),
+        addresses: Vec::new(),
     };
     assert_eq!(
         group_entries(&bindings, &plan),
@@ -50,6 +51,7 @@ fn a_plan_without_entries_has_no_groups() {
     let plan = Plan {
         entries: Vec::new(),
         immediates: Vec::new(),
+        addresses: Vec::new(),
     };
     assert_eq!(
         group_entries(&[sampler(0, 0)], &plan),

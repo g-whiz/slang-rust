@@ -3,7 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use slang_compiler::{EntryPoint, LinkedProgram};
-use slang_rhi::CompileSession;
+use slang_rhi::{CompileSession, CompileSessionDesc};
 
 use super::cooperative;
 use super::device::Device;
@@ -17,9 +17,9 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FunctionModule, Generated, Mode};
 use crate::layout::{
     self, CompiledRayTracing, CompiledRender, KernelLayout, Place, RayTracingEntry,
-    RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource,
+    RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource, WalkedKernel,
 };
-use crate::module::{Loaded, RejectedKernel};
+use crate::module::{Loaded, Origin, RejectedKernel};
 
 const LOAD: &str = "load a Slang module";
 
@@ -89,16 +89,17 @@ pub(super) struct RenderEntryPoint {
 impl Module {
     /// Compiles the module of `source` in a session of its own that
     /// reproduces the settings of the device's session, walks it for the
-    /// device's target, and creates the compute pipeline of each kernel.
-    pub(crate) fn load(device: &Device, source: &Source<'_>) -> Result<Loaded> {
+    /// device's target, and creates the compute pipeline of each kernel. A
+    /// module of the crate itself gets no module `slang.neural`.
+    pub(crate) fn load(device: &Device, source: &Source<'_>, origin: Origin) -> Result<Loaded> {
         let search_paths: Vec<&Path> = source.search_path.into_iter().collect();
-        let compile = session(device, &search_paths)?;
+        let (compile, imports) = session(device, &search_paths, origin)?;
         let load = LoadSource {
             imports: &[],
             search_paths: &search_paths,
             source,
         };
-        Self::load_in(device, compile, Vec::new(), &load)
+        Self::load_in(device, compile, imports, &load)
     }
 
     /// Compiles the embedded sources in a session of their own that
@@ -110,17 +111,10 @@ impl Module {
             return Err(Error::new(ErrorKind::InvalidArgument, LOAD)
                 .with_detail("the embedded module holds no Slang source".to_owned()));
         };
-        let compile = session(device, &[])?;
-        let imports = embedded_imports
-            .iter()
-            .map(|import| {
-                compile
-                    .session()
-                    .load_module_from_source(import.name, import.path, import.text)
-                    .map_err(Error::compile)
-                    .map(slang_compiler::Compiled::into_value)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let (compile, mut imports) = session(device, &[], Origin::Program)?;
+        for import in embedded_imports {
+            imports.push(load_import(&compile, import).map_err(Error::compile)?);
+        }
         let source = Source {
             name: last.name,
             path: last.path,
@@ -163,27 +157,32 @@ impl Module {
             .map_err(Error::compile)?;
         let program = layout::link_program(session, &[&module], &entry_points)?;
         let device_type = device.device_type();
+        let usage = usage_source(device);
         let mut facts = Vec::new();
         let mut walked = Vec::new();
         let (kernels, mut records) = layout::walk_program(
             &program,
             target,
-            usage_source(device_type),
+            usage,
             |at, walked| Ok((at.index, walked)),
             |at, name, stage| {
                 if let Err(error) = device.check_rendering(LOAD) {
                     return without_rendering(name, stage, &error);
                 }
-                let (record, places, semantics) =
-                    layout::render_entry(at, name, stage, Some(no_semantic_problem), |_, _| {
-                        Ok(Vec::new())
-                    });
+                let (record, places, semantics) = layout::render_entry(
+                    at,
+                    name,
+                    stage,
+                    usage,
+                    Some(no_semantic_problem),
+                    |_, _| Ok(Vec::new()),
+                );
                 if record.usable.is_ok() {
                     facts.push((at.index, record.name.clone(), stage, places, semantics));
                 }
                 record
             },
-            has_ray_tracing(device_type).then_some((usage_source(device_type), &mut walked)),
+            has_ray_tracing(device_type).then_some((usage, &mut walked)),
         )?;
         if device.info().device_type() == slang_rhi::DeviceType::D3d12 {
             varying::use_spirv_usage(device.global_session(), "__D3D12__", load, &mut records);
@@ -201,36 +200,8 @@ impl Module {
             })
             .collect::<Result<Vec<_>>>()?;
         let (traced, ray_tracing) = ray_tracing_entry_points(&entry_points, walked)?;
-        let mut created = Vec::new();
-        let mut rejected = Vec::new();
-        for (index, (snapshot, places, code)) in kernels {
-            let rejection = match ray_query_rejection(device, &snapshot) {
-                Some(rejection) => Some(rejection),
-                None => cooperative::rejection(device, &snapshot, code.as_ref())?,
-            };
-            if let Some(rejection) = rejection {
-                rejected.push(RejectedKernel {
-                    name: snapshot.name,
-                    rejection,
-                });
-                continue;
-            }
-            let entry_point = entry_points.get(index).ok_or_else(|| {
-                Error::new(ErrorKind::Compile, LOAD).with_detail(format!(
-                    "Slang reports the kernel `{}` at a position past the entry points of the module",
-                    snapshot.name
-                ))
-            })?;
-            let kernel = Kernel::create(
-                device,
-                &compile,
-                &[&module],
-                entry_point,
-                &snapshot,
-                &places,
-            )?;
-            created.push((snapshot, kernel));
-        }
+        let (created, rejected) =
+            create_kernels(device, &compile, &module, &entry_points, kernels)?;
         Ok(Loaded {
             module: Self {
                 objects: Rc::new(Objects {
@@ -278,7 +249,7 @@ impl Module {
         text: &str,
     ) -> Result<(KernelLayout, Kernel)> {
         let generated = Generated::new(&self.objects.module, name, text)?;
-        let (layout, places, code) = generated.walk(usage_source(device.device_type()))?;
+        let (layout, places, code, _) = generated.walk(usage_source(device))?;
         if let Some(rejection) = cooperative::rejection(device, &layout, code.as_ref())? {
             return Err(rejection.error(LOAD));
         }
@@ -327,12 +298,52 @@ impl Module {
     }
 }
 
-/// Returns where the load on a device of `device_type` reads the usage of
-/// each binding: from the metadata of Slang on the graphics API of the
-/// platform, and nowhere on CUDA and the CPU, whose targets PTX and
-/// host-callable report every binding as unused in their metadata.
-fn usage_source(device_type: DeviceType) -> UsageSource {
-    match device_type {
+/// The kernels of a module with their layout snapshots, and the rejected ones.
+type CreatedKernels = (Vec<(KernelLayout, Kernel)>, Vec<RejectedKernel>);
+
+/// Creates the kernel of each of `kernels`, which hold the position of a
+/// kernel among `entry_points` and its walk, in the session `compile` of its module `module`, and returns the kernels
+/// with their snapshots and the rejected ones.
+fn create_kernels(
+    device: &Device,
+    compile: &CompileSession,
+    module: &slang_compiler::Module,
+    entry_points: &[EntryPoint],
+    kernels: Vec<(usize, WalkedKernel)>,
+) -> Result<CreatedKernels> {
+    let mut created = Vec::new();
+    let mut rejected = Vec::new();
+    for (index, (snapshot, places, code, pointer)) in kernels {
+        let rejection = match ray_query_rejection(device, &snapshot)
+            .or_else(|| pointer_rejection(device, &snapshot.name, pointer.as_deref()))
+        {
+            Some(rejection) => Some(rejection),
+            None => cooperative::rejection(device, &snapshot, code.as_ref())?,
+        };
+        if let Some(rejection) = rejection {
+            rejected.push(RejectedKernel {
+                name: snapshot.name,
+                rejection,
+            });
+            continue;
+        }
+        let entry_point = entry_point_at(entry_points, index, &snapshot.name)?;
+        let kernel = Kernel::create(device, compile, &[module], &entry_point, &snapshot, &places)?;
+        created.push((snapshot, kernel));
+    }
+    Ok((created, rejected))
+}
+
+/// Returns where the load on `device` reads the usage of each binding: from
+/// the metadata of Slang on the graphics API of the platform, with a look for
+/// pointers first where Slang compiles none, and nowhere on CUDA and the CPU,
+/// whose targets PTX and host-callable report every binding as unused in
+/// their metadata.
+fn usage_source(device: &Device) -> UsageSource {
+    match device.device_type() {
+        DeviceType::Platform if device.refuses_declared_pointers() => {
+            UsageSource::MetadataWithoutPointers
+        }
         DeviceType::Platform => UsageSource::Metadata,
         #[cfg(feature = "cuda")]
         DeviceType::Cuda => UsageSource::AllUsed,
@@ -390,6 +401,20 @@ fn ray_query_rejection(device: &Device, layout: &KernelLayout) -> Option<Rejecti
     })
 }
 
+/// Returns the rejection of the kernel `name`, which declares the pointer at
+/// the path `pointer`, when Slang compiles no pointers for `device`, or `None`
+/// for a kernel without a pointer or a device with pointers.
+fn pointer_rejection(device: &Device, name: &str, pointer: Option<&str>) -> Option<Rejection> {
+    let path = pointer.filter(|_| device.refuses_declared_pointers())?;
+    Some(Rejection {
+        kind: ErrorKind::Unsupported,
+        detail: format!(
+            "the kernel `{name}` declares the pointer `{path}`, and Slang compiles no pointers for Direct3D 12"
+        ),
+        source: None,
+    })
+}
+
 /// Returns the entry point at `index` of `entry_points`, the entry points of
 /// a module, whose name is `name`.
 fn entry_point_at(entry_points: &[EntryPoint], index: usize, name: &str) -> Result<EntryPoint> {
@@ -423,10 +448,54 @@ fn ray_tracing_entry_points(
     Ok((usable, records))
 }
 
-/// Creates a Slang session for one load on `device` with the search paths.
-fn session(device: &Device, search_paths: &[&Path]) -> Result<CompileSession> {
-    device
-        .rhi_device()
-        .create_slang_session(search_paths)
-        .map_err(|error| from_rhi(LOAD, Call::Other, error))
+/// Returns `neural`, the module `slang.neural` of a device, for a load of
+/// `origin`, or `None` for a module of the crate itself, which imports none.
+fn neural_for<T>(origin: Origin, neural: Option<T>) -> Option<T> {
+    match origin {
+        Origin::Program => neural,
+        Origin::Crate => None,
+    }
 }
+
+/// Creates a Slang session for one load on `device` with the search paths,
+/// and returns it with the modules that it holds already: `slang.neural` when
+/// the options of the device ask for it and `origin` is the program, for
+/// which the session has the experimental features of Slang, or none.
+fn session(
+    device: &Device,
+    search_paths: &[&Path],
+    origin: Origin,
+) -> Result<(CompileSession, Vec<slang_compiler::Module>)> {
+    let neural = neural_for(origin, device.neural());
+    let desc = CompileSessionDesc::new()
+        .with_search_paths(search_paths)
+        .with_experimental_features(neural.is_some());
+    let compile = device
+        .rhi_device()
+        .create_slang_session_with(&desc)
+        .map_err(|error| from_rhi(LOAD, Call::Other, error))?;
+    let mut modules = Vec::new();
+    if let Some(neural) = neural {
+        modules.push(load_import(&compile, neural).map_err(|error| {
+            Error::compile(error).with_detail(
+                "Slang refused the module `slang.neural`, which the option `neural` of the device adds to each load".to_owned(),
+            )
+        })?);
+    }
+    Ok((compile, modules))
+}
+
+/// Compiles `import` in the session `compile`, where a module compiled later
+/// imports it by its name.
+fn load_import(
+    compile: &CompileSession,
+    import: &EmbeddedSource<'_>,
+) -> slang_compiler::Result<slang_compiler::Module> {
+    compile
+        .session()
+        .load_module_from_source(import.name, import.path, import.text)
+        .map(slang_compiler::Compiled::into_value)
+}
+
+#[cfg(test)]
+mod tests;

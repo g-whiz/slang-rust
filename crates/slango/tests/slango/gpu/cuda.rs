@@ -9,6 +9,7 @@ use super::adam::{
     assert_a_fit_reaches_its_known_minimum, assert_a_kernel_accumulates_into_a_gradient,
     assert_steps_match_the_rule_on_the_host,
 };
+use super::address::assert_kernels_read_and_write_through_addresses;
 use super::cooperative::{
     assert_a_byte_address_buffer_refuses_every_kernel_and_function,
     assert_vectors_without_a_matrix_run,
@@ -124,6 +125,28 @@ fn adam_trains_on_cuda() -> slango::Result<()> {
     assert_steps_match_the_rule_on_the_host(&device)?;
     assert_a_kernel_accumulates_into_a_gradient(&device)?;
     assert_a_fit_reaches_its_known_minimum(&device)
+}
+
+#[test]
+fn kernels_read_and_write_through_addresses_on_cuda() -> slango::Result<()> {
+    let Some(device) = cuda_device("gpu::cuda::kernels_read_and_write_through_addresses_on_cuda")
+    else {
+        return Ok(());
+    };
+    assert_kernels_read_and_write_through_addresses(&device)
+}
+
+#[cfg(feature = "neural")]
+#[test]
+fn a_network_of_two_layers_runs_forward_and_backward_on_cuda() -> slango::Result<()> {
+    let Some(device) = crate::common::cuda_device_with(
+        "gpu::cuda::a_network_of_two_layers_runs_forward_and_backward_on_cuda",
+        |options| options.neural = true,
+    ) else {
+        return Ok(());
+    };
+    super::neural::assert_a_network_of_two_layers_runs(&device)?;
+    super::neural::assert_the_gradients_of_a_network_match_central_differences(&device)
 }
 
 const ROWS: &str = r#"

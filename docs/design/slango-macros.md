@@ -1083,6 +1083,7 @@ Further `ffi` tests of `slango-codegen` check:
 - A field of each unsupported kind that a shader can declare, `bool`, a matrix, `float3 a[2]`, `half`, and `double`, with each message.
 - Two structures of one name in two namespaces, with the conflict.
 - A kernel with a byte-address buffer that it does not use, in `byte_address.slang`, which gets a method outside both helper macros and no field for the buffer, and one that uses such a buffer, in `byte_address_used.slang`, which fails with kind `Unsupported`.
+- A kernel that uses a pointer, in `pointer.slang`, which fails with kind `Unsupported`.
 
 `slango-macros` has one integration-test binary, `tests/macros/`:
 

@@ -112,6 +112,7 @@ fn uniform(size: u64) -> Resource {
     Resource::UniformBuffer(UniformBlock {
         size,
         values: Vec::new(),
+        pointers: Vec::new(),
     })
 }
 

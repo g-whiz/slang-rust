@@ -5,14 +5,12 @@ use std::rc::Rc;
 use slang_compiler::{CompilerOptions, GlobalSession, LinkedProgram, Target, TargetFormat, Toggle};
 
 use super::device::Device;
-use super::kernel::Kernel;
+use super::kernel::{Kernel, LOAD};
 use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FIND, FunctionModule, Generated, Mode, get_or_try_init};
 use crate::layout::{self, Compiled, CompiledKernel, KernelLayout, Rejection, Source, UsageSource};
-use crate::module::{Loaded, RejectedKernel};
-
-const LOAD: &str = "load a Slang module";
+use crate::module::{Loaded, Origin, RejectedKernel};
 
 /// A module that generated code embeds for the backend wgpu: its layout
 /// snapshot with the SPIR-V of each entry point, encoded when the code was
@@ -107,7 +105,7 @@ impl OwnedSource {
 impl Module {
     /// Compiles the module of `source` to SPIR-V and creates every kernel of
     /// it on the device.
-    pub(crate) fn load(device: &Device, source: &Source<'_>) -> Result<Loaded> {
+    pub(crate) fn load(device: &Device, source: &Source<'_>, _origin: Origin) -> Result<Loaded> {
         Self::load_compiled(
             device,
             layout::compile(source, None)?.compiled,
@@ -123,9 +121,10 @@ impl Module {
 
     /// Creates every kernel of the snapshot of a compilation on the device,
     /// with no call into Slang, except each kernel that uses an acceleration
-    /// structure, which wgpu runs only behind an experimental feature, or
-    /// cooperative vectors, which wgpu lacks. The module keeps such a kernel
-    /// as a rejection. The module keeps `source` for its functions.
+    /// structure, which wgpu runs only behind an experimental feature, a
+    /// pointer, which naga does not read, or cooperative vectors, which wgpu
+    /// lacks. The module keeps such a kernel as a rejection. The module keeps
+    /// `source` for its functions.
     fn load_compiled(
         device: &Device,
         compiled: Compiled,
@@ -225,7 +224,7 @@ impl Module {
             Mode::Backward => self.derivatives(functions)?,
         };
         let generated = Generated::new(module, name, text)?;
-        let (layout, _, code) = generated.walk(UsageSource::Metadata)?;
+        let (layout, _, code, _) = generated.walk(UsageSource::Metadata)?;
         let vectors = code.is_some_and(|code| code.cooperative_vectors);
         if let Some(rejection) = rejection(&layout, vectors) {
             return Err(rejection.error(LOAD));
@@ -237,13 +236,17 @@ impl Module {
 }
 
 /// Returns the rejection of a kernel of `layout` that uses an acceleration
-/// structure or cooperative vectors, which `cooperative_vectors` tells of its
-/// code, or `None` for a kernel that wgpu can run.
+/// structure, a pointer, or cooperative vectors, which `cooperative_vectors`
+/// tells of its code, or `None` for a kernel that wgpu can run.
 fn rejection(layout: &KernelLayout, cooperative_vectors: bool) -> Option<Rejection> {
     let name = &layout.name;
     let detail = if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
         format!(
             "the kernel `{name}` uses the acceleration structure `{path}`, and ray tracing needs the feature `rhi` of slango"
+        )
+    } else if let Some(path) = layout::used_pointer(&layout.bindings, layout.immediates.as_ref()) {
+        format!(
+            "the kernel `{name}` uses the pointer `{path}`, and the address of a buffer needs the feature `rhi` of slango"
         )
     } else {
         let uses = layout::cooperative_use(&layout.bindings, cooperative_vectors)?;

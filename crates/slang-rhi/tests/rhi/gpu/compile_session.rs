@@ -5,9 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use slang_compiler::{Component, LinkedProgram, Session, Target, Toggle};
-use slang_rhi::{CompileSession, Device, ErrorKind, Operation};
+use slang_rhi::{CompileSession, CompileSessionDesc, Device, ErrorKind, Operation};
 
-use crate::common::{DOUBLE, TARGET_FORMAT, float_buffer, link, open, options, read};
+use crate::common::{
+    DOUBLE, TARGET_FORMAT, float_buffer, link, link_entry, open, options, read, run, set_buffer,
+};
 
 /// The directory of the test shaders of `slango`.
 fn slango_shaders() -> PathBuf {
@@ -273,6 +275,61 @@ fn each_create_shader_program_refuses_a_program_of_another_session() {
     first
         .create_shader_program(&of_first)
         .expect("the compile session takes its own program");
+    assert_eq!(messages.errors(), []);
+}
+
+/// Checks that a module that imports one marked as experimental loads only in
+/// a session with the experimental features of Slang, and runs its kernel.
+pub(super) fn check_experimental_features(device: &Device) {
+    const EXPERIMENT: &str =
+        "[ExperimentalModule]\nmodule experiment;\npublic float seven() { return 7.0; }\n";
+    const USER: &str = r#"
+import experiment;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    values[0] = seven();
+}
+"#;
+    let open_session = |desc: &CompileSessionDesc| {
+        let compile_session = device
+            .create_slang_session_with(desc)
+            .expect("the crate creates a compile session");
+        let _module = compile_session
+            .session()
+            .load_module_from_source("experiment", "experiment.slang", EXPERIMENT)
+            .expect("the experimental module itself loads");
+        compile_session
+    };
+    let error = open_session(&CompileSessionDesc::new())
+        .session()
+        .load_module_from_source("user", "user.slang", USER)
+        .map(drop)
+        .expect_err("the experimental features are off");
+    assert_eq!(error.kind(), slang_compiler::ErrorKind::Compile, "{error}");
+
+    let compile_session = open_session(&CompileSessionDesc::new().with_experimental_features(true));
+    let linked = link_entry(compile_session.session(), "user", USER, "computeMain");
+    let program = compile_session
+        .create_shader_program(&linked)
+        .expect("slang-rhi creates the shader program");
+    let pipeline = device
+        .create_compute_pipeline(&program)
+        .expect("slang-rhi creates the compute pipeline");
+    let values = float_buffer(device, &[0.0]);
+    run(device, &pipeline, [1, 1, 1], |root| {
+        set_buffer(root, "values", &values)
+    });
+    assert_eq!(read(device, &values), [7.0]);
+}
+
+#[test]
+fn a_module_that_imports_an_experimental_one_loads_only_with_the_experimental_features() {
+    let (options, messages) = options(Toggle::Off);
+    check_experimental_features(&open(&options));
     assert_eq!(messages.errors(), []);
 }
 

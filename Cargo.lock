@@ -3754,6 +3754,7 @@ dependencies = [
  "pollster",
  "slang-compiler",
  "slang-rhi",
+ "slang-src",
  "wgpu",
 ]
 

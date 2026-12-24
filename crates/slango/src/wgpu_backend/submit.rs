@@ -139,7 +139,8 @@ fn resource_of<'a>(
         )),
         Some((_, Argument::Tlas(bound))) => match *bound.handle {},
         Some((_, Argument::CooperativeMatrix(bound))) => match *bound.handle {},
-        Some((_, Argument::Value(_) | Argument::Gradient(Err(_)))) | None => None,
+        Some((_, Argument::Value(_) | Argument::Gradient(Err(_)) | Argument::Address(_)))
+        | None => None,
     }
 }
 

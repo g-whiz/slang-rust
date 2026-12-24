@@ -6,6 +6,7 @@ use slang_rhi_sys::{
     IBuffer, ICommandEncoder, IDevice, IRenderPassEncoder, IRenderPipeline, ITexture, ITextureView,
 };
 
+use crate::acceleration::Recording;
 use crate::buffer::{Buffer, BufferUsage, Region, check_region};
 use crate::command::{CommandEncoder, run_then_end};
 use crate::error::{self, Error, Operation, Result};
@@ -451,6 +452,7 @@ pub struct RenderPass<'e> {
     vertex_buffers: Vec<PassBuffer>,
     index_buffer: Option<PassBuffer>,
     textures: TextureRecord,
+    recording: &'e RefCell<Recording>,
     encoder: PhantomData<&'e mut ()>,
 }
 
@@ -633,7 +635,7 @@ impl CommandEncoder {
         // and the mutable borrow of `self` keeps every other use of the
         // encoder out until the pass ends inside `run_render_pass`. The
         // targets are the textures of `desc`, which outlive the call.
-        unsafe { run_render_pass(pass, device, colour, depth, f) }
+        unsafe { run_render_pass(pass, device, (colour, depth), self.recording(), f) }
     }
 }
 
@@ -645,14 +647,14 @@ impl CommandEncoder {
 /// `raw` points to the live pass encoder of a render pass that has begun
 /// and not ended, whose command encoder stays alive and is not used in any
 /// other way until this function returns. `device` is the device of the
-/// encoder, and `colour` and `depth` describe the live targets of the pass,
-/// which stay alive until this function returns. Breaking any of these is
-/// undefined behaviour.
+/// encoder, `colour` and `depth` describe the live targets of the pass,
+/// which stay alive until this function returns, and `recording` is the
+/// recording of the encoder. Breaking any of these is undefined behaviour.
 unsafe fn run_render_pass<R>(
     raw: NonNull<IRenderPassEncoder>,
     device: NonNull<IDevice>,
-    colour: Option<Target>,
-    depth: Option<Target>,
+    (colour, depth): (Option<Target>, Option<Target>),
+    recording: &RefCell<Recording>,
     f: impl FnOnce(&mut RenderPass<'_>) -> Result<R>,
 ) -> Result<R> {
     let pass = RenderPass {
@@ -664,6 +666,7 @@ unsafe fn run_render_pass<R>(
         vertex_buffers: Vec::new(),
         index_buffer: None,
         textures: RefCell::new(Vec::new()),
+        recording,
         encoder: PhantomData,
     };
     let pass_encoder = raw.as_ptr();
@@ -727,7 +730,16 @@ impl RenderPass<'_> {
         // SAFETY: the pass holds the root object until its next
         // `bindPipeline` or until the encoder is freed, and the returned value
         // borrows `self` mutably, so neither happens while it lives.
-        Ok(unsafe { ShaderObject::borrowed(root, self.device, Pass::Render(&self.textures)) })
+        Ok(unsafe {
+            ShaderObject::borrowed(
+                root,
+                self.device,
+                Pass::Render {
+                    textures: &self.textures,
+                    recording: self.recording,
+                },
+            )
+        })
     }
 
     /// Sets the vertex buffers of the draws that follow, one for each vertex
@@ -961,6 +973,7 @@ impl RenderPass<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::ptr::NonNull;
 
     use slang_rhi_sys::{IBuffer, IDevice, ITexture};
@@ -1242,7 +1255,15 @@ mod tests {
         // SAFETY: the fake pass lives until the test releases it, nothing
         // else uses it during the call, and the targets are never
         // dereferenced.
-        unsafe { run_render_pass(raw, device(8), Some(colour([4, 4])), None, f) }
+        unsafe {
+            run_render_pass(
+                raw,
+                device(8),
+                (Some(colour([4, 4])), None),
+                &RefCell::default(),
+                f,
+            )
+        }
     }
 
     #[test]
@@ -1370,6 +1391,7 @@ mod tests {
                 plain_2d: true,
                 float: true,
             }),
+            uniform_offset: Some(0),
         };
         let error = with_pass(pass, |pass| {
             let mut root = pass.bind(bound(&log, &[]))?;

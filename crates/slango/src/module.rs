@@ -92,6 +92,15 @@ pub(crate) struct RejectedKernel {
     pub(crate) rejection: Rejection,
 }
 
+/// Whose module a load compiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// A module of the program that uses the crate.
+    Program,
+    /// A module of the crate itself.
+    Crate,
+}
+
 impl Module {
     /// Returns the kernel with the given name, the name of its function in
     /// the Slang source.
@@ -130,6 +139,9 @@ impl Module {
     ///
     /// - The kernel uses an acceleration structure, and the build has the
     ///   feature `wgpu`, or the device offers no ray queries.
+    /// - The kernel uses a pointer, such as `uniform float* values;`, and the
+    ///   build has the feature `wgpu`, or the kernel or its module declares
+    ///   one on Direct3D 12.
     /// - The kernel uses cooperative vectors, a `ByteAddressBuffer`, or an
     ///   `RWByteAddressBuffer`, and the build has the feature `wgpu`, or the
     ///   device offers no cooperative vectors. A CUDA or CPU device refuses
@@ -216,9 +228,10 @@ impl Module {
     /// - [`ErrorKind::UnsupportedParameter`] when either entry point has a
     ///   parameter of a kind that this crate does not support, `uniform`
     ///   parameters of its own, which a render pipeline does not accept, or
-    ///   uses an acceleration structure or cooperative vectors, which only a
-    ///   kernel takes. On Direct3D 12, cooperative vectors that meet no matrix
-    ///   are plain vectors, which the pipeline accepts.
+    ///   uses an acceleration structure, a pointer, or cooperative vectors,
+    ///   which only a kernel takes. On Direct3D 12, a pointer that the entry
+    ///   point or its module declares is enough, and cooperative vectors that
+    ///   meet no matrix are plain vectors, which the pipeline accepts.
     /// - [`ErrorKind::Compile`] when Slang failed on either entry point while
     ///   the module was loaded. The source error holds the messages that
     ///   Slang printed.
@@ -394,10 +407,24 @@ impl Device {
         })
     }
 
+    /// Loads a module of the crate itself, whose source is `source`, without
+    /// the module `slang.neural` that the options of the device can add to the
+    /// load of a program's module.
+    pub(crate) fn load_own_module(&self, name: &str, source: &str) -> Result<Module> {
+        let source = Source {
+            name,
+            path: &format!("{name}.slang"),
+            text: source,
+            search_path: None,
+        };
+        let loaded = backend::Module::load(self.backend(), &source, Origin::Crate)?;
+        Ok(self.module(loaded))
+    }
+
     /// Compiles the module of `source` for the backend of this device and
     /// creates it on the device.
     fn load_source(&self, source: &Source<'_>) -> Result<Module> {
-        let loaded = backend::Module::load(self.backend(), source)?;
+        let loaded = backend::Module::load(self.backend(), source, Origin::Program)?;
         Ok(self.module(loaded))
     }
 

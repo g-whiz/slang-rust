@@ -392,8 +392,8 @@ fn check_limits(device: &Device, inputs: &[VertexInput], names: Names<'_>) -> Re
 }
 
 /// Fails with [`ErrorKind::UnsupportedParameter`] on the first used binding
-/// of either entry point that the shader objects of slang-rhi cannot
-/// address by name.
+/// of either entry point that a draw does not set, as [`unaddressable`] finds
+/// it.
 fn check_addressable(
     entries: [(&UsableRender, &RenderEntryPoint); 2],
     names: Names<'_>,

@@ -10,7 +10,7 @@ use crate::backend;
 use crate::buffer::{self, Buffer};
 use crate::call::{self, Argument, Bound, CallArgument, NEW_BUFFER, Plan, Subject, mismatch};
 use crate::device::Device;
-use crate::error::Result;
+use crate::error::{Error, ErrorKind, Result};
 use crate::kernel::Kernel;
 use crate::layout::{Access, Binding, Resource, Scalar, Usage};
 use crate::marshal::{
@@ -200,6 +200,7 @@ impl<B, C, V, S, A, M> Setting<B, Argument<C, V, S, A, M>> {
             Self::Shared(Argument::Texture(_)) => Setter::Texture,
             Self::Shared(Argument::Sampler(_)) => Setter::Sampler,
             Self::Shared(Argument::Tlas(_)) => Setter::Tlas,
+            Self::Shared(Argument::Address(_)) => Setter::Address,
             Self::Shared(Argument::CooperativeMatrix(_)) => Setter::CooperativeMatrix,
         }
     }
@@ -215,6 +216,7 @@ enum Setter {
     Texture,
     Sampler,
     Tlas,
+    Address,
     CooperativeMatrix,
 }
 
@@ -228,6 +230,7 @@ impl fmt::Display for Setter {
             Self::Texture => "texture",
             Self::Sampler => "sampler",
             Self::Tlas => "tlas",
+            Self::Address => "address",
             Self::CooperativeMatrix => "cooperative_matrix",
         })
     }
@@ -609,6 +612,7 @@ impl<'a> FunctionCall<'a> {
     /// [`ErrorKind::Unsupported`]: crate::ErrorKind::Unsupported
     /// [`ErrorKind::Backend`]: crate::ErrorKind::Backend
     pub fn run(&self) -> Result<()> {
+        self.refuse_global_pointers()?;
         let signature = &*self.function.signature;
         let arguments = parameter_arguments(signature, &self.given, &self.maps, Mode::Primal)?;
         if self.result.is_some() {
@@ -745,6 +749,7 @@ impl<'a> FunctionCall<'a> {
     /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
     /// [`ErrorKind::Compile`]: crate::ErrorKind::Compile
     pub fn backward(&self) -> Result<()> {
+        self.refuse_global_pointers()?;
         let signature = &*self.function.signature;
         let arguments = parameter_arguments(signature, &self.given, &self.maps, Mode::Backward)?;
         if self.result.is_some() {
@@ -771,6 +776,27 @@ impl<'a> FunctionCall<'a> {
         let shaped = check_arguments(signature, arguments, mode, facts.as_ref(), limits)?;
         let prepared = self.prepare(shaped, arguments, facts.as_ref())?;
         self.submit(&prepared, returned.map(|view| view.bound.clone()))
+    }
+
+    /// Fails with [`ErrorKind::Unsupported`] when the module of the function
+    /// has a global pointer and the device cannot run a kernel that declares
+    /// one, as the generated kernel does.
+    fn refuse_global_pointers(&self) -> Result<()> {
+        let Function {
+            module, signature, ..
+        } = self.function;
+        if !module.device.backend().refuses_declared_pointers() {
+            return Ok(());
+        }
+        let Some(path) = &signature.global_pointer else {
+            return Ok(());
+        };
+        let subject = Subject::Function(&signature.name);
+        Err(
+            Error::new(ErrorKind::Unsupported, subject.operation()).with_detail(format!(
+                "the module of {subject} has the global pointer `{path}`, and Slang compiles no pointers for Direct3D 12"
+            )),
+        )
     }
 
     /// Fails when the call has a cotangent, which a run of the function
@@ -806,6 +832,7 @@ impl<'a> FunctionCall<'a> {
     /// well, or when the new tensor would have more elements than
     /// [`Tensor::zeroed`] allows.
     pub fn evaluate<T: TensorElement>(&self) -> Result<Tensor<T>> {
+        self.refuse_global_pointers()?;
         let signature = &*self.function.signature;
         let subject = Subject::Function(&signature.name);
         let arguments = parameter_arguments(signature, &self.given, &self.maps, Mode::Primal)?;

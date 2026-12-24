@@ -95,6 +95,16 @@ impl Device {
         Some(self.handle.limits().max_compute_workgroup_storage_size)
     }
 
+    /// Returns whether the device cannot run an entry point that declares a
+    /// pointer without a use of it, which the SPIR-V of Slang does not hold.
+    #[expect(
+        clippy::unused_self,
+        reason = "the answer of a device of the backend rhi depends on its device type, and shared code calls both"
+    )]
+    pub(crate) fn refuses_declared_pointers(&self) -> bool {
+        false
+    }
+
     /// Returns the largest number of thread groups of one dispatch along
     /// each axis that the device allows.
     pub(crate) fn max_workgroups(&self) -> [u32; 3] {

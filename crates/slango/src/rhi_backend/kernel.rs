@@ -5,7 +5,7 @@ use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, S
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use crate::call::{Argument, CallArgument, Plan, Source, Subject};
+use crate::call::{Address, Argument, Bound, CallArgument, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Binding, KernelLayout, Place, Resource, UniformBlock, Usage};
 
@@ -147,6 +147,9 @@ impl Kernel {
     /// Records one dispatch for `subject` of `groups` thread groups with the arguments of
     /// `plan` written into the shader objects of the pipeline, and submits
     /// it.
+    ///
+    /// With an address among them, a global barrier before and after the pass
+    /// orders the accesses through it, which slang-rhi does not see.
     pub(crate) fn dispatch(
         &self,
         device: &Device,
@@ -156,8 +159,12 @@ impl Kernel {
         arguments: &[(&str, CallArgument<'_>)],
         groups: [u32; 3],
     ) -> Result<()> {
+        let has_addresses = !plan.addresses.is_empty();
         submit_work(device, subject, |encoder| {
-            encoder.compute_pass(|pass| {
+            if has_addresses {
+                encoder.global_barrier();
+            }
+            let failure = encoder.compute_pass(|pass| {
                 let mut root = pass.bind_pipeline(&self.objects.pipeline)?;
                 let written = write(
                     &mut root,
@@ -166,14 +173,27 @@ impl Kernel {
                     plan,
                     arguments,
                     layout.immediates.as_ref(),
-                );
+                )
+                .and_then(|()| {
+                    write_addresses(
+                        &mut root,
+                        &layout.bindings,
+                        &self.objects.scopes,
+                        &plan.addresses,
+                        arguments,
+                    )
+                });
                 if let Some(failure) = split(written)? {
                     return Ok(Some(failure));
                 }
                 drop(root);
                 pass.dispatch(groups)?;
                 Ok(None)
-            })
+            })?;
+            if has_addresses {
+                encoder.global_barrier();
+            }
+            Ok(failure)
         })
     }
 }
@@ -200,8 +220,7 @@ pub(super) fn submit_work(
 }
 
 /// Refuses a kernel of `layout`, whose bindings sit at `places`, that uses a
-/// parameter that the shader objects of slang-rhi cannot address by name, as
-/// [`unaddressable`] finds it.
+/// parameter that a call does not set, as [`unaddressable`] finds it.
 fn check_addressable(layout: &KernelLayout, places: &[Place]) -> Result<()> {
     let name = layout.name.as_str();
     match unaddressable(layout.bindings.iter().zip(places)) {
@@ -214,8 +233,9 @@ fn check_addressable(layout: &KernelLayout, places: &[Place]) -> Result<()> {
 }
 
 /// Returns the path of the first used binding of `placed`, each binding with
-/// its place, that the shader objects of slang-rhi cannot address by name,
-/// with what it is: a resource or block inside a structure that is a plain
+/// its place, that a call does not set in the shader objects of slang-rhi,
+/// because it finds a parameter by its name in the object of its block, with
+/// what the binding is: a resource or block inside a structure that is a plain
 /// parameter, or a constant buffer whose element is not a structure.
 pub(super) fn unaddressable<'b>(
     placed: impl IntoIterator<Item = (&'b Binding, &'b Place)>,
@@ -232,7 +252,11 @@ pub(super) fn unaddressable<'b>(
         }
         if let Resource::UniformBuffer(block) = &binding.resource
             && !binding.path.is_empty()
-            && top_level_fields(&binding.path, block).is_err()
+            && (written_fields(&binding.path, block).is_err()
+                || block
+                    .pointers
+                    .iter()
+                    .any(|pointer| pointer.path == binding.path))
         {
             return Some((
                 &binding.path,
@@ -281,6 +305,61 @@ pub(super) fn write<P: AsRef<Binding>>(
         write_values(&mut entry_point, "", block, &plan.immediates)?;
     }
     Ok(())
+}
+
+/// Writes the address of the buffer of each of `addresses` into its pointer,
+/// which sits in a block of `bindings` in the scope of `scopes`, or in the
+/// immediates of the first entry point.
+fn write_addresses(
+    root: &mut ShaderObject<'_>,
+    bindings: &[Binding],
+    scopes: &[Scope],
+    addresses: &[Address],
+    arguments: &[(&str, CallArgument<'_>)],
+) -> std::result::Result<(), Failure> {
+    for address in addresses {
+        let Some((path, Argument::Address(bound))) = arguments.get(address.argument) else {
+            return Err(Failure::Mismatch(format!(
+                "the call has no address at the position {} of its arguments",
+                address.argument
+            )));
+        };
+        let buffer = rhi_buffer(bound, path)?;
+        let (block, scope) = match address.binding {
+            None => ("", Some(0)),
+            Some(index) => match (bindings.get(index), scopes.get(index)) {
+                (Some(binding), Some(scope)) => (binding.path.as_str(), *scope),
+                _ => return Err(Failure::Missing((*path).to_owned())),
+            },
+        };
+        let field = relative(block, path).ok_or_else(|| Failure::Missing((*path).to_owned()))?;
+        let write = |object: &mut ShaderObject<'_>| {
+            descend(object, &segments(block), path, |object| {
+                let offset = object
+                    .offset_of(field)?
+                    .ok_or_else(|| Failure::Missing((*path).to_owned()))?;
+                Ok(object.set_buffer_address(offset, buffer, 0)?)
+            })
+        };
+        match scope {
+            Some(index) => write(&mut root.entry_point(index)?)?,
+            None => write(root)?,
+        }
+    }
+    Ok(())
+}
+
+/// Returns the buffer of slang-rhi of `bound`, the argument for the parameter
+/// at `path`.
+fn rhi_buffer<'b>(
+    bound: &Bound<&'b super::Buffer>,
+    path: &str,
+) -> std::result::Result<&'b slang_rhi::Buffer, Failure> {
+    bound.handle.rhi_buffer().ok_or_else(|| {
+        Failure::Mismatch(format!(
+            "the buffer bound to the parameter `{path}` holds no buffer of slang-rhi"
+        ))
+    })
 }
 
 /// Writes the bytes or the argument of `source` into the parameter of
@@ -333,12 +412,7 @@ fn bind(
             .ok_or_else(|| Failure::Missing(path.to_owned()))?;
         match argument {
             Argument::Buffer(bound) | Argument::Gradient(Ok(bound)) => {
-                let buffer = bound.handle.rhi_buffer().ok_or_else(|| {
-                    Failure::Mismatch(format!(
-                        "the buffer bound to the parameter `{path}` holds no buffer of slang-rhi"
-                    ))
-                })?;
-                object.set_buffer(offset, buffer)?;
+                object.set_buffer(offset, rhi_buffer(bound, path)?)?;
             }
             Argument::Texture(bound) => object.set_texture(offset, bound.handle.rhi_texture())?,
             Argument::Sampler(bound) => object.set_sampler(offset, bound.handle.rhi_sampler())?,
@@ -348,7 +422,7 @@ fn bind(
             Argument::CooperativeMatrix(bound) => {
                 object.set_buffer(offset, bound.handle.rhi_buffer())?;
             }
-            Argument::Value(_) | Argument::Gradient(Err(_)) => {}
+            Argument::Value(_) | Argument::Gradient(Err(_)) | Argument::Address(_) => {}
         }
         Ok(())
     })
@@ -375,14 +449,14 @@ fn descend<R>(
 
 /// Writes the bytes of `block`, the uniform block at the parameter path
 /// `prefix`, into `object`, the object of that block, as one write for each
-/// top-level field of the object that holds a plain value of the block.
+/// of its [`written_fields`].
 fn write_values(
     object: &mut ShaderObject<'_>,
     prefix: &str,
     block: &UniformBlock,
     bytes: &[u8],
 ) -> std::result::Result<(), Failure> {
-    for field in top_level_fields(prefix, block).map_err(Failure::Missing)? {
+    for field in written_fields(prefix, block).map_err(Failure::Missing)? {
         let path = if prefix.is_empty() {
             field.to_owned()
         } else {
@@ -409,32 +483,42 @@ fn write_values(
     Ok(())
 }
 
-/// Returns the names of the top-level fields of the object of the uniform
-/// block `block` at the parameter path `prefix` that hold its plain values,
-/// each once, in the order of the values, or the path of a value that does
-/// not start with `prefix`.
-fn top_level_fields<'b>(
+/// Returns the paths, from the object of the uniform block `block` at the
+/// parameter path `prefix`, of the fields that one write each fills with the
+/// plain values of the block, each once, in the order of the values, or the
+/// path of a value that does not start with `prefix`.
+///
+/// A write fills a top-level field as a whole, apart from a structure with a
+/// pointer inside, whose plain values each get a write of their own, because
+/// slang-rhi takes no bytes that cover a pointer.
+fn written_fields<'b>(
     prefix: &str,
     block: &'b UniformBlock,
 ) -> std::result::Result<Vec<&'b str>, String> {
     let mut fields: Vec<&str> = Vec::new();
     for value in &block.values {
-        let relative = if prefix.is_empty() {
-            Some(value.path.as_str())
-        } else {
-            value
-                .path
-                .strip_prefix(prefix)
-                .and_then(|rest| rest.strip_prefix('.'))
-        };
-        let Some(field) = relative.and_then(|relative| relative.split('.').next()) else {
+        let Some(path) = relative(prefix, &value.path) else {
             return Err(value.path.clone());
         };
+        let top = path.split('.').next().unwrap_or(path);
+        let holds_a_pointer = block.pointers.iter().any(|pointer| {
+            relative(prefix, &pointer.path).and_then(|path| path.split('.').next()) == Some(top)
+        });
+        let field = if holds_a_pointer { path } else { top };
         if !fields.contains(&field) {
             fields.push(field);
         }
     }
     Ok(fields)
+}
+
+/// Returns the part of `path` after the path `prefix` of the block that holds
+/// it, or `None` when it does not start with `prefix`.
+fn relative<'p>(prefix: &str, path: &'p str) -> Option<&'p str> {
+    if prefix.is_empty() {
+        return Some(path);
+    }
+    path.strip_prefix(prefix)?.strip_prefix('.')
 }
 
 /// Returns the names of a parameter path, which are none for the empty path

@@ -214,8 +214,8 @@ fn entry_point<'m>(
 }
 
 /// Fails with [`ErrorKind::UnsupportedParameter`] on the first used binding
-/// of an entry point of `entries`, each with its layout, that the shader
-/// objects of slang-rhi cannot address by name.
+/// of an entry point of `entries`, each with its layout, that a trace does
+/// not set, as [`unaddressable`] finds it.
 fn check_addressable(entries: &[(&RayTracingEntryPoint, &RayTracingLayout)]) -> Result<()> {
     for (entry, layout) in entries {
         if let Some((path, what)) = unaddressable(layout.bindings.iter().zip(&entry.places)) {

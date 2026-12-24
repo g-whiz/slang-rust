@@ -20,6 +20,8 @@ use crate::common::{
 };
 
 #[cfg(test)]
+mod address;
+#[cfg(test)]
 mod compile_session;
 #[cfg(test)]
 mod cooperative_vector;
@@ -31,6 +33,8 @@ mod cpu;
 mod cuda;
 #[cfg(test)]
 mod objects;
+#[cfg(test)]
+mod places;
 #[cfg(test)]
 mod ray_tracing;
 #[cfg(test)]

@@ -6,6 +6,7 @@ use slang_rhi::{Adapter, AdapterType, BufferDesc, BufferUsage, CommandEncoder, D
 
 use super::cooperative::Product;
 use super::error::{Call, from_rhi};
+use crate::__private::EmbeddedSource;
 use crate::device::{AdapterSelection, DeviceOptions, DeviceType};
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::get_or_try_init;
@@ -48,9 +49,37 @@ struct Shared {
     /// buffer for them, once a draw has needed it.
     zeros: RefCell<Option<slang_rhi::Buffer>>,
     global_session: GlobalSession,
+    /// The module `slang.neural`, which each load of a program's module on
+    /// the device compiles first, when the options ask for it.
+    neural: Option<EmbeddedSource<'static>>,
     /// The products with cooperative vectors that the device lists, once a
     /// load has compared the products of a kernel with them.
     products: OnceCell<Vec<Product>>,
+}
+
+/// The module `slang.neural` as one text. Slang finds the module of the
+/// session named `slang/neural` for `import slang.neural`.
+#[cfg(feature = "neural")]
+const NEURAL: EmbeddedSource<'static> = EmbeddedSource {
+    name: "slang/neural",
+    path: "slang/neural.slang",
+    text: include_str!(concat!(env!("OUT_DIR"), "/neural.slang")),
+};
+
+/// Returns the module `slang.neural` when `enabled`, or fails with
+/// [`ErrorKind::Unsupported`] on a device type on which none of its layers
+/// runs.
+#[cfg(feature = "neural")]
+fn neural_source(
+    enabled: bool,
+    device_type: slang_rhi::DeviceType,
+) -> Result<Option<EmbeddedSource<'static>>> {
+    if enabled && device_type == slang_rhi::DeviceType::D3d12 {
+        return Err(Error::new(ErrorKind::Unsupported, REQUEST).with_detail(
+            "the option `neural` needs pointers in shaders, which Slang does not compile for Direct3D 12".to_owned(),
+        ));
+    }
+    Ok(enabled.then_some(NEURAL))
 }
 
 /// The size in bytes of the buffer of zeros, one attribute of the largest
@@ -60,6 +89,10 @@ const ZEROS_SIZE: u64 = 16;
 impl Device {
     pub(crate) fn new(options: &DeviceOptions) -> Result<Self> {
         let device_type = rhi_device_type(options.device_type);
+        #[cfg(feature = "neural")]
+        let neural = neural_source(options.neural, device_type)?;
+        #[cfg(not(feature = "neural"))]
+        let neural = None;
         let adapter = select_adapter(&options.adapter, device_type)?;
         let global_session = GlobalSession::new().map_err(|error| {
             Error::new(ErrorKind::DeviceRequest, REQUEST)
@@ -87,6 +120,7 @@ impl Device {
                 device,
                 zeros: RefCell::new(None),
                 global_session,
+                neural,
                 products: OnceCell::new(),
             }),
         })
@@ -167,6 +201,13 @@ impl Device {
             .map(|limit| if limit == 0 { u32::MAX } else { limit })
     }
 
+    /// Returns whether the device cannot run an entry point that declares a
+    /// pointer, whether or not its code uses it, because Slang compiles none
+    /// for it.
+    pub(crate) fn refuses_declared_pointers(&self) -> bool {
+        self.info().device_type() == slang_rhi::DeviceType::D3d12
+    }
+
     /// Fails with [`ErrorKind::Unsupported`] before any call into slang-rhi
     /// when the device type of the device has no render pipelines, which are
     /// what `operation` creates.
@@ -202,6 +243,12 @@ impl Device {
         let zeros = self.shared.device.create_buffer(&desc, Some(&[0; 16]))?;
         *self.shared.zeros.borrow_mut() = Some(zeros.clone());
         Ok(zeros)
+    }
+
+    /// Returns the module `slang.neural` when the options of the device ask
+    /// for it.
+    pub(super) fn neural(&self) -> Option<&EmbeddedSource<'static>> {
+        self.shared.neural.as_ref()
     }
 
     /// Returns the products of a matrix and a cooperative vector that the

@@ -634,16 +634,6 @@ unsafe fn record(
     Ok(())
 }
 
-/// Returns the address of `buffer` on the device.
-fn device_address(buffer: &Buffer) -> Result<u64> {
-    let raw = buffer.as_non_null().as_ptr();
-    let address = guard::call("IBuffer::getDeviceAddress", || {
-        // SAFETY: `raw` is live while `buffer` lives.
-        unsafe { IBuffer::getDeviceAddress(raw) }
-    });
-    check_address(address)
-}
-
 /// Returns `address`, which slang-rhi returned for a buffer and which is 0
 /// only when the buffer has none.
 fn check_address(address: u64) -> Result<u64> {
@@ -1103,13 +1093,13 @@ impl CommandEncoder {
             .unzip();
         check_places(
             destinations.iter(),
-            device_address(destination)?,
+            check_address(destination.device_address(operation)?)?,
             to.region.size,
             "destination",
         )?;
         check_places(
             sources.iter(),
-            device_address(source)?,
+            check_address(source.device_address(operation)?)?,
             from.region.size,
             "source",
         )?;

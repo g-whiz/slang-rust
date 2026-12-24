@@ -541,10 +541,11 @@ These facts concern the vertex stage on D3D12:
 
 These facts concern the parameters:
 
-- `ShaderObject::offset_of` finds the top-level parameters of an object by name, and `set_data` writes the uniform data of one such parameter. The root object of a program holds the global parameters of the program as one structure, unwrapped from its container, and the entry point object holds the `uniform` parameters of the entry point (RHI-10, Section 3 of `docs/design/slang-rhi.md`).
+- `ShaderObject::offset_of` finds the top-level parameters of an object by name and a field of a nested structure by its path. `set_data` writes the uniform data of one such parameter or field. The root object of a program holds the global parameters of the program as one structure, unwrapped from its container, and the entry point object holds the `uniform` parameters of the entry point (RHI-10, Section 3 of `docs/design/slang-rhi.md`).
 - The fields of a `ConstantBuffer` or `ParameterBlock` parameter are set on the object that `ShaderObject::object` returns, and textures and samplers are bound with `set_texture` and `set_sampler` (Section 11 of `docs/design/slang-rhi.md`).
 - `IShaderObject::getObject`, behind `ShaderObject::object`, returns the object of such a parameter, by pointer and reference only (`include/slang-rhi.h`, read).
-- slang-rhi addresses a resource inside a structure that is a plain parameter by no name, and `ShaderOffset` has no constructor for the whole uniform data of a sub-object, so a constant buffer whose element is not a structure has no top-level field to write (read in `slang-rhi`, 2026-11-18).
+- `offset_of` also finds a resource inside a structure that is a plain parameter by its path. The checks of `set_buffer`, `set_texture`, `set_sampler`, and `object` do not depend on how the offset was found, so they accept it as that of a top-level parameter (read in `slang-rhi`, 2026-12-23). No test binds a resource at such an offset.
+- `ShaderOffset` has no constructor for the whole uniform data of a sub-object, so a constant buffer whose element is not a structure has no top-level field to write (read in `slang-rhi`, 2026-11-18).
 - One buffer bound to two read-write parameters of one dispatch is valid on Vulkan and on D3D12: the `gpu` test of it passed on the NVIDIA RTX 4070, on lavapipe, and on WARP in CI run 44398417125, where both bindings need the state of unordered access. This confirmed the former assumption SOA-12 for compute (Section 14).
 
 These facts concern rendering, all read in the headers and the backends of slang-rhi:
@@ -754,6 +755,7 @@ Cooperative vectors in Slang:
 Pointer parameters:
 
 - Reflection reports a pointer among plain values with the kind `Pointer`, the size 8, and no scalar type, on SPIR-V, PTX, and host-callable code (run). The walk therefore needs a case of its own for it.
+- On DXIL, reflection gives a pointer the size 0, no parameter category, and no place in a block (run). Its kind is still `Pointer`, so a walk finds a declared pointer without the code of the entry point.
 - For D3D12, Slang writes a pointer as `Ptr<...>` into the HLSL, and DXC refuses it with "unknown type name 'Ptr'" (run with DXC on Linux).
 - A program can drop its handle of a buffer right after the submission, as long as the call kept one (run). The run covered Vulkan, CUDA, and the CPU, with 0 of 60 wrong values on each.
 
@@ -765,6 +767,7 @@ The module `slang.neural`:
 - Most `__include` lines quote the name of the file, but line 3 of `activations.slang` is `__include iactivation;` (run).
 - The joined text has 7366 lines. Its load took 0.7 to 7 s under the load above. A precompiled module takes about 0.2 s and is 5.5 MB (run).
 - Its layers read their parameters through an address type. `PointerAddress`, a device address, gave the right values and gradients on Vulkan on both adapters and on CUDA, and the right values on the CPU, where the backward pass does not compile (KB-11 of `docs/design/slang-compiler.md`) (run).
+- On Linux, a session of slang-rhi with the experimental option takes the joined text first and the module of the program second, as SLO-86 orders them. A network of two layers then gives the output of the same network on the host on Vulkan, CUDA, and the CPU. On Vulkan and CUDA, its gradients agree with central differences (run). On x86_64 Windows, the same order and the forward pass work on the CPU device (run). The join of SLO-85 ends every line with a line feed, so the line endings of the clone do not change the joined text (read).
 - On wgpu, the layers cannot run. The walk refuses a pointer parameter, naga rejects the descriptor handle of `BindlessAddress`, and the address interface is `sealed`, so a program cannot add an address type. The activations on `InlineVector` work there (run).
 - The module uses no cooperative vector (read).
 
@@ -982,10 +985,10 @@ The build script joins the module by these steps:
 1. It reads `source/standard-modules/neural/neural.slang`.
 2. It writes the lines of that file in order. It replaces each `__include "name";` or `__include name;` line outside `#ifdef UNIT_TEST` by the text of `name.slang` of the same directory, and leaves out the block of `#ifdef UNIT_TEST`.
 3. In each included text, it leaves out every line that starts with `implementing` or with `__include`.
-4. It stops the build with the path of the file when a file is missing, when an `__include` line is neither `__include "name";` nor `__include name;`, or when a file that an included text names is not among the files of `neural.slang`.
-5. It emits `cargo::rerun-if-changed` for each file that it read.
+4. It stops the build with the path of the file when a file is missing, when an `__include` line is neither `__include "name";` nor `__include name;`, when an `#ifdef UNIT_TEST` has no `#endif` after it, or when a file that an included text names is not among the files of `neural.slang`.
+5. It emits `cargo::rerun-if-changed` for each file that it read, and in every build, with or without the feature, for `build.rs` and `neural_source.rs`.
 
-Its logic sits in a file of its own that the build script and a test both include, behind plain functions on texts (SYS-8 of the coding standard). Cargo compiles and runs the build script in a build without the feature as well, where it returns at once.
+Its logic sits in `neural_source.rs`, which the build script and a test both include (SYS-8 of the coding standard). The function `embed` runs all steps and returns the instructions for Cargo or the error that stops the build. It reads environment variables and reads and writes files through the trait `Host`. The build script implements `Host` on the real system, and the test on a fake. Cargo compiles and runs the build script in a build without the feature as well, where `embed` returns only the instructions for these two files.
 
 The text is under the licence `Apache-2.0 WITH LLVM-exception`, while `slango` is under `MIT OR Apache-2.0`. The package holds no part of the text, but a program built with the feature does. The `# Features` section and a section "Slang's neural module" of the crate documentation therefore state these points:
 
@@ -1548,7 +1551,7 @@ The crate documentation states these differences, and this list is their one pla
   - A resource inside a structure that is not the element of a constant buffer or a parameter block.
   - A constant buffer whose element is not a structure.
 
-  slang-rhi addresses neither by name, and its `ShaderOffset` has no constructor for the whole uniform data of a sub-object (Section 9.6). An unused parameter of either shape works on both backends. SOQ-11 asks how `slang-rhi` would let `slango` address them.
+  `slango` does not bind the first, although `ShaderObject::offset_of` finds it by its path (Section 3.11). The second needs an offset for the whole uniform data of a sub-object, for which `ShaderOffset` has no constructor (Section 9.6). An unused parameter of either shape works on both backends. SOQ-11 asks whether `slango` closes this difference.
 - A kernel whose thread group exceeds the limits of the device fails to load with `ErrorKind::Backend` on the backend `wgpu` and on the backend `rhi` on Vulkan, and with `ErrorKind::Compile` on the backend `rhi` on D3D12, where the DXIL compiler refuses it first (Section 7.6).
 - On the backend `rhi`, a vertex attribute without a semantic makes `render_pipeline` fail with `ErrorKind::UnsupportedParameter` for its vertex entry point, on Vulkan as on D3D12, while the module loads and its other entry points stay usable (Section 7.7). The backend `wgpu` needs no semantic.
 - The limit on vertex attributes counts different attributes on each backend. On the backend `wgpu`, the attributes that a vertex entry point uses take one vertex buffer each, up to wgpu's limit of vertex buffers, 8 by default (Section 7.5). On the backend `rhi`, every attribute that it declares, used or not, takes a vertex stream, up to the limit of vertex streams of the device and at most 16, and the locations up to the highest declared one count against the limit of vertex input elements, otherwise `render_pipeline` fails with `ErrorKind::InvalidArgument` (Section 7.7).
@@ -1567,6 +1570,7 @@ The crate documentation states these differences, and this list is their one pla
 - On the backend `wgpu` on D3D12 and on Metal, a plain variable that a loop carries into its next round can get a wrong value, without an error, when its new value is computed from something else that the loop changes, such as the loop counter (NKB-6 in Section 3.5). The backend `rhi` runs such a loop correctly.
 - Cooperative vectors work on the backend `rhi` on Vulkan only, on a device that offers them, and pointer parameters on that backend on every device type but D3D12. Elsewhere, the calls of Section 6.9 return `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that needs either. Where Slang refuses the code of the module first, as for a cooperative product on D3D12 and the CPU, the load fails with `ErrorKind::Compile` instead. A cooperative vector that meets no matrix runs as plain code on D3D12, CUDA, and the CPU (Section 6.9). On D3D12, a pointer parameter counts also when the entry point declares it and does not use it, and a pipeline with a vertex, fragment, or ray tracing entry point that declares one fails with `ErrorKind::UnsupportedParameter`.
 - The layers of `slang.neural` need pointer parameters, and their backward pass fails to compile on the CPU device with `ErrorKind::Compile` (KB-11 of `docs/design/slang-compiler.md`).
+- On the backend `rhi`, a correct call can crash the process in `dispatch` when a parameter has the type of a structure `S` that inherits (KB-17 of `docs/design/slang-compiler.md`). It does for a `ConstantBuffer<S>` and for an `S` that holds a pointer, because the dispatch looks up their fields by name. A plain `uniform S t;` without a pointer works on Vulkan, the CPU, and CUDA. The backend `wgpu` makes no such lookup, by a reading. `slango` does not guard against the defect, and a program avoids it with a field of the type of the base instead of inheriting.
 
 An attribute that the vertex entry point declares and does not use needs no buffer on either backend, by the owner's decision 7 of Section 4.6, and a buffer that a draw gives for it is ignored on both (Section 7.7).
 
@@ -1707,9 +1711,11 @@ On D3D12, the second compile to SPIR-V that reads the usage of the vertex attrib
 
 `slango::__private::precompile_file` refuses, with `ErrorKind::Unsupported`, every kernel that the list above rejects on the backend `wgpu`. The encoding leaves out a parameter for a cooperative matrix that a kernel declares and does not use, so the snapshot gains no kind and `ENCODING_VERSION` stays 3. The interface description for `shader!` holds such a buffer as a parameter of the kind `ParameterKind::UnusedCooperativeMatrix`, from which the generator makes the kernel a method (SLM-29 of `docs/design/slango-macros.md`). In a module with a ray generation entry point, a global buffer for a cooperative matrix makes `precompile_file` fail with `ErrorKind::UnsupportedParameter`, even when no entry point uses it. When a kernel uses it, the refusal of that kernel with `ErrorKind::Unsupported` comes first.
 
+The message for a kernel that uses a pointer names `Call::address`. In a module with a ray generation entry point, a global pointer that no kernel uses fails with `ErrorKind::UnsupportedParameter`.
+
 `Module::function` refuses neither kind of parameter among the globals of the module. What a call of a function that uses one returns is in Section 9.15.
 
-On D3D12, the rule for pointer parameters covers generated kernels too, because a generated kernel imports the module with its global pointers, those of the modules that it imports included. `Module::function` still finds the function, and each call of it fails with `ErrorKind::Unsupported` before `slango` generates a kernel and before the check for parameters that are not set (SLO-74).
+On D3D12, the rule for pointer parameters covers generated kernels too, because a generated kernel imports the module with its global pointers, those of the modules that it imports included. `Module::function` still finds the function, and each call of it fails with `ErrorKind::Unsupported` before `slango` generates a kernel and before the check for parameters that are not set (SLO-74). The lookup keeps the path of the first global pointer with the signature of the function, and the error of each call names it.
 
 ## 7. Loading a Module
 
@@ -1747,8 +1753,8 @@ This answers Q-31 of the architecture design, and CQ-4 of `docs/design/slang-com
 The snapshot holds one record for each compute entry point, and one for each vertex and fragment entry point (Section 7.4). The record of a kernel holds:
 
 - The name of the entry point and its thread group size.
-- Its bindings, sorted by set and binding, each with its parameter path and a usage flag. A binding is either a storage buffer with its access, read-only or read-write, its element stride, and its element type, or a uniform buffer with its size and its plain values.
-- An optional block of immediates with its size and its plain values.
+- Its bindings, sorted by set and binding, each with its parameter path and a usage flag. A binding is either a storage buffer with its access, read-only or read-write, its element stride, and its element type, or a uniform buffer with its size, its plain values, and its pointers, each with its path and the size of its pointee.
+- An optional block of immediates with its size, its plain values, and its pointers, as for a uniform buffer.
 - The structures among its plain values, in the order of the walk, each with its parameter path and Slang name, such as `params` with `Params` and `params.inner` with `Inner`. The structure that is the element of a `ConstantBuffer<S>` or a `ParameterBlock<S>` is not one of them, because its fields are parameters of their own. These records serve the generator of `slango-macros`, and the runtime does not read them.
 
 The walk reads the element type of a storage buffer from the element type layout from which it reads the stride, and the check of Section 9.3 reads it (SLM-5 of `docs/design/slango-macros.md`). An element type is one of these:
@@ -1762,7 +1768,7 @@ When Slang reports no type for the elements of a scalar or vector element, the l
 
 Each plain value has its parameter path, offset, size, scalar type, and shape. A shape is a scalar, a vector with its length, a matrix with its rows, columns, and row stride (SLO-46), or an array with its length, stride, and element shape. The walk flattens a structure into one plain value for each leaf, with a dotted path such as `params.scale`.
 
-A constant buffer or parameter block without plain values gets no uniform buffer.
+A constant buffer or parameter block with neither plain values nor pointers gets no uniform buffer.
 
 The walk names parameters and records their usage by these rules:
 
@@ -1793,9 +1799,11 @@ The walk supports these parameters and rejects every other with `ErrorKind::Unsu
 | `Texture2D` with a `float` result, and `SamplerState` | A sampled texture or a sampler (Section 8.1) |
 | `RaytracingAccelerationStructure` | An acceleration structure binding (SLO-51) |
 | `ByteAddressBuffer`, `RWByteAddressBuffer` | A read-only or read-write binding for a cooperative matrix (Section 8.6) |
-| A pointer among the plain values, by a case of its own, because reflection gives it the kind `Pointer` and no scalar type | One leaf of 8 bytes for a device address (Section 9.15) |
+| A pointer among the plain values, by a case of its own, because reflection gives it the kind `Pointer` and no scalar type | The parameter path of the pointer and the size of its pointee, in the list of pointers of its block (Section 9.15) |
 
-Among the rejected parameters are every other resource, such as a storage texture or `Sampler2D`, a plain value of another scalar type, such as `double`, an array of structures or of resources, and an array without a fixed length. A failure of Slang to compile, link, or reflect the module is `ErrorKind::Compile`.
+Among the rejected parameters are every other resource, such as a storage texture or `Sampler2D`, a plain value of another scalar type, such as `double`, an array of structures, of resources, or of pointers, and an array without a fixed length. A structure with a field that has no name, such as a `Tuple`, is rejected as well, because a call sets each field by its name. This includes a tuple of one element. The rejected arrays include arrays of arrays of a resource and a `ConstantBuffer` in an array of structures, so KB-16 of `docs/design/slang-compiler.md` and RKB-21 of `docs/design/slang-rhi.md` do not reach a user of `slango`. A failure of Slang to compile, link, or reflect the module is `ErrorKind::Compile`.
+
+A structure that inherits loads, and the paths name its base `$base`, such as `t.$base.x`. Section 6.5 states where a call with such a structure crashes the process.
 
 ### 7.2. The Global Session for Each Load
 
@@ -2782,13 +2790,13 @@ The backend reaches each parameter through the objects of `slang-rhi` in this wa
 
 - The root object of the bound pipeline holds the global parameters. The object of the entry point, `ShaderObject::entry_point(0)`, holds the parameters of the entry point: its `uniform` plain values, which the backend `wgpu` passes as immediates, and its resources and blocks. The place of each binding that the walk records (Section 7.1) says which object a binding starts from.
 - A parameter path is resolved one segment at a time from the object that its place names. A segment that names a constant buffer, a named `cbuffer`, or a parameter block descends into its object with `ShaderObject::object` (RHI-22 of `docs/design/slang-rhi.md`). The segment that names a buffer, a texture, a sampler, or the outermost structure or value of a plain value ends the descent, and `offset_of` gives its offset in the object that the descent reached.
-- A plain value is written as part of its top-level field. For each top-level field of an object that holds plain values, the backend writes the bytes of the byte image from the field's uniform offset, for its uniform size, with one `set_data`. The offsets of the snapshot and of the shader object come from the same reflection of the same program, so the slice holds exactly the leaves of that field, which the former assumption SOA-10 stated and Section 3.11 confirms. A matrix among them is written row by row at its reflected row stride (SLO-46).
+- A plain value is written as part of its top-level field. For each top-level field of an object that holds plain values, the backend writes the bytes of the byte image from the field's uniform offset, for its uniform size, with one `set_data`. The offsets of the snapshot and of the shader object come from the same reflection of the same program, so the slice holds exactly the leaves of that field, which the former assumption SOA-10 stated and Section 3.11 confirms. A matrix among them is written row by row at its reflected row stride (SLO-46). A top-level field that holds a pointer is the exception: the backend writes each of its plain values alone, because `set_data` refuses bytes that cover a pointer (RHI-11 of `docs/design/slang-rhi.md`).
 - A buffer is written with `set_buffer`, a texture with `set_texture`, and a sampler with `set_sampler`, each at array index 0 (RHI-25).
 - A parameter that the kernel does not use gets the checks of SLO-14 and is then not written, as on the backend `wgpu`.
 
 A lookup that finds no parameter for a path of the snapshot would be a defect of `slango`, because both come from one program. The dispatch then fails with `ErrorKind::Backend` and a message that names the path, and it submits nothing. The same holds for a mismatch between the plan of the call and the bindings of the kernel: a plan entry past the bindings, plain values for a binding that holds none, or no argument at the position of an entry. Each is an error of the kind `Backend` that names the kernel, and the dispatch never skips a binding. A slice of the byte image outside its block and a bound buffer that holds no buffer of slang-rhi are errors of that kind too.
 
-A load refuses what this descent cannot reach, before any dispatch (Section 7.6): a resource inside a structure that is a plain parameter or a field of one, which slang-rhi addresses by no name, and a constant buffer whose element is not a structure, which has no top-level field to write with `set_data` (Section 3.11). Both work on the backend `wgpu` (Section 6.5).
+A load refuses what this descent does not reach, before any dispatch (Section 7.6): a resource inside a structure that is a plain parameter or a field of one, for which the descent has no step, and a constant buffer whose element is not a structure, which has no top-level field to write with `set_data` (Section 3.11). Both work on the backend `wgpu` (Section 6.5).
 
 The dispatch derives its thread group counts as Section 9.4 states and calls `ComputePass::dispatch`, finishes the encoder, and submits the command buffer to the queue of the device. It returns once the work is submitted, without waiting, as on the backend `wgpu`. `Buffer::read` waits on the host (SLO-40).
 
@@ -3105,14 +3113,18 @@ The kernel indexes the buffer from 0, so a gradient with an offset is refused in
 SLO-87. `Call::address(path, buffer)` MUST write the device address of the buffer into a pointer parameter through `ShaderObject::set_buffer_address` (RHI-54 of `docs/design/slang-rhi.md`), on Vulkan, CUDA, and the CPU, and MUST keep the buffer alive until the submission of the call. The backend `rhi` MUST record `CommandEncoder::global_barrier` before and after the compute pass of a call that sets an address (RHI-55), because slang-rhi orders no access through an address. The dispatch MUST fail with `ErrorKind::InvalidArgument` in these cases:
 
 - The parameter is not a pointer. A value that `set` gives for a pointer parameter fails in the same way, and the last setter for a path counts, as for every other argument.
-- The buffer is empty or belongs to another device.
-- The same buffer is also bound to a buffer parameter of the call, because slang-rhi would track one of the two uses only. Two addresses of one buffer are allowed.
+- The buffer belongs to another device, is empty, or has fewer bytes than one value of the pointee. Where Slang gives the pointee no size, as for `void*`, the buffer needs 16 bytes.
+- The same buffer is also bound to a buffer parameter that the kernel uses, because slang-rhi would track one of the two uses only. Two addresses of one buffer are allowed.
 
 On Vulkan, the barriers make earlier writes visible to later reads only, so two calls that write the same elements by address are not ordered by the rules of Vulkan (RKB-19 of `docs/design/slang-rhi.md`). `slango` does not guard against this defect.
 
 The program can drop its handle right after the call. slang-rhi defers the deletion of a released buffer past the submission that was last submitted at its release, and the call releases its reference only after its own submission. This is the mechanism that Section 11.5 of `docs/design/slang-rhi.md` states for acceleration structures under RHI-36, from a reading of the Vulkan and D3D12 sources. The run of Section 3.15 confirmed the outcome on Vulkan, CUDA, and the CPU.
 
-The walk records a pointer as a plain value of 8 bytes at its reflected offset, so it can sit among the global uniforms, in a constant buffer, or among the `uniform` parameters of the entry point. A pointer inside a structure has the path of its leaf, such as `weights.ptr` for a `uniform PointerAddress<float> weights`.
+A pointer can sit among the global uniforms, in a constant buffer, or among the `uniform` parameters of the entry point. The walk records its parameter path and the size of its pointee in the list `pointers` of the `UniformBlock` that holds it, and not as a plain value. A pointer inside a structure has the path of its leaf, such as `weights.ptr` for a `uniform PointerAddress<float> weights`.
+
+The list holds no offset, because only the backend `rhi` writes an address, and it finds the place by name with `ShaderObject::offset_of`. A structure with a pointer is written value by value (Section 9.6), and each address with its own call. The encoding leaves the list out, because `precompile_file` refuses every kernel that uses a pointer, so `ENCODING_VERSION` stays 3.
+
+On D3D12, reflection gives a pointer no place (Section 3.15), so no block can list it. The walk of an entry point therefore also returns the path of the first pointer that it declares, and the refusals of Section 6.9 name that path.
 
 The address is that of the first element. A shader that wants a part of the buffer adds an offset to the pointer.
 
@@ -3860,6 +3872,12 @@ No test runs a device that offers inference without training, or a draw on D3D12
 
 The tests of pointer parameters read and write through an address on Vulkan, on CUDA, and on the CPU, with a dispatch before and a dispatch and a read after that see the data in order. On D3D12 and on the backend `wgpu`, they check that `Module::kernel` returns `Unsupported`.
 
+The tests on Vulkan, CUDA, and the CPU also set the plain values and the pointers of one structure, in a constant buffer of the entry point and as a plain parameter beside it.
+
+On Vulkan, they also check that a dispatch refuses a buffer that gives its address and is also bound, that it refuses a buffer of 28 bytes for a pointer to a structure of 32 bytes and takes one of 32, and that a call of a function that reads a global pointer fails with `InvalidArgument`. On the backend `wgpu`, that call fails with `Unsupported`.
+
+On Vulkan and on the backend `wgpu`, a render pipeline that uses a pointer fails with `UnsupportedParameter`, while an entry point or a function that uses none runs in a module that declares or imports one.
+
 On D3D12, they also check these cases, each with a global pointer that no entry point uses, in a module that loads:
 
 - A kernel, for which `Module::kernel` returns `Unsupported`.
@@ -3868,9 +3886,11 @@ On D3D12, they also check these cases, each with a global pointer that no entry 
 - A function, which `Module::function` finds and whose call fails with `Unsupported`, also when the call leaves an argument unset.
 - A kernel and a function of a module that declares no pointer and imports a module with a global pointer, for which `Module::kernel` and the call of the function return `Unsupported`.
 
-The tests of the feature `neural` load a module that imports `slang.neural`, run a network of two layers, and compare its gradients with central differences on Vulkan and CUDA. On the CPU they run the forward pass only, because its backward pass meets KB-11 of `docs/design/slang-compiler.md`, for which no test is written (Hard Rule 14 of `AGENTS.md`). On D3D12, they check the refusal of `Device::new`.
+The tests of the feature `neural` load a module that imports `slang.neural`, run a network of two layers, and compare its gradients with central differences on Vulkan and CUDA. On the CPU they run the forward pass only, because its backward pass meets KB-11 of `docs/design/slang-compiler.md`, for which no test is written (Hard Rule 14 of `AGENTS.md`). On Vulkan, they also run `Adam` on a device with the option, and check that a shader on a device without it does not find the module.
 
-Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, the corrections of the moments, the bound of a storage buffer for each buffer of a step, and the thread group size of the kernel of Adam against that of the grid. Those of `call` cover the binding of a gradient, its refusal for a read-only buffer of `uint` and for read-write buffers of `float` and of `uint2`, and SLO-44 for it.
+A unit test checks that the option is refused on D3D12, and another that only a load of the program's own module gets `slang.neural`. The walk of pointers, with the size of the pointee and the first declared pointer, has `ffi` tests in `src/layout/tests/ffi/targets.rs`. The `ffi` tests in `src/layout/tests/ffi.rs` check the refusal of a `Tuple` parameter and of a `Tuple` field in a constant buffer. The checks of an address and the writing of a structure with a pointer value by value have unit tests in `call` and `rhi_backend::kernel`.
+
+Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, such as an `#ifdef UNIT_TEST` without its `#endif`. They run `embed` against a fake `Host` without the feature, with it, without the variable of `slang-src`, and with a file that cannot be read or written. Other unit tests cover the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, the corrections of the moments, the bound of a storage buffer for each buffer of a step, and the thread group size of the kernel of Adam against that of the grid. Those of `call` cover the binding of a gradient, its refusal for a read-only buffer of `uint` and for read-write buffers of `float` and of `uint2`, and SLO-44 for it.
 
 ## 14. Assumptions to Confirm
 
@@ -3885,9 +3905,8 @@ An identifier is never reused.
 | SOA-14 | On a device of the backend `rhi` without `RayQuery`, the load of a kernel that uses a ray query reaches the check of Section 6.6 and fails with `ErrorKind::Unsupported`, unless Slang refuses its code first for a missing capability of the device session, which gives `ErrorKind::Compile`. Which of the two a device without the feature gives is not known, because both adapters of the development container and the adapters of CI offer it | Section 6.6 | A device without `RayQuery`, if one becomes available. The documentation of the load names both kinds until then |
 | SOA-16 | A box of a `Blas` with a coordinate that is not a number is valid use of Vulkan and of D3D12. A reviewer recalls that Vulkan treats a box whose `minX` is not a number as an inactive primitive, and no specification text was read for it. The check of SLO-48 therefore lets such a box pass and refuses only a `min` above its `max` | SLO-48 | A reading of the Vulkan specification and of the D3D12 ray tracing specification on inactive primitives, by the change that first needs it. A rule that such a box breaks valid use makes SLO-48 refuse it |
 | SOA-24 | naga accepts, through the GLSL route, the derivative kernels that a user writes beyond the cases of Section 3.14 | Section 6.8 | Not confirmable in general. A rejected kernel gives `UnsupportedShader` with the text of naga |
-| SOA-33 | The load order of SLO-86, the embedded text first and the user's module second in one session, works through `slang-rhi` on Windows as on Linux, with a clone whose files keep LF line endings | SLO-85 and SLO-86 | The build with the feature `neural` in the CI job `vendored` on Windows, by the fifth code step of M17. D3D12 refuses the option, so only the CPU device shows it there |
 
-SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-19, SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, SOA-26, SOA-27, SOA-28, SOA-29, SOA-30, SOA-31, and SOA-32 are retired. Section 3.15 confirms SOA-28, SOA-29, SOA-30, SOA-31, and SOA-32. Section 3.14 confirms SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, and SOA-26. It corrects SOA-27, because the kind of a parent alone does not tell a member of an `extension` from a function of an included file, and Section 7.10 states the rule. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure, and a run on CUDA refuted SOA-19 (Section 3.13). Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
+SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-19, SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, SOA-26, SOA-27, SOA-28, SOA-29, SOA-30, SOA-31, SOA-32, and SOA-33 are retired. Section 3.15 confirms SOA-28, SOA-29, SOA-30, SOA-31, SOA-32, and SOA-33, the last on the CPU device, the only device type on Windows that ran the module. Section 3.14 confirms SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, and SOA-26. It corrects SOA-27, because the kind of a parent alone does not tell a member of an `extension` from a function of an included file, and Section 7.10 states the rule. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure, and a run on CUDA refuted SOA-19 (Section 3.13). Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
 
 Of the assumptions of the architecture design that name this document, Sections 3.3 to 3.5 confirm A-12, Section 3.7 confirms A-13, and Section 3.2 confirms A-11 for M3. M4 does not need A-11, because it keeps the validated path and defers other shader targets (Section 1.5).
 
@@ -3922,7 +3941,7 @@ SOQ-5 to SOQ-8 come from the review of the public API before the first release (
 | SOQ-6 | The setters `set`, `bind`, `texture`, and `sampler` of `Call`, and those and `vertex` of `Draw`, take `path: &'a str` and store it for the life of the builder, so a path built at run time must outlive the builder (Section 9.1), against API-13. The options are to take `impl Into<Cow<'a, str>>` before the release, which keeps every literal free, or to keep the borrow and record the zero-copy choice as an exception to API-13 | The owner of the project, by a decision | Before the first release that is not an alpha |
 | SOQ-7 | `Buffer::zeroed` and `Texture::new` both create a resource whose bytes are zero, under two names, against API-3 (Section 8). The options are to rename `Texture::new` to `Texture::zeroed`, to rename `Buffer::zeroed` to `Buffer::new`, or to keep both names and record why | The owner of the project, by a decision | Before the first release that is not an alpha |
 | SOQ-8 | `Device` has an identity that its clones share and that the crate compares for every check of another device, but implements no `PartialEq`, `Eq`, or `Hash`, which API-7 asks for (Section 9.3). The options are to implement them by hand through the identity before the release, documenting that two `Device` values built separately from one wgpu device are unequal, or to defer them, which is additive | The owner of the project, by a decision | Before the first release that is not an alpha |
-| SOQ-11 | On the backend `rhi`, a load refuses a used resource inside a structure that is not the element of a constant buffer or a parameter block, and a used constant buffer whose element is not a structure, both of which the backend `wgpu` runs (Section 6.5). Closing the difference needs `slang-rhi` to address a resource inside such a structure and to write the whole uniform data of a sub-object, which RHQ-11 of `docs/design/slang-rhi.md` asks about. Should `slango` close it once `slang-rhi` can, or keep the difference? | The owner of the project, by a decision | Not assigned |
+| SOQ-11 | On the backend `rhi`, a load refuses a used resource inside a structure that is not the element of a constant buffer or a parameter block, and a used constant buffer whose element is not a structure, both of which the backend `wgpu` runs (Section 6.5). For the first, `ShaderObject::offset_of` already finds the resource by its path, but no test binds one (Section 3.11). The second needs `slang-rhi` to write the whole uniform data of a sub-object, which RHQ-11 of `docs/design/slang-rhi.md` asks about. Should `slango` close the difference, or keep it? | The owner of the project, by a decision | Not assigned |
 | SOQ-14 | Should a `Blas` also take its geometries from a `Buffer<T>`, so that a kernel can move vertices on the GPU before a refit? A `Buffer<T>` with the usage of a shader resource is already a valid build input on both backends: slang-rhi adds the usage of a build input to every such buffer on a Vulkan device with acceleration structures, and D3D12 has no such usage (Section 3 of `docs/design/slang-rhi.md`). Only the usage check of RHI-33 of that design blocks it, so the option is that `slang-rhi` accepts a buffer with `SHADER_RESOURCE` as a build input on a device with `acceleration_structures`, and that `slango` checks the indices of such a buffer by other means or leaves them to RHQ-21 of that design. The owner deferred the option by decision 9 of Section 4.8 (Section 8.4) | The owner of the project, by a decision | Not assigned |
 | SOQ-16 | Which parameter types of a function come after those of Section 7.10? The candidates are structures, a tensor passed whole, textures and buffers, and the element types `f16` and `f64`, which need device features. M17 needs none of them, because a layer reads its weights from a global buffer (Section 13.12) | The owner of the project, by a decision | Not assigned |
 | SOQ-17 | Should `Module::function` accept a generic function with its arguments written out, such as `lerp<float3>`, and choose among several functions of one name in the module by the types of the arguments, as SlangPy does? A wrapper function serves both today | The owner of the project, by a decision | Not assigned |
@@ -3963,6 +3982,8 @@ Generated kernels add no untrusted text. The generator writes the name of the mo
 The indexes of a generated kernel stay inside each tensor by SLO-70, SLO-72, and SLO-74, on the backend `rhi` as well, where no bounds check of wgpu runs. The code of the user's function keeps the risks above.
 
 A pointer parameter widens those risks, because the shader can compute any address from the one that `Call::address` gives, and no feature of a device bounds the access. A cooperative product or accumulation reads and writes where the shader says, with the shape that it names. Both rest on the shader, which the threat model trusts, and the documentation of both setters states the duties of the shader (Sections 8.6 and 9.15).
+
+A dispatch takes the address of a pointer parameter only from a `Buffer`. The crate does not recognize a pointer that a shader reads from the contents of a buffer or computes from an integer. Such a shader trusts those contents, and a wrong address among them makes it read or write any memory, on the CPU that of the program. The section "Pointers in a shader" of the crate documentation states this, and tells a program to load such a shader only when it controls what the buffer holds.
 
 The residual risk is a defect of naga, wgpu, slang-rhi, or a GPU driver that lets a kernel or a draw read or write outside its buffers and textures, and on the backend `rhi` a shader that indexes out of bounds. A crash that a defect of Slang causes is also residual, and Section 3.12 of `docs/design/slang-compiler.md` records each such defect.
 
@@ -4006,6 +4027,8 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | The module does not compile | `Compile`, with Slang's diagnostics | Fix the shader |
 | naga or the backend rejects a kernel | `UnsupportedShader`, with the backend's text as the source error (Section 10) | Avoid the construct (Section 3.5) |
 | A kernel has a parameter that the walk rejects (Section 7.1) | `UnsupportedParameter` | Wait for the milestone that supports it |
+| A parameter of an entry point is or holds a `Tuple` or another structure whose fields have no names (Section 7.1) | `UnsupportedParameter`, naming the path of the structure | Declare a structure with named fields instead |
+| On the backend `rhi`, a call sets a `ConstantBuffer` of a structure that inherits, or a structure that inherits and holds a pointer (Section 6.5) | Not detected. The process crashes in `dispatch` (KB-17 of `docs/design/slang-compiler.md`) | Declare a field of the type of the base instead of inheriting |
 | A kernel needs a feature the device lacks | `MissingFeature` | Create the wgpu device with the feature and pass it to `slango::wgpu::from_device_and_queue` (Section 12), or use another adapter |
 | A call has a wrong name, value, buffer, texture, or sampler, or more workgroups than the device allows (Section 9.3) | `InvalidArgument`, naming the parameter | Fix the call |
 | A call or a draw binds one buffer to a read-only and to a read-write parameter | `InvalidArgument`, naming both parameters (SLO-44) | Bind separate buffers |
@@ -4038,6 +4061,7 @@ wgpu 30.0.1 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses cooperative vectors | `UnsupportedParameter` when the pipeline is created, on Vulkan and on the backend `wgpu`. On D3D12, `Compile` from the load for a product, and no error for a vector without one (Section 6.9) | Compute the product in a kernel and pass the result in a buffer |
 | A kernel uses a pointer parameter on the backend `wgpu`, or declares one on D3D12, used or not | `Unsupported` from `Module::kernel` (Section 6.9) | Bind the buffer to a structured buffer instead, and on D3D12 keep a global pointer out of the module and of those that it imports |
 | A render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses a pointer parameter, or that declares one on D3D12, used or not | `UnsupportedParameter` when the pipeline is created (Section 6.9) | Bind the buffer to a structured buffer instead, and on D3D12 keep a global pointer out of the module and of those that it imports |
+| `Call::address` gets a buffer smaller than one value of the pointer | `InvalidArgument` from the dispatch, with both sizes in bytes (SLO-87) | Pass a buffer that holds at least one value of the type that the pointer points to |
 | A function is called on D3D12 on a module that declares or imports a global pointer | `Unsupported` from the call, before a kernel is generated (Section 6.9, SLO-74) | Keep the global pointer in a module that this one does not import |
 | A cooperative product gives wrong values although every call succeeds | Not reported. The shader names another layout, shape, offset, or component type than the matrix has (Section 8.6), or a value exceeds the range of `half` | Match the constants of the shader to the `CooperativeMatrix`, or scale the values |
 | `import slang.neural` fails | `Compile`, because the device was opened without the option `neural` | Enable the feature `neural` and set `DeviceOptions::neural` (SLO-86) |
@@ -4087,7 +4111,9 @@ M16 adds calls of plain functions, tensors, and gradients (Section 5.7), which n
 
 The recorded Slang moved to `2026.23.1` after the release, so a build with `vendored` or `rhi` compiles a newer Slang, and a build with `rhi` on Linux no longer needs the Xlib headers.
 
-M17 adds public items only. A module whose kernel uses a `ByteAddressBuffer` or a pointer failed to load with `UnsupportedParameter` before. It now loads where the device runs such a kernel, and elsewhere `Module::kernel` returns `Unsupported` for the kernels that Section 6.9 names.
+M17 changes no signature of the release and adds public items. The load of a module with an entry point that has a `Tuple` among its parameters now fails with `UnsupportedParameter`. Before, the load succeeded, and a call could set a field without a name only through a path that ends in a full stop, such as `p.`, which all fields of a tuple share.
+
+A module whose kernel uses a `ByteAddressBuffer` or a pointer failed to load with `UnsupportedParameter` before. It now loads where the device runs such a kernel, and elsewhere `Module::kernel` returns `Unsupported` for the kernels that Section 6.9 names.
 
 ## 18. References
 
@@ -4196,6 +4222,6 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-84 | 8.6 | `load` and `store` convert between a `Tensor<f32>` and a cooperative matrix on the GPU, in queue order. |
 | SLO-85 | 4.11 | The feature `neural` implies `rhi`, and a build script joins `slang.neural` from the tree of `slang-src` into `OUT_DIR`, with no copy checked in. |
 | SLO-86 | 7.13 | `DeviceOptions::neural` turns on the experimental features of Slang and loads the embedded module in each load except that of the kernel of `Adam`, and D3D12 refuses it. |
-| SLO-87 | 9.15 | `Call::address` writes the address of a buffer into a pointer parameter on Vulkan, CUDA, and the CPU, keeps the buffer alive until the submission, and orders the pass with global barriers. |
+| SLO-87 | 9.15 | `Call::address` writes the address of a buffer into a pointer parameter on Vulkan, CUDA, and the CPU, refuses a buffer smaller than one value of the pointee, keeps the buffer alive until the submission, and orders the pass with global barriers. |
 | SLO-88 | 13.12 | Example 9 fits a network to a function in a plain and a cooperative mode and fails when the loss stays above a bound. |
 | SLO-89 | 13.13 | Each `gpu` test of cooperative vectors takes its device through one helper that skips under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |

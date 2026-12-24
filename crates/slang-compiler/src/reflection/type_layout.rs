@@ -437,6 +437,10 @@ impl<'a> TypeLayout<'a> {
     /// The name can name the field through the declarations that contain it,
     /// with `.` or `::` between the parts, such as `Outer::field`.
     ///
+    /// For a structure that inherits from another one, the call crashes the
+    /// process inside Slang, whether or not the field exists. Compare the names
+    /// of the fields that [`TypeLayout::field_layouts`] returns instead.
+    ///
     /// # Examples
     ///
     /// This example reads the byte offset of the field `color`:

@@ -188,7 +188,10 @@ pub(crate) fn cuda_device(test: &str) -> Option<Device> {
 /// [`cuda_device`] does. It calls `configure` on the options only when
 /// slang-rhi lists a CUDA adapter.
 #[cfg(feature = "cuda")]
-fn cuda_device_with(test: &str, configure: impl FnOnce(&mut DeviceOptions)) -> Option<Device> {
+pub(crate) fn cuda_device_with(
+    test: &str,
+    configure: impl FnOnce(&mut DeviceOptions),
+) -> Option<Device> {
     let adapters = slang_rhi::adapters(slang_rhi::DeviceType::Cuda)
         .expect("slang-rhi lists the CUDA adapters");
     if adapters.is_empty() {

@@ -181,6 +181,39 @@ pub struct DeviceOptions {
     /// whose path is not UTF-8 or holds a NUL byte or a newline.
     #[cfg(feature = "optix")]
     pub optix_include_dir: Option<PathBuf>,
+    /// Whether a shader can import Slang's module `slang.neural`, with the
+    /// layers of small neural networks, `false` by default.
+    ///
+    /// With `true`, each load of a module on the device first compiles
+    /// `slang.neural`, whether or not the shader imports it, which took between
+    /// 0.7 and 7 seconds in measurements. A program that needs it for one
+    /// shader opens a second device for that shader.
+    ///
+    /// Slang marks the module as experimental and warns against its use in
+    /// production, and it can change with each version of Slang. The option
+    /// turns on every other experimental part of Slang for the shaders of the
+    /// device as well.
+    ///
+    /// The layers read their parameters through a pointer, to which
+    /// [`Call::address`](crate::Call::address) gives the address of a buffer.
+    ///
+    /// Available only with the `neural` feature.
+    ///
+    /// # Errors
+    ///
+    /// [`Device::new`] fails with
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when this
+    /// option is `true` for a device of Direct3D 12.
+    ///
+    /// # Platform support
+    ///
+    /// The layers run on Vulkan, on CUDA, and on the CPU, and not on
+    /// Direct3D 12, for which Slang compiles no pointers. The backward pass of
+    /// a layer runs on Vulkan and on CUDA only, and a module with one fails to
+    /// load on the CPU with
+    /// [`ErrorKind::Compile`](crate::ErrorKind::Compile).
+    #[cfg(feature = "neural")]
+    pub neural: bool,
 }
 
 /// The kind of device on which [`Device::new`] creates a device: the

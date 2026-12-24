@@ -6,8 +6,8 @@ use slang_compiler::{
 };
 
 use super::super::super::{
-    Binding, KernelLayout, Resource, Scalar, Usage, UsageSource, link_program, render_entry,
-    walk_program,
+    Binding, KernelLayout, Resource, Scalar, UniformBlock, Usage, UsageSource, global_pointer,
+    link_program, render_entry, used_pointer, walk_program,
 };
 use super::{kernels, render, render_bindings};
 use crate::ErrorKind;
@@ -374,7 +374,11 @@ fn render_bindings_in(target: Target, source: &str) -> Vec<(String, Vec<Placed>)
         target,
         UsageSource::Metadata,
         |_, (layout, ..)| Ok(layout),
-        |at, name, stage| render_entry(at, name, stage, None, |_, _| Ok(Vec::new())),
+        |at, name, stage| {
+            render_entry(at, name, stage, UsageSource::Metadata, None, |_, _| {
+                Ok(Vec::new())
+            })
+        },
         None,
     )
     .expect("the walk");
@@ -752,12 +756,14 @@ fn a_cooperative_vector_without_a_product_is_plain_code_on_dxil() {
             &program,
             target,
             UsageSource::Metadata,
-            |_, (_, _, code)| Ok(code.is_some_and(|code| !code.cooperative_vectors)),
+            |_, (_, _, code, _)| Ok(code.is_some_and(|code| !code.cooperative_vectors)),
             |at, name, stage| {
-                render_entry(at, name, stage, None, |_, _| Ok(Vec::new()))
-                    .0
-                    .usable
-                    .is_ok()
+                render_entry(at, name, stage, UsageSource::Metadata, None, |_, _| {
+                    Ok(Vec::new())
+                })
+                .0
+                .usable
+                .is_ok()
             },
             Some((UsageSource::Metadata, &mut traced)),
         )
@@ -830,5 +836,345 @@ void shade(inout Payload payload, in BuiltInTriangleIntersectionAttributes attri
             "Miss shade true",
             "ClosestHit shade true"
         ]
+    );
+}
+
+/// A kernel that writes through pointers among the global parameters, in a
+/// structure of a constant buffer, and among the parameters of its entry
+/// point.
+const POINTERS: &str = r#"
+struct Inner { float* ptr; };
+struct Places { uint count; Inner target; };
+
+uniform float* source;
+uniform float gain;
+ConstantBuffer<Places> places;
+
+[shader("compute")]
+[numthreads(4, 1, 1)]
+void run(uint3 id : SV_DispatchThreadID, uniform uint* seen)
+{
+    if (id.x < places.count)
+    {
+        places.target.ptr[id.x] = source[id.x] * gain;
+        seen[id.x] = 1;
+    }
+}
+"#;
+
+#[test]
+fn a_pointer_is_recorded_by_the_path_of_its_leaf_on_every_target_that_has_pointers() {
+    for (walked, first) in [
+        (walk_in(scalar_spirv(), POINTERS), "source"),
+        (
+            walk_used_in(Target::new(TargetFormat::Ptx), POINTERS),
+            "places.target.ptr",
+        ),
+        (
+            walk_used_in(Target::new(TargetFormat::HostCallable), POINTERS),
+            "places.target.ptr",
+        ),
+    ] {
+        let [kernel] = walked.as_slice() else {
+            panic!("one kernel in {walked:?}");
+        };
+        let paths = |block: &UniformBlock| -> Vec<String> {
+            block
+                .pointers
+                .iter()
+                .map(|pointer| pointer.path.clone())
+                .collect()
+        };
+        let pointers = |path: &str| {
+            kernel
+                .bindings
+                .iter()
+                .find(|binding| binding.path == path)
+                .and_then(|binding| match &binding.resource {
+                    Resource::UniformBuffer(block) => Some(paths(block)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("the uniform buffer `{path}` in {kernel:?}"))
+        };
+        assert_eq!(pointers(""), ["source"]);
+        assert_eq!(pointers("places"), ["places.target.ptr"]);
+        let immediates = kernel.immediates.as_ref().expect("the immediates");
+        assert_eq!(paths(immediates), ["seen"]);
+        assert_eq!(
+            used_pointer(&kernel.bindings, Some(immediates)),
+            Some(first)
+        );
+        let no_bindings: &[Binding] = &[];
+        assert_eq!(used_pointer(no_bindings, Some(immediates)), Some("seen"));
+    }
+}
+
+#[test]
+fn a_pointer_records_the_size_of_one_of_its_values() {
+    let source = r#"
+struct Row { float3 first; double second; };
+uniform float* numbers;
+uniform float3* triples;
+uniform Row* rows;
+uniform float** nested;
+uniform void* anything;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run() { numbers[0] = triples[0].x + rows[0].first.y + nested[0][0]; }
+"#;
+    for walked in [
+        walk_in(scalar_spirv(), source),
+        walk_used_in(Target::new(TargetFormat::Ptx), source),
+        walk_used_in(Target::new(TargetFormat::HostCallable), source),
+    ] {
+        let block = walked
+            .iter()
+            .flat_map(|kernel| &kernel.bindings)
+            .find_map(|binding| match &binding.resource {
+                Resource::UniformBuffer(block) => Some(block),
+                _ => None,
+            })
+            .expect("the block of the global values");
+        let sizes: Vec<_> = block
+            .pointers
+            .iter()
+            .map(|pointer| (pointer.path.as_str(), pointer.pointee_size))
+            .collect();
+        assert_eq!(
+            sizes,
+            [
+                ("numbers", 4),
+                ("triples", 12),
+                ("rows", 24),
+                ("nested", 8),
+                ("anything", 16)
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_target_without_pointers_reports_a_refused_parameter_before_it_generates_code() {
+    let usage = UsageSource::MetadataWithoutPointers;
+    let source = |stage: &str| {
+        format!(
+            r"
+uniform float* sources[2];
+RWStructuredBuffer<float> results;
+{stage}
+void run() {{ results[0] = sources[1][0]; }}
+"
+        )
+    };
+    let target = || Target::new(TargetFormat::Dxil).profile("sm_6_6");
+    let (program, index) = link_in(
+        target(),
+        &source("[shader(\"compute\")] [numthreads(1, 1, 1)]"),
+        None,
+    );
+    let error = walk_program(
+        &program,
+        index,
+        usage,
+        |_, (layout, ..)| Ok(layout),
+        |_, _, _| (),
+        None,
+    )
+    .expect_err("the walk refuses the array");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
+    assert!(error.to_string().contains("`sources`"), "{error}");
+    let (program, index) = link_in(target(), &source("[shader(\"fragment\")]"), None);
+    let (_, records) = walk_program(
+        &program,
+        index,
+        usage,
+        |_, _| Ok(()),
+        |at, name, stage| {
+            render_entry(at, name, stage, usage, None, |_, _| {
+                panic!("no code is generated for a refused entry point")
+            })
+            .0
+        },
+        None,
+    )
+    .expect("the walk");
+    let [record] = records.as_slice() else {
+        panic!("one record in {records:?}");
+    };
+    let rejection = record.usable.as_ref().expect_err("a rejection");
+    assert_eq!(rejection.kind, ErrorKind::UnsupportedParameter);
+    assert!(
+        rejection.detail.contains("`sources`"),
+        "{}",
+        rejection.detail
+    );
+}
+
+#[test]
+fn a_global_pointer_is_found_before_a_parameter_that_the_walk_refuses() {
+    let (program, target) = link_in(
+        Target::new(TargetFormat::Dxil).profile("sm_6_6"),
+        "uniform float* values;\nTexture3D<float> volume;\n",
+        None,
+    );
+    let layout = program.layout(target).expect("the layout").into_value();
+    assert_eq!(global_pointer(layout).as_deref(), Some("values"));
+}
+
+#[test]
+fn an_array_of_pointers_is_an_unsupported_parameter() {
+    let (program, target) = link_in(
+        scalar_spirv(),
+        r#"
+uniform float* sources[2];
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run() { results[0] = sources[1][0]; }
+"#,
+        None,
+    );
+    let error = walk_program(
+        &program,
+        target,
+        UsageSource::Metadata,
+        |_, (layout, ..)| Ok(layout),
+        |_, _, _| (),
+        None,
+    )
+    .expect_err("the walk refuses the array");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
+    assert!(error.to_string().contains("`sources`"), "{error}");
+}
+
+/// An entry point of each kind that uses no pointer, in a module with a
+/// global one.
+const UNUSED_POINTER: &str = r#"
+uniform float* unused;
+RWStructuredBuffer<float4> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run() { results[0] = 1.0; }
+
+[shader("vertex")]
+float4 vsMain(float2 position : POSITION) : SV_Position { return float4(position, 0.0, 1.0); }
+
+[shader("fragment")]
+float4 fsMain() : SV_Target { return 1.0; }
+
+[shader("raygeneration")]
+void rayGen() { results[0] = 1.0; }
+"#;
+
+#[test]
+fn a_target_without_pointers_refuses_every_entry_point_that_declares_one_without_generating_code() {
+    let usage = UsageSource::MetadataWithoutPointers;
+    let (program, target) = link_in(
+        Target::new(TargetFormat::Dxil).profile("sm_6_6"),
+        UNUSED_POINTER,
+        Some(MatrixLayout::RowMajor),
+    );
+    let mut walked = Vec::new();
+    let (kernels, records) = walk_program(
+        &program,
+        target,
+        usage,
+        |_, (.., pointer)| Ok(pointer),
+        |at, name, stage| {
+            render_entry(at, name, stage, usage, None, |_, _| {
+                panic!("no code is generated for a refused entry point")
+            })
+            .0
+        },
+        Some((usage, &mut walked)),
+    )
+    .expect("the walk generates no code that could fail");
+    assert_eq!(kernels, [Some("unused".to_owned())]);
+    let rejections: Vec<_> = records
+        .into_iter()
+        .map(|record| record.usable.err())
+        .chain(walked.into_iter().map(|(_, record, _)| record.usable.err()))
+        .map(|rejection| rejection.expect("the record is a rejection"))
+        .collect();
+    let details: Vec<&str> = rejections
+        .iter()
+        .map(|rejection| rejection.detail.as_str())
+        .collect();
+    assert_eq!(
+        details,
+        [
+            "the vertex entry point `vsMain` declares the pointer `unused`, and Slang compiles no pointers for the device",
+            "the fragment entry point `fsMain` declares the pointer `unused`, and Slang compiles no pointers for the device",
+            "the ray generation entry point `rayGen` declares the pointer `unused`, and Slang compiles no pointers for the device",
+        ]
+    );
+    for rejection in rejections {
+        assert_eq!(rejection.kind, ErrorKind::UnsupportedParameter);
+    }
+    let layout = program.layout(target).expect("the layout").into_value();
+    assert_eq!(global_pointer(layout).as_deref(), Some("unused"));
+}
+
+#[test]
+fn a_target_without_pointers_finds_a_pointer_wherever_a_kernel_declares_it() {
+    for (parameters, arguments, path) in [
+        (
+            "struct S { uint count; float* ptr; }; uniform S s;",
+            "",
+            "s.ptr",
+        ),
+        ("struct S { float* ptr; }; uniform S s;", "", "s.ptr"),
+        (
+            "struct S { float* ptr; }; ConstantBuffer<S> s;",
+            "",
+            "s.ptr",
+        ),
+        (
+            "struct S { float* ptr; }; ParameterBlock<S> s;",
+            "",
+            "s.ptr",
+        ),
+        ("uniform uint count; uniform float* values;", "", "values"),
+        ("", "uniform float* values", "values"),
+    ] {
+        let source = format!(
+            "{parameters}\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid run({arguments}) {{}}"
+        );
+        let (program, target) = link_in(
+            Target::new(TargetFormat::Dxil).profile("sm_6_6"),
+            &source,
+            None,
+        );
+        let (kernels, _) = walk_program(
+            &program,
+            target,
+            UsageSource::MetadataWithoutPointers,
+            |_, (.., pointer)| Ok(pointer),
+            |_, _, _| (),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("the walk of `{source}`: {error}"));
+        assert_eq!(kernels, [Some(path.to_owned())], "{source}");
+    }
+}
+
+#[test]
+fn a_ray_tracing_entry_point_that_uses_a_pointer_is_a_rejection() {
+    let (kind, detail) = rejection_of_ray_generation(
+        r#"
+uniform float* values;
+
+[shader("raygeneration")]
+void rayGen() { values[DispatchRaysIndex().x] = 1.0; }
+"#,
+        UsageSource::Metadata,
+    );
+    assert_eq!(kind, ErrorKind::UnsupportedParameter);
+    assert_eq!(
+        detail,
+        "the ray generation entry point `rayGen` uses the pointer `values`, and slango takes the address of a buffer in compute kernels only"
     );
 }

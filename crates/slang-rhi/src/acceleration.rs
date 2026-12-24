@@ -9,7 +9,7 @@ use slang_rhi_sys::{
     AccelerationStructureBuildInputProceduralPrimitives, AccelerationStructureBuildInputTriangles,
     AccelerationStructureBuildInputType, AccelerationStructureHandle,
     AccelerationStructureInstanceDescOptix, AccelerationStructureQueryDesc, BufferOffsetPair,
-    IAccelerationStructure, ICommandEncoder, IDevice, IQueryPool, QueryResultState,
+    IAccelerationStructure, IBuffer, ICommandEncoder, IDevice, IQueryPool, QueryResultState,
 };
 
 use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region, check_region};
@@ -369,15 +369,21 @@ impl Retained {
 /// What a command encoder records about acceleration structures: the
 /// structures that its builds and copies write, the changes of state that a
 /// submission of its command buffer applies, and the structures that its
-/// shader objects bind.
+/// shader objects bind. It also keeps the buffers whose addresses the shader
+/// objects hold, because slang-rhi keeps no reference to such a buffer.
 #[derive(Debug, Default)]
 pub(crate) struct Recording {
     written: Vec<NonNull<IAccelerationStructure>>,
     updates: Vec<StateUpdate>,
     retained: Vec<Retained>,
+    addressed: Vec<Owned<IBuffer>>,
 }
 
 impl Recording {
+    pub(crate) fn retain_buffer(&mut self, buffer: Owned<IBuffer>) {
+        self.addressed.push(buffer);
+    }
+
     pub(crate) fn retain(&mut self, retained: Retained) {
         self.retained.push(retained);
     }
@@ -393,18 +399,19 @@ impl Recording {
 
     /// Applies the changes of state in the order of their recording, after
     /// the queue has received the command buffer, and then releases the
-    /// structures that the recording kept, so that slang-rhi defers their
-    /// deletion past the submission.
+    /// structures and buffers that the recording kept, so that slang-rhi
+    /// defers their deletion past the submission.
     pub(crate) fn apply(self) {
         let Self {
             written: _,
             updates,
             retained,
+            addressed,
         } = self;
         for update in updates {
             update.apply();
         }
-        drop(retained);
+        drop((retained, addressed));
     }
 }
 

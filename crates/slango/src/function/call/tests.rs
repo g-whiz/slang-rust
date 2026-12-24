@@ -39,6 +39,7 @@ fn signature() -> Signature {
         ],
         result: Some(FLOAT),
         globals: vec!["table".to_owned(), "settings".to_owned()],
+        global_pointer: None,
     }
 }
 

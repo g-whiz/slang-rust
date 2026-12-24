@@ -6,6 +6,8 @@ use crate::common::{assert_limits_follow_the_adapter, instance};
 
 #[cfg(test)]
 mod adam;
+#[cfg(test)]
+mod address;
 mod buffer;
 mod call;
 #[cfg(test)]
@@ -21,6 +23,12 @@ mod function;
 #[cfg(test)]
 mod gradient;
 mod load;
+#[cfg(all(
+    feature = "neural",
+    any(not(target_os = "windows"), feature = "cpu", feature = "cuda")
+))]
+#[cfg(test)]
+mod neural;
 mod precompiled;
 #[cfg(test)]
 mod ray_tracing;
@@ -161,5 +169,19 @@ fn device_from_wgpu_objects_uses_them() {
             .expect("the wgpu device of a device")
             .features()
             .contains(wgpu::Features::IMMEDIATES)
+    );
+}
+
+#[cfg(all(feature = "neural", target_os = "windows"))]
+#[test]
+fn a_device_of_direct3d_12_refuses_the_option() {
+    let mut options = DeviceOptions::default();
+    options.neural = true;
+    let error = Device::new(&options).expect_err("Direct3D 12 runs no layer");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    let text = error.to_string();
+    assert!(
+        text.contains("`neural`") && text.contains("Direct3D 12"),
+        "{text}"
     );
 }

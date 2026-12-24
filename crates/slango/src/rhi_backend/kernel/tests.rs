@@ -1,9 +1,9 @@
-use super::{Failure, check_addressable, segments, split, top_level_fields};
+use super::{Failure, check_addressable, segments, split, written_fields};
 use crate::call::Subject;
 use crate::error::ErrorKind;
 use crate::layout::{
-    Access, Binding, ElementType, KernelLayout, Place, PlainValue, Resource, Scalar, Shape,
-    UniformBlock, Usage,
+    Access, Binding, ElementType, KernelLayout, Place, PlainValue, Pointer, Resource, Scalar,
+    Shape, UniformBlock, Usage,
 };
 
 fn block(paths: &[&str]) -> UniformBlock {
@@ -20,6 +20,21 @@ fn block(paths: &[&str]) -> UniformBlock {
                 shape: Shape::Scalar,
             })
             .collect(),
+        pointers: Vec::new(),
+    }
+}
+
+/// Returns the block of [`block`] with a pointer at each of `pointers`.
+fn block_with_pointers(paths: &[&str], pointers: &[&str]) -> UniformBlock {
+    UniformBlock {
+        pointers: pointers
+            .iter()
+            .map(|path| Pointer {
+                path: (*path).to_owned(),
+                pointee_size: 4,
+            })
+            .collect(),
+        ..block(paths)
     }
 }
 
@@ -34,7 +49,7 @@ fn the_empty_path_of_the_global_values_has_no_names_and_a_dotted_path_each_name(
 fn each_top_level_field_of_the_global_values_is_written_once_in_the_order_of_its_values() {
     let globals = block(&["params.scale", "factor", "params.inner.x", "count"]);
     assert_eq!(
-        top_level_fields("", &globals),
+        written_fields("", &globals),
         Ok(vec!["params", "factor", "count"])
     );
 }
@@ -47,8 +62,30 @@ fn the_fields_of_a_block_are_named_after_its_path() {
         "outer.inner.gain",
     ]);
     assert_eq!(
-        top_level_fields("outer.inner", &constants),
+        written_fields("outer.inner", &constants),
         Ok(vec!["tint", "rows", "gain"])
+    );
+}
+
+#[test]
+fn each_value_of_a_field_with_a_pointer_is_written_alone() {
+    let constants = block_with_pointers(
+        &[
+            "s.places.first.x",
+            "s.places.count",
+            "s.plain.x",
+            "s.plain.y",
+        ],
+        &["s.places.inner.ptr", "s.source"],
+    );
+    assert_eq!(
+        written_fields("s", &constants),
+        Ok(vec!["places.first.x", "places.count", "plain"])
+    );
+    let globals = block_with_pointers(&["places.count", "gain"], &["places.ptr"]);
+    assert_eq!(
+        written_fields("", &globals),
+        Ok(vec!["places.count", "gain"])
     );
 }
 
@@ -56,7 +93,7 @@ fn the_fields_of_a_block_are_named_after_its_path() {
 fn a_value_outside_the_path_of_its_block_is_reported_by_its_path() {
     let constants = block(&["outer.scale", "outerscale"]);
     assert_eq!(
-        top_level_fields("outer", &constants),
+        written_fields("outer", &constants),
         Err("outerscale".to_owned())
     );
 }
@@ -132,18 +169,31 @@ fn a_used_resource_inside_a_plain_structure_is_an_unsupported_parameter() {
 }
 
 #[test]
-fn a_used_constant_buffer_of_a_plain_value_is_an_unsupported_parameter() {
+fn a_used_constant_buffer_of_a_plain_value_or_a_pointer_is_an_unsupported_parameter() {
+    for element in [block(&["tint"]), block_with_pointers(&[], &["tint"])] {
+        let layout = kernel(vec![binding(
+            "tint",
+            Usage::Used,
+            Resource::UniformBuffer(element),
+        )]);
+        let error = check_addressable(&layout, &[GLOBAL]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
+        assert_eq!(
+            error.to_string(),
+            "cannot load a Slang module: the parameter `tint` of the kernel `main` is a constant buffer whose element is not a structure, which slango with the feature `rhi` does not support"
+        );
+    }
+}
+
+#[test]
+fn a_constant_buffer_of_a_structure_with_a_pointer_alone_is_addressable() {
+    let element = block_with_pointers(&[], &["constants.ptr"]);
     let layout = kernel(vec![binding(
-        "tint",
+        "constants",
         Usage::Used,
-        Resource::UniformBuffer(block(&["tint"])),
+        Resource::UniformBuffer(element),
     )]);
-    let error = check_addressable(&layout, &[GLOBAL]).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
-    assert_eq!(
-        error.to_string(),
-        "cannot load a Slang module: the parameter `tint` of the kernel `main` is a constant buffer whose element is not a structure, which slango with the feature `rhi` does not support"
-    );
+    assert!(check_addressable(&layout, &[GLOBAL]).is_ok());
 }
 
 #[test]

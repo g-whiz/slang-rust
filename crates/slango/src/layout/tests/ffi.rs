@@ -86,7 +86,11 @@ fn structure(structure: &Structure) -> String {
 }
 
 fn render_block(out: &mut String, block: &UniformBlock) {
-    let UniformBlock { size, values } = block;
+    let UniformBlock {
+        size,
+        values,
+        pointers,
+    } = block;
     writeln!(out, "    size {size}").expect("writing to a string");
     for value in values {
         let PlainValue {
@@ -108,6 +112,9 @@ fn render_block(out: &mut String, block: &UniformBlock) {
             shape(value_shape)
         )
         .expect("writing to a string");
+    }
+    for pointer in pointers {
+        writeln!(out, "    pointer `{}`", pointer.path).expect("writing to a string");
     }
 }
 
@@ -801,6 +808,18 @@ fn a_kernel_with_another_resource_or_an_array_of_resources_is_unsupported() {
             "pairs[1].second",
             "Pairs.pairs",
             "an array of elements of kind",
+        ),
+        (
+            "uniform Tuple<float, int> pair;",
+            "pair._0",
+            "pair",
+            "a tuple or another structure whose fields have no names",
+        ),
+        (
+            "struct Outer { float first; Tuple<float, float> rest; }; ConstantBuffer<Outer> outer;",
+            "outer.rest._1",
+            "outer.rest",
+            "a tuple or another structure whose fields have no names",
         ),
     ];
     for (declaration, read, parameter, reason) in cases {

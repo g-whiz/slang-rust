@@ -170,7 +170,25 @@ pub(crate) enum FieldType {
 pub(crate) struct UniformBlock {
     pub(crate) size: u64,
     pub(crate) values: Vec<PlainValue>,
+    /// The pointers of the block, each of which takes the 8 bytes of the
+    /// address of a buffer. Only a kernel of the backend rhi can use one, so
+    /// the encoding of a module leaves them out.
+    pub(crate) pointers: Vec<Pointer>,
 }
+
+/// A pointer of a block of plain values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pointer {
+    pub(crate) path: String,
+    /// The size in bytes of one value that the pointer points to, or
+    /// [`UNKNOWN_POINTEE_SIZE`] when Slang reports none.
+    pub(crate) pointee_size: u64,
+}
+
+/// The size in bytes that a buffer has at least when its address is given to
+/// a pointer whose values have no size, such as a `void*`: that of the
+/// largest vector of 32-bit numbers.
+pub(crate) const UNKNOWN_POINTEE_SIZE: u64 = 16;
 
 /// A plain value at its byte offset in its block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -516,6 +534,26 @@ fn used<P: AsRef<Binding>>(bindings: &[P], wanted: impl Fn(&Resource) -> bool) -
         .map(|binding| binding.path.as_str())
 }
 
+/// Returns the path of the first pointer among the blocks of `bindings` that
+/// an entry point uses and in `immediates`, its block of immediates, or
+/// `None` when it uses none.
+pub(crate) fn used_pointer<'l, P: AsRef<Binding>>(
+    bindings: &'l [P],
+    immediates: Option<&'l UniformBlock>,
+) -> Option<&'l str> {
+    bindings
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|binding| binding.usage == Usage::Used)
+        .filter_map(|binding| match &binding.resource {
+            Resource::UniformBuffer(block) => Some(block),
+            _ => None,
+        })
+        .chain(immediates)
+        .find_map(|block| block.pointers.first())
+        .map(|pointer| pointer.path.as_str())
+}
+
 /// Returns what an entry point with `bindings` does with cooperative
 /// vectors, such as "uses the byte-address buffer `weights`, which only a
 /// cooperative matrix binds", or `None` when it uses none. `vectors` tells
@@ -646,7 +684,7 @@ pub(crate) fn compile(
         &program,
         target,
         UsageSource::Metadata,
-        |at, (layout, _, code)| {
+        |at, (layout, _, code, _)| {
             let spirv = spirv(at.program, at.index, at.target, &layout.name)?;
             Ok(CompiledKernel {
                 layout,
@@ -654,7 +692,10 @@ pub(crate) fn compile(
                 cooperative_vectors: code.is_some_and(|code| code.cooperative_vectors),
             })
         },
-        |at, name, stage| render_entry(at, name, stage, None, entry_point_spirv).0,
+        |at, name, stage| {
+            let usage = UsageSource::Metadata;
+            render_entry(at, name, stage, usage, None, entry_point_spirv).0
+        },
         ray_tracing.map(|RayTracingRecords| (UsageSource::AllUsed, &mut traced)),
     )?;
     Ok(Compilation {
@@ -941,38 +982,99 @@ pub(crate) enum UsageSource {
     /// The metadata of the targets PTX and host-callable reports every
     /// binding as unused, so a walk that read it would bind nothing.
     AllUsed,
+    /// The metadata of the entry point, for a target such as DXIL for which
+    /// Slang compiles no pointers. The walk first looks for a declared pointer
+    /// with reflection alone, and generates no code for an entry point that
+    /// declares one, because the generation would fail.
+    MetadataWithoutPointers,
+}
+
+/// Fails when the entry point `at`, whose name is `name`, declares a pointer,
+/// a global one included, for a target for which Slang compiles none, or has
+/// a parameter that the walk refuses. The check reads reflection alone and
+/// generates no code.
+fn refuse_declared_pointer(at: &LinkedEntryPoint<'_>, name: &str, role: Role) -> Result<()> {
+    match walk(at.layout, at.entry_point, None, name, role)?.pointer {
+        Some(path) => Err(pointer_declared(role, name, &path)),
+        None => Ok(()),
+    }
+}
+
+/// Returns the path of the first pointer among the global parameters of the
+/// program of `layout`, or `None` without one before the first parameter that
+/// the walk refuses, which the walk of a kernel reports.
+pub(crate) fn global_pointer(layout: ProgramLayout<'_>) -> Option<String> {
+    let mut walk = Walk::new("", Role::Kernel, None);
+    match walk.globals(layout) {
+        Ok(()) | Err(_) => walk.pointer,
+    }
+}
+
+fn pointer_declared(role: Role, name: &str, path: &str) -> Error {
+    Error::new(ErrorKind::UnsupportedParameter, LOAD).with_detail(format!(
+        "the {} `{name}` declares the pointer `{path}`, and Slang compiles no pointers for the device",
+        role.noun()
+    ))
+}
+
+/// Fails with [`ErrorKind::UnsupportedParameter`] when an entry point of
+/// `role`, which is not a kernel, uses a pointer of `bindings` or
+/// `immediates`, because only a call of a kernel takes the address of a
+/// buffer.
+fn refuse_pointer(
+    role: Role,
+    name: &str,
+    bindings: &[Binding],
+    immediates: Option<&UniformBlock>,
+) -> Result<()> {
+    match used_pointer(bindings, immediates) {
+        None => Ok(()),
+        Some(path) => Err(
+            Error::new(ErrorKind::UnsupportedParameter, LOAD).with_detail(format!(
+                "the {} `{name}` uses the pointer `{path}`, and slango takes the address of a buffer in compute kernels only",
+                role.noun()
+            )),
+        ),
+    }
 }
 
 /// The layout snapshot of a kernel, the place of each of its bindings, in the
-/// order of the bindings, and what the load reads of its code, or `None` when
-/// the walk generated no code.
-pub(crate) type WalkedKernel = (KernelLayout, Vec<Place>, Option<Code>);
+/// order of the bindings, what the load reads of its code, or `None` when the
+/// walk generated no code, and the path of the first pointer that the kernel
+/// declares, a global one included, whether or not its code uses it.
+pub(crate) type WalkedKernel = (KernelLayout, Vec<Place>, Option<Code>, Option<String>);
 
 /// Returns the walk of the kernel `at`, whose name is `name`, with the usage
-/// of each binding from `usage`.
+/// of each binding from `usage`. Under
+/// [`UsageSource::MetadataWithoutPointers`], every binding of a kernel that
+/// declares a pointer counts as used, and the caller refuses the kernel.
 fn kernel_layout(
     at: &LinkedEntryPoint<'_>,
     name: String,
     usage: UsageSource,
 ) -> Result<WalkedKernel> {
-    let code = match usage {
-        UsageSource::Metadata => Some(generate(at)?),
-        UsageSource::AllUsed => None,
+    let walked = |metadata| walk(at.layout, at.entry_point, metadata, &name, Role::Kernel);
+    let declared = match usage {
+        UsageSource::Metadata => None,
+        UsageSource::AllUsed | UsageSource::MetadataWithoutPointers => Some(walked(None)?),
     };
-    let walk = walk(
-        at.layout,
-        at.entry_point,
-        code.as_ref().map(|code| &code.metadata),
-        &name,
-        Role::Kernel,
-    )?;
+    let generates = match (&declared, usage) {
+        (_, UsageSource::AllUsed) => false,
+        (Some(declared), _) => declared.pointer.is_none(),
+        (None, _) => true,
+    };
+    let code = generates.then(|| generate(at)).transpose()?;
+    let walk = match (&code, declared) {
+        (None, Some(declared)) => declared,
+        (code, _) => walked(code.as_ref().map(|code| &code.metadata))?,
+    };
     let [x, y, z] = at.entry_point.compute_thread_group_size();
     let thread_group_size = [
         walk.narrow(x, "", "a thread group size")?,
         walk.narrow(y, "", "a thread group size")?,
         walk.narrow(z, "", "a thread group size")?,
     ];
-    let places = walk.places;
+    let (places, pointer) = (walk.places, walk.pointer);
     let layout = KernelLayout {
         thread_group_size,
         bindings: walk.bindings,
@@ -980,7 +1082,7 @@ fn kernel_layout(
         structures: walk.structures,
         name,
     };
-    Ok((layout, places, code))
+    Ok((layout, places, code, pointer))
 }
 
 /// Walks each entry point of `program`, a module linked with all its entry
@@ -1072,13 +1174,22 @@ fn ray_tracing_entry(
 ) -> RayTracingEntry {
     let role = Role::RayTracing(stage);
     let walked = walk(at.layout, at.entry_point, None, &name, role).and_then(|checked| {
-        if usage == UsageSource::AllUsed {
-            refuse_cooperative(role, &name, &checked.bindings, false)?;
-            return Ok((checked.bindings, checked.places, checked.structures));
+        if usage == UsageSource::MetadataWithoutPointers
+            && let Some(path) = &checked.pointer
+        {
+            return Err(pointer_declared(role, &name, path));
         }
-        let code = generate(at)?;
-        let used = walk(at.layout, at.entry_point, Some(&code.metadata), &name, role)?;
-        refuse_cooperative(role, &name, &used.bindings, code.cooperative_vectors)?;
+        let code = match usage {
+            UsageSource::AllUsed => None,
+            UsageSource::Metadata | UsageSource::MetadataWithoutPointers => Some(generate(at)?),
+        };
+        let used = match &code {
+            None => checked,
+            Some(code) => walk(at.layout, at.entry_point, Some(&code.metadata), &name, role)?,
+        };
+        refuse_pointer(role, &name, &used.bindings, None)?;
+        let vectors = code.as_ref().is_some_and(|code| code.cooperative_vectors);
+        refuse_cooperative(role, &name, &used.bindings, vectors)?;
         Ok((used.bindings, used.places, used.structures))
     });
     match walked {
@@ -1135,10 +1246,16 @@ pub(crate) type RenderEntry = (CompiledRender, Vec<Place>, Vec<Option<Semantic>>
 /// reflection alone and runs before the metadata, which generates the code
 /// of the entry point for the target and can fail on such an attribute
 /// first.
+///
+/// With [`UsageSource::MetadataWithoutPointers`] as `usage`, the record of an
+/// entry point that declares a pointer, or a parameter that the walk refuses,
+/// holds a rejection of the same kind, and no code is generated for it. The
+/// other sources read the metadata.
 pub(crate) fn render_entry(
     at: &LinkedEntryPoint<'_>,
     name: String,
     stage: RenderStage,
+    usage: UsageSource,
     without_semantic: Option<fn(&str) -> String>,
     code: impl FnOnce(&LinkedEntryPoint<'_>, &str) -> Result<Vec<u32>>,
 ) -> RenderEntry {
@@ -1161,8 +1278,15 @@ pub(crate) fn render_entry(
         };
         return (record, Vec::new(), Vec::new());
     }
+    if usage == UsageSource::MetadataWithoutPointers
+        && let Err(error) = refuse_declared_pointer(at, &name, role)
+    {
+        let record = render_record(name, role, Err(error), Ok(Vec::new()));
+        return (record, Vec::new(), Vec::new());
+    }
     let walked = generate(at).and_then(|code| {
         let walk = walk(at.layout, at.entry_point, Some(&code.metadata), &name, role)?;
+        refuse_pointer(role, &name, &walk.bindings, walk.immediates.as_ref())?;
         refuse_cooperative(role, &name, &walk.bindings, code.cooperative_vectors)?;
         let layout = RenderLayout {
             bindings: walk.bindings,
@@ -1268,22 +1392,8 @@ fn walk<'a>(
     name: &'a str,
     role: Role,
 ) -> Result<Walk<'a>> {
-    let mut walk = Walk {
-        entry_point: name,
-        role,
-        metadata,
-        bindings: Vec::new(),
-        places: Vec::new(),
-        immediates: None,
-        attributes: Vec::new(),
-        semantics: Vec::new(),
-        structures: Vec::new(),
-        in_entry_point: false,
-        structure_depth: 0,
-    };
-    if let Some(globals) = layout.global_params_var_layout() {
-        walk.variable(globals, "", Position::default(), None)?;
-    }
+    let mut walk = Walk::new(name, role, metadata);
+    walk.globals(layout)?;
     if matches!(role, Role::RayTracing(_)) {
         walk.ray_tracing_parameters(entry_point)?;
     } else if let Some(parameters) = entry_point.var_layout() {
@@ -1352,6 +1462,8 @@ struct Walk<'a> {
     /// The semantic of each attribute, in the order of `attributes`.
     semantics: Vec<Option<Semantic>>,
     structures: Vec<UniformStructure>,
+    /// The path of the first pointer that the walk met.
+    pointer: Option<String>,
     /// Whether the walk is at the parameters of the entry point, whose
     /// outermost block holds its `uniform` parameters, which become the
     /// immediates also on a target that does not place them in push
@@ -1362,7 +1474,35 @@ struct Walk<'a> {
     structure_depth: u32,
 }
 
+impl<'a> Walk<'a> {
+    /// Returns a walk at the start of the global parameters.
+    fn new(entry_point: &'a str, role: Role, metadata: Option<&'a Metadata>) -> Self {
+        Self {
+            entry_point,
+            role,
+            metadata,
+            bindings: Vec::new(),
+            places: Vec::new(),
+            immediates: None,
+            attributes: Vec::new(),
+            semantics: Vec::new(),
+            structures: Vec::new(),
+            pointer: None,
+            in_entry_point: false,
+            structure_depth: 0,
+        }
+    }
+}
+
 impl Walk<'_> {
+    /// Walks the global parameters of the program of `layout`.
+    fn globals(&mut self, layout: ProgramLayout<'_>) -> Result<()> {
+        match layout.global_params_var_layout() {
+            Some(globals) => self.variable(globals, "", Position::default(), None),
+            None => Ok(()),
+        }
+    }
+
     /// Returns whether the code of the entry point uses the location, or
     /// `true` when the walk reads no usage.
     fn is_used(
@@ -1383,7 +1523,7 @@ impl Walk<'_> {
         variable: VariableLayout<'_>,
         path: &str,
         base: Position,
-        values: Option<&mut Vec<PlainValue>>,
+        block: Option<&mut UniformBlock>,
     ) -> Result<()> {
         let Some(layout) = variable.type_layout() else {
             return Err(self.unsupported(path, "Slang reports no layout for it"));
@@ -1391,7 +1531,7 @@ impl Walk<'_> {
         let here = base.descend(offsets(variable));
         match layout.kind().map_err(Error::compile)? {
             TypeKind::Struct => {
-                if values.is_some() {
+                if block.is_some() {
                     let name = self.structure_name(layout, path)?;
                     self.structures.push(UniformStructure {
                         path: path.to_owned(),
@@ -1399,10 +1539,10 @@ impl Walk<'_> {
                     });
                 }
                 if path.is_empty() {
-                    return self.fields(layout, path, here, values);
+                    return self.fields(layout, path, here, block);
                 }
                 self.structure_depth += 1;
-                let walked = self.fields(layout, path, here, values);
+                let walked = self.fields(layout, path, here, block);
                 self.structure_depth -= 1;
                 walked
             }
@@ -1416,26 +1556,71 @@ impl Walk<'_> {
                 if value.size == 0 {
                     return Ok(());
                 }
-                let Some(values) = values else {
+                let Some(block) = block else {
                     return Err(self.unsupported(path, "a plain value outside a constant buffer"));
                 };
-                values.push(value);
+                block.values.push(value);
                 Ok(())
             }
+            TypeKind::Pointer => self.pointer(layout, path, block),
             other => Err(self.unsupported(path, &format!("a parameter of kind {other:?}"))),
         }
     }
 
+    /// Records the pointer at `path`. For a target for which Slang compiles
+    /// no pointers, reflection gives it no place and the size 0, so the walk
+    /// keeps its path alone.
+    fn pointer(
+        &mut self,
+        layout: TypeLayout<'_>,
+        path: &str,
+        block: Option<&mut UniformBlock>,
+    ) -> Result<()> {
+        let size = self.finite(layout.size(ParameterCategory::Uniform), path)?;
+        self.pointer.get_or_insert_with(|| path.to_owned());
+        match (block, size) {
+            (_, 0) => Ok(()),
+            (Some(block), 8) => {
+                let pointee_size =
+                    layout.element_type_layout().map_or(0, |pointee| {
+                        match pointee.size(ParameterCategory::Uniform).amount {
+                            LayoutSize::Finite(size) => size,
+                            _ => 0,
+                        }
+                    });
+                block.pointers.push(Pointer {
+                    path: path.to_owned(),
+                    pointee_size: if pointee_size == 0 {
+                        UNKNOWN_POINTEE_SIZE
+                    } else {
+                        pointee_size
+                    },
+                });
+                Ok(())
+            }
+            _ => Err(self.unsupported(path, "a pointer that is not 8 bytes of a constant buffer")),
+        }
+    }
+
+    /// Walks the fields of a structure, and refuses one with a field without
+    /// a name, because a call sets a field by its name.
     fn fields(
         &mut self,
         layout: TypeLayout<'_>,
         path: &str,
         here: Position,
-        mut values: Option<&mut Vec<PlainValue>>,
+        mut block: Option<&mut UniformBlock>,
     ) -> Result<()> {
         for field in layout.field_layouts() {
-            let field_path = join(path, &name_of(field)?);
-            self.variable(field, &field_path, here, values.as_deref_mut())?;
+            let name = name_of(field)?;
+            if name.is_empty() {
+                return Err(self.unsupported(
+                    path,
+                    "a tuple or another structure whose fields have no names",
+                ));
+            }
+            let field_path = join(path, &name);
+            self.variable(field, &field_path, here, block.as_deref_mut())?;
         }
         Ok(())
     }
@@ -1467,14 +1652,17 @@ impl Walk<'_> {
             here
         };
         let size = self.finite(element_layout.size(ParameterCategory::Uniform), path)?;
-        let mut values = Vec::new();
+        let mut block = UniformBlock {
+            size,
+            values: Vec::new(),
+            pointers: Vec::new(),
+        };
         if element_layout.kind().map_err(Error::compile)? == TypeKind::Struct {
             let here = inner.block_element().descend(offsets(element));
-            self.fields(element_layout, path, here, Some(&mut values))?;
+            self.fields(element_layout, path, here, Some(&mut block))?;
         } else {
-            self.variable(element, path, inner.block_element(), Some(&mut values))?;
+            self.variable(element, path, inner.block_element(), Some(&mut block))?;
         }
-        let block = UniformBlock { size, values };
         let is_push_constant = categories(layout)?.contains(&ParameterCategory::PushConstantBuffer)
             || (self.in_entry_point && path.is_empty());
         if is_push_constant {

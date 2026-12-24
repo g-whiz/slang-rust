@@ -339,7 +339,7 @@ impl Adam {
             })
             .collect::<Result<_>>()?;
         let kernel = device
-            .load_module_from_source(KERNEL, SOURCE)
+            .load_own_module(KERNEL, SOURCE)
             .and_then(|module| module.kernel(KERNEL).cloned())
             .map_err(|error| error.during(CREATE, format!("the kernel `{KERNEL}`")))?;
         Ok(Self {

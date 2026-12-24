@@ -100,6 +100,7 @@ fn snapshot(depth_format: Option<TextureFormat>) -> PipelineSnapshot {
                             shape: Shape::Vector { length: 4 },
                         },
                     ],
+                    pointers: Vec::new(),
                 }),
             ),
             binding("image", 1, Stages::FRAGMENT, Resource::SampledTexture),
@@ -333,6 +334,7 @@ fn a_complete_draw_binds_the_used_bindings_and_each_used_attribute_at_its_slot()
                     },
                 ],
                 immediates: Vec::new(),
+                addresses: Vec::new()
             },
             vertex_buffers: vec![(0, 1), (1, 2), (2, 0)],
         }
