@@ -2056,6 +2056,23 @@ M11 has four code steps, in this order, each on its own branch with its own CI r
 
 An agent never runs `publish` or `yank` (TOOL-46), and runs `tag-release` only with the owner's explicit go-ahead in the current session (TOOL-44).
 
+### 9.11. The Third Release
+
+The third release publishes the same eleven crates as the second, in the order of Section 9.10.2, and adds no crate. Its procedure is that of Sections 9.2 to 9.9.
+
+Its version is `0.3.0-alpha.1`. The release breaks the public behaviour of `slango`, `slango-macros`, and `slang-rhi` and the raw bindings of `slang-rhi-sys` and `slang-compiler-sys`, so TOOL-37 raises the minor number. The section "Changes from 0.2.0-alpha.1" in the crate documentation of each of these crates tells a user what to change.
+
+The review of the public API that TOOL-43 requires covered the changes of every crate since `v0.2.0-alpha.1`. One finding was unsound: a command buffer that reads an acceleration structure could be submitted after the structure was rebuilt, which RHI-35 and RHI-37 of `docs/design/slang-rhi.md` rule out. No other finding blocks the release. As in decision 4 of Section 9.10.1, the findings that need the owner are open questions in the design document of each crate and wait for the first release that is not an alpha:
+
+| Crate | Open questions |
+| --- | --- |
+| `slango` | SOQ-20 to SOQ-26 of `docs/design/slango.md` |
+| `slango-macros` | SLMQ-7 of `docs/design/slango-macros.md` |
+| `slang-slint` | SLSQ-3 of `docs/design/slang-slint.md` |
+| `slang-rhi` | RHQ-26 of `docs/design/slang-rhi.md` |
+| `slang-compiler` | CQ-16 of `docs/design/slang-compiler.md` |
+| `slang-bindgen` | SQ-9 of `docs/design/slang-compiler-sys.md`, extended by `Generated::wrappers` |
+
 ## 10. Container Image Requirements
 
 The repository slang-rs-env defines the container image, so the changes of this section are made there and not in this repository.

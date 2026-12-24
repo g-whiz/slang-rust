@@ -58,6 +58,12 @@ void slango_adam(uint3 id : SV_DispatchThreadID)
 /// [`Call::gradient`] gives them, and then call [`Adam::step`], which also
 /// sets the gradients to 0 for the next round.
 ///
+/// **An optimizer keeps the gradient that each tensor had when [`Adam::new`]
+/// created the optimizer.** [`Tensor::with_grad`] returns another tensor, and
+/// an existing optimizer never reads the gradient of that one. It ignores the
+/// derivatives there without an error, so attach every gradient before you
+/// create the optimizer.
+///
 /// An optimizer keeps its tensors and its [`Device`] alive. It holds twice
 /// the memory of the elements beside them. It is not [`Clone`], because two
 /// copies would step the same tensors with means that differ.
@@ -265,8 +271,11 @@ impl AdamOptions {
 impl Adam {
     /// Creates an optimizer on `device` that steps the tensors `parameters`.
     ///
-    /// Each tensor has a gradient, which [`Tensor::with_grad`] attaches. A
-    /// tensor can be a view, such as some rows of a matrix, and then
+    /// Each tensor has a gradient, which [`Tensor::with_grad`] attaches. The
+    /// optimizer keeps the gradient that each tensor has at this call, and a
+    /// later `with_grad` does not change which one it uses.
+    ///
+    /// A tensor can be a view, such as some rows of a matrix, and then
     /// [`Adam::step`] leaves the other elements of the buffer as they are.
     /// The elements of a tensor lie in its buffer in row-major order without
     /// gaps, and so do those of its gradient, so a view of some columns of a

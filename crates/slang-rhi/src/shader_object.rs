@@ -66,8 +66,16 @@ impl<'p> Pass<'p> {
 /// names a byte position in the uniform data, a binding range, and a position
 /// in the array of that range, and it records how many bytes of uniform data
 /// and how many binding ranges its parameter has. Get one from
-/// [`ShaderObject::offset_of`], and pass it to [`ShaderObject::set_data`],
-/// [`ShaderObject::set_buffer`], or [`ShaderObject::object`].
+/// [`ShaderObject::offset_of`], and pass it to one of these methods:
+///
+/// - [`ShaderObject::set_data`] writes plain values.
+/// - [`ShaderObject::set_buffer_address`] writes the address of a buffer into
+///   a pointer.
+/// - [`ShaderObject::set_buffer`], [`ShaderObject::set_texture`],
+///   [`ShaderObject::set_sampler`], and
+///   [`ShaderObject::set_acceleration_structure`] bind a resource.
+/// - [`ShaderObject::object`] returns the object of a `ConstantBuffer`, a
+///   `cbuffer`, or a `ParameterBlock`.
 ///
 /// Only [`ShaderObject::offset_of`] creates an offset, and only the position
 /// in the array of bindings can change, through

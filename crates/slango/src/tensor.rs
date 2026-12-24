@@ -46,8 +46,14 @@ const FILL_BLOCK: usize = 1024 * 1024;
 /// The gradient of a view is the same view of the gradient of the tensor.
 ///
 /// [`Tensor::with_grad`] attaches a gradient to a tensor of `f32`, which is
-/// a second tensor of the same shape. [`FunctionCall::backward`] writes the
-/// derivative with respect to each element of the first tensor there.
+/// a second tensor of the same shape. For a tensor that a function reads as an
+/// `in` parameter, [`FunctionCall::backward`] adds the derivative with respect
+/// to each element to the gradient.
+///
+/// **`backward` adds to the gradient of an `in` parameter and never clears
+/// it.** Clear it with [`Tensor::fill`] before each round of a loop, or step
+/// the tensor with [`Adam::step`](crate::Adam::step), which sets the gradient
+/// to 0. Otherwise the derivatives of every earlier round stay in the sum.
 ///
 /// Cloning a tensor is cheap and returns another handle to the same
 /// elements and the same gradient. A tensor keeps its [`Device`] alive.
@@ -87,6 +93,7 @@ const FILL_BLOCK: usize = 1024 * 1024;
 /// # Ok::<(), slango::Error>(())
 /// ```
 #[derive(Clone)]
+#[must_use = "a method that returns a tensor leaves the tensor it was called on as it is, so use the returned one"]
 pub struct Tensor<T> {
     buffer: Buffer<T>,
     strided: Strided,
@@ -435,6 +442,11 @@ impl<T: TensorElement> Tensor<T> {
     /// still uses the old elements, and a later one uses the new ones. The
     /// gradient of the tensor stays as it is.
     ///
+    /// The method also works on a view that repeats its elements, such as one
+    /// from [`Tensor::broadcast_to`], which [`Tensor::write`] refuses. It
+    /// writes each repeated element once, so the tensor that the view came from
+    /// has the new value too.
+    ///
     /// # Examples
     ///
     /// See the example of [`Tensor::slice`].
@@ -536,10 +548,14 @@ impl Tensor<f32> {
     /// Returns the gradient of the tensor, or `None` when it has none.
     ///
     /// The gradient is the tensor that [`Tensor::with_grad`] attached, or the
-    /// same view of it when this tensor is a view. It holds the derivatives
-    /// that [`FunctionCall::backward`] writes. Use this method to read or clear
-    /// the gradient of a view. The returned tensor shares its elements with the
-    /// attached one, so [`Tensor::fill`] on it clears the gradient there too.
+    /// same view of it when this tensor is a view. Use this method to read or
+    /// clear the gradient of a view. The returned tensor shares its elements
+    /// with the attached one, so [`Tensor::fill`] on it clears the gradient
+    /// there too.
+    ///
+    /// The gradient of an `in` parameter holds the sum of the derivatives of
+    /// every [`FunctionCall::backward`] since the program last cleared it,
+    /// because `backward` adds to it and never clears it.
     ///
     /// # Examples
     ///
@@ -617,7 +633,10 @@ impl<T> Tensor<T> {
     /// Returns the buffer that holds the elements, which a [`Call`] of a
     /// kernel can bind.
     ///
-    /// It holds elements outside a view as well.
+    /// **A shader that gets the buffer of a view sees the whole buffer**, with
+    /// the elements outside the view, and indexes from the start of the buffer.
+    /// Pass [`Tensor::offset`] and [`Tensor::strides`] to the kernel as plain
+    /// values, and compute the index of each element from them.
     ///
     /// # Examples
     ///

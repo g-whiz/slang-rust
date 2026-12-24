@@ -13,19 +13,24 @@
 //! both backends of `slango`, and its build stops with a compile error.
 //!
 //! [`wgpu_configuration`] returns the configuration that the program passes
-//! to Slint's backend selector, so that Slint creates a wgpu device on which
-//! every kernel and render pipeline of `slango` can run. [`device`] turns the
-//! wgpu device and queue that Slint passes to the rendering notifier of a
-//! window into a [`slango::Device`]. The rendering notifier is the callback
-//! that the program registers with [`slint::Window::set_rendering_notifier`],
-//! which Slint calls when it sets up rendering, before and after each frame,
-//! and when it tears rendering down. A [`View`] draws with a render pipeline
-//! of `slango`, the pair of a vertex and a fragment entry point that place
-//! triangles and colour their pixels, into a texture that Slint shows as an
-//! image. Every function of this crate that can fail returns an [`Error`],
-//! whose [`Error::kind`] says what went wrong. The draw that [`View::draw`]
-//! starts is a [`slango::Draw`], so a failed draw returns a
-//! [`slango::Error`].
+//! to Slint's backend selector, so that Slint creates a wgpu device with the
+//! feature that `slango` needs and the default limits of wgpu, even when the
+//! adapter allows more. A kernel with many or large storage buffers can exceed
+//! these limits, which the documentation of [`wgpu_configuration`] states.
+//!
+//! [`device`] turns the wgpu device and queue that Slint passes to the
+//! rendering notifier of a window into a [`slango::Device`]. The rendering
+//! notifier is the callback that the program registers with
+//! [`slint::Window::set_rendering_notifier`], which Slint calls when it sets
+//! up rendering, before and after each frame, and when it tears rendering
+//! down.
+//!
+//! A [`View`] draws with a render pipeline of `slango`, the pair of a vertex
+//! and a fragment entry point that place triangles and colour their pixels,
+//! into a texture that Slint shows as an image. Every function of this crate
+//! that can fail returns an [`Error`], whose [`Error::kind`] says what went
+//! wrong. The draw that [`View::draw`] starts is a [`slango::Draw`], so a
+//! failed draw returns a [`slango::Error`].
 //!
 //! A program that creates the wgpu device itself can instead pass it to
 //! Slint with

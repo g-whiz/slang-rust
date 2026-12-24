@@ -1328,6 +1328,8 @@ In CI run 51537059915, the twelve tests of `gpu/ray_tracing/stale.rs` of `slang-
 
 The branch also recorded the defects RKB-22 to RKB-25 of `docs/design/slang-rhi.md`, a second input of RKB-14, and WKB-2 of Section 3.1.1 of that design, a defect of WARP that loses geometry after some updates of acceleration structures. None of them is reported upstream (`docs/upstream-reports.md`).
 
+On 2026-12-24, the review of the public API before the third release raised SOQ-20 to SOQ-26 of `docs/design/slango.md`, SLMQ-7 of `docs/design/slango-macros.md`, SLSQ-3 of `docs/design/slang-slint.md`, RHQ-26 of `docs/design/slang-rhi.md`, and CQ-16 of `docs/design/slang-compiler.md`, and extended SQ-9 of `docs/design/slang-compiler-sys.md`. They wait for the first release that is not an alpha, and Section 9.11 of `docs/design/tooling.md` lists them by crate.
+
 On 2026-11-17, the advisory database gained RUSTSEC-2026-0543, which reports `chrono` as unmaintained, with no upgrade available. In CI run 44090478850, on a branch that changed no dependency, `check-deny` failed with it in the job "Run every check on Linux", and `check-deny` failed the same way on `main`. The owner decided that day to ignore the advisory in `deny.toml`, and Section 8 of `docs/design/tooling.md` records the reason.
 
 What exists and works:

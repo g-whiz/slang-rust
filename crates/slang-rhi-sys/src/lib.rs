@@ -403,6 +403,36 @@
 //! it in its `bin` directory. Without it, the creation of a pipeline fails,
 //! and the debug callback receives the messages `failed to load downstream
 //! compiler 'dxc'` and `pass-through compiler not found`.
+//!
+//! # Changes from 0.2.0-alpha.1
+//!
+//! The bindings follow a newer slang-rhi than those of the published release
+//! `0.2.0-alpha.1`. Check code that uses the bindings for these changes:
+//!
+//! - Structs gained fields, so a struct expression that names every field no
+//!   longer compiles:
+//!   - [`BufferDesc`] and [`TextureDesc`] gained `heap` and `heapOffset`.
+//!   - [`DeviceDesc`] gained `optixDeviceHeaderRoot`.
+//!   - [`AccelerationStructureBuildInputTriangles`] gained `next`.
+//!   - The reports of an entry point and of a pipeline in a compilation
+//!     report gained `cacheKey`.
+//!
+//!   End the expression with `..Default::default()` where the struct has a
+//!   `Default`. [`TextureDesc`] has none, so set `heap` to a null pointer and
+//!   `heapOffset` to 0 there, which are the defaults of the header.
+//! - `BufferUsage::ShaderTable` moved from `1 << 10` to `1 << 12`, and
+//!   `BufferUsage::Shared` from `1 << 11` to `1 << 13`. The old bits mean
+//!   `MicromapBuildInput` and `MicromapStorage`, so code that holds one of
+//!   the old numbers asks for another usage and gets no error.
+//! - [`StructType`], [`Feature`], and [`WindowHandleType`] gained values
+//!   inside their lists, which moved the values after them. Use the constants
+//!   instead of numbers.
+//! - [`IDevice`] and [`ICommandEncoder`] gained methods inside their vtables.
+//!   A program that implements one of them, or that calls a slot by its
+//!   position, has to follow the new order.
+//!
+//! On Linux, the build no longer needs the development headers of Xlib, the C
+//! library of the X Window System.
 
 #![expect(
     unsafe_code,

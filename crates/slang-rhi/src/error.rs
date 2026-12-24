@@ -218,14 +218,18 @@ pub enum ErrorKind {
     /// slang-rhi reported an invalid argument. Correct the call.
     InvalidArgument,
     /// slang-rhi could not create a device, such as when no Vulkan loader or
-    /// driver is installed on Linux. Install the Vulkan loader and a driver,
-    /// such as lavapipe, the software driver of Mesa, or on Windows a driver
-    /// of Direct3D 12.
+    /// driver is installed on Linux. Install what the device type needs:
+    ///
+    /// - For Vulkan, the Vulkan loader and a driver, such as lavapipe, the
+    ///   software driver of Mesa.
+    /// - For Direct3D 12, a driver of Direct3D 12.
+    /// - For CUDA and the CPU, what the section
+    ///   [CUDA and CPU devices](crate#cuda-and-cpu-devices) lists. The program
+    ///   also has to enable the feature of the device type.
     NoDevice,
-    /// slang-rhi could not create a shader program, a compute pipeline, or a
-    /// render pipeline, such as when Slang cannot generate code for the
-    /// device. The
-    /// diagnostics say why, when Slang gave a reason.
+    /// slang-rhi could not create a shader program or a compute, render, or
+    /// ray tracing pipeline, such as when Slang cannot generate code for the
+    /// device. The diagnostics say why, when Slang gave a reason.
     Compile,
     /// slang-rhi ran out of memory.
     OutOfMemory,

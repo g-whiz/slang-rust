@@ -78,7 +78,10 @@ impl Device {
     /// also returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) for a
     /// directory of the OptiX headers that the options cannot give the
-    /// device, as `DeviceOptions::optix_include_dir` states.
+    /// device, as `DeviceOptions::optix_include_dir` states. With the feature
+    /// `neural`, it also returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when
+    /// `DeviceOptions::neural` is `true` for a device of Direct3D 12.
     ///
     /// # Platform support
     ///
@@ -172,6 +175,8 @@ pub struct DeviceOptions {
     /// in the home directory or, on Windows, those of the OptiX SDK under
     /// `%PROGRAMDATA%`. The Slang clone of a vendored build holds the headers
     /// in `external/optix-dev/include`.
+    ///
+    /// Available only with the `optix` feature.
     ///
     /// # Errors
     ///

@@ -225,7 +225,7 @@ fn cuda_has_no_ray_queries() {
         (
             ErrorKind::Unsupported,
             format!(
-                "cannot load a Slang module: the kernel `fill` uses the acceleration structure `scene`, which needs the feature RayQuery of slang-rhi, and the device on {} lacks it",
+                "cannot find a kernel: the kernel `fill` uses the acceleration structure `scene`, which needs the feature RayQuery of slang-rhi, and the device on {} lacks it",
                 device.adapter_name()
             )
         )

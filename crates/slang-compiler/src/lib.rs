@@ -221,6 +221,13 @@
 //!   [Finding the Slang library](#finding-the-slang-library) describes. A
 //!   statically linked Slang does not need it, and with the feature
 //!   `vendored` of this crate, its SPIR-V does not depend on it.
+//!
+//! # Changes from 0.2.0-alpha.1
+//!
+//! The crate is tested with Slang 2026.23.1, which a build with the feature
+//! `vendored` also links. In a build with that Slang, [`OptionName`] accepts
+//! the compiler options that Slang gained after the version that the
+//! published release `0.2.0-alpha.1` was tested with.
 
 #![expect(
     unsafe_code,

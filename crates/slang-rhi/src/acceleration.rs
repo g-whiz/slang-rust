@@ -797,6 +797,10 @@ impl AccelerationStructure {
 
     /// Returns the build flags that the structure was created with.
     ///
+    /// A build can have other flags, which [`Build::with_flags`] sets. The
+    /// flags of the last build, and not these, decide whether the structure
+    /// can be updated or compacted.
+    ///
     /// # Examples
     ///
     /// See the example of
@@ -1158,6 +1162,12 @@ impl<'a> Build<'a> {
     }
 
     /// Returns a copy with the flags `flags`.
+    ///
+    /// These flags, and not those with which the structure was created, decide
+    /// what can follow the build. A later update needs
+    /// [`BuildFlags::ALLOW_UPDATE`] in this build and has the same flags as
+    /// this build. A later compaction needs [`BuildFlags::ALLOW_COMPACTION`]
+    /// in this build.
     ///
     /// # Examples
     ///

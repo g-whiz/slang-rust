@@ -36,16 +36,19 @@
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
-//! [`CooperativeMatrix`], an [`Adam`], a [`Call`], a [`Draw`], and a
-//! [`FunctionCall`] hold GPU objects, so none of them is [`Send`] or
-//! [`Sync`], and each stays on the thread that created its [`Device`]. A
-//! program sends results to other threads as plain data. An [`Error`], an
-//! [`ErrorKind`], the options structs, and the enumerations are [`Send`] and
-//! [`Sync`], and a [`Device`], a [`Module`], a [`Kernel`], a
-//! [`RenderPipeline`], a [`Buffer`], a [`Texture`], a [`Sampler`], a
-//! [`Function`], a [`Tensor`], and a [`CooperativeMatrix`] are cheap to
-//! clone. With the feature `wgpu`, the crate loads every shader through
-//! wgpu's validated path. It contains no unsafe code.
+//! [`CooperativeMatrix`], a [`Blas`], a [`Tlas`], a [`RayTracingPipeline`], a
+//! [`RayTracingPipelineBuilder`], an [`Adam`], a [`Call`], a [`Draw`], a
+//! [`Trace`], and a [`FunctionCall`] hold GPU objects, so none of them is
+//! [`Send`] or [`Sync`], and each stays on the thread that created its
+//! [`Device`]. A program sends results to other threads as plain data. An
+//! [`Error`], an [`ErrorKind`], the options structs, and the enumerations are
+//! [`Send`] and [`Sync`].
+//!
+//! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
+//! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
+//! [`CooperativeMatrix`], a [`Blas`], a [`Tlas`], and a [`RayTracingPipeline`]
+//! are cheap to clone. With the feature `wgpu`, the crate loads every shader
+//! through wgpu's validated path. It contains no unsafe code.
 //!
 //! # Examples
 //!
@@ -897,7 +900,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   limits of its adapter on the size of a buffer, on the size of a storage
 //!   buffer, and on the number of storage buffers of one kernel, where it
 //!   had the default limits of wgpu. A program can therefore create buffers
-//!   that failed with [`ErrorKind::InvalidArgument`] before.
+//!   that failed with [`ErrorKind::InvalidArgument`] before. A device from
+//!   `wgpu::from_device_and_queue`, or from the function `device` of the crate
+//!   `slang-slint`, keeps the limits with which its wgpu device was created.
 //! - With the feature `rhi`, two errors of a dispatch have other texts: the
 //!   one for a dispatch that slang-rhi rejects and the one for a parameter
 //!   that slang-rhi does not find. Code that matches on the kind needs no

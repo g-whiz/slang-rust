@@ -584,6 +584,12 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// - A Slang file that cannot be read or compiled.
 /// - A parameter for which the macro has no Rust type, such as a structured
 ///   buffer of `float3` or a 64-bit scalar.
+/// - A kernel that uses a pointer, a `ByteAddressBuffer`, an
+///   `RWByteAddressBuffer`, or cooperative vectors. A program loads such a file
+///   with
+///   [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module)
+///   and sets a pointer with
+///   [`Call::address`](../slango/struct.Call.html#method.address).
 /// - A global buffer of the shader record, marked `[[vk::shader_record]]`, in
 ///   a file with a kernel or a ray generation entry point.
 /// - In a file with a ray generation entry point, a global push-constant

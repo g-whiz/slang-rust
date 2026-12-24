@@ -155,7 +155,7 @@ pub enum ErrorKind {
     /// With the feature `rhi`, this kind also reports a failure to generate
     /// the code of the device's graphics API, such as DXIL without
     /// `dxcompiler.dll` on Windows, and a failure of slang-rhi to create a
-    /// render pipeline.
+    /// render pipeline or a ray tracing pipeline.
     Compile,
     /// The backend found no adapter, a GPU or a software implementation of
     /// one, that matches the options. Install a GPU driver or a software
@@ -206,48 +206,63 @@ pub enum ErrorKind {
     InvalidArgument,
     /// wgpu, or slang-rhi with the feature `rhi`, reported an error, such as
     /// a validation error or a lack of memory, while this crate created a
-    /// kernel, a render pipeline, a buffer, a texture, or a sampler, read a
-    /// buffer or a texture, or submitted a dispatch or a draw. The source
-    /// error is the error of that library. Some validation errors come from
-    /// arguments that no check of this crate rejects, such as one texture
-    /// that a draw both samples and draws into. Report any other validation
-    /// error as a defect of this crate.
+    /// kernel, a render or ray tracing pipeline, an acceleration structure, a
+    /// buffer, a texture, or a sampler, read a buffer or a texture, or
+    /// submitted a dispatch, a draw, or a trace of rays. The source error is
+    /// the error of that library.
+    ///
+    /// Some validation errors come from input that no check of this crate
+    /// rejects. Report any other validation error as a defect of this crate.
+    /// These are examples of such input:
+    ///
+    /// - One texture that a draw both samples and draws into.
+    /// - With the feature `wgpu`, a kernel with more storage buffers than the
+    ///   wgpu device allows, or a bound buffer that is larger than the device
+    ///   allows for a storage buffer.
     Backend,
-    /// The backend or the device does not support what the call asked.
+    /// The backend or the device does not support what the call asked. Use
+    /// another adapter, device type, or backend, or avoid what the call asked
+    /// for.
     ///
-    /// With the feature `rhi`, slang-rhi or the device reported it, such as
-    /// for a load of a module on a Direct3D 12 device below shader model
-    /// 6.0, for which slang-rhi creates no Slang session, and the source
-    /// error is the error of slang-rhi. Use another adapter, or avoid what
-    /// the call asked for.
+    /// In most cases, this crate refuses the call itself, and the error has no
+    /// source error. These are the causes:
     ///
-    /// Ray tracing also returns this kind. With the feature `wgpu`, every
-    /// build of an acceleration structure returns it, and
-    /// [`Module::kernel`](crate::Module::kernel) returns it for a kernel that
-    /// uses an acceleration structure, because ray tracing needs the feature
-    /// `rhi`. With the feature `rhi`, such a call returns it on a device that
-    /// lacks the part of ray tracing that the call needs, which
-    /// [`Device::ray_tracing_support`](crate::Device::ray_tracing_support)
-    /// reports beforehand. On a device of the type `DeviceType::Cuda`,
-    /// [`Tlas::update`](crate::Tlas::update) returns it when an instance names
-    /// another [`Blas`](crate::Blas) than before.
+    /// - Ray tracing, always with the feature `wgpu`, and with the feature `rhi`
+    ///   on a device that lacks the part of ray tracing that the call needs.
+    ///   [`Device::ray_tracing_support`](crate::Device::ray_tracing_support)
+    ///   reports what a device offers. This covers the build of an acceleration
+    ///   structure, the creation of a ray tracing pipeline, and
+    ///   [`Module::kernel`](crate::Module::kernel) for a kernel that uses an
+    ///   acceleration structure.
+    /// - On a CUDA device, [`Tlas::update`](crate::Tlas::update) with an instance
+    ///   that names another [`Blas`](crate::Blas) than before.
+    /// - A function that uses an acceleration structure, for which
+    ///   [`FunctionCall::run`](crate::FunctionCall::run) returns this kind on
+    ///   every device.
+    /// - Pointers. With the feature `wgpu`, `Module::kernel` refuses a kernel
+    ///   that uses a pointer. On Direct3D 12 with the feature `rhi`, it refuses
+    ///   a kernel that declares a pointer or whose module has a global pointer,
+    ///   and `FunctionCall::run` refuses every function of a module with a
+    ///   global pointer.
+    /// - Cooperative vectors, always with the feature `wgpu`, and with the
+    ///   feature `rhi` on a device that lacks the part of them that the call
+    ///   needs.
+    ///   [`Device::cooperative_vector_support`](crate::Device::cooperative_vector_support)
+    ///   reports what a device offers. This covers
+    ///   [`CooperativeMatrix::zeroed`](crate::CooperativeMatrix::zeroed), and
+    ///   `Module::kernel` and `FunctionCall::run` in the cases that the
+    ///   documentation of `Module::kernel` lists.
+    /// - Render pipelines on a CUDA or CPU device, and textures and samplers on
+    ///   a CPU device.
+    /// - The option `DeviceOptions::neural` for a device of Direct3D 12.
+    /// - With the feature `wgpu`, [`Module::function`](crate::Module::function)
+    ///   for a module that the macro `shader!` of the crate `slango-macros`
+    ///   compiled, which holds no Slang source.
     ///
-    /// With the feature `wgpu`,
-    /// [`Module::function`](crate::Module::function) returns this kind for a
-    /// module that the macro `shader!` of the crate `slango-macros` compiled,
-    /// which holds no Slang source. With either feature,
-    /// [`FunctionCall::run`](crate::FunctionCall::run) returns it for a
-    /// function that uses an acceleration structure.
-    ///
-    /// Cooperative vectors return this kind with the feature `wgpu` and on a
-    /// device that lacks the part of them that the call needs, which
-    /// [`Device::cooperative_vector_support`](crate::Device::cooperative_vector_support)
-    /// reports:
-    /// [`CooperativeMatrix::zeroed`](crate::CooperativeMatrix::zeroed) returns
-    /// it, and so does [`Module::kernel`](crate::Module::kernel) for a kernel
-    /// that uses them. `Module::kernel` also returns it for a kernel that
-    /// multiplies a matrix and a cooperative vector of types that the device
-    /// does not list.
+    /// With the feature `rhi`, slang-rhi can also report that it does not
+    /// support a call, such as the load of a module on a Direct3D 12 device
+    /// below shader model 6.0, for which slang-rhi creates no Slang session.
+    /// The source error is then the error of slang-rhi.
     Unsupported,
 }
 

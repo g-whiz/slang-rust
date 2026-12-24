@@ -601,7 +601,9 @@ impl<'a> FunctionCall<'a> {
     ///   instead, because a call cannot bind a cooperative matrix. A CUDA or
     ///   CPU device refuses every function of a module with a global
     ///   `ByteAddressBuffer` or `RWByteAddressBuffer`, also one that does not
-    ///   use it.
+    ///   use it. A Direct3D 12 device refuses in the same way every function of
+    ///   a module with a global pointer, because Slang compiles no pointers for
+    ///   Direct3D 12.
     /// - [`ErrorKind::Backend`] when the backend reports another error.
     ///
     /// [`Error`]: crate::Error
@@ -736,7 +738,8 @@ impl<'a> FunctionCall<'a> {
     ///   cotangent does not fit the return type and the shape of the call,
     ///   when the gradient of an `inout` parameter repeats its elements or is
     ///   stretched, or when [`FunctionCall::result`] gave a tensor. Each
-    ///   gradient and the cotangent count as storage buffers.
+    ///   gradient and the cotangent count as storage buffers. The tensor of an
+    ///   `out` parameter does not, but its gradient does.
     /// - [`ErrorKind::Compile`] when Slang cannot generate the derivative,
     ///   such as for a function that defines only a forward derivative.
     ///

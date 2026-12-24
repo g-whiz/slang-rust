@@ -44,6 +44,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 ///   `RaytracingAccelerationStructure`.
 /// - [`Call::address`] gives the address of a [`Buffer`] to a pointer, such
 ///   as `uniform float* values;`.
+/// - [`Call::cooperative_matrix`] binds a [`CooperativeMatrix`] to a
+///   `ByteAddressBuffer` or `RWByteAddressBuffer`.
 ///
 /// Every setter always succeeds, and a later setter for the same path
 /// replaces the earlier one. [`Call::dispatch`] or [`Call::dispatch_groups`]
@@ -52,7 +54,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 /// so it can run the kernel again with the same arguments.
 ///
 /// A call borrows its kernel, the paths, the buffers, the tensors, the
-/// textures, the samplers, and the acceleration structures.
+/// textures, the samplers, the acceleration structures, and the cooperative
+/// matrices.
 ///
 /// A call is neither [`Send`] nor [`Sync`], because the kernel that it
 /// borrows stays on the thread that created its [`Device`]. The crate keeps
@@ -357,9 +360,14 @@ impl<'a> Call<'a> {
     /// the parameter. When the elements of the parameter are scalars or
     /// vectors, it also checks that the elements of the buffer have their
     /// scalar type and number of components, such as `f32` for `float` or
-    /// `[u32; 4]` for `uint4`. A buffer of any element type of the right size
-    /// binds to a parameter whose elements are structures, matrices, or
-    /// arrays.
+    /// `[u32; 4]` for `uint4`. A buffer of any of these built-in element types
+    /// of the right size binds to a parameter whose elements are structures,
+    /// matrices, or arrays.
+    ///
+    /// A buffer of a struct that the macro `shader!` of the crate
+    /// `slango-macros` generated binds only to a parameter whose elements are
+    /// structures. The dispatch also checks that the struct and the structure
+    /// have the same fields, each with the same path, offset, and type.
     ///
     /// # Examples
     ///

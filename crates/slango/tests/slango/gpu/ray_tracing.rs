@@ -539,10 +539,7 @@ fn an_update_and_a_compaction_need_the_options_and_an_update_needs_the_shape_of_
     );
     let tlas = query.alone(&fixed);
     assert_eq!(
-        refused(
-            tlas.update(&[Instance::new(&fixed)]),
-            ErrorKind::InvalidArgument
-        ),
+        refused(tlas.update(&[]), ErrorKind::InvalidArgument),
         "cannot update an acceleration structure: the top-level acceleration structure was built without `allow_update`"
     );
     assert_eq!(
@@ -713,7 +710,7 @@ fn the_backend_wgpu_refuses_a_kernel_that_uses_an_acceleration_structure_and_kee
     let module = load(&device, TWO_KERNELS);
     assert_eq!(
         refused(module.kernel("query"), ErrorKind::Unsupported),
-        "cannot load a Slang module: the kernel `query` uses the acceleration structure `scene`, and ray tracing needs the feature `rhi` of slango"
+        "cannot find a kernel: the kernel `query` uses the acceleration structure `scene`, and ray tracing needs the feature `rhi` of slango"
     );
     let values = slango::Buffer::<f32>::zeroed(&device, 1).expect("the values");
     module

@@ -132,7 +132,7 @@ impl Aabb {
 /// # Examples
 ///
 /// See the example of [`Device::build_tlas`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlasGeometry<'a> {
     data: GeometryData<'a>,
     indices: Option<&'a [u32]>,
@@ -140,7 +140,7 @@ pub struct BlasGeometry<'a> {
 }
 
 /// The primitives of a [`BlasGeometry`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum GeometryData<'a> {
     Triangles(&'a [[f32; 3]]),
     Aabbs(&'a [Aabb]),
@@ -362,7 +362,7 @@ bitflags::bitflags! {
     /// # Examples
     ///
     /// See the example of [`Device::build_tlas`].
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct InstanceFlags: u32 {
         /// The triangles of the instance are not culled by their facing.
         const TRIANGLE_FACING_CULL_DISABLE = 1;
@@ -721,8 +721,12 @@ impl fmt::Debug for Blas {
 }
 
 /// A top-level acceleration structure of a [`Device`], which holds
-/// instances of bottom-level structures and which the ray queries of a
-/// kernel trace, through [`Call::tlas`](crate::Call::tlas).
+/// instances of bottom-level structures.
+///
+/// The ray queries of a kernel trace it, through
+/// [`Call::tlas`](crate::Call::tlas), and so do the rays of a
+/// [`RayTracingPipeline`](crate::RayTracingPipeline), through
+/// [`Trace::tlas`](crate::Trace::tlas).
 ///
 /// Build one with [`Device::build_tlas`]. The structure keeps a clone of
 /// every [`Blas`] that its instances name, so a bottom-level structure lives
@@ -823,13 +827,13 @@ impl Tlas {
     /// when an instance names another [`Blas`] than before. Returns the errors
     /// of [`Device::build_tlas`] for the device and the backend.
     pub fn update(&self, instances: &[Instance<'_>]) -> Result<()> {
-        let checked = check_instances(&self.device, instances, UPDATE)?;
         if !self.options.allow_update {
             return Err(invalid(
                 UPDATE,
                 "the top-level acceleration structure was built without `allow_update`".to_owned(),
             ));
         }
+        let checked = check_instances(&self.device, instances, UPDATE)?;
         if instances.len() != self.count {
             return Err(invalid(
                 UPDATE,

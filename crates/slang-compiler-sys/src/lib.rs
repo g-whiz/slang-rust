@@ -489,6 +489,18 @@
 //! interface with that UUID, and an implementation that breaks this promise
 //! is undefined behaviour. This crate implements it for every interface of
 //! the bindings.
+//!
+//! # Changes from 0.2.0-alpha.1
+//!
+//! The crate is tested with Slang 2026.23.1, which a build with the feature
+//! `vendored` also links. That Slang changes two things for a program that
+//! uses the bindings:
+//!
+//! - `CompilerOptionName::CountOf` is 166, where it was 160 in the Slang of
+//!   the published release `0.2.0-alpha.1`, because Slang gained options.
+//! - An implementation of `ISlangFileSystemExt::calcCombinedPath` must return
+//!   the path in its simplified form, with `.` and `x/..` segments collapsed
+//!   and `/` as the separator. The form of an empty path is `.`.
 
 #![expect(
     unsafe_code,

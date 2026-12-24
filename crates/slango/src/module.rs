@@ -14,7 +14,7 @@ use crate::ray_tracing::RayTracingPipelineBuilder;
 use crate::render::{RenderPipeline, RenderPipelineOptions};
 
 const READ: &str = "read a Slang file";
-const LOAD: &str = "load a Slang module";
+const FIND: &str = "find a kernel";
 
 /// One loaded Slang module, with a [`Kernel`] for each of its compute entry
 /// points, its vertex and fragment entry points, and, with the feature
@@ -157,11 +157,10 @@ impl Module {
             return Ok(kernel);
         }
         if let Some(rejected) = self.rejected.iter().find(|kernel| kernel.name == name) {
-            return Err(Error::new(rejected.rejection.kind, LOAD)
-                .with_detail(rejected.rejection.detail.clone()));
+            return Err(rejected.rejection.error(FIND));
         }
         Err(
-            Error::new(ErrorKind::InvalidArgument, "find a kernel").with_detail(format!(
+            Error::new(ErrorKind::InvalidArgument, FIND).with_detail(format!(
                 "the module has no compute entry point named `{name}`"
             )),
         )

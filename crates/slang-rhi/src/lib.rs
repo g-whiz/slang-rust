@@ -453,6 +453,20 @@
 //!
 //! The features build on both targets. The CPU device is tested on both, and
 //! the CUDA device, with OptiX, only on `x86_64` Linux on an NVIDIA GPU.
+//!
+//! # Changes from 0.2.0-alpha.1
+//!
+//! The crate gained ray tracing, the CUDA and CPU devices behind the features
+//! `cuda`, `optix`, and `cpu`, uploads into an existing buffer, addresses of
+//! buffers for the pointers of a shader, and cooperative vectors.
+//!
+//! One call refuses what the published release `0.2.0-alpha.1` accepted:
+//! [`ShaderObject::set_data`] now fails with
+//! [`ErrorKind::InvalidArgument`] when its bytes cover a pointer. Set the
+//! pointer with [`ShaderObject::set_buffer_address`] instead.
+//!
+//! On Linux, the build no longer needs the development headers of Xlib, the C
+//! library of the X Window System.
 
 #![expect(
     unsafe_code,

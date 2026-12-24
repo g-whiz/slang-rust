@@ -155,11 +155,12 @@
 //!   every path in the tree grows with it and Windows limits a path to 260
 //!   characters. The build checks the full commit of the tree, not the name. A
 //!   change of the list or of the commit of `external/optix-dev` makes a new
-//!   clone next to the old one, and a clone entry of an earlier version of this crate, such as
-//!   `src/<full commit hash>`, stays unused. Every build in the target directory reads the same tree, so
-//!   a dependent treats it as read-only. A build that writes into its source
-//!   tree, as the build of Slang does, runs on a copy of the tree, and any
-//!   other build runs outside the tree.
+//!   clone next to the old one, and a clone entry of an earlier version of
+//!   this crate, such as `src/<full commit hash>`, stays unused. Every build
+//!   in the target directory reads the same tree, so a dependent treats it as
+//!   read-only. A build that writes into its source tree, as the build of
+//!   Slang does, runs on a copy of the tree, and any other build runs outside
+//!   the tree.
 //! - The tree holds the recorded commit with exactly these submodules checked
 //!   out: `external/cmark`, `external/fast_float`, `external/lua`,
 //!   `external/lz4`, `external/miniz`, `external/spirv-headers`,

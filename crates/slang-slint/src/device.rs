@@ -7,7 +7,7 @@ use crate::error::{Error, ErrorKind, Result};
 const MAX_IMMEDIATE_SIZE: u32 = 128;
 
 /// Returns the configuration with which Slint creates a wgpu device that
-/// `slango` can use fully.
+/// suits `slango`, within the default limits of wgpu.
 ///
 /// Pass it to Slint's backend selector with `require_wgpu_30` before the
 /// program creates its first window. A device that Slint creates with its own
@@ -24,6 +24,30 @@ const MAX_IMMEDIATE_SIZE: u32 = 128;
 /// that offers no immediates or fewer than 128 bytes of them, Slint cannot
 /// create the device, and the program passes a configuration of its own
 /// instead.
+///
+/// **The device has the default limits of wgpu, even when the adapter allows
+/// more.** They allow 8 storage buffers, the buffers that a shader reads or
+/// writes as an array, for each shader stage, 128 MiB for each of them, and
+/// 256 MiB for any buffer. A device of [`slango::Device::new`] takes these
+/// three limits from its adapter instead, so some work that runs there fails
+/// on the device of this configuration:
+///
+/// - The creation of a [`slango::Buffer`] or [`slango::Tensor`] of more than
+///   256 MiB fails with [`slango::ErrorKind::InvalidArgument`].
+/// - A kernel with more than 8 storage buffers does not load, and a dispatch
+///   that binds one of more than 128 MiB fails, both with
+///   [`slango::ErrorKind::Backend`].
+/// - A call of a function that needs more or larger storage buffers fails with
+///   [`slango::ErrorKind::InvalidArgument`]. The tensor of each parameter, the
+///   tensor of the return value, and each bound buffer are one storage buffer
+///   each. In [`slango::FunctionCall::backward`], the cotangent replaces the
+///   tensor of the return value, and each gradient counts as well. The tensor
+///   of an `out` parameter does not count there, but its gradient does.
+///
+/// A program that needs higher limits passes Slint a [`WGPUConfiguration`] of
+/// its own with the same feature and size of immediate data and with these
+/// limits raised. Slint cannot create that device on an adapter that does not
+/// offer the limits.
 ///
 /// # Examples
 ///
