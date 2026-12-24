@@ -403,7 +403,9 @@
 //!   80 bytes, in place of the record of 64 bytes of Vulkan and Direct3D 12.
 //!   A bottom-level structure on CUDA gets its handle only when its build has
 //!   run on the device, so the call first waits on the host until the queue
-//!   of the device has run every command buffer that it received.
+//!   of the device has run every command buffer that it received. A later
+//!   build of the structure, or a copy into it, may change the handle, so
+//!   create the [`InstanceBuffer`] again after it.
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the
 //!   payload size of its [`RayTracingPipelineDesc`], with the kind
 //!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload

@@ -263,9 +263,16 @@ impl Queue {
     /// therefore refuses all the command buffers, and submits none, when a
     /// command buffer that was submitted since then, or an earlier one of
     /// `command_buffers`, builds, updates, or copies into that source. Record
-    /// the update or the copy again in that case. A pass may trace a
-    /// top-level structure that was changed after its binding was recorded,
-    /// and it then traces the changed structure.
+    /// the update or the copy again in that case.
+    ///
+    /// A pass may trace a top-level structure that was changed after its
+    /// binding was recorded, and it then traces the changed structure. The
+    /// call refuses all the command buffers when the structure is stale at
+    /// the place of the pass among them, which means that a bottom-level
+    /// structure that it names has changed since the build or the update that
+    /// read it. Submit an update or a build of the top-level structure between
+    /// the change and the pass, in the same call or in an earlier one. A
+    /// change after the pass does not matter.
     ///
     /// # Examples
     ///
@@ -292,9 +299,11 @@ impl Queue {
     /// - A command buffer belongs to another device.
     /// - The source of an update or a copy of an acceleration structure was
     ///   built, updated, or copied into after the command was recorded.
-    /// - A bound top-level structure was changed after its binding was
-    ///   recorded, and names a bottom-level structure that the command
-    ///   buffer writes before the binding.
+    /// - A bound top-level structure names a bottom-level structure that was
+    ///   built, updated, or copied into after the build or the update that
+    ///   gave the top-level structure its contents.
+    /// - On CUDA, a build reads an instance buffer that is older than a build
+    ///   of a structure that it names, or than a copy into one.
     ///
     /// Returns the error that slang-rhi reports for the submission.
     pub fn submit(&self, command_buffers: impl IntoIterator<Item = CommandBuffer>) -> Result<()> {

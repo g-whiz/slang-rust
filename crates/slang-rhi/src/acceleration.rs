@@ -276,11 +276,68 @@ struct Built {
 struct StructureState {
     built: Option<Built>,
     generation: u64,
+    /// The number of builds and copies after which OptiX may have given the
+    /// structure another handle, which are all but the updates in place.
+    handle: u64,
     compacted_size: Option<u64>,
-    bottom_levels: Vec<Owned<IAccelerationStructure>>,
+    bottom_levels: Vec<BottomLevel>,
 }
 
 type SharedState = Rc<RefCell<StructureState>>;
+
+/// A bottom-level structure that the contents of a top-level structure name,
+/// with its count of builds and copies when the build or the update that
+/// wrote these contents ran.
+///
+/// The top-level structure is stale once the bottom-level structure has
+/// another count, because its contents hold bounds that the build computed
+/// from the earlier contents of the bottom-level structure.
+#[derive(Clone, Debug)]
+struct BottomLevel {
+    structure: Retained,
+    generation: u64,
+}
+
+/// A bottom-level structure that an instance names.
+///
+/// An instance record of OptiX holds the handle of the structure, which every
+/// build and every copy returns anew, so `handle` holds the count of handles
+/// of the structure when the record was written. A record of Vulkan and
+/// Direct3D 12 holds the address of the structure, which never changes, and
+/// has no count.
+#[derive(Clone, Debug)]
+struct Named {
+    structure: Retained,
+    handle: Option<u64>,
+}
+
+/// The bottom-level structures that a build or a copy gives its destination.
+#[derive(Clone, Debug)]
+enum BottomLevels {
+    /// Those that the instances of a build name, whose contents the build
+    /// reads when it runs.
+    Read(Vec<Named>),
+    /// Those of the source of a copy, whose contents a build read earlier.
+    Copied(Vec<BottomLevel>),
+}
+
+impl BottomLevels {
+    /// Returns the structures with the count of builds and copies that the
+    /// destination records for each, where `generation` returns the count of
+    /// a structure when the command runs.
+    fn resolve(self, generation: impl Fn(&SharedState) -> u64) -> Vec<BottomLevel> {
+        match self {
+            Self::Read(structures) => structures
+                .into_iter()
+                .map(|Named { structure, .. }| BottomLevel {
+                    generation: generation(&structure.state),
+                    structure,
+                })
+                .collect(),
+            Self::Copied(bottom_levels) => bottom_levels,
+        }
+    }
+}
 
 /// The structure whose last build a query of a compacted size measures, with
 /// the count of builds and copies of the structure at that build.
@@ -318,13 +375,25 @@ impl SourceRead {
 struct StateUpdate {
     state: SharedState,
     built: Built,
-    bottom_levels: Vec<Owned<IAccelerationStructure>>,
+    bottom_levels: BottomLevels,
     query: Option<SharedTarget>,
     source: Option<SourceRead>,
 }
 
 impl StateUpdate {
+    /// Returns how many handles the command may give its structure: none for
+    /// an update in place, which refits the structure that the handle names,
+    /// and one for every other command.
+    fn new_handles(&self) -> u64 {
+        let in_place = self
+            .source
+            .as_ref()
+            .is_some_and(|source| Rc::ptr_eq(&source.state, &self.state));
+        u64::from(!in_place)
+    }
+
     fn apply(self) {
+        let new_handles = self.new_handles();
         let Self {
             state,
             built,
@@ -332,9 +401,11 @@ impl StateUpdate {
             query,
             source: _,
         } = self;
+        let bottom_levels = bottom_levels.resolve(|state| state.borrow().generation);
         let (generation, replaced) = {
             let mut current = state.borrow_mut();
             current.generation = current.generation.wrapping_add(1);
+            current.handle = current.handle.wrapping_add(new_handles);
             current.built = Some(built);
             current.compacted_size = None;
             let replaced = mem::replace(&mut current.bottom_levels, bottom_levels);
@@ -350,13 +421,16 @@ impl StateUpdate {
     }
 }
 
-/// An acceleration structure and its state, which a command encoder keeps
-/// after a shader object of one of its compute passes binds it, so that the
-/// structure and the bottom-level structures that it names stay alive until
-/// the queue has received the command buffer.
-#[derive(Debug)]
+/// An acceleration structure and its state, which keep the structure and the
+/// bottom-level structures that it names alive.
+///
+/// A command encoder keeps one for each structure that a shader object of one
+/// of its passes binds, until the queue has received the command buffer. An
+/// instance buffer and the state of a top-level structure keep one for each
+/// bottom-level structure that they name.
+#[derive(Clone, Debug)]
 pub(crate) struct Retained {
-    _structure: Owned<IAccelerationStructure>,
+    structure: Owned<IAccelerationStructure>,
     state: SharedState,
 }
 
@@ -389,7 +463,7 @@ impl StateProbe {
                     shape: Shape::Instances(1),
                     flags: BuildFlags::empty(),
                 },
-                bottom_levels: Vec::new(),
+                bottom_levels: BottomLevels::Read(Vec::new()),
                 query: None,
                 source,
             },
@@ -410,7 +484,7 @@ impl Retained {
     /// Keeps `structure` with a state of its own that names nothing.
     pub(crate) fn of(structure: Owned<IAccelerationStructure>) -> Self {
         Self {
-            _structure: structure,
+            structure,
             state: SharedState::default(),
         }
     }
@@ -468,6 +542,81 @@ impl Recording {
     }
 }
 
+/// The changes that the earlier commands of a submission make to one
+/// structure: their count, and the bottom-level structures that the last of
+/// them gives it.
+#[derive(Debug, Default)]
+struct Pending {
+    count: u64,
+    handles: u64,
+    bottom_levels: Vec<BottomLevel>,
+}
+
+/// The changes that the earlier commands of a submission make, by the state
+/// of the structure that they change.
+#[derive(Debug, Default)]
+struct Changes(HashMap<*const RefCell<StructureState>, Pending>);
+
+impl Changes {
+    /// Returns the count of builds and copies of the structure of `state`
+    /// after the earlier commands.
+    fn generation(&self, state: &SharedState) -> u64 {
+        let pending = self
+            .0
+            .get(&Rc::as_ptr(state))
+            .map_or(0, |pending| pending.count);
+        state.borrow().generation.wrapping_add(pending)
+    }
+
+    /// Returns the count of handles of the structure of `state` after the
+    /// earlier commands.
+    fn handle(&self, state: &SharedState) -> u64 {
+        let pending = self
+            .0
+            .get(&Rc::as_ptr(state))
+            .map_or(0, |pending| pending.handles);
+        state.borrow().handle.wrapping_add(pending)
+    }
+
+    /// Returns whether an instance that `update` reads holds a handle that
+    /// its structure may no longer have.
+    fn reads_old_handle(&self, update: &StateUpdate) -> bool {
+        let BottomLevels::Read(named) = &update.bottom_levels else {
+            return false;
+        };
+        named.iter().any(|named| {
+            named
+                .handle
+                .is_some_and(|handle| self.handle(&named.structure.state) != handle)
+        })
+    }
+
+    /// Returns whether the structure of `state` names a bottom-level
+    /// structure that a command changed after the build that read it.
+    fn is_stale(&self, state: &SharedState) -> bool {
+        let committed = state.borrow();
+        let bottom_levels = self
+            .0
+            .get(&Rc::as_ptr(state))
+            .map_or(&committed.bottom_levels, |pending| &pending.bottom_levels);
+        bottom_levels.iter().any(|bottom_level| {
+            self.generation(&bottom_level.structure.state) != bottom_level.generation
+        })
+    }
+
+    /// Adds the change that `update` makes.
+    fn add(&mut self, update: &StateUpdate) {
+        let bottom_levels = update
+            .bottom_levels
+            .clone()
+            .resolve(|state| self.generation(state));
+        let pending = self.0.entry(Rc::as_ptr(&update.state)).or_default();
+        pending.count = pending.count.wrapping_add(1);
+        pending.handles = pending.handles.wrapping_add(update.new_handles());
+        pending.bottom_levels = bottom_levels;
+    }
+}
+
 /// Checks that what each command of `recordings`, the recordings of the
 /// command buffers of one submission in their order, read of an acceleration
 /// structure still holds when the queue runs the command.
@@ -477,50 +626,44 @@ impl Recording {
 /// have the contents that it had at the recording, because the size and the
 /// shape that the command was checked for, and the bottom-level structures
 /// that its destination keeps, are those of these contents. A bound
-/// structure may have other contents, but they must name no bottom-level
-/// structure that the command buffer writes before the binding.
+/// structure may have other contents, but each bottom-level structure that
+/// they name must have the contents that the build of the bound structure
+/// read.
 ///
-/// The changes that earlier commands of the submission make count as made.
+/// The changes that earlier commands of the submission make count as made,
+/// and those of later commands do not.
 pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
     let operation = Operation::Submit;
-    let mut changes: HashMap<*const RefCell<StructureState>, (u64, &StateUpdate)> = HashMap::new();
+    let mut changes = Changes::default();
     for recording in recordings {
-        for (written, bound) in &recording.retained {
-            let state = bound.state.borrow();
-            let bottom_levels = changes
-                .get(&Rc::as_ptr(&bound.state))
-                .map_or(&state.bottom_levels, |(_, update)| &update.bottom_levels);
-            if recording.written.iter().take(*written).any(|written| {
-                bottom_levels
-                    .iter()
-                    .any(|bottom_level| bottom_level.as_non_null() == *written)
-            }) {
-                return Err(Error::invalid(
-                    operation,
-                    "a bound acceleration structure was changed after its binding was recorded, and names a bottom-level structure that the same command buffer writes",
-                ));
-            }
-        }
-        for update in &recording.updates {
-            if let Some(source) = &update.source {
-                let pending = changes
-                    .get(&Rc::as_ptr(&source.state))
-                    .map_or(0, |(count, _)| *count);
-                let current = source.state.borrow().generation.wrapping_add(pending);
-                if current != source.generation {
+        let mut bound = recording.retained.iter().peekable();
+        for position in 0..=recording.updates.len() {
+            while let Some((_, bound)) = bound.next_if(|(written, _)| *written == position) {
+                if changes.is_stale(&bound.state) {
                     return Err(Error::invalid(
                         operation,
-                        "the source of an update or a copy of an acceleration structure was built, updated, or copied into after the command was recorded, so record the command again",
+                        "a bound top-level acceleration structure is stale, because a bottom-level structure that it names was built, updated, or copied into after the build or the update that read it, so update or rebuild the top-level structure before the trace",
                     ));
                 }
             }
-            changes
-                .entry(Rc::as_ptr(&update.state))
-                .and_modify(|(count, last)| {
-                    *count = count.wrapping_add(1);
-                    *last = update;
-                })
-                .or_insert((1, update));
+            let Some(update) = recording.updates.get(position) else {
+                break;
+            };
+            if let Some(source) = &update.source
+                && changes.generation(&source.state) != source.generation
+            {
+                return Err(Error::invalid(
+                    operation,
+                    "the source of an update or a copy of an acceleration structure was built, updated, or copied into after the command was recorded, so record the command again",
+                ));
+            }
+            if changes.reads_old_handle(update) {
+                return Err(Error::invalid(
+                    operation,
+                    "an instance buffer holds the handle that a bottom-level structure had before a later build of it or copy into it, so create the instance buffer again and record the build of the top-level structure again",
+                ));
+            }
+            changes.add(update);
         }
     }
     Ok(())
@@ -555,6 +698,13 @@ struct StructureFacts {
 /// may drop the [`InstanceBuffer`] of a build and every handle of its
 /// bottom-level structures, and still trace rays against the top-level
 /// structure.
+///
+/// A top-level structure also holds the bounds that these bottom-level
+/// structures had when its last build or update ran. It is stale once one of
+/// them is built, updated, or copied into after that, and so is a copy of
+/// it. [`Queue::submit`](crate::Queue::submit) refuses a command buffer that
+/// traces a stale structure, so update or build the top-level structure after
+/// each change of a structure that it names.
 ///
 /// An update and a copy are recorded for the contents that their source has
 /// then, so [`Queue::submit`](crate::Queue::submit) refuses a command buffer
@@ -637,7 +787,7 @@ impl AccelerationStructure {
 
     pub(crate) fn retained(&self) -> Retained {
         Retained {
-            _structure: self.raw.clone(),
+            structure: self.raw.clone(),
             state: Rc::clone(&self.state),
         }
     }
@@ -661,7 +811,11 @@ impl AccelerationStructure {
             size: self.size,
             built: state.built.clone(),
             compacted_size: state.compacted_size,
-            bottom_levels: state.bottom_levels.iter().map(Owned::as_non_null).collect(),
+            bottom_levels: state
+                .bottom_levels
+                .iter()
+                .map(|bottom_level| bottom_level.structure.structure.as_non_null())
+                .collect(),
         }
     }
 
@@ -1219,6 +1373,15 @@ enum RecordLayout {
 }
 
 impl RecordLayout {
+    /// Returns `structure` as an instance record of the layout names it now.
+    fn named(self, structure: Retained) -> Named {
+        let handle = match self {
+            Self::Standard => None,
+            Self::Optix => Some(structure.state.borrow().handle),
+        };
+        Named { structure, handle }
+    }
+
     fn of(device_type: DeviceType) -> Self {
         if device_type == DeviceType::Cuda {
             Self::Optix
@@ -1314,6 +1477,14 @@ fn check_handle(handle: u64, operation: Operation) -> Result<u64> {
 /// lives, and a build of a top-level structure takes those clones, so they
 /// stay alive while the top-level structure names them.
 ///
+/// On Vulkan and Direct3D 12, a record names its structure by an address that
+/// stays the same, so an instance buffer may serve builds after a change of
+/// that structure. On CUDA, a record holds the handle of OptiX, which a build
+/// of the structure or a copy into it may change, and an update in place does
+/// not. [`Queue::submit`](crate::Queue::submit) therefore refuses a build on
+/// CUDA from an instance buffer that is older than such a build or copy, so
+/// create the instance buffer again after it.
+///
 /// [`Clone`] returns another handle to the same buffer.
 ///
 /// An instance buffer is neither [`Send`] nor [`Sync`], because slang-rhi
@@ -1344,10 +1515,27 @@ pub struct InstanceBuffer {
     buffer: Buffer,
     count: u32,
     layout: RecordLayout,
-    structures: Vec<Owned<IAccelerationStructure>>,
+    /// Each structure that an instance names, once, with the index of the
+    /// first instance that names it, in the order of these indexes.
+    structures: Vec<(u32, Named)>,
+}
+
+/// Returns those of `structures` that the first `count` instances name, where
+/// each comes with the index of the first instance that names it, in the order
+/// of these indexes.
+fn named_by(structures: &[(u32, Named)], count: u32) -> impl Iterator<Item = &Named> {
+    structures
+        .iter()
+        .take_while(move |(first, _)| *first < count)
+        .map(|(_, named)| named)
 }
 
 impl InstanceBuffer {
+    /// Returns the structures that the first `count` instances name.
+    fn structures_of(&self, count: u32) -> impl Iterator<Item = &Named> {
+        named_by(&self.structures, count)
+    }
+
     /// Returns the number of instances of the buffer.
     ///
     /// # Examples
@@ -1586,7 +1774,10 @@ impl InputFacts {
                 device: buffer.buffer.device_ptr(),
                 available: buffer.count,
                 count,
-                bottom_levels: buffer.structures.iter().map(Owned::as_non_null).collect(),
+                bottom_levels: buffer
+                    .structures_of(count)
+                    .map(|named| named.structure.structure.as_non_null())
+                    .collect(),
             },
         }
     }
@@ -2510,12 +2701,15 @@ impl Device {
             },
         )?;
         let mut bytes = Vec::new();
-        let mut structures: Vec<Owned<IAccelerationStructure>> = Vec::new();
-        for (instance, handle) in instances.iter().zip(handles) {
+        let mut structures: Vec<(u32, Named)> = Vec::new();
+        for ((index, instance), handle) in (0..count).zip(instances).zip(handles) {
             layout.write(instance, handle, &mut bytes);
             let raw = instance.structure.as_non_null();
-            if !structures.iter().any(|kept| kept.as_non_null() == raw) {
-                structures.push(instance.structure.raw.clone());
+            if !structures
+                .iter()
+                .any(|(_, named)| named.structure.structure.as_non_null() == raw)
+            {
+                structures.push((index, layout.named(instance.structure.retained())));
             }
         }
         let desc = BufferDesc::new(
@@ -2781,9 +2975,12 @@ impl CommandEncoder {
             }
         });
         let bottom_levels = match build.inputs {
-            BuildInputs::Instances { buffer, .. } => buffer.structures.clone(),
+            BuildInputs::Instances { buffer, count } => {
+                buffer.structures_of(count).cloned().collect()
+            }
             BuildInputs::Triangles(_) | BuildInputs::Aabbs(_) => Vec::new(),
         };
+        let bottom_levels = BottomLevels::Read(bottom_levels);
         self.recording().borrow_mut().record(
             build.destination.as_non_null(),
             StateUpdate {
@@ -2813,8 +3010,9 @@ impl CommandEncoder {
     /// command buffer, the destination counts as built, with the shape and
     /// the flags of the source, and a top-level destination keeps the clones
     /// of the bottom-level structures that the source kept when the copy was
-    /// recorded. The submission is refused when the source was built,
-    /// updated, or copied into after the copy was recorded.
+    /// recorded. A copy of a stale top-level structure is stale as well, as
+    /// [`AccelerationStructure`] describes. The submission is refused when the
+    /// source was built, updated, or copied into after the copy was recorded.
     ///
     /// # Examples
     ///
@@ -2873,7 +3071,7 @@ impl CommandEncoder {
                 );
             }
         });
-        let bottom_levels = source.state.borrow().bottom_levels.clone();
+        let bottom_levels = BottomLevels::Copied(source.state.borrow().bottom_levels.clone());
         self.recording().borrow_mut().record(
             destination.as_non_null(),
             StateUpdate {
@@ -2901,12 +3099,13 @@ mod tests {
     };
 
     use super::{
-        AabbFacts, AabbShape, AccelerationStructureKind, AccelerationStructureSizes, BuildFacts,
-        BuildFlags, Built, CopyMode, GeometryFlags, InputFacts, InstanceFlags, InstanceRecord,
-        QueryTarget, RecordLayout, Recording, Region, Retained, Shape, SharedState, SharedTarget,
-        SourceRead, StateUpdate, StructureFacts, TriangleFacts, TriangleShape, check_bindable,
-        check_build, check_copy, check_flags, check_handle, check_instance, check_reads,
-        check_sizes, check_span, optix_record, record_compacted_size, write_optix_record,
+        AabbFacts, AabbShape, AccelerationStructureKind, AccelerationStructureSizes, BottomLevel,
+        BottomLevels, BuildFacts, BuildFlags, Built, CopyMode, GeometryFlags, InputFacts,
+        InstanceFlags, InstanceRecord, QueryTarget, RecordLayout, Recording, Region, Retained,
+        Shape, SharedState, SharedTarget, SourceRead, StateUpdate, StructureFacts, TriangleFacts,
+        TriangleShape, check_bindable, check_build, check_copy, check_flags, check_handle,
+        check_instance, check_reads, check_sizes, check_span, named_by, optix_record,
+        record_compacted_size, write_optix_record,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType};
@@ -4020,9 +4219,14 @@ mod tests {
         unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null")
     }
 
+    /// Returns a new structure of its own state, which no command has built.
+    fn kept(log: &Log, name: &'static str) -> Retained {
+        Retained::of(owned(log, name))
+    }
+
     fn update(
         state: &SharedState,
-        bottom_levels: Vec<Owned<IAccelerationStructure>>,
+        bottom_levels: Vec<Retained>,
         query: Option<SharedTarget>,
     ) -> StateUpdate {
         StateUpdate {
@@ -4031,10 +4235,21 @@ mod tests {
                 shape: Shape::Instances(1),
                 flags: BuildFlags::ALLOW_COMPACTION,
             },
-            bottom_levels,
+            bottom_levels: read_by(RecordLayout::Standard, bottom_levels),
             query,
             source: None,
         }
+    }
+
+    /// Returns what a build reads of instances of `structures`, whose records
+    /// were written now in `layout`.
+    fn read_by(layout: RecordLayout, structures: Vec<Retained>) -> BottomLevels {
+        BottomLevels::Read(
+            structures
+                .into_iter()
+                .map(|structure| layout.named(structure))
+                .collect(),
+        )
     }
 
     /// Returns a recording of a command that writes `destination` and reads
@@ -4053,10 +4268,7 @@ mod tests {
 
     /// Returns a recording of a build of the structure of `state` over
     /// `bottom_levels`.
-    fn build_over(
-        state: &SharedState,
-        bottom_levels: Vec<Owned<IAccelerationStructure>>,
-    ) -> Recording {
+    fn build_over(state: &SharedState, bottom_levels: Vec<Retained>) -> Recording {
         let mut recording = Recording::default();
         recording.record(structure(48), update(state, bottom_levels, None));
         recording
@@ -4103,61 +4315,181 @@ mod tests {
         .expect("a change of the destination leaves the source as it is");
     }
 
+    /// Returns a recording of a copy of the structure of `source` into that
+    /// of `destination`.
+    fn copy_of(source: &SharedState, destination: &SharedState) -> Recording {
+        let mut recording = Recording::default();
+        recording.record(
+            structure(64),
+            StateUpdate {
+                bottom_levels: BottomLevels::Copied(source.borrow().bottom_levels.clone()),
+                source: Some(SourceRead::of(source)),
+                ..update(destination, Vec::new(), None)
+            },
+        );
+        recording
+    }
+
+    /// Returns a recording of a pass that binds `structure`.
+    fn bind(structure: &Retained) -> Recording {
+        let mut recording = Recording::default();
+        recording.retain(structure.clone());
+        recording
+    }
+
+    fn assert_stale(recordings: &[Recording]) {
+        let error = check_reads(recordings).expect_err("the bound structure is stale");
+        assert_invalid_with(
+            &error,
+            Operation::Submit,
+            "is stale, because a bottom-level structure that it names",
+        );
+    }
+
     #[test]
-    fn check_reads_refuses_a_bound_structure_that_names_a_bottom_level_structure_written_before_it()
-    {
+    fn check_reads_refuses_a_bound_structure_after_a_change_of_what_it_names() {
         let log = Log::new();
-        let top = SharedState::default();
-        let bottom_level = owned(&log, "bottom");
-        let bind = |writes_first: bool| {
-            let write = |recording: &mut Recording| {
-                recording.record(
-                    bottom_level.as_non_null(),
-                    update(&SharedState::default(), Vec::new(), None),
-                );
-            };
+        let (bottom, top) = (kept(&log, "bottom"), kept(&log, "top"));
+        let change = || build_over(&bottom.state, Vec::new());
+        let build = || build_over(&top.state, vec![bottom.clone()]);
+        change().apply();
+        build().apply();
+        check_reads(&[bind(&top)]).expect("nothing has changed");
+
+        assert_stale(&[change(), bind(&top)]);
+        check_reads(&[bind(&top), change()]).expect("a later command buffer changes it");
+        change().apply();
+        assert_stale(&[bind(&top)]);
+        check_reads(&[build(), bind(&top)]).expect("the same submission builds it again");
+        check_reads(&[build_over(&top.state, Vec::new()), bind(&top)])
+            .expect("the same submission drops the changed structure from the bound one");
+        build().apply();
+        check_reads(&[bind(&top)]).expect("an earlier submission built it again");
+    }
+
+    #[test]
+    fn check_reads_counts_the_changes_of_one_submission_in_the_order_of_the_commands() {
+        let log = Log::new();
+        let (bottom, top) = (kept(&log, "bottom"), kept(&log, "top"));
+        let change = || build_over(&bottom.state, Vec::new());
+        let build = || build_over(&top.state, vec![bottom.clone()]);
+        change().apply();
+        build().apply();
+
+        check_reads(&[change(), build(), bind(&top)]).expect("the build follows the change");
+        assert_stale(&[build(), change(), bind(&top)]);
+        assert_stale(&[change(), build(), bind(&top), change(), bind(&top)]);
+        check_reads(&[change(), build(), change(), build(), bind(&top)])
+            .expect("each build follows a change");
+        for _ in 0..3 {
+            let frame = [change(), build(), bind(&top)];
+            check_reads(&frame).expect("a frame of one submission");
+            frame.into_iter().for_each(Recording::apply);
+            for recording in [change(), build(), bind(&top)] {
+                check_reads(std::slice::from_ref(&recording)).expect("a frame of three");
+                recording.apply();
+            }
+        }
+    }
+
+    #[test]
+    fn check_reads_checks_a_binding_at_its_place_in_its_command_buffer() {
+        let log = Log::new();
+        let (bottom, top) = (kept(&log, "bottom"), kept(&log, "top"));
+        build_over(&top.state, vec![bottom.clone()]).apply();
+        let write = |recording: &mut Recording| {
+            recording.record(structure(16), update(&bottom.state, Vec::new(), None));
+        };
+
+        let mut before = bind(&top);
+        write(&mut before);
+        check_reads(std::slice::from_ref(&before)).expect("the write follows the binding");
+        before.retain(top.clone());
+        assert_stale(&[before]);
+    }
+
+    #[test]
+    fn check_reads_refuses_a_copy_of_a_stale_structure_and_of_one_that_goes_stale() {
+        let log = Log::new();
+        let (bottom, top) = (kept(&log, "bottom"), kept(&log, "top"));
+        let copy = kept(&log, "copy");
+        let change = || build_over(&bottom.state, Vec::new());
+        let copied = || copy_of(&top.state, &copy.state);
+        build_over(&top.state, vec![bottom.clone()]).apply();
+
+        check_reads(&[copied(), bind(&copy)]).expect("the source is not stale");
+        assert_stale(&[change(), copied(), bind(&copy)]);
+        assert_stale(&[copied(), change(), bind(&copy)]);
+        copied().apply();
+        check_reads(&[bind(&copy)]).expect("neither the source nor the copy is stale");
+        change().apply();
+        assert_stale(&[bind(&copy)]);
+        copied().apply();
+        assert_stale(&[bind(&copy)]);
+        build_over(&top.state, vec![bottom.clone()]).apply();
+        assert_stale(&[bind(&copy)]);
+        copied().apply();
+        check_reads(&[bind(&copy)]).expect("the copy has the contents of the new build");
+    }
+
+    #[test]
+    fn a_build_of_the_first_instances_reads_only_the_structures_that_these_name() {
+        let log = Log::new();
+        let named = |index, name| (index, RecordLayout::Optix.named(kept(&log, name)));
+        let structures = [named(0, "first"), named(2, "second")];
+        let count = |instances| named_by(&structures, instances).count();
+        assert_eq!([0, 1, 2, 3].map(count), [0, 1, 1, 2]);
+    }
+
+    #[test]
+    fn check_reads_refuses_an_optix_record_older_than_a_build_or_a_copy_of_its_structure() {
+        let log = Log::new();
+        let (bottom, top) = (kept(&log, "bottom"), kept(&log, "top"));
+        let read_now = |layout| {
             let mut recording = Recording::default();
-            if writes_first {
-                write(&mut recording);
-            }
-            recording.retain(Retained {
-                _structure: owned(&log, "top"),
-                state: Rc::clone(&top),
-            });
-            if !writes_first {
-                write(&mut recording);
-            }
+            recording.record(
+                structure(48),
+                StateUpdate {
+                    bottom_levels: read_by(layout, vec![bottom.clone()]),
+                    ..update(&top.state, Vec::new(), None)
+                },
+            );
             recording
         };
-        check_reads(&[bind(true)]).expect("the bound structure names nothing");
-        let fragment = "names a bottom-level structure that the same command buffer writes";
-
-        let rebuild = || build_over(&top, vec![bottom_level.clone()]);
-        let error = check_reads(&[rebuild(), bind(true)])
-            .expect_err("the same submission changes what the bound structure names");
-        assert_invalid_with(&error, Operation::Submit, fragment);
-        check_reads(&[rebuild(), bind(false)]).expect("the write follows the binding");
-
-        let build_over_nothing = || build_over(&top, Vec::new());
-        let error = check_reads(&[build_over_nothing(), rebuild(), bind(true)])
-            .expect_err("the last of two changes names the written structure");
-        assert_invalid_with(&error, Operation::Submit, fragment);
-        check_reads(&[rebuild(), build_over_nothing(), bind(true)])
-            .expect("the last of two changes names nothing");
-
+        let optix = || read_now(RecordLayout::Optix);
+        let rebuild = || build_over(&bottom.state, Vec::new());
+        let copy_into = || copy_of(&SharedState::default(), &bottom.state);
+        let update_in_place = || read_of(&bottom.state, &bottom.state);
+        let refused = |recordings: &[Recording]| {
+            let error = check_reads(recordings).expect_err("the record holds an old handle");
+            assert_invalid_with(
+                &error,
+                Operation::Submit,
+                "an instance buffer holds the handle",
+            );
+        };
         rebuild().apply();
-        let error = check_reads(&[bind(true)])
-            .expect_err("an earlier submission changed what the bound structure names");
-        assert_invalid_with(&error, Operation::Submit, fragment);
-        check_reads(&[build_over_nothing(), bind(true)])
-            .expect("the same submission drops the written structure from the bound one");
+
+        check_reads(&[optix(), rebuild()]).expect("the rebuild follows the read");
+        check_reads(&[update_in_place(), optix(), bind(&top)]).expect("an update refits");
+        refused(&[rebuild(), optix()]);
+        refused(&[copy_into(), optix()]);
+        check_reads(&[rebuild(), read_now(RecordLayout::Standard), bind(&top)])
+            .expect("the record holds an address, which stays");
+
+        let old = optix();
+        update_in_place().apply();
+        check_reads(std::slice::from_ref(&old)).expect("an update refits");
+        rebuild().apply();
+        refused(&[old]);
+        check_reads(&[optix(), bind(&top)]).expect("the record was written after the rebuild");
     }
 
     #[test]
     fn a_recorded_build_moves_its_clones_into_the_state_at_the_submission_and_releases_the_old() {
         let log = Log::new();
         let state = SharedState::default();
-        let first = owned(&log, "first");
+        let first = kept(&log, "first");
         let mut recording = Recording::default();
         recording.record(structure(16), update(&state, vec![first.clone()], None));
         drop(first);
@@ -4170,7 +4502,7 @@ mod tests {
         assert_eq!(state.borrow().generation, 1);
         assert_eq!(state.borrow().bottom_levels.len(), 1);
         let query = SharedTarget::default();
-        let second = owned(&log, "second");
+        let second = kept(&log, "second");
         let mut recording = Recording::default();
         recording.record(
             structure(16),
@@ -4211,11 +4543,14 @@ mod tests {
     fn a_recording_keeps_the_structures_that_it_retains_until_it_is_applied() {
         let log = Log::new();
         let state = SharedState::default();
-        state.borrow_mut().bottom_levels.push(owned(&log, "bottom"));
+        state.borrow_mut().bottom_levels.push(BottomLevel {
+            structure: kept(&log, "bottom"),
+            generation: 0,
+        });
         let top = owned(&log, "top");
         let mut recording = Recording::default();
         recording.retain(Retained {
-            _structure: top.clone(),
+            structure: top.clone(),
             state: Rc::clone(&state),
         });
         drop(top);
@@ -4243,7 +4578,7 @@ mod tests {
         let mut recording = Recording::default();
         recording.record(
             structure(16),
-            update(&state, vec![owned(&log, "bottom")], None),
+            update(&state, vec![kept(&log, "bottom")], None),
         );
         drop(recording);
         assert!(state.borrow().built.is_none());

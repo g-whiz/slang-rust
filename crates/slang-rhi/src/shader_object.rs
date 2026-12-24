@@ -1241,8 +1241,9 @@ impl ShaderObject<'_> {
     /// that it names until the queue has received its command buffer, so
     /// they stay alive while the device may read them. A command buffer that
     /// is submitted earlier may change the structure, and the pass then reads
-    /// the changed structure, under the condition that
-    /// [`Queue::submit`](crate::Queue::submit) states.
+    /// the changed structure. [`Queue::submit`](crate::Queue::submit) refuses
+    /// the pass when the structure is stale, as
+    /// [`AccelerationStructure`](crate::AccelerationStructure) describes.
     ///
     /// # Examples
     ///
