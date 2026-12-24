@@ -91,4 +91,10 @@ jobs:
         env:
           SLANG_RUST_REQUIRE_RAY_TRACING: "1"
         run: |
-          env -u VULKAN_SDK CARGO_TARGET_DIR=target/vendored cargo nextest run -p slang-rhi --profile gpu --no-tests=fail --no-fail-fast --success-output immediate -E 'test(/warp_probe|stale::updates_of|stale::an_update_of_a_compacted/)'
+          failed=0
+          run() {
+            env -u VULKAN_SDK CARGO_TARGET_DIR=target/vendored cargo nextest run "$@" --profile gpu --no-tests=fail --no-fail-fast --success-output immediate || failed=1
+          }
+          run -p slang-rhi --features slang-rhi/optix,slang-rhi/cpu -E 'test(/::(updates_of_compacted_structures_move_what_a_ray_query_hits|an_update_of_a_compacted_structure_into_another_of_its_size_is_hit)$/)'
+          run -p slango --no-default-features --features optix,cpu,neural -E 'test(/::updates_of_a_compacted_blas_and_tlas_move_what_a_query_hits$/)'
+          exit "${failed}"

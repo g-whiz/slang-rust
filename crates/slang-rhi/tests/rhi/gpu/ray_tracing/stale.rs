@@ -103,11 +103,16 @@ impl<'a> Moving<'a> {
     /// top-level structure of its compacted copy, and returns the compacted
     /// copies of both as [`Moving::new`] returns its structures.
     ///
-    /// The column has so many triangles that its compacted copy is smaller
-    /// than its build on an NVIDIA adapter.
+    /// The column has 128 triangles, so that its compacted copy is smaller
+    /// than its build on an NVIDIA adapter. On Windows it has one, because
+    /// WARP, the software adapter of Direct3D 12, loses geometry of a
+    /// structure with several triangles or instances when the structure is
+    /// updated after a copy. The compacted copy of one triangle is smaller
+    /// than its build there as well.
     fn compacted(device: &'a Device, record_trace: RecordTrace<'a>) -> (Self, InstanceBuffer) {
         let queue = device.queue().expect("the device has a queue");
-        let vertices = [0.0, 4.0].map(|x| input_buffer(device, &column(x, 128)));
+        let count = if cfg!(windows) { 1 } else { 128 };
+        let vertices = [0.0, 4.0].map(|x| input_buffer(device, &column(x, count)));
         let geometry = opaque(&vertices[0]);
         let kind = AccelerationStructureKind::BottomLevel;
         let bottom = compacted(device, &queue, BuildInputs::Triangles(&geometry), kind);

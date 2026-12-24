@@ -87,20 +87,25 @@ pub(super) fn triangle(x: f32, z: f32) -> [[f32; 3]; 3] {
     [[x, 0.0, z], [x + 1.0, 0.0, z], [x, 1.0, z]]
 }
 
-/// Builds a bottom-level structure of 128 triangles and a top-level structure
-/// of one instance of its compacted copy with the identifier 3, and updates
-/// the compacted copies of both over some frames.
+/// Builds a bottom-level structure of a column of triangles and a top-level
+/// structure of one instance of its compacted copy with the identifier 3, and
+/// updates the compacted copies of both over some frames.
 ///
 /// The triangles stand in a column along the y axis, whose lowest one is
 /// [`triangle`] at the depth 1. `check` traces the top-level structure and
 /// asserts that the lowest triangle is at the `x` that it gets, 0 or 2.
 ///
-/// The column has so many triangles that its compacted copy is smaller than
-/// its build on an NVIDIA adapter.
+/// The column has 128 triangles, so that its compacted copy is smaller than
+/// its build on an NVIDIA adapter. On Windows it has one, because WARP, the
+/// software adapter of Direct3D 12, loses geometry of a structure with
+/// several triangles or instances when the structure is updated after a copy.
+/// The compacted copy of one triangle is smaller than its build there as
+/// well.
 #[cfg(feature = "rhi")]
 pub(super) fn check_updates_of_compacted_structures(device: &Device, check: impl Fn(&Tlas, f32)) {
+    let count: u8 = if cfg!(windows) { 1 } else { 128 };
     let column = |x: f32| -> Vec<[f32; 3]> {
-        (0..128_u8)
+        (0..count)
             .flat_map(|row| triangle(x, 1.0).map(|[x, y, z]| [x, y + 2.0 * f32::from(row), z]))
             .collect()
     };
