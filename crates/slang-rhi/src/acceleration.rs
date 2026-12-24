@@ -4138,10 +4138,19 @@ mod tests {
         assert_invalid_with(&error, Operation::Submit, fragment);
         check_reads(&[rebuild(), bind(false)]).expect("the write follows the binding");
 
+        let build_over_nothing = || build_over(&top, Vec::new());
+        let error = check_reads(&[build_over_nothing(), rebuild(), bind(true)])
+            .expect_err("the last of two changes names the written structure");
+        assert_invalid_with(&error, Operation::Submit, fragment);
+        check_reads(&[rebuild(), build_over_nothing(), bind(true)])
+            .expect("the last of two changes names nothing");
+
         rebuild().apply();
         let error = check_reads(&[bind(true)])
             .expect_err("an earlier submission changed what the bound structure names");
         assert_invalid_with(&error, Operation::Submit, fragment);
+        check_reads(&[build_over_nothing(), bind(true)])
+            .expect("the same submission drops the written structure from the bound one");
     }
 
     #[test]
