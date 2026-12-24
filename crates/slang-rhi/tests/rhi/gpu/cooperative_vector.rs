@@ -57,17 +57,6 @@ void computeMain()
 }
 "#;
 
-/// The conversion of the matrix `source` into the matrix `destination`.
-fn conversion(
-    destination: CooperativeVectorMatrixDesc,
-    source: CooperativeVectorMatrixDesc,
-) -> CooperativeVectorConversionDesc {
-    CooperativeVectorConversionDesc {
-        destination,
-        source,
-    }
-}
-
 /// Returns the bytes of `values` as 16-bit floating-point numbers, each of
 /// which must be 0 or a normal number that this type holds exactly.
 fn halves(values: &[f32]) -> Vec<u8> {
@@ -270,7 +259,10 @@ fn a_command_encoder_converts_a_matrix_to_the_bytes_of_the_host_conversion() {
                     .convert_cooperative_vector_matrices(
                         &destination,
                         &source,
-                        &[conversion(half_matrix(layout), row_major)],
+                        &[CooperativeVectorConversionDesc {
+                            destination: half_matrix(layout),
+                            source: row_major,
+                        }],
                     )
                     .expect("the conversion records");
             },
@@ -309,14 +301,20 @@ fn a_matrix_of_32_bit_numbers_is_rounded_to_16_bits_and_back_in_one_submission()
                 .convert_cooperative_vector_matrices(
                     &narrow,
                     &source,
-                    &[conversion(training, wide)],
+                    &[CooperativeVectorConversionDesc {
+                        destination: training,
+                        source: wide,
+                    }],
                 )
                 .expect("the first conversion records");
             encoder
                 .convert_cooperative_vector_matrices(
                     &destination,
                     &narrow,
-                    &[conversion(wide, training)],
+                    &[CooperativeVectorConversionDesc {
+                        destination: wide,
+                        source: training,
+                    }],
                 )
                 .expect("the second conversion records");
         },
@@ -349,8 +347,14 @@ fn one_call_converts_two_matrices_at_offsets_of_64_bytes() {
                     &destination,
                     &source,
                     &[
-                        conversion(at(optimal, gap), row_major),
-                        conversion(optimal, at(row_major, 64)),
+                        CooperativeVectorConversionDesc {
+                            destination: at(optimal, gap),
+                            source: row_major,
+                        },
+                        CooperativeVectorConversionDesc {
+                            destination: optimal,
+                            source: at(row_major, 64),
+                        },
                     ],
                 )
                 .expect("the conversion records");
@@ -453,7 +457,10 @@ fn an_encoder_refuses_a_wrong_list_or_place_and_stays_usable() {
             for (matrices, reason) in [
                 (&[][..], "the list of matrices is empty".to_owned()),
                 (
-                    &[conversion(at(optimal, next + 64), row_major)],
+                    &[CooperativeVectorConversionDesc {
+                        destination: at(optimal, next + 64),
+                        source: row_major,
+                    }],
                     format!(
                         "the destination matrix of {size} bytes at the offset {} does not fit the {} bytes of the destination",
                         next + 64,
@@ -461,20 +468,35 @@ fn an_encoder_refuses_a_wrong_list_or_place_and_stays_usable() {
                     ),
                 ),
                 (
-                    &[conversion(optimal, at(row_major, 32))],
+                    &[CooperativeVectorConversionDesc {
+                        destination: optimal,
+                        source: at(row_major, 32),
+                    }],
                     "the offset 32 of the source matrix is not a multiple of 64".to_owned(),
                 ),
                 (
                     &[
-                        conversion(optimal, row_major),
-                        conversion(optimal, at(row_major, 64)),
+                        CooperativeVectorConversionDesc {
+                            destination: optimal,
+                            source: row_major,
+                        },
+                        CooperativeVectorConversionDesc {
+                            destination: optimal,
+                            source: at(row_major, 64),
+                        },
                     ],
                     "the destination matrices at the offsets 0 and 0 overlap".to_owned(),
                 ),
                 (
                     &[
-                        conversion(optimal, row_major),
-                        conversion(at(optimal, next), row_major),
+                        CooperativeVectorConversionDesc {
+                            destination: optimal,
+                            source: row_major,
+                        },
+                        CooperativeVectorConversionDesc {
+                            destination: at(optimal, next),
+                            source: row_major,
+                        },
                     ],
                     "the source matrices at the offsets 0 and 0 overlap".to_owned(),
                 ),
@@ -491,7 +513,10 @@ fn an_encoder_refuses_a_wrong_list_or_place_and_stays_usable() {
                 .convert_cooperative_vector_matrices(
                     &destination,
                     &source,
-                    &[conversion(optimal, row_major)],
+                    &[CooperativeVectorConversionDesc {
+                        destination: optimal,
+                        source: row_major,
+                    }],
                 )
                 .expect("the conversion records");
         },
@@ -538,7 +563,10 @@ pub(crate) fn check_refusals(device: &Device) {
                 .convert_cooperative_vector_matrices(
                     &destination,
                     &source,
-                    &[conversion(row_major, row_major)],
+                    &[CooperativeVectorConversionDesc {
+                        destination: row_major,
+                        source: row_major,
+                    }],
                 )
                 .err(),
             Operation::ConvertCooperativeVectorMatrix,
