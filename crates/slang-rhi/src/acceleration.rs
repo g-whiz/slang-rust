@@ -734,7 +734,7 @@ struct StructureFacts {
 /// An update and a copy are recorded for the contents that their source has
 /// then, so [`Queue::submit`](crate::Queue::submit) refuses a command buffer
 /// with an update or a copy whose source was built, updated, or copied into
-/// since the recording.
+/// since the recording. Record the commands again in that case.
 ///
 /// [`Clone`] returns another handle to the same structure, which adds a
 /// reference to it in slang-rhi and shares its state.
@@ -1081,10 +1081,12 @@ pub enum BuildMode<'a> {
     ///
     /// On Vulkan and Direct3D 12, an update may change every field of an
     /// instance, the bottom-level structure that it names included. On CUDA,
-    /// each instance keeps the handle of the instance at its position in
-    /// `source`, so it names the same structure, which was not built or copied
-    /// into since the build of `source`. An update in place of that structure
-    /// keeps its handle.
+    /// each instance names the same structure as the instance at its position
+    /// in `source`, and that structure was not built or copied into since the
+    /// build of `source`, because OptiX lets an update change no handle. An
+    /// update in place of that structure keeps its handle. Build the top-level
+    /// structure again with [`BuildMode::Build`] when an instance gets another
+    /// bottom-level structure there.
     ///
     /// On CUDA, slang-rhi ignores a source other than the destination and
     /// updates what the destination holds, so update in place there.

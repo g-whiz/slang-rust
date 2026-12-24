@@ -589,11 +589,10 @@ impl Blas {
     /// which have the shape of the build of the structure.
     ///
     /// Every [`Tlas`] whose instances name the structure is stale after the
-    /// update, because it holds the bounds of the earlier geometry, and so is
-    /// a copy that [`Tlas::compact`] made of it. A dispatch with a stale
-    /// [`Tlas`] fails, so call [`Tlas::update`] or build the [`Tlas`] again
-    /// first. A copy that [`Blas::compact`] made of the structure stays as it
-    /// is.
+    /// update, and so is a copy that [`Tlas::compact`] made of it. A dispatch
+    /// with a stale [`Tlas`] fails, so call [`Tlas::update`] or build the
+    /// [`Tlas`] again first. A copy that [`Blas::compact`] made of the
+    /// structure stays as it is.
     ///
     /// The update runs after every earlier dispatch of the device, which the
     /// one queue of the device orders. An update is faster than a build, and a

@@ -263,16 +263,16 @@ impl Queue {
     /// therefore refuses all the command buffers, and submits none, when a
     /// command buffer that was submitted since then, or an earlier one of
     /// `command_buffers`, builds, updates, or copies into that source. Record
-    /// the update or the copy again in that case.
+    /// the command buffers again in that case.
     ///
     /// A pass may trace a top-level structure that was changed after its
     /// binding was recorded, and it then traces the changed structure. The
     /// call refuses all the command buffers when the structure is stale at
-    /// the place of the pass among them, which means that a bottom-level
-    /// structure that it names has changed since the build or the update that
-    /// read it. Submit an update or a build of the top-level structure between
-    /// the change and the pass, in the same call or in an earlier one. A
-    /// change after the pass does not matter.
+    /// the place of the pass among them, as
+    /// [`AccelerationStructure`](crate::AccelerationStructure) describes.
+    /// Submit an update or a build of the top-level structure between the
+    /// change of a bottom-level structure and the pass, in the same call or in
+    /// an earlier one. A change after the pass does not matter.
     ///
     /// # Examples
     ///
@@ -662,9 +662,9 @@ unsafe fn submit_owned(
 
 /// Checks with [`check_reads`] that the commands of `recordings` can still
 /// run, submits the command buffers `command_buffers` to the queue `queue`
-/// with [`submit_owned`], and applies `recordings`, the recordings of the command
-/// buffers in their order, after the queue has received them, so that every
-/// structure that a recording releases is released after the submission.
+/// with [`submit_owned`], and applies `recordings`, the recordings of the
+/// command buffers in their order, after the queue has received them, so that
+/// every structure that a recording releases is released after the submission.
 ///
 /// # Safety
 ///

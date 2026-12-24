@@ -479,9 +479,9 @@
 //! bottom-level acceleration structure, a [`Blas`], from triangles or from
 //! axis-aligned boxes in host memory with [`Device::build_blas`], and a
 //! top-level one, a [`Tlas`], from [`Instance`] values of them with
-//! [`Device::build_tlas`]. It can update and compact both, and it updates or
-//! builds each [`Tlas`] again after an update of a [`Blas`] that the [`Tlas`]
-//! names. It then traces the [`Tlas`] in one of two ways:
+//! [`Device::build_tlas`]. It can update and compact both. After an update of
+//! a [`Blas`], it updates each [`Tlas`] that names the [`Blas`], or builds it
+//! again, before the next trace. It traces a [`Tlas`] in one of two ways:
 //!
 //! - A kernel with ray queries, whose `RaytracingAccelerationStructure`
 //!   parameter [`Call::tlas`] binds.
