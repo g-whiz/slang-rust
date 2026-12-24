@@ -114,7 +114,7 @@ impl CompileSession {
 ///     .with_experimental_features(true);
 /// # drop(desc);
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[must_use]
 pub struct CompileSessionDesc {
     search_paths: Vec<PathBuf>,

@@ -48,7 +48,7 @@ const RAY_TRACING_STAGES: [Stage; 6] = [
 /// # Examples
 ///
 /// See the example of [`Device::create_ray_tracing_pipeline`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HitGroupDesc<'a> {
     name: &'a str,
     closest_hit: Option<&'a str>,
@@ -130,7 +130,7 @@ impl<'a> HitGroupDesc<'a> {
 /// # Examples
 ///
 /// See the example of [`Device::create_ray_tracing_pipeline`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RayTracingPipelineDesc<'a> {
     hit_groups: &'a [HitGroupDesc<'a>],
     max_payload_size: u32,
@@ -199,7 +199,7 @@ impl<'a> RayTracingPipelineDesc<'a> {
 /// # Examples
 ///
 /// See the example of [`Device::create_ray_tracing_pipeline`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ShaderTableDesc<'a> {
     ray_generation: &'a [&'a str],
     miss: &'a [&'a str],

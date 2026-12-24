@@ -1369,6 +1369,9 @@ impl InstanceBuffer {
 /// once the device has run that build. The size that it reads is what a
 /// copy with [`CopyMode::Compact`] needs.
 ///
+/// [`Clone`] returns another handle to the same query, which adds a reference
+/// to it in slang-rhi, so a build that names either handle writes both.
+///
 /// A query is neither [`Send`] nor [`Sync`], because slang-rhi documents no
 /// rule for the use of its objects from several threads.
 ///
@@ -1427,7 +1430,7 @@ impl InstanceBuffer {
 /// fn assert_sync<T: Sync>() {}
 /// assert_sync::<slang_rhi::CompactedSizeQuery>();
 /// ```
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CompactedSizeQuery {
     raw: Owned<IQueryPool>,
     device: Device,
