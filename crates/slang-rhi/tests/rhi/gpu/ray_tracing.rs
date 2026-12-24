@@ -20,6 +20,7 @@
 mod pipeline;
 pub(super) mod portable;
 pub(super) mod stale;
+mod warp_probe;
 
 use slang_rhi::{
     AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
