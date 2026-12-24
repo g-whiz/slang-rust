@@ -8,26 +8,25 @@ use slang_rhi::{
 };
 
 use super::{
-    BOX, MISS, TRIANGLE, assert_hits, build_top, create, input_buffer, one_instance, scratch,
-    set_trace, setup, trace, triangle, triangle_hit,
+    BOX, MISS, TRIANGLE, assert_hits, assert_refused, build_top, create, input_buffer,
+    one_instance, scratch, set_trace, setup, submit_build, trace, triangle, triangle_hit,
 };
 use crate::common::{bytes, float_buffer, read, record, record_run, shader_buffer, submit};
 
-/// Asserts that `queue` refuses `commands`, because the source of its one
-/// command has changed.
-fn assert_stale(queue: &Queue, commands: CommandBuffer) {
-    let error = queue
-        .submit([commands])
-        .expect_err("the source has changed since the recording");
-    assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
-    assert_eq!(error.operation(), Operation::Submit, "{error}");
-    assert!(
-        error
-            .to_string()
-            .contains("built, updated, or copied into after the command was recorded"),
-        "{error}"
+/// Asserts that the submission of `commands` to `queue` is refused with a
+/// text that holds `reason`.
+fn assert_submit_refused(queue: &Queue, commands: CommandBuffer, reason: &str) {
+    let error = assert_refused(
+        queue.submit([commands]),
+        ErrorKind::InvalidArgument,
+        Operation::Submit,
+        reason,
     );
+    assert!(error.to_string().contains(reason), "{error}");
 }
+
+/// The reason of the refusal of an update or a copy whose source changed.
+const STALE: &str = "built, updated, or copied into after the command was recorded";
 
 #[test]
 fn a_clone_copy_recorded_before_a_rebuild_of_its_source_is_refused() {
@@ -59,7 +58,7 @@ fn a_clone_copy_recorded_before_a_rebuild_of_its_source_is_refused() {
 
     let stale = record(&queue, record_copy);
     build_top(&queue, &source, &of_second, &build_scratch);
-    assert_stale(&queue, stale);
+    assert_submit_refused(&queue, stale, STALE);
 
     submit(&queue, record_copy);
     drop((source, first, second, of_first, of_second));
@@ -117,7 +116,7 @@ fn a_compacted_copy_recorded_before_a_larger_rebuild_of_its_source_is_refused() 
             .expect("the copy records");
     });
     build(&large);
-    assert_stale(&queue, stale);
+    assert_submit_refused(&queue, stale, STALE);
     assert_eq!(messages.errors(), []);
 }
 
@@ -176,7 +175,7 @@ fn an_update_recorded_before_a_rebuild_of_its_source_from_boxes_is_refused() {
             .expect("the update records");
     });
     build(boxes);
-    assert_stale(&queue, stale);
+    assert_submit_refused(&queue, stale, STALE);
     assert_eq!(messages.errors(), []);
 }
 
@@ -216,5 +215,64 @@ fn a_ray_query_recorded_before_a_rebuild_of_its_structure_traces_the_rebuilt_str
         read(&device, &results).as_chunks::<6>().0,
         &[triangle_hit(2, 0.25, 0.25, 0)],
     );
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_pass_whose_structure_was_rebuilt_over_one_that_its_command_buffer_writes_is_refused() {
+    let Some((device, queue, messages, kernel)) = setup(
+        "a_pass_whose_structure_was_rebuilt_over_one_that_its_command_buffer_writes_is_refused",
+    ) else {
+        return;
+    };
+    let vertices = input_buffer(&device, &TRIANGLE);
+    let geometry = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
+    let triangles = BuildInputs::Triangles(&geometry);
+    let first = triangle(&device, &queue, &vertices, BuildFlags::empty());
+    let (second, _sizes, second_scratch) = submit_build(
+        &device,
+        &queue,
+        triangles,
+        AccelerationStructureKind::BottomLevel,
+        BuildFlags::empty(),
+    );
+    let of_first = one_instance(&device, &first, 1);
+    let of_second = one_instance(&device, &second, 2);
+    let inputs = BuildInputs::Instances {
+        buffer: &of_first,
+        count: 1,
+    };
+    let kind = AccelerationStructureKind::TopLevel;
+    let (top, _sizes, build_scratch) = create(&device, &inputs, kind, BuildFlags::empty());
+    build_top(&queue, &top, &of_first, &build_scratch);
+    let origins = shader_buffer(&device, &bytes(&[0.25, 0.25, -1.0]));
+    let results = float_buffer(&device, &MISS);
+    let record_pass = || {
+        record(&queue, |encoder| {
+            encoder
+                .build_acceleration_structure(&Build::new(&second, triangles, &second_scratch))
+                .expect("the rebuild of the bottom-level structure records");
+            record_run(encoder, &kernel, [1, 1, 1], |root| {
+                set_trace(root, (&origins, &results), &top, 0xFF)
+            });
+        })
+    };
+    let hit = || read(&device, &results).as_chunks::<6>().0.to_vec();
+
+    queue
+        .submit([record_pass()])
+        .expect("the bound structure names another bottom-level structure");
+    queue.wait_on_host().expect("the queue finishes the work");
+    assert_hits(&hit(), &[triangle_hit(1, 0.25, 0.25, 0)]);
+
+    let refused = record_pass();
+    build_top(&queue, &top, &of_second, &build_scratch);
+    assert_submit_refused(
+        &queue,
+        refused,
+        "names a bottom-level structure that the same command buffer writes",
+    );
+    queue.wait_on_host().expect("the queue has no more work");
+    assert_hits(&hit(), &[triangle_hit(1, 0.25, 0.25, 0)]);
     assert_eq!(messages.errors(), []);
 }
