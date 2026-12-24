@@ -13,7 +13,7 @@ The crate builds on [slang-compiler](https://github.com/g-whiz/slang-rust/blob/m
 
 ```toml
 [dependencies]
-slango = "0.2.0-alpha.2"
+slango = "0.3.0-alpha.1"
 ```
 
 ## Example

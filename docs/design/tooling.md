@@ -2062,6 +2062,8 @@ The third release publishes the same eleven crates as the second, in the order o
 
 Its version is `0.3.0-alpha.1`. The release breaks the public behaviour of `slango`, `slango-macros`, and `slang-rhi` and the raw bindings of `slang-rhi-sys` and `slang-compiler-sys`, so TOOL-37 raises the minor number. The section "Changes from 0.2.0-alpha.1" in the crate documentation of each of these crates tells a user what to change.
 
+`slang-src` has the version `0.3.0-alpha.1.slang.2026.23.1.0.g2cce5d213`. The provisional version `0.2.0-alpha.2` is skipped and never published. The versions change in the places that Section 9.10.3 lists, and the root `README.md` keeps naming `0.2.0-alpha.1` until the change that follows the publication.
+
 The review of the public API that TOOL-43 requires covered the changes of every crate since `v0.2.0-alpha.1`. One finding was unsound: a command buffer that reads an acceleration structure could be submitted after the structure was rebuilt, which RHI-35 and RHI-37 of `docs/design/slang-rhi.md` rule out. No other finding blocks the release. As in decision 4 of Section 9.10.1, the findings that need the owner are open questions in the design document of each crate and wait for the first release that is not an alpha:
 
 | Crate | Open questions |

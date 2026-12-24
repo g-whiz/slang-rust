@@ -3648,7 +3648,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slang-bindgen"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "clang",
  "clang-sys",
@@ -3656,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "slang-compiler"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "insta",
  "slang-compiler-sys",
@@ -3665,7 +3665,7 @@ dependencies = [
 
 [[package]]
 name = "slang-compiler-sys"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "find-msvc-tools",
  "slang-bindgen",
@@ -3674,7 +3674,7 @@ dependencies = [
 
 [[package]]
 name = "slang-glslang-sys"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "find-msvc-tools",
  "slang-compiler-sys",
@@ -3683,7 +3683,7 @@ dependencies = [
 
 [[package]]
 name = "slang-rhi"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "bitflags 2.13.2",
  "slang-compiler",
@@ -3693,7 +3693,7 @@ dependencies = [
 
 [[package]]
 name = "slang-rhi-sys"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "find-msvc-tools",
  "slang-bindgen",
@@ -3703,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "slang-rust-examples"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "insta",
  "png",
@@ -3719,7 +3719,7 @@ dependencies = [
 
 [[package]]
 name = "slang-slint"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "slango",
  "slint",
@@ -3727,11 +3727,11 @@ dependencies = [
 
 [[package]]
 name = "slang-src"
-version = "0.2.0-alpha.2.slang.2026.23.1.0.g2cce5d213"
+version = "0.3.0-alpha.1.slang.2026.23.1.0.g2cce5d213"
 
 [[package]]
 name = "slango"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "bitflags 2.13.2",
  "insta",
@@ -3744,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "slango-codegen"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "insta",
  "prettyplease",
@@ -3756,7 +3756,7 @@ dependencies = [
 
 [[package]]
 name = "slango-macros"
-version = "0.2.0-alpha.2"
+version = "0.3.0-alpha.1"
 dependencies = [
  "slango",
  "slango-codegen",

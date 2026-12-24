@@ -336,7 +336,7 @@ Another Slang version, from another SDK or from a fork of `slang-src` that the u
 
 `slang-compiler-sys` contains the build script of Section 4, which generates the bindings into `OUT_DIR` in every build, the inclusion of those bindings, the build information, and its crate-level documentation, with no other hand-written API, as FFI-1 of the coding standard requires. No generated code is in the repository or the published package. Its manifest declares `links = "slang-compiler"` and the one feature `vendored`, and its build script emits every link directive (FFI-2).
 
-The build information `BUILD_INFO` records the build tag of the Slang of the build, its full commit on the vendored route, its linkage, and a full version whose build metadata names the Slang version and the route, such as `0.2.0-alpha.2+slang.2026.23.1.0.vendored` (SCS-53 of `docs/design/slang-compiler-sys.md`). The build script also exports the include directory, the library directory, the linkage, and the build tag as `links` metadata, which a later `-sys` crate that builds against the same Slang reads (SCS-54).
+The build information `BUILD_INFO` records the build tag of the Slang of the build, its full commit on the vendored route, its linkage, and a full version whose build metadata names the Slang version and the route, such as `0.3.0-alpha.1+slang.2026.23.1.0.vendored` (SCS-53 of `docs/design/slang-compiler-sys.md`). The build script also exports the include directory, the library directory, the linkage, and the build tag as `links` metadata, which a later `-sys` crate that builds against the same Slang reads (SCS-54).
 
 The generated code consists of these items:
 
@@ -533,7 +533,7 @@ ARCH-37. A build MUST NOT stop because its target is not one of the tested targe
 
 ## 13. Publishing
 
-The workspace is published on crates.io in two releases, both of which are published. The examples set `publish = false` and are never published. Every other member that a release does not publish also sets `publish = false` until the release that publishes it, so Cargo refuses to publish it (TOOL-35 of `docs/design/tooling.md`).
+The workspace is published on crates.io in two releases, both of which are published. A third release, of the same crates as the second, is planned (Section 9.11 of `docs/design/tooling.md`). The examples set `publish = false` and are never published. Every other member that a release does not publish also sets `publish = false` until the release that publishes it, so Cargo refuses to publish it (TOOL-35 of `docs/design/tooling.md`).
 
 | Release | Milestone | Crates | Condition |
 | --- | --- | --- | --- |

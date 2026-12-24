@@ -1014,14 +1014,14 @@ SCS-53. `slang-compiler-sys` MUST expose the constant `BUILD_INFO` of the type `
 
 A build tag without a count and a hash, such as `2026.23.1`, gives the count `0` and no hash identifier. SRC-13 takes the hash from the recorded commit in that case, but the dynamic route has no commit to take it from, and both routes derive the identifiers in the same way. On the vendored route, `slang_commit` holds the commit.
 
-These are the values for the recorded Slang on each route, with `0.2.0-alpha.2` as the crate version:
+These are the values for the recorded Slang on each route, with `0.3.0-alpha.1` as the crate version:
 
 ```text
-0.2.0-alpha.2+slang.2026.23.1.0.dynamic
-0.2.0-alpha.2+slang.2026.23.1.0.vendored
+0.3.0-alpha.1+slang.2026.23.1.0.dynamic
+0.3.0-alpha.1+slang.2026.23.1.0.vendored
 ```
 
-A build tag with a count and a hash, such as `2026.17-25-gc7954ebd1`, gives `0.2.0-alpha.2+slang.2026.17.0.25.gc7954ebd1.dynamic` on the dynamic route.
+A build tag with a count and a hash, such as `2026.17-25-gc7954ebd1`, gives `0.3.0-alpha.1+slang.2026.17.0.25.gc7954ebd1.dynamic` on the dynamic route.
 
 A build tag of an installed SDK that does not have the form of SRC-12 of the `slang-src` design, including one whose hash has fewer than nine digits, such as `2026.17-25-gc7954eb`, gives the build metadata `slang`, the build tag with every character other than an ASCII letter, a digit, or a hyphen replaced by a hyphen, and the route. The build tag itself is in `slang_build_tag` unchanged.
 
@@ -1059,7 +1059,7 @@ This illustration shows a dependency of a user's crate on `slang-compiler` with 
 
 ```toml
 [dependencies]
-slang-compiler = { version = "0.2.0-alpha.2", features = ["vendored"] }
+slang-compiler = { version = "0.3.0-alpha.1", features = ["vendored"] }
 ```
 
 ### 9.2. Dynamic Route

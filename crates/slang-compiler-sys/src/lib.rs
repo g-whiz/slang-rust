@@ -580,7 +580,7 @@ pub struct BuildInfo {
     /// [Platform support](crate#platform-support) lists.
     pub tested_target: bool,
     /// The full version of the build, which names the Slang and the way the
-    /// build obtained it, such as `0.2.0-alpha.2+slang.2026.23.1.0.dynamic`.
+    /// build obtained it, such as `0.3.0-alpha.1+slang.2026.23.1.0.dynamic`.
     ///
     /// It is the version of this crate, a plus sign, and build metadata made
     /// of `slang`, the numbers of the build tag with a missing patch or

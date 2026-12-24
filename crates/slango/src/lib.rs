@@ -617,7 +617,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "0.2.0-alpha.2", default-features = false, features = ["rhi"] }
+//! slango = { version = "0.3.0-alpha.1", default-features = false, features = ["rhi"] }
 //! ```
 //!
 //! **With the default feature `wgpu`, a loop in a shader can compute a wrong
