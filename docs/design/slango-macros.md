@@ -465,6 +465,8 @@ The encoded snapshot holds no ray tracing entry point, because the backend `wgpu
 
 SLM-28. For a module with a ray generation entry point, `precompile_file` MUST fail when the walk of any ray tracing entry point yields a rejection, whatever its cause (Section 7.8 of `docs/design/slango.md`). It returns the kind and the text of the rejection, so the user reads at build time the reason that `build` would give at run time. When the walk rejects several ray tracing entry points, the error names the first in the order of the module. For a module without a ray generation entry point, which gets no ray tracing item (SLM-30), it MUST NOT fail for such a record, because no generated item depends on it, and `parameters` and `structures` are empty.
 
+As an exception, a generic ray tracing entry point MUST NOT make `precompile_file` fail in any module, because it gets no generated item (Section 7.11).
+
 These are the causes of a rejection:
 
 - A `uniform` parameter of the entry point itself.
@@ -1128,9 +1130,9 @@ let shader = Shader::from_module(session.link(&modules, &LinkOptions::new())?);
 
 On the backend `wgpu`, the macro embeds SPIR-V and no source (SLM-24), and a user module cannot be linked into SPIR-V. The two methods are therefore absent, and a program on that backend links files through the runtime API.
 
-An `extern` type or constant in a file of the macro needs a default. The macro generates the code of each kernel at build time, when no user module exists, and Slang fails there with E45001.
+An `extern` type or constant in a file of the macro needs a default. The macro generates the code of each kernel at build time, when no user module exists, and Slang fails there with E45001. The macro generates no code for a ray tracing entry point (Section 5.5), so a missing default that only such an entry point uses may go unreported at build time. Section 7.15 of `docs/design/slango.md` states when the program reports it.
 
-A generic entry point gets no typed kernel, because its parameters can depend on a type that is unknown at build time. The program names it in a `slango::Specialization` and takes the kernel from the linked module by name.
+A generic entry point gets no generated item, a ray tracing one included, because its parameters can depend on a type that is unknown at build time. The program names it in a `slango::Specialization` and takes the kernel, or builds the ray tracing pipeline, from the linked module by name.
 
 ## 8. Errors
 
@@ -1347,7 +1349,7 @@ CI builds and tests both crates on Linux, Windows, and macOS. On macOS, the CI j
 | The device rejects a kernel with a parameter of an acceleration structure | `Unsupported` from the method of the kernel (SLM-29). On CUDA, a kernel that calls `TraceRayInline` directly fails the whole load instead, with `Compile` from `Shader::load` (Section 3.11) | Use a device with ray queries, or trace through the ray tracing pipeline. After `Compile`, first move the kernel to a file of its own |
 | A CUDA or CPU device rejects a kernel with a byte-address buffer that it does not use | `Unsupported` from the method of the kernel (SLM-29) | Move the buffer to a file that the kernel does not import |
 | The bindings do not support a ray tracing entry point or a global parameter, or a name conflicts with a ray tracing item | A compile error at the path literal that names it (SLM-28, Sections 7.4 and 7.5) | Change the shader, or load it with `Device::load_module` where that accepts the file (Section 14.7) |
-| The file has an `extern` type or constant without a default | A compile error at the path literal with Slang's E45001 (Section 7.11) | Give the declaration a default |
+| A kernel of the file uses an `extern` type or constant without a default | A compile error at the path literal with Slang's E45001 (Section 7.11) | Give the declaration a default |
 | The program's dependencies give `slango` both backend features | The compile error of SLO-29 of `docs/design/slango.md` | Ask every crate of the graph for the same backend |
 
 ### 14.4. Logs
@@ -1440,7 +1442,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-25 | 7.1 | The hidden macros `wgpu_only!` and `rhi_only!` of `slango` keep the items of the backend of the program's `slango` and drop the others. |
 | SLM-26 | 7.1 | Each element struct is emitted in the std430 layout for `wgpu` and in the packed layout for `rhi`, and `bind` checks its stride and the path, offset, and type of each field against reflection. |
 | SLM-27 | 5.5 | The interface description holds the ray tracing entry points, their shared global parameters, and acceleration structures. |
-| SLM-28 | 5.5 | In a module with a ray generation entry point, every rejection of a ray tracing entry point by the walk is an error at build time, and in any other module none is. |
+| SLM-28 | 5.5 | In a module with a ray generation entry point, every rejection of a ray tracing entry point by the walk is an error at build time, and in any other module none is. A generic ray tracing entry point never causes an error. |
 | SLM-29 | 7.7 | Every kernel is reached through a method of `Shader` that returns `Result`. |
 | SLM-30 | 7.8 | The ray tracing items sit at the top level inside `rhi_only!`, only for a module with a ray generation entry point, and the documentation names the feature `rhi`. |
 | SLM-31 | 7.8 | Each of the six ray tracing stages has an enumeration of its entry points with `name`, also when the module has none of the stage. |

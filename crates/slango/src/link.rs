@@ -41,6 +41,11 @@ const LINK: &str = "link Slang modules";
 /// linked result until its last handle is dropped, so a program that loads
 /// many versions of a file starts a new session from time to time.
 ///
+/// A session keeps the first text of every file that a module imported or
+/// included. A module that is loaded later gets that text also when the file
+/// has changed since, without a message, so a change to such a file needs a
+/// new session.
+///
 /// Cloning a session is cheap and returns another handle to the same session.
 /// A session keeps its [`Device`] alive.
 ///
@@ -183,7 +188,9 @@ impl LinkSession {
     /// the same text returns the same module. The session refuses another text
     /// under the same name, because the modules that imported the earlier one
     /// keep using it. To use a file that changed, load it with
-    /// [`LinkSession::load_as`] under a new name or start a new session.
+    /// [`LinkSession::load_as`] under a new name or start a new session. For a
+    /// changed file that this one imports or includes, only a new session
+    /// reads the new text.
     ///
     /// # Examples
     ///
@@ -209,7 +216,8 @@ impl LinkSession {
     ///
     /// - [`ErrorKind::Io`] when the file cannot be read or is not UTF-8 text.
     /// - [`ErrorKind::InvalidArgument`] when the path is not valid UTF-8, or
-    ///   when the program loaded a module of the same name with another text.
+    ///   when the session holds a module of the same name with another text,
+    ///   which the program loaded or another module imported.
     /// - [`ErrorKind::Compile`] when Slang refuses the source. The error names
     ///   the module, and [`Error::diagnostics`] returns the messages of Slang,
     ///   which name the file and the line. The corrected file can be loaded
@@ -240,6 +248,10 @@ impl LinkSession {
     /// directories. The messages of Slang name the file with a number, such as
     /// `stripes (2).slang`, because Slang reads each path once.
     ///
+    /// Only the text of the file itself is read again. A file that it imports
+    /// or includes keeps the text that the session read first, without a
+    /// message, so a change to such a file needs a new session.
+    ///
     /// # Examples
     ///
     /// This example loads a file again after its user changed it. It needs a
@@ -260,7 +272,9 @@ impl LinkSession {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] of the kinds that [`LinkSession::load`] returns.
+    /// Returns an [`Error`] of the kinds that [`LinkSession::load`] returns,
+    /// and one of kind [`ErrorKind::InvalidArgument`] when the name contains a
+    /// NUL byte.
     pub fn load_as(&self, name: &str, path: impl AsRef<Path>) -> Result<LinkModule> {
         let path = path.as_ref();
         let file = SourceFile::read(path, &[])?;
@@ -288,7 +302,8 @@ impl LinkSession {
     /// # Errors
     ///
     /// Returns an [`Error`] of the kinds that [`LinkSession::load`] returns,
-    /// except that no file is read.
+    /// except that no file is read, and one of kind
+    /// [`ErrorKind::InvalidArgument`] when the name contains a NUL byte.
     pub fn load_from_source(&self, name: &str, source: &str) -> Result<LinkModule> {
         let path = format!("{name}.slang");
         if Path::new(&path).exists() {
@@ -337,11 +352,18 @@ impl LinkSession {
     /// A program sets a parameter by its name, so give the global parameters of
     /// the listed modules different names, or declare a shared one in one
     /// module that the others import. Of two parameters with one name, only
-    /// one can be set.
+    /// one could be set, so an entry point that uses one of them cannot be
+    /// used, and the call that looks it up returns an error. For this, an entry
+    /// point uses either all global `uniform` values or none.
     ///
     /// The options name a type as Slang source outside its namespace does,
     /// such as `Stripes` or `user::Stripes`. Each listed module is searched on
-    /// its own, together with what it imports.
+    /// its own, together with what it imports. A type made of types of two
+    /// modules, such as `Coat<Wood>`, is found only when one listed module
+    /// knows both, so list a module that imports the two.
+    ///
+    /// The names of types are trusted input. Slang does not refuse every text
+    /// that names no valid type, and some can end the process.
     ///
     /// The session keeps the result. A second link of the same modules in the
     /// same order with equal options returns the same module.
@@ -362,9 +384,13 @@ impl LinkSession {
     /// - [`ErrorKind::InvalidArgument`] when `modules` is empty, or holds a
     ///   module of another session or one module twice.
     /// - [`ErrorKind::InvalidArgument`] when two entry points of one stage have
-    ///   one name.
-    /// - [`ErrorKind::InvalidArgument`] when a specialization names an entry
-    ///   point that is not generic, or the number of type arguments is wrong.
+    ///   one name, or a name of the options contains a NUL byte.
+    /// - [`ErrorKind::InvalidArgument`] when a specialization has an empty
+    ///   name, or names an entry point that is not generic or has a generic
+    ///   parameter that is a value.
+    /// - [`ErrorKind::InvalidArgument`] when the number of type arguments of a
+    ///   specialization is wrong, or the number of global type arguments,
+    ///   also when the options give none and the modules need some.
     /// - [`ErrorKind::InvalidArgument`] when the name of a type stands for two
     ///   types, or a type conformance names an interface that is none, or two
     ///   type conformances of one interface have the same identifier.
@@ -415,7 +441,8 @@ impl LinkSession {
             .collect();
         let messages = Messages::default();
         let composition = Composition::of_parts(inner.session(), &parts, options, &messages)?;
-        let loaded = backend::Module::link(device.backend(), inner, composition, messages)?;
+        let mut loaded = backend::Module::link(device.backend(), inner, composition, messages)?;
+        loaded.refuse_ambiguous(&parts)?;
         Ok(device.module(loaded))
     }
 
@@ -471,6 +498,19 @@ impl LinkSession {
         Ok(None)
     }
 
+    /// Returns whether Slang holds a module named `name`, which an `import`
+    /// can have loaded. A load under that name then only succeeds with the
+    /// same text.
+    fn holds(&self, name: &str) -> Result<bool> {
+        let session = self.state.inner.session();
+        for loaded in session.loaded_modules().map_err(Error::compile)? {
+            if loaded.name().map_err(Error::compile)? == Some(name) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Returns a path that no file has and that the session gave to no other
     /// load, in the directory of `path`, with a number in its file name.
     ///
@@ -495,21 +535,30 @@ impl LinkSession {
     /// Compiles `text` as the module `name` at `path`, or returns the module
     /// of an earlier load of the same name and text.
     fn load_text(&self, name: &str, path: &str, text: &str) -> Result<LinkModule> {
+        if name.contains('\0') {
+            return Err(Error::new(ErrorKind::InvalidArgument, LOAD)
+                .with_detail(format!("the module name {name:?} contains a NUL byte")));
+        }
         let mut modules = self.state.modules.borrow_mut();
         if let Some(loaded) = modules.get(name) {
             if loaded.text != text {
-                return Err(Error::new(ErrorKind::InvalidArgument, LOAD).with_detail(format!(
-                    "the session holds a module named `{name}` with another text, which other modules may have imported, so load this one under another name, such as with `LinkSession::load_as`, or in a new session"
-                )));
+                return Err(other_text(name));
             }
             return Ok(LinkModule {
                 loaded: loaded.clone(),
             });
         }
+        let imported = self.holds(name)?;
         let session = self.state.inner.session();
         let compiled = session
             .load_module_from_source(name, path, text)
-            .map_err(|error| Error::compile(error).in_module(name))?;
+            .map_err(|error| {
+                if imported {
+                    other_text(name)
+                } else {
+                    Error::compile(error).in_module(name)
+                }
+            })?;
         let loaded = Rc::new(LoadedModule {
             name: name.to_owned(),
             text: text.to_owned(),
@@ -668,6 +717,11 @@ impl LinkOptions {
     /// Sets the types of the global `type_param` parameters of the modules,
     /// in the order of the listed modules and of their declarations.
     ///
+    /// Each such parameter needs a type, also when no entry point uses it.
+    /// Those of a module that is imported but not listed get none, so list the
+    /// module. The names of types are trusted input, as
+    /// [`LinkSession::link`] describes.
+    ///
     /// # Examples
     ///
     /// This example gives a shader with the global declaration
@@ -704,9 +758,24 @@ impl LinkOptions {
         self
     }
 
-    /// Checks what the options show without the modules: that no interface
-    /// has two type conformances with one identifier.
+    /// Checks what the options show without the modules: that no name holds a
+    /// NUL byte, which Slang cannot take, that no specialization has an empty
+    /// name, and that no interface has two type conformances with one
+    /// identifier.
     fn check(&self) -> Result<()> {
+        if let Some(name) = self.names().find(|name| name.contains('\0')) {
+            return Err(invalid(format!("the name {name:?} contains a NUL byte")));
+        }
+        if let Some(unnamed) = self
+            .specializations
+            .iter()
+            .find(|specialization| specialization.name.as_deref() == Some(""))
+        {
+            return Err(invalid(format!(
+                "the name of a specialization of the entry point `{}` is empty",
+                unnamed.entry_point
+            )));
+        }
         for (position, conformance) in self.type_conformances.iter().enumerate() {
             let Some(id) = conformance.id else {
                 continue;
@@ -726,6 +795,25 @@ impl LinkOptions {
             }
         }
         Ok(())
+    }
+
+    /// Returns every name of the options.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let conformances = self
+            .type_conformances
+            .iter()
+            .flat_map(|conformance| [&conformance.ty, &conformance.interface]);
+        let specializations = self.specializations.iter().flat_map(|specialization| {
+            [&specialization.entry_point]
+                .into_iter()
+                .chain(&specialization.arguments)
+                .chain(&specialization.name)
+        });
+        conformances
+            .chain(specializations)
+            .chain(&self.global_arguments)
+            .chain(self.entry_points.iter().flatten())
+            .map(String::as_str)
     }
 }
 
@@ -748,7 +836,8 @@ pub struct TypeConformance {
 
 impl TypeConformance {
     /// States that the Slang type named `ty` implements the interface named
-    /// `interface`, with an identifier that Slang chooses.
+    /// `interface`, with an identifier that Slang chooses. The names of types
+    /// are trusted input, as [`LinkSession::link`] describes.
     ///
     /// # Examples
     ///
@@ -798,7 +887,12 @@ impl Specialization {
     ///
     /// The result has the name of the generic entry point. Only types can be
     /// given. For a number that a user chooses, declare a constant as
-    /// `extern static const` in the shader, which another module exports.
+    /// `extern static const` in the shader, which another module exports. The
+    /// names of types are trusted input, as [`LinkSession::link`] describes.
+    ///
+    /// When entry points of several stages have the name `entry_point`, the
+    /// generic one is meant. Two generic ones of one name cannot be
+    /// specialized.
     ///
     /// # Examples
     ///
@@ -818,7 +912,8 @@ impl Specialization {
     /// Sets the name of the result, by which [`Module::kernel`] or a pipeline
     /// finds it.
     ///
-    /// Two specializations of one entry point need two names.
+    /// Two specializations of one entry point need two names, and a link
+    /// refuses an empty one.
     ///
     /// # Examples
     ///
@@ -839,6 +934,14 @@ impl Specialization {
 /// `path` when there is no such file.
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+/// Returns the error of a load whose name a module of the session with
+/// another text has.
+fn other_text(name: &str) -> Error {
+    Error::new(ErrorKind::InvalidArgument, LOAD).with_detail(format!(
+        "the session holds a module named `{name}` with another text, which other modules may have imported, so load this one under another name, such as with `LinkSession::load_as`, or in a new session"
+    ))
 }
 
 fn invalid(detail: String) -> Error {

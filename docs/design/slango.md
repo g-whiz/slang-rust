@@ -805,7 +805,9 @@ The runs of this section used Slang 2026.23.1 through `slang-compiler`, with SPI
 Loading into one session:
 
 - A module imports an earlier one of the session by name, also when neither is a file (run). Section 3.14 states what a session does with a second module of one name or one path.
-- After a load that failed with a syntax or a semantic error, the corrected text loads under the same name. After a load that failed on a missing import, it does not (KB-22 of `docs/design/slang-compiler.md`, run).
+- After a load that failed with a syntax or a semantic error, the corrected text loads under the same name (run).
+- After a load that failed on an import of a module that does not exist, `slang-compiler` refuses the corrected text under the same name (KB-22 of `docs/design/slang-compiler.md`, run). Through `slango`, a file whose text no longer had that import loaded under the same name in the same session (run). The reason for the difference is not confirmed.
+- After a load that failed on an error in an imported file, the corrected imported file does not load, and neither does the importing file, under its own name or another one (run through `slango`).
 - Linked programs keep working and give the same code after later loads, also after failed ones (run).
 - In one run, a global session took 412 ms, a session with its first load 21 ms, the load of a small user module 1.3 to 14 ms, a link less than 0.1 ms, and the code of one entry point 3 to 9 ms.
 
@@ -1856,11 +1858,17 @@ The session targets `CompileTarget::Spirv` with Slang's default layout, and sets
 The load follows these rules:
 
 - `Device::load_module` takes the file stem as the module name, and the directory of the file, or `.` when the path has none, as the first search path. The directories of `DeviceOptions::search_paths` follow it in their order.
-- `Device::load_module_from_source` takes the module name and the source text and sets only the search paths of the device, so an `import` finds what they hold and what Slang finds by default.
+- `Device::load_module_from_source` takes the module name and the source text, sets only the search paths of the device, and gives Slang the path `{name}.slang`.
 - A path that is not valid UTF-8, which Slang needs, gives `ErrorKind::InvalidArgument`. A file that cannot be read as text gives `ErrorKind::Io`, with the I/O error as the source error.
 - `Module::diagnostics` returns the messages that Slang gave for a load that succeeded, such as its warnings. A module that `shader!` compiled has none on the backend `wgpu`, because Slang compiled it when the program was built.
 
-Slang resolves an `import` of a sibling module relative to the path of the importing file, so the search paths are not what makes such an `import` resolve. They are further directories in which Slang looks for an imported module.
+For an `import`, Slang first takes a module that the session already holds under that name. Otherwise, it searches for a file in this order, on both backends:
+
+| Load | Directories, in order |
+| --- | --- |
+| `Device::load_module`, `LinkSession::load`, or `LinkSession::load_as` with an absolute path | The directory of the file, then the search paths of the device. The working directory is not searched |
+| The same loads with a relative path of a file in the working directory, such as `scale.slang` | The working directory, which is the directory of the file, then the search paths of the device |
+| `Device::load_module_from_source` or `LinkSession::load_from_source` | The working directory, then the search paths of the device |
 
 The load has two parts, so that a module compiled ahead of time loads through the same code (SLM-6 of `docs/design/slango-macros.md`):
 
@@ -2520,21 +2528,31 @@ SLO-91. A `LinkSession` MUST create one Slang session with the settings of a loa
 
 A load runs only the front end of Slang and creates nothing on the device, so an error of a user module appears before any pipeline exists. The memory of a session grows with each module and each link. A program that loads many versions of its user modules, such as an editor, replaces its session from time to time to free that memory.
 
-- `load(path)` reads a file, and the module name is the file stem.
+- `load(path)` reads a file, and the module name is the file stem. When the session already imported the file, the name is the one that Slang gave that module, such as `my_shapes` for an `import my_shapes;` that found `my-shapes.slang`.
 - `load_from_source(name, source)` takes text. The module can import every module that the session already holds, by name.
 - `load_as(name, path)` reads a file and gives the module another name, so that a program can load a changed file into the same session.
 
-For a file, Slang gets as the path of the module the directory of the file, the module name, and the extension of the file. With the true path of the file, `load_as` would fail, because Slang accepts one module for each path (Section 3.14). The directory is unchanged, so an import of a file beside it resolves.
+Slang accepts one module for each path (Section 3.14), so `slango` gives Slang a path with a number in the file name, such as `stripes (2).slang`, in these cases:
 
-SLO-92. A load under a name that the session holds MUST return the existing `LinkModule` when the text is the same. When the text differs, `slango` MUST fail with `ErrorKind::InvalidArgument` before any call into Slang, with a message that names `load_as` and a new session as the ways out.
+- Every `load_as`.
+- A `load` of a file whose earlier load failed.
+- A `load_from_source` when `{name}.slang` exists in the working directory.
 
-`slango` does not replace the module, because modules loaded earlier can have imported the old text. Slang would refuse the new text with E38202, whose message names neither way out.
+The diagnostics of Slang show the numbered path. The directory is unchanged, so an import of a file beside it resolves.
+
+SLO-92. A load under a name that the session holds MUST return the module of that name when the text is the same. When the text differs, `slango` MUST fail with `ErrorKind::InvalidArgument` and a message that names `load_as` and a new session as the ways out. The session also holds the name of each module that Slang loaded through an import.
+
+`slango` does not replace the module, because modules loaded earlier can have imported the old text. Slang would refuse the new text with E38202, whose message names neither way out. The name `core` is the exception. It belongs to the core module of Slang, so a load under it fails with E38202 and the kind `Compile`.
+
+A session keeps the first text of every file that a module includes or imports. `load_as` of a changed file therefore still sees the old text of a changed include or import, and such a change needs a new session. So does the correction of an error in an imported file, because neither the corrected file nor its importer then loads in the old session, not even through `load_as` (Section 3.16).
+
+After a load that failed on an import of a module that does not exist, a new session is the safe course, although the old one can accept the corrected file (Section 3.16).
 
 An error of a user module names the module and carries the diagnostics of Slang, so that a program can show them to the user who wrote it.
 
 ### 7.15. Linking
 
-SLO-93. `LinkSession::link` MUST compose exactly the listed modules, in the order of the list, with their entry points, specializations, and type conformances. It MUST fail with `ErrorKind::InvalidArgument` for an empty list and for a module of another session.
+SLO-93. `LinkSession::link` MUST compose exactly the listed modules, in the order of the list, with their entry points, specializations, and type conformances. It MUST fail with `ErrorKind::InvalidArgument` for an empty list, for a module of another session, and for a module that the list holds twice.
 
 `slango` adds no imported module on its own. The list decides which `export` a link-time type takes and which entry points the result has, so a module that joined without being listed could change both unseen. An imported module works without being listed, and its entry points are then not in the result.
 
@@ -2552,22 +2570,36 @@ SLO-94. `slango` MUST look up each type name of the options in the layout of eac
 | One, in one or more modules | That type |
 | Two or more different ones | `ErrorKind::InvalidArgument`, with the advice to put the types into namespaces |
 
+A generic type over two unrelated modules, such as `Coat<Wood>` with `Coat` from one and `Wood` from the other, is found in neither of them. The link that worked listed a third module, which imports both and declares a `typealias` of the specialized type, such as `public typealias CoatWood = Coat<Wood>;`. No run shows whether the two imports are enough without the `typealias`.
+
+Type names are trusted input, and an invalid one can end the process (KB-3 and KB-28 to KB-30 of `docs/design/slang-compiler.md`).
+
 A type that does not implement the interface that the link needs gives `ErrorKind::Compile` with a message that names both. Slang adds diagnostics for a specialization and none for a type conformance.
 
 SLO-95. `slango` MUST check the specializations, the global arguments, and the selected entry points before it generates code, because Slang accepts a missing type argument and two entry points of the same name and stage without a message (Section 3.16):
 
-- A `Specialization` names an entry point of a listed module, otherwise `NotFound`. The entry point is generic, and the number of type names is the number of its type parameters, otherwise `InvalidArgument`.
-- The number of names in `with_global_arguments` is the number of global `type_param` parameters, otherwise `InvalidArgument`. The names follow the order of the parameters.
-- No two entry points of the result have the same name in the same stage, otherwise `InvalidArgument`. The same name in different stages is allowed, as in an ordinary load.
+- A `Specialization` names an entry point of a listed module, otherwise `NotFound`. Of the entry points with that name, exactly one is generic, and the number of type names is the number of its type parameters, otherwise `InvalidArgument`.
+- The generic parameters of that entry point are types. A value parameter, such as `let N : int`, gives `InvalidArgument`. A program chooses a value through an `extern static const` that another module exports.
+- The number of names in `with_global_arguments` is the number of global parameters that Slang specializes in the listed modules, otherwise `InvalidArgument`, also when the options give no name. The names follow the order of the parameters. The parameters of a module that is only imported do not count, so the program lists each module with a `type_param`.
+- No two entry points of the result have the same name in the same stage, otherwise `InvalidArgument`. The same name in different stages is allowed, as in an ordinary load, and so is a shared name in a stage that a load ignores, such as mesh or amplification.
+- The new name of a `Specialization` is not empty, and no name of the options holds a NUL byte, otherwise `InvalidArgument`.
 - `with_entry_points` names entry points of the result by their new names, otherwise `NotFound`. Without it, the link compiles every entry point.
+
+The count includes each global parameter of an interface type, which `slango` does not support. Without an argument for it, the link fails with `InvalidArgument`, and with one it fails with `UnsupportedParameter`.
+
+In a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses at least one of two parameters with the same path, and the other entry points stay usable. Otherwise, a value set by that path could go to the parameter that the entry point does not use, and the call would succeed while the entry point reads zero from the other. `Device::load_module` does not make this check.
+
+The usage of a global `uniform` value is known only for the whole block of such values (Section 7.1). An entry point that uses one of them is therefore refused when any two of them share a path.
 
 Each `Specialization` adds one entry point, under the name of the generic one or that of `with_name`. One hit shader can therefore appear in a ray tracing pipeline once for each material.
 
 SLO-96. `Device::load_module` and `LinkSession::link` MUST NOT fail for a generic entry point without a specialization. They MUST keep a rejected record of the kind `ErrorKind::InvalidArgument`, with a message that says to specialize the entry point, for a kernel, a render entry point, and a ray tracing entry point. Slang would fail with an internal error that names no cause, and the other entry points of the module would be lost with it.
 
-SLO-97. `slango` MUST fail with `ErrorKind::InvalidArgument` when two type conformances of a link have the same explicit number, because Slang reports it only when it generates code. The documentation of `TypeConformance::with_id` MUST state that `createDynamicObject` with a number that no conformance has runs one of the types without an error, because no check on the host sees the number that a shader computes.
+A module that `slango-macros` embedded has no such record on the backend `wgpu`, because the encoded snapshot holds none. `Module::kernel` therefore returns `NotFound` for a generic kernel there.
 
-An unresolved `extern` symbol gives `ErrorKind::Compile` with the E45001 of Slang. For a kernel, the link fails. For a vertex, fragment, or ray tracing entry point, the error becomes the rejection of its record (Sections 7.4 and 7.8).
+SLO-97. `slango` MUST fail with `ErrorKind::InvalidArgument` when two type conformances of a link to the same interface have the same explicit number, because Slang reports it only when it generates code. The documentation of `TypeConformance::with_id` MUST state that `createDynamicObject` with a number that no conformance has runs one of the types without an error, because no check on the host sees the number that a shader computes.
+
+An unresolved `extern` symbol gives `ErrorKind::Compile` with the E45001 of Slang. For a kernel, the link fails. For a vertex, fragment, or ray tracing entry point, the error becomes the rejection of its record (Sections 7.4 and 7.8). On a CUDA device, the load generates no code for a ray tracing entry point (Section 7.9), so the error may appear only when the pipeline is built. The CUDA case was read in the source and not observed.
 
 SLO-99. A `LinkSession` MUST keep each `Module` that it linked, under the modules in their order and the options, and MUST return it again for an equal link. A program that switches between materials then creates the pipelines of each combination once. The kept modules live as long as the last handle of the session.
 
@@ -4134,7 +4166,7 @@ The `gpu` tests of linking run on the device of the build and compare the values
 - A second equal link, which returns the same kernels, and an earlier linked module that still runs after a later load that failed.
 - `Device::load_module` on a module with a generic entry point, whose other kernels run.
 
-Each refusal of Sections 7.14 to 7.16 has a test of its kind and text. A test of a faulty user module checks that the error names the module and holds the diagnostics of Slang. No test covers KB-21 to KB-25 of `docs/design/slang-compiler.md` (Hard Rule 14 of `AGENTS.md`).
+Each refusal of Sections 7.14 to 7.16 has a test of its kind and text. A test of a faulty user module checks that the error names the module and holds the diagnostics of Slang. No test covers KB-21 to KB-31 of `docs/design/slang-compiler.md` (Hard Rule 14 of `AGENTS.md`).
 
 ## 14. Assumptions to Confirm
 
@@ -4212,7 +4244,7 @@ The safety of the GPU's memory accesses rests on naga's validation and on the bo
 
 These attacks are out of scope, because a program that loads them has already chosen to run them: a malicious shader, a shader that reaches a defect of Slang, naga, wgpu, or a driver, and a kernel that never finishes, which blocks `Buffer::read`.
 
-A user module of a link session is trusted in the same way, although the user of the program and not its author chose it. It runs with the rights of every other shader, it can replace each `extern` symbol of the program, and some inputs abort or crash the process (KB-21, KB-24, and KB-25 of `docs/design/slang-compiler.md`). A program that accepts modules from others warns its user or runs them in a process of their own.
+A user module of a link session is trusted in the same way, although the user of the program and not its author chose it. It runs with the rights of every other shader, it can replace each `extern` symbol of the program, and some inputs abort or crash the process (KB-21, KB-24, and KB-25 of `docs/design/slang-compiler.md`, and the type names of Section 7.15). A program that accepts modules from others warns its user or runs them in a process of their own.
 
 Rendering adds textures, samplers, and vertex and index buffers, whose sizes and formats the draw checks (SLO-26). The draw does not read the values of an index buffer, so an index past the end of a vertex buffer reaches the backend, and what a vertex fetch then reads rests on wgpu and the driver (SOA-6).
 
@@ -4314,7 +4346,10 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | `import slang.neural` fails | `Compile`, because the device was opened without the option `neural` | Enable the feature `neural` and set `DeviceOptions::neural` (SLO-86) |
 | The backward pass of a layer of `slang.neural` on a CPU device | `Compile` (KB-11 of `docs/design/slang-compiler.md`) | Train on Vulkan or CUDA, or with layers written by hand |
 | A link session gets a changed text under a name that it holds | `InvalidArgument` (SLO-92) | Use `load_as` with another name, or create a new session |
-| A module does not load after its missing import was corrected | Not detected as such. Slang keeps the failed module (KB-22 of `docs/design/slang-compiler.md`) | Use `load_as` with another name, or create a new session |
+| A changed include or import has no effect in a link session | Not reported (Section 7.14) | Create a new session |
+| A listed module has a global `type_param`, and the options give no type for it | `InvalidArgument` (SLO-95) | Name the type in `LinkOptions::with_global_arguments` |
+| A linked entry point uses one of two parameters with the same path, or a global `uniform` value while any two such values share a path | `InvalidArgument` from `Module::kernel` or when a pipeline is created (SLO-95) | Rename one of them, or declare a shared one in a module that the others import |
+| A module does not load after the correction of an error in an imported file or of an import of a module that does not exist | Not detected as such (Section 7.14) | Create a new session |
 | A kernel is generic and has no specialization | `InvalidArgument` from `Module::kernel` (SLO-96) | Link it with a `Specialization` |
 | A link names a type that no listed module declares, or one name for two types | `NotFound` or `InvalidArgument` (SLO-94) | List the module that declares the type, or put the types into namespaces |
 | Nothing defines an `extern` symbol without a default | `Compile` with E45001 (Section 7.15) | List the module that exports it |
@@ -4504,11 +4539,11 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-89 | 13.13 | Each `gpu` test of cooperative vectors takes its device through one helper that skips under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
 | SLO-90 | 5.9 | `LinkSession`, `LinkModule`, and the link options exist on both backends, and a link returns an ordinary `Module`. |
 | SLO-91 | 7.14 | A link session holds one Slang session with the settings of a load on its device until its last handle is dropped. |
-| SLO-92 | 7.14 | A name that the session holds returns the same `LinkModule` for the same text and fails with `InvalidArgument` for another. |
-| SLO-93 | 7.15 | A link composes exactly the listed modules in their order, and refuses an empty list and a module of another session. |
+| SLO-92 | 7.14 | A name that the session holds, also through an import, returns the same module for the same text and fails with `InvalidArgument` for another. |
+| SLO-93 | 7.15 | A link composes exactly the listed modules in their order, and refuses an empty list, a module of another session, and a module listed twice. |
 | SLO-94 | 7.15 | A type name is looked up in each listed module on its own, and two different types of one name are refused. |
-| SLO-95 | 7.15 | Specializations, global arguments, and entry point names are checked before code is generated. |
+| SLO-95 | 7.15 | Specializations, global arguments, and entry point names are checked before code is generated, and a linked entry point that uses one of two parameters with the same path is a rejected record of the kind `InvalidArgument`. |
 | SLO-96 | 7.15 | A generic entry point without a specialization is a rejected record of the kind `InvalidArgument` and fails no load or link. |
-| SLO-97 | 7.15 | Two type conformances with one explicit number are refused, and the documentation states what an unknown number does. |
+| SLO-97 | 7.15 | Two type conformances to one interface with one explicit number are refused, and the documentation states what an unknown number does. |
 | SLO-98 | 7.16 | The walk reads the name override of an entry point, and only the backend `wgpu` sets `vulkan_use_entry_point_name`. |
 | SLO-99 | 7.15 | A link session returns the same `Module` for an equal link. |

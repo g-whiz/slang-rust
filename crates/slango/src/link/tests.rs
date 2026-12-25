@@ -1,5 +1,7 @@
+use super::compose::ambiguous;
 use super::{LinkOptions, Specialization, TypeConformance, quoted};
 use crate::ErrorKind;
+use crate::layout::{Binding, PlainValue, Pointer, Resource, Scalar, Shape, UniformBlock, Usage};
 
 fn conformance(ty: &str, interface: &str, id: u32) -> TypeConformance {
     TypeConformance::new(ty, interface).with_id(id)
@@ -54,4 +56,82 @@ fn options_are_equal_only_with_the_same_content_in_the_same_order() {
 fn names_are_quoted_and_separated() {
     assert_eq!(quoted(&["a", "b"]), "`a`, `b`");
     assert_eq!(quoted::<&str>(&[]), "");
+}
+
+fn block(values: &[&str], pointers: &[&str]) -> UniformBlock {
+    UniformBlock {
+        size: 16,
+        values: values
+            .iter()
+            .map(|path| PlainValue {
+                path: (*path).to_owned(),
+                offset: 0,
+                size: 4,
+                scalar: Scalar::Float32,
+                scalar_size: 4,
+                shape: Shape::Scalar,
+            })
+            .collect(),
+        pointers: pointers
+            .iter()
+            .map(|path| Pointer {
+                path: (*path).to_owned(),
+                pointee_size: 4,
+            })
+            .collect(),
+    }
+}
+
+fn binding(path: &str, usage: Usage, resource: Resource) -> Binding {
+    Binding {
+        path: path.to_owned(),
+        set: 0,
+        index: 0,
+        usage,
+        resource,
+    }
+}
+
+#[test]
+fn a_path_of_two_parameters_is_ambiguous_when_one_of_them_is_used() {
+    let texture = |usage| binding("map", usage, Resource::SampledTexture);
+    let (used, unused) = (Usage::Used, Usage::Unused);
+    assert_eq!(ambiguous(&[texture(used)], None), None);
+    assert_eq!(ambiguous(&[texture(unused), texture(unused)], None), None);
+    for usages in [(used, unused), (unused, used), (used, used)] {
+        let bindings = [texture(usages.0), texture(usages.1)];
+        assert_eq!(ambiguous(&bindings, None), Some("map"));
+    }
+}
+
+#[test]
+fn plain_values_and_pointers_share_the_paths_of_the_other_parameters() {
+    let globals = |values: &[&str], pointers: &[&str]| {
+        let block = block(values, pointers);
+        binding("", Usage::Used, Resource::UniformBuffer(block))
+    };
+    let map = binding("map", Usage::Unused, Resource::SampledTexture);
+    assert_eq!(ambiguous(&[globals(&["a", "b.a"], &["c"])], None), None);
+    assert_eq!(
+        ambiguous(&[globals(&["b.a", "b.a"], &[])], None),
+        Some("b.a")
+    );
+    assert_eq!(ambiguous(&[globals(&["a"], &["a"])], None), Some("a"));
+    assert_eq!(ambiguous(&[map, globals(&["map"], &[])], None), Some("map"));
+    let immediates = block(&["a"], &[]);
+    assert_eq!(ambiguous(&[], Some(&immediates)), None);
+    assert_eq!(
+        ambiguous(&[globals(&["a"], &[])], Some(&immediates)),
+        Some("a")
+    );
+}
+
+#[test]
+fn a_constant_buffer_of_one_value_is_one_parameter() {
+    let scale = || {
+        let resource = Resource::UniformBuffer(block(&["scale"], &[]));
+        binding("scale", Usage::Used, resource)
+    };
+    assert_eq!(ambiguous(&[scale()], None), None);
+    assert_eq!(ambiguous(&[scale(), scale()], None), Some("scale"));
 }

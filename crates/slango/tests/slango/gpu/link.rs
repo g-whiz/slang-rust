@@ -381,6 +381,211 @@ fn a_global_type_parameter_takes_a_type_of_a_link() {
 }
 
 #[test]
+fn a_missing_global_type_argument_is_refused() {
+    let session = session();
+    let textures = source(&session, "textures", TEXTURES);
+    let global = source(&session, "global", GLOBAL);
+    let second = source(
+        &session,
+        "second",
+        "import textures;\n\ntype_param TSecond : ITexture;\n",
+    );
+    let options = LinkOptions::new();
+    let error = link_error(&session, &[&textures, &global], &options);
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &[
+            "take 1 global type arguments, and the options give 0, so 1 is missing",
+            "`LinkOptions::with_global_arguments`",
+        ],
+    );
+    let modules = [&textures, &global, &second];
+    let options = options.with_global_arguments([""; 0]);
+    let error = link_error(&session, &modules, &options);
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &["give 0, so 2 are missing"],
+    );
+    let options = LinkOptions::new().with_global_arguments(["Flat", "Flat"]);
+    let module = link(&session, &modules, &options);
+    assert_eq!(run(&module, "evalGlobal"), [100.0; 4]);
+}
+
+#[test]
+fn a_global_parameter_of_an_interface_type_is_named_by_the_error_of_its_link() {
+    let session = session();
+    let textures = source(&session, "textures", TEXTURES);
+    let held = source(
+        &session,
+        "held",
+        "import textures;\n\nConstantBuffer<ITexture> held;\n",
+    );
+    let modules = [&textures, &held];
+    let error = link_error(&session, &modules, &LinkOptions::new());
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &["so 1 is missing", "global parameter of an interface type"],
+    );
+    let options = LinkOptions::new().with_global_arguments(["Flat"]);
+    let error = link_error(&session, &modules, &options);
+    assert_error(&error, ErrorKind::UnsupportedParameter, &["`held`"]);
+}
+
+/// A module with one global parameter named `x` of the type `TYPE`, which its
+/// kernel `ENTRY` writes to a buffer of its own, and the kernel `freeENTRY`,
+/// which uses no parameter of that name.
+const SAME_NAME: &str = r#"
+PARAMETER
+
+RWStructuredBuffer<float> resultsENTRY;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void ENTRY(uint3 id : SV_DispatchThreadID) { resultsENTRY[id.x] = READ; }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void freeENTRY(uint3 id : SV_DispatchThreadID) { resultsENTRY[id.x] = 7.0; }
+"#;
+
+fn same_name(entry: &str, parameter: &str, read: &str) -> String {
+    SAME_NAME
+        .replace("PARAMETER", parameter)
+        .replace("ENTRY", entry)
+        .replace("READ", read)
+}
+
+/// Returns what the kernel `name` writes to its buffer `results`, without
+/// another argument.
+fn run_free(module: &Module, name: &str, results: &str) -> Vec<f32> {
+    let buffer = Buffer::<f32>::zeroed(module.device(), 2).expect("the results");
+    module
+        .kernel(name)
+        .expect("the kernel uses no parameter of a shared name")
+        .call()
+        .bind(results, &buffer)
+        .dispatch([2, 1, 1])
+        .expect("the kernel runs");
+    buffer.read().expect("the results")
+}
+
+#[test]
+fn a_kernel_with_two_uniforms_of_one_name_is_refused() {
+    let session = session();
+    let first = source(
+        &session,
+        "first",
+        &same_name("first", "uniform float x;", "x"),
+    );
+    let second = source(
+        &session,
+        "second",
+        &same_name("second", "uniform float x;", "x"),
+    );
+    let alone = link(&session, &[&second], &LinkOptions::new());
+    let results = Buffer::<f32>::zeroed(session.device(), 2).expect("the results");
+    alone
+        .kernel("second")
+        .expect("the kernel of one module")
+        .call()
+        .set("x", 4.0_f32)
+        .bind("resultssecond", &results)
+        .dispatch([2, 1, 1])
+        .expect("the kernel runs");
+    assert_eq!(results.read().expect("the results"), [4.0; 2]);
+
+    let both = link(&session, &[&first, &second], &LinkOptions::new());
+    for name in ["first", "second"] {
+        let error = both.kernel(name).expect_err("`x` stands for two values");
+        assert_error(
+            &error,
+            ErrorKind::InvalidArgument,
+            &[
+                &format!("the kernel `{name}` has two parameters at the path `x`"),
+                "the modules `first`, `second`",
+            ],
+        );
+    }
+    assert_eq!(run_free(&both, "freefirst", "resultsfirst"), [7.0; 2]);
+    assert_eq!(run_free(&both, "freesecond", "resultssecond"), [7.0; 2]);
+}
+
+#[test]
+fn a_kernel_with_two_resources_or_nested_values_of_one_name_is_refused() {
+    let buffer = ("StructuredBuffer<float> x;", "x[0]");
+    let texture = ("Texture2D<float4> x;", "x.Load(int3(0, 0, 0)).x");
+    let value = ("uniform float x;", "x");
+    let block = (
+        "struct BlockENTRY { float inner; }\nConstantBuffer<BlockENTRY> x;",
+        "x.inner",
+    );
+    let nested = (
+        "struct NestedENTRY { float inner; }\nuniform NestedENTRY x;",
+        "x.inner",
+    );
+    for (first, second, path) in [
+        (buffer, buffer, "x"),
+        (texture, texture, "x"),
+        (buffer, value, "x"),
+        (block, block, "x"),
+        (nested, nested, "x.inner"),
+        (block, nested, "x.inner"),
+    ] {
+        let session = session();
+        let one = source(&session, "one", &same_name("one", first.0, first.1));
+        let two = source(&session, "two", &same_name("two", second.0, second.1));
+        let module = link(&session, &[&one, &two], &LinkOptions::new());
+        for name in ["one", "two"] {
+            let error = module
+                .kernel(name)
+                .expect_err("the path stands for two parameters");
+            assert_error(
+                &error,
+                ErrorKind::InvalidArgument,
+                &[
+                    &format!("the kernel `{name}` has two parameters at the path `{path}`"),
+                    "the modules `one`, `two`",
+                ],
+            );
+        }
+        assert_eq!(run_free(&module, "freeone", "resultsone"), [7.0; 2]);
+    }
+}
+
+#[test]
+fn a_parameter_that_two_modules_import_is_one_parameter() {
+    let session = session();
+    let shared = source(
+        &session,
+        "shared",
+        "public uniform float x;\npublic RWStructuredBuffer<float> results;\n",
+    );
+    let kernel = |name: &str, factor: &str| {
+        format!(
+            "import shared;\n\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid {name}(uint3 id : SV_DispatchThreadID) {{ results[id.x] = {factor} * x; }}\n"
+        )
+    };
+    let once = source(&session, "once", &kernel("runOnce", "1.0"));
+    let twice = source(&session, "twice", &kernel("runTwice", "2.0"));
+    let module = link(&session, &[&shared, &once, &twice], &LinkOptions::new());
+    for (name, expected) in [("runOnce", 3.0), ("runTwice", 6.0)] {
+        let results = Buffer::<f32>::zeroed(session.device(), 2).expect("the results");
+        module
+            .kernel(name)
+            .expect("the kernel of the link")
+            .call()
+            .set("x", 3.0_f32)
+            .bind("results", &results)
+            .dispatch([2, 1, 1])
+            .expect("the kernel runs");
+        assert_eq!(results.read().expect("the results"), [expected; 2]);
+    }
+}
+
+#[test]
 fn a_module_from_memory_imports_another_by_its_name() {
     let session = session();
     let base = source(
@@ -540,6 +745,41 @@ fn a_render_pipeline_draws_with_a_type_of_another_module() {
 }
 
 #[test]
+fn a_fragment_entry_point_with_two_uniforms_of_one_name_is_refused() {
+    let session = session();
+    let paint = source(
+        &session,
+        "paint",
+        &format!("{PAINT}{FLAT}\nuniform float4 tint;\n"),
+    );
+    let tinted = source(
+        &session,
+        "tinted",
+        r#"
+uniform float4 tint;
+
+[shader("fragment")]
+float4 fsTinted() : SV_Target { return tint; }
+"#,
+    );
+    let rotated = source(&session, "rotated", ROTATED);
+    let module = link(&session, &[&paint, &rotated, &tinted], &LinkOptions::new());
+    let options = RenderPipelineOptions::default();
+    RenderPipeline::new(&module, "vsMain", "fsPaint", &options)
+        .expect("the pipeline without a parameter of a shared name");
+    let error = RenderPipeline::new(&module, "vsMain", "fsTinted", &options)
+        .expect_err("`tint` stands for two values");
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &[
+            "`fsTinted` has two parameters at the path `tint`",
+            "the modules `paint`, `tinted`",
+        ],
+    );
+}
+
+#[test]
 fn an_unresolved_type_of_a_fragment_entry_point_is_refused_by_its_pipeline() {
     let session = session();
     let paint = source(&session, "paint", &format!("{PAINT}{FLAT}"));
@@ -628,6 +868,97 @@ fn type_arguments_of_a_wrong_number_are_refused() {
         ErrorKind::InvalidArgument,
         &["the entry point `ordinary` is not generic"],
     );
+    let sized = source(
+        &session,
+        "sized",
+        r#"
+import textures;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void sized<T : ITexture, let N : int>(uint3 id : SV_DispatchThreadID)
+{
+    T texture = {};
+    results[id.x] = texture.eval(float(N));
+}
+"#,
+    );
+    let options =
+        LinkOptions::new().with_specialization(Specialization::new("sized", ["Flat", "4"]));
+    let error = link_error(&session, &[&textures, &sized], &options);
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &["parameter `N`, which is a value", "`extern static const`"],
+    );
+}
+
+#[test]
+fn names_that_slang_cannot_take_are_refused() {
+    let session = session();
+    let textures = source(&session, "textures", TEXTURES);
+    let generic = source(&session, "generic", GENERIC);
+    let modules = [&textures, &generic];
+    let named = |name: &str| {
+        LinkOptions::new()
+            .with_specialization(Specialization::new("evalGeneric", ["Flat"]).with_name(name))
+    };
+    let error = link_error(&session, &modules, &named(""));
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &["a specialization of the entry point `evalGeneric` is empty"],
+    );
+    for options in [
+        named("a\0b"),
+        specialized("a\0b", "Flat"),
+        specialized("evalGeneric", "a\0b"),
+        LinkOptions::new().with_type_conformance(TypeConformance::new("a\0b", "ITexture")),
+        LinkOptions::new().with_type_conformance(TypeConformance::new("Flat", "a\0b")),
+        LinkOptions::new().with_global_arguments(["a\0b"]),
+        LinkOptions::new().with_entry_points(["a\0b"]),
+    ] {
+        let error = link_error(&session, &modules, &options);
+        assert_error(&error, ErrorKind::InvalidArgument, &["\"a\\0b\"", "NUL"]);
+    }
+    let error = session
+        .load_from_source("a\0b", TEXTURES)
+        .expect_err("the name holds a NUL byte");
+    assert_error(&error, ErrorKind::InvalidArgument, &["\"a\\0b\"", "NUL"]);
+}
+
+#[test]
+fn a_type_made_of_types_of_two_modules_needs_a_module_that_imports_both() {
+    let session = session();
+    let textures = source(&session, "textures", TEXTURES);
+    let generic = source(&session, "generic", GENERIC);
+    let doubled = source(&session, "doubled", DOUBLED);
+    let raised = source(
+        &session,
+        "raised",
+        r"
+import textures;
+
+public struct Raised<T : ITexture> : ITexture
+{
+    public float eval(float x) { T inner = {}; return inner.eval(x) + 1.0; }
+}
+",
+    );
+    let options = specialized("evalGeneric", "Raised<Doubled>");
+    let error = link_error(
+        &session,
+        &[&textures, &generic, &doubled, &raised],
+        &options,
+    );
+    assert_error(&error, ErrorKind::NotFound, &["`Raised<Doubled>`"]);
+    let both = source(&session, "both", "import doubled;\nimport raised;\n");
+    let module = link(
+        &session,
+        &[&textures, &generic, &doubled, &raised, &both],
+        &options,
+    );
+    assert_eq!(run(&module, "evalGeneric"), [1.0, 3.0, 5.0, 7.0]);
 }
 
 #[test]
@@ -675,7 +1006,88 @@ fn two_kernels_of_one_name_are_refused() {
     let options = specialized("evalGeneric", "Flat")
         .with_specialization(Specialization::new("evalGeneric", ["Flat"]));
     let error = link_error(&session, &[&textures, &generic], &options);
-    assert_error(&error, ErrorKind::InvalidArgument, &["named `evalGeneric`"]);
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &[
+            "named `evalGeneric`",
+            "a specialization of an entry point of the module `generic`",
+            "`Specialization::with_name`",
+        ],
+    );
+}
+
+#[test]
+fn a_generic_entry_point_may_share_its_name_with_one_of_another_stage() {
+    let session = session();
+    let textures = source(&session, "textures", TEXTURES);
+    let generic = source(&session, "generic", GENERIC);
+    let fragment = source(
+        &session,
+        "fragment",
+        r#"
+[shader("vertex")]
+float4 vsMain(float3 position : POSITION) : SV_Position { return float4(position, 1.0); }
+
+[shader("fragment")]
+float4 evalGeneric() : SV_Target { return float4(0.0, 1.0, 0.0, 1.0); }
+"#,
+    );
+    let module = link(
+        &session,
+        &[&fragment, &textures, &generic],
+        &specialized("evalGeneric", "Flat"),
+    );
+    assert_eq!(run(&module, "evalGeneric"), [100.0; 4]);
+    RenderPipeline::new(
+        &module,
+        "vsMain",
+        "evalGeneric",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the fragment entry point of the shared name stays");
+}
+
+#[test]
+fn entry_points_of_ignored_stages_may_have_one_name() {
+    let session = session();
+    let textures = source(&session, "textures", TEXTURES);
+    let amplification = source(
+        &session,
+        "amplification",
+        r#"
+struct Payload { uint value; }
+
+groupshared Payload payload;
+
+[shader("amplification")]
+[numthreads(1, 1, 1)]
+void main() { payload.value = 1; DispatchMesh(1, 1, 1, payload); }
+"#,
+    );
+    let mesh = source(
+        &session,
+        "mesh",
+        r#"
+struct Vertex { float4 position : SV_Position; }
+
+[shader("mesh")]
+[numthreads(1, 1, 1)]
+[outputtopology("triangle")]
+void main(OutputVertices<Vertex, 3> vertices, OutputIndices<uint3, 1> triangles)
+{
+    SetMeshOutputCounts(3, 1);
+    for (uint i = 0; i < 3; ++i) { vertices[i].position = float4(0.0, 0.0, 0.0, 1.0); }
+    triangles[0] = uint3(0, 1, 2);
+}
+"#,
+    );
+    let module = link(
+        &session,
+        &[&textures, &amplification, &mesh],
+        &LinkOptions::new(),
+    );
+    assert_eq!(run(&module, "evalLinked"), [100.0; 4]);
 }
 
 #[test]
@@ -779,6 +1191,80 @@ fn a_name_keeps_its_text_for_the_life_of_a_session() {
         run(&link(&session, &[&third], &options), "sum"),
         [1.0, 3.0, 5.0, 7.0]
     );
+}
+
+/// A module that writes `value` for each thread, which the module `helper`
+/// defines.
+const HELPED: &str = r#"
+import helper;
+
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void helped(uint3 id : SV_DispatchThreadID) { results[id.x] = value; }
+"#;
+
+fn helper(value: &str) -> String {
+    format!("public static const float value = {value};\n")
+}
+
+#[test]
+fn another_text_of_an_imported_module_is_refused() {
+    let session = session();
+    let directory = directory("imported-text");
+    let path = directory.join("helper.slang");
+    let helped = directory.join("helped.slang");
+    fs::write(&path, helper("1.0")).expect("the helper is written");
+    fs::write(&helped, HELPED).expect("the file of the user is written");
+    let first = session.load(&helped).expect("the file and its import load");
+    session
+        .load_from_source("helper", &helper("1.0"))
+        .expect("the text of the import loads again");
+    fs::write(&path, helper("2.0")).expect("the helper is changed");
+    let expected = ["`helper` with another text", "`LinkSession::load_as`"];
+    for error in [
+        session.load(&path),
+        session.load_as("helper", &path),
+        session.load_from_source("helper", &helper("2.0")),
+    ] {
+        let error = error.expect_err("the import has another text");
+        assert_error(&error, ErrorKind::InvalidArgument, &expected);
+    }
+    let options = LinkOptions::new();
+    assert_eq!(
+        run(&link(&session, &[&first], &options), "helped"),
+        [1.0; 4]
+    );
+
+    let session = LinkSession::new(session.device()).expect("another session");
+    session.load(&helped).expect("the file and its import load");
+    let error = session
+        .load_from_source("helper", &helper("1.0"))
+        .expect_err("the import has another text, and no load named it before");
+    assert_error(&error, ErrorKind::InvalidArgument, &expected);
+}
+
+#[test]
+fn a_file_with_a_numbered_path_imports_files_of_its_directory() {
+    let session = session();
+    let directory = directory("numbered");
+    let path = directory.join("helped.slang");
+    fs::write(directory.join("helper.slang"), helper("3.0")).expect("the helper is written");
+    fs::write(&path, HELPED).expect("the file of the user is written");
+    let module = session
+        .load_as("renamed", &path)
+        .expect("the import of the directory is found");
+    let options = LinkOptions::new();
+    assert_eq!(
+        run(&link(&session, &[&module], &options), "helped"),
+        [3.0; 4]
+    );
+    fs::write(&path, "import helper;\n\nfloat broken( {}\n").expect("the file is broken");
+    let error = session
+        .load_as("broken", &path)
+        .expect_err("the file has a syntax error");
+    assert_error(&error, ErrorKind::Compile, &["helped (3).slang"]);
 }
 
 #[test]
@@ -1017,6 +1503,73 @@ public struct Glass : IMaterial { public float shade(float x) { return x + 0.5; 
             .dispatch([3, 1, 1])
             .expect("the kernel runs");
         assert_eq!(results.read().expect("the results"), [3.5, 4.5, -1.0]);
+    }
+
+    #[test]
+    fn a_ray_tracing_entry_point_with_two_uniforms_of_one_name_is_refused() {
+        let needs = [
+            RayTracingFeature::AccelerationStructures,
+            RayTracingFeature::Pipelines,
+        ];
+        let test = "a_ray_tracing_entry_point_with_two_uniforms_of_one_name_is_refused";
+        let Some(device) = ray_tracing_device(test, &needs) else {
+            return;
+        };
+        let session = LinkSession::new(&device).expect("a link session");
+        let tracer = source(&session, "tracer", TRACER);
+        let hits = |name: &str, value: &str| {
+            let shader = format!(
+                r#"
+uniform float shine;
+
+[raypayload]
+struct Payload {{ float value : read(caller) : write(caller, closesthit, miss); }};
+
+[shader("closesthit")]
+void {name}(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{{
+    payload.value = {value};
+}}
+"#
+            );
+            source(&session, name, &shader)
+        };
+        let plain = hits("plain", "8.0");
+        let shiny = hits("shiny", "shine");
+        let module = link(
+            &session,
+            &[&tracer, &plain, &shiny],
+            &LinkOptions::new().with_entry_points(["castRays", "missAll", "plain", "shiny"]),
+        );
+        let build = |hit: &str| {
+            RayTracingPipeline::builder(&module)
+                .ray_generation("castRays")
+                .miss("missAll")
+                .hit_group(HitGroup::new("first").with_closest_hit(hit))
+                .hit_group(HitGroup::new("second").with_closest_hit("plain"))
+                .max_payload_size(4)
+                .max_attribute_size(8)
+                .build()
+        };
+        let error = build("shiny").expect_err("`shine` stands for two values");
+        assert_error(
+            &error,
+            ErrorKind::InvalidArgument,
+            &[
+                "`shiny` has two parameters at the path `shine`",
+                "the modules `plain`, `shiny`",
+            ],
+        );
+        let pipeline = build("plain").expect("the pipeline without a parameter of a shared name");
+        let (_blas, tlas) = scene(&session);
+        let results = Buffer::<f32>::zeroed(&device, 3).expect("the results");
+        pipeline
+            .trace("castRays")
+            .tlas("scene", &tlas)
+            .bind("results", &results)
+            .dispatch([3, 1, 1])
+            .expect("the rays are traced");
+        assert_eq!(results.read().expect("the results"), [8.0, 8.0, -1.0]);
     }
 
     /// A module whose closest-hit entry point `hitLinked` needs a type that
