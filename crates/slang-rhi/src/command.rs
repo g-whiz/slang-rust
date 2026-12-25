@@ -13,6 +13,7 @@ use crate::acceleration::{Recording, check_reads};
 use crate::buffer::{Buffer, BufferUsage, MemoryType, Region, check_range, check_region};
 use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
+use crate::fence::SubmitDesc;
 use crate::guard;
 use crate::owned::Owned;
 use crate::parameters::Parameters;
@@ -344,6 +345,87 @@ impl CommandQueue {
     ///
     /// Returns the error that slang-rhi reports for the submission.
     pub fn submit(&self, command_buffers: impl IntoIterator<Item = CommandBuffer>) -> Result<()> {
+        self.submit_with(command_buffers, &SubmitDesc::new())
+    }
+
+    /// Runs the command buffers `command_buffers` as [`CommandQueue::submit`]
+    /// does, with the fences that `desc` names to wait for and to signal.
+    ///
+    /// Use it to wait for this submission alone with
+    /// [`Fence::wait`](crate::Fence::wait), or to follow the progress of the
+    /// queue with [`Fence::current_value`](crate::Fence::current_value). The
+    /// fences to signal reach their values once the device has run all the
+    /// command buffers. `command_buffers` may be empty, and the submission
+    /// then only waits for and signals the fences.
+    ///
+    /// The call reads the current value of each fence once, before it
+    /// submits. It does not see a signal that another API makes on the same
+    /// fence after that read, so the check of the values narrows such a race
+    /// and does not close it.
+    ///
+    /// A failed submission may still have used its fences, so a later
+    /// submission has to signal a value greater than the one that failed.
+    ///
+    /// # Examples
+    ///
+    /// This example waits for one upload and reads the buffer. It needs a GPU
+    /// driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceDesc, FenceDesc, SubmitDesc};
+    ///
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
+    /// let desc = BufferDesc::new(16, BufferUsage::COPY_DESTINATION | BufferUsage::COPY_SOURCE);
+    /// let buffer = device.create_buffer(&desc, Some(&[0; 16]))?;
+    /// let fence = device.create_fence(&FenceDesc::new())?;
+    ///
+    /// let queue = device.queue()?;
+    /// let mut encoder = queue.create_command_encoder()?;
+    /// encoder.upload_buffer(&buffer, 0, &[1; 16])?;
+    /// queue.submit_with([encoder.finish()?], &SubmitDesc::new().with_signal(&fence, 1))?;
+    ///
+    /// while !fence.wait(1, Duration::from_millis(100))? {
+    ///     println!("the fence is at the value {}", fence.current_value()?);
+    /// }
+    /// let mut output = [0; 16];
+    /// device.read_buffer(&buffer, 0, &mut output)?;
+    /// assert_eq!(output, [1; 16]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`CommandQueue::submit`], and an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before the submission, when one of these holds:
+    ///
+    /// - A fence belongs to another device.
+    /// - A fence appears more than once among the fences to signal.
+    /// - A value to signal is not greater than the current value of its fence
+    ///   and than every value that an earlier submission tried to signal, or
+    ///   it is more than 1073741823 above the current value.
+    /// - A value to wait for is greater than both the current value of its
+    ///   fence and the last value that a successful submission signals, such
+    ///   as the value that this submission signals itself, because the wait
+    ///   would never end.
+    /// - A value to wait for is more than 1073741823 below the current value
+    ///   of its fence.
+    ///
+    /// Returns the error that slang-rhi reports for the read of the current
+    /// value of a fence.
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, a fence to wait for does not hold back the commands of the
+    /// submission, as [`SubmitDesc::with_wait`] states.
+    pub fn submit_with(
+        &self,
+        command_buffers: impl IntoIterator<Item = CommandBuffer>,
+        desc: &SubmitDesc<'_>,
+    ) -> Result<()> {
         let command_buffers: Vec<CommandBuffer> = command_buffers.into_iter().collect();
         if command_buffers
             .iter()
@@ -354,13 +436,15 @@ impl CommandQueue {
                 "a command buffer belongs to another device",
             ));
         }
+        desc.check(self.device.as_non_null())?;
         let (raw_buffers, recordings) = command_buffers
             .into_iter()
             .map(|buffer| (buffer.raw, buffer.recording))
             .unzip();
-        // SAFETY: the queue is live while `self` lives, and every command
-        // buffer belongs to the device of the queue by the check above.
-        unsafe { submit_recorded(self.raw.as_non_null(), raw_buffers, recordings) }
+        // SAFETY: the queue is live while `self` lives, every command buffer
+        // belongs to the device of the queue by the check above, and `desc`
+        // passed its check for that device, with no submission since.
+        unsafe { submit_recorded(self.raw.as_non_null(), raw_buffers, recordings, desc) }
     }
 
     /// Waits until the queue has run every command buffer that it received.
@@ -373,12 +457,8 @@ impl CommandQueue {
     ///
     /// Returns the error that slang-rhi reports for the wait.
     pub fn wait_on_host(&self) -> Result<()> {
-        let queue = self.raw.as_ptr();
-        let result = guard::call("ICommandQueue::waitOnHost", || {
-            // SAFETY: `queue` is live while `self` lives.
-            unsafe { ICommandQueue::waitOnHost(queue) }
-        });
-        error::check(Operation::WaitOnHost, result, None)
+        // SAFETY: the queue is live while `self` lives.
+        unsafe { wait_for_queue(self.raw.as_non_null()) }
     }
 }
 
@@ -687,7 +767,23 @@ unsafe fn record_global_barrier(encoder: NonNull<ICommandEncoder>) {
     });
 }
 
-/// Submits the command buffers `command_buffers` to the queue `queue`, and
+/// Waits until the queue `queue` has run every command buffer that it
+/// received.
+///
+/// # Safety
+///
+/// `queue` points to a live command queue. Breaking this is undefined
+/// behaviour.
+pub(crate) unsafe fn wait_for_queue(queue: NonNull<ICommandQueue>) -> Result<()> {
+    let result = guard::call("ICommandQueue::waitOnHost", || {
+        // SAFETY: the caller guarantees that `queue` is live.
+        unsafe { ICommandQueue::waitOnHost(queue.as_ptr()) }
+    });
+    error::check(Operation::WaitOnHost, result, None)
+}
+
+/// Submits the command buffers `command_buffers` to the queue `queue` with
+/// the fences of `fences`, records the submission in the fences, and
 /// releases the references of the crate to them after the call, so that no
 /// command buffer can be submitted again.
 ///
@@ -695,51 +791,71 @@ unsafe fn record_global_barrier(encoder: NonNull<ICommandEncoder>) {
 ///
 /// # Safety
 ///
-/// `queue` points to a live command queue, and each command buffer belongs to
-/// the device of the queue. Breaking either is undefined behaviour.
+/// `queue` points to a live command queue, each command buffer belongs to
+/// the device of the queue, and `fences` passed [`SubmitDesc::check`] for that
+/// device, with no submission since. Breaking any of these is undefined
+/// behaviour.
 unsafe fn submit_owned(
     queue: NonNull<ICommandQueue>,
     command_buffers: Vec<Owned<ICommandBuffer>>,
+    fences: &SubmitDesc<'_>,
 ) -> Result<()> {
     let mut raw_buffers: Vec<*mut ICommandBuffer> =
         command_buffers.iter().map(Owned::as_ptr).collect();
-    let count = u32::try_from(raw_buffers.len())
-        .map_err(|_overflow| Error::invalid(Operation::Submit, "too many command buffers"))?;
+    let (mut wait_fences, wait_values) = fences.raw_waits();
+    let (mut signal_fences, signal_values) = fences.raw_signals();
+    let count = |len: usize, what: &str| {
+        u32::try_from(len)
+            .map_err(|_overflow| Error::invalid(Operation::Submit, format!("too many {what}")))
+    };
     let desc = slang_rhi_sys::SubmitDesc {
         commandBuffers: raw_buffers.as_mut_ptr(),
-        commandBufferCount: count,
+        commandBufferCount: count(raw_buffers.len(), "command buffers")?,
+        waitFences: wait_fences.as_mut_ptr(),
+        waitFenceValues: wait_values.as_ptr(),
+        waitFenceCount: count(wait_fences.len(), "fences to wait for")?,
+        signalFences: signal_fences.as_mut_ptr(),
+        signalFenceValues: signal_values.as_ptr(),
+        signalFenceCount: count(signal_fences.len(), "fences to signal")?,
         ..slang_rhi_sys::SubmitDesc::default()
     };
     let queue = queue.as_ptr();
+    fences.mark_attempted();
     let result = guard::call("ICommandQueue::submit", || {
         // SAFETY: the caller guarantees that `queue` is live and that every
-        // command buffer belongs to its device. `desc` names `count` live
-        // command buffers, which `command_buffers` keeps alive during the
-        // call, no fence, and the CUDA stream that the header gives as the
-        // default.
+        // command buffer and every fence belongs to its device, with values
+        // that passed the check. `desc` names arrays of the given lengths,
+        // which live through the call: the command buffers, which
+        // `command_buffers` keeps alive, and the fences, which `fences`
+        // borrows, with their values. The CUDA stream is the default of the
+        // header.
         unsafe { ICommandQueue::submit(queue, &raw const desc) }
     });
     drop(command_buffers);
-    error::check(Operation::Submit, result, None)
+    error::check(Operation::Submit, result, None)?;
+    fences.mark_submitted();
+    Ok(())
 }
 
 /// Checks with [`check_reads`] that the commands of `recordings` can still
 /// run, submits the command buffers `command_buffers` to the queue `queue`
-/// with [`submit_owned`], and applies `recordings`, the recordings of the
-/// command buffers in their order, after the queue has received them, so that
-/// every structure that a recording releases is released after the submission.
+/// with the fences of `fences` by [`submit_owned`], and applies `recordings`,
+/// the recordings of the command buffers in their order, after the queue has
+/// received them, so that every structure that a recording releases is
+/// released after the submission.
 ///
 /// # Safety
 ///
 /// As for [`submit_owned`].
-unsafe fn submit_recorded(
+pub(crate) unsafe fn submit_recorded(
     queue: NonNull<ICommandQueue>,
     command_buffers: Vec<Owned<ICommandBuffer>>,
     recordings: Vec<Recording>,
+    fences: &SubmitDesc<'_>,
 ) -> Result<()> {
     check_reads(&recordings)?;
     // SAFETY: the caller guarantees the conditions of `submit_owned`.
-    unsafe { submit_owned(queue, command_buffers) }?;
+    unsafe { submit_owned(queue, command_buffers, fences) }?;
     for recording in recordings {
         recording.apply();
     }
@@ -972,6 +1088,7 @@ mod tests {
         Event, FakeAccelerationStructure, FakeBuffer, FakeCommandBuffer, FakeEncoder, FakePass,
         FakeQueue, Log,
     };
+    use crate::fence::SubmitDesc;
     use crate::owned::Owned;
     use crate::parameters::Parameters;
 
@@ -1586,7 +1703,7 @@ mod tests {
             .collect();
         // SAFETY: the fake queue is live, and the fake command buffers have
         // no device that the queue checks.
-        unsafe { submit_owned(queue, owned) }.expect("the queue receives them");
+        unsafe { submit_owned(queue, owned, &SubmitDesc::new()) }.expect("the queue receives them");
         assert_eq!(
             log.events(),
             [
@@ -1629,7 +1746,7 @@ mod tests {
         recording.retain(Retained::of(structure));
         // SAFETY: the fake queue is live, and the fake command buffer has no
         // device that the queue checks.
-        unsafe { submit_recorded(queue, vec![commands], vec![recording]) }
+        unsafe { submit_recorded(queue, vec![commands], vec![recording], &SubmitDesc::new()) }
             .expect("the queue receives it");
         assert_eq!(
             log.events(),
@@ -1657,6 +1774,7 @@ mod tests {
                 queue,
                 Vec::new(),
                 vec![probe.recording(), probe.recording()],
+                &SubmitDesc::new(),
             )
         }
         .expect("the queue receives the empty work");
@@ -1670,8 +1788,15 @@ mod tests {
         FakeQueue::answer_submits_with_failure(queue);
         // SAFETY: the fake queue is live, and the fake command buffer has no
         // device that the queue checks.
-        let error = unsafe { submit_recorded(queue, vec![commands], vec![failing.recording()]) }
-            .expect_err("the queue refuses the work");
+        let error = unsafe {
+            submit_recorded(
+                queue,
+                vec![commands],
+                vec![failing.recording()],
+                &SubmitDesc::new(),
+            )
+        }
+        .expect_err("the queue refuses the work");
         assert_eq!(error.kind(), ErrorKind::Failed);
         assert_eq!(error.operation(), Operation::Submit);
         assert_eq!(failing.generation(), None);
@@ -1701,9 +1826,15 @@ mod tests {
         let other = StateProbe::default();
         // SAFETY: the fake queue is live, and the fake command buffer has no
         // device that the queue checks.
-        let error =
-            unsafe { submit_recorded(queue, vec![commands], vec![other.recording(), stale]) }
-                .expect_err("the source of the update has changed");
+        let error = unsafe {
+            submit_recorded(
+                queue,
+                vec![commands],
+                vec![other.recording(), stale],
+                &SubmitDesc::new(),
+            )
+        }
+        .expect_err("the source of the update has changed");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(error.operation(), Operation::Submit);
         assert_eq!(probe.generation(), Some(1));
@@ -1721,7 +1852,8 @@ mod tests {
         let log = Log::new();
         let queue = FakeQueue::create(&log, "queue");
         // SAFETY: the fake queue is live.
-        unsafe { submit_owned(queue, Vec::new()) }.expect("the queue receives nothing");
+        unsafe { submit_owned(queue, Vec::new(), &SubmitDesc::new()) }
+            .expect("the queue receives nothing");
         assert_eq!(log.events(), [Event::submit("queue", &[])]);
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeQueue::release_raw(queue) };

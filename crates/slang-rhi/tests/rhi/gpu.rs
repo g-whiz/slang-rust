@@ -32,6 +32,8 @@ mod cpu;
 #[cfg(feature = "cuda")]
 mod cuda;
 #[cfg(test)]
+mod fence;
+#[cfg(test)]
 mod objects;
 #[cfg(test)]
 mod places;

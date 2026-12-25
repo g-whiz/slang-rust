@@ -1,0 +1,973 @@
+use std::cell::Cell;
+use std::mem::ManuallyDrop;
+use std::ptr::{self, NonNull};
+use std::time::Duration;
+
+use slang_rhi_sys::{IDevice, IFence};
+
+use crate::device::Device;
+use crate::error::{self, Error, Operation, Result};
+use crate::guard;
+use crate::owned::Owned;
+
+/// The largest difference between the current value of a fence and a value
+/// that a submission signals or waits for.
+///
+/// Vulkan lets a device limit the difference between a value and the current
+/// value, and between a value and that of any pending operation on the same
+/// semaphore, to 2^31 - 1 or more. slang-rhi does not report the limit of the
+/// device. Two values that are each at most this far from one current value
+/// are less than 2^31 - 1 apart.
+const MAX_VALUE_DIFFERENCE: u64 = 0x3FFF_FFFF;
+
+/// The description of a fence that [`Device::create_fence`] creates.
+///
+/// # Examples
+///
+/// This example describes a fence that starts at the value 10:
+///
+/// ```
+/// use slang_rhi::FenceDesc;
+///
+/// let desc = FenceDesc::new().with_initial_value(10);
+/// assert_ne!(desc, FenceDesc::default());
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FenceDesc {
+    initial_value: u64,
+}
+
+impl FenceDesc {
+    /// Creates the description of a fence with the initial value 0.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`FenceDesc`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the description with the value that the fence has when it is
+    /// created.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`FenceDesc`].
+    #[must_use]
+    pub fn with_initial_value(mut self, initial_value: u64) -> Self {
+        self.initial_value = initial_value;
+        self
+    }
+
+    fn to_raw(&self) -> slang_rhi_sys::FenceDesc {
+        slang_rhi_sys::FenceDesc {
+            structType: slang_rhi_sys::StructType::FenceDesc,
+            next: ptr::null(),
+            initialValue: self.initial_value,
+            isShared: false,
+            label: ptr::null(),
+        }
+    }
+}
+
+/// A fence of a device, a counter that the queue raises when it has run a
+/// submission.
+///
+/// Use a fence to wait for one submission instead of the whole queue, or to
+/// ask how far the queue has come. Create one with [`Device::create_fence`],
+/// name it in a [`SubmitDesc`] with a value to signal, and submit with
+/// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with). The fence
+/// reaches the value once the device has run the submission. The value of a
+/// fence only grows, so one fence serves any number of submissions.
+///
+/// A fence holds its [`Device`], so the device lives at least as long as the
+/// fence. It has no [`Clone`], because it records the submissions that use it.
+///
+/// Dropping a fence that a submission has signalled or waited for blocks
+/// until the queue has finished every submission that it received, even when
+/// the fence has reached its last value, because the graphics API forbids
+/// destroying a fence that a submission still uses. Call
+/// [`CommandQueue::wait_on_host`](crate::CommandQueue::wait_on_host) before the
+/// drop to make this wait explicit, and keep one fence for many submissions to
+/// avoid it. When the wait fails, the fence is never freed.
+///
+/// A fence is neither [`Send`] nor [`Sync`], because slang-rhi documents no
+/// rule for the use of its objects from several threads.
+///
+/// # Examples
+///
+/// See the example of
+/// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with).
+///
+/// A fence cannot move to another thread, so this example does not compile:
+///
+/// ```compile_fail,E0277
+/// fn assert_send<T: Send>() {}
+/// assert_send::<slang_rhi::Fence>();
+/// ```
+///
+/// It cannot be shared between threads either, so this example does not
+/// compile:
+///
+/// ```compile_fail,E0277
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<slang_rhi::Fence>();
+/// ```
+#[derive(Debug)]
+pub struct Fence {
+    timeline: Timeline,
+    device: Device,
+}
+
+impl Device {
+    /// Creates a fence with the description `desc`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
+    /// call into slang-rhi, on a device of the type
+    /// [`DeviceType::Cuda`](crate::DeviceType::Cuda), and also when a Vulkan
+    /// device lacks the feature `timelineSemaphore`. Returns the error that
+    /// slang-rhi reports for the creation otherwise.
+    ///
+    /// # Platform support
+    ///
+    /// A CUDA device offers no fences, because slang-rhi raises a fence there
+    /// before the device has run the submission.
+    pub fn create_fence(&self, desc: &FenceDesc) -> Result<Fence> {
+        error::check_device_type(self.info().device_type(), Operation::CreateFence)?;
+        // SAFETY: the device is live while `self` lives.
+        let raw = unsafe { create(self.as_non_null(), desc) }?;
+        Ok(Fence {
+            timeline: Timeline::new(raw),
+            device: self.clone(),
+        })
+    }
+}
+
+impl Fence {
+    /// Returns the value that the fence has reached.
+    ///
+    /// The call does not wait. The value tells how far the fence has come and
+    /// no more. It does not prove that the device has stopped using the
+    /// resources of a submission, for which
+    /// [`CommandQueue::wait_on_host`](crate::CommandQueue::wait_on_host) is the
+    /// call.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that slang-rhi reports for the read.
+    pub fn current_value(&self) -> Result<u64> {
+        self.timeline.current_value(Operation::GetFenceValue)
+    }
+
+    /// Waits until the fence has reached `value` or `timeout` has passed, and
+    /// returns whether the fence has reached `value`.
+    ///
+    /// A timeout of more nanoseconds than a `u64` holds, such as
+    /// [`Duration::MAX`], sets no limit.
+    ///
+    /// [`Fence::current_value`] is the authority on the value that the fence
+    /// has reached. Read it when the program must not go on too early, because a
+    /// wait can report a value too early on Direct3D 12, as the section
+    /// "Platform support" states.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before the wait, when `value` is greater than both the current value of
+    /// the fence and the last value that a successful submission signals,
+    /// because nothing would end the wait. Returns the error that slang-rhi
+    /// reports for the read of the current value or for the wait. A timeout is
+    /// not an error.
+    ///
+    /// # Platform support
+    ///
+    /// On Direct3D 12, slang-rhi counts the timeout in whole milliseconds and
+    /// drops the rest, and a timeout of more than about 49 days can end much
+    /// earlier. After a wait that timed out, a later wait for a higher value
+    /// can return `true` before the fence has reached that value. These limits
+    /// were read in the source of slang-rhi and not observed.
+    pub fn wait(&self, value: u64, timeout: Duration) -> Result<bool> {
+        self.timeline.check_wait(value, Operation::WaitForFence)?;
+        // SAFETY: the device and the fence are live while `self` lives, and
+        // the device created the fence.
+        unsafe {
+            wait_for(
+                self.device.as_non_null(),
+                self.timeline.raw.as_non_null(),
+                value,
+                timeout,
+            )
+        }
+    }
+}
+
+impl Drop for Fence {
+    fn drop(&mut self) {
+        self.timeline.retire(|| self.device.queue()?.wait_on_host());
+    }
+}
+
+/// The fences that a submission waits for and signals, each with a value,
+/// for [`CommandQueue::submit_with`](crate::CommandQueue::submit_with).
+///
+/// The description borrows its fences. It is neither [`Send`] nor [`Sync`],
+/// because a [`Fence`] is neither.
+///
+/// # Examples
+///
+/// This function describes a submission that waits for `value`, which an
+/// earlier one signals, and that signals the next value:
+///
+/// ```
+/// use slang_rhi::{Fence, SubmitDesc};
+///
+/// fn after(fence: &Fence, value: u64) -> SubmitDesc<'_> {
+///     SubmitDesc::new()
+///         .with_wait(fence, value)
+///         .with_signal(fence, value + 1)
+/// }
+/// # let _ = after;
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct SubmitDesc<'a> {
+    waits: Vec<FenceUse<'a>>,
+    signals: Vec<FenceUse<'a>>,
+}
+
+impl<'a> SubmitDesc<'a> {
+    /// Creates the description of a submission that uses no fence.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`SubmitDesc`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the description with one more fence to wait for: the
+    /// submission waits on the device until `fence` has reached `value`.
+    ///
+    /// The value must be one that the fence has reached, at most 1073741823
+    /// below its current value, or one that an earlier successful submission
+    /// signals.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`SubmitDesc`].
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, slang-rhi waits at a stage of the device that holds back no
+    /// work, so the commands of the submission can run before the fence has
+    /// reached the value. Where the order matters, wait on the host with
+    /// [`Fence::wait`] before the submission. This was read in the source of
+    /// slang-rhi and not observed.
+    #[must_use]
+    pub fn with_wait(mut self, fence: &'a Fence, value: u64) -> Self {
+        self.waits.push(FenceUse::new(fence, value));
+        self
+    }
+
+    /// Returns the description with one more fence to signal: `fence` reaches
+    /// `value` once the device has run the submission.
+    ///
+    /// The value must be greater than the current value of the fence, by at
+    /// most 1073741823, and greater than every value that an earlier
+    /// submission tried to signal, even one that failed. A submission can
+    /// signal a fence only once.
+    ///
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with) reads
+    /// the current value once, before it submits. It does not see a signal
+    /// that another API makes on the same fence after that read, so the check
+    /// narrows such a race and does not close it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`SubmitDesc`].
+    #[must_use]
+    pub fn with_signal(mut self, fence: &'a Fence, value: u64) -> Self {
+        self.signals.push(FenceUse::new(fence, value));
+        self
+    }
+
+    /// Checks that a queue of `device` can wait for and signal the fences.
+    pub(crate) fn check(&self, device: NonNull<IDevice>) -> Result<()> {
+        for used in self.waits.iter().chain(&self.signals) {
+            error::check_device(used.device, device, "a fence", Operation::Submit)?;
+        }
+        for (index, signal) in self.signals.iter().enumerate() {
+            if self
+                .signals
+                .iter()
+                .take(index)
+                .any(|earlier| ptr::eq(earlier.timeline, signal.timeline))
+            {
+                return Err(Error::invalid(
+                    Operation::Submit,
+                    "a fence appears more than once among the fences to signal",
+                ));
+            }
+            signal.timeline.check_signal(signal.value)?;
+        }
+        for wait in &self.waits {
+            wait.timeline.check_submitted_wait(wait.value)?;
+        }
+        Ok(())
+    }
+
+    /// Records in each fence that a submission uses it, for the call right
+    /// before the native submission, which can use a fence even when it
+    /// fails.
+    pub(crate) fn mark_attempted(&self) {
+        for wait in &self.waits {
+            wait.timeline.used.set(true);
+        }
+        for signal in &self.signals {
+            signal.timeline.used.set(true);
+            signal.timeline.attempted.set(Some(signal.value));
+        }
+    }
+
+    /// Records in each fence to signal that the submission succeeded.
+    pub(crate) fn mark_submitted(&self) {
+        for signal in &self.signals {
+            signal.timeline.submitted.set(Some(signal.value));
+        }
+    }
+
+    /// Returns the fences to wait for and their values, as the parallel
+    /// arrays of slang-rhi.
+    pub(crate) fn raw_waits(&self) -> (Vec<*mut IFence>, Vec<u64>) {
+        raw_uses(&self.waits)
+    }
+
+    /// Returns the fences to signal and their values, as the parallel arrays
+    /// of slang-rhi.
+    pub(crate) fn raw_signals(&self) -> (Vec<*mut IFence>, Vec<u64>) {
+        raw_uses(&self.signals)
+    }
+}
+
+fn raw_uses(uses: &[FenceUse<'_>]) -> (Vec<*mut IFence>, Vec<u64>) {
+    uses.iter()
+        .map(|used| (used.timeline.raw.as_ptr(), used.value))
+        .unzip()
+}
+
+/// A fence of `device` with the value that a submission waits for or
+/// signals.
+#[derive(Clone, Copy, Debug)]
+struct FenceUse<'a> {
+    timeline: &'a Timeline,
+    device: NonNull<IDevice>,
+    value: u64,
+}
+
+impl<'a> FenceUse<'a> {
+    fn new(fence: &'a Fence, value: u64) -> Self {
+        Self {
+            timeline: &fence.timeline,
+            device: fence.device.as_non_null(),
+            value,
+        }
+    }
+}
+
+/// A native fence with the record of the submissions that use it.
+///
+/// `attempted` is the last value that a submission tried to signal, and
+/// `submitted` the last one of a successful submission. `used` says whether
+/// any submission, also a failed one, signalled the fence or waited for it.
+#[derive(Debug)]
+struct Timeline {
+    raw: Owned<IFence>,
+    attempted: Cell<Option<u64>>,
+    submitted: Cell<Option<u64>>,
+    used: Cell<bool>,
+}
+
+impl Timeline {
+    fn new(raw: Owned<IFence>) -> Self {
+        Self {
+            raw,
+            attempted: Cell::new(None),
+            submitted: Cell::new(None),
+            used: Cell::new(false),
+        }
+    }
+
+    fn current_value(&self, operation: Operation) -> Result<u64> {
+        // SAFETY: `self` owns a reference to the fence, so it is live.
+        unsafe { read_value(self.raw.as_non_null(), operation) }
+    }
+
+    /// Checks that a submission can signal `value`.
+    fn check_signal(&self, value: u64) -> Result<()> {
+        let refuse = |detail: String| Err(Error::invalid(Operation::Submit, detail));
+        let current = self.current_value(Operation::Submit)?;
+        if value <= current {
+            return refuse(format!(
+                "the value {value} to signal is not greater than the current value {current} of the fence"
+            ));
+        }
+        if let Some(attempted) = self.attempted.get()
+            && value <= attempted
+        {
+            return refuse(format!(
+                "the value {value} to signal is not greater than the value {attempted} of an earlier submission"
+            ));
+        }
+        if value - current > MAX_VALUE_DIFFERENCE {
+            return refuse(format!(
+                "the value {value} to signal is more than {MAX_VALUE_DIFFERENCE} above the current value {current} of the fence"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks that the fence has reached `value` or that a successful
+    /// submission signals it, and returns the current value.
+    ///
+    /// Nothing would end a wait for another value.
+    fn check_wait(&self, value: u64, operation: Operation) -> Result<u64> {
+        let current = self.current_value(operation)?;
+        if value > current && Some(value) > self.submitted.get() {
+            return Err(Error::invalid(
+                operation,
+                format!(
+                    "the fence is at the value {current}, and no submission signals the value {value}"
+                ),
+            ));
+        }
+        Ok(current)
+    }
+
+    /// Checks that a submission can wait for `value`.
+    fn check_submitted_wait(&self, value: u64) -> Result<()> {
+        let current = self.check_wait(value, Operation::Submit)?;
+        if current.saturating_sub(value) > MAX_VALUE_DIFFERENCE {
+            return Err(Error::invalid(
+                Operation::Submit,
+                format!(
+                    "the value {value} to wait for is more than {MAX_VALUE_DIFFERENCE} below the current value {current} of the fence"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Prepares the release of the fence: when a submission used it, waits
+    /// with `wait_on_host` until the queue has run every submission, and
+    /// leaks a reference when that fails.
+    ///
+    /// slang-rhi keeps no reference to a fence that a submission uses, and
+    /// Vulkan destroys its semaphore with the last reference. A reached value
+    /// does not show that every submission that uses the fence has finished.
+    fn retire(&self, wait_on_host: impl FnOnce() -> Result<()>) {
+        if self.used.get() && wait_on_host().is_err() {
+            let _leaked = ManuallyDrop::new(self.raw.clone());
+        }
+    }
+}
+
+/// Creates a fence of `device`.
+///
+/// # Safety
+///
+/// `device` points to a live device. Breaking this is undefined behaviour.
+unsafe fn create(device: NonNull<IDevice>, desc: &FenceDesc) -> Result<Owned<IFence>> {
+    let raw_desc = desc.to_raw();
+    let device = device.as_ptr();
+    let mut out: *mut IFence = ptr::null_mut();
+    let result = guard::call("IDevice::createFence", || {
+        // SAFETY: the caller guarantees that `device` is live, `raw_desc` is a
+        // live descriptor with every field written, and `out` is a live
+        // out-pointer.
+        unsafe { IDevice::createFence(device, &raw const raw_desc, &raw mut out) }
+    });
+    error::check(Operation::CreateFence, result, None)?;
+    // SAFETY: the call succeeded, and slang-rhi returns the fence with one
+    // reference added for the caller.
+    unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(Operation::CreateFence))
+}
+
+/// Reads the current value of `fence` for `operation`.
+///
+/// # Safety
+///
+/// `fence` points to a live fence. Breaking this is undefined behaviour.
+unsafe fn read_value(fence: NonNull<IFence>, operation: Operation) -> Result<u64> {
+    let mut value = 0;
+    let result = guard::call("IFence::getCurrentValue", || {
+        // SAFETY: the caller guarantees that `fence` is live, and `value` is a
+        // live out-pointer.
+        unsafe { IFence::getCurrentValue(fence.as_ptr(), &raw mut value) }
+    });
+    error::check(operation, result, None)?;
+    Ok(value)
+}
+
+/// Waits until `fence` has reached `value` or `timeout` has passed, and
+/// returns whether slang-rhi reports the value as reached.
+///
+/// # Safety
+///
+/// `device` points to a live device, and `fence` to a live fence that it
+/// created. Breaking either is undefined behaviour.
+unsafe fn wait_for(
+    device: NonNull<IDevice>,
+    fence: NonNull<IFence>,
+    value: u64,
+    timeout: Duration,
+) -> Result<bool> {
+    let timeout = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
+    let mut fence = fence.as_ptr();
+    let result = guard::call("IDevice::waitForFences", || {
+        // SAFETY: the caller guarantees that `device` is live and created the
+        // live `fence`. The call reads one fence and one value, which both
+        // live through it.
+        unsafe {
+            IDevice::waitForFences(
+                device.as_ptr(),
+                1,
+                &raw mut fence,
+                &raw const value,
+                true,
+                timeout,
+            )
+        }
+    });
+    error::check_wait(Operation::WaitForFence, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr::NonNull;
+    use std::time::Duration;
+
+    use slang_rhi_sys::{ICommandQueue, IDevice, IFence};
+
+    use super::{FenceDesc, FenceUse, SubmitDesc, Timeline, create, wait_for};
+    use crate::ErrorKind;
+    use crate::command::{submit_recorded, wait_for_queue};
+    use crate::error::{Operation, Result};
+    use crate::fake::{Event, FakeCommandBuffer, FakeDevice, FakeFence, FakeQueue, Log};
+    use crate::owned::Owned;
+
+    const FAR: u64 = 1_073_741_823;
+
+    fn assert_send_sync<T: Send + Sync + 'static>() {}
+
+    #[test]
+    fn the_description_of_a_fence_is_send_and_sync() {
+        assert_send_sync::<FenceDesc>();
+    }
+
+    /// Returns a device pointer that no call dereferences.
+    fn device(address: usize) -> NonNull<IDevice> {
+        NonNull::new(std::ptr::without_provenance_mut(address)).expect("non-zero")
+    }
+
+    fn timeline(log: &Log, name: &'static str, value: u64) -> (NonNull<IFence>, Timeline) {
+        let raw = FakeFence::create(log, name, value);
+        // SAFETY: the new fake fence carries one reference, which `adopt`
+        // takes.
+        let owned = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        (raw, Timeline::new(owned))
+    }
+
+    fn used(timeline: &Timeline, value: u64) -> FenceUse<'_> {
+        FenceUse {
+            timeline,
+            device: device(8),
+            value,
+        }
+    }
+
+    fn signal(timeline: &Timeline, value: u64) -> SubmitDesc<'_> {
+        SubmitDesc {
+            waits: Vec::new(),
+            signals: vec![used(timeline, value)],
+        }
+    }
+
+    fn wait(timeline: &Timeline, value: u64) -> SubmitDesc<'_> {
+        SubmitDesc {
+            waits: vec![used(timeline, value)],
+            signals: Vec::new(),
+        }
+    }
+
+    /// Checks `desc` and submits it without a command buffer.
+    fn submit(queue: NonNull<ICommandQueue>, desc: &SubmitDesc<'_>) -> Result<()> {
+        desc.check(device(8))?;
+        // SAFETY: the fake queue is live, no command buffer is passed, and the
+        // description passed its check.
+        unsafe { submit_recorded(queue, Vec::new(), Vec::new(), desc) }
+    }
+
+    fn assert_refused(desc: &SubmitDesc<'_>, reason: &str) {
+        let error = desc.check(device(8)).expect_err(reason);
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{reason}");
+        assert_eq!(error.operation(), Operation::Submit, "{reason}");
+        assert_eq!(
+            error.to_string(),
+            format!("cannot submit command buffers: {reason}")
+        );
+    }
+
+    fn retire(timeline: Timeline, queue: NonNull<ICommandQueue>) {
+        // SAFETY: the test passes a live fake queue.
+        timeline.retire(|| unsafe { wait_for_queue(queue) });
+        drop(timeline);
+    }
+
+    /// Returns the last `count` events of `log`.
+    fn last(log: &Log, count: usize) -> Vec<Event> {
+        let events = log.events();
+        events[events.len() - count..].to_vec()
+    }
+
+    #[test]
+    fn create_passes_the_initial_value_and_adopts_the_fence() {
+        let log = Log::new();
+        let native = FakeDevice::create(&log, "device");
+        // SAFETY: the fake device is live.
+        let raw = unsafe { create(native, &FenceDesc::new().with_initial_value(7)) }
+            .expect("the device creates the fence");
+        let fence = Timeline::new(raw);
+        assert_eq!(
+            fence
+                .current_value(Operation::GetFenceValue)
+                .expect("the fence is read"),
+            7
+        );
+        drop(fence);
+        assert_eq!(
+            log.events(),
+            [
+                Event::create_fence("device", 7, false),
+                Event::call("fence", "getCurrentValue"),
+                Event::release("fence", 0),
+                Event::freed("fence"),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(native) };
+    }
+
+    #[test]
+    fn the_fences_and_values_reach_the_native_submission_with_the_command_buffers() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let (_, first) = timeline(&log, "first", 5);
+        let (_, second) = timeline(&log, "second", 0);
+        let commands = FakeCommandBuffer::create(&log, "commands");
+        // SAFETY: the fake command buffer is live, and its one reference
+        // passes to the owning pointer.
+        let commands = unsafe { Owned::adopt(commands.as_ptr()) }.expect("non-null");
+        let desc = SubmitDesc {
+            waits: vec![used(&first, 4), used(&second, 0)],
+            signals: vec![used(&second, 9), used(&first, 6)],
+        };
+        desc.check(device(8)).expect("the fences are valid");
+        let before = log.events().len();
+        // SAFETY: the fake queue is live, the fake command buffer has no
+        // device that the queue checks, and the description passed its check.
+        unsafe { submit_recorded(queue, vec![commands], Vec::new(), &desc) }
+            .expect("the queue receives the work");
+        assert_eq!(
+            log.events()[before..],
+            [
+                Event::submit_fences(
+                    "queue",
+                    &[("first", 4), ("second", 0)],
+                    &[("second", 9), ("first", 6)]
+                ),
+                Event::add_ref("commands", 2),
+                Event::submit("queue", &["commands"]),
+                Event::release("commands", 1),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_fence_of_another_device_is_refused_to_wait_for_and_to_signal() {
+        let log = Log::new();
+        let (_, fence) = timeline(&log, "fence", 0);
+        for desc in [wait(&fence, 0), signal(&fence, 1)] {
+            let error = desc.check(device(16)).expect_err("another device");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::Submit);
+            assert!(
+                error
+                    .to_string()
+                    .ends_with("a fence belongs to another device"),
+                "{error}"
+            );
+        }
+        assert_eq!(log.events(), []);
+    }
+
+    #[test]
+    fn a_fence_to_signal_twice_is_refused() {
+        let log = Log::new();
+        let (_, fence) = timeline(&log, "fence", 0);
+        let desc = SubmitDesc {
+            waits: Vec::new(),
+            signals: vec![used(&fence, 1), used(&fence, 2)],
+        };
+        assert_refused(
+            &desc,
+            "a fence appears more than once among the fences to signal",
+        );
+    }
+
+    #[test]
+    fn a_value_to_signal_is_above_the_current_value_by_at_most_the_limit() {
+        let log = Log::new();
+        let (raw, fence) = timeline(&log, "fence", 5);
+        assert_refused(
+            &signal(&fence, 5),
+            "the value 5 to signal is not greater than the current value 5 of the fence",
+        );
+        assert_refused(
+            &signal(&fence, 5 + FAR + 1),
+            "the value 1073741829 to signal is more than 1073741823 above the current value 5 of the fence",
+        );
+        for value in [6, 5 + FAR] {
+            signal(&fence, value)
+                .check(device(8))
+                .expect("within the limit");
+        }
+        FakeFence::set_value(raw, 6);
+        assert_refused(
+            &signal(&fence, 6),
+            "the value 6 to signal is not greater than the current value 6 of the fence",
+        );
+    }
+
+    #[test]
+    fn a_value_to_wait_for_is_reached_or_submitted_and_below_the_current_value_by_at_most_the_limit()
+     {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let (raw, fence) = timeline(&log, "fence", 1);
+        submit(queue, &wait(&fence, 1)).expect("the fence has the value");
+        let own = SubmitDesc {
+            waits: vec![used(&fence, 2)],
+            signals: vec![used(&fence, 2)],
+        };
+        let reason = "the fence is at the value 1, and no submission signals the value 2";
+        assert_refused(&wait(&fence, 2), reason);
+        assert_refused(&own, reason);
+        submit(queue, &signal(&fence, 3)).expect("the value is new");
+        for value in [2, 3] {
+            submit(queue, &wait(&fence, value)).expect("a submission signals it");
+        }
+        assert_refused(
+            &wait(&fence, 4),
+            "the fence is at the value 1, and no submission signals the value 4",
+        );
+        FakeFence::set_value(raw, FAR + 10);
+        submit(queue, &wait(&fence, 10)).expect("at the limit");
+        assert_refused(
+            &wait(&fence, 9),
+            "the value 9 to wait for is more than 1073741823 below the current value 1073741833 of the fence",
+        );
+        fence
+            .check_wait(9, Operation::WaitForFence)
+            .expect("a wait on the host has no lower limit");
+        let error = fence
+            .check_wait(FAR + 11, Operation::WaitForFence)
+            .expect_err("no submission signals it");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.operation(), Operation::WaitForFence);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_failed_submission_uses_up_its_value_and_signals_nothing() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let (_, fence) = timeline(&log, "fence", 0);
+        submit(queue, &signal(&fence, 1)).expect("the queue receives it");
+        FakeQueue::answer_submits_with_failure(queue);
+        let error = submit(queue, &signal(&fence, 5)).expect_err("the queue refuses it");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_refused(
+            &signal(&fence, 5),
+            "the value 5 to signal is not greater than the value 5 of an earlier submission",
+        );
+        assert_refused(
+            &wait(&fence, 5),
+            "the fence is at the value 0, and no submission signals the value 5",
+        );
+        wait(&fence, 1)
+            .check(device(8))
+            .expect("the first submission signals it");
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_failed_read_of_the_current_value_refuses_the_submission() {
+        let log = Log::new();
+        let (raw, fence) = timeline(&log, "fence", 0);
+        FakeFence::answer_reads_with_failure(raw);
+        for desc in [wait(&fence, 0), signal(&fence, 1)] {
+            let error = desc.check(device(8)).expect_err("the read fails");
+            assert_eq!(error.kind(), ErrorKind::Failed);
+            assert_eq!(error.operation(), Operation::Submit);
+        }
+    }
+
+    #[test]
+    fn wait_for_maps_a_timeout_to_false_and_keeps_every_other_failure() {
+        let log = Log::new();
+        let native = FakeDevice::create(&log, "device");
+        let (raw, _fence) = timeline(&log, "fence", 3);
+        let run = |value: u64, timeout: Duration| {
+            // SAFETY: the fake device and fence are live.
+            unsafe { wait_for(native, raw, value, timeout) }
+        };
+        assert!(run(3, Duration::from_micros(2)).expect("the wait succeeds"));
+        assert!(!run(4, Duration::ZERO).expect("a timeout is no error"));
+        assert!(run(1, Duration::MAX).expect("the wait succeeds"));
+        FakeFence::answer_reads_with_failure(raw);
+        let error = run(3, Duration::ZERO).expect_err("the wait fails");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_eq!(error.operation(), Operation::WaitForFence);
+        assert_eq!(
+            log.events(),
+            [
+                Event::wait_for_fences("device", &[("fence", 3)], true, 2000),
+                Event::wait_for_fences("device", &[("fence", 4)], true, 0),
+                Event::wait_for_fences("device", &[("fence", 1)], true, u64::MAX),
+                Event::wait_for_fences("device", &[("fence", 3)], true, 0),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(native) };
+    }
+
+    #[test]
+    fn a_fence_that_no_submission_used_is_released_at_once() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let (_, fence) = timeline(&log, "fence", 0);
+        assert_refused(
+            &signal(&fence, 0),
+            "the value 0 to signal is not greater than the current value 0 of the fence",
+        );
+        retire(fence, queue);
+        assert_eq!(
+            log.events(),
+            [
+                Event::call("fence", "getCurrentValue"),
+                Event::release("fence", 0),
+                Event::freed("fence"),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_fence_that_a_submission_used_is_released_after_a_wait_even_when_its_value_is_reached() {
+        let after_wait = [
+            Event::call("queue", "waitOnHost"),
+            Event::release("fence", 0),
+            Event::freed("fence"),
+        ];
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        for reached in [0, 1] {
+            let (raw, fence) = timeline(&log, "fence", 0);
+            submit(queue, &signal(&fence, 1)).expect("the queue receives it");
+            FakeFence::set_value(raw, reached);
+            retire(fence, queue);
+            assert_eq!(last(&log, 3), after_wait, "at the value {reached}");
+        }
+        let (_, fence) = timeline(&log, "fence", 0);
+        submit(queue, &wait(&fence, 0)).expect("the queue receives it");
+        retire(fence, queue);
+        assert_eq!(last(&log, 3), after_wait, "waited for");
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_fence_of_a_failed_submission_is_released_after_a_wait() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        FakeQueue::answer_submits_with_failure(queue);
+        for signals in [true, false] {
+            let (_, fence) = timeline(&log, "fence", 0);
+            let desc = if signals {
+                signal(&fence, 1)
+            } else {
+                wait(&fence, 0)
+            };
+            submit(queue, &desc).expect_err("the queue refuses it");
+            retire(fence, queue);
+            assert_eq!(
+                last(&log, 3),
+                [
+                    Event::call("queue", "waitOnHost"),
+                    Event::release("fence", 0),
+                    Event::freed("fence"),
+                ]
+            );
+        }
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_used_fence_is_leaked_when_the_wait_fails() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let (raw, fence) = timeline(&log, "fence", 0);
+        submit(queue, &signal(&fence, 1)).expect("the queue receives it");
+        FakeQueue::answer_waits_with_failure(queue);
+        retire(fence, queue);
+        assert_eq!(
+            last(&log, 3),
+            [
+                Event::call("queue", "waitOnHost"),
+                Event::add_ref("fence", 2),
+                Event::release("fence", 1),
+            ]
+        );
+        // SAFETY: the fence keeps the leaked reference, which nothing else
+        // releases, so the test releases it once.
+        unsafe { FakeFence::release_raw(raw) };
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+}

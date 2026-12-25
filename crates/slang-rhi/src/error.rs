@@ -299,7 +299,8 @@ pub enum Operation {
     /// [`CommandEncoder::finish`](crate::CommandEncoder::finish).
     FinishEncoder,
     /// The submission of command buffers, by
-    /// [`CommandQueue::submit`](crate::CommandQueue::submit).
+    /// [`CommandQueue::submit`](crate::CommandQueue::submit) or
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with).
     Submit,
     /// The wait for a queue, by
     /// [`CommandQueue::wait_on_host`](crate::CommandQueue::wait_on_host).
@@ -412,6 +413,14 @@ pub enum Operation {
     /// A dispatch of rays, by
     /// [`RayTracingPassEncoder::dispatch_rays`](crate::RayTracingPassEncoder::dispatch_rays).
     DispatchRays,
+    /// The creation of a fence, by
+    /// [`Device::create_fence`](crate::Device::create_fence).
+    CreateFence,
+    /// The reading of the value of a fence, by
+    /// [`Fence::current_value`](crate::Fence::current_value).
+    GetFenceValue,
+    /// The wait for a fence, by [`Fence::wait`](crate::Fence::wait).
+    WaitForFence,
 }
 
 impl Operation {
@@ -468,6 +477,9 @@ impl Operation {
             Self::BeginRayTracingPass => "begin a ray tracing pass",
             Self::BindRayTracingPipeline => "bind a ray tracing pipeline",
             Self::DispatchRays => "dispatch rays",
+            Self::CreateFence => "create a fence",
+            Self::GetFenceValue => "get the value of a fence",
+            Self::WaitForFence => "wait for a fence",
         }
     }
 }
@@ -477,7 +489,7 @@ impl Operation {
 /// negative one.
 ///
 /// This is the one function of the crate that reads a result code of
-/// slang-rhi.
+/// slang-rhi, apart from [`check_wait`], which reads the code of a timeout.
 pub(crate) fn check(
     operation: Operation,
     result: SlangResult,
@@ -490,6 +502,15 @@ pub(crate) fn check(
     error.code = Some(result.0);
     error.diagnostics = diagnostics.unwrap_or_default();
     Err(error)
+}
+
+/// Returns whether a wait ended before its timeout, which is no failure, and
+/// the error of [`check`] for every other negative result code.
+pub(crate) fn check_wait(operation: Operation, result: SlangResult) -> Result<bool> {
+    if result == SlangResult::SLANG_E_TIME_OUT {
+        return Ok(false);
+    }
+    check(operation, result, None).map(|()| true)
 }
 
 /// Classifies a negative result code by an ordered table of rows, one for
@@ -541,20 +562,23 @@ pub(crate) fn check_feature(present: bool, feature: &str, operation: Operation) 
 }
 
 /// Checks that a device of the type `device_type` offers the calls of
-/// `operation`, which a CUDA device lacks for render pipelines and render
-/// passes and a CPU device also for textures and samplers.
+/// `operation`, which a CUDA device lacks for fences, both a CUDA and a CPU
+/// device for render pipelines and render passes, and a CPU device for
+/// textures and samplers.
 ///
 /// CUDA has no rasterization, so slang-rhi offers no render pipeline there.
 /// The CPU backend of slang-rhi creates no render pipeline, creates a sampler
 /// as a null object, and records a draw as a command that does nothing, and a
 /// texture serves no call of this crate on a device without samplers and
-/// render passes.
+/// render passes. On CUDA, slang-rhi raises a fence before the GPU has
+/// finished the submission.
 pub(crate) fn check_device_type(device_type: DeviceType, operation: Operation) -> Result<()> {
     let what = match (device_type, operation) {
         (DeviceType::Cuda | DeviceType::Cpu, Operation::CreateRenderPipeline) => "render pipelines",
         (DeviceType::Cuda | DeviceType::Cpu, Operation::BeginRenderPass) => "render passes",
         (DeviceType::Cpu, Operation::CreateTexture) => "textures",
         (DeviceType::Cpu, Operation::CreateSampler) => "samplers",
+        (DeviceType::Cuda, Operation::CreateFence) => "fences",
         _ => return Ok(()),
     };
     Err(Error::unsupported(
@@ -760,6 +784,7 @@ mod tests {
             (DeviceType::Cpu, Operation::BeginRenderPass, "render passes"),
             (DeviceType::Cpu, Operation::CreateTexture, "textures"),
             (DeviceType::Cpu, Operation::CreateSampler, "samplers"),
+            (DeviceType::Cuda, Operation::CreateFence, "fences"),
         ];
         for (device_type, operation, what) in refused {
             let error = check_device_type(device_type, operation).expect_err("refused");
@@ -778,6 +803,7 @@ mod tests {
             (DeviceType::Cuda, Operation::CreateComputePipeline),
             (DeviceType::Cpu, Operation::CreateComputePipeline),
             (DeviceType::Cpu, Operation::Dispatch),
+            (DeviceType::Cpu, Operation::CreateFence),
         ];
         for device_type in [DeviceType::Vulkan, DeviceType::D3d12] {
             for operation in [

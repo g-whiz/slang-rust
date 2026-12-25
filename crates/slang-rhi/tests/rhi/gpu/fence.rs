@@ -1,0 +1,286 @@
+//! The tests of fences: submissions that signal and wait for them, waits on
+//! the host, what the crate refuses, and the drop of a fence in use.
+//!
+//! The test of the CPU device calls [`check_fences`], which runs the functions
+//! of this module that hold on every device that offers fences. The kernel
+//! does not name its entry point `main`, which slang-rhi does not find on the
+//! CPU.
+
+use std::time::Duration;
+
+use slang_rhi::{
+    Buffer, CommandBuffer, CommandQueue, ComputePipeline, Device, ErrorKind, Fence, FenceDesc,
+    Operation, SubmitDesc,
+};
+
+#[cfg(feature = "cuda")]
+use crate::common::cuda_device;
+use crate::common::{
+    float_buffer, open, options, pipeline_entry, read, record, record_run, set_buffer,
+};
+
+/// A kernel that doubles each of four values.
+const DOUBLE: &str = r#"
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(4, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    values[thread.x] = values[thread.x] * 2.0;
+}
+"#;
+
+/// The timeout of every wait, which only a test that fails reaches.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The largest difference that the crate allows between the current value of a
+/// fence and a value of a submission.
+const LIMIT: u64 = 1_073_741_823;
+
+fn double(device: &Device) -> ComputePipeline {
+    pipeline_entry(device, "double", DOUBLE, "computeMain")
+}
+
+fn queue(device: &Device) -> CommandQueue {
+    device.queue().expect("the device has a queue")
+}
+
+fn fence(device: &Device, initial_value: u64) -> Fence {
+    device
+        .create_fence(&FenceDesc::new().with_initial_value(initial_value))
+        .expect("slang-rhi creates the fence")
+}
+
+/// Records a dispatch that doubles the four values of `values`.
+fn doubling(queue: &CommandQueue, pipeline: &ComputePipeline, values: &Buffer) -> CommandBuffer {
+    record(queue, |encoder| {
+        record_run(encoder, pipeline, [1, 1, 1], |root| {
+            set_buffer(root, "values", values)
+        });
+    })
+}
+
+/// Waits on the host until `fence` has reached `value`.
+fn wait(fence: &Fence, value: u64) {
+    assert!(
+        fence.wait(value, TIMEOUT).expect("the wait succeeds"),
+        "the fence does not reach {value}"
+    );
+    assert!(current(fence) >= value);
+}
+
+fn current(fence: &Fence) -> u64 {
+    fence.current_value().expect("the fence has a value")
+}
+
+fn assert_refused<T>(result: slang_rhi::Result<T>, operation: Operation) {
+    let error = result.map(drop).expect_err("the call is refused");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+    assert_eq!(error.operation(), operation, "{error}");
+}
+
+/// Runs every check of this module that holds on every device that offers
+/// fences.
+#[cfg(feature = "cpu")]
+pub(super) fn check_fences(device: &Device) {
+    check_initial_value_and_empty_submission(device);
+    check_signal_and_wait(device);
+    check_two_signals(device);
+    check_wait_of_a_submission(device);
+    check_drop_after_submission(device);
+}
+
+/// Creates a fence at the value 5 and raises it to 6 with a submission without
+/// command buffers.
+fn check_initial_value_and_empty_submission(device: &Device) {
+    let fence = fence(device, 5);
+    assert_eq!(current(&fence), 5);
+    wait(&fence, 5);
+    queue(device)
+        .submit_with([], &SubmitDesc::new().with_signal(&fence, 6))
+        .expect("the queue receives the submission");
+    wait(&fence, 6);
+    assert_eq!(current(&fence), 6);
+}
+
+/// Waits for the signal of one dispatch and checks its values.
+fn check_signal_and_wait(device: &Device) {
+    let pipeline = double(device);
+    let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
+    let queue = queue(device);
+    let fence = fence(device, 0);
+    queue
+        .submit_with(
+            [doubling(&queue, &pipeline, &values)],
+            &SubmitDesc::new().with_signal(&fence, 1),
+        )
+        .expect("the queue receives the work");
+    wait(&fence, 1);
+    assert_eq!(read(device, &values), [2.0, 4.0, 6.0, 8.0]);
+    assert_eq!(current(&fence), 1);
+}
+
+/// Signals 1 and 2 with two submissions, waits for 2, and checks both results
+/// and that 1 is reached.
+fn check_two_signals(device: &Device) {
+    let pipeline = double(device);
+    let first = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
+    let second = float_buffer(device, &[5.0, 6.0, 7.0, 8.0]);
+    let queue = queue(device);
+    let fence = fence(device, 0);
+    for (value, buffer) in [(1, &first), (2, &second)] {
+        queue
+            .submit_with(
+                [doubling(&queue, &pipeline, buffer)],
+                &SubmitDesc::new().with_signal(&fence, value),
+            )
+            .expect("the queue receives the work");
+    }
+    wait(&fence, 2);
+    wait(&fence, 1);
+    assert_eq!(read(device, &first), [2.0, 4.0, 6.0, 8.0]);
+    assert_eq!(read(device, &second), [10.0, 12.0, 14.0, 16.0]);
+}
+
+/// Doubles the same values in two submissions, of which the second waits for
+/// the signal of the first, and checks the values.
+fn check_wait_of_a_submission(device: &Device) {
+    let pipeline = double(device);
+    let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
+    let queue = queue(device);
+    let fence = fence(device, 0);
+    queue
+        .submit_with(
+            [doubling(&queue, &pipeline, &values)],
+            &SubmitDesc::new().with_signal(&fence, 1),
+        )
+        .expect("the queue receives the first submission");
+    queue
+        .submit_with(
+            [doubling(&queue, &pipeline, &values)],
+            &SubmitDesc::new()
+                .with_wait(&fence, 1)
+                .with_signal(&fence, 2),
+        )
+        .expect("the queue receives the second submission");
+    wait(&fence, 2);
+    assert_eq!(read(device, &values), [4.0, 8.0, 12.0, 16.0]);
+}
+
+/// Drops a fence right after the submission that signals it and checks the
+/// values of the submission.
+fn check_drop_after_submission(device: &Device) {
+    let pipeline = double(device);
+    let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
+    let queue = queue(device);
+    let fence = fence(device, 0);
+    queue
+        .submit_with(
+            [doubling(&queue, &pipeline, &values)],
+            &SubmitDesc::new().with_signal(&fence, 1),
+        )
+        .expect("the queue receives the work");
+    drop(fence);
+    queue.wait_on_host().expect("the queue finishes the work");
+    assert_eq!(read(device, &values), [2.0, 4.0, 6.0, 8.0]);
+}
+
+#[test]
+fn a_fence_starts_at_its_initial_value_and_an_empty_submission_raises_it() {
+    let (options, messages) = options(true);
+    check_initial_value_and_empty_submission(&open(&options));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_wait_for_the_signal_of_a_dispatch_makes_its_values_readable() {
+    let (options, messages) = options(false);
+    check_signal_and_wait(&open(&options));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_wait_for_the_second_of_two_signals_covers_the_first() {
+    let (options, messages) = options(false);
+    check_two_signals(&open(&options));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_submission_that_waits_for_the_signal_of_another_gives_the_values_of_both() {
+    let (options, messages) = options(false);
+    check_wait_of_a_submission(&open(&options));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_fence_can_be_dropped_right_after_the_submission_that_signals_it() {
+    let (options, messages) = options(true);
+    check_drop_after_submission(&open(&options));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_submission_or_wait_with_an_invalid_fence_or_value_is_refused_and_the_fence_keeps_working() {
+    let (options, messages) = options(true);
+    let device = open(&options);
+    let other = open(&options);
+    let queue = queue(&device);
+    let foreign = fence(&other, 0);
+    let far = fence(&device, LIMIT + 1);
+    let fence = fence(&device, 3);
+    for desc in [
+        SubmitDesc::new().with_signal(&foreign, 1),
+        SubmitDesc::new().with_wait(&foreign, 0),
+        SubmitDesc::new()
+            .with_signal(&fence, 4)
+            .with_signal(&fence, 5),
+        SubmitDesc::new().with_signal(&fence, 3),
+        SubmitDesc::new().with_signal(&fence, 3 + LIMIT + 1),
+        SubmitDesc::new().with_wait(&fence, 4),
+        SubmitDesc::new()
+            .with_wait(&fence, 4)
+            .with_signal(&fence, 4),
+        SubmitDesc::new().with_wait(&far, 0),
+    ] {
+        assert_refused(queue.submit_with([], &desc), Operation::Submit);
+    }
+    assert_refused(fence.wait(4, Duration::ZERO), Operation::WaitForFence);
+
+    queue
+        .submit_with([], &SubmitDesc::new().with_signal(&fence, 4))
+        .expect("a refused value stays free");
+    assert_refused(
+        queue.submit_with([], &SubmitDesc::new().with_signal(&fence, 4)),
+        Operation::Submit,
+    );
+    wait(&fence, 4);
+    queue
+        .submit_with(
+            [],
+            &SubmitDesc::new()
+                .with_wait(&far, 1)
+                .with_signal(&fence, 4 + LIMIT),
+        )
+        .expect("both values are at the limit");
+    wait(&fence, 4 + LIMIT);
+    assert_eq!(messages.errors(), []);
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn a_cuda_device_refuses_to_create_a_fence() {
+    let Some((device, messages)) =
+        cuda_device("gpu::fence::a_cuda_device_refuses_to_create_a_fence")
+    else {
+        return;
+    };
+    let error = device
+        .create_fence(&FenceDesc::new())
+        .map(drop)
+        .expect_err("CUDA has no fences");
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert_eq!(error.operation(), Operation::CreateFence);
+    assert_eq!(messages.errors(), []);
+}

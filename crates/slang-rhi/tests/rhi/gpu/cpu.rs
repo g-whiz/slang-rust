@@ -18,7 +18,7 @@ use crate::common::{
     Messages, assert_empty_dispatches_run_nothing, compiled, float_buffer, link_entry, open,
     options, options_for, pipeline_entry, read, run, set_buffer, set_floats,
 };
-use crate::gpu::{address, compile_session, cooperative_vector, places, required, upload};
+use crate::gpu::{address, compile_session, cooperative_vector, fence, places, required, upload};
 
 /// Opens a CPU device and prints its adapter.
 fn cpu_device() -> (Device, Messages) {
@@ -317,5 +317,12 @@ fn a_cpu_device_refuses_textures_samplers_rendering_and_ray_tracing_as_unsupport
         encoder.ray_tracing_pass(|_pass| Ok(())),
         Operation::BeginRayTracingPass,
     );
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn submissions_signal_and_wait_for_fences_on_the_cpu() {
+    let (device, messages) = cpu_device();
+    fence::check_fences(&device);
     assert_eq!(messages.errors(), []);
 }
