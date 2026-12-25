@@ -1,8 +1,9 @@
 //! The tests of batches and submissions.
 //!
 //! The tests of the CPU and CUDA devices call
-//! [`rhi::assert_commands_run_in_the_order_of_their_recording`] and
-//! [`rhi::assert_a_batch_keeps_the_buffers_of_its_commands`].
+//! [`rhi::assert_commands_run_in_the_order_of_their_recording`],
+//! [`rhi::assert_a_batch_keeps_the_buffers_of_its_commands`], and the
+//! functions `assert_*` of the modules in [`rhi`].
 
 #[cfg(feature = "rhi")]
 pub(super) mod rhi;

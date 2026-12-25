@@ -76,14 +76,14 @@ mod record;
 ///
 /// See the example of [`RenderPipeline::draw`].
 pub struct Draw<'a> {
-    pipeline: &'a RenderPipeline,
-    arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
-    vertices: Vec<(Cow<'a, str>, BoundVertex<&'a backend::Buffer>)>,
-    target: Option<BoundTarget<&'a backend::Texture>>,
-    clear: Option<[f32; 4]>,
-    depth: Option<BoundTarget<&'a backend::Texture>>,
-    clear_depth: Option<f32>,
-    instances: u32,
+    pub(crate) pipeline: &'a RenderPipeline,
+    pub(crate) arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
+    pub(crate) vertices: Vec<(Cow<'a, str>, BoundVertex<&'a backend::Buffer>)>,
+    pub(crate) target: Option<BoundTarget<&'a backend::Texture>>,
+    pub(crate) clear: Option<[f32; 4]>,
+    pub(crate) depth: Option<BoundTarget<&'a backend::Texture>>,
+    pub(crate) clear_depth: Option<f32>,
+    pub(crate) instances: u32,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -102,6 +102,12 @@ pub(crate) struct Recording<'r, 'a> {
     pub(crate) depth: Option<&'r BoundTarget<&'a backend::Texture>>,
     pub(crate) clear_depth: Option<f32>,
     pub(crate) indices: Option<&'r backend::Buffer>,
+}
+
+/// The counts of a draw: of its vertices, or of its indices for an indexed
+/// draw, and of its instances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Counts {
     pub(crate) count: u32,
     pub(crate) instances: u32,
 }
@@ -592,7 +598,7 @@ impl<'a> Draw<'a> {
     }
 
     /// Returns the facts of the index buffer `indices` that the checks read.
-    fn bound_index(&self, indices: &Buffer<u32>) -> BoundIndex {
+    pub(crate) fn bound_index(&self, indices: &Buffer<u32>) -> BoundIndex {
         BoundIndex {
             len: indices.len(),
             on_device: indices.is_on(&self.pipeline.device),
@@ -605,8 +611,9 @@ impl<'a> Draw<'a> {
         let plan = self.plan(count)?;
         pipeline.inner.draw(
             pipeline.device.backend(),
-            subject(&pipeline.snapshot),
-            &self.recording(&plan, count, indices),
+            self.subject(),
+            &self.recording(&plan, indices),
+            self.counts(count),
         )
     }
 
@@ -616,22 +623,37 @@ impl<'a> Draw<'a> {
             &self.pipeline.snapshot,
             &self.arguments,
             &self.vertices,
-            &Targets {
-                colour: self.target.as_ref(),
-                depth: self.depth.as_ref(),
-                clear_depth: self.clear_depth,
-            },
+            &self.targets(),
             count,
             self.instances,
         )
     }
 
-    /// Returns what the backend records for the draw of `count`, which `plan`
-    /// planned, with the index buffer `indices` for an indexed draw.
-    fn recording<'r>(
+    pub(crate) fn subject(&self) -> Subject<'_> {
+        subject(&self.pipeline.snapshot)
+    }
+
+    pub(crate) fn targets(&self) -> Targets<'_, &backend::Texture> {
+        Targets {
+            colour: self.target.as_ref(),
+            depth: self.depth.as_ref(),
+            clear_depth: self.clear_depth,
+        }
+    }
+
+    fn counts(&self, count: Count) -> Counts {
+        Counts {
+            count: count.number(),
+            instances: self.instances,
+        }
+    }
+
+    /// Returns what the backend records for the draw that `plan` planned,
+    /// apart from its counts, with the index buffer `indices` for an indexed
+    /// draw.
+    pub(crate) fn recording<'r>(
         &'r self,
         plan: &'r DrawPlan,
-        count: Count,
         indices: Option<&'r backend::Buffer>,
     ) -> Recording<'r, 'a> {
         let snapshot = &self.pipeline.snapshot;
@@ -646,8 +668,6 @@ impl<'a> Draw<'a> {
             depth: self.depth.as_ref(),
             clear_depth: self.clear_depth,
             indices,
-            count: count.number(),
-            instances: self.instances,
         }
     }
 }
@@ -735,6 +755,25 @@ pub(crate) fn plan_draw<N: AsRef<str>, B, V, S, A, M>(
     count: Count,
     instances: u32,
 ) -> Result<DrawPlan> {
+    let index = match count {
+        Count::Vertices(_) => None,
+        Count::Indices { buffer, .. } => Some(buffer),
+    };
+    let (plan, lengths) = plan_sources(snapshot, arguments, vertices, targets, index)?;
+    check_counts(subject(snapshot), &lengths, count, instances)?;
+    Ok(plan)
+}
+
+/// Makes every check of [`plan_draw`] except those of the counts, for a draw
+/// with the index buffer `index` when it is indexed, and returns what the draw
+/// binds with the lengths of its vertex buffers.
+pub(crate) fn plan_sources<N: AsRef<str>, B, V, S, A, M>(
+    snapshot: &PipelineSnapshot,
+    arguments: &Arguments<N, B, V, S, A, M>,
+    vertices: &[(N, BoundVertex<B>)],
+    targets: &Targets<'_, V>,
+    index: Option<BoundIndex>,
+) -> Result<(DrawPlan, Lengths)> {
     let subject = subject(snapshot);
     let parameters = Parameters {
         subject,
@@ -743,25 +782,31 @@ pub(crate) fn plan_draw<N: AsRef<str>, B, V, S, A, M>(
     };
     let checked = call::check_arguments(parameters, arguments)?;
     check_vertices(snapshot, subject, vertices)?;
-    let reads = reads(snapshot, vertices, count);
+    let reads = reads(snapshot, vertices, index);
     let plan = call::finish(parameters, arguments, checked, &reads)?;
     let vertex_buffers = require_vertices(snapshot, subject, vertices)?;
     check_targets(snapshot, subject, targets.colour, targets.depth)?;
     check_clear_depth(subject, targets.clear_depth)?;
-    check_counts(snapshot, subject, vertices, count, instances)?;
-    Ok(DrawPlan {
-        plan,
-        vertex_buffers,
-    })
+    let lengths = lengths(snapshot, subject, vertices)?;
+    if let Some(index) = index {
+        check_index(subject, index)?;
+    }
+    Ok((
+        DrawPlan {
+            plan,
+            vertex_buffers,
+        },
+        lengths,
+    ))
 }
 
 /// Returns the buffers that a draw reads outside its parameters, each with
 /// its identity: the vertex buffer of each used attribute, in the order
 /// given, and the index buffer of an indexed draw.
-fn reads<'v, N: AsRef<str>, B>(
+pub(crate) fn reads<'v, N: AsRef<str>, B>(
     snapshot: &PipelineSnapshot,
     vertices: &'v [(N, BoundVertex<B>)],
-    count: Count,
+    index: Option<BoundIndex>,
 ) -> Vec<(Read<'v>, usize)> {
     let used = |path: &str| {
         snapshot
@@ -775,8 +820,8 @@ fn reads<'v, N: AsRef<str>, B>(
         .filter(|(path, _)| used(path))
         .map(|(path, bound)| (Read::Vertex(path), bound.identity))
         .collect();
-    if let Count::Indices { buffer, .. } = count {
-        reads.push((Read::Index, buffer.identity));
+    if let Some(index) = index {
+        reads.push((Read::Index, index.identity));
     }
     reads
 }
@@ -918,13 +963,20 @@ fn check_target<V>(
     Ok(())
 }
 
-fn check_counts<N: AsRef<str>, B>(
+/// The lengths of the used vertex buffers of a draw that step once per vertex,
+/// and of those that step once per instance, when there are any.
+pub(crate) struct Lengths {
+    per_vertex: Option<usize>,
+    per_instance: Option<usize>,
+}
+
+/// Fails when the used vertex buffers of one step mode have different lengths,
+/// and otherwise returns the length of each step mode.
+fn lengths<N: AsRef<str>, B>(
     snapshot: &PipelineSnapshot,
     subject: Subject<'_>,
     vertices: &[(N, BoundVertex<B>)],
-    count: Count,
-    instances: u32,
-) -> Result<()> {
+) -> Result<Lengths> {
     let length = |step_mode: StepMode, steps: &str| -> Result<Option<usize>> {
         let mut first: Option<(&str, usize)> = None;
         for input in &snapshot.inputs {
@@ -948,12 +1000,36 @@ fn check_counts<N: AsRef<str>, B>(
         }
         Ok(first.map(|(_, len)| len))
     };
-    let per_vertex = length(StepMode::Vertex, "vertex")?;
-    let per_instance = length(StepMode::Instance, "instance")?;
+    Ok(Lengths {
+        per_vertex: length(StepMode::Vertex, "vertex")?,
+        per_instance: length(StepMode::Instance, "instance")?,
+    })
+}
+
+fn check_index(subject: Subject<'_>, index: BoundIndex) -> Result<()> {
+    if !index.on_device {
+        return Err(subject.invalid(format!(
+            "the index buffer of the draw with {subject} belongs to another device"
+        )));
+    }
+    if index.len == 0 {
+        return Err(subject.invalid(format!(
+            "the index buffer of the draw with {subject} is empty"
+        )));
+    }
+    Ok(())
+}
+
+fn check_counts(
+    subject: Subject<'_>,
+    lengths: &Lengths,
+    count: Count,
+    instances: u32,
+) -> Result<()> {
     let within = |count: u32, len: usize| usize::try_from(count).is_ok_and(|count| count <= len);
     match count {
         Count::Vertices(count) => {
-            if let Some(len) = per_vertex
+            if let Some(len) = lengths.per_vertex
                 && !within(count, len)
             {
                 return Err(subject.invalid(format!(
@@ -962,16 +1038,6 @@ fn check_counts<N: AsRef<str>, B>(
             }
         }
         Count::Indices { buffer, count } => {
-            if !buffer.on_device {
-                return Err(subject.invalid(format!(
-                    "the index buffer of the draw with {subject} belongs to another device"
-                )));
-            }
-            if buffer.len == 0 {
-                return Err(subject.invalid(format!(
-                    "the index buffer of the draw with {subject} is empty"
-                )));
-            }
             if !within(count, buffer.len) {
                 return Err(subject.invalid(format!(
                     "the draw with {subject} draws {count} indices, and the index buffer holds {}",
@@ -980,7 +1046,7 @@ fn check_counts<N: AsRef<str>, B>(
             }
         }
     }
-    if let Some(len) = per_instance
+    if let Some(len) = lengths.per_instance
         && !within(instances, len)
     {
         return Err(subject.invalid(format!(

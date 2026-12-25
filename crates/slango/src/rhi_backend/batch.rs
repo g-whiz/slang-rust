@@ -63,6 +63,39 @@ impl Batch {
         recorded
     }
 
+    pub(super) fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// Records with `record`, which gets the device of the batch, for
+    /// `operation`. A failure makes every later use of the batch fail.
+    pub(super) fn attempt<R>(
+        &mut self,
+        operation: &'static str,
+        record: impl FnOnce(&Device, &mut CommandEncoder) -> slang_rhi::Result<R>,
+    ) -> Result<R> {
+        let recorded = record(&self.device, &mut self.encoder);
+        self.failed |= recorded.is_err();
+        recorded.map_err(|error| from_rhi(operation, Call::Other, error))
+    }
+
+    /// Begins a debug group.
+    pub(crate) fn push_group(
+        &mut self,
+        name: &str,
+        colour: [f32; 3],
+        operation: &'static str,
+    ) -> Result<()> {
+        self.attempt(operation, |_device, encoder| {
+            encoder.push_debug_group(name, colour)
+        })
+    }
+
+    /// Ends the innermost debug group.
+    pub(crate) fn pop_group(&mut self) {
+        self.failed |= self.encoder.pop_debug_group().is_err();
+    }
+
     /// Submits the recorded commands, which signal the next value of the
     /// timeline of the device when it has one.
     pub(crate) fn submit(self) -> Result<Submission> {
@@ -171,3 +204,6 @@ fn has_reached(fence: &Fence, value: u64) -> Result<bool> {
         .map(|current| current >= value)
         .map_err(|error| from_rhi(FOLLOW, Call::Other, error))
 }
+
+#[cfg(test)]
+mod tests;

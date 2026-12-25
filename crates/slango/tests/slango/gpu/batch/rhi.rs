@@ -1,3 +1,8 @@
+pub(in crate::gpu) mod group;
+pub(in crate::gpu) mod indirect;
+pub(in crate::gpu) mod readback;
+pub(in crate::gpu) mod timer;
+
 use std::time::Duration;
 
 use slango::{

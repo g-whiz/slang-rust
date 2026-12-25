@@ -1,12 +1,20 @@
 use std::fmt;
 use std::marker::PhantomData;
+use std::rc::Rc;
 use std::time::Duration;
 
 use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
 
+mod readback;
+mod timer;
+
+pub use readback::Readback;
+pub use timer::GpuTimer;
+
 pub(crate) const CREATE: &str = "create a batch";
+const GROUP: &str = "group commands of a batch";
 
 /// Commands that the GPU runs in one submission, in the order in which the
 /// program recorded them.
@@ -20,6 +28,10 @@ pub(crate) const CREATE: &str = "create a batch";
 /// - [`Draw::record`](crate::Draw::record) and
 ///   [`Draw::record_indexed`](crate::Draw::record_indexed) add a draw.
 /// - [`Trace::record`](crate::Trace::record) adds a dispatch of rays.
+/// - [`Batch::read_back`] adds a copy of a buffer for the host.
+///
+/// [`Batch::time`] measures a part of the batch, and [`Batch::debug_group`]
+/// names one for a graphics debugger.
 ///
 /// [`Batch::submit`] then hands all of them to the GPU. The commands take
 /// effect as if they ran one after the other, so a command reads what an
@@ -73,6 +85,8 @@ pub(crate) const CREATE: &str = "create a batch";
 pub struct Batch {
     device: Device,
     inner: backend::Batch,
+    /// What tells the batch from every other one.
+    identity: Rc<()>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -161,12 +175,79 @@ impl Device {
         Ok(Batch {
             inner: backend::Batch::new(self.backend())?,
             device: self.clone(),
+            identity: Rc::new(()),
             thread_bound: PhantomData,
         })
     }
 }
 
 impl Batch {
+    /// Runs `f`, which records commands into the batch, and gives those
+    /// commands the name `name` and the colour `colour` in a graphics debugger.
+    ///
+    /// `colour` gives red, green, and blue, each from 0.0 to 1.0. A group can
+    /// hold other groups. It ends when `f` returns, fails, or panics, and when
+    /// `f` fails, the commands that it recorded before stay in the batch.
+    ///
+    /// # Examples
+    ///
+    /// This example names two dispatches, on a device whose groups reach a
+    /// debugger. It is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Batch, Buffer, DeviceOptions, Kernel, Result};
+    ///
+    /// fn blur(batch: &mut Batch, rows: &Kernel, columns: &Kernel, image: &Buffer<f32>) -> Result<()> {
+    ///     batch.debug_group("blur", [0.0, 0.5, 1.0], |batch| {
+    ///         rows.call().bind("image", image).record(batch, [64, 64, 1])?;
+    ///         columns.call().bind("image", image).record(batch, [64, 64, 1])
+    ///     })
+    /// }
+    ///
+    /// let options = DeviceOptions::default().with_debug_labels(true);
+    /// # let _ = (blur, options);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `f` when it fails. Otherwise it returns an
+    /// [`Error`] of kind [`ErrorKind::InvalidArgument`] when `f` leaves another
+    /// batch in the place of this one. `f` does not run when the kind is
+    /// [`ErrorKind::InvalidArgument`] because `name` holds a NUL byte or a value
+    /// of `colour` is not from 0.0 to 1.0, or when it is [`ErrorKind::Backend`]
+    /// because slang-rhi failed while an earlier command of the batch was
+    /// recorded.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `f` panics, after the group has ended.
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, a group reaches the debugger only on a device with
+    /// [`DeviceOptions::debug_labels`](crate::DeviceOptions::debug_labels), and
+    /// nothing reports a group that does not. On Direct3D 12, it does so only
+    /// when slang-rhi finds the library `WinPixEventRuntime.dll`. On a device
+    /// of the type `DeviceType::Cuda` or `DeviceType::Cpu`, a group has no
+    /// effect.
+    pub fn debug_group<R>(
+        &mut self,
+        name: &str,
+        colour: [f32; 3],
+        f: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        self.inner.check_intact(GROUP)?;
+        check_label(name, colour)?;
+        self.inner.push_group(name, colour, GROUP)?;
+        let group = Group {
+            identity: self.identity(),
+            batch: self,
+        };
+        let value = f(&mut *group.batch)?;
+        group.batch.check_is(&group.identity, GROUP)?;
+        Ok(value)
+    }
+
     /// Submits the commands of the batch to the GPU and returns without
     /// waiting for them.
     ///
@@ -192,6 +273,24 @@ impl Batch {
         })
     }
 
+    fn identity(&self) -> Rc<()> {
+        Rc::clone(&self.identity)
+    }
+
+    /// Fails with [`ErrorKind::InvalidArgument`] when the closure of
+    /// `operation` replaced the batch of `identity` by this one.
+    fn check_is(&self, identity: &Rc<()>, operation: &'static str) -> Result<()> {
+        if Rc::ptr_eq(&self.identity, identity) {
+            return Ok(());
+        }
+        Err(
+            Error::new(ErrorKind::InvalidArgument, operation).with_detail(
+                "the closure left another batch in the place of the one that it received"
+                    .to_owned(),
+            ),
+        )
+    }
+
     /// Returns the batch of the backend for a command of `operation` that
     /// works with objects of `device`.
     ///
@@ -210,6 +309,38 @@ impl Batch {
                 .with_detail("the batch belongs to another device".to_owned()));
         }
         Ok(&mut self.inner)
+    }
+}
+
+/// An open debug group of the batch of `identity`, which ends when the value
+/// is dropped, unless another batch has taken the place of its own.
+struct Group<'b> {
+    batch: &'b mut Batch,
+    identity: Rc<()>,
+}
+
+impl Drop for Group<'_> {
+    fn drop(&mut self) {
+        if Rc::ptr_eq(&self.batch.identity, &self.identity) {
+            self.batch.inner.pop_group();
+        }
+    }
+}
+
+/// Checks the name and the colour of a debug group.
+fn check_label(name: &str, colour: [f32; 3]) -> Result<()> {
+    let refused = |detail| Err(Error::new(ErrorKind::InvalidArgument, GROUP).with_detail(detail));
+    if name.contains('\0') {
+        return refused(format!(
+            "the name `{}` holds a NUL byte",
+            name.escape_debug()
+        ));
+    }
+    match colour.iter().find(|value| !(0.0..=1.0).contains(*value)) {
+        Some(value) => refused(format!(
+            "the colour holds {value:?}, and each of its values is from 0.0 to 1.0"
+        )),
+        None => Ok(()),
     }
 }
 
@@ -282,3 +413,6 @@ impl fmt::Debug for Submission {
         f.debug_struct("Submission").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+mod tests;

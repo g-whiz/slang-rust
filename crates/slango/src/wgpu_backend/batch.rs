@@ -1,13 +1,14 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
+use super::buffer::Buffer;
 use super::device::Device;
 use super::kernel::Kernel;
 use super::ray_tracing::RayTracingPipeline;
 use super::render::RenderPipeline;
 use crate::batch::CREATE;
 use crate::call::{CallArgument, Plan, Subject};
-use crate::draw::Recording;
+use crate::draw::{Counts, Recording};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Binding, KernelLayout};
 
@@ -19,6 +20,15 @@ pub(crate) enum Batch {}
 /// never creates, because it has no batch to submit.
 #[derive(Debug)]
 pub(crate) enum Submission {}
+
+/// The copy of a [`crate::Readback`], which the backend wgpu never creates.
+#[derive(Debug)]
+pub(crate) enum Readback {}
+
+/// The timestamps of a [`crate::GpuTimer`], which the backend wgpu never
+/// creates.
+#[derive(Debug)]
+pub(crate) enum GpuTimer {}
 
 impl Batch {
     /// Fails, because the backend has no batches.
@@ -50,6 +60,7 @@ impl Batch {
         _pipeline: &RenderPipeline,
         _subject: Subject<'_>,
         _recording: &Recording<'_, '_>,
+        _counts: Counts,
     ) -> Result<()> {
         match *self {}
     }
@@ -71,8 +82,50 @@ impl Batch {
         match *self {}
     }
 
+    pub(crate) fn read_back(
+        &mut self,
+        _buffer: &Buffer,
+        _size: u64,
+        _operation: &'static str,
+    ) -> Result<Readback> {
+        match *self {}
+    }
+
+    pub(crate) fn start_timer(&mut self, _operation: &'static str) -> Result<GpuTimer> {
+        match *self {}
+    }
+
+    pub(crate) fn stop_timer(&mut self, _timer: &GpuTimer, _operation: &'static str) -> Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn push_group(
+        &mut self,
+        _name: &str,
+        _colour: [f32; 3],
+        _operation: &'static str,
+    ) -> Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn pop_group(&mut self) {
+        match *self {}
+    }
+
     pub(crate) fn submit(self) -> Result<Submission> {
         match self {}
+    }
+}
+
+impl Readback {
+    pub(crate) fn try_read(&self, _operation: &'static str) -> Result<Option<Vec<u8>>> {
+        match *self {}
+    }
+}
+
+impl GpuTimer {
+    pub(crate) fn nanoseconds(&self, _operation: &'static str) -> Result<Option<u64>> {
+        match *self {}
     }
 }
 

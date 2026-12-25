@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies milestone M6: the crate `slango-macros`, the library crate `slango-codegen`, and the changes to `slango` that both need. The procedural macro `shader!` of `slango-macros` compiles a Slang file during the compilation of a Rust crate and generates typed Rust bindings to its compute kernels, and `slango-codegen` holds the generator. The document starts from the facts about compiling Slang inside a procedural macro and, on those facts, defines the generated items and the hidden module of `slango` through which they reach the runtime core. For M10, the generated code carries the loading path and the struct layouts of each backend of `slango` inside hidden helper macros of `slango`, which keep only those of the backend that the program's `slango` is built with: the precompiled SPIR-V and the std430 structs on the backend `wgpu`, and the embedded Slang source of the shader and of every module that it imports, compiled when the module loads, with packed structs on the backend `rhi`. For M18, the generated code also holds typed bindings for ray tracing pipelines, which exist on the backend `rhi` only, and a typed kernel can take an acceleration structure. For M22, typed kernels and ray tracing pipelines record into a batch of `slango`, and typed kernels run indirectly.
+This document specifies milestone M6: the crate `slango-macros`, the library crate `slango-codegen`, and the changes to `slango` that both need. The procedural macro `shader!` of `slango-macros` compiles a Slang file during the compilation of a Rust crate and generates typed Rust bindings to its compute kernels, and `slango-codegen` holds the generator. The document starts from the facts about compiling Slang inside a procedural macro and, on those facts, defines the generated items and the hidden module of `slango` through which they reach the runtime core. For M10, the generated code carries the loading path and the struct layouts of each backend of `slango` inside hidden helper macros of `slango`, which keep only those of the backend that the program's `slango` is built with: the precompiled SPIR-V and the std430 structs on the backend `wgpu`, and the embedded Slang source of the shader and of every module that it imports, compiled when the module loads, with packed structs on the backend `rhi`. For M18, the generated code also holds typed bindings for ray tracing pipelines, which exist on the backend `rhi` only, and a typed kernel can take an acceleration structure.
 
 ## 1. Introduction
 
@@ -587,9 +587,8 @@ These items of the generated code sit inside a helper macro:
 | The assertion of `ENCODING_VERSION` | Present | Absent, because the backend `rhi` reads no encoded snapshot |
 | The kernel struct, the arguments struct, and the method of a kernel that uses an acceleration structure (SLM-29) | Absent | Present |
 | The ray tracing items (Section 7.8) | Absent | Present |
-| The indirect methods of every kernel struct (SLM-55) | Absent | Present |
 
-Everything else, which is `Shader`, the kernel structs, arguments structs, and other methods of the other kernels, the uniform form of each struct, and the tracking of SLM-11, sits outside both macros, because it is the same on both backends.
+Everything else, which is `Shader`, the kernel structs, arguments structs, and methods of the other kernels, the uniform form of each struct, and the tracking of SLM-11, sits outside both macros, because it is the same on both backends.
 
 SLM-26. For each element structure, the macro MUST emit the element form of Section 7.3 twice, with the std430 layout of the macro's session inside `wgpu_only!` and with the packed layout that `precompile_file` reads from the session with the scalar layout inside `rhi_only!`. Both forms MUST have the same name, the same public fields, and the same `new`. At a dispatch or a draw, the check of the element of SLM-5 MUST compare, for a buffer of a type that implements `StructElement`, the stride and the path, the offset, and the type of each field of `FIELDS` with the structure that the snapshot of the device's load records, and MUST fail with `ErrorKind::InvalidArgument` that names the struct and the first field that differs.
 
@@ -1103,57 +1102,6 @@ A lookup of every kernel in `Shader::load`, with a public field for each, was re
 
 A constant with a suggested payload size was rejected, because reflection reports too few bytes in some cases (Section 3.11).
 
-### 7.11. Batches and Indirect Commands
-
-SLM-55. Beside the methods of SLM-16, each kernel struct MUST have these methods, which set every argument with the public setter and its literal path and then call the method of the same name of `slango::Call`, so that every runtime check still runs (ARCH-17). For a kernel `cull`, the signatures are these:
-
-```rust
-impl Cull {
-    pub fn record(
-        &self,
-        batch: &mut ::slango::Batch,
-        args: &CullArgs<'_>,
-        elements: [u32; 3],
-    ) -> ::slango::Result<()>;
-    pub fn record_groups(
-        &self,
-        batch: &mut ::slango::Batch,
-        args: &CullArgs<'_>,
-        groups: [u32; 3],
-    ) -> ::slango::Result<()>;
-}
-
-impl Cull {
-    pub fn record_indirect<T: ::slango::Element>(
-        &self,
-        batch: &mut ::slango::Batch,
-        args: &CullArgs<'_>,
-        indirect: &::slango::Buffer<T>,
-        index: usize,
-        promise: ::slango::IndirectPromise,
-    ) -> ::slango::Result<()>;
-    pub fn dispatch_indirect<T: ::slango::Element>(
-        &self,
-        args: &CullArgs<'_>,
-        indirect: &::slango::Buffer<T>,
-        index: usize,
-        promise: ::slango::IndirectPromise,
-    ) -> ::slango::Result<()>;
-}
-```
-
-`record` and `record_groups` sit where the kernel struct sits, so for a kernel without an acceleration structure they are outside both helper macros (SLM-25). They compile on both backends, because `slango` has the types of a batch on both (SLO-120 of `docs/design/slango.md`), and that design states what each backend and device type offers (SLO-129).
-
-The macro MUST put the two indirect methods of every kernel inside `rhi_only!`, in an `impl` block of their own, because `slango::IndirectPromise` and the methods that they call exist only with the feature `rhi`. The documentation of each kernel struct MUST state this, so that a reader of rustc's message for a missing method finds the reason.
-
-The methods pass the promise of the caller on, so the generated code holds no unsafe code. The caller makes the promise with the unsafe `IndirectPromise::new`, whose contract RHI-95 of `docs/design/slang-rhi.md` states.
-
-SLM-56. `ShaderRayTracingPipeline` MUST have the method `record`, which takes a `&mut ::slango::Batch` and then the parameters of `trace`, sets the arguments as `trace` does (SLM-34), and calls `Trace::record`.
-
-The interface description and the encoded snapshot do not change, so `ENCODING_VERSION` stays 4.
-
-For the structure in which a shader writes the arguments of an indirect command, the macro generates a struct of its own, and the arguments struct of that kernel takes a buffer of it. The parameter `indirect` is generic over its element type, so the program passes the same buffer to the indirect command, and `slango` checks the layout of the element (SLO-123 of `docs/design/slango.md`).
-
 ## 8. Errors
 
 `slango-macros` has no error type, because a procedural macro crate exports only macros. It turns every failure into a compile error (SLM-14).
@@ -1287,11 +1235,6 @@ The ray tracing bindings and the kernels of Section 7.7 have these tests:
 - Compile-time assertions in the same file check with `assert_not_impl!` that the generated `ShaderRayTracingPipeline` and `RayTracingArgs` are neither `Send` nor `Sync`.
 - The example `path-tracer` uses the typed bindings in both modes, so its `gpu` tests run them on lavapipe and on WARP in CI. `check-rhi` runs Clippy on its expansion and builds the documentation of the examples package with warnings denied, which covers the generated documentation (TOOL-53 of `docs/design/tooling.md`).
 
-The methods of Section 7.11 have these tests:
-
-- Unit tests of `slango-codegen` check that each kernel has the four methods of SLM-55, that `record` and `record_groups` of a kernel without an acceleration structure sit outside both helper macros and the two indirect methods inside `rhi_only!`, and that the ray tracing pipeline has `record`. The snapshots of the expansions show them.
-- `gpu` tests of the examples package on the backend `rhi` record a typed kernel that writes the arguments in its generated struct, a typed kernel that runs indirectly with them, and a typed trace. They check the number of threads that ran, in one batch and as separate submissions, and compare the other results with those of the single calls.
-
 Every payload structure of a test shader carries `[raypayload]` with access qualifiers, because DXC requires the attribute (Section 3 of `docs/design/slang-rhi.md`).
 
 No test covers the message of rustc for a missing item on the backend `wgpu`. A trybuild case would compare the wording of one rustc version, and a doctest cannot resolve the relative path of the macro.
@@ -1367,7 +1310,7 @@ CI builds and tests both crates on Linux, Windows, and macOS. On macOS, the CI j
 | The encoded snapshot is of another version | A compile error from the version assertion, or `InvalidArgument` at load | Use the matching versions (SLM-2) |
 | A generated struct does not match the layout that the load reflects | `InvalidArgument` at the dispatch or the draw, with a message such as "the parameter `particles` of the kernel `advance` has elements of the structure `Particle` with the field `position` of the Slang type `float3`, and the bound buffer has elements of the Rust struct `Particle` with that field of the Slang type `int3`" (SLM-26) | Bind a buffer of the struct that the macro generated for that shader. Otherwise report it, because it means that SLMA-7, the device macros of Section 7.1, or the versions do not hold |
 | A shader or a module that it imports includes a file with `#include` or `__include`, and the program compiles for the backend `rhi` | One `compile_error!` for each included file, which names the module and the file (SLM-24) | Make the included file a module and `import` it, or build `slango` with the feature `wgpu` |
-| A program on the backend `wgpu` names a ray tracing item, the method of a kernel that uses an acceleration structure, or an indirect method | `E0432` or `E0599` from rustc, which does not name the cause (Section 3.11) | Build `slango` with the feature `rhi` instead of `wgpu` |
+| A program on the backend `wgpu` names a ray tracing item or the method of a kernel that uses an acceleration structure | `E0432` or `E0599` from rustc, which does not name the cause (Section 3.11) | Build `slango` with the feature `rhi` instead of `wgpu` |
 | A buffer of a generated struct on a CUDA device, where the structure has another layout | `InvalidArgument` at the dispatch or the trace (Section 14.6) | Change the structure as Section 14.6 states |
 | The device rejects a kernel with a parameter of an acceleration structure | `Unsupported` from the method of the kernel (SLM-29). On CUDA, a kernel that calls `TraceRayInline` directly fails the whole load instead, with `Compile` from `Shader::load` (Section 3.11) | Use a device with ray queries, or trace through the ray tracing pipeline. After `Compile`, first move the kernel to a file of its own |
 | A CUDA or CPU device rejects a kernel with a byte-address buffer that it does not use | `Unsupported` from the method of the kernel (SLM-29) | Move the buffer to a file that the kernel does not import |
@@ -1471,5 +1414,3 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-32 | 7.8 | `ShaderHitGroup` and `RayTracingPipelineOptions` state the whole pipeline through `new` and setters, with no assumed size, `Shader::ray_tracing_pipeline` passes each stated field to the builder unchanged, and the documentation of each size and of the order of the groups states what is not checked. |
 | SLM-33 | 7.8 | `RayTracingArgs` has a field for every global parameter, used or not. |
 | SLM-34 | 7.8 | `ShaderRayTracingPipeline` traces through the public API with literal paths and offers the pipeline of `slango`. |
-| SLM-55 | 7.11 | Each kernel struct records into a batch and runs indirectly through the public call API with literal paths. The indirect methods take an `IndirectPromise` and sit inside `rhi_only!`. |
-| SLM-56 | 7.11 | `ShaderRayTracingPipeline` records a trace into a batch. |

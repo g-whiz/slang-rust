@@ -7,6 +7,7 @@ use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, S
 use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
+use super::indirect::Counts;
 use crate::call::{Address, Argument, Bound, CallArgument, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Binding, KernelLayout, Messages, Place, Resource, UniformBlock, Usage};
@@ -150,23 +151,23 @@ impl Kernel {
         groups: [u32; 3],
     ) -> Result<()> {
         submit_work(device, subject, |encoder| {
-            self.record_pass(encoder, layout, plan, arguments, groups)
+            self.record_pass(encoder, layout, plan, arguments, Counts::Given(groups))
         })
     }
 
-    /// Records one compute pass with one dispatch of `groups` thread groups
-    /// with the arguments of `plan` written into the shader objects of the
+    /// Records one compute pass with one dispatch of `groups`, its counts of
+    /// thread groups, with the arguments of `plan` written into the shader objects of the
     /// pipeline.
     ///
     /// With an address among them, a global barrier before and after the pass
     /// orders the accesses through it, which slang-rhi does not see.
-    fn record_pass(
+    pub(super) fn record_pass(
         &self,
         encoder: &mut CommandEncoder,
         layout: &KernelLayout,
         plan: &Plan,
         arguments: &[(Cow<'_, str>, CallArgument<'_>)],
-        groups: [u32; 3],
+        groups: Counts<'_, [u32; 3]>,
     ) -> std::result::Result<(), Failure> {
         let has_addresses = !plan.addresses.is_empty();
         if has_addresses {
@@ -190,7 +191,13 @@ impl Kernel {
                     arguments,
                 )
             })?;
-            pass.dispatch(groups).map_err(Failure::from)
+            match groups {
+                Counts::Given(groups) => pass.dispatch(groups),
+                Counts::Read(arguments) => {
+                    pass.dispatch_indirect(arguments.buffer, arguments.offset, arguments.promise)
+                }
+            }
+            .map_err(Failure::from)
         })?;
         if has_addresses {
             encoder.global_barrier();
@@ -211,7 +218,7 @@ impl Batch {
         groups: [u32; 3],
     ) -> Result<()> {
         self.record(subject, |_device, encoder| {
-            kernel.record_pass(encoder, layout, plan, arguments, groups)
+            kernel.record_pass(encoder, layout, plan, arguments, Counts::Given(groups))
         })
     }
 }

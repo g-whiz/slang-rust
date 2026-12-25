@@ -3,6 +3,7 @@ use super::{
     BufferElement, Element, Marshalled, PlainType, Value, check, element_mismatch, marshal, write,
 };
 use crate::error::ErrorKind;
+use crate::indirect::{DispatchArguments, DrawArguments, DrawIndexedArguments};
 use crate::layout::{ElementType, PlainValue, Scalar, Shape};
 
 mod ffi;
@@ -127,6 +128,44 @@ fn elements_have_their_std430_stride_and_read_back_what_they_write() {
     round_trip([1_i32, -2, 3, -4], 16);
     round_trip([1_u32, 2, 3, 4], 16);
     round_trip([1.0_f32, -2.0, 0.5, 4.0], 16);
+}
+
+#[test]
+fn the_arguments_of_indirect_commands_are_packed_and_read_back_what_they_write() {
+    round_trip(
+        DispatchArguments {
+            thread_groups: [1, 2, 3],
+        },
+        12,
+    );
+    round_trip(
+        DrawArguments {
+            vertex_count_per_instance: 1,
+            instance_count: 2,
+            start_vertex_location: 3,
+            start_instance_location: 4,
+        },
+        16,
+    );
+    let indexed = DrawIndexedArguments {
+        index_count_per_instance: 1,
+        instance_count: 2,
+        start_index_location: 3,
+        base_vertex_location: -4,
+        start_instance_location: 5,
+    };
+    round_trip(indexed, 20);
+    let mut bytes = Vec::new();
+    indexed.write_bytes(&mut bytes);
+    assert_eq!(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| i32::from_le_bytes(*word))
+            .collect::<Vec<_>>(),
+        [1, 2, 3, -4, 5]
+    );
 }
 
 #[test]

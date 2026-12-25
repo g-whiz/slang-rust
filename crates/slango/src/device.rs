@@ -292,6 +292,13 @@ pub struct DeviceOptions {
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile).
     #[cfg(feature = "neural")]
     pub neural: bool,
+    /// Whether the groups of [`Batch::debug_group`](crate::Batch::debug_group)
+    /// reach a graphics debugger on Vulkan, `false` by default.
+    ///
+    /// The option turns on the Vulkan extension through which a program names
+    /// its commands. On another graphics API, the groups do not depend on it.
+    /// The backend `wgpu` ignores the option, because it has no batches.
+    pub debug_labels: bool,
 }
 
 impl DeviceOptions {
@@ -371,6 +378,21 @@ impl DeviceOptions {
     #[must_use]
     pub fn with_optix_include_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.optix_include_dir = Some(dir.into());
+        self
+    }
+
+    /// Returns a copy whose debug groups reach a graphics debugger on Vulkan
+    /// when `debug_labels` is `true`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let options = slango::DeviceOptions::default().with_debug_labels(true);
+    /// assert!(options.debug_labels);
+    /// ```
+    #[must_use]
+    pub fn with_debug_labels(mut self, debug_labels: bool) -> Self {
+        self.debug_labels = debug_labels;
         self
     }
 

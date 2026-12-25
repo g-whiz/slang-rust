@@ -39,6 +39,9 @@ mod sealed {
             name: &'static str,
             fields: &'static [StructField],
         },
+        /// The arguments of an indirect command, with the name of their Rust
+        /// type, which are 32-bit integers without gaps.
+        Arguments(&'static str),
     }
 
     #[expect(
@@ -84,7 +87,7 @@ mod sealed {
     pub trait SealedTensorElement {}
 }
 
-pub(crate) use sealed::{BufferElementType, PlainType, SealedBufferElement};
+pub(crate) use sealed::{BufferElementType, PlainType, SealedBufferElement, SealedElement};
 
 /// A Rust value that a kernel or a draw can receive as a plain value of
 /// Slang: a scalar, a vector, a matrix, or an array of fixed length.
@@ -148,6 +151,7 @@ pub trait Value: sealed::SealedValue + Copy {}
 /// | `[f32; 4]`, `[i32; 4]`, `[u32; 4]` | yes | yes |
 /// | Arrays of 2 or 3 of these scalars | no | yes |
 /// | A struct that `slango-macros` generates | yes | no |
+/// | [`DispatchArguments`](crate::DispatchArguments), [`DrawArguments`](crate::DrawArguments), [`DrawIndexedArguments`](crate::DrawIndexedArguments) | yes | no |
 ///
 /// [`Element`] marks the elements of a structured buffer, and
 /// [`VertexElement`] those of a vertex attribute. The arrays of 2 and 3
@@ -206,8 +210,10 @@ pub trait VertexElement: BufferElement + sealed::SealedVertexElement {}
 ///
 /// The elements are [`f32`], [`i32`], and [`u32`], which stand for `float`,
 /// `int`, and `uint`, `[f32; 4]`, `[i32; 4]`, and `[u32; 4]`, which stand for
-/// `float4`, `int4`, and `uint4`, and the structs that `slango-macros`
-/// generates.
+/// `float4`, `int4`, and `uint4`, the structs that `slango-macros` generates,
+/// and the arguments of indirect commands, such as
+/// [`DispatchArguments`](crate::DispatchArguments), which stand for a structure
+/// of the same fields.
 ///
 /// This trait is sealed, so code outside this crate cannot implement it. The
 /// code that `slango-macros` generates implements it for its structs through
@@ -223,7 +229,7 @@ pub trait VertexElement: BufferElement + sealed::SealedVertexElement {}
     note = "the elements are `f32`, `i32`, `u32`, arrays of 4 of them, and the structs that `slango-macros` generates",
     note = "a buffer of arrays of 2 or 3 numbers only serves as a vertex buffer, so use `[f32; 4]` with a `float4` in Slang, or a generated struct"
 )]
-pub trait Element: BufferElement + sealed::SealedElement {}
+pub trait Element: BufferElement + SealedElement {}
 
 /// A Rust type that a [`Tensor`](crate::Tensor) holds as its element: `f32`,
 /// `i32`, or `u32`, which stand for the Slang types `float`, `int`, and
@@ -343,7 +349,7 @@ impl sealed::SealedVertexElement for i32 {}
 
 impl VertexElement for i32 {}
 
-impl sealed::SealedElement for i32 {}
+impl SealedElement for i32 {}
 
 impl Element for i32 {}
 
@@ -373,7 +379,7 @@ impl sealed::SealedVertexElement for u32 {}
 
 impl VertexElement for u32 {}
 
-impl sealed::SealedElement for u32 {}
+impl SealedElement for u32 {}
 
 impl Element for u32 {}
 
@@ -403,7 +409,7 @@ impl sealed::SealedVertexElement for f32 {}
 
 impl VertexElement for f32 {}
 
-impl sealed::SealedElement for f32 {}
+impl SealedElement for f32 {}
 
 impl Element for f32 {}
 
@@ -565,7 +571,7 @@ impl sealed::SealedVertexElement for [f32; 4] {}
 
 impl VertexElement for [f32; 4] {}
 
-impl sealed::SealedElement for [f32; 4] {}
+impl SealedElement for [f32; 4] {}
 
 impl Element for [f32; 4] {}
 
@@ -591,7 +597,7 @@ impl sealed::SealedVertexElement for [i32; 4] {}
 
 impl VertexElement for [i32; 4] {}
 
-impl sealed::SealedElement for [i32; 4] {}
+impl SealedElement for [i32; 4] {}
 
 impl Element for [i32; 4] {}
 
@@ -617,7 +623,7 @@ impl sealed::SealedVertexElement for [u32; 4] {}
 
 impl VertexElement for [u32; 4] {}
 
-impl sealed::SealedElement for [u32; 4] {}
+impl SealedElement for [u32; 4] {}
 
 impl Element for [u32; 4] {}
 
@@ -642,7 +648,7 @@ impl<T: StructElement> SealedBufferElement for T {
 
 impl<T: StructElement> BufferElement for T {}
 
-impl<T: StructElement> sealed::SealedElement for T {}
+impl<T: StructElement> SealedElement for T {}
 
 impl<T: StructElement> Element for T {}
 
@@ -789,7 +795,7 @@ pub(crate) fn element_mismatch(ty: &BufferElementType, element: &ElementType) ->
                 BufferElementType::Plain(ty) => {
                     ty.scalar == *scalar && shape_matches(&shape, &ty.dims)
                 }
-                BufferElementType::Structure { .. } => false,
+                BufferElementType::Structure { .. } | BufferElementType::Arguments(_) => false,
             };
             (!same).then(|| slang_layout_type(*scalar, &shape))
         }
@@ -995,7 +1001,9 @@ fn rust_scalar_name(scalar: Scalar) -> &'static str {
 pub(crate) fn rust_type_name(ty: &BufferElementType) -> String {
     match ty {
         BufferElementType::Plain(ty) => plain_type_name(ty),
-        BufferElementType::Structure { name, .. } => (*name).to_owned(),
+        BufferElementType::Structure { name, .. } | BufferElementType::Arguments(name) => {
+            (*name).to_owned()
+        }
     }
 }
 

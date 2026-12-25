@@ -1,4 +1,4 @@
-use super::{Count, Draw, subject};
+use super::{Count, Draw};
 use crate::backend;
 use crate::batch::Batch;
 use crate::buffer::Buffer;
@@ -90,13 +90,14 @@ impl Draw<'_> {
         indices: Option<&backend::Buffer>,
     ) -> Result<()> {
         let pipeline = self.pipeline;
-        let subject = subject(&pipeline.snapshot);
+        let subject = self.subject();
         let batch = batch.for_command(&pipeline.device, subject.operation())?;
         let plan = self.plan(count)?;
         batch.draw(
             &pipeline.inner,
             subject,
-            &self.recording(&plan, count, indices),
+            &self.recording(&plan, indices),
+            self.counts(count),
         )
     }
 }

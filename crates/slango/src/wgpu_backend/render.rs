@@ -7,7 +7,7 @@ use super::module::Module;
 use super::submit::{bind_groups, rejected};
 use super::texture::to_wgpu;
 use crate::call::Subject;
-use crate::draw::Recording;
+use crate::draw::{Counts, Recording};
 use crate::error::{ErrorKind, Result};
 use crate::layout::{Binding, RenderStage, Scalar, UsableRender, Usage};
 use crate::render::{
@@ -152,15 +152,18 @@ impl RenderPipeline {
         device: &Device,
         subject: Subject<'_>,
         recording: &Recording<'_, '_>,
+        counts: Counts,
     ) -> Result<()> {
-        let ((), error) = scoped(device.wgpu_device(), || self.record(device, recording));
+        let ((), error) = scoped(device.wgpu_device(), || {
+            self.record(device, recording, counts);
+        });
         match error {
             Some(error) => Err(rejected(subject, error)),
             None => Ok(()),
         }
     }
 
-    fn record(&self, device: &Device, recording: &Recording<'_, '_>) {
+    fn record(&self, device: &Device, recording: &Recording<'_, '_>, counts: Counts) {
         let wgpu_device = device.wgpu_device();
         let label = Some(recording.label);
         let bind_groups = bind_groups(
@@ -230,9 +233,9 @@ impl RenderPipeline {
                         indices.wgpu_buffer().slice(..),
                         ::wgpu::IndexFormat::Uint32,
                     );
-                    pass.draw_indexed(0..recording.count, 0, 0..recording.instances);
+                    pass.draw_indexed(0..counts.count, 0, 0..counts.instances);
                 }
-                None => pass.draw(0..recording.count, 0..recording.instances),
+                None => pass.draw(0..counts.count, 0..counts.instances),
             }
         }
         device.wgpu_queue().submit([encoder.finish()]);

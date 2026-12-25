@@ -100,8 +100,8 @@ M22 leaves out these features:
 - Batches and indirect commands on the backend `wgpu`.
 - An indirect dispatch of rays, a count buffer, and several draws in one indirect command (Section 11.12.2 of `docs/design/slang-rhi.md`).
 - A `FunctionCall` in a batch.
+- Methods for batches and indirect commands in the code that `shader!` generates. A program records a typed kernel or a typed ray tracing pipeline through the object that its method `kernel` or `pipeline` returns, and sets the arguments by name.
 - Timestamps inside a pass, and a second use of a timestamp slot.
-- Debug labels without validation on Vulkan (Section 3 of `docs/design/slang-rhi.md`).
 
 A shader target configurable per backend of wgpu is deferred with no milestone assigned. The backend `rhi` compiles to the target that slang-rhi chooses for its device (SLO-37). Slang's SPIR-V loads and runs through wgpu's validated path on Vulkan, Direct3D 12, and Metal (Section 3.8), and a second target would need the passthrough path and unsafe code (SLO-2).
 
@@ -953,7 +953,7 @@ The section "Choosing a backend" of the crate-level documentation states the res
 - The consequences of the exclusion above, among them that `slang-slint` cannot sit in a program on `rhi`.
 - That every public item apart from `slango::wgpu_30`, `IndirectPromise`, and the indirect methods exists on both backends, and each difference of Section 6.5 in plain words, including the defect RKB-2 of `docs/design/slang-rhi.md` on D3D12 of Section 6.4.
 
-The crate-level documentation has one section of changes for each published release that a program can come from. "Changes from 0.1.0-alpha.1" states every row of the table of Section 17.6, which the release `0.2.0-alpha.1` carries. "Changes from 0.2.0-alpha.1" states what came after that release, which the second table of that section and the paragraphs after it hold. It does not name the version that carries these changes, because the release procedure chooses it (TOOL-37 of `docs/design/tooling.md`).
+The crate-level documentation has one section of changes for each published release that a program can come from. "Changes from 0.1.0-alpha.1" states every row of the table of Section 17.6, which the release `0.2.0-alpha.1` carries. "Changes from 0.2.0-alpha.1" states what the release `1.0.0` carries, which the second table of that section and the paragraphs after it hold. "Changes from 1.0.0" states what came after that release, and it does not name the version that carries these changes, because the release procedure chooses it (TOOL-37 of `docs/design/tooling.md`).
 
 ### 4.8. Owner Decisions for M14
 
@@ -1045,6 +1045,8 @@ On the backend `wgpu`, `Device::new` searches the primary backends of wgpu, whic
 `DeviceOptions::search_paths`, to which `with_search_path` appends, holds the directories in which Slang searches for the files that a module imports or includes. Every compile of a module uses them on both backends: a load from a file or from source, the lookup of a function, and a derivative kernel. A device that `slango::wgpu_30::from_device_and_queue` or `slang_slint::device` returns has none, because neither takes options.
 
 `Device::new` returns `ErrorKind::InvalidArgument` for a search path that is not valid UTF-8 or holds a NUL byte, because Slang cannot take such a path. The check runs before the backend opens a device, so it is the same on both backends.
+
+From M22, `DeviceOptions` has the field `debug_labels: bool` with the method `with_debug_labels`, `false` by default. SLO-127 states its effect. The field exists on both backends (SLO-36), and the backend `wgpu` ignores it, because it has no `Batch`. The documentation of the field MUST say so, because no error reports it.
 
 `Device` implements `PartialEq`, `Eq`, and `Hash` by identity: two values are equal when one is a clone of the other. Every type that holds a GPU object returns its device through `device()`, so a program can compare the devices of two objects before it combines them.
 
@@ -1605,7 +1607,8 @@ In this illustration, the kernel `cull` counts the objects that remain and write
 ```rust
 let arguments = Buffer::<DispatchArguments>::zeroed(&device, 1)?;
 // SAFETY: `cull` clamps the group counts that it writes to the limits of the
-// device, and only the dispatch of `shade` receives the promise.
+// device, and only the dispatch of `shade`, which does not use `arguments`,
+// receives the promise.
 let promise = unsafe { IndirectPromise::new() };
 
 let mut batch = device.batch()?;
@@ -1926,9 +1929,9 @@ Each type of Section 5.9 that holds a GPU object holds the objects of the build'
 
 | Type | Backend `wgpu` | Backend `rhi` |
 | --- | --- | --- |
-| `Batch` | An uninhabited type, because no call of the backend creates one | Its `Device`, a `slang_rhi::CommandEncoder`, its identity (SLO-127), and a mark that a recording failed (SLO-122) |
+| `Batch` | An uninhabited type, because no call of the backend creates one | Its `Device`, a `slang_rhi::CommandEncoder`, and a mark that a recording failed (SLO-122). The public type holds the identity of SLO-127 |
 | `Submission` | An uninhabited type | Its `Device` and the value that the submission signals, or no value on a device without fences (SLO-124) |
-| `Readback<T>` | An uninhabited type | A `slang_rhi::Readback`, or none for a buffer of length zero (SLO-125) |
+| `Readback<T>` | An uninhabited type | A `slang_rhi::Readback` and its size in bytes. For a buffer of length zero, the public type holds no object of the backend (SLO-125) |
 | `GpuTimer` | An uninhabited type | A `slang_rhi::TimestampPool` of two slots and the frequency of the device (SLO-126) |
 
 SLO-129. `slango` MUST offer the calls of Section 5.9 on each backend and device type as this table states, and MUST return each `Unsupported` of the table itself, before any call into `slang-rhi`, so that the text of the error names the call and what it needs:
@@ -1941,9 +1944,11 @@ SLO-129. `slango` MUST offer the calls of Section 5.9 on each backend and device
 | `Trace::record` | No ray tracing pipeline | With the feature `pipelines` (Section 6.6) | With the feature `pipelines` | No ray tracing pipeline |
 | `Submission::is_complete` and `Submission::wait` | No `Submission` | Yes | `Unsupported` | Yes |
 | `Batch::read_back` and `Batch::time` | No `Batch` | Yes | Yes | Yes |
-| `Batch::debug_group` | No `Batch` | Yes, with the limits of Section 3 of `docs/design/slang-rhi.md` | Accepted without effect | Accepted without effect |
+| `Batch::debug_group` | No `Batch` | On Vulkan, accepted, but without effect unless `DeviceOptions::debug_labels` is on (SLO-127). On D3D12, yes, with the limits of Section 3 of `docs/design/slang-rhi.md` | Accepted without effect | Accepted without effect |
 
-A Vulkan device without timeline semaphores answers the two calls of `Submission` as a CUDA device does (RHI-90 of `docs/design/slang-rhi.md`). On the backend `wgpu`, a method that records needs a `Batch`, which does not exist there, so only `Device::batch` can return the error.
+On CUDA, the two calls of `Submission` return `Unsupported` because `slang-rhi` offers no fence there, by the owner's decision that RKB-131 of `docs/design/slang-rhi.md` states. A Vulkan device without timeline semaphores answers them in the same way (RHI-90 of that design). On the backend `wgpu`, a method that records needs a `Batch`, which does not exist there, so only `Device::batch` can return the error.
+
+`Batch::read_back` and `Batch::time` pass on the `Unsupported` that `slang-rhi` returns for a device without timestamps (RHI-96 and RHI-97 of that design). The table leaves this case out, because the recorded slang-rhi reports the feature on every device.
 
 ## 7. Loading a Module
 
@@ -2625,7 +2630,7 @@ The sealed trait is `Element`, and it holds exactly these types, whose strides t
 | --- | --- | --- |
 | `f32`, `i32`, `u32` | `float`, `int`, `uint` | 4 |
 | `[f32; 4]`, `[i32; 4]`, `[u32; 4]` | `float4`, `int4`, `uint4` | 16 |
-| `DispatchArguments` | A structure with its three fields (SLO-123) | 12 |
+| `DispatchArguments` | A structure with three fields of the type `uint` (SLO-123) | 12 |
 | `DrawArguments` | A structure with its four fields | 16 |
 | `DrawIndexedArguments` | A structure with its five fields | 20 |
 
@@ -3447,9 +3452,9 @@ SLO-123. An indirect command MUST read its arguments from the element `index` of
 - `index` is not below the length of the buffer.
 - The same command also uses the argument buffer in another way: bound to a parameter that the kernel or pipeline uses, through its address, as the vertex buffer of a used attribute, or as the index buffer.
 
-The first two checks read the size and the scalar types that every `Element` carries, with the fields of a generated struct (Section 8). They compare no names, so a generated struct needs no link to the types of `slango`, and a `Buffer<[f32; 4]>` is refused for a draw while a `Buffer<[u32; 4]>` is accepted. They cannot find fields in the wrong order.
+The first two checks read the size and the scalar types that every `Element` carries, with the fields of a generated struct (Section 8). They compare neither the name of the struct nor those of its fields, so a generated struct needs no link to the types of `slango`, and a `Buffer<[f32; 4]>` is refused for a draw while a `Buffer<[u32; 4]>` is accepted. They cannot find fields in the wrong order.
 
-The last check finds a buffer by its identity, as SLO-44 does. Without it, slang-rhi could record a barrier inside a render pass, which Vulkan forbids (RHI-95 of `docs/design/slang-rhi.md`). Two commands of one batch can use the buffer in different ways, such as a dispatch that writes the arguments and one that reads them.
+The last check finds a buffer by its identity, as SLO-44 does. Without it, slang-rhi could record a barrier inside a render pass, which Vulkan forbids, and no barrier would cover the access of the shader of a dispatch (RHI-95 of `docs/design/slang-rhi.md`). The check cannot find an address that the shader reads from a buffer or computes, so the promise below covers that case. Two commands of one batch can use the buffer in different ways, such as a dispatch that writes the arguments and one that reads them.
 
 The setter `instances` has no effect on an indirect draw, because the arguments hold the count of instances. The counts of an indirect dispatch are thread groups and not elements.
 
@@ -3457,19 +3462,21 @@ The setter `instances` has no effect on an indirect draw, because the arguments 
 
 SLO-124. The device of the backend `rhi` MUST keep one fence of `slang-rhi`, which the first `Batch::submit` creates. Each `Batch::submit` MUST signal the next value of it, and that value MUST exceed every value that an earlier submission tried to signal, also one that failed, because `slang-rhi` refuses any other (RHI-92 of `docs/design/slang-rhi.md`). Where `slang-rhi` offers no fence, `submit` MUST submit the batch without one, and both calls of its `Submission` return `ErrorKind::Unsupported`.
 
-`Submission::is_complete` MUST compare the current value of the fence with the value of the submission. `Submission::wait` MUST return `true` only when that comparison holds. When the wait of the fence ends early (RKB-132 of `docs/design/slang-rhi.md`), it MUST compare again and wait for the rest of the timeout. It returns `false` when the timeout has passed.
+`Submission::is_complete` MUST compare the current value of the fence with the value of the submission. `Submission::wait` MUST return `true` only when that comparison holds. When the wait of the fence ends early (RKB-132 of `docs/design/slang-rhi.md`), it MUST compare again and wait for the rest of the timeout. It returns `false` when the timeout has passed. Both calls MUST return an error of the fence as an error and never as `false`, or else a program would wait for work that cannot finish.
 
 Both calls report progress to the program. `slango` MUST NOT use their result as proof, for soundness, that a submission has finished, because a value of a fence never proves that (RHI-94 of `docs/design/slang-rhi.md`). `Readback` and `GpuTimer` do not read the fence.
 
 A single call signals no value, so a program that wants to follow one records it in a batch. Dropping a `Submission` neither waits nor cancels anything. After the first batch, dropping the last clone of a `Device` and of everything created from it waits until the queue has finished, because the fence does (RHI-93 of `docs/design/slang-rhi.md`), and the documentation of `Device::batch` MUST state this.
 
-SLO-125. `Batch::read_back` MUST record a copy of the whole buffer at its place in the batch, and `Readback::try_read` MUST return `None`, without a wait, until the submission has finished, and the elements after that. It works without a fence (RHI-97 of `docs/design/slang-rhi.md`), so it also works on CUDA. It can be called again and then returns the same elements.
+SLO-125. `Batch::read_back` MUST record a copy of the whole buffer at its place in the batch, and `Readback::try_read` MUST return `None`, without a wait, until the submission has finished, and the elements after that. It works without a fence (RHI-97 of `docs/design/slang-rhi.md`), so it also works on CUDA. It can be called again and then returns the same elements. An error of `slang-rhi` MUST reach the caller as an error and never as `None`, and the same holds for `GpuTimer::nanoseconds`.
+
+The copy holds what the earlier commands of the batch wrote, also through an address, because the global barrier after a call that sets an address (SLO-87) orders its writes before the copy.
 
 The read-back of a buffer without elements is the one exception. It MUST record nothing, and its `try_read` MUST return an empty vector at once, even when the batch is never submitted, because there is nothing to copy.
 
-Every other `Readback`, and every `GpuTimer`, of a batch that was never submitted returns `None` forever. The documentation of both MUST state this, because a loop that waits for a result would not end.
+Every other `Readback`, and every `GpuTimer`, of a batch that was never submitted returns `None` forever, and one of a batch whose submission failed can do so. The documentation of both types MUST state this, because a loop that waits for a result would not end.
 
-SLO-126. `Batch::time` MUST write one timestamp before it runs `f` and one after `f` succeeds, and MUST return the value of `f` with a `GpuTimer`. When `f` fails, `time` MUST return that error, and what `f` has recorded stays in the batch.
+SLO-126. `Batch::time` MUST write one timestamp before it runs `f` and one after `f` succeeds, and MUST return the value of `f` with a `GpuTimer`. When `f` fails, `time` MUST return that error, and what `f` has recorded stays in the batch. `time` creates the pool of the timestamps before it records anything, so the batch stays usable when the creation fails.
 
 `f` receives the batch itself, so it can swap it for another one with `std::mem::swap`. `time` MUST then fail with `ErrorKind::InvalidArgument`, because the two timestamps would belong to different submissions.
 
@@ -3477,11 +3484,13 @@ SLO-126. `Batch::time` MUST write one timestamp before it runs `f` and one after
 
 The time runs from the end of the commands before the range to the end of the last command in it. Commands that no barrier separates from the range can overlap it, so the time of a small range is an estimate.
 
-SLO-127. `Batch::debug_group` MUST begin a group, run `f`, and end the group whether `f` succeeds, fails, or panics. It MUST refuse a name with a NUL byte with `ErrorKind::InvalidArgument` before `f` runs. A panic of `f` MUST continue after the group has ended.
+SLO-127. `Batch::debug_group` MUST begin a group, run `f`, and end the group whether `f` succeeds, fails, or panics. Before `f` runs, it MUST itself refuse a name with a NUL byte or a colour value outside 0 to 1 with `ErrorKind::InvalidArgument`, because a refusal by `slang-rhi` would count as a failed recording and make the batch unusable (SLO-122). A panic of `f` MUST continue after the group has ended.
 
 The backend pushes the group before `f` and pops it after `f`. When `f` leaves another batch in place, `debug_group` MUST NOT pop a group of that other batch, or else it would end a group that it did not begin. It MUST then fail with `ErrorKind::InvalidArgument`, as `time` does, unless `f` itself fails or panics. The count of RHI-98 of `docs/design/slang-rhi.md` ends the group when its own batch is submitted.
 
 `debug_group` and `time` recognize their own batch by an identity that each batch gets when it is created.
+
+On the backend `rhi`, `Device::new` MUST pass `DeviceOptions::debug_labels` to `DeviceDesc::with_debug_labels` of `slang-rhi`, because on Vulkan a group reaches a tool only on a device with that option (RHI-98 of `docs/design/slang-rhi.md`). Without it, `debug_group` still runs `f` and makes every check, and the group has no effect on Vulkan. The documentation of `debug_group` MUST name the option, because nothing reports a group that has no effect.
 
 SLO-128. Every call that does not take the batch MUST stay outside it. `Buffer::write`, `Buffer::read`, a single call, a function call, and a build of an acceleration structure submit their own work at once, so they take effect before every command of a batch that is still open. The documentation of `Batch` MUST state this with the case of a `Buffer::write` between two recorded commands, because both commands then see the new contents.
 
@@ -4245,20 +4254,23 @@ Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__incl
 
 ### 13.14. Tests of Commands
 
-The `gpu` tests on the backend `rhi` run with the validation of the graphics API on and compare computed values. These tests are the exit criteria of M22:
+The automated `gpu` tests on the backend `rhi` check computed values and errors, and they run without a validation layer, which `slango` cannot turn on (Section 6.2). The `gpu` tests of M22 also run once by hand under the Khronos validation layer, which the environment of the Vulkan loader turns on, and that run has to give no message of the layer.
 
-- A kernel writes `DispatchArguments`, the next one runs with them, and an atomic counter equals the expected number of threads. The test runs in one batch and again as separate submissions. The same runs for a draw, checked by pixels, and with a typed kernel that writes the arguments (Section 10 of `docs/design/slango-macros.md`).
+These tests are the exit criteria of M22:
+
+- A kernel writes `DispatchArguments`, the next one runs with them, and an atomic counter equals the expected number of threads. The test runs in one batch and again as separate submissions. The same runs for a draw, checked by pixels.
 - Two batches are in flight, each with a `Readback`. The test reads them in the reverse order and finds the right values in both, and a third batch reads what the second wrote.
-- Two timed dispatches have clearly different costs. Both times are positive, and that of the costly one is larger. The test claims nothing more about the times.
+- After one dispatch without a timer, a timed costly dispatch takes longer than the shortest of five timed cheap ones. Section 11.12.7 of `docs/design/slang-rhi.md` states why the comparison holds on a busy machine. The test claims nothing more about the times.
 
 These cases have `gpu` tests as well:
 
-- Each refusal of SLO-122, SLO-123, SLO-126, and SLO-127, after which the batch still records and runs a correct call.
+- The refusals of SLO-122, SLO-123, SLO-126, and SLO-127. After a refused command or label, the batch still records and runs a correct call. Only unit tests cover the refusal of an argument buffer that is also a vertex buffer or the index buffer.
+- A kernel that writes the arguments through an address, a read-back of them, and the dispatch that runs with them, in one batch.
 - A dropped batch, whose commands do not run and whose `Readback` and `GpuTimer` return `None`.
 - A batch after a failure of `slang-rhi`, whose `submit` fails with `Backend`.
 - Buffers that are dropped right after `submit`, and between the recording and `submit`, one of them bound by its address.
 - A chain of kernels in one batch that each write the buffer that the one before wrote.
-- Nested debug groups whose closure returns a value, fails, panics, or leaves another batch in place, which fails with `InvalidArgument`. Every batch can still be submitted, and no message of the validation appears.
+- Nested debug groups whose closure returns a value, fails, panics, or leaves another batch in place, which fails with `InvalidArgument`. Every batch can still be submitted and computes the right values.
 - The read-back of a buffer without elements, which gives an empty vector although the batch is never submitted.
 
 The tests of the CUDA and CPU devices cover their columns in the table of SLO-129. On the backend `wgpu`, a test checks that `Device::batch` returns `Unsupported`.
@@ -4446,8 +4458,11 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | `Device::batch` on the backend `wgpu`, an indirect dispatch on the CPU device, or a `Submission` on CUDA | `Unsupported` (SLO-129) | Use single calls, or, for the completion on CUDA, `Readback::try_read` |
 | A batch belongs to another device, or an indirect command uses its argument buffer in another way too or gets one whose elements do not have the layout of the arguments | `InvalidArgument` (SLO-122, SLO-123) | Fix the call. The batch stays usable |
 | The closure of `Batch::time` or `Batch::debug_group` leaves another batch in place | `InvalidArgument` (SLO-126, SLO-127) | Record into the batch that the closure receives |
+| `Batch::debug_group` gets a name with a NUL byte or a colour value outside 0 to 1 | `InvalidArgument` (SLO-127) | Fix the call. The batch stays usable |
+| No tool shows the groups of `Batch::debug_group` on Vulkan | Not reported. The device was opened without `DeviceOptions::debug_labels` (SLO-127) | Set the option |
+| `DeviceOptions::debug_labels` with a Vulkan loader that lacks `VK_EXT_debug_utils` | An error of `Device::new`, as Section 6.2 maps it | Leave the option off |
 | `slang-rhi` fails while a command is recorded | `Backend` from that call and from every later call on the batch (SLO-122) | Record the commands again in a new batch |
-| `Readback::try_read` or `GpuTimer::nanoseconds` returns `None` forever | Not reported. The batch was never submitted (SLO-125) | Submit the batch |
+| `Readback::try_read` or `GpuTimer::nanoseconds` returns `None` forever | Not reported. The batch was never submitted, or its submission failed (SLO-125) | Submit the batch, and stop waiting when `submit` fails |
 | An indirect command gets arguments that break the contract of `IndirectPromise::new`, such as counts over the limits of the device | Not detected, and undefined behaviour. On CUDA, the process aborts in `submit` (RHI-95 of `docs/design/slang-rhi.md`) | Clamp the counts in the shader |
 | wgpu reports a validation or out-of-memory error (Section 10), or an error while a buffer, texture, or sampler is created or read | `Backend` | Report a validation error as a defect of `slango` |
 
@@ -4640,6 +4655,6 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-124 | 9.16 | Each batch signals the next value of the one fence of its device, and `Submission` reads the current value of that fence to report progress, never as proof for soundness. |
 | SLO-125 | 9.16 | `read_back` records a copy, and `try_read` returns `None` without a wait until the submission has finished. For a buffer without elements, it returns an empty vector at once. |
 | SLO-126 | 9.16 | `time` writes a timestamp on each side of its closure, and `nanoseconds` converts the difference with checked 128-bit arithmetic. |
-| SLO-127 | 9.16 | `debug_group` ends its group whether its closure succeeds, fails, or panics, and refuses a name with a NUL byte and a closure that leaves another batch in place. |
+| SLO-127 | 9.16 | `debug_group` ends its group whether its closure succeeds, fails, or panics, and refuses a name with a NUL byte, a colour value outside 0 to 1, and a closure that leaves another batch in place. On Vulkan, it has an effect only with `DeviceOptions::debug_labels`. |
 | SLO-128 | 9.16 | Every call that does not take the batch takes effect before every command of a batch that is still open. |
 | SLO-129 | 6.10 | A table states what each backend and device type offers, and `slango` returns each `Unsupported` itself. |

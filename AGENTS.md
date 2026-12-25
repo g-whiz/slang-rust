@@ -109,6 +109,7 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M16, calls of plain Slang functions, automatic differentiation, and tensors in `slango`.
 - M17, neural primitives: the optimizer `Adam`, cooperative vectors, the module `slang.neural` behind the feature `neural`, and the example `fit-function`.
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
+- M22, fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and batches in the backend `rhi` of `slango`.
 
 After M18, the recorded Slang moved to `2026.23.1`, and the answers to the reviews of the public API changed names and signatures. The section `# Changes from 0.2.0-alpha.1` in the documentation of each crate except `slang-src` lists what changed in it.
 
@@ -196,7 +197,7 @@ Each crate has its crate-level documentation in `src/lib.rs`. A build script kee
   The tests on a device are in `tests/rhi/`, whose module `gpu` has a submodule for each subject.
 - `crates/slango/`: The high-level library.
   - The shared modules under `src/` hold the public types and the shared checks. They name no backend item and hold no backend `cfg`.
-  - `src/wgpu_backend/` and `src/rhi_backend/` are the private backend modules. The crate root imports the one of the build as `backend` (SLO-34 of `docs/design/slango.md`, SIMP-2 of the coding standard).
+  - `src/wgpu_backend/` and `src/rhi_backend/` are the private backend modules. The crate root imports the one of the build as `backend` (SLO-34 of `docs/design/slango.md`, SIMP-2 of the coding standard). `src/rhi_backend/indirect.rs` also holds the public indirect methods of `Call` and `Draw`, which exist only with the feature `rhi`.
   - `src/wgpu_30.rs` is the public module for the exchange of objects with wgpu, behind the feature `unstable-wgpu-30`.
   - `src/__private.rs` and `src/__private/` are the hidden interface for the code that `slango-macros` generates.
   - `src/function/` generates and caches the kernels of function calls, `src/layout/` walks the reflection of a program, and `src/marshal/` writes the bytes of a call.
@@ -267,8 +268,8 @@ Git ignores `target/`, `.worktrees/`, `.code-review/`, and `.idea/`. The recipes
 - `slang-glslang-sys` builds slang-glslang from the tree of `slang-src` and holds the in-process loader through which a statically linked Slang optimizes SPIR-V.
 - `slang-compiler` is the safe compile and reflection API, with no GPU dependency. With its feature `vendored`, it installs the loader of `slang-glslang-sys` on every global session that it creates.
 - `slang-rhi-sys` builds slang-rhi, the render hardware interface of Slang, from the same tree and generates its raw bindings.
-- `slang-rhi` is the safe API over slang-rhi: compute, rendering, ray tracing, cooperative vectors, and device addresses.
-- `slango` is the high-level library, with a feature set like SlangPy. It runs kernels, calls plain Slang functions over tensors, computes gradients, trains, draws, and traces rays.
+- `slang-rhi` is the safe API over slang-rhi: compute, rendering, ray tracing, cooperative vectors, device addresses, fences, indirect commands, timestamps, read-back, and debug groups.
+- `slango` is the high-level library, with a feature set like SlangPy. It runs kernels, calls plain Slang functions over tensors, computes gradients, trains, draws, and traces rays, and on the backend `rhi` it submits commands in batches.
 - `slango-codegen` holds the generator of `slango-macros`, so that a build script and tests can call it.
 - `slango-macros` holds the procedural macro `shader!`, which compiles a Slang file while the calling crate builds and generates typed bindings to its kernels and, on the backend `rhi`, to its ray tracing pipelines.
 - `slang-slint` shows what a `slango` render pipeline draws in a Slint user interface, permanently on wgpu only.

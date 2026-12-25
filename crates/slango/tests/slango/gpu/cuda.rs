@@ -10,6 +10,10 @@ use super::adam::{
     assert_steps_match_the_rule_on_the_host,
 };
 use super::address::assert_kernels_read_and_write_through_addresses;
+use super::batch::rhi::group::assert_groups_end_however_their_closure_ends;
+use super::batch::rhi::indirect::assert_a_kernel_writes_the_arguments_of_the_next;
+use super::batch::rhi::readback::assert_submissions_are_read_back_out_of_order;
+use super::batch::rhi::timer::assert_a_costly_pass_takes_longer;
 use super::batch::rhi::{
     assert_a_batch_keeps_the_buffers_of_its_commands,
     assert_commands_run_in_the_order_of_their_recording,
@@ -263,4 +267,17 @@ fn a_batch_runs_on_cuda_and_its_submission_reports_no_progress() -> slango::Resu
         );
     }
     assert_a_batch_keeps_the_buffers_of_its_commands(&device)
+}
+
+#[test]
+fn a_cuda_device_reads_back_times_groups_and_dispatches_indirectly() -> slango::Result<()> {
+    let Some(device) =
+        cuda_device("gpu::cuda::a_cuda_device_reads_back_times_groups_and_dispatches_indirectly")
+    else {
+        return Ok(());
+    };
+    assert_submissions_are_read_back_out_of_order(&device)?;
+    assert_a_costly_pass_takes_longer(&device)?;
+    assert_groups_end_however_their_closure_ends(&device)?;
+    assert_a_kernel_writes_the_arguments_of_the_next(&device)
 }

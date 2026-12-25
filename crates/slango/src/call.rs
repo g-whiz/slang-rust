@@ -111,8 +111,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 /// # Ok::<(), slango::Error>(())
 /// ```
 pub struct Call<'a> {
-    kernel: &'a Kernel,
-    arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
+    pub(crate) kernel: &'a Kernel,
+    pub(crate) arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -181,7 +181,7 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
 
     /// Returns the identity of the buffer or the cooperative vector matrix
     /// that the argument binds, if it binds one.
-    fn identity(&self) -> Option<usize> {
+    pub(crate) fn identity(&self) -> Option<usize> {
         match self {
             Self::Buffer(bound) | Self::Gradient(Ok(bound)) => Some(bound.identity),
             Self::CooperativeVectorMatrix(bound) => Some(bound.identity),
