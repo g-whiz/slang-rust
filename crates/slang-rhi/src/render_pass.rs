@@ -683,6 +683,13 @@ impl CommandEncoder {
     /// outside the range from 0 to 1. Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, slang-rhi does not synchronize two passes into the same
+    /// target, one right after the other. When the second pass loads the
+    /// target, it may load old contents on some GPUs. This was not observed.
+    /// Record the draws in one pass to order them.
     pub fn render_pass<R, E: From<Error>>(
         &mut self,
         desc: &RenderPassDesc<'_>,

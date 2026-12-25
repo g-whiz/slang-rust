@@ -568,6 +568,13 @@ impl<'a> Draw<'a> {
     ///   slang-rhi with the feature `rhi`, reports an error while it prepares
     ///   or submits the work, such as when one texture is both sampled and a
     ///   target of the draw.
+    ///
+    /// # Platform support
+    ///
+    /// With the feature `rhi` on Vulkan, slang-rhi does not synchronize two
+    /// draws into the same depth target, one right after the other. When the
+    /// second keeps the depths, it may load old ones on some GPUs. This was
+    /// not observed.
     pub fn submit(&self, vertices: u32) -> Result<()> {
         self.run(Count::Vertices(vertices), None)
     }

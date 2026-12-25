@@ -35,9 +35,15 @@ const GROUP: &str = "group commands of a batch";
 ///
 /// [`Batch::submit`] then hands all of them to the GPU. The commands take
 /// effect as if they ran one after the other, so a command reads what an
-/// earlier one wrote. The exception of [`Call::address`](crate::Call::address)
-/// applies here too: on Vulkan, two commands that write the same elements
-/// through an address are not ordered.
+/// earlier one wrote. Vulkan has two exceptions:
+///
+/// - A command that writes elements through an address from
+///   [`Call::address`](crate::Call::address) is not ordered after an earlier
+///   command that wrote the same elements, through an address or a bound
+///   parameter.
+/// - slang-rhi does not synchronize two draws into the same target, one right
+///   after the other. When the second keeps the contents of the target, it
+///   may load old colours or depths on some GPUs. This was not observed.
 ///
 /// A command copies its plain values when it is recorded, and reads its
 /// buffers and textures when it runs. The batch keeps everything that its

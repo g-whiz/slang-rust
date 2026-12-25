@@ -647,9 +647,10 @@ impl<'a> Call<'a> {
     ///
     /// The dispatch runs after the work that was submitted before it and
     /// before the work submitted after it, as far as one of the two reads what
-    /// the other writes. On Vulkan, two dispatches that write the same
-    /// elements through an address are not ordered, so which of the two values
-    /// stays is undefined.
+    /// the other writes. On Vulkan, a dispatch that writes elements through an
+    /// address is not ordered after an earlier one that wrote the same
+    /// elements, through an address or a bound parameter, so which of the two
+    /// values stays is undefined.
     pub fn address<T: Element>(
         &mut self,
         path: impl Into<Cow<'a, str>>,

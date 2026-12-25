@@ -3399,7 +3399,7 @@ SLO-87. `Call::address(path, buffer)` MUST write the device address of the buffe
 - The buffer belongs to another device, is empty, or has fewer bytes than one value of the pointee. Where Slang gives the pointee no size, as for `void*`, the buffer needs 16 bytes.
 - The same buffer is also bound to a buffer parameter that the kernel uses, because slang-rhi would track one of the two uses only. Two addresses of one buffer are allowed.
 
-On Vulkan, the barriers make earlier writes visible to later reads only, so two calls that write the same elements by address are not ordered by the rules of Vulkan (RKB-19 of `docs/design/slang-rhi.md`). `slango` does not guard against this defect.
+On Vulkan, the barriers make earlier writes visible to later reads only, so a call that writes elements by address is not ordered by the rules of Vulkan after an earlier call that wrote the same elements, by address or through a bound parameter (RKB-19 of `docs/design/slang-rhi.md`). `slango` does not guard against this defect.
 
 The program can drop its handle right after the call. slang-rhi defers the deletion of a released buffer past the submission that was last submitted at its release, and the call releases its reference only after its own submission. This is the mechanism that Section 11.5 of `docs/design/slang-rhi.md` states for acceleration structures under RHI-36, from a reading of the Vulkan and D3D12 sources. The run of Section 3.15 confirmed the outcome on Vulkan, CUDA, and the CPU.
 
@@ -3428,9 +3428,12 @@ Here, `gradient` is the gradient tensor itself. The layer accumulates with its o
 
 ### 9.16. Batches and Indirect Commands
 
-SLO-121. Each method that records MUST run every check of the single call that it stands for, in the same order, and then add its commands to the batch through the same recording code as that call. A recorded command and a single call then differ only in when they are submitted. The commands of a batch MUST take effect as if they ran one after the other in the order of their recording, except for the accesses by address that RKB-19 of `docs/design/slang-rhi.md` leaves unordered: on Vulkan, two commands that write the same elements by address.
+SLO-121. Each method that records MUST run every check of the single call that it stands for, in the same order, and then add its commands to the batch through the same recording code as that call. A recorded command and a single call then differ only in when they are submitted. The commands of a batch MUST take effect as if they ran one after the other in the order of their recording, except in two cases on Vulkan, which are defects of slang-rhi that `slango` does not guard against:
 
-That order comes from the state tracking of slang-rhi, which records a barrier between two commands that need one, and from the global barriers around each command that sets an address (SLO-87). Nothing else separates the commands of a batch, so a batch meets the defect RKB-19 more easily than single calls do.
+- A command that writes elements by address is not ordered after an earlier command that wrote the same elements, by address or through a bound parameter (RKB-19 of `docs/design/slang-rhi.md`).
+- A draw that keeps the contents of a target is not ordered after the draw into the same target directly before it, so it could load old colour or depth (RKB-139 of `docs/design/slang-rhi.md`). For depth, this also holds for two calls of `Draw::submit`.
+
+That order comes from the state tracking of slang-rhi, which records a barrier between two commands that need one, and from the global barriers around each command that sets an address (SLO-87). Nothing else separates the commands of a batch, so a batch meets both defects more easily than single calls do.
 
 The methods take `&self`, as `dispatch` does (Section 9.1), so one `Call`, `Draw`, or `Trace` can record several times. The plain values are copied when the command is recorded. The contents of a buffer are read when the command runs, and the program can drop its handle of the buffer at once, because the batch keeps what its commands use (Section 3.11). Each recorded draw has a render pass of its own.
 
@@ -3439,6 +3442,8 @@ SLO-122. These rules hold for every method that takes a `Batch`:
 - `slango` MUST refuse a batch of another device than that of the kernel, pipeline, or buffer with `ErrorKind::InvalidArgument`.
 - An error of a check that runs before any call into `slang-rhi` MUST leave the batch as it was, so that the program can correct the call and go on.
 - After a failure of `slang-rhi` while a command is recorded, the batch can hold a part of that command. `slango` MUST then fail every later call on the batch, `submit` included, with `ErrorKind::Backend`, or else it would run half a command.
+
+For `read_back`, every error that `slang-rhi` returns counts as such a failure, also `Unsupported` and a failed creation of the buffer for the host. SLO-126 states the one case in which a failure in `time` leaves the batch usable.
 
 A batch that is dropped runs nothing. A batch without commands can be submitted.
 
@@ -4254,7 +4259,7 @@ Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__incl
 
 ### 13.14. Tests of Commands
 
-The automated `gpu` tests on the backend `rhi` check computed values and errors, and they run without a validation layer, which `slango` cannot turn on (Section 6.2). The `gpu` tests of M22 also run once by hand under the Khronos validation layer, which the environment of the Vulkan loader turns on, and that run has to give no message of the layer.
+The automated `gpu` tests on the backend `rhi` check computed values and errors, and they run without a validation layer, which `slango` cannot turn on (Section 6.2). The `gpu` tests of M22 also run once by hand under the Khronos validation layer, which the environment of the Vulkan loader turns on, and that run has to give no message of the layer. The one exception needs the setting `khronos_validation.syncval_load_op_after_store_op_validation = true`, which is off by default: with it, the layer reports RKB-139 of `docs/design/slang-rhi.md` for render tests that draw into one target twice.
 
 These tests are the exit criteria of M22:
 
@@ -4461,7 +4466,7 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | `Batch::debug_group` gets a name with a NUL byte or a colour value outside 0 to 1 | `InvalidArgument` (SLO-127) | Fix the call. The batch stays usable |
 | No tool shows the groups of `Batch::debug_group` on Vulkan | Not reported. The device was opened without `DeviceOptions::debug_labels` (SLO-127) | Set the option |
 | `DeviceOptions::debug_labels` with a Vulkan loader that lacks `VK_EXT_debug_utils` | An error of `Device::new`, as Section 6.2 maps it | Leave the option off |
-| `slang-rhi` fails while a command is recorded | `Backend` from that call and from every later call on the batch (SLO-122) | Record the commands again in a new batch |
+| `slang-rhi` fails while a command is recorded | The error of that call, which is `Unsupported` for a read-back that the device does not offer and otherwise `Backend`, and `Backend` from every later call on the batch (SLO-122) | Record the commands again in a new batch |
 | `Readback::try_read` or `GpuTimer::nanoseconds` returns `None` forever | Not reported. The batch was never submitted, or its submission failed (SLO-125) | Submit the batch, and stop waiting when `submit` fails |
 | An indirect command gets arguments that break the contract of `IndirectPromise::new`, such as counts over the limits of the device | Not detected, and undefined behaviour. On CUDA, the process aborts in `submit` (RHI-95 of `docs/design/slang-rhi.md`) | Clamp the counts in the shader |
 | wgpu reports a validation or out-of-memory error (Section 10), or an error while a buffer, texture, or sampler is created or read | `Backend` | Report a validation error as a defect of `slango` |
@@ -4649,7 +4654,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-88 | 13.12 | Example 9 fits a network to a function in a plain and a cooperative mode and fails when the loss stays above a bound. |
 | SLO-89 | 13.13 | Each `gpu` test of cooperative vectors takes its device through one helper that skips under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
 | SLO-120 | 5.9 | The types and methods of batches exist on both backends with the same signatures, and `Device::batch` returns `Unsupported` on `wgpu`. The indirect methods take an `IndirectPromise` and exist only with the feature `rhi`. |
-| SLO-121 | 9.16 | A recorded command runs the checks and the recording code of its single call, and the commands of a batch take effect in order, except for the accesses by address that RKB-19 leaves unordered. |
+| SLO-121 | 9.16 | A recorded command runs the checks and the recording code of its single call, and the commands of a batch take effect in order, except for the writes by address and the draws into one target that RKB-19 and RKB-139 leave unordered. |
 | SLO-122 | 9.16 | A batch of another device is refused, a failed check leaves the batch usable, and a failure of `slang-rhi` makes every later call on it fail. |
 | SLO-123 | 9.16 | An indirect command reads one element of an argument buffer of any element type with the layout of the arguments, which it uses in no other way, and an `IndirectPromise` of the caller covers the values. |
 | SLO-124 | 9.16 | Each batch signals the next value of the one fence of its device, and `Submission` reads the current value of that fence to report progress, never as proof for soundness. |

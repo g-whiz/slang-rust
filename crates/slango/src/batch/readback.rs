@@ -83,6 +83,10 @@ impl Batch {
     /// recorded. The kind is
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when
     /// slang-rhi reports that the device cannot read a buffer back.
+    ///
+    /// After every error that slang-rhi returns, that of the kind
+    /// `Unsupported` included, each later call with the batch fails, as
+    /// [`Batch`] describes.
     pub fn read_back<T: BufferElement>(&mut self, buffer: &Buffer<T>) -> Result<Readback<T>> {
         let batch = self.for_command(buffer.device(), READ_BACK)?;
         let inner = if buffer.is_empty() {

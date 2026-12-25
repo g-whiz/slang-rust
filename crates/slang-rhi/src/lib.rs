@@ -414,6 +414,8 @@
 //! - On Vulkan, slang-rhi orders no two uploads into one buffer that follow
 //!   each other in one command buffer, so give such uploads ranges that do
 //!   not overlap. The crate does not refuse an overlap.
+//! - On Vulkan, slang-rhi does not synchronize two render passes into the same
+//!   target, as [`CommandEncoder::render_pass`] states.
 //! - The crate does not read what a shader does with cooperative vectors. A
 //!   combination of component types that
 //!   [`Device::cooperative_vector_properties`] does not list can end the
