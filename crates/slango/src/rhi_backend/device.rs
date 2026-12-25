@@ -6,6 +6,7 @@ use slang_rhi::{
     Adapter, AdapterType, BufferDesc, BufferUsage, CommandEncoder, CommandQueue, DeviceInfo,
 };
 
+use super::batch::Timeline;
 use super::cooperative::Product;
 use super::error::{Call, from_rhi};
 use crate::__private::EmbeddedSource;
@@ -57,6 +58,8 @@ struct Shared {
     /// The products with cooperative vectors that the device lists, once a
     /// load has compared the products of a kernel with them.
     products: OnceCell<Vec<Product>>,
+    /// The fence that the submitted batches signal.
+    timeline: Timeline,
 }
 
 /// The module `slang.neural` as one text. Slang finds the module of the
@@ -124,6 +127,7 @@ impl Device {
                 global_session,
                 neural,
                 products: OnceCell::new(),
+                timeline: Timeline::default(),
             }),
         })
     }
@@ -274,6 +278,10 @@ impl Device {
 
     pub(super) fn rhi_device(&self) -> &slang_rhi::Device {
         &self.shared.device
+    }
+
+    pub(super) fn timeline(&self) -> &Timeline {
+        &self.shared.timeline
     }
 
     pub(super) fn queue(&self) -> &CommandQueue {

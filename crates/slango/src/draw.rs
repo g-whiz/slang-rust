@@ -15,6 +15,8 @@ use crate::render::{PipelineBinding, PipelineSnapshot, RenderPipeline, StepMode}
 use crate::sampler::Sampler;
 use crate::texture::{Texture, TextureFormat};
 
+mod record;
+
 /// One draw with a [`RenderPipeline`], which collects the arguments of its
 /// two entry points, its vertex buffers, and its targets, and then draws
 /// triangles into the colour target on the GPU.
@@ -585,18 +587,33 @@ impl<'a> Draw<'a> {
     /// fewer than `count` indices, or is also bound to a read-write
     /// parameter that the draw uses.
     pub fn submit_indexed(&self, indices: &Buffer<u32>, count: u32) -> Result<()> {
-        let buffer = BoundIndex {
+        let buffer = self.bound_index(indices);
+        self.run(Count::Indices { buffer, count }, Some(indices.backend()))
+    }
+
+    /// Returns the facts of the index buffer `indices` that the checks read.
+    fn bound_index(&self, indices: &Buffer<u32>) -> BoundIndex {
+        BoundIndex {
             len: indices.len(),
             on_device: indices.is_on(&self.pipeline.device),
             identity: indices.identity(),
-        };
-        self.run(Count::Indices { buffer, count }, Some(indices.backend()))
+        }
     }
 
     fn run(&self, count: Count, indices: Option<&backend::Buffer>) -> Result<()> {
         let pipeline = self.pipeline;
-        let plan = plan_draw(
-            &pipeline.snapshot,
+        let plan = self.plan(count)?;
+        pipeline.inner.draw(
+            pipeline.device.backend(),
+            subject(&pipeline.snapshot),
+            &self.recording(&plan, count, indices),
+        )
+    }
+
+    /// Checks the draw of `count` and returns what it binds.
+    fn plan(&self, count: Count) -> Result<DrawPlan> {
+        plan_draw(
+            &self.pipeline.snapshot,
             &self.arguments,
             &self.vertices,
             &Targets {
@@ -606,25 +623,32 @@ impl<'a> Draw<'a> {
             },
             count,
             self.instances,
-        )?;
-        pipeline.inner.draw(
-            pipeline.device.backend(),
-            subject(&pipeline.snapshot),
-            &Recording {
-                label: &pipeline.snapshot.vertex,
-                bindings: &pipeline.snapshot.bindings,
-                plan: &plan,
-                arguments: &self.arguments,
-                vertices: &self.vertices,
-                target: self.target.as_ref(),
-                clear: self.clear,
-                depth: self.depth.as_ref(),
-                clear_depth: self.clear_depth,
-                indices,
-                count: count.number(),
-                instances: self.instances,
-            },
         )
+    }
+
+    /// Returns what the backend records for the draw of `count`, which `plan`
+    /// planned, with the index buffer `indices` for an indexed draw.
+    fn recording<'r>(
+        &'r self,
+        plan: &'r DrawPlan,
+        count: Count,
+        indices: Option<&'r backend::Buffer>,
+    ) -> Recording<'r, 'a> {
+        let snapshot = &self.pipeline.snapshot;
+        Recording {
+            label: &snapshot.vertex,
+            bindings: &snapshot.bindings,
+            plan,
+            arguments: &self.arguments,
+            vertices: &self.vertices,
+            target: self.target.as_ref(),
+            clear: self.clear,
+            depth: self.depth.as_ref(),
+            clear_depth: self.clear_depth,
+            indices,
+            count: count.number(),
+            instances: self.instances,
+        }
     }
 }
 

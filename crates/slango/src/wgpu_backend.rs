@@ -1,4 +1,5 @@
 mod acceleration;
+mod batch;
 mod buffer;
 mod cooperative;
 mod device;
@@ -11,6 +12,7 @@ mod submit;
 mod texture;
 
 pub(crate) use acceleration::{Blas, InstanceRecord, Tlas, instance_record};
+pub(crate) use batch::{Batch, Submission};
 pub(crate) use buffer::Buffer;
 pub(crate) use cooperative::CooperativeVectorMatrix;
 pub(crate) use device::Device;

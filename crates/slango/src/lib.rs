@@ -1145,6 +1145,11 @@ mod adam;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod batch;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod buffer;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1258,6 +1263,11 @@ pub use acceleration::{
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use adam::{Adam, AdamOptions};
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use batch::{Batch, Submission};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

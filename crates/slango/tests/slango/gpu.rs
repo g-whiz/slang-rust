@@ -12,6 +12,8 @@ use crate::common::instance;
 mod adam;
 #[cfg(test)]
 mod address;
+#[cfg(test)]
+mod batch;
 mod buffer;
 mod call;
 #[cfg(test)]

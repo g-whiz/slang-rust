@@ -19,6 +19,8 @@ use crate::sampler::Sampler;
 use crate::tensor::Tensor;
 use crate::texture::{Texture, TextureFormat};
 
+mod record;
+
 const CALL: &str = "call a kernel";
 const DRAW: &str = "draw with a render pipeline";
 const CALL_FUNCTION: &str = "call a function";
@@ -752,14 +754,7 @@ impl<'a> Call<'a> {
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
     ///   prepares or submits the work.
     pub fn dispatch(&self, elements: [u32; 3]) -> Result<()> {
-        let groups =
-            workgroup_counts(elements, self.kernel.layout.thread_group_size).ok_or_else(|| {
-                Error::new(ErrorKind::InvalidArgument, CALL).with_detail(format!(
-                    "the kernel `{}` has a thread group size of zero along an axis",
-                    self.kernel.layout.name
-                ))
-            })?;
-        self.dispatch_groups(groups)
+        self.dispatch_groups(self.groups_of(elements)?)
     }
 
     /// Runs the kernel in `groups` thread groups along each of the three
@@ -805,6 +800,17 @@ impl<'a> Call<'a> {
             groups,
         )
     }
+
+    /// Returns the number of thread groups that cover `elements` threads
+    /// along each axis.
+    fn groups_of(&self, elements: [u32; 3]) -> Result<[u32; 3]> {
+        workgroup_counts(elements, self.kernel.layout.thread_group_size).ok_or_else(|| {
+            Error::new(ErrorKind::InvalidArgument, CALL).with_detail(format!(
+                "the kernel `{}` has a thread group size of zero along an axis",
+                self.kernel.layout.name
+            ))
+        })
+    }
 }
 
 /// Checks `arguments` against the parameters of `kernel` and dispatches
@@ -815,10 +821,21 @@ pub(crate) fn run(
     arguments: &[(Cow<'_, str>, CallArgument<'_>)],
     groups: [u32; 3],
 ) -> Result<()> {
+    let plan = prepare(subject, kernel, arguments)?;
+    submit(subject, kernel, &plan, arguments, groups)
+}
+
+/// Checks `arguments` against the parameters of `kernel` and the limits of
+/// its device, for `subject`, and returns what a dispatch binds.
+pub(crate) fn prepare(
+    subject: Subject<'_>,
+    kernel: &Kernel,
+    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+) -> Result<Plan> {
     let plan = plan(subject, &kernel.layout, arguments)?;
     let max_size = kernel.device.backend().max_storage_buffer_size();
     check_storage_sizes(subject, &plan, arguments, max_size)?;
-    submit(subject, kernel, &plan, arguments, groups)
+    Ok(plan)
 }
 
 /// Dispatches `groups` thread groups of `kernel` for `subject` with

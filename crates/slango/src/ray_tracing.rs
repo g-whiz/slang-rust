@@ -10,8 +10,8 @@ use crate::acceleration::Tlas;
 use crate::backend;
 use crate::buffer::Buffer;
 use crate::call::{
-    Argument, CallArgument, Parameters, Subject, buffer_argument, check_arguments, finish, insert,
-    sampler_argument, texture_argument, tlas_argument,
+    Argument, CallArgument, Parameters, Plan, Subject, buffer_argument, check_arguments, finish,
+    insert, sampler_argument, texture_argument, tlas_argument,
 };
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Binding, CompiledRayTracing, RayTracingLayout, RayTracingStage};
@@ -19,6 +19,8 @@ use crate::marshal::{self, Element, Value};
 use crate::render::merge_keyed;
 use crate::sampler::Sampler;
 use crate::texture::Texture;
+
+mod record;
 
 pub(crate) const CREATE: &str = "create a ray tracing pipeline";
 
@@ -780,8 +782,28 @@ impl<'a> Trace<'a> {
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
     ///   prepares or submits the work.
     pub fn dispatch(&self, size: [u32; 3]) -> Result<()> {
+        let pipeline = self.pipeline;
+        let (plan, index) = self.prepare(size)?;
+        pipeline.inner.trace(
+            pipeline.device.backend(),
+            self.subject(),
+            &pipeline.snapshot.bindings,
+            &plan,
+            &self.arguments,
+            index,
+            size,
+        )
+    }
+
+    fn subject(&self) -> Subject<'_> {
+        Subject::RayTracing(&self.ray_generation)
+    }
+
+    /// Checks the dispatch of `size` rays and returns what it binds, with the
+    /// position of its ray generation entry point in the pipeline.
+    fn prepare(&self, size: [u32; 3]) -> Result<(Plan, usize)> {
         let snapshot = &self.pipeline.snapshot;
-        let subject = Subject::RayTracing(&self.ray_generation);
+        let subject = self.subject();
         let index = ray_generation_index(&self.ray_generation, &snapshot.ray_generation)?;
         let parameters = Parameters {
             subject,
@@ -791,17 +813,8 @@ impl<'a> Trace<'a> {
         let checked = check_arguments(parameters, &self.arguments)?;
         let plan = finish(parameters, &self.arguments, checked, &[])?;
         let device = self.pipeline.device.backend();
-        let inner = &self.pipeline.inner;
-        check_rays(subject, size, inner.max_ray_extents(device))?;
-        inner.trace(
-            device,
-            subject,
-            &snapshot.bindings,
-            &plan,
-            &self.arguments,
-            index,
-            size,
-        )
+        check_rays(subject, size, self.pipeline.inner.max_ray_extents(device))?;
+        Ok((plan, index))
     }
 }
 

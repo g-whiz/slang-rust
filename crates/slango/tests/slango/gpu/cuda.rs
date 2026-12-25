@@ -10,6 +10,10 @@ use super::adam::{
     assert_steps_match_the_rule_on_the_host,
 };
 use super::address::assert_kernels_read_and_write_through_addresses;
+use super::batch::rhi::{
+    assert_a_batch_keeps_the_buffers_of_its_commands,
+    assert_commands_run_in_the_order_of_their_recording,
+};
 use super::cooperative::{
     assert_a_byte_address_buffer_refuses_every_kernel_and_function,
     assert_vectors_without_a_matrix_run,
@@ -234,4 +238,29 @@ fn cuda_has_no_ray_queries() {
         .load_module_from_source("kernels", RAY_QUERY)
         .expect_err("Slang cannot compile a ray query for CUDA");
     assert_eq!(error.kind(), ErrorKind::Compile);
+}
+
+#[test]
+fn a_batch_runs_on_cuda_and_its_submission_reports_no_progress() -> slango::Result<()> {
+    let Some(device) =
+        cuda_device("gpu::cuda::a_batch_runs_on_cuda_and_its_submission_reports_no_progress")
+    else {
+        return Ok(());
+    };
+    let submission = assert_commands_run_in_the_order_of_their_recording(&device)?;
+    for result in [
+        submission.is_complete(),
+        submission.wait(std::time::Duration::ZERO),
+    ] {
+        let error = result.expect_err("a CUDA device has no fences");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot follow a submission: the device on {} offers no fences, which report the progress of a submission",
+                device.adapter_name()
+            )
+        );
+    }
+    assert_a_batch_keeps_the_buffers_of_its_commands(&device)
 }

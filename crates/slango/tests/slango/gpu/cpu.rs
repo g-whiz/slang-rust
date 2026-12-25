@@ -12,6 +12,10 @@ use super::adam::{
     assert_steps_match_the_rule_on_the_host,
 };
 use super::address::assert_kernels_read_and_write_through_addresses;
+use super::batch::rhi::{
+    assert_a_batch_keeps_the_buffers_of_its_commands,
+    assert_commands_run_in_the_order_of_their_recording,
+};
 use super::cooperative::{
     assert_a_byte_address_buffer_refuses_every_kernel_and_function,
     assert_vectors_without_a_matrix_run,
@@ -324,4 +328,13 @@ fn the_cpu_offers_no_ray_tracing() {
         refused(device.load_module_from_source("kernels", RAY_GENERATION)).0,
         ErrorKind::Compile
     );
+}
+
+#[test]
+fn a_batch_runs_on_the_cpu_and_finishes() -> slango::Result<()> {
+    let device = cpu_device();
+    let submission = assert_commands_run_in_the_order_of_their_recording(&device)?;
+    assert!(submission.wait(std::time::Duration::from_secs(60))?);
+    assert!(submission.is_complete()?);
+    assert_a_batch_keeps_the_buffers_of_its_commands(&device)
 }
