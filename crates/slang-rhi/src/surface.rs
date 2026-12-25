@@ -10,9 +10,10 @@ use raw_window_handle::{
 use crate::command::CommandQueue;
 use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, Operation, Result};
+use crate::format::{Format, FormatSupport};
 use crate::surface::blit::Blit;
 use crate::surface::frame::NativeSurface;
-use crate::texture::{Format, Texture, TextureDesc, TextureUsage};
+use crate::texture::{Texture, TextureDesc, TextureDimension, TextureUsage};
 
 mod blit;
 mod frame;
@@ -360,12 +361,14 @@ impl Surface {
     /// image to the window. The draw runs after every command buffer that the
     /// queue received before, so submit the work that writes the texture
     /// first. A texture of another size than the surface is stretched with a
-    /// linear filter. The window ignores the alpha of the texture.
+    /// linear filter, and only the first mip level is read. The window ignores
+    /// the alpha of the texture.
     ///
     /// The colours of the texture are linear values, and the window shows them
     /// in the sRGB colour space whatever the format of the surface is. A
     /// texture of an sRGB format is decoded first, so its bytes reach the
-    /// window unchanged when the sizes are equal.
+    /// window unchanged when the sizes are equal. Values below 0 and above 1,
+    /// which a floating-point format can hold, are shown as 0 and 1.
     ///
     /// The call can block until the window system releases an image. With
     /// vertical synchronization, that can last as long as the window is
@@ -383,10 +386,14 @@ impl Surface {
     /// before any call into slang-rhi, when the surface was never configured
     /// or its last configuration or presentation failed, and when the texture
     /// belongs to another device, lacks the use
-    /// [`TextureUsage::SHADER_RESOURCE`], or is not two-dimensional with one
-    /// mip level, one layer, and one sample. Returns the error that slang-rhi
-    /// reports for the draw, the submission, or the presentation, and the
-    /// surface then needs a new configuration.
+    /// [`TextureUsage::SHADER_RESOURCE`], has another shape than
+    /// [`TextureDimension::D2`], or has a format of integers or of a depth.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), also before
+    /// any call into slang-rhi, when the format of the texture does not have
+    /// [`FormatSupport::LINEAR_FILTER`] on the device. Returns the error that
+    /// slang-rhi reports for the draw, the submission, or the presentation, and
+    /// the surface then needs a new configuration.
     pub fn present(&mut self, texture: &Texture) -> Result<PresentStatus> {
         let (Some(size), Some(blit)) = (self.size, &self.blit) else {
             return Err(Error::invalid(
@@ -400,11 +407,17 @@ impl Surface {
             "the texture",
             Operation::Present,
         )?;
-        check_presentable(&texture.raw_desc()?, texture.usage())?;
+        check_presentable(
+            texture.dimension(),
+            texture.format(),
+            texture.usage(),
+            texture.filterable(),
+        )?;
         let desc = TextureDesc::new(size, blit.format(), TextureUsage::RENDER_TARGET);
         let (device, queue) = (&self.device, &self.queue);
         let outcome = self.native.present(|image| {
-            let target = Texture::of_image(image, device, desc, Operation::Present)?;
+            let support = FormatSupport::empty();
+            let target = Texture::of_image(image, device, desc, support, Operation::Present)?;
             let mut encoder = queue.create_command_encoder()?;
             blit.record(&mut encoder, texture, &target)?;
             queue.submit([encoder.finish()?])
@@ -518,23 +531,36 @@ fn check_desc(desc: &SurfaceDesc, format: Format, formats: &[Format]) -> Result<
     Ok(())
 }
 
-/// Checks that a texture with the descriptor `desc` and the uses `usage` can
-/// be presented, which needs two dimensions, one mip level, one layer, one
-/// sample, and a shader that reads it.
-fn check_presentable(desc: &slang_rhi_sys::TextureDesc, usage: TextureUsage) -> Result<()> {
-    let invalid = |detail| Err(Error::invalid(Operation::Present, detail));
-    if desc.r#type != slang_rhi_sys::TextureType::Texture2D
-        || desc.size.depth != 1
-        || desc.mipCount != 1
-        || desc.arrayLength != 1
-        || desc.sampleCount != 1
-    {
-        return invalid(
-            "the texture is not two-dimensional with one mip level, one layer, and one sample",
-        );
+/// Checks that a texture of the shape `dimension` and the format `format` with
+/// the uses `usage` can be presented, where `filterable` says whether the
+/// device blends the texels of the format.
+fn check_presentable(
+    dimension: TextureDimension,
+    format: Format,
+    usage: TextureUsage,
+    filterable: bool,
+) -> Result<()> {
+    let invalid = |detail: String| Err(Error::invalid(Operation::Present, detail));
+    if dimension != TextureDimension::D2 {
+        return invalid(format!(
+            "a surface shows a two-dimensional texture, and not one of the shape {dimension:?}"
+        ));
+    }
+    if format.is_integer() || format.is_depth() {
+        return invalid(format!(
+            "a surface shows colours of floating-point values, which the format {format:?} does not hold"
+        ));
     }
     if !usage.contains(TextureUsage::SHADER_RESOURCE) {
-        return invalid("the texture does not have the use SHADER_RESOURCE");
+        return invalid(String::from(
+            "the texture does not have the use SHADER_RESOURCE",
+        ));
+    }
+    if !filterable {
+        return Err(Error::unsupported(
+            Operation::Present,
+            format!("the device does not filter the texels of the format {format:?}"),
+        ));
     }
     Ok(())
 }
@@ -666,7 +692,7 @@ fn other_window(window: RawWindowHandle, display: RawDisplayHandle, supported: &
 mod tests {
     use std::ffi::c_void;
     use std::num::{NonZeroIsize, NonZeroU32};
-    use std::ptr::{self, NonNull};
+    use std::ptr::NonNull;
 
     use raw_window_handle::{
         HandleError, RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
@@ -681,7 +707,9 @@ mod tests {
     use crate::ErrorKind;
     use crate::device::DeviceType;
     use crate::error::Operation;
-    use crate::texture::{Format, TextureUsage};
+    use crate::format::Format;
+    use crate::format::tests::FORMATS;
+    use crate::texture::{TextureDimension, TextureUsage};
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
 
@@ -728,54 +756,34 @@ mod tests {
     }
 
     #[test]
-    fn check_presentable_needs_one_plain_image_that_a_shader_reads() {
-        let usage = TextureUsage::SHADER_RESOURCE;
-        let plain = slang_rhi_sys::TextureDesc {
-            structType: slang_rhi_sys::StructType::TextureDesc,
-            next: ptr::null(),
-            r#type: slang_rhi_sys::TextureType::Texture2D,
-            size: slang_rhi_sys::Extent3D {
-                width: 4,
-                height: 2,
-                depth: 1,
-            },
-            arrayLength: 1,
-            mipCount: 1,
-            format: slang_rhi_sys::Format::RGBA8Unorm,
-            sampleCount: 1,
-            sampleQuality: 0,
-            memoryType: slang_rhi_sys::MemoryType::DeviceLocal,
-            usage: slang_rhi_sys::TextureUsage::ShaderResource,
-            defaultState: slang_rhi_sys::ResourceState::Undefined,
-            optimalClearValue: ptr::null(),
-            sampler: ptr::null_mut(),
-            heap: ptr::null_mut(),
-            heapOffset: 0,
-            label: ptr::null(),
-        };
-        check_presentable(&plain, usage).expect("a plain image");
-        let mut deep = plain;
-        deep.size.depth = 2;
-        let mut volume = plain;
-        volume.r#type = slang_rhi_sys::TextureType::Texture3D;
-        let mut levels = plain;
-        levels.mipCount = 2;
-        let mut layers = plain;
-        layers.arrayLength = 2;
-        let mut samples = plain;
-        samples.sampleCount = 4;
-        for (desc, usage) in [
-            (deep, usage),
-            (volume, usage),
-            (levels, usage),
-            (layers, usage),
-            (samples, usage),
+    fn check_presentable_needs_filterable_colours_of_one_plain_image_that_a_shader_reads() {
+        let plain = TextureDimension::D2;
+        let read = TextureUsage::SHADER_RESOURCE;
+        for (format, ..) in FORMATS {
+            let result = check_presentable(plain, format, read, true);
+            if format.is_integer() || format.is_depth() {
+                let error = result.expect_err("no colour");
+                assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{format:?}");
+                assert_eq!(error.operation(), Operation::Present);
+            } else {
+                result.expect("a colour");
+            }
+        }
+        let format = Format::Rgba32Float;
+        for (dimension, usage) in [
+            (TextureDimension::D2Array, read),
+            (TextureDimension::D3, read),
+            (TextureDimension::Cube, read),
+            (TextureDimension::CubeArray, read),
             (plain, TextureUsage::RENDER_TARGET),
         ] {
-            let error = check_presentable(&desc, usage).expect_err("refused");
-            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{desc:?}");
+            let error = check_presentable(dimension, format, usage, true).expect_err("refused");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{dimension:?}");
             assert_eq!(error.operation(), Operation::Present);
         }
+        let error = check_presentable(plain, format, read, false).expect_err("no filter");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert_eq!(error.operation(), Operation::Present);
     }
 
     #[test]

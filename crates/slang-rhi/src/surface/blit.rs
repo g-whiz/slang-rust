@@ -4,10 +4,11 @@ use crate::command::CommandEncoder;
 use crate::compile_session::CompileSessionDesc;
 use crate::device::Device;
 use crate::error::{Error, Operation, Result};
+use crate::format::Format;
 use crate::render_pass::{ColourLoadOp, RenderPassDesc};
 use crate::render_pipeline::{RenderPipeline, RenderPipelineDesc};
 use crate::sampler::{Sampler, SamplerDesc, TextureFilteringMode};
-use crate::texture::{Format, Texture};
+use crate::texture::Texture;
 
 const SOURCE: &str = r#"
 Texture2D<float4> source;
@@ -72,7 +73,7 @@ impl Blit {
         let slang = |error| Error::slang(Operation::ConfigureSurface, error);
         let fragment = match format {
             Format::Rgba8UnormSrgb | Format::Bgra8UnormSrgb => "linear_main",
-            Format::Rgba8Unorm | Format::Bgra8Unorm | Format::D32Float => "encoded_main",
+            _ => "encoded_main",
         };
         let compile = device.create_slang_session(&CompileSessionDesc::new())?;
         let session = compile.session();
@@ -137,8 +138,9 @@ mod tests {
         use slang_compiler::GlobalSession;
 
         use crate::device::{Device, DeviceDesc};
+        use crate::format::Format;
         use crate::surface::blit::Blit;
-        use crate::texture::{Format, TextureDesc, TextureUsage};
+        use crate::texture::{TextureDesc, TextureUsage};
 
         fn device() -> Device {
             Device::new(&DeviceDesc::new(

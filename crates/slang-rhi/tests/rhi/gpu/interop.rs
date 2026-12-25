@@ -227,6 +227,42 @@ fn a_shared_texture_exports_its_memory_and_reports_its_size() {
     assert_eq!(messages.errors(), []);
 }
 
+#[test]
+fn a_shared_texture_of_each_shape_exports_the_memory_of_all_its_levels_and_layers() {
+    let (options, messages) = options(false);
+    let device = open(&options);
+    let usage = TextureUsage::SHADER_RESOURCE | TextureUsage::COPY_SOURCE | TextureUsage::SHARED;
+    let format = Format::Rgba16Float;
+    let [width, height] = TEXTURE_SIZE;
+    let plain = TextureDesc::new(TEXTURE_SIZE, format, usage);
+    for desc in [
+        plain.with_full_mip_chain(),
+        TextureDesc::new_2d_array(TEXTURE_SIZE, 3, format, usage).with_mip_count(2),
+        TextureDesc::new_3d([width, height, 4], format, usage).with_mip_count(2),
+        TextureDesc::new_cube(width, format, usage).with_full_mip_chain(),
+        TextureDesc::new_cube_array(width, 2, format, usage),
+        TextureDesc::new(TEXTURE_SIZE, format, usage | TextureUsage::UNORDERED_ACCESS),
+    ] {
+        let texture = device
+            .create_texture(&desc, None)
+            .expect("slang-rhi creates the texture");
+        let handle = texture.export_shared_handle().expect("the driver exports");
+        #[cfg(target_os = "linux")]
+        assert!(is_open(&handle), "{handle:?}");
+        drop(handle);
+        let size = texture.allocation_size().expect("slang-rhi has the size");
+        let texels: u64 = (0..)
+            .map_while(|mip| texture.mip_extent(mip))
+            .map(|extent| extent.into_iter().map(u64::from).product::<u64>())
+            .sum();
+        let least = texels * u64::from(texture.layer_count()) * 8;
+        assert!(size >= least, "{desc:?} takes {size} of {least} bytes");
+        #[cfg(target_os = "linux")]
+        assert_eq!(size, vulkan_image_size(&device, &texture), "{desc:?}");
+    }
+    assert_eq!(messages.errors(), []);
+}
+
 /// The record `VkMemoryRequirements` of Vulkan.
 #[cfg(target_os = "linux")]
 #[repr(C)]

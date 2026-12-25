@@ -963,7 +963,10 @@ impl ComputePassEncoder<'_> {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
     /// that names the parameter when `f` returns a value and leaves a
     /// parameter unset that the program needs, as the section
-    /// [Unset parameters](crate#unset-parameters) states.
+    /// [Unset parameters](crate#unset-parameters) states, and one of the same
+    /// kind when the textures and samplers that `f` sets do not go together, as
+    /// [`ShaderObject::set_texture`](crate::ShaderObject::set_texture) and
+    /// [`ShaderObject::set_sampler`](crate::ShaderObject::set_sampler) state.
     pub fn bind_pipeline<R, E: From<Error>>(
         &mut self,
         pipeline: &ComputePipeline,

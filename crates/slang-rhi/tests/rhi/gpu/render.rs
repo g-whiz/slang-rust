@@ -142,9 +142,9 @@ float4 fragment_main(VertexOutput input) : SV_Target
 }
 "#;
 
-/// A shader whose fragment entry point reads a texture of each shape that the
-/// crate does not create, a texture of unsigned integers, and a comparison
-/// sampler.
+/// A shader whose fragment entry point reads a texture of unsigned integers, a
+/// texture of each shape other than a plain two-dimensional one, and a
+/// comparison sampler.
 const UNSUITED: &str = r#"
 Texture2D<uint4> integers;
 Texture3D volume;
@@ -206,7 +206,7 @@ const UPPER_LEFT_ROWS: [&str; 4] = ["RRR.", "RR..", "R...", "...."];
 
 /// Loads `source` into the session of `device` and links its entry points
 /// `vertex_main` and `fragment_main`.
-fn link_render(session: &Session, name: &str, source: &str) -> LinkedProgram {
+pub(super) fn link_render(session: &Session, name: &str, source: &str) -> LinkedProgram {
     let module = session
         .load_module_from_source(name, format!("{name}.slang"), source)
         .expect("the source compiles")
@@ -1034,7 +1034,7 @@ fn texture_descriptions_and_initial_data_that_break_a_rule_are_refused() {
             TextureDesc::new(
                 SIZE,
                 Format::Rgba8Unorm,
-                TextureUsage::from_bits_retain(1 << 1),
+                TextureUsage::from_bits_retain(1 << 4),
             ),
             None,
         ),
@@ -1525,7 +1525,7 @@ fn textures_and_samplers_that_do_not_suit_their_parameter_are_refused() {
 }
 
 #[test]
-fn textures_and_samplers_of_types_that_the_crate_does_not_create_are_refused() {
+fn a_plain_texture_and_a_plain_sampler_are_refused_by_parameters_of_other_types() {
     let (options, _messages) = options(false);
     let device = open(&options);
     let pipeline = render_pipeline(
@@ -1558,7 +1558,7 @@ fn textures_and_samplers_of_types_that_the_crate_does_not_create_are_refused() {
                     let offset = root.offset_of(name)?;
                     errors.push(
                         root.set_texture(offset, &texture)
-                            .expect_err("a texture that the crate does not create"),
+                            .expect_err("a parameter of another type"),
                     );
                 }
                 let comparison = root.offset_of("comparison")?;

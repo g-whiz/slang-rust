@@ -859,8 +859,10 @@ impl Texture {
     /// depth format cannot have. The handle has the types that
     /// [`Buffer::export_shared_handle`] lists, the caller owns it, and each
     /// call returns another one to the same memory. An importer takes
-    /// [`Texture::allocation_size`] as the size of the memory, and the driver
-    /// chooses how the texels lie in it. The memory stays allocated while an
+    /// [`Texture::allocation_size`] as the size of the memory, which holds
+    /// every mip level and every layer, and describes its own texture with the
+    /// same shape, size, mip levels, layers, and format. The driver chooses how
+    /// the texels lie in the memory. The memory stays allocated while an
     /// importer holds it, also after the texture is dropped.
     ///
     /// The crate does not order the accesses of the importer with the commands
@@ -942,7 +944,7 @@ impl Texture {
     /// Returns the error that slang-rhi reports for the query.
     pub fn allocation_size(&self) -> Result<u64> {
         let operation = Operation::GetTextureAllocationSize;
-        let desc = self.raw_desc_as_created()?;
+        let desc = self.raw_desc()?;
         let device = self.device_ptr().as_ptr();
         let mut size = 0;
         let mut alignment = 0;

@@ -25,6 +25,14 @@
 //! with [`Device::read_texture`]. The example of
 //! [`CommandEncoder::render_pass`] draws a triangle.
 //!
+//! A compute kernel writes a texture through a parameter such as a
+//! `RWTexture2D`. A program asks [`Device::format_support`] whether the device
+//! supports that use of a format, creates the texture with
+//! [`TextureUsage::UNORDERED_ACCESS`], and binds it with
+//! [`ShaderObject::set_texture`], or one of its mip levels with
+//! [`ShaderObject::set_texture_view`]. [`TextureDesc`] describes textures of
+//! other shapes and with several mip levels.
+//!
 //! For the ray queries of a compute kernel, a program builds acceleration
 //! structures with [`CommandEncoder::build_acceleration_structure`] on a
 //! device whose [`DeviceInfo`] reports them, and binds a top-level structure
@@ -274,11 +282,11 @@
 //! acceleration structures, ray queries, and ray tracing pipelines, the
 //! matrices of cooperative vectors, and fences only. It has no mapped buffers,
 //! indirect dispatches or draws, or queries other than that of the compacted
-//! size of an acceleration structure. Its only copy commands are the upload
-//! into a buffer, the copy of an acceleration structure, and the conversion of
-//! matrices, and it has no clear commands. A program that needs one of them
-//! calls the raw bindings of `slang-rhi-sys` under their safety contract. These
-//! limits also apply:
+//! size of an acceleration structure. Its only copy commands are the uploads
+//! into a buffer and into a texture, the copy of an acceleration structure, and
+//! the conversion of matrices, and it has no clear commands. A program that
+//! needs one of them calls the raw bindings of `slang-rhi-sys` under their
+//! safety contract. These limits also apply:
 //!
 //! - A device opens only with [`DeviceType::Vulkan`] on Linux and
 //!   [`DeviceType::D3d12`] on Windows, or with [`DeviceType::Default`], which
@@ -289,13 +297,23 @@
 //! - The crate creates no buffer with a format, so a parameter takes only a
 //!   raw buffer, such as a `StructuredBuffer`, a `RWStructuredBuffer`, or a
 //!   `ByteAddressBuffer`, and not a typed buffer such as `RWBuffer<float>`.
-//! - A texture is two-dimensional with one mip level, one layer, and one
-//!   sample, of one of the formats of [`Format`]. A shader reads it through a
-//!   parameter such as a `Texture2D` and a separate `SamplerState`. A texture
-//!   that a shader writes, such as a `RWTexture2D`, and a texture combined
-//!   with a sampler, such as a `Sampler2D`, are refused.
+//! - A texture has one of the shapes of [`TextureDimension`], one of the formats
+//!   of [`Format`], and one sample for each texel. It has no other format or
+//!   shape in a view. A texture combined with a sampler, such as a `Sampler2D`,
+//!   and a rasterizer-ordered texture are refused.
+//! - A cube, a three-dimensional texture, and a texture of integers are no
+//!   target of a render pass, and no shader writes a cube.
+//! - The crate does not generate the mip levels of a texture. A kernel or a
+//!   draw can compute each level from the one before it.
+//! - On Vulkan, slang-rhi changes the state of every later layer of a mip level
+//!   together with the state of a layer. A bind that reads one layer and writes
+//!   an earlier layer of the same mip level is therefore not handled correctly,
+//!   and the crate does not refuse it. Bind different mip levels or textures
+//!   instead.
+//! - On Vulkan, slang-rhi orders no two uploads into one layer of one mip level
+//!   that follow each other, as [`CommandEncoder::upload_texture`] states.
 //! - On Vulkan, a texture created without initial data has undefined
-//!   contents until a render pass clears or draws into it. A texture of
+//!   contents until a render pass, a shader, or an upload writes it. A texture of
 //!   [`Format::D32Float`] takes no initial data, so a render pass with that
 //!   texture as its only target clears it.
 //! - A render pipeline draws lists of triangles into one colour target and
@@ -303,8 +321,8 @@
 //!   vertex stream holds one attribute at the start of each element and
 //!   names the semantic of its input, because Direct3D 12 matches inputs by
 //!   semantic.
-//! - A draw refuses a texture that a shader object of its pass binds and
-//!   that is also a target of the pass. The crate does not read the values of
+//! - A draw refuses a texture that a shader object of its pass binds with a
+//!   mip level and a layer that is also a target of the pass. The crate does not read the values of
 //!   an index buffer, so an index past the end of a vertex buffer reaches the
 //!   device, which reads zeros or values from within the buffer for it.
 //! - On Vulkan, slang-rhi clamps the depth of a fragment outside the range
@@ -359,8 +377,10 @@
 //!   point, and both no specialization parameter left.
 //! - A parameter that the crate cannot set keeps a program from binding, as
 //!   [Unset parameters](#unset-parameters) states. These are such parameters:
-//!   - A typed buffer, an `RWTexture2D`, and a comparison sampler, on every
+//!   - A typed buffer, a texture combined with a sampler, and a texture of a
+//!     shape that the crate does not create, such as a `Texture2DMS`, on every
 //!     device type.
+//!   - A texture that a shader writes, and a comparison sampler, on CUDA.
 //!   - A pointer in an array on the CPU and on CUDA.
 //!   - A resource in an array of structures that each hold several resources,
 //!     on every device type.
@@ -519,6 +539,11 @@
 //! an array of its own for the plain values, beside the array that holds the
 //! resources, such as `uniform float g[2];` beside
 //! `RWStructuredBuffer<float> a[2];`.
+//!
+//! A texture on CUDA has one mip level, only the formats that
+//! [`Device::format_support`] reports, and no use of a shader that writes it. A
+//! view covers the whole texture, and samplers have no effect, as
+//! [`ShaderObject::set_sampler`] states.
 //!
 //! CUDA limits the uniform data of a program. The global `uniform` parameters
 //! take at most 65536 bytes, above which the creation of the pipeline fails
@@ -700,6 +725,7 @@ mod error;
 #[cfg(test)]
 mod fake;
 mod fence;
+mod format;
 mod guard;
 mod instance;
 mod lookup;
@@ -714,6 +740,9 @@ mod sampler;
 mod shader_object;
 mod surface;
 mod texture;
+mod texture_access;
+mod texture_upload;
+mod texture_view;
 
 pub use acceleration::{
     AccelerationStructure, AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
@@ -734,6 +763,7 @@ pub use cooperative_vector::{
 pub use device::{Adapter, AdapterType, Device, DeviceDesc, DeviceInfo, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
 pub use fence::{Fence, FenceDesc, SubmitDesc};
+pub use format::{Format, FormatSupport};
 pub use native::{NativeHandle, NativeHandleType, SharedHandle};
 pub use program::{ComputePipeline, ShaderProgram};
 pub use ray_tracing::{
@@ -745,11 +775,14 @@ pub use render_pipeline::{
     Blend, CullMode, InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, RenderPipelineDesc,
     VertexFormat, VertexStreamDesc,
 };
-pub use sampler::{Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode};
+pub use sampler::{
+    ComparisonFunc, Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode,
+};
 pub use shader_object::{ShaderObject, ShaderOffset};
 pub use slang_compiler;
 pub use surface::{PresentStatus, Surface, SurfaceDesc};
-pub use texture::{Format, Texture, TextureDesc, TextureUsage};
+pub use texture::{Texture, TextureDesc, TextureDimension, TextureUsage};
+pub use texture_view::{TextureView, TextureViewDesc};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

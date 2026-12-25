@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang. M22 adds fences, which let a program follow its submissions and wait for one of them, dispatches and draws whose arguments the device writes, timestamps, read-back without a wait, and debug groups.
+This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang. M20 adds textures of every shape but one-dimensional and multisample ones, with mip levels, views, high dynamic range and integer formats, writes from a shader, the query of format support, and the remaining settings of samplers. M22 adds fences, which let a program follow its submissions and wait for one of them, dispatches and draws whose arguments the device writes, timestamps, read-back without a wait, and debug groups.
 
 ## 1. Introduction
 
@@ -28,7 +28,7 @@ The primary readers are the coding agents that implement the crate and the `rhi`
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, of the cooperative vectors and device addresses of M17, of the commands and synchronization of M22, and of the interoperation and presentation of M26, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, of the cooperative vectors and device addresses of M17, of the textures of M20, of the commands and synchronization of M22, and of the interoperation and presentation of M26, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
@@ -160,7 +160,7 @@ The rendering phase of Section 11.2 relies on these facts of both backends, read
 - On D3D12, DXIL keeps a vertex input that the shader declares and does not read in its input signature. A render pipeline whose input layout held no element for it failed to be created, with `SLANG_FAIL` and no diagnostics (CI run 44423418363, on WARP). On SPIR-V, Slang removes such an input. Telling a used input from a declared one would need a code generation pass before slang-rhi compiles the pipeline.
 - The Vulkan backend reads every core feature that the device supports with `vkGetPhysicalDeviceFeatures` and enables them all (`src/vulkan/vk-api.cpp:176`, `src/vulkan/vk-device.cpp:603`), so `robustBufferAccess`, which core Vulkan requires every device to support, is enabled, and so is `VK_EXT_vertex_attribute_robustness` where the device has it (`src/vulkan/vk-device.cpp:864-869`). A draw with the index 100000 into a buffer of 3 vertices ran on the NVIDIA RTX 4070 and on lavapipe with no loss of the device and no error of the Khronos validation layer, and a draw after it was exact. This confirmed the former assumption RHA-7.
 - The Vulkan backend always enables depth clamping (`src/vulkan/vk-pipeline.cpp:634`), while the D3D12 backend clips by `RasterizerDesc::depthClipEnable`, whose default is on (`src/d3d12/d3d12-pipeline.cpp:274`, `include/slang-rhi.h:1866`). A primitive outside the depth range 0 to 1 is therefore drawn with its depth clamped on Vulkan and not drawn on D3D12, which the `gpu` test `a_triangle_outside_the_depth_range_is_clamped_on_vulkan_and_clipped_on_direct3d_12` observed on both (RKB-9 in Section 3.1).
-- `getFormatSupport` is wrong on both backends for some bits (RKB-7 and RKB-8 in Section 3.1). Every colour format and use of a texture that the crate offers is mandatory on Vulkan and on D3D12, and so is a `D32Float` depth target on D3D12, while Vulkan does not guarantee a `D32_SFLOAT` depth attachment.
+- `getFormatSupport` is wrong on both backends for some bits (RKB-7 and RKB-8 in Section 3.1). A `D32Float` depth target is mandatory on D3D12, while Vulkan does not guarantee a `D32_SFLOAT` depth attachment. Sampling and drawing into the four colour formats of 4 channels of 8 bits are mandatory on both.
 
 The `gpu` tests of Section 10.3 confirmed these conventions on Vulkan, on the NVIDIA RTX 4070 and on lavapipe with the debug device of slang-rhi off and on, and on D3D12 on WARP in CI run 44431645707:
 
@@ -258,9 +258,9 @@ Sections 11.12.2 to 11.12.6 rely on these facts, which were read in the same way
 
 This is the one list of the known defects of the recorded slang-rhi. It has the columns of Section 3.12 of the `slang-compiler` design and follows the rules stated there, and every path in the column "Source" is in the slang-rhi tree.
 
-The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The next defect takes RKB-27.
+The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The defects that the design of M20 found take RKB-110 and higher, and the next of them takes RKB-114.
 
-The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` requires for Slang. The checks of RHI-8, RHI-11, and RHI-20 are not guards, because a safe interface checks the bounds of an index and the valid use of the graphics API whatever slang-rhi does (Section 9.1).
+The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` requires for Slang. The checks of RHI-8, RHI-11, RHI-20, RHI-60, RHI-62, RHI-64, and RHI-65 are not guards, because a safe interface checks the bounds of an index and the valid use of the graphics API whatever slang-rhi does (Section 9.1).
 
 | Identifier | Defect and smallest input | Call | Outcome | Source | Report |
 | --- | --- | --- | --- | --- | --- |
@@ -287,6 +287,10 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-24 | On Vulkan, slang-rhi records no barrier after an update in place, so a later read of the structure is not ordered with the write of the update. The smallest input is a structure built with `ALLOW_UPDATE`, an update of it in place, and a copy from it in a later submission | `ICommandEncoder::buildAccelerationStructure` with the same structure as source and destination, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-READ-AFTER-WRITE` for the copy on the NVIDIA RTX 4070 Laptop GPU on 2026-12-24, and nothing for a copy after a full rebuild. Loops of updates and ray queries gave the right pixels, and the layer reported nothing for a ray query. The crate does not guard against it, and its documentation recommends `CommandEncoder::global_barrier` after the update (Section 10.4) | `cmdBuildAccelerationStructure` requires the state `AccelerationStructureWrite` for the destination and then `AccelerationStructureRead` for the source (`src/vulkan/vk-command.cpp:1260-1264`), and commits both barriers before the build (`:1390`). For one buffer, the tracked state is then `AccelerationStructureRead`, which is also its default state (`src/vulkan/vk-device.cpp:2253`), so neither the end of the command buffer nor a later read adds a barrier (`src/state-tracking.h:53`, `:228-236`) | Not reported |
 | RKB-25 | On Vulkan, slang-rhi records no barrier between two builds of one command encoder into the same destination, so their writes are not ordered. The smallest input is two builds of one triangle into one bottom-level structure in one encoder, each with a scratch buffer of its own | `ICommandEncoder::buildAccelerationStructure`, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` on the destination on 2026-12-24. The crate does not guard against it, and its documentation tells a program to record the two builds into two command buffers | Each build requires the state `AccelerationStructureWrite` for its destination (`src/vulkan/vk-command.cpp:1260`), and `StateTracking::setBufferState` adds a barrier only when the state changes or is `UnorderedAccess` (`src/state-tracking.h:53`) | Not reported |
 | RKB-26 | The bind of a pipeline aborts the process when the program has an array of resources without a length or with a link-time length. The smallest known inputs are a compute kernel with `StructuredBuffer<float> table[];`, and one with `extern static const int N = 2;` and `StructuredBuffer<float> table[N];`, each also with two `uniform float` parameters and one `RWStructuredBuffer<float>` | `IComputePassEncoder::bindPipeline`, through `ComputePass::bind_pipeline`, on a device of the type `Vulkan` or `Cpu` | Without a length, "Assertion failed: index < m_size" (`src/core/short_vector.h:187`), and with the link-time length, "Assertion failed: new_data != nullptr" (`src/core/short_vector.h:582`). Both observed on Vulkan on the NVIDIA adapter. On the CPU, the abort was observed for the array without a length and for a length that another module exports. Not run on CUDA or D3D12. The crate does not guard against it, and its documentation states the limit | Read in the source: Slang reports the binding count of the range as unbounded or unknown, which is -1 or -2, and the shader object layouts add it to their slot count without a check (`src/vulkan/vk-shader-object-layout.cpp:347`, `:362`, `src/cpu/cpu-shader-object-layout.cpp:26`, `:66`, `:70`) | Not reported |
+| RKB-110 | A change of the state of one layer of a texture also changes every later layer of the same mip levels, because the loop ignores the count of layers of its range. By a reading, the smallest input is a 2D array of 2 layers and one dispatch that samples layer 1 through one view and then writes layer 0 through another | The binding of the root shader object at `IComputePassEncoder::dispatchCompute`, and every other command that needs a texture in a state, on Vulkan and D3D12 | Not observed, because the defect was read in the source and not reproduced. By the reading, layer 1 is in the state `UnorderedAccess` while the shader samples it as a shader resource. The input is valid use of the graphics API. The crate does not guard against the defect, and its documentation states the limit (Section 12) | `for (uint32_t layer = subresourceRange.layer; layer < layerCount; ...)` at `src/state-tracking.h:90`, where `layerCount` is that of the whole texture (`:89`) | Not reported |
+| RKB-111 | The Vulkan backend ignores the bias of the level of detail of a sampler. By a reading, the smallest input is a `SamplerDesc` with `mipLODBias` set to 1 | `IDevice::createSampler` on Vulkan | Not observed, because the defect was read in the source and not reproduced. By the reading, the sampler has the bias 0 and no call fails. The backends for D3D12, D3D11, and CUDA apply the bias. The crate offers no bias (RHI-68) | `src/vulkan/vk-sampler.cpp:60-143` never reads `mipLODBias`, against `src/d3d12/d3d12-device.cpp:1823`, `src/d3d11/d3d11-sampler.cpp:34`, and `src/cuda/cuda-sampler.cpp:45` | Not reported |
+| RKB-112 | On Vulkan, a view of one face of a cube texture gets the view type of a cube, also as a render target. Whether Vulkan allows that type only for 6 layers is not confirmed (RHA-34). By a reading, the smallest input is a cube texture with `RenderTarget` and a render pass into a view of its layer 0 | `ITexture::createView` and `ICommandEncoder::beginRenderPass` on Vulkan | Not observed, because the defect was read in the source and not reproduced. If RHA-34 holds, `vkCreateImageView` gets an invalid description. D3D12 gives such a view the dimension of a 2D array. The crate does not reach the defect, because it refuses `RENDER_TARGET` for a cube and a view of one face (RHI-60, RHI-62) | `src/vulkan/vk-texture.cpp:210-215`, which `isRenderTarget` does not change for a cube as it does for a 3D texture (`:206-209`), against `src/d3d12/d3d12-texture.cpp:265-273` | Not reported |
+| RKB-113 | On CUDA, a view for a read-write parameter ignores its range of layers. By a reading, the smallest input is a 2D array of 2 layers and a kernel that writes through a view of layer 1 | The binding of the root shader object at `IComputePassEncoder::dispatchCompute` on a device of the type `Cuda` | Not observed, because the defect was read in the source and not reproduced. By the reading, the kernel writes layer 0. The crate does not guard against it, and its documentation states the limit | `TextureImpl::getSurfObject` uses only `range.mip` (`src/cuda/cuda-texture.cpp:242-260`) | Not reported |
 | RKB-130 | On Vulkan, a submission waits for its fences at the stage `VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT`. By the Vulkan specification, such a wait blocks no stage that does work, so the commands of the submission are not ordered after the wait. By the deduction, the smallest input is a submission that signals a fence and a second one that waits for that value and reads what the first wrote | `ICommandQueue::submit` with `waitFences`, through `CommandQueue::submit_with` with `SubmitDesc::with_wait`, on Vulkan | Deduced from the source and the Vulkan specification, and never observed. By the deduction, the commands of the second submission can run before the fence reaches the value. The crate does not guard against it | The default of the parameter `stage` of `addWaitSemaphore` (`src/vulkan/vk-command.cpp:2132`), which the loop over the fences uses (`:2148`) | Not reported |
 | RKB-131 | On CUDA, a submission sets the values that it signals before the GPU has finished its work, so a fence reports work as complete too early. By a reading, the smallest input is one submission of a dispatch that signals a fence, followed by a read of the value of the fence | `ICommandQueue::submit` with `signalFences`, on a device of the type `Cuda` | Not observed, because the defect was read in the source and not reproduced. By the reading, the fence holds the value when `submit` returns, whether the dispatch has finished or not. The crate cannot reach it, because `Device::create_fence` fails on CUDA (RHI-90) | `submit` calls `setCurrentValue` for each fence right after it has started the command buffers (`src/cuda/cuda-command.cpp:1316-1320`) | Not reported |
 | RKB-132 | On D3D12, a wait on the host for a fence can report success before the fence has reached the value, and a long finite timeout can end early. Each fence reuses one auto-reset event, which `waitForFences` never resets. By a reading, the smallest input for the first is a wait for the value 1 that times out, the signal of 1, and then a wait for the value 2, which nothing has reached. For the second, it is a wait with a finite timeout above about 49.7 days | `IDevice::waitForFences`, through `Fence::wait`, on D3D12 | Not observed, because the defect was read in the source and not reproduced. By the reading, the signal of 1 sets the event, so the wait for 2 returns `SLANG_OK` at once. The timeout wraps in the cast to 32-bit milliseconds. The crate does not guard against it, and the documentation of `Fence::wait` names `Fence::current_value` as the authority (RHI-94) | The event at `src/d3d12/d3d12-fence.cpp:44-50`, and the wait at `src/d3d12/d3d12-device.cpp:2200-2215`, with the cast at `:2211` | Not reported |
@@ -446,6 +450,8 @@ The crate calls the generated thunks of `slang-rhi-sys` and the reflection funct
 
 The private modules are `owned`, `guard`, `callback`, and `lookup` for the four abstractions, and `instance`, `device`, `buffer`, `program`, `command`, and `shader_object` for the wrappers. The private module `parameters` holds the check of RHI-58 and no unsafe code. A thunk call depends on the invariant of the wrapper that makes it, such as the open pass of a `ComputePassEncoder`, so it sits with that wrapper, as in `slang-compiler`. Moving every thunk call into one module would separate each call from the fields that its safety rests on.
 
+M20 adds one public unsafe function, `SamplerDesc::with_max_anisotropy`, for a condition that the crate cannot check (RHI-68). It holds no unsafe operation itself. UNS-3 of the coding standard asks for this form when a wrapper cannot guarantee a requirement.
+
 `ffi_unwind_calls` carries an exception on each direct call of a C function, each inside the abort guard, as in `slang-compiler` (Section 4.4 of the coding standard).
 
 ## 5. Ownership
@@ -479,7 +485,8 @@ This table records, for each call of the compute path and of the rendering phase
 | `createTexture`, `ITexture::getDefaultView`, `createSampler`, `createInputLayout`, `createRenderPipeline` | An interface through `**` | Owned (Section 3) | `Texture`, which holds its default view, `Sampler`, and `RenderPipeline`, which holds its input layout |
 | `ICommandEncoder::beginRenderPass` | `IRenderPassEncoder*` | Borrowed from the encoder | `RenderPassEncoder<'e>`, which borrows the encoder mutably |
 | `IRenderPassEncoder::bindPipeline` | `IShaderObject*` | Borrowed from the pass until its next `bindPipeline` | `ShaderObject<'p>`, as for a compute pass |
-| `IDevice::getFormatSupport`, `ITexture::getSubresourceLayout`, `IDevice::readTexture` | Values, through a pointer of the caller | Neither. No pointer is returned | Used only inside `create_texture` and `read_texture` (RHI-23, RHI-28) |
+| `ITexture::createView` | `ITextureView**` | Owned (Section 11.10.1) | `TextureView`, which also holds its `Texture` |
+| `IDevice::getFormatSupport`, `ITexture::getSubresourceLayout`, `IDevice::readTexture` | Values, through a pointer of the caller | Neither. No pointer is returned | Used only inside the calls that create or read a texture, `create_render_pipeline`, and `format_support` (RHI-23, RHI-28, RHI-61, RHI-66) |
 | `getNativeHandle` of an object, `IDevice::getNativeDeviceHandles` | Values, through a pointer of the caller | Borrowed. The object or the device keeps the ownership of what they name | `NativeHandle` (RHI-130) |
 | `IBuffer::getSharedHandle`, `ITexture::getSharedHandle` | A value, through a pointer of the caller | Borrowed. The object closes the handle | `SharedHandle`, a duplicate that the caller owns (RHI-132) |
 | `IDevice::getTextureAllocationInfo` | Values, through a pointer of the caller | Neither. No pointer is returned | Used only inside `Texture::allocation_size` (RHI-133) |
@@ -506,6 +513,7 @@ The public items are at the crate root (API-10):
 - From the same phase, `VertexFormat`, `InputSlotClass`, `VertexStreamDesc`, `Blend`, `CullMode`, `RenderPipelineDesc`, `RenderPipeline`, and the constant `MAX_VERTEX_STREAMS`, and `ColourLoadOp`, `DepthLoadOp`, `RenderPassDesc`, and `RenderPassEncoder`.
 - The types of acceleration structures and ray tracing pipelines of Section 11.5.
 - From Section 11.8, `CooperativeVectorComponentType`, `CooperativeVectorMatrixLayout`, `CooperativeVectorProperties`, `CooperativeVectorMatrixDesc`, and `CooperativeVectorConversionDesc`.
+- From Section 11.10, `TextureDimension`, `TextureViewDesc`, `TextureView`, `FormatSupport`, and `ComparisonFunc`.
 - From Section 11.12, `FenceDesc`, `Fence`, `SubmitDesc`, `DispatchArguments`, `DrawArguments`, `DrawIndexedArguments`, `IndirectPromise`, `TimestampPool`, and `Readback`.
 - From Section 11.16, `NativeHandle`, `NativeHandleType`, `SharedHandle`, `Surface`, `SurfaceDesc`, and `PresentStatus`.
 - `Error`, `ErrorKind`, `Operation`, and the alias `Result`.
@@ -515,6 +523,7 @@ The crate re-exports `slang_compiler` because its API takes and returns types of
 
 A type or method that has a counterpart in `slang-rhi.h` takes the name of that counterpart in Rust case, such as `CommandQueue`, `ComputePassEncoder`, and `AccelerationStructureBuildDesc`, so that a reader finds the C++ documentation of an item by its name. The exceptions are these:
 
+- `TextureDimension` mirrors the C++ `TextureType` (RHI-60).
 - `ColourLoadOp` and `DepthLoadOp` each hold their clear value, while the C++ `LoadOp` keeps it apart.
 - `VertexFormat` is a subset of the C++ `Format`, and `Blend` is a preset with no counterpart.
 - `VertexStreamDesc` merges the C++ `InputElementDesc` and `VertexStreamDesc`, because a stream of the crate holds one attribute.
@@ -604,7 +613,7 @@ A global session of slang-rhi's own has no loader of `slang-glslang-sys` and emi
 
 `Device` offers `info(&self) -> &DeviceInfo`, a record of the device type, the name of the API, the name of the adapter, and the limits of RHI-29, `slang_session(&self) -> &slang_compiler::Session`, `create_slang_session` (RHI-30), and the methods of Sections 6.5 to 6.8. `info` borrows the record that the device holds, as a getter does (API-1), and `DeviceInfo` stays `Clone` for a caller that keeps a copy.
 
-`Device` is `Clone`, and a clone adds a reference to the same device. `Buffer`, `Texture`, `Sampler`, `ShaderProgram`, `ComputePipeline`, `RenderPipeline`, `CommandQueue`, and `CompileSession` are `Clone` in the same way. Each holds only reference-counted native objects and its `Device`, so a clone is another handle to the same object, and `Owned::clone` adds a reference under the guards of Section 8. The documentation of each type says so (API-7).
+`Device` is `Clone`, and a clone adds a reference to the same device. `Buffer`, `Texture`, `TextureView`, `Sampler`, `ShaderProgram`, `ComputePipeline`, `RenderPipeline`, `CommandQueue`, and `CompileSession` are `Clone` in the same way. Each holds only reference-counted native objects and its `Device`, so a clone is another handle to the same object, and `Owned::clone` adds a reference under the guards of Section 8. The documentation of each type says so (API-7).
 
 A check of identity, such as that of a texture that a pass both samples and draws into, compares native pointers, which the clones share. `CommandEncoder`, `CommandBuffer`, `ComputePassEncoder`, `RenderPassEncoder`, and `ShaderObject` are not `Clone`. An encoder records into one native command list, a command buffer runs once (RHI-21), and the others are tied to a pass.
 
@@ -723,7 +732,7 @@ RHI-11. Each setter MUST make the checks below before its native call, and each 
 
 The header states no check of these bounds by slang-rhi, and a write past the uniform data of an object or into a range that does not exist is an access out of bounds in native code. These are the checks of an index that a safe interface needs, so they stay whatever slang-rhi checks (Hard Rule 14 of `AGENTS.md` for the analogous case of Slang). The checks against the parameter's own size and range stop an offset of one parameter from writing into the next parameter, such as an offset of a `float` that names the binding range of the next buffer.
 
-The place of a resource comes from the object and not from the caller. `set_buffer`, `set_texture`, `set_sampler`, `set_acceleration_structure`, and `object` MUST take the uniform offset that they pass to slang-rhi from the layout of their own object, for the binding range index and the binding array index of the caller's offset. They MUST advance it by the element stride of each array around the resource, as `ShaderCursor::getElement` of slang-rhi does. They MUST NOT pass on the uniform offset of the caller, and MUST fail with the kind `InvalidArgument` when the layout gives no place for the binding.
+The place of a resource comes from the object and not from the caller. `set_buffer`, `set_texture`, `set_texture_view`, `set_sampler`, `set_acceleration_structure`, and `object` MUST take the uniform offset that they pass to slang-rhi from the layout of their own object, for the binding range index and the binding array index of the caller's offset. They MUST advance it by the element stride of each array around the resource, as `ShaderCursor::getElement` of slang-rhi does. They MUST NOT pass on the uniform offset of the caller, and MUST fail with the kind `InvalidArgument` when the layout gives no place for the binding.
 
 On the CPU and CUDA devices, slang-rhi writes the address or the handle of a resource into the uniform data at that offset without a check. An offset can come from an object with another layout, so safe code could otherwise make slang-rhi write outside the memory of the object or over a pointer. With the derived offset, an offset of another program is either refused or binds the resource that this object has at the same binding range index and array index, and each element of an array gets its own place.
 
@@ -761,7 +770,7 @@ The private module `parameters` holds the check. `create_shader_program` lists t
 
 A pipeline whose program has a required parameter that the crate cannot set can never be bound. On the CPU and CUDA, that holds even when no code uses the parameter. These are the known cases:
 
-- A typed buffer, a writable texture, a comparison sampler, and a texture combined with a sampler (RHI-11, RHI-25).
+- A typed buffer, a texture combined with a sampler, and a texture of a shape that the crate does not create (RHI-11, RHI-25, RHI-63).
 - A pointer in an array (RHI-54).
 - A resource in an array of structures that each hold several resources (RHI-11).
 - A resource in a structure that inherits, when the structure holds several resources or is the content of a `ConstantBuffer` or a `ParameterBlock` (RHI-10).
@@ -795,9 +804,9 @@ RHI-12. Every failure of the crate MUST be its one type `Error`, which is `Send`
 
 ## 7. Threading
 
-RHI-13. No type of the crate that holds a pointer of slang-rhi or a wrapper of `slang-compiler`, which are `DeviceDesc`, `Device`, `ShaderProgram`, `ComputePipeline`, `Buffer`, `CommandQueue`, `CommandEncoder`, `ComputePassEncoder`, `ShaderObject`, and `CommandBuffer`, and from M10 `CompileSession`, `Texture`, `Sampler`, `RenderPipeline`, `RenderPassEncoder`, and `RenderPassDesc`, and from M22 `Fence`, `SubmitDesc`, `TimestampPool`, and `Readback`, and from M26 `Surface`, MUST be `Send` or `Sync`. `Adapter`, `DeviceInfo`, `BufferDesc`, `ShaderOffset`, the enumerations, `BufferUsage`, and `Error`, and from M10 the other value types of Section 11, MUST be `Send` and `Sync`. Each auto trait that a type implements gets a compile-time assertion test (CONC-1).
+RHI-13. No type of the crate that holds a pointer of slang-rhi or a wrapper of `slang-compiler`, which are `DeviceDesc`, `Device`, `ShaderProgram`, `ComputePipeline`, `Buffer`, `CommandQueue`, `CommandEncoder`, `ComputePassEncoder`, `ShaderObject`, and `CommandBuffer`, and from M10 `CompileSession`, `Texture`, `Sampler`, `RenderPipeline`, `RenderPassEncoder`, and `RenderPassDesc`, and from M20 `TextureView`, and from M22 `Fence`, `SubmitDesc`, `TimestampPool`, and `Readback`, and from M26 `Surface`, MUST be `Send` or `Sync`. `Adapter`, `DeviceInfo`, `BufferDesc`, `ShaderOffset`, the enumerations, `BufferUsage`, and `Error`, and from M10 the other value types of Section 11, MUST be `Send` and `Sync`. Each auto trait that a type implements gets a compile-time assertion test (CONC-1).
 
-`RenderPassDesc<'t>` is a value type that borrows its target textures, so it is neither `Send` nor `Sync`. The crate has no public `TextureView` type, because each `Texture` holds its default view, which is the only view that the crate uses. `Texture`, `Sampler`, `RenderPipeline`, and `RenderPassEncoder` each have two `compile_fail` doctests for the missing traits. Further `compile_fail` doctests show that neither the encoder of a pass nor a root object can leave its closure.
+`RenderPassDesc<'t>` is a value type that borrows its target textures, so it is neither `Send` nor `Sync`. Each `Texture` holds its default view, and a `TextureView` holds a view of a part of a texture (RHI-62). `Texture`, `TextureView`, `Sampler`, `RenderPipeline`, and `RenderPassEncoder` each have two `compile_fail` doctests for the missing traits. Further `compile_fail` doctests show that neither the encoder of a pass nor a root object can leave its closure.
 
 slang-rhi documents no threading rule for its objects (Section 3.3 of the sys design), so FFI-9 of the coding standard forbids `Send` and `Sync` for them. The wrappers of `slang-compiler` that a device holds are neither (SLC-21 of the `slang-compiler` design). The `rhi` backend of `slango` therefore cannot make its public types `Send` and `Sync` on this crate, and the owner decided on 2026-11-18 that `slango` gives up both traits on both backends in version 0.2 (Section 4.6 of `docs/design/slango.md`).
 
@@ -861,9 +870,9 @@ slang-rhi checks nothing unless its debug device is on (Section 3), and the debu
 The checks of this kind are the usage checks of RHI-8 and RHI-11, the size 0 of RHI-8, the refusal of unordered access to `Upload` memory of RHI-8, the refusal of a typed buffer range, the refusal of a bind that leaves a required parameter unset (RHI-58), the limit of `dispatch`, the return of an empty dispatch of compute or of rays before the native call, the single compute entry point of RHI-7 and the limits of its thread group, and the ownership of `submit` (RHI-21). The rendering phase adds these checks of Section 11.2:
 
 - The size, format, and usage of a texture, its initial data, and on Vulkan the support of `D32Float` as a depth target (RHI-23).
-- A texture parameter that is a plain two-dimensional texture with elements of floating-point numbers, and a sampler parameter that is not a comparison sampler, in compute passes and render passes alike (RHI-25).
+- A texture parameter and a sampler parameter that match the texture and the sampler, in compute passes and render passes alike (RHI-25).
 - The entry points and formats of a render pipeline, the count, stride, location, and semantic of its vertex streams, and a stream for each vertex input that the vertex entry point declares, of the numeric kind and the semantic of that input (RHI-26).
-- The targets of a render pass, the formats of the bound pipeline against them, the vertex and index buffers of each draw against its counts, and a texture that a pass both samples and draws into (RHI-27).
+- The targets of a render pass, the formats of the bound pipeline against them, the vertex and index buffers of each draw against its counts, and a mip level of a layer that a pass both samples and draws into (RHI-27).
 - The texture and the output of `read_texture` (RHI-28).
 
 The ray tracing of M14 adds the checks of Section 11.5: the features of a device (RHI-31), the sizes, usages, bounds, kinds, and shapes of a build and the built state of what it reads (RHI-32, RHI-33), the fields of an instance (RHI-34), the sizes of a copy and the unchanged source of an update or a copy at the submission (RHI-35), the binding of a top-level structure and, at the submission, that it is not stale (RHI-36), the handles of the instances of a build or an update on CUDA (RHI-47), the hit groups and sizes of a ray tracing pipeline (RHI-38), the names of a shader table (RHI-39), and the limits of a dispatch of rays (RHI-40). The indices of a build and a payload larger than its stated size are not checked (RHQ-21, Section 3). The recursion of a ray tracing pipeline is not checked either, which is the one departure from this rule that the owner chose (RHI-38).
@@ -871,6 +880,8 @@ The ray tracing of M14 adds the checks of Section 11.5: the features of a device
 The upload of M16 adds the checks of RHI-49: the device, usage, and memory type of the buffer, data that is not empty, and the alignment and bounds of the range.
 
 The cooperative vectors of M17 add the checks of RHI-52 and RHI-53, and device addresses those of RHI-54 and the refusal of addresses in `set_data` (RHI-11). The setters of resources and `object` take the place of a resource from the layout of their own object (RHI-11). The combinations of component types of a shader, its offsets into a matrix buffer, and its accesses through an address are not checked, and the documentation of the calls states this.
+
+The textures of M20 add the checks of Section 11.10: the shape, size, and mip levels of a texture and its data (RHI-60, RHI-61), the ranges of a view (RHI-62), the shape, elements, and format of a texture parameter (RHI-63), a mip level and layer that one bind both reads and writes (RHI-64), the views that a pass draws into (RHI-65), the support of a format (RHI-66), the settings of a sampler (RHI-68), and a sampler that can validly sample no texture of its bind (RHI-69). The feature `samplerAnisotropy` of Vulkan is a promise of the caller of an unsafe function (RHI-68).
 
 The fences of M22 add the checks of RHI-92 and the release of a fence only once no submission uses it (RHI-93). The other commands of M22 add the checks of the argument buffer of an indirect command (RHI-95), of the slot of a timestamp (RHI-96), and of the range of a read-back (RHI-97). The conditions of an indirect command that the crate cannot check are those that the caller of the unsafe `IndirectPromise::new` promises (RHI-95).
 
@@ -882,6 +893,9 @@ The crate does not check these conditions:
 - An unset pointer on Vulkan (RHI-58).
 - The size of a buffer against the device (RHQ-8).
 - The feature `depthClamp` of Vulkan (RHQ-12).
+- The pair of a sampler and a texture that a shader samples together, unless no pair of the bind can be valid (RHI-69).
+- A read-write texture parameter without `[format(...)]` on a Vulkan device that cannot read or write images without a format (RHI-63). slang-rhi does not report the feature. The shader decides whether it needs this capability of the device, as it does for 64-bit integers, and shader source is trusted input (Hard Rule 14 of `AGENTS.md`).
+- A read-write texture parameter with `unorm` or `snorm` elements and without `[format(...)]` against the format of its texture. RHQ-38 asks for a check.
 - The connection of the Wayland surface and display of a window (Section 11.16.4).
 
 The crate also does not refuse a buffer that a draw both reads as a vertex or index buffer and writes through a read-write parameter, whose contents that draw reads are undefined. The higher crate `slango` refuses that case itself (SLO-44 of `docs/design/slango.md`). The documentation of `set_buffer`, `set_vertex_buffers`, and `set_index_buffer` states this.
@@ -895,10 +909,14 @@ These are the invariants on which the unsafe code of the crate relies, each with
 | Every interface pointer that the crate dereferences points to a live object | The owning interface pointer (RHI-3) and the borrows of the unowned pointers (RHI-4) |
 | No pass encoder or root object is used after its owner ends or rebinds it | The mutable borrows of `ComputePassEncoder`, `RenderPassEncoder`, and `ShaderObject`, the closures of RHI-9 and RHI-27, and the closure of each `bind_pipeline` |
 | No kernel on the CPU or CUDA reads a resource or a pointer through the null address of an unset parameter | RHI-58, for every parameter that the program declares |
-| Every pointer and length passed to slang-rhi is in bounds | RHI-8, RHI-11, with the uniform offset of a resource derived from the layout of its object, RHI-23, RHI-28, RHI-49, and RHI-53 |
-| Every object that a `Binding` names lives through the call | The borrow of the `Buffer`, `Texture`, or `Sampler` in `set_buffer`, `set_texture`, or `set_sampler`, and the default view that each `Texture` holds |
+| Every pointer and length passed to slang-rhi is in bounds | RHI-8, RHI-11, with the uniform offset of a resource derived from the layout of its object, RHI-28, RHI-49, RHI-53, and RHI-61 |
+| Every object that a `Binding` names lives through the call | The borrow of the `Buffer`, `Texture`, `TextureView`, or `Sampler` in `set_buffer`, `set_texture`, `set_texture_view`, or `set_sampler`, and the default view that each `Texture` holds |
 | Every vertex buffer, index buffer, and pipeline of a draw lives until slang-rhi retains it in `setRenderState` | The references that `RenderPassEncoder` holds (RHI-27) |
-| No pass samples a texture that it draws into | The record of the textures of a pass (RHI-27) |
+| No pass binds a mip level of a layer that it draws into | The record of the textures of a pass (RHI-27, RHI-65) |
+| No bind needs one mip level of one layer in two states | The record of the textures of a bind (RHI-64) |
+| No shader samples a texture through a sampler that its format does not support | The trust in the source of the shader. RHI-69 refuses only a bind in which no pair can be valid |
+| No sampler has an anisotropy above 1 on a device without that feature | The promise of the caller of the unsafe `SamplerDesc::with_max_anisotropy` (RHI-68) |
+| Every view names existing subresources, in a form that the driver accepts | RHI-60, RHI-62, and RHI-65 |
 | No command buffer is submitted after slang-rhi has recycled it | RHI-21 |
 | No fence is destroyed while a submission uses it | RHI-93 |
 | The host maps the buffer of a `Readback` only after the submission that writes it has finished | RHI-97 |
@@ -924,7 +942,7 @@ The crate has unit tests in its modules and one integration-test binary, `tests/
 
 ### 10.2. The Fake for Miri
 
-RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, that no pipeline is bound after an error or a panic of the closure of a bind, the record of RHI-58, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, RHI-49, and RHI-52 to RHI-54, the creation and the wait of RHI-90 and RHI-94, the checks and the release of a fence of RHI-92 and RHI-93, the checks of RHI-95 to RHI-97, the balance of the debug groups of RHI-98, the return of an empty dispatch of compute and of rays after its checks and without a native call, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the twelve interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IDevice`, `IFence`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`. From M26, the unit tests of the surface use a second fake, of `ISurface` and `ITexture`.
+RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, that no pipeline is bound after an error or a panic of the closure of a bind, the record of RHI-58, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, RHI-49, RHI-52 to RHI-54, and RHI-60 to RHI-69, the creation and the wait of RHI-90 and RHI-94, the checks and the release of a fence of RHI-92 and RHI-93, the checks of RHI-95 to RHI-97, the balance of the debug groups of RHI-98, the return of an empty dispatch of compute and of rays after its checks and without a native call, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the twelve interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IDevice`, `IFence`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`. From M26, the unit tests of the surface use a second fake, of `ISurface` and `ITexture`.
 
 TEST-7 of the coding standard asks for a fake of the interfaces, and the fake of `slang-compiler` is the model (SLC-25 of the `slang-compiler` design). The fake covers the interfaces whose counting and borrowing the unsafe code relies on. Its queue records the command buffers of each submission and holds a reference to each until it is freed, as slang-rhi does. Its shader object answers `getObject` from a list of objects keyed by binding range and array index, holds a reference to each, and writes null with `SLANG_OK` for a missing entry, as slang-rhi does. Its render pass records the binds, the render states, and the draws, shares its log with its root objects, and creates a new root object on each `bindPipeline`, as slang-rhi does (Section 3), so a unit test checks that a texture bound on a root object stays in the record of the pass after a rebind and that a draw then refuses it as a target. Its render pipeline exists because a bind holds an owned pipeline.
 
@@ -1013,6 +1031,7 @@ These are not verified:
 
 - Valid use of the other `gpu` tests under the Khronos validation layer, and valid use on D3D12 under its debug layer.
 - A Vulkan device without the feature `depthClamp`, on which every render pipeline of slang-rhi breaks valid use (RKB-9, RHQ-12).
+- A comparison sampler, a cube, and a read-write texture on CUDA, unless a test of Section 11.10.9 covers it there.
 - The contents of a texture without initial data, which are undefined on Vulkan and which the crate documentation states.
 - A hardware D3D12 adapter, ARM64 Windows, and a program on Windows without `dxcompiler.dll` (Section 7.3 of the sys design).
 - A CUDA device on x86_64 Windows. A reading of the source says that it loads `nvcuda.dll` and finds NVRTC, and no Windows machine with an NVIDIA adapter has run the tests (Section 3.2).
@@ -1052,11 +1071,9 @@ On D3D12 on WARP, a ray tracing pipeline with the hit groups of triangles and of
 
 In CI run 51537059915, all twelve tests of `gpu/ray_tracing/stale.rs` ran on WARP. Eleven passed, so the checks of stale recordings and structures (RHI-35 to RHI-37) and an update that names other bottom-level structures behave there as on Vulkan. The test of updates in place of compacted structures failed because of WKB-2, with the 128 triangles that it uses on the other platforms (Section 11.5.2).
 
-## 11. Additions for M10, M14 to M17, and M22
+## 11. Additions for M10, M14 to M17, M20, M22, and M26
 
-Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, Section 11.8 those of M17, and Section 11.12 those of M22.
-
-Section 11.16 holds the additions of M26.
+Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, Section 11.8 those of M17, Section 11.10 those of M20, Section 11.12 those of M22, and Section 11.16 those of M26.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -1108,31 +1125,31 @@ The crate does not guard against these defects (Section 3.1). Its crate document
 
 ### 11.2. The Rendering Phase
 
-The rendering phase covers two-dimensional textures with one mip level, one layer, and one sample, samplers, render pipelines with a vertex and a fragment entry point, render passes with one colour target and an optional depth target, and the reading of a texture. Every call that it makes takes its descriptors by pointer or reference, and none is a placeholder slot of `slang-rhi-sys` (RSYS-10 of the sys design), so the rendering phase needs no change of the generator (Section 6.2 of the sys design).
+The rendering phase covers textures, samplers, render pipelines with a vertex and a fragment entry point, render passes with one colour target and an optional depth target, and the reading of a texture. Section 11.10 extends its textures and samplers to other shapes, mip levels, formats, and settings. Every call that the rendering phase makes takes its descriptors by pointer or reference, and none is a placeholder slot of `slang-rhi-sys` (RSYS-10 of the sys design), so the rendering phase needs no change of the generator (Section 6.2 of the sys design).
 
-The crate writes every field of the raw structs `TextureDesc`, `SamplerDesc`, `RenderPassColorAttachment`, `InputElementDesc`, `VertexStreamDesc`, `SubresourceData`, and `SubresourceLayout` without `..T::default()`, using the C++ default for each field that it does not choose. The first three have no `Default`. Unit tests compare the values that it writes into them with the defaults in the documentation of the generated fields.
+The crate writes every field of the raw structs `TextureDesc`, `TextureViewDesc`, `SamplerDesc`, `RenderPassColorAttachment`, `InputElementDesc`, `VertexStreamDesc`, `SubresourceData`, and `SubresourceLayout` without `..T::default()`, using the C++ default for each field that it does not choose. The first four have no `Default`. Unit tests compare the values that it writes into them with the defaults in the documentation of the generated fields.
 
-RHI-23. `Device::create_texture(&self, desc: &TextureDesc, initial: Option<&[u8]>) -> Result<Texture>` MUST create a two-dimensional texture with one mip level, one layer, and one sample in `DeviceLocal` memory. It MUST fail with the kind `InvalidArgument` before the native call when a width or height is 0 or above the limit of RHI-29, when the usage is empty or holds a bit outside `TextureUsage::all()`, when a depth format has a usage other than `DEPTH_STENCIL`, when a colour format has `DEPTH_STENCIL`, when `initial` is given for a depth format, or when the length of `initial`, computed with checked arithmetic, is not the width times the height times the 4 bytes of a pixel. On a Vulkan device, it MUST also fail with `InvalidArgument` when `getFormatSupport` does not report `DepthStencil` for `D32Float` as the format of a depth target. A `Texture` MUST hold its default view, from `ITexture::getDefaultView`, and offers `size`, `format`, and `usage`.
+RHI-23. `Device::create_texture(&self, desc: &TextureDesc, initial: Option<&[u8]>) -> Result<Texture>` MUST create a texture with one sample in `DeviceLocal` memory, after the checks of RHI-60 for the descriptor and of RHI-61 for `initial`, each of which fails with the kind `InvalidArgument` before the native call. On a Vulkan device, it MUST also fail with `InvalidArgument` when `getFormatSupport` does not report `DepthStencil` for `D32Float` as the format of a depth target. A `Texture` MUST hold its default view, from `ITexture::getDefaultView`, and offers `size`, `format`, and `usage`, and the getters of RHI-60.
 
-The crate asks for the support of a format only there, which corrects the first design, which asked wherever slang-rhi exposes it. Every other format and use of the crate is mandatory on both graphics APIs, and so is a `D32Float` depth target on D3D12. `getFormatSupport` reports that format wrongly on D3D12 (RKB-7) and the copy bits wrongly on Vulkan (RKB-8), so a query there would refuse valid textures.
+The crate asks for the support of a depth target only on Vulkan, because D3D12 guarantees a `D32Float` depth target and `getFormatSupport` reports it wrongly there (RKB-7), so a query would refuse a valid texture. RHI-66 states the query for every other use.
 
-`TextureDesc::new(size: [u32; 2], format: Format, usage: TextureUsage)` is the crate's own descriptor. `Format` is a `#[non_exhaustive]` enumeration of `Rgba8Unorm`, `Rgba8UnormSrgb`, `Bgra8Unorm`, `Bgra8UnormSrgb`, and `D32Float`, the formats that `slango` uses, and `TextureUsage` is a set of flags of `bitflags` with `SHADER_RESOURCE`, `RENDER_TARGET`, `DEPTH_STENCIL`, `COPY_SOURCE`, and `COPY_DESTINATION`, with the values of the header, and from M26 also `SHARED` (Section 11.16.2). A wider set waits for a user that needs it. One `Format` serves colour and depth targets, as in slang-rhi, and its documentation says which formats each target takes.
+`TextureDesc::new(size: [u32; 2], format: Format, usage: TextureUsage)` is the crate's own descriptor of a two-dimensional texture. `Format` is a `#[non_exhaustive]` enumeration of `Rgba8Unorm`, `Rgba8UnormSrgb`, `Bgra8Unorm`, `Bgra8UnormSrgb`, and `D32Float`, and `TextureUsage` is a set of flags of `bitflags` with `SHADER_RESOURCE`, `RENDER_TARGET`, `DEPTH_STENCIL`, `COPY_SOURCE`, and `COPY_DESTINATION`, with the values of the header, and from M26 also `SHARED` (Section 11.16.2). RHI-60 extends both. One `Format` serves colour and depth targets, as in slang-rhi, and its documentation says which formats each target takes.
 
-`createTexture` reads as many bytes from the initial data as the descriptor implies, so a short slice is a read out of bounds in native code, which the length check prevents, as RHI-8 does for buffers. The initial data is one `SubresourceData` whose row pitch is the width times 4 and whose slice pitch is its length, with rows from the top, and slang-rhi copies each row with the smaller of the two row pitches (Section 3). Initial data reaches the texture through `createTexture`, so the placeholder slot `uploadTextureData` is not needed.
+`createTexture` reads as many bytes from the initial data as the descriptor implies, so a short slice is a read out of bounds in native code, which the length check prevents, as RHI-8 does for buffers. The initial data is one `SubresourceData` for each subresource (RHI-61). Its row pitch is the width of the mip level times the size of a pixel, and its slice pitch is the length of one slice, with rows from the top. slang-rhi copies each row with the smaller of the two row pitches (Section 3). Initial data reaches the texture through `createTexture`, and only an upload into an existing texture needs `uploadTextureData`.
 
 On Vulkan, a texture created without initial data holds undefined contents until a render pass clears it or draws into it, and the documentation of `create_texture`, `ColourLoadOp::Load`, and `DepthLoadOp::Load` states this. A `D32Float` texture takes no initial data, so a pass with that texture as its only target clears it.
 
-RHI-24. `Device::create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler>` MUST create a sampler from the crate's own `SamplerDesc`, whose fields are the filter of minification and magnification, the mip filter, and the address mode of each axis, and MUST write the other fields of the raw descriptor as the reduction `Average`, the comparison `Never`, an anisotropy of 1, a bias of 0, a level of detail from 0 to 1000, and a border colour of zero.
+RHI-24. `Device::create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler>` MUST create a sampler from the crate's own `SamplerDesc`, whose fields are the filter of minification and magnification, the mip filter, the address mode of each axis, and the settings of RHI-68. For a setting that a program leaves out, it MUST write the default of RHI-68, which without a comparison is the reduction `Average` and the comparison `Never`. It MUST always write a bias of 0 and a border colour of zero.
 
-`SamplerDesc::new` and its builders `with_min_filter`, `with_mag_filter`, `with_mip_filter`, and `with_address_modes` follow `BufferDesc`. `TextureFilteringMode` has `Point` and `Linear`, and `TextureAddressingMode` has `ClampToEdge`, `Wrap`, and `MirrorRepeat`, the modes that `slango` uses, without `ClampToBorder` and `MirrorOnce`. A sampler descriptor has no value to refuse.
+`SamplerDesc::new` and its builders `with_min_filter`, `with_mag_filter`, `with_mip_filter`, and `with_address_modes` follow `BufferDesc`. `TextureFilteringMode` has `Point` and `Linear`, and `TextureAddressingMode` has `ClampToEdge`, `Wrap`, and `MirrorRepeat`, the modes that `slango` uses, without `ClampToBorder` and `MirrorOnce`. These settings have no value to refuse, unlike those of RHI-68.
 
 The filters of the crate's `SamplerDesc` default to `Point`, and its address modes to `ClampToEdge`, the defaults of wgpu, because the defaults of slang-rhi, `Linear` and `Wrap`, differ from them, and `slango` sets every field anyway (Section 8.3 of `docs/design/slango.md`).
 
-RHI-25. `ShaderObject::set_texture(&mut self, offset: ShaderOffset, texture: &Texture) -> Result<()>` and `ShaderObject::set_sampler(&mut self, offset: ShaderOffset, sampler: &Sampler) -> Result<()>` MUST check, before the call, every condition of RHI-11 that does not concern buffers, that the binding range is a read-only texture range or a sampler range, that the texture has the usage `SHADER_RESOURCE`, and that the texture or sampler belongs to the device of the object. A texture range MUST also be a two-dimensional texture without array layers or several samples, whose elements are floating-point numbers of 16 or 32 bits, and a sampler range MUST NOT be a comparison sampler. They MUST pass a `Binding` of the type `Texture` with the default view, or of the type `Sampler` with the sampler, while the borrowed value keeps its own reference through the call.
+RHI-25. `ShaderObject::set_texture(&mut self, offset: ShaderOffset, texture: &Texture) -> Result<()>` and `ShaderObject::set_sampler(&mut self, offset: ShaderOffset, sampler: &Sampler) -> Result<()>` MUST check, before the call, every condition of RHI-11 that does not concern buffers, that the binding range is a texture range or a sampler range, and that the texture or sampler belongs to the device of the object. RHI-63 states the checks of the shape, the elements, and the usage of a texture, and RHI-68 that of a comparison sampler. They MUST pass a `Binding` of the type `Texture` with the default view, or of the type `Sampler` with the sampler, while the borrowed value keeps its own reference through the call.
 
-A combined texture and sampler, such as `Sampler2D`, and a texture range that a shader writes stay refused, because `slango` rejects both (SLO-24 of `docs/design/slango.md`).
+A combined texture and sampler, such as `Sampler2D`, stays refused, because `slango` rejects it (SLO-24 of `docs/design/slango.md`).
 
-The crate creates only two-dimensional textures with one layer and one sample, of formats that a shader reads as floating-point numbers, and no comparison sampler. A draw that read such a texture through a parameter of another shape broke valid use of Vulkan. The Khronos validation layer reported `VUID-vkCmdDraw-viewType-07752` for a three-dimensional, cube, array, or one-dimensional parameter and `VUID-RuntimeSpirv-samples-08726` for a multisample parameter, and so did a parameter of integer elements, `VUID-vkCmdDraw-format-07753`, and a comparison sampler, `VUID-vkCmdDraw-None-06479`. The crate reads the shape and the result type of the leaf type of the binding range through `spReflectionTypeLayout_getBindingRangeLeafTypeLayout`, and knows a comparison sampler by the type name `SamplerComparisonState`. The checks run in compute passes and render passes alike, and only a render pass records the textures that are set (RHI-27).
+A draw that reads a texture through a parameter of another shape or numeric kind, or a sampler through a parameter of the other kind, breaks valid use of Vulkan. For a two-dimensional texture of floating-point numbers and a sampler without a comparison, the Khronos validation layer reported `VUID-vkCmdDraw-viewType-07752` for a three-dimensional, cube, array, or one-dimensional parameter, `VUID-RuntimeSpirv-samples-08726` for a multisample parameter, `VUID-vkCmdDraw-format-07753` for a parameter of integer elements, and `VUID-vkCmdDraw-None-06479` for a comparison sampler parameter. The crate reads the shape and the result type of the leaf type of the binding range through `spReflectionTypeLayout_getBindingRangeLeafTypeLayout`, and knows a comparison sampler by the type name `SamplerComparisonState`. The checks run in compute passes and render passes alike, and only a render pass records the textures that are set (RHI-27).
 
 RHI-26. `Device::create_render_pipeline(&self, program: &ShaderProgram, desc: &RenderPipelineDesc) -> Result<RenderPipeline>` MUST check, before any native call, that the program belongs to the device and has exactly one vertex and one fragment entry point, that the colour format is a colour format and the depth format, when there is one, is `D32Float`, and that the vertex streams number at most the limit of vertex streams of RHI-29 and at most 16, the size of the arrays of `RenderState`, which the public constant `MAX_VERTEX_STREAMS` holds. Each stream MUST have a stride from 0 to 2048 that is a multiple of 4, a semantic name that is not empty and holds no NUL byte, and a location of its own, and the highest location plus one MUST be at most the limit of vertex input elements of RHI-29. For each varying input of the vertex entry point, it MUST check that a stream sits at its location, even when the shader does not read the input, that the input is a scalar or vector of 32-bit floating-point numbers, unsigned integers, or signed integers, which a vertex format feeds, that the format of the stream has the same numeric kind, and, when the input has a semantic, that the stream has the same semantic name, with ASCII case ignored, and the same semantic index. Each check MUST fail with the kind `InvalidArgument`. It MUST create the input layout and the render pipeline with a list of triangles, counter-clockwise front faces, one colour target, and the depth test `Less` with depth writes when the descriptor has a depth format, and MUST collect the messages of Slang during the creation, as RHI-7 does for a compute pipeline.
 
@@ -1163,13 +1180,13 @@ These checks replace the former assumption RHA-6, which expected a matched layou
 
 `Alpha` sets the colour blend to the source alpha and its inverse with the operation `Add`, and the alpha blend to one and the inverse source alpha, which is wgpu's `BlendState::ALPHA_BLENDING`. With the pipeline compilation mode `Serial`, slang-rhi generates the code of the program at this call (RHI-5), so a failure of that compile has the kind `Compile` with the collected messages, as for a compute pipeline.
 
-RHI-27. `CommandEncoder::render_pass<R, E: From<Error>>(&mut self, desc: &RenderPassDesc<'_>, f: impl FnOnce(&mut RenderPassEncoder<'_>) -> std::result::Result<R, E>) -> std::result::Result<R, E>` MUST begin the pass, run `f`, and end the pass on every path, including a panic of `f`, as RHI-9 requires of a compute pass. Before the pass begins, it MUST check that every texture of the descriptor belongs to the encoder's device, that a colour target has a colour format and `RENDER_TARGET`, that a depth target has `D32Float`, `DEPTH_STENCIL`, and, beside a colour target, the size of the colour target, and that a clear depth is from 0 to 1. Before each draw, `RenderPassEncoder` MUST check that a pipeline is bound whose colour format and depth format equal those of the pass, that a buffer with `VERTEX_BUFFER` of the device is set for each vertex stream of the pipeline and holds the count of vertices or instances at its stride, that a buffer with `INDEX_BUFFER` of the device that holds the count of indices is set for a draw with indices, and that no texture set on an object of the pass with `set_texture` is a target of the pass. Each check MUST fail with the kind `InvalidArgument`. The pass MUST keep one record of the textures that `set_texture` set during the pass, which every `ShaderObject` of the pass writes to, including the objects that `object` returns, so that the last check sees a texture set on a constant buffer or a parameter block as well.
+RHI-27. `CommandEncoder::render_pass<R, E: From<Error>>(&mut self, desc: &RenderPassDesc<'_>, f: impl FnOnce(&mut RenderPassEncoder<'_>) -> std::result::Result<R, E>) -> std::result::Result<R, E>` MUST begin the pass, run `f`, and end the pass on every path, including a panic of `f`, as RHI-9 requires of a compute pass. Before the pass begins, it MUST check that every texture of the descriptor belongs to the encoder's device, that a colour target has a colour format and `RENDER_TARGET`, that a depth target has `D32Float`, `DEPTH_STENCIL`, and, beside a colour target, the size of the colour target, and that a clear depth is from 0 to 1. Before each draw, `RenderPassEncoder` MUST check that a pipeline is bound whose colour format and depth format equal those of the pass, that a buffer with `VERTEX_BUFFER` of the device is set for each vertex stream of the pipeline and holds the count of vertices or instances at its stride, that a buffer with `INDEX_BUFFER` of the device that holds the count of indices is set for a draw with indices, and that no texture or view set on an object of the pass holds the mip level and layer of a target of the pass (RHI-65). Each check MUST fail with the kind `InvalidArgument`. The pass MUST keep one record of the textures and views that `set_texture` and `set_texture_view` set during the pass, which every `ShaderObject` of the pass writes to, including the objects that `object` returns, so that the last check sees a texture set on a constant buffer or a parameter block as well.
 
-The crate's `RenderPassDesc` holds an optional colour target with a load of its contents or a clear to a colour, and an optional depth target with a load or a clear to a depth, and at least one of the two. `RenderPassDesc::colour(texture, load)` and `RenderPassDesc::depth(texture, load)` create it with one target, and `with_colour_target` and `with_depth_target` add the other. It has no `new` and no `Default`, so a description without a target cannot be written.
+The crate's `RenderPassDesc` holds an optional colour target with a load of its contents or a clear to a colour, and an optional depth target with a load or a clear to a depth, and at least one of the two. `RenderPassDesc::colour(texture, load)` and `RenderPassDesc::depth(texture, load)` create it with one target, and `with_colour_target` and `with_depth_target` add the other. RHI-65 adds the forms that take a view as the colour target. It has no `new` and no `Default`, so a description without a target cannot be written.
 
 A pass with a depth target alone and no draw is how `slango` clears a new depth texture (SLO-45 of `docs/design/slango.md`), and a draw in such a pass fails the check of the colour format of its pipeline. `RenderPassEncoder` offers `bind_pipeline(&pipeline, |root| ...)`, which lends the root object of the pipeline to a closure as `ComputePassEncoder::bind_pipeline` does (Section 6.7) and follows RHI-58, `set_vertex_buffers`, `set_index_buffer`, `draw(vertex_count, instance_count)`, and `draw_indexed(index_count, instance_count)`. Each draw sets the render state first: one viewport and one scissor rectangle over the whole colour target with the depth range 0 to 1, the vertex buffers, and the index buffer with 32-bit indices.
 
-A texture that a pass both samples and draws into breaks valid use of Vulkan and D3D12, and slang-rhi does not check it, so the crate does. The crate does not read the values of an index buffer, so an index past the end of a vertex buffer reaches the driver, which bounds the fetch: slang-rhi enables `robustBufferAccess` on every Vulkan device (Section 3).
+A mip level of a layer that a pass both samples and draws into breaks valid use of Vulkan and D3D12, and slang-rhi does not check it, so the crate does. The crate does not read the values of an index buffer, so an index past the end of a vertex buffer reaches the driver, which bounds the fetch: slang-rhi enables `robustBufferAccess` on every Vulkan device (Section 3).
 
 The pass as built adds these details:
 
@@ -1177,24 +1194,25 @@ The pass as built adds these details:
 - A buffer of a stream holds `count` elements when (`count` - 1) times the stride plus the size of the format fits its size, with checked arithmetic. The count is the vertex count for a stream that steps per vertex in a draw without indices, and the instance count for a stream that steps per instance. In a draw with indices, a stream that steps per vertex needs only a buffer, because the indices decide which vertices it reads.
 - An index buffer holds the count of indices times 4 bytes.
 - `set_vertex_buffers` takes at most `MAX_VERTEX_STREAMS` buffers, each of the device with `VERTEX_BUFFER`, and a failure leaves the buffers of the pass unchanged. A clear depth that is not a number is refused, and so is a target wider or taller than 65535 texels, which keeps the viewport exact as an `f32`.
-- The record of sampled textures is checked at each draw, so `set_texture` with a target succeeds and the draw that follows fails.
+- The record of the textures of a pass is checked at each draw, so `set_texture` with a target succeeds and the draw that follows fails.
 - `bind_pipeline` reports `Operation::BindRenderPipeline`.
 - The pass holds its own reference to each vertex buffer, the index buffer, and the bound pipeline, because a caller can drop a `Buffer` between `set_vertex_buffers` and the draw, while slang-rhi retains them only in `setRenderState` (Section 3).
 - On Vulkan, a primitive outside the depth range 0 to 1 is drawn with its depth clamped, and on D3D12 it is clipped (RKB-9). The documentation of `RenderPassEncoder` and `RenderPipelineDesc` states this difference, and the crate does not guard against it.
 
-RHI-28. `Device::read_texture(&self, texture: &Texture, out: &mut [u8]) -> Result<()>` MUST check, before the native call, that the texture belongs to the device, has a colour format and `COPY_SOURCE`, and that the length of `out` is the width times the height times the size of a pixel. It MUST read the layout of the texture with `ITexture::getSubresourceLayout` with the row alignment `kDefaultAlignment` of the bindings, and the texture with `IDevice::readTexture` into a buffer of the crate of the `sizeInBytes` of that layout, because `readTexture` copies `sizeInBytes` bytes into it (`src/device.cpp:942`), and copy each row into `out` without the padding of the row pitch.
+RHI-28. `Device::read_texture(&self, texture: &Texture, out: &mut [u8]) -> Result<()>` MUST check, before the native call, that the texture belongs to the device, has a colour format and `COPY_SOURCE`, and that the length of `out` is that of mip level 0 of one layer (RHI-61). It MUST read the layout of the texture with `ITexture::getSubresourceLayout` with the row alignment `kDefaultAlignment` of the bindings, and the texture with `IDevice::readTexture` into a buffer of the crate of the `sizeInBytes` of that layout, because `readTexture` copies `sizeInBytes` bytes into it (`src/device.cpp:942`), and copy each row into `out` without the padding of the row pitch.
 
 `readTexture` takes pointers only, so it needs no placeholder slot. The row pitch of slang-rhi is aligned to the platform, 256 bytes on D3D12 (Section 3), so the crate removes the padding, and `out` holds the rows from the top, as `slango` returns them (Section 8.1 of `docs/design/slango.md`). When the layout that `getSubresourceLayout` reports does not describe the texture or does not fit the bytes read, `read_texture` fails with the kind `Failed`.
 
 ### 11.3. Not Wrapped in M10
 
-These parts of slang-rhi stay unwrapped:
+M10 left these parts of slang-rhi unwrapped. Later milestones wrap those that the items name:
 
 - Surfaces, which no window of M10 needs (Section 4.6 of `docs/design/slango.md`). Section 11.16.4 adds them.
 - Mapped buffers other than the private one of a `Readback`, other queues, the persistent caches, and the parts of fences and timestamp queries that Section 11.12 leaves out.
-- Copy and clear commands, and every other method of a placeholder slot (RSYS-10 of the sys design). M22 adds the indirect dispatch and the two indirect draws (RHI-95).
-- Buffers with a format and the typed buffer ranges that need them, textures of other shapes, arrays, mip levels, and samples, textures of integer elements, and combined textures and samplers.
-- Comparison samplers, the address modes `ClampToBorder` and `MirrorOnce`, store operations other than `Store`, and the support of formats other than `D32Float` on Vulkan.
+- Copy and clear commands, and every other method of a placeholder slot (RSYS-10 of the sys design). M22 adds the indirect dispatch and the two indirect draws (RHI-95). M16 and M20 add an upload into a buffer and into a texture (RHI-49, RHI-61).
+- Buffers with a format and the typed buffer ranges that need them, and combined textures and samplers.
+- The address modes `ClampToBorder` and `MirrorOnce`, and store operations other than `Store`.
+- Textures of other shapes, with mip levels, or of integer formats, comparison samplers, and the query of format support. M20 adds them (Section 11.10).
 - Lookup of nested fields and of array elements by name, specialization arguments of shader objects, and shader objects that the program does not create.
 - Native handles and interoperation with other APIs, which Section 11.16 adds in part. M14 adds acceleration structures, ray tracing pipelines, shader tables, and the ray tracing pass (Section 11.5).
 
@@ -1431,7 +1449,7 @@ A CUDA device also needs the NVIDIA driver, and the CUDA toolkit with NVRTC and 
 
 #### 11.6.3. Limits That a Device Does Not Report
 
-RHI-45. The crate MUST read a limit of 0 that slang-rhi gives, or a component of 0 in a limit of three axes, as a limit that the device does not report, and every check of a limit, in RHI-7, RHI-23, RHI-26, RHI-27, RHI-40, and the dispatch of Section 6.7, MUST skip the comparison with that limit or that component. Each accessor of RHI-29 MUST return `None` for such a limit, and the accessor of a limit of three axes MUST return `None` unless the device reports every axis. The bound of 2^26 rays of RHI-40 stays, because it is no limit of `DeviceInfo`.
+RHI-45. The crate MUST read a limit of 0 that slang-rhi gives, or a component of 0 in a limit of three axes, as a limit that the device does not report, and every check of a limit, in RHI-7, RHI-26, RHI-27, RHI-40, RHI-60, and the dispatch of Section 6.7, MUST skip the comparison with that limit or that component. Each accessor of RHI-29 and RHI-67 MUST return `None` for such a limit, and the accessor of a limit of three axes MUST return `None` unless the device reports every axis. The bound of 2^26 rays of RHI-40 stays, because it is no limit of `DeviceInfo`.
 
 The CPU backend reports every limit as 0 except the largest counts of thread groups of a dispatch (RKB-17), and no device can run a thread group of no threads, so a limit of 0 carries no information. The checks keep their effect on every device that reports its limits, which Vulkan, D3D12, and CUDA do (Section 3.2). The CPU backend runs a dispatch on the host, one thread group after another (Section 3.2), where a large count of groups costs time and is not an invalid use of a graphics API. Reading 0 as not reported is therefore how the crate reads the information that slang-rhi gives, not a guard against RKB-17, which stays recorded in Section 3.1.
 
@@ -1444,7 +1462,7 @@ RHI-46. Before any native call, the crate MUST fail with the kind `Unsupported` 
 | Device type | Calls |
 | --- | --- |
 | `Cuda` | `create_render_pipeline` and `CommandEncoder::render_pass` |
-| `Cpu` | `create_texture`, `create_sampler`, `create_render_pipeline`, and `CommandEncoder::render_pass`, and every call of RHI-31 |
+| `Cpu` | `create_texture`, `create_texture_with_data`, `format_support`, `create_sampler`, `create_render_pipeline`, and `CommandEncoder::render_pass`, and every call of RHI-31 |
 
 On a CPU device, `DeviceInfo` MUST report the three features of RHI-31 as false. In a build without the feature `optix`, `DeviceInfo` of a CUDA device MUST report them as false as well.
 
@@ -1706,6 +1724,238 @@ These tests need no cooperative vectors and never skip for lack of them:
 - On the same devices, the refusal by `set_buffer_address` of a `uint2`, a structure with another field beside its pointer, an array of structures, an array of one pointer, and a buffer parameter, of a misaligned offset, and of an offset that leaves no room for one value, also for a `float3*` and a `void*`. The tests also set a structure whose only field is a pointer, by its own name and by the path of the field.
 - The refusal of an address on D3D12, after which the pass stays usable.
 - A module marked `[ExperimentalModule]` that loads only in a session of RHI-56.
+
+### 11.10. Textures for M20
+
+A renderer writes high dynamic range images from a compute kernel and samples textures of several shapes with mip levels. This section adds the shapes, formats, views, read-write parameters, and sampler settings for that. All of it is additive to version 1.0.0. This document has no Section 11.9.
+
+#### 11.10.1. Facts of the Recorded slang-rhi
+
+This section is non-normative. Its facts were read in the source and not run, and its line numbers are those of the recorded slang-rhi, or of the recorded Slang where it says so.
+
+Creation:
+
+- `TextureDesc` holds a type, a size, `arrayLength`, and `mipCount`, whose default is 1. `getLayerCount` multiplies `arrayLength` by 6 for a cube (`include/slang-rhi.h:1066-1122`). `kAllMips` as the count becomes a full chain (`src/resource-desc-utils.cpp:33-78`).
+- The Vulkan backend creates a 3D image, and a cube image with the flag for cube views, and passes the mip count and the layer count to the driver unchecked (`src/vulkan/vk-texture.cpp:17-67`).
+- The initial data is an array of `SubresourceData`, one for each mip level of each layer, at the index of the mip level plus the layer times the mip count (`include/slang-rhi.h:947-990`). A null array leaves the contents undefined on Vulkan (Section 11.2).
+- `uploadTextureData` takes its range, offset, and extent by value (`include/slang-rhi.h:2891-2898`). It copies the rows into staging memory during the call (`src/command-buffer.cpp:577-682`) and requires the state `CopyDestination` (`src/vulkan/vk-command.cpp:517-574`).
+
+Views and states:
+
+- `resolveSubresourceRange` clamps a range that runs past the texture without an error (`src/rhi-shared.cpp:199-207`). A view holds a reference to its texture (`src/rhi-shared.cpp:300-329`).
+- The Vulkan backend takes the type of a view from the type of the texture (`src/vulkan/vk-texture.cpp:190-216`), so a view of one layer of a 2D array is still an array. A view that the driver refuses fails an assertion, which aborts the process (`:231-232`).
+- A binding moves the subresources of its view to the state that the parameter needs, one binding after another (`src/vulkan/vk-command.cpp:1742-1758`). `setTextureState` also moves every later layer of the mip levels of the view (`src/state-tracking.h:60-128`, RKB-110).
+- The D3D12 backend gives a view for a read-write parameter only the first mip level of its range (`src/d3d12/d3d12-texture.cpp:165-230`). The CUDA backend does the same and ignores the layers of the range (`src/cuda/cuda-texture.cpp:242-260`, RKB-113).
+- The CUDA backend creates its textures without the flag `CUDA_ARRAY3D_SURFACE_LDST` (`src/cuda/cuda-texture.cpp:303-449`). It sets that flag only for a texture from a shared handle (`:561`).
+
+Formats and limits:
+
+- `getFormatSupport` on Vulkan reads the features of optimal tiling and asks for an image of two dimensions only (`src/vulkan/vk-device.cpp:1935-2026`). It adds the features of texel buffers to `ShaderLoad`, `ShaderUavLoad`, and `ShaderUavStore` (`:2004-2014`), so these three can be set for a format that supports them only in a buffer.
+- The CUDA backend has no array format for `Bgra8Unorm`, `Bgra8UnormSrgb`, and `R11G11B10Float` (`src/cuda/cuda-texture.cpp:43-44`, `:91`). It reports no `RenderTarget`, `Blendable`, or `DepthStencil` for any format (`src/cuda/cuda-device.cpp:363-379`).
+- `DeviceLimits` holds `maxTextureDimension3D`, `maxTextureDimensionCube`, and `maxTextureLayers` (`include/slang-rhi.h:3461-3475`). They come from the driver on Vulkan (`src/vulkan/vk-device.cpp:1821-1825`) and are constants on D3D12 (`src/d3d12/d3d12-device.cpp:798-802`).
+- Slang writes the image format of a read-write parameter from its `[format(...)]` attribute. Without the attribute, it derives a format of 8 bits for each component when the element type has the modifier `unorm` or `snorm`, and writes `Unknown` otherwise (`source/slang/emission/slang-emit-spirv.cpp:3345-3398` of Slang). `Unknown` makes the shader need the capabilities `StorageImageReadWithoutFormat` and `StorageImageWriteWithoutFormat` (`:3444-3451`).
+
+Samplers:
+
+- The Vulkan backend turns the anisotropy on when it is above 1 and passes it to the driver unchecked, and takes the range of the level of detail and the comparison from the descriptor (`src/vulkan/vk-sampler.cpp:60-143`). It never reads `mipLODBias` (RKB-111).
+- slang-rhi reports neither the Vulkan feature `samplerAnisotropy` nor its limit.
+
+#### 11.10.2. Creation and Data
+
+RHI-60. `TextureDesc` MUST describe a texture by its `TextureDimension`, extent, count of layers, count of mip levels, `Format`, and `TextureUsage`. `create_texture` and `create_texture_with_data` MUST check these conditions before the native call and MUST fail with the kind `InvalidArgument` when one does not hold, because slang-rhi passes the values to the driver unchecked:
+
+- Each extent is from 1 to the limit of its shape (RHI-29, RHI-67), and the count of layers is from 1 to the limit of layers.
+- The count of mip levels is from 1 to that of a full chain, which is 1 plus the base-2 logarithm, rounded down, of the largest extent.
+- The usage is not empty and holds no unknown bit.
+- A depth format has the shape `D2`, one mip level, and the usage `DEPTH_STENCIL`, and beside it at most `SHADER_RESOURCE`.
+- A colour format has no `DEPTH_STENCIL`.
+- A texture with `RENDER_TARGET` has a format of floating-point or normalized numbers and the shape `D2` or `D2Array`, which are the shapes that a pass can draw into (RHI-65).
+
+The crate MUST pass the count of mip levels to slang-rhi explicitly and never as `kAllMips`, so that the texture has the count that its getter returns.
+
+These constructors create a descriptor with one mip level, and two methods change the count:
+
+| Constructor or method | Texture |
+| --- | --- |
+| `new([width, height], format, usage)` | A 2D texture |
+| `new_2d_array([width, height], layers, format, usage)` | A 2D array |
+| `new_3d([width, height, depth], format, usage)` | A 3D texture |
+| `new_cube(edge, format, usage)` | A cube of 6 layers |
+| `new_cube_array(edge, cubes, format, usage)` | An array of cubes with 6 layers each |
+| `with_mip_count(n)` | The same texture with `n` mip levels |
+| `with_full_mip_chain()` | The same texture with every mip level down to one texel |
+
+`TextureDimension` is a `#[non_exhaustive]` enumeration of `D2`, `D2Array`, `D3`, `Cube`, and `CubeArray`. It mirrors the C++ `TextureType` and not the C++ `TextureDimension`, which does not tell an array from a single texture. `TextureDesc` stays `Copy`, `Eq`, and `Hash`.
+
+A depth texture has one shape and one mip level because no call of the crate could fill another one. A colour target of integers would need clear values and blending of its own, which no user needs.
+
+`Texture` MUST offer `dimension`, `extent`, which returns `[u32; 3]`, `layer_count`, which counts 6 for each cube, `mip_count`, and `mip_extent(mip) -> Option<[u32; 3]>`, so that a program can compute the length of its data. `size` keeps returning the width and the height. Each extent of a mip level is the extent of the texture shifted right by the level, and at least 1. An extent has the depth 1 unless the texture is `D3`.
+
+`TextureUsage` gains `UNORDERED_ACCESS`, whose value is `1 << 1`. `Format` gains these variants:
+
+| Numeric kind | Formats |
+| --- | --- |
+| Normalized | `R8Unorm`, `Rg8Unorm` |
+| Floating point | `R16Float`, `Rg16Float`, `Rgba16Float`, `R32Float`, `Rg32Float`, `Rgba32Float`, `R11G11B10Float` |
+| Unsigned integer | `R8Uint`, `Rgba8Uint`, `R16Uint`, `R32Uint`, `Rg32Uint`, `Rgba32Uint` |
+| Signed integer | `R32Sint`, `Rgba32Sint` |
+
+The block-compressed formats are the last step of the milestone, and the milestone MAY end without them. They are `Bc1`, `Bc3`, and `Bc7`, each `Unorm` and `UnormSrgb`, `Bc4Unorm`, `Bc5Unorm`, and `Bc6hUfloat`. A texture of one takes `SHADER_RESOURCE` and the copy usages only, and the size of its data counts blocks of 4 by 4 texels, rounded up.
+
+RHI-61. The bytes of one mip level of one layer MUST be tightly packed, with the rows from the top and, for a 3D texture, the slices from the first. Each of these calls MUST fail with the kind `InvalidArgument` before the native call when a length, computed with checked arithmetic, is wrong, because native code would otherwise read or write out of bounds:
+
+- `Device::create_texture(desc, Some(bytes))` takes the data of a texture with one mip level and one layer, which for a 3D texture is all of its slices.
+- `Device::create_texture_with_data(&self, desc: &TextureDesc, data: &[&[u8]]) -> Result<Texture>` takes one slice for each subresource, at the index of the mip level plus the layer times the mip count.
+- `Device::read_texture_level(&self, texture: &Texture, mip: u32, layer: u32, out: &mut [u8]) -> Result<()>` reads one mip level of one layer and otherwise follows RHI-28. `read_texture` reads mip level 0 of layer 0.
+- `CommandEncoder::upload_texture(&mut self, texture: &Texture, mip: u32, layer: u32, data: &[u8]) -> Result<()>` records a copy into one mip level of one layer through the wrapper function of `uploadTextureData` (RSYS-35 of the sys design). It MUST also check that the texture belongs to the device and has a colour format and `COPY_DESTINATION`.
+
+The mip level and the layer MUST exist, or the call fails with the same kind. A depth format takes no data and gives none.
+
+slang-rhi copies the data during the call, so the borrow of `data` ends with it. On Vulkan, slang-rhi records no barrier between two consecutive uploads into the same mip level and layer, for the reason that RKB-20 gives for a buffer, so the result of the two is undefined. The crate does not guard against it, and its documentation states the limit.
+
+#### 11.10.3. Views and Binding
+
+RHI-62. `Texture::view(&self, desc: &TextureViewDesc) -> Result<TextureView>` MUST check that the ranges of mip levels and layers are not empty and lie inside the texture, that a view of a `Cube` holds its 6 layers, that a view of a `CubeArray` starts at a multiple of 6 and holds a multiple of 6 layers, and that a view of a 3D texture names the layer 0 only. It MUST fail with the kind `InvalidArgument` otherwise. slang-rhi would clamp a range past the end, and the view would then hold other subresources than the program asked for. slang-rhi documents that the first layer and the count of layers of a range of a cube should be multiples of 6 (`include/slang-rhi.h:923-929`), so a view of one face breaks the contract of its interface. The conditions on the layers of a cube follow that contract and are not a guard against RKB-112.
+
+`TextureViewDesc::new()` covers the whole texture, and `with_mips(Range<u32>)` and `with_layers(Range<u32>)` narrow it. A view keeps the shape and the format of its texture. One layer of a 2D array is therefore still an array and does not bind to a `Texture2D`. `TextureView` is `Clone`, holds its `Texture`, and is neither `Send` nor `Sync` (RHI-13).
+
+RHI-63. `ShaderObject::set_texture` MUST bind the default view of a texture, and `ShaderObject::set_texture_view(&mut self, offset: ShaderOffset, view: &TextureView) -> Result<()>` the given view, to a read-only or a read-write texture parameter. Both MUST make the checks of RHI-25 and MUST also check these conditions:
+
+- The shape of the parameter is that of the texture, as the table of this section states.
+- The elements of the parameter have 16 or 32 bits, and their numeric kind, which is floating point, unsigned integer, or signed integer, is that of the format. A normalized format and a depth format read as floating point.
+- A texture for a read-only parameter has `SHADER_RESOURCE`, and one for a read-write parameter has `UNORDERED_ACCESS`.
+- A view for a read-write parameter holds exactly one mip level.
+- A `[format(...)]` attribute of a read-write parameter names the format of the texture.
+
+A check that fails MUST give the kind `InvalidArgument`, because a view that does not match its parameter breaks valid use of the graphics API (Section 11.2).
+
+| `TextureDimension` | Read-only parameter | Read-write parameter |
+| --- | --- | --- |
+| `D2` | `Texture2D` | `RWTexture2D` |
+| `D2Array` | `Texture2DArray` | `RWTexture2DArray` |
+| `D3` | `Texture3D` | `RWTexture3D` |
+| `Cube` | `TextureCube` | None |
+| `CubeArray` | `TextureCubeArray` | None |
+
+Slang has no read-write cube texture, so a cube never binds to a read-write parameter.
+
+D3D12 and CUDA use only the first mip level of a view for a read-write parameter, so the crate refuses a view with several on every device type. Whether Vulkan has such a rule is not confirmed (RHA-32).
+
+A parameter without `[format(...)]` takes a texture of any format of its numeric kind (RHA-31). The reflection of Slang reports only the attribute, so the crate does not see the format that Slang derives for elements with `unorm` or `snorm`. The documentation of both setters MUST tell a program to write `[format(...)]` on such a parameter, because a texture of another format is then not valid use of Vulkan. A safe call can break this condition, so the documentation alone is not enough, and RHQ-38 asks for the check. The same documentation states that a shader without the attribute needs a Vulkan device that reads and writes images without a format, which the crate does not check (Section 9.1).
+
+#### 11.10.4. Conflicts of Access
+
+RHI-64. After the closure of a bind has set its parameters, `bind_pipeline` of each of the three passes MUST fail with the kind `InvalidArgument` when a read-only and a read-write parameter hold a common subresource, which is one mip level of one layer of a texture, because the subresource would have to be in two states. The message MUST name the mip level and the layer.
+
+One bind may read some mip levels or layers of a texture and write others, which is valid use of the graphics API. A kernel computes one mip level from the level before it in this way. Two read-write parameters may hold the same subresource, because both need the same state.
+
+For disjoint layers of one mip level, slang-rhi can leave a layer in the wrong state, because the state that it sets for one view also reaches every later layer (RKB-110). The crate does not guard against this defect, as Hard Rule 14 of `AGENTS.md` requires, and the crate documentation states the limit (Section 12).
+
+The check covers one bind and not a whole pass, because slang-rhi sets the states before each dispatch, draw, or trace. It counts every texture that the bind set, used or not, because slang-rhi sets the state of each. A later setter for the same parameter replaces the earlier one in the record.
+
+#### 11.10.5. Render Targets
+
+RHI-65. A whole texture as a target of `RenderPassDesc` MUST be a `D2` texture with one mip level. `RenderPassDesc::colour_view(view: &TextureView, load)` and `with_colour_target_view(view, load)` MUST take a view of one mip level and one layer of a `D2` or `D2Array` texture as the colour target. `render_pass` MUST check this with the checks of RHI-27 and fail with the kind `InvalidArgument` otherwise, because a view of several mip levels is not a valid target.
+
+The size of the pass is the extent of the mip level, so a depth target beside it has that size, and the viewport covers it.
+
+The check of RHI-27 that no parameter of the pass is a target MUST compare mip levels and layers and not whole textures. A draw can then sample mip level 0 of a texture into its mip level 1, or one layer into another layer of the same mip level, which is valid use of the graphics API. The second case can meet the defect RKB-110, which the crate does not guard against (Section 11.10.4).
+
+A cube texture is never a target. A pass draws into one layer, and a view of one face breaks the contract of slang-rhi on every device type, as RHI-62 states. RHI-60 therefore refuses `RENDER_TARGET` when a program creates a cube, as it does for a 3D texture. RHQ-37 asks for a way to draw into a face.
+
+#### 11.10.6. Format Support and Limits
+
+RHI-66. `Device::format_support(&self, format: Format) -> Result<FormatSupport>` MUST return the uses of the format as a set of flags of `bitflags`, taken from `getFormatSupport` as this table states:
+
+| Flag | Bits of slang-rhi, all of which must be set | Needed by |
+| --- | --- | --- |
+| `SAMPLED` | `Texture`, `ShaderLoad` | `SHADER_RESOURCE` |
+| `LINEAR_FILTER` | `ShaderSample` | A sampler with a linear filter (RHI-69) |
+| `RENDER_TARGET` | `RenderTarget` | `RENDER_TARGET` |
+| `BLEND` | `Blendable` | `Blend::Alpha` |
+| `DEPTH_STENCIL` | `DepthStencil` | `DEPTH_STENCIL` |
+| `STORAGE` | `Texture`, `ShaderUavLoad`, `ShaderUavStore` | `UNORDERED_ACCESS` |
+
+`create_texture` and `create_texture_with_data` MUST fail with the kind `Unsupported`, and a message that names the format and the use, when the device lacks the flag of a usage. `create_render_pipeline` MUST do the same for its colour format and its blend. Without the check, the driver would get a format that it does not support.
+
+Four cases differ from this rule:
+
+- The check of `DEPTH_STENCIL` is that of RHI-23, with its kind `InvalidArgument`. On D3D12, `format_support` does not report the flag for `D32Float`, although D3D12 supports it (RKB-7).
+- For a depth format, `format_support` MUST leave out `RENDER_TARGET`, `BLEND`, and `STORAGE`. The D3D12 backend asks about the format through which a shader reads the depth (`src/d3d12/d3d12-device.cpp:1147`), so the answer would otherwise name uses that a depth texture does not have.
+- On a CUDA device, the crate does not ask for `RENDER_TARGET`. No format has the flag there, no call can use such a texture as a target (RHI-46), and a program can then create one texture description on every device type.
+- On a CPU device, `format_support` fails with `Unsupported`, as every call of a texture does (RHI-46).
+
+The crate offers no flag for copies, because those bits are wrong on Vulkan (RKB-8). On Vulkan, `SAMPLED` and `STORAGE` can be set for a format that supports the use only in a texel buffer, and the support is that of a 2D image (Section 11.10.1). The documentation of `format_support` states both limits.
+
+RHI-67. `DeviceInfo` MUST offer `max_texture_dimension_3d`, `max_texture_dimension_cube`, and `max_texture_layers`, each as an `Option<u32>` that follows RHI-29 and RHI-45, because the checks of RHI-60 use them. The layers of a cube array count 6 for each cube.
+
+#### 11.10.7. Samplers
+
+RHI-68. `SamplerDesc` MUST offer these methods, and `create_sampler` MUST fail with the kind `InvalidArgument` for a value outside the stated bounds, because slang-rhi passes the values to the driver unchecked:
+
+| Method | Bounds | Default |
+| --- | --- | --- |
+| `unsafe with_max_anisotropy(u32)` | 1 to 16 | 1 |
+| `with_level_range(min: f32, max: f32)` | Both finite, and 0 <= `min` <= `max` | 0 to 1000 |
+| `with_comparison(ComparisonFunc)` | None | No comparison |
+
+`with_max_anisotropy` MUST be an `unsafe fn`. An anisotropy above 1 is valid use of Vulkan only on a device with the feature `samplerAnisotropy` and up to its limit, and slang-rhi reports neither (Section 11.10.1), so the crate cannot check them. Its `# Safety` section MUST require that every device on which the program creates a sampler from the description supports the value. The bounds of the table still give an error from `create_sampler`. RHQ-36 asks for a safe way.
+
+A sampler with a comparison MUST use the reduction `Comparison` of slang-rhi. `set_sampler` MUST accept it only for a `SamplerComparisonState`, and any other sampler only for a `SamplerState`, and MUST fail with the kind `InvalidArgument` otherwise, because the wrong pair breaks valid use of Vulkan (Section 11.2).
+
+`ComparisonFunc` mirrors the enumeration of slang-rhi. `SamplerDesc` stays `Copy`, `Eq`, and `Hash`, so it stores the bits of its two `f32` values in private fields.
+
+The crate offers no bias of the level of detail, because slang-rhi ignores it on Vulkan (RKB-111). A shader can add a bias with `SampleBias`.
+
+RHI-69. After the closure of a bind has set its parameters, `bind_pipeline` of each of the three passes MUST fail with the kind `InvalidArgument` when one of its samplers has no texture in the bind that it can validly sample:
+
+- The bind holds a sampler with a linear filter for minification, magnification, or the mip levels, or with an anisotropy above 1. It also holds at least one texture for a read-only parameter, and the format of none of them has `LINEAR_FILTER` on the device (RHI-66).
+- The bind holds a comparison sampler and at least one texture for a read-only parameter, and none of them has a depth format.
+
+The message MUST name the setting of the sampler that no texture supports. The check counts the textures and samplers that the bind set, used or not, as RHI-64 does.
+
+The shader decides which sampler meets which texture, and reflection does not report the pairs. Shader source is trusted input (Hard Rule 14 of `AGENTS.md`), as it is for a pointer in Section 11.8.3, so the crate refuses only a bind in which no pair can be valid. It accepts these binds:
+
+- A mixed bind, such as a shadow map with a comparison sampler beside colour textures, or a linear sampler beside an `R32Uint` texture that the shader only loads and a texture that it filters.
+- A bind of samplers without a read-only texture.
+
+In an accepted bind, the shader MUST sample a texture through a linear sampler only when its format has `LINEAR_FILTER`, and through a comparison sampler only when its format is a depth format. Another pair is not valid use of the graphics API, and the crate does not detect it. The documentation of `set_sampler` and of the settings of `SamplerDesc` states this duty of the shader.
+
+Slang does not refuse every wrong pair. It refuses to sample a texture of integers on D3D12, while its code for SPIR-V accepts every element type (read, `Sample` and `SampleCmp` in `source/slang/hlsl.meta.slang:3002-3122` and `:3460-3491` of Slang).
+
+#### 11.10.8. Errors and Left-Out Parts
+
+`Operation` gains `CreateTextureView`, `GetFormatSupport`, and `UploadTexture`. `create_texture_with_data`, `read_texture_level`, and `set_texture_view` report `CreateTexture`, `ReadTexture`, and `SetTexture`.
+
+These parts stay out of the crate:
+
+- Copies between textures and buffers, and clears of a texture, other than `upload_texture`. Initial data and render passes serve the same needs.
+- One-dimensional textures and textures with several samples.
+- Views with another format or shape than their texture.
+- Read-write textures of a cube, and render targets of a cube, a 3D texture, or integers.
+- Rasterizer-ordered textures, and combined textures and samplers.
+- The generation of mip levels, for which slang-rhi has no helper.
+
+#### 11.10.9. Tests of M20
+
+The unit tests cover the checks of RHI-60 to RHI-69 as pure functions over numbers and flags, and run under Miri as those of RHI-11 do (RHI-16). They include the extents and lengths of each mip level, the overlap of ranges, the record of a bind, and the mapping of the format support bits. The wrapper function of `uploadTextureData` is native code, which Miri cannot run, so only the checks of `upload_texture` run there.
+
+A unit test against the fake MUST check that a bind which reads one layer of a texture and writes another layer of the same mip level passes the check of RHI-64. The same holds for a draw that samples one layer into another (RHI-65). No `gpu` test covers these two cases, because they meet RKB-110. Another unit test checks that two read-write parameters may hold one subresource.
+
+The unit tests of RHI-69 cover the refusal for each linear filter alone, for the anisotropy, and for a comparison sampler, each beside textures that it cannot sample. They also check that these binds are accepted: a mixed bind of each kind, samplers without a texture, and samplers beside a read-write texture alone, which the check does not count. A `gpu` test runs a mixed bind and a bind without a texture. The `gpu` tests create a sampler with an anisotropy only on an adapter that is known to support it, and the safety comment names the reason.
+
+The `gpu` tests compare exact values on each adapter of Section 10.3:
+
+- A compute kernel writes textures of `Rgba32Float`, `Rgba16Float`, `R11G11B10Float`, and `R32Uint` with values that the format represents exactly, and they read back equal.
+- A kernel writes an `RWTexture3D`, and another writes a texture that the next dispatch samples.
+- A kernel reads mip level 0 while it writes mip level 1.
+- `SampleLevel` returns the known contents of each mip level, and a range of the level of detail clamps them.
+- A comparison sampler, a 3D texture at its texel centres, each face of a cube by its direction, and each layer of a 2D array return the known values.
+- A draw samples mip level 0 of a texture into its mip level 1.
+- An upload into one mip level of one layer leaves the others unchanged.
+- Each refusal of RHI-60 to RHI-69 is asserted with its kind and operation.
+
+On a CUDA device, the tests also check a read-write texture (RHA-33) and the refusal of a format that CUDA lacks. A test skips a format that the device does not support and prints the format and the adapter. Section 15.25 of `docs/design/architecture.md` states the run under the Khronos validation layer.
 
 ### 11.12. Commands and Synchronization for M22
 
@@ -2224,6 +2474,14 @@ From M16, the crate-level documentation also states the limit on overlapping upl
 
 From M17, the crate-level documentation also states the path of a cooperative vector from the list of combinations to a converted matrix, that only a Vulkan device with the feature offers these calls, and what the crate cannot check: the combinations that a shader uses, the offsets inside a shader, which MUST be multiples of 64 bytes for a matrix and of 16 for a vector, and the bounds of an access through a device address.
 
+From M20, the crate-level documentation also states the shapes, formats, and views of textures, the order of the subresources of initial data, the rule of RHI-64, and the rule of RHI-69 with the duty that it leaves to the shader: which textures a linear sampler and a comparison sampler may sample. It states that a view of one layer of a 2D array is still an array, that the crate draws into no cube texture (RHI-65), and that it offers no bias of the level of detail (RKB-111).
+
+It also MUST name these limits, because the crate accepts each input and the result is wrong or undefined without an error:
+
+- On Vulkan and D3D12, a bind that reads one layer of a texture and writes another layer of the same mip level, or a draw that samples one and draws into the other, can leave one of the two in the wrong state (RKB-110). A program avoids this with separate textures.
+- On CUDA, a read-write view ignores its range of layers, so a kernel writes from layer 0 on (RKB-113).
+- On Vulkan, two uploads of one encoder into the same mip level and layer have no order (Section 11.10.2).
+
 From M22, the crate-level documentation also states how a program follows its submissions with a fence and reads results with a `Readback` or a `TimestampPool` without a wait, what a caller of `IndirectPromise::new` promises (RHI-95), what each device type offers (Section 11.12.6), and that debug groups need validation on Vulkan.
 
 From M26, the crate-level documentation also states how a buffer of a Vulkan device reaches CUDA, who owns each handle, that the crate does not order the accesses of another API with the commands of a device, and the loop of a window with `configure`, `present`, and `Outdated`.
@@ -2325,16 +2583,17 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | On Vulkan, a read-back that gives stale bytes (RKB-134) | Not detected. Deduced and never observed | Read the buffer with `Device::read_buffer` |
 | A name of a debug group or marker with a NUL byte | `ErrorKind::InvalidArgument` from `push_debug_group` or `insert_debug_marker` (RHI-98) | Remove the byte |
 | A pop without an open debug group | `ErrorKind::InvalidArgument` from `pop_debug_group` (RHI-98) | Pop each group once, on the encoder that pushed it |
-| A texture with a width or height of 0 or above the limit of the device, without a usage, with an unknown usage, of a depth format with a usage other than `DEPTH_STENCIL`, or of a colour format with `DEPTH_STENCIL` | `ErrorKind::InvalidArgument` from `create_texture` | Give a size within `max_texture_dimension_2d` and the usage flags that suit the format |
-| Initial data for a depth format, or of a length other than the width times the height times 4 | `ErrorKind::InvalidArgument` from `create_texture` | Give no initial data for a depth texture and clear it with a render pass, and give the data of every pixel otherwise |
+| A texture with a size, a count of layers, or a count of mip levels of 0 or above its limit, without a usage, with an unknown usage, or with a usage that its format or shape does not allow | `ErrorKind::InvalidArgument` from `create_texture` (RHI-60) | Give a size and layers within the limits of `DeviceInfo`, at most the mip levels of a full chain, and the usage flags that suit the format and shape |
+| Initial data for a depth format, of another length than its mip levels need, or for one subresource of a texture with several | `ErrorKind::InvalidArgument` from `create_texture` or `create_texture_with_data` (RHI-61) | Give no initial data for a depth texture and clear it with a render pass, and give one slice for each subresource otherwise |
 | A Vulkan device that does not support `D32Float` as a depth target | `ErrorKind::InvalidArgument` from `create_texture` | Draw without a depth target, or use another adapter |
-| A read of a texture of another device, of a depth format, without `COPY_SOURCE`, or into an output of a length other than the width times the height times 4 | `ErrorKind::InvalidArgument` from `read_texture` | Read a colour texture with `COPY_SOURCE` into an output of its size |
-| A subresource layout that does not describe the texture | `ErrorKind::Failed` from `read_texture` | None in the program. The layout comes from slang-rhi |
-| A texture or sampler of another device, a range that does not take a texture or a sampler, or a texture range that a shader writes or that is combined with a sampler | `ErrorKind::InvalidArgument` from `set_texture` or `set_sampler` | Bind each texture and sampler of the device to a `Texture2D` and a separate `SamplerState` |
-| A texture parameter of another shape than a plain two-dimensional texture, such as a `Texture3D`, `TextureCube`, `Texture2DArray`, `Texture1D`, or `Texture2DMS` | `ErrorKind::InvalidArgument` from `set_texture` | Declare the parameter as a `Texture2D` |
-| A texture parameter whose elements are not floating-point numbers of 16 or 32 bits, such as a `Texture2D<uint4>` | `ErrorKind::InvalidArgument` from `set_texture` | Declare the parameter with elements of `float` or `half` |
-| A texture without `SHADER_RESOURCE` | `ErrorKind::InvalidArgument` from `set_texture` | Create the texture with `SHADER_RESOURCE` |
-| A comparison sampler parameter, a `SamplerComparisonState` | `ErrorKind::InvalidArgument` from `set_sampler` | Declare the parameter as a `SamplerState` |
+| A read of a texture of another device, of a depth format, without `COPY_SOURCE`, or into an output of a length other than that of the mip level | `ErrorKind::InvalidArgument` from `read_texture` or `read_texture_level` | Read a colour texture with `COPY_SOURCE` into an output of the size of the mip level |
+| A subresource layout that does not describe the texture | `ErrorKind::Failed` from `read_texture` or `read_texture_level` | None in the program. The layout comes from slang-rhi |
+| A texture or sampler of another device, a range that does not take a texture or a sampler, or a texture range that is combined with a sampler | `ErrorKind::InvalidArgument` from `set_texture`, `set_texture_view`, or `set_sampler` | Bind each texture and sampler of the device to a texture parameter and a separate sampler parameter |
+| A texture parameter of another shape than the texture, such as a `Texture2D` for one layer of a 2D array, or of a shape that the crate does not create, such as a `Texture1D` or a `Texture2DMS` | `ErrorKind::InvalidArgument` from `set_texture` or `set_texture_view` (RHI-63) | Declare the parameter with the shape of the texture |
+| A texture parameter whose elements have another numeric kind than the format, such as a `Texture2D<uint4>` for `Rgba8Unorm`, or whose `[format(...)]` names another format | `ErrorKind::InvalidArgument` from `set_texture` or `set_texture_view` (RHI-63) | Declare the elements and the format as the texture has them |
+| A texture without `SHADER_RESOURCE` for a read-only parameter, or without `UNORDERED_ACCESS` for a read-write one | `ErrorKind::InvalidArgument` from `set_texture` or `set_texture_view` | Create the texture with the usage |
+| A texture or view with several mip levels for a read-write parameter | `ErrorKind::InvalidArgument` from `set_texture` or `set_texture_view` (RHI-63) | Bind a view of one mip level |
+| A comparison sampler for a `SamplerState`, or another sampler for a `SamplerComparisonState` | `ErrorKind::InvalidArgument` from `set_sampler` (RHI-68) | Create the sampler with or without `with_comparison`, as the parameter needs |
 | A shader program of another device, or without exactly one vertex and one fragment entry point | `ErrorKind::InvalidArgument` from `create_render_pipeline` | Link one vertex and one fragment entry point on the same device |
 | A depth format as the colour format, or a depth format other than `D32Float` | `ErrorKind::InvalidArgument` from `create_render_pipeline` | Give a colour format for the colour target and `D32Float` for the depth target |
 | More vertex streams than the device allows or than 16, a stride above 2048 or not a multiple of 4, a semantic that is empty or holds a NUL byte, two streams at one location, or a highest location past the limit of vertex input elements | `ErrorKind::InvalidArgument` from `create_render_pipeline` | Give each input its own stream with a semantic and a stride that is a multiple of 4 |
@@ -2346,7 +2605,7 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | A colour target of a depth format or without `RENDER_TARGET`, a depth target other than `D32Float` or without `DEPTH_STENCIL`, a depth target of another size than the colour target, a clear depth outside the range 0 to 1, or a target of another device | `ErrorKind::InvalidArgument` from `render_pass` | Give each target the formats, uses, and size that the pass needs |
 | A pipeline of another device | `ErrorKind::InvalidArgument` from `RenderPassEncoder::bind_pipeline` | Bind a pipeline of the device of the pass |
 | More than 16 vertex buffers, or a vertex or index buffer of another device or without `VERTEX_BUFFER` or `INDEX_BUFFER` | `ErrorKind::InvalidArgument` from `set_vertex_buffers` or `set_index_buffer` | Create the buffers on the device with the usage of their use |
-| A draw without a bound pipeline, with a pipeline whose formats differ from the targets of the pass, in a pass with only a depth target, or in a pass that samples one of its targets | `ErrorKind::InvalidArgument` from `draw` or `draw_indexed` | Bind a pipeline of the formats of the pass, and sample no target of the pass |
+| A draw without a bound pipeline, with a pipeline whose formats differ from the targets of the pass, in a pass with only a depth target, or in a pass that binds the mip level and layer of one of its targets as a parameter | `ErrorKind::InvalidArgument` from `draw` or `draw_indexed` | Bind a pipeline of the formats of the pass, and sample no target of the pass |
 | A draw without a vertex buffer for a stream, with a buffer too small for its count, without an index buffer for indices, or with an index buffer too small for its count, or into a target wider or taller than 65535 texels | `ErrorKind::InvalidArgument` from `draw` or `draw_indexed` | Set a buffer for each stream that holds the count, and an index buffer of 32-bit indices for `draw_indexed` |
 | A call of ray tracing on a device without `AccelerationStructure`, `RayTracing`, or `RayQuery` | `ErrorKind::Unsupported` from that call (RHI-31) | Use an adapter that offers the feature, which `DeviceInfo` reports |
 | A build with a structure, scratch, or input buffer that is too small, without its usage, of another device, or of the wrong kind, or an update with another shape or flags than its source | `ErrorKind::InvalidArgument` from `build_acceleration_structure` (RHI-33) | Create the structure and the scratch with the sizes of `acceleration_structure_sizes`, give the inputs `ACCELERATION_STRUCTURE_BUILD_INPUT`, and update with the shape and flags of the build, into the source or a structure of at least the size of the source |
@@ -2382,6 +2641,20 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | An unset pointer that a shader reads on Vulkan | Not detected (RHI-58) | Set every pointer that the shader reads |
 | An unset element of an array on Vulkan or D3D12, where another element is set | Not detected. It reads zeros, on Vulkan only with the feature `nullDescriptor` (RHQ-7) | Set every element that the shader reads |
 | A buffer address for a parameter that is not a pointer or for a pointer in an array, at a misaligned offset, or without room for one value of the pointee | `ErrorKind::InvalidArgument` from `set_buffer_address` (RHI-54) | Declare the parameter as a pointer, and give an offset that is a multiple of the alignment of its values and leaves room for one |
+| A texture whose format or use the device lacks, or a render pipeline whose colour format the device cannot draw into or blend | `ErrorKind::Unsupported` from `create_texture`, `create_texture_with_data`, or `create_render_pipeline`, with the format and the use (RHI-66) | Ask `Device::format_support` first, and choose another format or use |
+| A mip level or layer that the texture does not have, an empty range, or a view of a part of a cube | `ErrorKind::InvalidArgument` from `Texture::view`, `read_texture_level`, or `upload_texture` (RHI-61, RHI-62) | Keep the ranges within `mip_count` and `layer_count`, and take whole cubes |
+| An upload into a texture without `COPY_DESTINATION`, or with data of another length than the mip level | `ErrorKind::InvalidArgument` from `upload_texture` (RHI-61) | Create the texture with `COPY_DESTINATION`, and give the bytes of the whole mip level of one layer |
+| Two uploads of one encoder into the same mip level and layer on Vulkan, with no other use of the texture between them | Not detected. The contents are undefined (Section 11.10.2) | Record the second upload into another command buffer, or upload once |
+| A read-only and a read-write parameter of one bind that hold the same mip level of the same layer | `ErrorKind::InvalidArgument` from `bind_pipeline` (RHI-64) | Read and write different mip levels, or read a copy of the data in another texture |
+| A read of one layer and a write of another layer of the same mip level in one bind, or a draw that samples one and draws into the other, on Vulkan or D3D12 | Not detected. One of the layers can be in the wrong state (RKB-110) | Use separate textures |
+| A read-write view of a layer other than the first on CUDA | Not detected. The kernel writes from layer 0 on (RKB-113) | Bind the whole texture, and choose the layer in the shader |
+| A view of several mip levels or layers as a colour target | `ErrorKind::InvalidArgument` from `render_pass` (RHI-65) | Draw into a view of one mip level and one layer of a 2D texture or a 2D array |
+| An anisotropy outside 1 to 16, or a range of the level of detail that is not finite, is negative, or ends before it starts | `ErrorKind::InvalidArgument` from `create_sampler` (RHI-68) | Give values within these bounds |
+| A bind with a linear or anisotropic sampler and read-only textures, none of whose formats has `LINEAR_FILTER` | `ErrorKind::InvalidArgument` from `bind_pipeline` (RHI-69) | Ask `Device::format_support`, and use a sampler with the filter `Point` or another format |
+| A bind with a comparison sampler and read-only textures, none of which has a depth format | `ErrorKind::InvalidArgument` from `bind_pipeline` (RHI-69) | Bind a `D32Float` texture for the comparison sampler |
+| A shader that samples a texture without `LINEAR_FILTER` through a linear sampler, or a colour texture through a comparison sampler, in a bind that also holds a valid texture for the sampler | Not detected (RHI-69) | Correct the shader |
+| An anisotropy above 1 on a Vulkan device that does not support it | Not detected. The caller broke the promise of an unsafe function (RHI-68) | Call `with_max_anisotropy` only for a device that is known to support the value |
+| A read-write parameter with `unorm` or `snorm` elements and without `[format(...)]`, and a texture of another format than the one that Slang derives | Not detected (RHQ-38) | Write `[format(...)]` on the parameter |
 | The usage `SHARED` or an export of a shared handle on CUDA or the CPU | `ErrorKind::Unsupported` (RHI-131) | Allocate the memory on a Vulkan or D3D12 device and import it into the other API |
 | An export of an object without `SHARED` | `ErrorKind::InvalidArgument` from `export_shared_handle` (RHI-131) | Create the buffer or texture with `SHARED` |
 | A native handle of an object of a CPU device, or of a command buffer on CUDA | `ErrorKind::Unsupported` (RHI-130) | Use a device type whose API has the object |
@@ -2413,9 +2686,13 @@ RHA-18, that a conversion of a matrix in a command encoder gives the bytes of th
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
 | RHA-9 | The buffers that slang-rhi creates on a D3D12 device with ray tracing meet the alignment of a scratch buffer at the offset 0, which is 256 bytes. slang-rhi does not align a scratch buffer itself (Section 3). The Vulkan part of the assumption is confirmed (Section 3) | RHI-33 | The `gpu` tests of Section 11.5.2 on WARP in CI |
+| RHA-31 | A read-write texture parameter without `[format(...)]` has the image format `Unknown` in the SPIR-V that Slang generates, unless its element type has the modifier `unorm` or `snorm`. A reading of the generator says so (Section 11.10.1) | RHI-63, which accepts a texture of any format for such a parameter | A test of M20 that reads the image format in the generated SPIR-V |
+| RHA-32 | No rule of Vulkan limits a view that a read-write parameter binds to one mip level. Nobody has checked this in the specification. The crate requires one mip level in any case (RHI-63) | The reason that RHI-63 gives, not the rule | A reading of the Vulkan specification during M20 |
+| RHA-33 | A shader on CUDA can write a texture that slang-rhi created without the flag `CUDA_ARRAY3D_SURFACE_LDST` (Section 11.10.1). If this is wrong, `create_texture` refuses `UNORDERED_ACCESS` on CUDA with the kind `Unsupported`, because slang-rhi aborts the process when CUDA refuses the surface object | RHI-60 and RHI-63 on CUDA | A `gpu` test of M20 on the CUDA device |
+| RHA-34 | Vulkan requires the count of layers of a cube view to be 6, and that of a cube array view to be a multiple of 6. This was written from memory, and nobody has checked it in the specification | RKB-112 and RHQ-37 | A reading of the Vulkan specification during M20 |
 | RHA-51 | On Vulkan, the commands of a submission are not ordered after the fences that it waits for, because slang-rhi waits at the stage `VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT`. This was deduced from the source and the Vulkan specification and never observed (RKB-130) | The limit that the documentation of `SubmitDesc::with_wait` states (RHI-91) | A probe on Vulkan with synchronization validation, which is not assigned to a milestone |
 
-RHA-1 to RHA-8 and RHA-10 to RHA-20 are retired, as the paragraphs before the table state. The next assumption takes RHA-21.
+RHA-1 to RHA-8 and RHA-10 to RHA-20 are retired, as the paragraphs before the table state. The next assumption takes RHA-35.
 
 ## 16. Open Questions
 
@@ -2437,6 +2714,9 @@ The owner's decision 7 of Section 4.8 of `docs/design/slango.md` answers RHQ-22,
 | RHQ-12 | Should the crate refuse a render pipeline on a Vulkan device without the feature `depthClamp`? slang-rhi enables depth clamping in every render pipeline, which is valid use of Vulkan only with that feature (RKB-9), and the crate does not check it. The NVIDIA RTX 4070 and lavapipe have the feature, and the D3D12 backend does not clamp | The owner of the project, by a decision | Not assigned |
 | RHQ-21 | Should the crate refuse a build whose indices reach past the vertex count of their geometry? It does not read the index buffer, so such a build reaches the driver, which is not valid use of either graphics API (RHI-33). The options are a read of the indices on the host before each build, which needs the buffer to be readable and costs a copy, a check in a compute kernel of the crate, or the documented limit, which the crate keeps now. `slango` checks the indices that it writes (Section 8.4 of `docs/design/slango.md`) | The owner of the project, by a decision | Not assigned |
 | RHQ-25 | Should the crate offer a path to an element of an array? Without one, a pointer in an array cannot be set, and on CUDA and the CPU neither can a plain value in an array of structures that also hold a resource (RHI-11). The options are an index in the path of `offset_of`, such as `s[1].g`, a method that takes an offset and an index, or the documented limit, which the crate keeps now. The recommendation is the index in the path, because it needs no new method, adds to the API without breaking it, and can give the uniform offset and the binding array index of the element together, as `ShaderCursor` does | The owner of the project, by a decision | Not assigned |
+| RHQ-36 | How can the crate offer an anisotropy above 1 through a safe call? slang-rhi reports neither the Vulkan feature `samplerAnisotropy` nor its limit, so `with_max_anisotropy` is an unsafe function (RHI-68). The options are a report in slang-rhi, or a query of the driver through a native handle of the device | The owner of the project, by a decision | Not assigned |
+| RHQ-37 | How should the crate let a program draw into one face of a cube texture on Vulkan? slang-rhi documents no view of one face (RHI-62), and the view that it would create is not valid use there if RHA-34 holds (RKB-112), so the crate refuses `RENDER_TARGET` for a cube (RHI-60). The options are a fix in slang-rhi, or the documented limit, which the crate keeps now | The owner of the project, by a decision | Not assigned |
+| RHQ-38 | How does the crate refuse a texture of the wrong format for a read-write parameter with `unorm` or `snorm` elements and without `[format(...)]`? If the reflection of Slang shows the modifier, the crate treats the 8-bit format that Slang derives as declared, and RHI-63 checks it. If it does not, the crate needs another sound refusal, or this document records that none exists | This document, after a test of what reflection shows | M20 |
 | RHQ-97 | Does the owner confirm the exception to DEP-3 of the coding standard for `raw-window-handle` 0.6, whose traits appear in the signature of `create_surface`? The design makes the exception (Section 4.1), and the owner has not confirmed it. The decision of 2026-12-25 covers only that new API needs no unstable feature | The owner of the project, by a decision | Not assigned |
 
 ## 17. References
@@ -2474,13 +2754,13 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-20 | 9.1 | The crate checks every condition of valid use of the graphics API that a safe call could break and that it can check. |
 | RHI-21 | 6.7 | `submit` takes its command buffers, checks their device, and releases them after the call. |
 | RHI-22 | 11.1 | `ShaderObject::object` returns the checked object of a constant buffer or parameter block, which borrows its parent, refuses a parameter of several binding ranges, and gives an error for a null object. |
-| RHI-23 | 11.2 | `create_texture` creates a checked two-dimensional texture of five formats with its default view and checked initial data, and checks `D32Float` depth support on Vulkan. |
+| RHI-23 | 11.2 | `create_texture` creates a checked texture with its default view and checked initial data, and checks `D32Float` depth support on Vulkan. RHI-60 states the shapes and mip levels. |
 | RHI-24 | 11.2 | `create_sampler` creates a sampler from the crate's descriptor and writes every other raw field explicitly. |
-| RHI-25 | 11.2 | `set_texture` and `set_sampler` check the range, its shape, element type, and comparison, the usage, and the device, and keep a reference through the call. |
+| RHI-25 | 11.2 | `set_texture` and `set_sampler` check the range and the device, and keep a reference through the call. RHI-63 and RHI-68 state the checks of the shape, the element type, the usage, and the comparison. |
 | RHI-26 | 11.2 | `create_render_pipeline` checks the program, formats, vertex streams, and a matching stream for every declared vertex input, and creates a pipeline of triangles with one colour target. |
 | RHI-27 | 11.2 | A render pass exists only inside a closure that ends it on every path, may hold a depth target alone, and each draw checks its pipeline, buffers, counts, and targets against one record of the pass. |
 | RHI-28 | 11.2 | `read_texture` checks the texture and the output, reads `sizeInBytes` at the default alignment, and returns the rows without padding. |
-| RHI-29 | 11.1 | `DeviceInfo` offers the seven limits of dispatches, thread groups, buffers, textures, vertex streams, and vertex input elements that the checks use, each as an `Option`. |
+| RHI-29 | 11.1 | `DeviceInfo` offers the seven limits of dispatches, thread groups, buffers, 2D textures, vertex streams, and vertex input elements that the checks use, each as an `Option`. RHI-67 adds three. |
 | RHI-30 | 11.1 | `create_slang_session` takes a `CompileSessionDesc` and returns a `CompileSession` that reproduces the device session, whose own `create_shader_program` accepts programs of its session. |
 | RHI-31 | 11.5 | `DeviceInfo` reports the three features of ray tracing, and each call of ray tracing on a device without its feature fails with `Unsupported` before any native call. |
 | RHI-32 | 11.5 | The sizes of a build and the creation of a structure of a kind, size, and flags, with a state that its clones share. |
@@ -2510,6 +2790,16 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-56 | 11.8.4 | A `CompileSessionDesc` can turn on the experimental features of Slang for its session. |
 | RHI-57 | 11.8.5 | Each `gpu` test of cooperative vectors takes its device through one helper that skips without the feature under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
 | RHI-58 | 6.7 | A bind fails when its closure leaves a required parameter unset: every declared resource and pointer on the CPU and CUDA, and every used resource on Vulkan and D3D12. |
+| RHI-60 | 11.10.2 | A `TextureDesc` describes a texture of five shapes with mip levels, and its creation checks the size, layers, mip levels, usage, and format, allows `RENDER_TARGET` for a 2D texture and a 2D array only, and passes the mip count explicitly. |
+| RHI-61 | 11.10.2 | Initial data for one or every subresource, `read_texture_level`, and `upload_texture` take tightly packed bytes of one mip level of one layer, whose length is checked. |
+| RHI-62 | 11.10.3 | `Texture::view` checks its ranges of mip levels and layers, keeps the shape and format of its texture, and holds whole cubes only. |
+| RHI-63 | 11.10.3 | `set_texture` and `set_texture_view` match shape, numeric kind, usage, and declared format with a read-only or read-write parameter, and a read-write parameter takes one mip level. |
+| RHI-64 | 11.10.4 | A bind fails when a read-only and a read-write parameter hold the same mip level of the same layer of one texture. |
+| RHI-65 | 11.10.5 | A render pass draws into a 2D texture with one mip level or into a view of one mip level and one layer of a 2D texture or 2D array, and its check for a target bound as a parameter compares mip levels and layers. |
+| RHI-66 | 11.10.6 | `Device::format_support` reports six uses of a format, and a texture or render pipeline that needs a missing one fails with `Unsupported`, except a depth target, which RHI-23 checks. |
+| RHI-67 | 11.10.6 | `DeviceInfo` offers the limits of 3D textures, cube textures, and layers. |
+| RHI-68 | 11.10.7 | A `SamplerDesc` takes a range of the level of detail, a comparison, and, through an unsafe function, an anisotropy, and a comparison sampler binds only to a `SamplerComparisonState`. |
+| RHI-69 | 11.10.7 | A bind with read-only textures fails when none of them can be filtered for its linear sampler, or none is a depth texture for its comparison sampler. The shader answers for every other pair. |
 | RHI-90 | 11.12.1 | `Device::create_fence` creates a fence with an initial value that is not shared, and fails with `Unsupported` on CUDA. |
 | RHI-91 | 11.12.1 | `CommandQueue::submit_with` submits command buffers, or none, with the fences to wait for and to signal of a `SubmitDesc`, and shares its implementation with `submit`. |
 | RHI-92 | 11.12.1 | A submission checks the device of its fences, that it signals each fence once, and that a value to signal grows and exceeds the current value by at most 2^30 - 1. A submission and `Fence::wait` refuse a value that nothing signals, and a submission also refuses to wait for one more than 2^30 - 1 below the current value. A submission with a value more than 2^31 - 1 above the lowest recorded wait first waits for the queue. A function that lets another API signal a fence has to be unsafe. |
