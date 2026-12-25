@@ -316,11 +316,6 @@ pub enum Operation {
     ///
     /// [`ComponentType::specialize`]: crate::ComponentType::specialize
     Specialize,
-    /// The renaming of the entry point of a component type, by
-    /// [`ComponentType::rename_entry_point`].
-    ///
-    /// [`ComponentType::rename_entry_point`]: crate::ComponentType::rename_entry_point
-    RenameEntryPoint,
     /// The linking of a component type, by the methods `link` and
     /// `link_with_options` of [`Module`], [`EntryPoint`], [`ComponentType`], and
     /// [`TypeConformance`].
@@ -366,6 +361,11 @@ pub enum Operation {
     /// A query of reflection, by a method of a handle of the module
     /// [`reflection`](crate::reflection).
     Reflect,
+    /// The renaming of the entry point of a component type, by
+    /// [`ComponentType::rename_entry_point`].
+    ///
+    /// [`ComponentType::rename_entry_point`]: crate::ComponentType::rename_entry_point
+    RenameEntryPoint,
 }
 
 impl Operation {
@@ -388,7 +388,6 @@ impl Operation {
             Self::CreateTypeConformance => "create a type conformance",
             Self::CountSpecializationParams => "count the specialization parameters",
             Self::Specialize => "specialize a component type",
-            Self::RenameEntryPoint => "rename an entry point",
             Self::Link => "link a component type",
             Self::GenerateCode => "generate code",
             Self::ReadMetadata => "read metadata",
@@ -396,6 +395,7 @@ impl Operation {
             Self::ReadBlob => "read a blob",
             Self::Layout => "lay out a component type",
             Self::Reflect => "read reflection",
+            Self::RenameEntryPoint => "rename an entry point",
         }
     }
 }
@@ -699,7 +699,6 @@ mod tests {
                 "cannot count the specialization parameters",
             ),
             (Operation::Specialize, "cannot specialize a component type"),
-            (Operation::RenameEntryPoint, "cannot rename an entry point"),
             (Operation::Link, "cannot link a component type"),
             (Operation::GenerateCode, "cannot generate code"),
             (Operation::ReadMetadata, "cannot read metadata"),
@@ -707,6 +706,7 @@ mod tests {
             (Operation::ReadBlob, "cannot read a blob"),
             (Operation::Layout, "cannot lay out a component type"),
             (Operation::Reflect, "cannot read reflection"),
+            (Operation::RenameEntryPoint, "cannot rename an entry point"),
         ];
         for (operation, text) in cases {
             assert_eq!(

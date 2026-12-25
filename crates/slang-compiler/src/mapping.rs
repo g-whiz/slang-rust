@@ -40,14 +40,14 @@ impl Operation {
             | Self::CreateTypeConformance
             | Self::CountSpecializationParams
             | Self::Specialize
-            | Self::RenameEntryPoint
             | Self::Link
             | Self::GenerateCode
             | Self::ReadMetadata
             | Self::QueryMetadata
             | Self::ReadBlob
             | Self::Layout
-            | Self::Reflect => Class::Other,
+            | Self::Reflect
+            | Self::RenameEntryPoint => Class::Other,
         }
     }
 }
