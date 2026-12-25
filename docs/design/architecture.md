@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies the architecture of slang-rust, a set of Rust crates for using the Slang shader language and its compiler. It defines the crates, the direction of the dependencies between them, and what each crate is responsible for. It also fixes how the native Slang library is obtained, which Slang version the workspace records and tests, and sets out the roadmap of milestones M0 to M18.
+This document specifies the architecture of slang-rust, a set of Rust crates for using the Slang shader language and its compiler. It defines the crates, the direction of the dependencies between them, and what each crate is responsible for. It also fixes how the native Slang library is obtained, which Slang version the workspace records and tests, and sets out the roadmap of milestones M0 to M19.
 
 ## 1. Introduction
 
@@ -87,7 +87,7 @@ It also uses the terms that Section 2.2 of `docs/rust-coding-standards.md` defin
 - marshalling: Converting a Rust value into the memory layout that a shader parameter expects, and converting a result back.
 - mesh shading: A render pipeline in which a task stage and a mesh stage, which run like compute shaders, produce the primitives that the fragment stage draws, in place of the vertex stage.
 - Metal: The graphics API of macOS. Metal Shading Language (MSL) is its shader language.
-- milestone: One step of the roadmap in Section 15, identified as M0 to M18.
+- milestone: One step of the roadmap in Section 15, identified as M0 to M19.
 - Miri: An interpreter for Rust that detects some undefined behaviour in unsafe code. It runs on the nightly toolchain and cannot call native code.
 - module: One file of Slang source, like a Rust module.
 - nextest profile: A named set of settings in the configuration of cargo-nextest, such as a filter that selects tests.
@@ -695,6 +695,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M16 | Generated kernels with broadcasting, automatic differentiation, and tensors, and the new cases of example 2 | M9, M10 | A design in `docs/design/slango.md` |
 | M17 | Neural primitives and example 9 | M16 | Designs in `docs/design/slango.md` and `docs/design/slang-rhi.md` |
 | M18 | Typed bindings of `slango-macros` for ray tracing pipelines | M14 | `docs/design/slango-macros.md`, revised |
+| M19 | Link sessions of `slango`, which link the Slang modules of a program's user at run time | M10, M14, M18 | `docs/design/slango.md` and `docs/design/slango-macros.md`, revised |
 
 ### 15.3. M0: Tooling and Skeleton
 
@@ -1101,6 +1102,13 @@ M9 and M10 add slang-rhi and the feature `rhi` of `slango` and its macro crates,
 M12 to M18 add pipeline kinds, backends, and features without breaking the released API. M15 follows M14 because OptiX runs the ray tracing interface of M14, and comes before M16 because training workloads commonly run on CUDA. M18 comes last before the release `1.0.0`, by the owner's decision 1 of 2026-12-22 (Section 15.19), and its typed bindings wrap the ray tracing pipelines of M14.
 
 On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
+
+### 15.24. M19: Link Sessions
+
+- Deliverables: `LinkSession` of `slango` on both backends, with link-time types and constants, specializations of generic entry points, and type conformances, and the methods `Shader::link_modules` and `Shader::from_module` of the bindings of `slango-macros` on the backend `rhi`. A generic entry point does not fail the load of its module.
+- Depends on: M10 for the backend `rhi`, M14 for ray tracing pipelines, and M18 for their typed bindings.
+- Design document: Sections 3.16, 5.9, 7.14 to 7.16, and 13.14 of `docs/design/slango.md`, with SLO-90 to SLO-99, and Section 7.11 of `docs/design/slango-macros.md`, with SLM-40.
+- Exit criteria: every check passes, including the tests that Section 13.14 of `docs/design/slango.md` and Section 10 of `docs/design/slango-macros.md` name for linking, on lavapipe and on WARP in CI. `AGENTS.md` and this document are updated.
 
 ## 16. Assumptions to Confirm
 

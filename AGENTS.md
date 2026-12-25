@@ -88,7 +88,7 @@ From `1.0.0` on, the crates follow Semantic Versioning within the limits of ARCH
 
 ### Milestones
 
-Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria. All are complete except M12 and M13:
+Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria. All are complete except M12, M13, and M19:
 
 - M0, tooling and skeleton: the recipes, the hooks, the custom checkers, and CI.
 - M1, the binding generator and `slang-compiler-sys`.
@@ -109,6 +109,7 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M16, calls of plain Slang functions, automatic differentiation, and tensors in `slango`.
 - M17, neural primitives: the optimizer `Adam`, cooperative vectors, the module `slang.neural` behind the feature `neural`, and the example `fit-function`.
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
+- M19, link sessions of `slango`, which link user modules at run time, is in progress.
 
 After M18, the recorded Slang moved to `2026.23.1`, and the answers to the reviews of the public API changed names and signatures. The section `# Changes from 0.2.0-alpha.1` in the documentation of each crate except `slang-src` lists what changed in it.
 
