@@ -28,7 +28,7 @@ The primary readers are the coding agents that implement the crate and the `rhi`
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, and of the cooperative vectors and device addresses of M17, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, of the cooperative vectors and device addresses of M17, and of the interoperation and presentation of M26, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
@@ -65,12 +65,16 @@ This document calls those files the writing guide, the coding standard, the arch
 - cooperative vector: A vector of a shader whose product with a matrix in a buffer the device computes with dedicated hardware. Its matrix is in one of four layouts, two of which, `InferencingOptimal` and `TrainingOptimal`, only the device knows.
 - debug callback: The object through which slang-rhi reports messages of its debug device, the validation layer, the driver, and Slang (Section 3.3 of the sys design).
 - debug device: The layer of slang-rhi that wraps a device when `DeviceDesc::enableValidation` is set and checks each call into slang-rhi against slang-rhi's own rules (`src/rhi.cpp:341-356`). It is not a validation layer of the graphics API.
+- native handle: The value by which the graphics API or CUDA names one of its own objects, such as a `VkBuffer`.
 - per-thread guard: The crate-private mark of this crate that records, for each thread, whether a call of the crate into slang-rhi is in progress on it (Section 8.2).
 - queue: The object of a device that executes command buffers.
 - root shader object: The shader object that holds the global parameters of the program of a bound pipeline.
 - shader object: The slang-rhi object that holds the values and resources of the parameters of a program or of one of its entry points.
 - shader offset: The position of a parameter in a shader object, made of a byte offset of uniform data, a binding range index, and an index in the array of that range.
 - shader program: The slang-rhi object that holds a linked Slang program for a device.
+- shared handle: A handle of the operating system to the memory of a buffer or texture, through which another API can import that memory. It is a file descriptor on Linux and a Win32 handle on Windows.
+- surface: The object of a device that presents images to one window.
+- swapchain: The images of a surface that the device draws into and the window shows in turn.
 - valid use: The conditions that the specification of the graphics API places on each call, such as the valid usage rules of Vulkan. A call that breaks one has undefined behaviour by that specification.
 
 ## 3. Facts
@@ -252,6 +256,10 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-24 | On Vulkan, slang-rhi records no barrier after an update in place, so a later read of the structure is not ordered with the write of the update. The smallest input is a structure built with `ALLOW_UPDATE`, an update of it in place, and a copy from it in a later submission | `ICommandEncoder::buildAccelerationStructure` with the same structure as source and destination, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-READ-AFTER-WRITE` for the copy on the NVIDIA RTX 4070 Laptop GPU on 2026-12-24, and nothing for a copy after a full rebuild. Loops of updates and ray queries gave the right pixels, and the layer reported nothing for a ray query. The crate does not guard against it, and its documentation recommends `CommandEncoder::global_barrier` after the update (Section 10.4) | `cmdBuildAccelerationStructure` requires the state `AccelerationStructureWrite` for the destination and then `AccelerationStructureRead` for the source (`src/vulkan/vk-command.cpp:1260-1264`), and commits both barriers before the build (`:1390`). For one buffer, the tracked state is then `AccelerationStructureRead`, which is also its default state (`src/vulkan/vk-device.cpp:2253`), so neither the end of the command buffer nor a later read adds a barrier (`src/state-tracking.h:53`, `:228-236`) | Not reported |
 | RKB-25 | On Vulkan, slang-rhi records no barrier between two builds of one command encoder into the same destination, so their writes are not ordered. The smallest input is two builds of one triangle into one bottom-level structure in one encoder, each with a scratch buffer of its own | `ICommandEncoder::buildAccelerationStructure`, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` on the destination on 2026-12-24. The crate does not guard against it, and its documentation tells a program to record the two builds into two command buffers | Each build requires the state `AccelerationStructureWrite` for its destination (`src/vulkan/vk-command.cpp:1260`), and `StateTracking::setBufferState` adds a barrier only when the state changes or is `UnorderedAccess` (`src/state-tracking.h:53`) | Not reported |
 | RKB-26 | The bind of a pipeline aborts the process when the program has an array of resources without a length or with a link-time length. The smallest known inputs are a compute kernel with `StructuredBuffer<float> table[];`, and one with `extern static const int N = 2;` and `StructuredBuffer<float> table[N];`, each also with two `uniform float` parameters and one `RWStructuredBuffer<float>` | `IComputePassEncoder::bindPipeline`, through `ComputePass::bind_pipeline`, on a device of the type `Vulkan` or `Cpu` | Without a length, "Assertion failed: index < m_size" (`src/core/short_vector.h:187`), and with the link-time length, "Assertion failed: new_data != nullptr" (`src/core/short_vector.h:582`). Both observed on Vulkan on the NVIDIA adapter. On the CPU, the abort was observed for the array without a length and for a length that another module exports. Not run on CUDA or D3D12. The crate does not guard against it, and its documentation states the limit | Read in the source: Slang reports the binding count of the range as unbounded or unknown, which is -1 or -2, and the shader object layouts add it to their slot count without a check (`src/vulkan/vk-shader-object-layout.cpp:347`, `:362`, `src/cpu/cpu-shader-object-layout.cpp:26`, `:66`, `:70`) | Not reported |
+| RKB-170 | On Vulkan, a fence never closes the shared handle that it keeps, so each shared fence whose handle was read leaks one file descriptor on Linux and one handle on Windows. By the source, the smallest input is a fence created with `isShared`, one call of `getSharedHandle`, and the release of the fence | `IFence::getSharedHandle` and the release of the fence, on Vulkan | Not observed, only read in the source. The crate does not reach it | `getSharedHandle` keeps the handle in `m_sharedHandle` (`src/vulkan/vk-fence.cpp:112-144`), and the destructor destroys the semaphore only (`:12-20`), while a buffer and a texture close theirs (`src/vulkan/vk-buffer.cpp:239-244`, `src/vulkan/vk-texture.cpp:89-94`) | Not reported |
+| RKB-171 | On Vulkan, `getSharedHandle` of a fence calls the function of the extension for external semaphores without a check that the device has it. By the source, the smallest input is a fence and one call of `getSharedHandle` on a device without `VK_KHR_external_semaphore_fd` on Linux or `VK_KHR_external_semaphore_win32` on Windows | `IFence::getSharedHandle` on Vulkan | Not observed, only read in the source, by which the call goes through a null function pointer and crashes the process. The crate does not reach it | `src/vulkan/vk-fence.cpp:126`, `:137`, with both functions in the optional list of `src/vulkan/vk-api.h:257`, `:262`. A buffer and a texture check their function first (`src/vulkan/vk-buffer.cpp:296`, `src/vulkan/vk-texture.cpp:151`) | Not reported |
+| RKB-172 | On Vulkan on Linux, the file descriptor that a buffer or texture keeps after the first `getSharedHandle` has no `FD_CLOEXEC`, so a child process inherits it and with it access to the memory. The smallest input is a buffer with the usage `Shared`, one call of `getSharedHandle`, and the start of a child process | `IBuffer::getSharedHandle` and `ITexture::getSharedHandle`, through `export_shared_handle` of `Buffer` and `Texture`, on Vulkan on Linux | The missing flag was observed on lavapipe, and no other driver was tried. The duplicate that the crate returns has the flag, because `try_clone_to_owned` sets it. The crate does not guard against the descriptor of slang-rhi | slang-rhi stores the descriptor of `vkGetMemoryFdKHR` without setting the flag (`src/vulkan/vk-buffer.cpp:300-302`, `src/vulkan/vk-texture.cpp:155-157`) | Not reported |
+| RKB-173 | On Vulkan, `acquireNextImage` reports a failed acquisition when `vkResetFences` fails after `vkAcquireNextImageKHR` succeeded, although the image is acquired and its semaphore is pending. By the source, the smallest input is one acquisition during which `vkResetFences` returns an error | `ISurface::acquireNextImage`, through `Surface::present`, on Vulkan | Not observed, only read in the source, by which the queue does not get the semaphore, so no submission waits on it, and the next acquisition passes the same semaphore again. `Surface::present` returns `PresentStatus::Outdated`. The crate does not guard against it | `src/vulkan/vk-surface.cpp:528-544` | Not reported |
 
 #### 3.1.1. Defects of the Platform
 
@@ -380,13 +388,17 @@ Device addresses:
 
 ### 4.1. Package and Dependencies
 
-RHI-1. The crate MUST depend on `slang-rhi-sys`, on `slang-compiler-sys`, on `slang-compiler` with the feature `vendored`, and on `bitflags`, and on no graphics crate. It MUST have exactly the Cargo features of RHI-42.
+RHI-1. The crate MUST depend on `slang-rhi-sys`, on `slang-compiler-sys`, on `slang-compiler` with the feature `vendored`, on `bitflags`, and on `raw-window-handle`, and on no graphics crate. It MUST have exactly the Cargo features of RHI-42.
 
 `slang-rhi-sys` always links the vendored Slang (Section 4.1 of the sys design), and Cargo unifies the feature `vendored` of `slang-compiler-sys` in the whole build graph. `slang-compiler` without its own feature `vendored` would then create global sessions without the loader of `slang-glslang-sys`, and every program would get SPIR-V that is not optimized (SGL-12 of `docs/design/slang-glslang-sys.md`). Enabling the feature here installs the loader on every global session that `slang-compiler` creates.
 
 The crate calls the reflection functions of `slang-compiler-sys` for the lookup of Section 6.7, so it depends on that crate directly. `bitflags` represents the usage flags of a buffer, which a caller combines, as TYPE-8 of the coding standard requires. It is in `[workspace.dependencies]` under DEP-2.
 
-The manifest declares `slang-rhi-sys` and `bitflags` for every target, and `slang-compiler` and `slang-compiler-sys` for Linux with the GNU C library and x86_64 Windows with the Microsoft toolchain only, with the condition of the target table of `slang-rhi-sys` (RSYS-1 of the sys design). On another target, the build script of `slang-rhi-sys` stops the build at once, before anything is cloned, so the crate root carries no `cfg` of its own.
+`raw-window-handle` 0.6 defines the window types in the signature of `create_surface` (RHI-135) and needs no system library. By the owner's decision of 2026-12-25, new API needs no unstable feature, so this design makes it an ordinary dependency.
+
+Its version is below 1.0, so the design also makes it an exception to DEP-3 of the coding standard, which states the reasons and what an incompatible version of it requires. The owner has not confirmed the exception (RHQ-97).
+
+The manifest declares `slang-rhi-sys`, `bitflags`, and `raw-window-handle` for every target, and `slang-compiler` and `slang-compiler-sys` for Linux with the GNU C library and x86_64 Windows with the Microsoft toolchain only, with the condition of the target table of `slang-rhi-sys` (RSYS-1 of the sys design). On another target, the build script of `slang-rhi-sys` stops the build at once, before anything is cloned, so the crate root carries no `cfg` of its own.
 
 The crate takes the licence `MIT OR Apache-2.0` of the workspace (ARCH-36 of the architecture design). It belongs to the second release, so it sets no `publish = false` and has the `documentation` field of TOOL-40 of `docs/design/tooling.md` (TOOL-35 of that design). It stays out of `default-members` and of every recipe that passes `--workspace`, because building it builds Slang and slang-rhi from source (TOOL-32).
 
@@ -432,6 +444,12 @@ This table records, for each call of the compute path and of the rendering phase
 | `ICommandEncoder::beginRenderPass` | `IRenderPassEncoder*` | Borrowed from the encoder | `RenderPassEncoder<'e>`, which borrows the encoder mutably |
 | `IRenderPassEncoder::bindPipeline` | `IShaderObject*` | Borrowed from the pass until its next `bindPipeline` | `ShaderObject<'p>`, as for a compute pass |
 | `IDevice::getFormatSupport`, `ITexture::getSubresourceLayout`, `IDevice::readTexture` | Values, through a pointer of the caller | Neither. No pointer is returned | Used only inside `create_texture` and `read_texture` (RHI-23, RHI-28) |
+| `getNativeHandle` of an object, `IDevice::getNativeDeviceHandles` | Values, through a pointer of the caller | Borrowed. The object or the device keeps the ownership of what they name | `NativeHandle` (RHI-130) |
+| `IBuffer::getSharedHandle`, `ITexture::getSharedHandle` | A value, through a pointer of the caller | Borrowed. The object closes the handle | `SharedHandle`, a duplicate that the caller owns (RHI-132) |
+| `IDevice::getTextureAllocationInfo` | Values, through a pointer of the caller | Neither. No pointer is returned | Used only inside `Texture::allocation_size` (RHI-133) |
+| `IDevice::createBufferFromNativeHandle` | `IBuffer**` | Owned, without the native buffer, which stays with its creator | `Buffer` (RHI-134) |
+| `IDevice::createSurface` | `ISurface**` | Owned | `Surface`, which also holds the window (RHI-135) |
+| `ISurface::acquireNextImage` | `ITexture**` | Owned, and used only until the next `configure` or the release of the surface | Used only inside `Surface::present` (RHI-137) |
 
 RHI-4. Every wrapper of an owned interface MUST hold the `Device` that created it, as COM-5 of the coding standard requires, and a `Device` MUST hold the `slang_compiler::GlobalSession` that it was created with and its `slang_compiler::Session`. Every pointer that the table marks borrowed MUST be held only by a value whose lifetime borrows its owner as the table states.
 
@@ -452,6 +470,7 @@ The public items are at the crate root (API-10):
 - From the same phase, `VertexFormat`, `InputSlotClass`, `VertexStreamDesc`, `Blend`, `CullMode`, `RenderPipelineDesc`, `RenderPipeline`, and the constant `MAX_VERTEX_STREAMS`, and `ColourLoadOp`, `DepthLoadOp`, `RenderPassDesc`, and `RenderPassEncoder`.
 - The types of acceleration structures and ray tracing pipelines of Section 11.5.
 - From Section 11.8, `CooperativeVectorComponentType`, `CooperativeVectorMatrixLayout`, `CooperativeVectorProperties`, `CooperativeVectorMatrixDesc`, and `CooperativeVectorConversionDesc`.
+- From Section 11.16, `NativeHandle`, `NativeHandleType`, `SharedHandle`, `Surface`, `SurfaceDesc`, and `PresentStatus`.
 - `Error`, `ErrorKind`, `Operation`, and the alias `Result`.
 - The crate `slang_compiler`, re-exported whole.
 
@@ -583,9 +602,9 @@ slang-rhi aborts the process on a compute pipeline of a program without an entry
 
 `BufferDesc::new(size: u64, usage: BufferUsage) -> BufferDesc` creates a descriptor with the element size 0 and the memory type `MemoryType::DeviceLocal`, and `with_element_size(u32)` and `with_memory_type(MemoryType)` return changed copies. `Buffer` offers `size(&self) -> u64`, `memory_type(&self) -> MemoryType`, and `usage(&self) -> BufferUsage`, the usage that the checks of Section 6.7 read, as `Texture` offers its usage (API-3).
 
-`BufferUsage` is a set of flags of `bitflags` with seven flags. Six of them, `VERTEX_BUFFER`, `INDEX_BUFFER`, `SHADER_RESOURCE`, `UNORDERED_ACCESS`, `COPY_SOURCE`, and `COPY_DESTINATION`, each map to a buffer usage bit of core Vulkan 1.0, which is valid on every device. The seventh, `ACCELERATION_STRUCTURE_BUILD_INPUT` of Section 11.5, maps to a usage bit of an extension, so `create_buffer` refuses it with the kind `Unsupported` on a device without the feature `AccelerationStructure` (RHI-31).
+`BufferUsage` is a set of flags of `bitflags` with seven flags, and from M26 also `SHARED` (Section 11.16.2). Six of the seven, `VERTEX_BUFFER`, `INDEX_BUFFER`, `SHADER_RESOURCE`, `UNORDERED_ACCESS`, `COPY_SOURCE`, and `COPY_DESTINATION`, each map to a buffer usage bit of core Vulkan 1.0, which is valid on every device. The seventh, `ACCELERATION_STRUCTURE_BUILD_INPUT` of Section 11.5, maps to a usage bit of an extension, so `create_buffer` refuses it with the kind `Unsupported` on a device without the feature `AccelerationStructure` (RHI-31).
 
-The flags `ACCELERATION_STRUCTURE`, `SHADER_TABLE`, and `SHARED` of `rhi::BufferUsage` are left out, because each needs an extension or external memory that a plain compute device need not enable (Section 3), and no call of the crate needs them. `ConstantBuffer` and `IndirectArgument` are left out as well, because the crate binds no buffer as a constant buffer and has no indirect dispatch or draw.
+The flags `ACCELERATION_STRUCTURE` and `SHADER_TABLE` of `rhi::BufferUsage` are left out, because each needs an extension that a plain compute device need not enable (Section 3), and no call of the crate needs them. `ConstantBuffer` and `IndirectArgument` are left out as well, because the crate binds no buffer as a constant buffer and has no indirect dispatch or draw.
 
 `MemoryType` has `DeviceLocal` and `Upload` and leaves out `ReadBack` of slang-rhi, because no call of the crate can fill such a buffer. A shader cannot write it, the crate has no command that copies into it and does not map it, and on D3D12 slang-rhi creates it without `CopySource` and aborts the process on initial data for it (Section 3). `read_buffer` reads a buffer in `DeviceLocal` memory directly, so a program needs no staging buffer.
 
@@ -736,7 +755,7 @@ RHI-12. Every failure of the crate MUST be its one type `Error`, which is `Send`
 
 ## 7. Threading
 
-RHI-13. No type of the crate that holds a pointer of slang-rhi or a wrapper of `slang-compiler`, which are `DeviceDesc`, `Device`, `ShaderProgram`, `ComputePipeline`, `Buffer`, `CommandQueue`, `CommandEncoder`, `ComputePassEncoder`, `ShaderObject`, and `CommandBuffer`, and from M10 `CompileSession`, `Texture`, `Sampler`, `RenderPipeline`, `RenderPassEncoder`, and `RenderPassDesc`, MUST be `Send` or `Sync`. `Adapter`, `DeviceInfo`, `BufferDesc`, `ShaderOffset`, the enumerations, `BufferUsage`, and `Error`, and from M10 the other value types of Section 11, MUST be `Send` and `Sync`. Each auto trait that a type implements gets a compile-time assertion test (CONC-1).
+RHI-13. No type of the crate that holds a pointer of slang-rhi or a wrapper of `slang-compiler`, which are `DeviceDesc`, `Device`, `ShaderProgram`, `ComputePipeline`, `Buffer`, `CommandQueue`, `CommandEncoder`, `ComputePassEncoder`, `ShaderObject`, and `CommandBuffer`, and from M10 `CompileSession`, `Texture`, `Sampler`, `RenderPipeline`, `RenderPassEncoder`, and `RenderPassDesc`, and from M26 `Surface`, MUST be `Send` or `Sync`. `Adapter`, `DeviceInfo`, `BufferDesc`, `ShaderOffset`, the enumerations, `BufferUsage`, and `Error`, and from M10 the other value types of Section 11, MUST be `Send` and `Sync`. Each auto trait that a type implements gets a compile-time assertion test (CONC-1).
 
 `RenderPassDesc<'t>` is a value type that borrows its target textures, so it is neither `Send` nor `Sync`. The crate has no public `TextureView` type, because each `Texture` holds its default view, which is the only view that the crate uses. `Texture`, `Sampler`, `RenderPipeline`, and `RenderPassEncoder` each have two `compile_fail` doctests for the missing traits. Further `compile_fail` doctests show that neither the encoder of a pass nor a root object can leave its closure.
 
@@ -813,12 +832,15 @@ The upload of M16 adds the checks of RHI-49: the device, usage, and memory type 
 
 The cooperative vectors of M17 add the checks of RHI-52 and RHI-53, and device addresses those of RHI-54 and the refusal of addresses in `set_data` (RHI-11). The setters of resources and `object` take the place of a resource from the layout of their own object (RHI-11). The combinations of component types of a shader, its offsets into a matrix buffer, and its accesses through an address are not checked, and the documentation of the calls states this.
 
+The interoperation of M26 adds the checks of RHI-131 and RHI-134 to RHI-137. What the crate cannot check about a native buffer is a condition of the unsafe call of RHI-134.
+
 The crate does not check these conditions:
 
 - An unset element of an array on a Vulkan device without the feature `nullDescriptor` (RHQ-7).
 - An unset pointer on Vulkan (RHI-58).
 - The size of a buffer against the device (RHQ-8).
 - The feature `depthClamp` of Vulkan (RHQ-12).
+- The connection of the Wayland surface and display of a window (Section 11.16.4).
 
 The crate also does not refuse a buffer that a draw both reads as a vertex or index buffer and writes through a read-write parameter, whose contents that draw reads are undefined. The higher crate `slango` refuses that case itself (SLO-44 of `docs/design/slango.md`). The documentation of `set_buffer`, `set_vertex_buffers`, and `set_index_buffer` states this.
 
@@ -837,6 +859,7 @@ These are the invariants on which the unsafe code of the crate relies, each with
 | No pass samples a texture that it draws into | The record of the textures of a pass (RHI-27) |
 | No command buffer is submitted after slang-rhi has recycled it | RHI-21 |
 | Every call stays within valid use of the graphics API, as far as the crate can check | RHI-20 |
+| No safe code writes through an exported handle | The raw access of `SharedHandle` (RHI-132) |
 | The debug callback object lives for every call that slang-rhi makes to it | RHI-6 |
 | No object is used from two threads at once | RHI-13 and RHI-14 |
 | No thread enters slang-rhi again from inside a call of slang-rhi | RHI-18 |
@@ -844,16 +867,20 @@ These are the invariants on which the unsafe code of the crate relies, each with
 | Every component that a shader program takes comes from the device's session or from the session of a `CompileSession` of the device | RHI-7 and RHI-30 |
 | Every `getObject` reads an existing entry of a range of sub-objects that has a layout | The checks of `object` (RHI-22) |
 | The Slang session of a program of a `CompileSession` lives while any native object made from it does | The session that `ShaderProgram` holds, and the native reference of the root layout of slang-rhi (Section 3) |
+| The native buffer behind a `Buffer` of RHI-134 is valid and outlives every use | The caller of the unsafe `create_buffer_from_native_handle` |
+| No handle of the operating system is closed twice | The duplicate of RHI-132 |
+| The window of a native surface lives until the surface is destroyed | The order in which a `Surface` drops its fields (RHI-135), and the leak of the window with an abandoned surface (RHI-138) |
+| No submission waits on a semaphore of a destroyed swapchain, and no caller holds an image of one | RHI-137 and RHI-138 |
 
 ## 10. Tests
 
 ### 10.1. Layout and Tiers
 
-The crate has unit tests in its modules and one integration-test binary, `tests/rhi/`, whose module `gpu` holds the tests that need an adapter (ARCH-22 of the architecture design). The recipe `test-rhi` runs them with the nextest profile `gpu`, which the CI job `vendored` runs on Linux on lavapipe and on Windows on a D3D12 device on WARP, and `check-miri-rhi` runs the unit tests under Miri (TOOL-52 and Section 7.4 of `docs/design/tooling.md`). Every call of the crate into slang-rhi needs a device, which needs an adapter, so the only `ffi` tests are three unit tests of the module `parameters`, which call Slang alone.
+The crate has unit tests in its modules and one integration-test binary, `tests/rhi/`, whose module `gpu` holds the tests that need an adapter (ARCH-22 of the architecture design), apart from the `gpu` unit tests of Section 11.16.6. The recipe `test-rhi` runs them with the nextest profile `gpu`, which the CI job `vendored` runs on Linux on lavapipe and on Windows on a D3D12 device on WARP, and `check-miri-rhi` runs the unit tests under Miri (TOOL-52 and Section 7.4 of `docs/design/tooling.md`). Every call of the crate into slang-rhi needs a device, which needs an adapter, so the only `ffi` tests are three unit tests of the module `parameters`, which call Slang alone.
 
 ### 10.2. The Fake for Miri
 
-RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, that no pipeline is bound after an error or a panic of the closure of a bind, the record of RHI-58, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, RHI-49, and RHI-52 to RHI-54, the return of an empty dispatch of compute and of rays after its checks and without a native call, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the ten interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`.
+RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, that no pipeline is bound after an error or a panic of the closure of a bind, the record of RHI-58, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, RHI-49, and RHI-52 to RHI-54, the return of an empty dispatch of compute and of rays after its checks and without a native call, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the ten interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`. From M26, the unit tests of the surface use a second fake, of `ISurface` and `ITexture`.
 
 TEST-7 of the coding standard asks for a fake of the interfaces, and the fake of `slang-compiler` is the model (SLC-25 of the `slang-compiler` design). The fake covers the interfaces whose counting and borrowing the unsafe code relies on. Its queue records the command buffers of each submission and holds a reference to each until it is freed, as slang-rhi does. Its shader object answers `getObject` from a list of objects keyed by binding range and array index, holds a reference to each, and writes null with `SLANG_OK` for a missing entry, as slang-rhi does. Its render pass records the binds, the render states, and the draws, shares its log with its root objects, and creates a new root object on each `bindPipeline`, as slang-rhi does (Section 3), so a unit test checks that a texture bound on a root object stays in the record of the pass after a rebind and that a draw then refuses it as a target. Its render pipeline exists because a bind holds an owned pipeline.
 
@@ -867,7 +894,7 @@ The unit tests of the record of RHI-58 use lists of parameters written by hand a
 
 ### 10.3. GPU Tests
 
-The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skips are those of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41), and of a test of cooperative vectors on a device without them, under ARCH-40 (RHI-57). Without the tests of the CUDA and CPU devices, the module holds 117 tests on Linux and 116 on Windows, 22 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 7 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 14 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, 4 in `gpu/ray_tracing/portable.rs`, 12 in `gpu/ray_tracing/stale.rs`, 9 in `gpu/cooperative_vector.rs`, 1 in `gpu/places.rs`, 1 in `gpu/required.rs`, and in `gpu/address.rs` 2 on Linux and 1 on Windows. The 32 of ray tracing, its pipelines, and stale recordings cover the cases of Section 11.5.2, the 4 of the portable program those of Section 11.6.6, those of `gpu/upload.rs` the cases of Section 11.7, and those of `gpu/cooperative_vector.rs` and `gpu/address.rs`, with one of `gpu/compile_session.rs`, the cases of Section 11.8.5. The tests of `gpu/places.rs` and `gpu/required.rs` are described at the end of this section. The other 62 cover:
+The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skips are those of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41), of a test of cooperative vectors on a device without them, under ARCH-40 (RHI-57), and of the test of a window (RHI-139). Without the tests of the CUDA and CPU devices, the module holds 127 tests on Linux and 126 on Windows, 23 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 7 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 14 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, 4 in `gpu/ray_tracing/portable.rs`, 12 in `gpu/ray_tracing/stale.rs`, 9 in `gpu/cooperative_vector.rs`, 1 in `gpu/places.rs`, 1 in `gpu/required.rs`, 8 in `gpu/interop.rs`, 1 in `gpu/surface.rs`, and in `gpu/address.rs` 2 on Linux and 1 on Windows. The 32 of ray tracing, its pipelines, and stale recordings cover the cases of Section 11.5.2, the 4 of the portable program those of Section 11.6.6, those of `gpu/upload.rs` the cases of Section 11.7, and those of `gpu/cooperative_vector.rs` and `gpu/address.rs`, with one of `gpu/compile_session.rs`, the cases of Section 11.8.5. The tests of `gpu/places.rs` and `gpu/required.rs` are described at the end of this section, and those of `gpu/interop.rs` and `gpu/surface.rs` in Section 11.16.6. The other 63 cover:
 
 - `adapters` for the device type of the platform returns at least one adapter, and a device opens on each. An adapter of another device type than the description is refused.
 - A device of the type `Default` opens on the graphics API of the platform.
@@ -942,7 +969,7 @@ These are not verified:
 
 - Valid use of the other `gpu` tests under the Khronos validation layer, and valid use on D3D12 under its debug layer.
 - A Vulkan device without the feature `depthClamp`, on which every render pipeline of slang-rhi breaks valid use (RKB-9, RHQ-12).
-- A draw into a target of a BGRA or sRGB format, linear filters, and the contents of a texture without initial data, which are undefined on Vulkan and which the crate documentation states.
+- The contents of a texture without initial data, which are undefined on Vulkan and which the crate documentation states.
 - A hardware D3D12 adapter, ARM64 Windows, and a program on Windows without `dxcompiler.dll` (Section 7.3 of the sys design).
 - A CUDA device on x86_64 Windows. A reading of the source says that it loads `nvcuda.dll` and finds NVRTC, and no Windows machine with an NVIDIA adapter has run the tests (Section 3.2).
 - A device whose Vulkan driver lacks `nullDescriptor`, which matters only for the unset elements of an array (RHQ-7).
@@ -980,6 +1007,8 @@ In CI run 51537059915, all twelve tests of `gpu/ray_tracing/stale.rs` ran on WAR
 ## 11. Additions for M10 and M14 to M17
 
 Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, and Section 11.8 those of M17.
+
+Section 11.16 holds the additions of M26.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -1039,7 +1068,7 @@ RHI-23. `Device::create_texture(&self, desc: &TextureDesc, initial: Option<&[u8]
 
 The crate asks for the support of a format only there, which corrects the first design, which asked wherever slang-rhi exposes it. Every other format and use of the crate is mandatory on both graphics APIs, and so is a `D32Float` depth target on D3D12. `getFormatSupport` reports that format wrongly on D3D12 (RKB-7) and the copy bits wrongly on Vulkan (RKB-8), so a query there would refuse valid textures.
 
-`TextureDesc::new(size: [u32; 2], format: Format, usage: TextureUsage)` is the crate's own descriptor. `Format` is a `#[non_exhaustive]` enumeration of `Rgba8Unorm`, `Rgba8UnormSrgb`, `Bgra8Unorm`, `Bgra8UnormSrgb`, and `D32Float`, the formats that `slango` uses, and `TextureUsage` is a set of flags of `bitflags` with `SHADER_RESOURCE`, `RENDER_TARGET`, `DEPTH_STENCIL`, `COPY_SOURCE`, and `COPY_DESTINATION`, with the values of the header. A wider set waits for a user that needs it. One `Format` serves colour and depth targets, as in slang-rhi, and its documentation says which formats each target takes.
+`TextureDesc::new(size: [u32; 2], format: Format, usage: TextureUsage)` is the crate's own descriptor. `Format` is a `#[non_exhaustive]` enumeration of `Rgba8Unorm`, `Rgba8UnormSrgb`, `Bgra8Unorm`, `Bgra8UnormSrgb`, and `D32Float`, the formats that `slango` uses, and `TextureUsage` is a set of flags of `bitflags` with `SHADER_RESOURCE`, `RENDER_TARGET`, `DEPTH_STENCIL`, `COPY_SOURCE`, and `COPY_DESTINATION`, with the values of the header, and from M26 also `SHARED` (Section 11.16.2). A wider set waits for a user that needs it. One `Format` serves colour and depth targets, as in slang-rhi, and its documentation says which formats each target takes.
 
 `createTexture` reads as many bytes from the initial data as the descriptor implies, so a short slice is a read out of bounds in native code, which the length check prevents, as RHI-8 does for buffers. The initial data is one `SubresourceData` whose row pitch is the width times 4 and whose slice pitch is its length, with rows from the top, and slang-rhi copies each row with the smaller of the two row pitches (Section 3). Initial data reaches the texture through `createTexture`, so the placeholder slot `uploadTextureData` is not needed.
 
@@ -1113,13 +1142,13 @@ RHI-28. `Device::read_texture(&self, texture: &Texture, out: &mut [u8]) -> Resul
 
 These parts of slang-rhi stay unwrapped:
 
-- Surfaces, which no window of M10 needs (Section 4.6 of `docs/design/slango.md`).
+- Surfaces, which no window of M10 needs (Section 4.6 of `docs/design/slango.md`). Section 11.16.4 adds them.
 - Fences, mapped buffers, timestamp queries, other queues, several command buffers in one submission with fences, and the persistent caches.
 - Copy and clear commands, indirect draws, and every other method of a placeholder slot (RSYS-10 of the sys design).
 - Buffers with a format and the typed buffer ranges that need them, textures of other shapes, arrays, mip levels, and samples, textures of integer elements, and combined textures and samplers.
 - Comparison samplers, the address modes `ClampToBorder` and `MirrorOnce`, store operations other than `Store`, and the support of formats other than `D32Float` on Vulkan.
 - Lookup of nested fields and of array elements by name, specialization arguments of shader objects, and shader objects that the program does not create.
-- Native handles and interoperation with other APIs. M14 adds acceleration structures, ray tracing pipelines, shader tables, and the ray tracing pass (Section 11.5).
+- Native handles and interoperation with other APIs, which Section 11.16 adds in part. M14 adds acceleration structures, ray tracing pipelines, shader tables, and the ray tracing pass (Section 11.5).
 
 A user who needs one of them reaches it through `slang-rhi-sys` under its safety contract.
 
@@ -1336,7 +1365,7 @@ M15 adds the device types `Cuda`, with ray tracing through OptiX, and `Cpu`, wit
 
 RHI-42. The crate MUST declare the features `cuda = ["slang-rhi-sys/cuda"]`, `optix = ["cuda", "slang-rhi-sys/optix"]`, and `cpu = ["slang-rhi-sys/cpu"]`, and no default feature. `DeviceType` MUST keep its variants `Cuda` and `Cpu` in every build, and the documentation of each MUST state the feature that a device of the type needs and what it needs at run time (Section 11.6.2).
 
-Without its feature, slang-rhi holds no backend of the type, so `adapters` returns an empty list and `Device::new` fails with the kind `NoDevice` (Section 6.3). Variants behind a `cfg` would make a program that names one fail to compile when a dependency turns the feature off. The crate adds no public item for the features apart from the option of RHI-44.
+Without its feature, slang-rhi holds no backend of the type, so `adapters` returns an empty list and `Device::new` fails with the kind `NoDevice` (Section 6.3). Variants behind a `cfg` would make a program that names one fail to compile when a dependency turns the feature off. The crate adds no public item for the three features apart from the option of RHI-44.
 
 #### 11.6.2. Compile Sessions and the OptiX Headers
 
@@ -1630,6 +1659,180 @@ These tests need no cooperative vectors and never skip for lack of them:
 - The refusal of an address on D3D12, after which the pass stays usable.
 - A module marked `[ExperimentalModule]` that loads only in a session of RHI-56.
 
+### 11.16. Interoperation and Presentation for M26
+
+A program that combines the crate with other native code needs the graphics objects behind the wrappers, memory that both sides can use, and a way to show a texture in a window. M26 adds these as native handles, shared handles, buffers over native memory, and surfaces. The last two need wrapper functions of `slang-rhi-sys` (RSYS-65 of the sys design).
+
+#### 11.16.1. Native Handles
+
+RHI-130. `native_handle(&self) -> Result<NativeHandle>` on `CommandQueue`, `CommandBuffer`, `Buffer`, `Texture`, and `AccelerationStructure` MUST return the handle that `getNativeHandle` of the object gives, and `Device::native_handles(&self) -> Result<Vec<NativeHandle>>` MUST return those of `IDevice::getNativeDeviceHandles`, without the undefined ones. Each call MUST fail with the kind `Unrecognized` for a type of handle that the crate does not list, because a caller that guessed the type would pass the value to the wrong function of the other API. It MUST fail with `Unsupported` where the device type has no such object, which is every call on a CPU device and that of a `CommandBuffer` on a CUDA device.
+
+`NativeHandle` is a `Copy` value with private fields, the constructor `NativeHandle::new(kind, value)`, and the accessors `kind()` and `value()`. `NativeHandleType` is a `#[non_exhaustive]` enumeration of the Vulkan, D3D12, CUDA, and OptiX types that these calls return.
+
+This table lists the handles of a Vulkan device:
+
+| Call | Handle |
+| --- | --- |
+| `Device::native_handles` | `VkInstance`, `VkPhysicalDevice`, and `VkDevice` |
+| `CommandQueue::native_handle` | `VkQueue` |
+| `CommandBuffer::native_handle` | `VkCommandBuffer` |
+| `Buffer::native_handle` | `VkBuffer` |
+| `Texture::native_handle` | `VkImage` |
+| `AccelerationStructure::native_handle` | `VkAccelerationStructureKHR` |
+
+A D3D12 or CUDA device returns the types of its own API. The methods and the constructor are safe, because a handle is a number, and every use of it needs unsafe code, either that of another API or the call of RHI-134.
+
+The object keeps the ownership of its native object. The documentation of each method states that the handle is valid only while the object lives, and that only the object destroys what it names.
+
+`Buffer::is_of(&self, device: &Device) -> bool` and `Texture::is_of` say whether an object belongs to a device. An object belongs to the open device that created it only, and to no other device on the same adapter. `slango` needs both for its refusals (SLO-161 and SLO-162 of `docs/design/slango.md`).
+
+#### 11.16.2. Shared Handles
+
+`BufferUsage::SHARED` and `TextureUsage::SHARED` ask slang-rhi for memory that it can export. `SharedHandle` is an opaque type of the crate that owns the exported handle and closes it when it is dropped.
+
+RHI-131. `create_buffer` and `create_texture` MUST fail with the kind `Unsupported` for the usage `SHARED` on a CUDA or CPU device, because neither backend can export the memory. `export_shared_handle` MUST fail with `Unsupported` there as well, and with `InvalidArgument` before the native call for an object without the usage, because its memory was not allocated for export.
+
+A depth texture cannot be shared, because RHI-23 allows it no usage other than `DEPTH_STENCIL`.
+
+RHI-132. `Buffer::export_shared_handle(&self) -> Result<SharedHandle>` and `Texture::export_shared_handle(&self) -> Result<SharedHandle>` MUST return a duplicate of the handle that `getSharedHandle` gives, and MUST NOT return that handle itself, because the caller would then close it a second time. `SharedHandle` MUST give access to the handle only as a raw value, through `AsRawFd` and `IntoRawFd` on Linux and `AsRawHandle` and `IntoRawHandle` on Windows, where the `Into` trait gives up the ownership. It MUST NOT implement `AsFd`, `AsHandle`, or a conversion into `OwnedFd`, `OwnedHandle`, or `File`, or else safe code could write through the handle into data of the driver.
+
+slang-rhi keeps one handle in the object and closes it with the object (`src/vulkan/vk-buffer.cpp:239-244`, `src/vulkan/vk-texture.cpp:89-94`, read). CUDA takes the ownership of a file descriptor that it imports. With a duplicate from `try_clone_to_owned`, the caller owns what it gets, so the method is safe, and `into_raw_fd` hands the descriptor to an import that takes ownership.
+
+An exported file descriptor may be a memfd, an anonymous file in memory, in which the driver also keeps its own data. On lavapipe with LLVM 19.1.7, a standalone C program that wrote 4096 bytes to the exported descriptor of a buffer of 1024 bytes crashed when it freed the memory. That program did not use the crate, and no other driver was tried.
+
+With an `OwnedFd`, safe Rust code could make the same write through `File`. With a raw descriptor, the program needs unsafe code to build a `File` from it.
+
+The memory stays allocated while an importer holds it, even after the program drops the `Buffer` or `Texture`. The crate does not order the accesses of the importer with the commands of the device, and the documentation of both methods states this.
+
+RHI-133. `Texture::allocation_size(&self) -> Result<u64>` MUST return the size that `IDevice::getTextureAllocationInfo` gives for the description with which slang-rhi created the texture, including the usage of a copy destination that initial data adds. An importer states the size of the memory, and a size computed from the width, the height, and the format would leave out the padding of the driver.
+
+On Vulkan, slang-rhi measures an image without the external memory structure that it gives a shared texture (`src/vulkan/vk-device.cpp:2492-2510`, `src/vulkan/vk-texture.cpp:346-364`, read). The result is therefore the size of an equal texture without `SHARED`, and it is right for an import where the driver gives both the same size. The documentation of the method states this, and names `vkGetImageMemoryRequirements` for the size of the real image.
+
+For a buffer, CUDA takes `Buffer::size`, and the documentation of `Buffer::export_shared_handle` says so.
+
+#### 11.16.3. Buffers from Native Handles
+
+RHI-134. `unsafe fn Device::create_buffer_from_native_handle(&self, handle: NativeHandle, desc: &BufferDesc) -> Result<Buffer>` MUST create a `Buffer` over an existing native buffer through `IDevice::createBufferFromNativeHandle`, and MUST NOT free that buffer, because its creator still owns it. Besides the checks of RHI-8 on the descriptor, it MUST fail before the native call in these cases, in which slang-rhi would use the handle wrongly:
+
+- With `Unsupported` on a CPU device, and for the usage `ACCELERATION_STRUCTURE_BUILD_INPUT` on a device without acceleration structures.
+- With `InvalidArgument` when the type of the handle is not `VkBuffer` on Vulkan, `D3D12Resource` on D3D12, or `CUdeviceptr` on CUDA.
+- With `InvalidArgument` when the value of the handle is 0.
+- With `InvalidArgument` when the descriptor has the usage `SHARED` or the memory type `Upload`.
+
+The method is unsafe, because the crate cannot check what the handle names. Its `# Safety` section in `crates/slang-rhi/src/native.rs` MUST state every condition on the native buffer, because a caller that breaks one reaches undefined behaviour in the driver.
+
+That section is the only list of the conditions. They cover the device, memory, size, usage flags, sharing mode, owning queue family, and lifetime of the native buffer, other buffers over the same memory, and the accesses by other APIs.
+
+The conditions on the sharing mode, the queue family, and other buffers follow from the barriers that slang-rhi records on Vulkan. It leaves both queue family indices of a buffer barrier at 0 (`src/vulkan/vk-command.cpp:1832-1838`, read), which Vulkan allows only for a buffer with the exclusive sharing mode, and such a barrier transfers no ownership between queue families. slang-rhi also tracks the state of each `Buffer` on its own (`src/state-tracking.h:264`, read), so it records no barrier between two buffers over the same memory.
+
+On Linux, a program shares a buffer of a Vulkan device with a CUDA device of the crate through this method. It exports the buffer, imports the file descriptor with the CUDA driver API, and wraps the `CUdeviceptr` that it gets.
+
+#### 11.16.4. Surfaces
+
+RHI-135. `Device::create_surface(&self, window: impl HasWindowHandle + HasDisplayHandle + 'static) -> Result<Surface>` MUST keep the window value in the `Surface` and drop it after the native surface, because the native surface refers to the window until it is destroyed.
+
+The method is safe, because the surface owns the window value, such as an `Arc` of a window of winit. It takes the handles of Xlib and Wayland on Linux and of Win32 on Windows. It fails with `Unsupported` in these cases:
+
+- The window has a handle of another kind, such as Xcb.
+- The device is a CUDA or CPU device, which has no render pipeline for the draw of RHI-137 (RHI-46).
+- The driver offers no surface for the window system, or the surface offers no format that `Format` holds.
+
+It fails with `InvalidArgument` when the window has no handle at the moment, names no Xlib display, or has the XID 0, which names no window.
+
+`raw-window-handle` promises validity only for the pointers of a handle and not for a window ID such as an XID (`src/borrowed.rs:204-207` of version 0.6.2, read), because other code can destroy the window at any time. An XID or `HWND` of a window that is gone is therefore an error case, and the soundness of the call does not rest on it.
+
+The crate does not check that the surface and the display of a Wayland window belong to the same connection, because the check would need a new dependency. With two connections, the behaviour of the Wayland library can be undefined. This is an accepted gap in a safe method, and the documentation of `create_surface` states the requirement.
+
+RHI-136. `Surface::configure(&mut self, desc: &SurfaceDesc) -> Result<()>` MUST create the swapchain. It MUST fail with `InvalidArgument` before the native call for a width, a height, or an image count of 0 and for a format that `Surface::formats` does not list, because no valid swapchain has any of them.
+
+`SurfaceDesc::new(size: [u32; 2])` takes the format of `preferred_format()`, vertical synchronization, and three images. The last two are the defaults of slang-rhi. `with_format`, `with_vsync(bool)`, and `with_image_count` change them.
+
+`formats()` lists the formats of the surface that are one of the four colour formats of `Format`, each once and in the order of slang-rhi. `preferred_format()` returns the preferred format of slang-rhi when that list holds it, otherwise the first sRGB format of the list, and otherwise the first format of the list.
+
+`size(&self) -> Option<[u32; 2]>` returns the real size of the swapchain, or `None` without one. The size can differ from the requested one. On X11, the surface reports its size and slang-rhi takes that size, while on Wayland slang-rhi clamps the requested size to the limits of the surface (`src/vulkan/vk-surface.cpp:228-239`, read).
+
+A minimized window can report a size of 0, which slang-rhi refuses as well, so a program skips the frames of such a window. The documentation of `configure` states this.
+
+RHI-137. `Surface::present(&mut self, texture: &Texture) -> Result<PresentStatus>` MUST acquire an image of the swapchain, draw the texture over the whole image, submit the draw, and present the image, all in one call. The crate MUST NOT expose the image, because its synchronization and its lifetime depend on calls that the crate could not check once a caller holds the image. The method MUST fail with `InvalidArgument` before the native call for a texture of another device, without `SHADER_RESOURCE`, or of another shape than two dimensions with one mip level, one layer, and one sample. It MUST fail in the same way before the first `configure`, and after a failed `configure` or a failed `present` until the next `configure` succeeds.
+
+In slang-rhi, `acquireNextImage` leaves its semaphores and its fence in the queue, where the next submission consumes them, even one that has nothing to do with the image. `configure` destroys the images of the old swapchain, which a handle or a recorded command buffer could still name (`src/vulkan/vk-surface.cpp`, `src/vulkan/vk-command.cpp:2140-2210`, read).
+
+A safe API that exposed the image would therefore need to track it in every path of a submission. `present` instead costs one draw over the whole image for each frame.
+
+The draw uses a render pipeline of the crate with one triangle that covers the image and a linear sampler, so a texture of another size is scaled. Colours are linear values:
+
+- Sampling decodes a texture of an sRGB format.
+- An image of an sRGB format encodes what the draw writes.
+- For an image of any other format, the shader of the draw encodes the colour as sRGB.
+
+`PresentStatus` is a `#[must_use]` and `#[non_exhaustive]` enumeration with two variants:
+
+- `Presented` means that slang-rhi accepted the frame. slang-rhi also reports success when the swapchain becomes outdated between the acquisition and the presentation, and then drops the frame (`src/vulkan/vk-surface.cpp:599-600`, read).
+- `Outdated` means that the acquisition failed and nothing was drawn. The caller configures the surface with the current size and presents again.
+
+The crate cannot tell a lost surface from an outdated one, because slang-rhi returns one code for an outdated swapchain, a lost surface, and every other failure of the acquisition (`src/vulkan/vk-surface.cpp:537-540`, read). On a lost surface or device, the `configure` that follows `Outdated` fails with the kind `Failed`, and the caller creates the surface again. A window that reports a size of 0 gives the same kind, and the caller skips its frames instead.
+
+slang-rhi treats a suboptimal swapchain as a success, so a program also configures the surface when its window reports a new size, as the documentation of `Surface` states. `present` can block while a window is hidden, because the acquisition waits for an image without a time limit, and its documentation states this.
+
+RHI-138. The crate MUST make no other submission between the acquisition of an image and the submission of the draw. When a step between them fails or panics, it MUST present the acquired image before it returns the error or unwinds, and when that presentation fails as well, it MUST make a submission without command buffers. Otherwise the queue would keep the semaphores of an image that a later `configure` destroys, and the next submission would wait on them.
+
+`configure` and the drop of a `Surface` MUST wait for the queue on the host before slang-rhi destroys the images, because the finished command buffers then release their references to the images first.
+
+slang-rhi waits for the queue in both cases as well, but it does not clear the synchronization that the queue holds (`src/vulkan/vk-surface.cpp:405-432`, read). Its `present` submits an empty command buffer when no submission followed the acquisition, which consumes that synchronization.
+
+When the submission without command buffers fails too, as on a lost device, the queue may still name the semaphores, so the crate abandons the surface. It leaks the native surface, the window value, and the queue, which holds the device, and every later `configure` fails with `Failed`. The program creates a new surface, and may need a new window, because the old swapchain still holds the first one.
+
+After a draw that was submitted, a failed presentation leaves the surface usable, and the program configures it again.
+
+The drop of a `Surface` MUST abandon the surface in two more cases, because the device may still use the images that slang-rhi would destroy:
+
+- The wait for the queue fails, as on a lost device.
+- The drop happens inside a call into slang-rhi, such as in the debug callback, where the per-thread guard allows no wait (RHI-18).
+
+#### 11.16.5. Not Wrapped in M26
+
+These parts of the interoperation of slang-rhi stay unwrapped:
+
+- The import of a shared handle. slang-rhi offers it on CUDA only and for Windows handles only, so a file descriptor of Linux fails. A program imports the handle itself with the CUDA driver API and uses RHI-134.
+- The import of a texture. `createTextureFromNativeHandle` tracks the state of the image from a layout that it assumes and does not report.
+- The native handle of a `CommandEncoder`. slang-rhi records the commands and replays them when the encoder finishes, so the handle would name a command buffer without them.
+- The native handle and the shared handle of a fence, because M26 adds no type for a fence. RKB-170 and RKB-171 concern the shared handle.
+
+#### 11.16.6. Errors, Structure, and Tests
+
+`Operation` gains one variant for each new kind of call. The handles and the creation of a buffer from one are in the private module `native`, and the surface is in the private module `surface`. Both are wrapper modules under RHI-2. `Surface` is neither `Send` nor `Sync` (RHI-13).
+
+The unit tests run under Miri. They cover the conversion of the types of handles, the refusals, that an export returns a duplicate, that a `Surface` drops its native surface before its window, and each failure of RHI-138, which includes a draw that panics and a surface that becomes unusable.
+
+The draw of `present` has four `gpu` unit tests in `src/surface/blit.rs`, which draw into an offscreen texture and read it back:
+
+- A texture of an sRGB format keeps its bytes in a target of the same size, for each of the four colour formats.
+- Linear values are encoded as sRGB for a target of an sRGB format and for one of another format.
+- A texture of another size is stretched with a linear filter.
+- A larger texture covers the whole of a smaller target.
+
+The `gpu` tests of `gpu/interop.rs` cover these cases:
+
+- Each object returns a native handle of its type that is not 0, where an acceleration structure needs a device with the feature (RHI-41).
+- Each export of a buffer is a new handle, which stays open after the buffer is dropped.
+- A shared texture is exported and keeps its pixels. On Linux, its `allocation_size` equals the size that `vkGetImageMemoryRequirements` gives for its `VkImage`.
+- `is_of` tells two devices on one adapter apart.
+- An export without `SHARED` is refused, and so is an import with a value of 0, a wrong type, or a descriptor that RHI-134 refuses.
+- A buffer over a native buffer of the same device uses its memory and never frees it.
+- With the feature `cpu`, a CPU device has no native handles and shares and imports no memory.
+
+Its submodule `gpu/interop/cuda.rs` compiles with the feature `cuda` on Linux only:
+
+- Vulkan and CUDA read and write the memory of one shared buffer in turns. CUDA uses it through its driver API and as a buffer of a CUDA device of the crate over the `CUdeviceptr` of the import.
+- CUDA imports a shared texture with its `allocation_size`, and uses the last bytes of the memory after the texture and the Vulkan device are dropped.
+- A CUDA device returns the handles of its types, has none for a command buffer, exports no memory, and refuses a `VkBuffer`.
+
+These tests take their CUDA device through the helper of RHI-48, and the first two also skip or fail as that helper does when Vulkan does not list the processor of that device. They load the CUDA driver API from `libcuda.so.1` at run time, so the test binary has no link requirement for it.
+
+RHI-139. A `gpu` test that opens a window MUST run only when `SLANG_RUST_REQUIRE_DISPLAY` holds `1`, and MUST otherwise print one line and skip, even where a display exists, so that the ordinary recipes never open windows on the display of a person. With the variable, a missing display MUST fail the test. No recipe sets the variable.
+
+The one such test, in `gpu/surface.rs`, opens a window of winit, a development dependency, on the display that `WAYLAND_DISPLAY` or `DISPLAY` names on Linux and on the desktop on Windows. It presents frames before and after a resize and in every format of the surface, checks `size()`, and asserts the refusals of an empty size, of a present before the first `configure`, and of a texture without `SHADER_RESOURCE`. It also checks that the surface drops its window.
+
 ## 12. Crate Documentation
 
 RHI-17. The crate-level documentation MUST state the compute path with a runnable example of the `gpu` tier marked `no_run`, that the crate always builds Slang and slang-rhi from source and what that build needs, the platforms of Section 7 of the sys design with the need of a program on Windows for `dxcompiler.dll`, that no type that holds a native object is `Send` or `Sync` and why, that the debug callback object of a device is never freed, that a panic in the debug callback or a C++ exception that escapes slang-rhi aborts the process, and a `# Features` section that names the Cargo features of the crate with their defaults. The methods of the compute path point to that example instead of repeating it.
@@ -1650,6 +1853,8 @@ From M16, the crate-level documentation also states the limit on overlapping upl
 
 From M17, the crate-level documentation also states the path of a cooperative vector from the list of combinations to a converted matrix, that only a Vulkan device with the feature offers these calls, and what the crate cannot check: the combinations that a shader uses, the offsets inside a shader, which MUST be multiples of 64 bytes for a matrix and of 16 for a vector, and the bounds of an access through a device address.
 
+From M26, the crate-level documentation also states how a buffer of a Vulkan device reaches CUDA, who owns each handle, that the crate does not order the accesses of another API with the commands of a device, and the loop of a window with `configure`, `present`, and `Outdated`.
+
 ## 13. Security Considerations
 
 The threat model has four parts:
@@ -1665,7 +1870,9 @@ Untrusted shader source and file paths. The crate passes no path or source to Sl
 
 Build scripts that run native builds. The crate has no build script. Its dependencies build Slang and slang-rhi, as Section 11 of the sys design states.
 
-Dependencies. The crate depends on `slang-rhi-sys`, `slang-compiler-sys`, `slang-compiler`, and `bitflags`, whose versions the workspace fixes.
+Dependencies. The crate depends on `slang-rhi-sys`, `slang-compiler-sys`, `slang-compiler`, `bitflags`, and `raw-window-handle`, whose versions the workspace fixes.
+
+Shared handles. Whoever holds a shared handle can read and write the memory of its buffer or texture, also in another process. The crate exports one only on a call of the program and only for an object with the usage `SHARED`. On Linux, the descriptor that the crate returns closes when a child process starts another program, but the one that slang-rhi keeps stays open in the child (RKB-172).
 
 Programs of the system at run time. With the features of RHI-42, a device runs code of the system that no hash of the build fixes. A CUDA device loads the NVIDIA driver and NVRTC, and NVRTC reads the headers of the directory of RHI-44, so a program names a directory that only trusted users can write. A CPU device makes Slang run the `g++` that `PATH` names on Linux, or the Microsoft compiler that `vswhere` finds on Windows, and load the shared library that it builds into the process, so the `PATH` of such a program decides which compiler runs with the program's privileges. OptiX writes its cache under `/var/tmp` on Linux when a CUDA device opens (Section 3.2).
 
@@ -1680,7 +1887,7 @@ The residual risk has six parts:
 1. slang-rhi documents no threading rule, so the soundness of devices on several threads rests on a reading of its Vulkan backend (Section 7).
 2. A defect of slang-rhi or of the driver can corrupt memory of the process, and slang-rhi aborts the process on a failed assertion in every build type (Section 3.3 of the sys design).
 3. A panic of the user's debug callback, and a call from it into `slang-compiler` or into this crate while slang-rhi is inside a call, abort the process (Sections 6.4 and 8).
-4. The crate leaks the debug callback object of each device (RHI-6).
+4. The crate leaks the debug callback object of each device (RHI-6) and each surface that it abandons (RHI-138).
 5. The conditions of valid use that the crate does not check, which Section 9.1 lists, can reach the driver.
 6. A `PATH` or a directory of OptiX headers that an attacker controls runs the attacker's compiler, or compiles the attacker's headers, inside a program that opens a CPU or a CUDA device.
 
@@ -1698,7 +1905,7 @@ This table lists the Cargo features of the crate (RHI-42). Every feature is off 
 
 ### 14.2. Environment Variables
 
-The crate reads no environment variable. Its dependencies read those of Section 12.2 of the sys design and of `slang-compiler`. At run time, slang-rhi reads `CUDA_PATH` to find NVRTC for a CUDA device, and Slang and the dynamic loader read `PATH` and the search path of shared libraries (Section 3.2). The test binary reads `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_CUDA`, `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, and `SLANG_RUST_OPTIX_INCLUDE_DIR` (RHI-41, RHI-48, RHI-57).
+The crate reads no environment variable. Its dependencies read those of Section 12.2 of the sys design and of `slang-compiler`. At run time, slang-rhi reads `CUDA_PATH` to find NVRTC for a CUDA device, and Slang and the dynamic loader read `PATH` and the search path of shared libraries (Section 3.2). The test binary reads `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_CUDA`, `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, and `SLANG_RUST_OPTIX_INCLUDE_DIR` (RHI-41, RHI-48, RHI-57), and from M26 `SLANG_RUST_REQUIRE_DISPLAY` (RHI-139).
 
 ### 14.3. Platforms and Minimum Supported Rust Version
 
@@ -1786,6 +1993,19 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | An unset pointer that a shader reads on Vulkan | Not detected (RHI-58) | Set every pointer that the shader reads |
 | An unset element of an array on Vulkan or D3D12, where another element is set | Not detected. It reads zeros, on Vulkan only with the feature `nullDescriptor` (RHQ-7) | Set every element that the shader reads |
 | A buffer address for a parameter that is not a pointer or for a pointer in an array, at a misaligned offset, or without room for one value of the pointee | `ErrorKind::InvalidArgument` from `set_buffer_address` (RHI-54) | Declare the parameter as a pointer, and give an offset that is a multiple of the alignment of its values and leaves room for one |
+| The usage `SHARED` or an export of a shared handle on CUDA or the CPU | `ErrorKind::Unsupported` (RHI-131) | Allocate the memory on a Vulkan or D3D12 device and import it into the other API |
+| An export of an object without `SHARED` | `ErrorKind::InvalidArgument` from `export_shared_handle` (RHI-131) | Create the buffer or texture with `SHARED` |
+| A native handle of an object of a CPU device, or of a command buffer on CUDA | `ErrorKind::Unsupported` (RHI-130) | Use a device type whose API has the object |
+| A native handle of 0 or of the wrong type for the device, or a descriptor with `SHARED` or `Upload` | `ErrorKind::InvalidArgument` from `create_buffer_from_native_handle` (RHI-134) | Pass a buffer of the API of the device and a descriptor in `DeviceLocal` memory |
+| A window of a kind other than Xlib, Wayland, and Win32, or a surface on CUDA or the CPU | `ErrorKind::Unsupported` from `create_surface` (RHI-135) | Open the window through one of the three, on a Vulkan or D3D12 device |
+| A window that has no handle at the moment, names no Xlib display, or has the XID 0 | `ErrorKind::InvalidArgument` from `create_surface` (RHI-135) | Create the surface while the window has a handle, and open an X11 window through Xlib |
+| A window that changed its size, or whose swapchain is outdated | `PresentStatus::Outdated` from `present` (RHI-137) | Configure the surface with the current size and present again |
+| A lost surface or device | `ErrorKind::Failed` from the `configure` that follows `Outdated` (RHI-137) | Create the surface again, and the device when that fails too |
+| A surface of width or height 0, such as that of a minimized window | `ErrorKind::InvalidArgument` from `configure` for a requested size of 0, or `ErrorKind::Failed` when the window itself reports 0 (RHI-136) | Skip the frames until the window has a size |
+| An image count of 0, or a format that the surface does not list | `ErrorKind::InvalidArgument` from `configure` (RHI-136) | Ask for at least one image and a format of `Surface::formats` |
+| A present before the first `configure`, after a failed `configure` or `present`, or of a texture without `SHADER_RESOURCE` | `ErrorKind::InvalidArgument` from `present` (RHI-137) | Configure the surface first, and create the texture with `SHADER_RESOURCE` |
+| A queue that refuses every submission while it holds an acquired image, as on a lost device | `ErrorKind::Failed` from every later `configure` (RHI-138) | Create the surface again, with a new window where the old one stays taken, and the device when that fails too |
+| A drop of a surface whose wait for the queue fails, or inside a call into slang-rhi, such as in the debug callback | Not reported. The crate abandons the surface (RHI-138) | Drop surfaces outside the debug callback, and use a new window for the next surface |
 
 ### 14.5. Logs
 
@@ -1818,7 +2038,7 @@ The owner's decision 7 of Section 4.8 of `docs/design/slango.md` answers RHQ-22,
 | RHQ-1 | Should `check-slang-call-guard` check that every call of this crate into slang-rhi and into Slang sits alone in its abort guard, as it checks for `slang-compiler`? Extending the checker changes a mechanism that `AGENTS.md` declares frozen, and leaving it out keeps a deterministic check as a judgement rule (Section 8.1) | The owner of the project, by a decision | Not assigned |
 | RHQ-2 | Will slang-rhi document which of its objects tolerate use from several threads, so that the types of this crate and of the `rhi` backend of `slango` can be `Send` and `Sync`? The owner's decision of 2026-11-18 removes both traits from `slango` without waiting for an answer (Section 7), so M10 does not need it | The owner, through an issue in the slang-rhi repository, `shader-slang/slang-rhi`, for which `docs/upstream-reports.md` holds no entry yet | Not assigned |
 | RHQ-3 | Can the crate free the debug callback object of a device, if slang-rhi offers a notice when a native device is freed? | This document, after RHQ-2 is asked upstream | Not assigned |
-| RHQ-5 | Should the wrappers get the raw accessors `from_raw`, `into_raw`, and `as_raw` that COM-11 of the coding standard asks of every interface wrapper? The crate has none, so a program that combines it with other native code cannot hand over or adopt an object (Section 5.1) | The owner of the project, by a decision | Not assigned |
+| RHQ-5 | Should the wrappers get the raw accessors `from_raw`, `into_raw`, and `as_raw` that COM-11 of the coding standard asks of every interface wrapper? The crate has none, so a program that combines it with other native code cannot hand over or adopt an interface of slang-rhi (Section 5.1). The handles of Section 11.16 name the objects of the graphics API beneath and do not answer this | The owner of the project, by a decision | Not assigned |
 | RHQ-6 | Should the crate offer the validation layer of the graphics API through `IRHI::enableDebugLayers`, which affects the whole process and cannot be turned off again? The crate does not call it, so the `gpu` tests run under the debug device of slang-rhi only, and no test has the Khronos layer check valid use (Section 10.4) | The owner of the project, by a decision | Not assigned |
 | RHQ-7 | Should the crate require the Vulkan feature `nullDescriptor` for an array of resources with an unset element? `bind_pipeline` accepts such an array when one element is set, because Slang does not report which elements a shader uses (RHI-58). The crate documents the limit and does not check it. D3D12 binds a null descriptor without a feature, so the question concerns Vulkan only | The owner of the project, by a decision | Not assigned |
 | RHQ-8 | Should `create_buffer` check the size against the largest buffer that the device allows? The crate does not, and what slang-rhi and a driver do with a larger size, such as `u64::MAX`, is not verified (Section 6.6). `DeviceInfo::max_buffer_size` cannot answer it alone, because on Vulkan and D3D12 it is the 2 GiB that slang-rhi assumes and not a value of the device (RHI-29) | The owner of the project, by a decision | Not assigned |
@@ -1827,6 +2047,7 @@ The owner's decision 7 of Section 4.8 of `docs/design/slango.md` answers RHQ-22,
 | RHQ-12 | Should the crate refuse a render pipeline on a Vulkan device without the feature `depthClamp`? slang-rhi enables depth clamping in every render pipeline, which is valid use of Vulkan only with that feature (RKB-9), and the crate does not check it. The NVIDIA RTX 4070 and lavapipe have the feature, and the D3D12 backend does not clamp | The owner of the project, by a decision | Not assigned |
 | RHQ-21 | Should the crate refuse a build whose indices reach past the vertex count of their geometry? It does not read the index buffer, so such a build reaches the driver, which is not valid use of either graphics API (RHI-33). The options are a read of the indices on the host before each build, which needs the buffer to be readable and costs a copy, a check in a compute kernel of the crate, or the documented limit, which the crate keeps now. `slango` checks the indices that it writes (Section 8.4 of `docs/design/slango.md`) | The owner of the project, by a decision | Not assigned |
 | RHQ-25 | Should the crate offer a path to an element of an array? Without one, a pointer in an array cannot be set, and on CUDA and the CPU neither can a plain value in an array of structures that also hold a resource (RHI-11). The options are an index in the path of `offset_of`, such as `s[1].g`, a method that takes an offset and an index, or the documented limit, which the crate keeps now. The recommendation is the index in the path, because it needs no new method, adds to the API without breaking it, and can give the uniform offset and the binding array index of the element together, as `ShaderCursor` does | The owner of the project, by a decision | Not assigned |
+| RHQ-97 | Does the owner confirm the exception to DEP-3 of the coding standard for `raw-window-handle` 0.6, whose traits appear in the signature of `create_surface`? The design makes the exception (Section 4.1), and the owner has not confirmed it. The decision of 2026-12-25 covers only that new API needs no unstable feature | The owner of the project, by a decision | Not assigned |
 
 ## 17. References
 
@@ -1841,7 +2062,7 @@ This table lists every labelled requirement of this document with a one-line sum
 
 | Label | Section | Summary |
 | --- | --- | --- |
-| RHI-1 | 4.1 | The crate depends on `slang-rhi-sys`, `slang-compiler-sys`, `slang-compiler` with `vendored`, and `bitflags`, and has the features of RHI-42 only. |
+| RHI-1 | 4.1 | The crate depends on `slang-rhi-sys`, `slang-compiler-sys`, `slang-compiler` with `vendored`, `bitflags`, and `raw-window-handle`, and has the features of RHI-42 only. |
 | RHI-2 | 4.2 | A crate-level `unsafe_code` expectation, four private modules for the unsafe abstractions, and each wrapper module with the thunk calls of its own wrapper. |
 | RHI-3 | 5.1 | One crate-private owning interface pointer does all counting. |
 | RHI-4 | 5.2 | Every wrapper holds its `Device`, the device holds its global session and session, and every unowned pointer lives in a value that borrows its owner. |
@@ -1856,7 +2077,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-13 | 7 | Types that hold native objects are neither `Send` nor `Sync`, and value types are both, with assertion tests. |
 | RHI-14 | 7 | Every call through `IRHI` holds one crate-private lock, taken after the per-thread guard, and the crate never destroys the instance. |
 | RHI-15 | 8.1 | Every native call runs in the per-thread guard, the Slang call guard of `slang-compiler`, and the crate's abort guard, innermost. |
-| RHI-16 | 10.2 | Miri tests the counting, the closures of passes and binds, the record of required parameters, the guards, the checks, `Binding`, `submit`, and the result mapping against a fake of ten interfaces. |
+| RHI-16 | 10.2 | Miri tests the counting, the closures of passes and binds, the record of required parameters, the guards, the checks, `Binding`, `submit`, and the result mapping against a fake of ten interfaces, and the surface against a fake of two. |
 | RHI-17 | 12 | The crate documentation states the path, the build, the platforms, the threading, the leaked callback, the aborts, the features, the errors of a closure, unset parameters, and the changes since the last release. |
 | RHI-18 | 8.2 | A per-thread mark makes a reentrant call into slang-rhi panic before it starts. |
 | RHI-19 | 8.3 | A per-thread collector returns the messages of Slang with the call of the same thread that caused them. |
@@ -1899,3 +2120,13 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-56 | 11.8.4 | A `CompileSessionDesc` can turn on the experimental features of Slang for its session. |
 | RHI-57 | 11.8.5 | Each `gpu` test of cooperative vectors takes its device through one helper that skips without the feature under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
 | RHI-58 | 6.7 | A bind fails when its closure leaves a required parameter unset: every declared resource and pointer on the CPU and CUDA, and every used resource on Vulkan and D3D12. |
+| RHI-130 | 11.16.1 | Six objects return their native handles as safe, typed, borrowed values, and an unknown type of handle fails with `Unrecognized` and a missing one with `Unsupported`. |
+| RHI-131 | 11.16.2 | The usage `SHARED` and an export fail with `Unsupported` on CUDA and the CPU, and an export needs the usage. |
+| RHI-132 | 11.16.2 | `export_shared_handle` of a buffer or texture returns a duplicate that the caller owns, as an opaque `SharedHandle` with raw access only. |
+| RHI-133 | 11.16.2 | `Texture::allocation_size` returns the size of the memory that an importer states, measured on an equal texture without `SHARED`. |
+| RHI-134 | 11.16.3 | The unsafe `Device::create_buffer_from_native_handle` wraps a native buffer that it never frees, after checks of the device, the type and value of the handle, and the descriptor. |
+| RHI-135 | 11.16.4 | `Device::create_surface` takes a window of Xlib, Wayland, or Win32, which the `Surface` owns and drops after the native surface, and refuses an XID of 0. |
+| RHI-136 | 11.16.4 | `Surface::configure` creates the swapchain and refuses a size of 0, an image count of 0, and an unlisted format. |
+| RHI-137 | 11.16.4 | `Surface::present` acquires an image, draws the texture over it, submits, and presents in one call, needs a new `configure` after a failure, and the crate never exposes the image. |
+| RHI-138 | 11.16.4 | No other submission comes between the acquisition and the draw, a failure between them still presents the image or else submits no command buffers, `configure` and the drop wait for the queue first, and the crate abandons a surface that it cannot destroy safely. |
+| RHI-139 | 11.16.6 | A `gpu` test that opens a window runs only when `SLANG_RUST_REQUIRE_DISPLAY` is `1`, where a missing display fails it, and skips with one line otherwise. |

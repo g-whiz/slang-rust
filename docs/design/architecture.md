@@ -464,7 +464,7 @@ The examples are complete programs that also serve as the integration testbed, a
 | --- | --- | --- | --- | --- |
 | 1 | `compile-and-reflect`, a command-line program that compiles Slang source and prints its reflection | Slang, no GPU | M2 | Runs headless in CI |
 | 2 | `compute-kernel`, a compute kernel, and a call of a plain differentiable function with broadcasting and its gradients (Sections 8.1 and 15.19) | Slang and any adapter | M3, and M16 for the function | Runs headless in CI on a software adapter, on the backend `rhi` too from M10 (Section 13.7 of `docs/design/slango.md`) |
-| 3 | `windowed-renderer`, a windowed renderer with winit and shader hot reload | Slang, a display, and an adapter | M4 | Built in CI on the three platforms and run locally, with its scene drawn offscreen by tests in CI (Section 13.5 of `docs/design/slango.md`), on the backend `rhi` too from M10, while its window stays on wgpu |
+| 3 | `windowed-renderer`, a windowed renderer with winit and shader hot reload | Slang, a display, and an adapter | M4 | Built in CI on the three platforms and run locally, with its scene drawn offscreen by tests in CI (Section 13.5 of `docs/design/slango.md`), on the backend `rhi` too from M10, and its window on either backend from M26 |
 | 4 | `shader-playground`, a Slint application with a `slang-slint` view and sliders bound to shader parameters | Slang, a display, and an adapter | M5 | Built in CI and run locally, with its scene drawn offscreen by tests (Section 10 of `docs/design/slang-slint.md`), on the backend `rhi` too from M10, while its window stays on wgpu |
 | 5 | `typed-kernel`, a headless compute kernel called through the typed bindings of `slango-macros`, with a generated struct for a Slang structure | Slang at build time and any adapter | M6 | Runs headless in the GPU tier on a software adapter (Section 10 of `docs/design/slango-macros.md`), on the backend `rhi` too from M10 |
 | 6 | `path-tracer`, a headless path-tracing demo, which shows the ray tracing of `slango`, renders a fixed scene with progressive accumulation, and writes the image to a PNG file (Section 15.17) | Slang and an adapter whose device of slang-rhi offers acceleration structures, ray tracing pipelines, and ray queries, on the backend `rhi` only, and no window | M14 | A `gpu` test runs it on the backend `rhi` on lavapipe and on WARP in CI, at a small size and sample count, in both of its modes, and checks probe pixels of the PNG file (Section 13.9 of `docs/design/slango.md`) |
@@ -488,11 +488,17 @@ Tests belong to one of three tiers, selected by the name of the module that hold
 
 ARCH-22. An agent MUST put every test that needs an adapter in a module named `gpu`, or in a module named `hw_gpu` when the test needs a hardware GPU, because the default tier runs everywhere, and a test that needs an adapter fails there. This is the tagging mechanism that TEST-3 of the coding standard asks the design document to define.
 
-ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The one exception is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. The exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test. ARCH-39 makes a second exception, by the owner's decision of 2026-12-08, for the tests of the CUDA device type of M15. ARCH-40 makes a third, by the owner's decision of 2026-12-22, for the tests of cooperative vectors of M17.
+ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The rule has four exceptions.
+
+The first is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. This exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test.
+
+ARCH-39 makes the second, by the owner's decision of 2026-12-08, for the tests of the CUDA device type of M15. ARCH-40 makes the third, by the owner's decision of 2026-12-22, for the tests of cooperative vectors of M17.
+
+RHI-139 of `docs/design/slang-rhi.md` makes the fourth, for the test of M26 that opens a window, which runs only when `SLANG_RUST_REQUIRE_DISPLAY` holds `1`. The design makes this exception, and the owner has not confirmed it (Section 17, Q-42).
 
 Ray tracing is optional on both graphics APIs, so a device without it is a valid device on which the rest of the `gpu` tier must still pass. A call of `slango` that needs ray tracing on such a device returns `ErrorKind::Unsupported` (Section 10 of `docs/design/slango.md`).
 
-ARCH-38. A test that skips under the exception of ARCH-23 MUST print one line that names the test, the missing feature, and the adapter, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`. Every CI job that runs tests that can skip under this exception MUST set that variable (TOOL-58 of `docs/design/tooling.md`), because its adapters support ray tracing, so a runner that loses ray tracing fails every such test instead of passing it. Without this rule, a change of a runner image that dropped ray tracing would turn every test of M14 into a skip that reports success.
+ARCH-38. A test that skips under the first exception of ARCH-23 MUST print one line that names the test, the missing feature, and the adapter, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`. Every CI job that runs tests that can skip under this exception MUST set that variable (TOOL-58 of `docs/design/tooling.md`), because its adapters support ray tracing, so a runner that loses ray tracing fails every such test instead of passing it. Without this rule, a change of a runner image that dropped ray tracing would turn every test of M14 into a skip that reports success.
 
 ARCH-39. A `gpu` test of the CUDA device type of slang-rhi MAY skip itself when slang-rhi lists no CUDA adapter. It MUST then print one line that names the test and says that no CUDA adapter was found, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_CUDA` holds `1`. The exception never covers a CUDA adapter whose device fails to open, or a test of another device type, which still fail. No CI job sets the variable (TOOL-61 of `docs/design/tooling.md`), and a developer sets it on a machine with an NVIDIA adapter, such as the development container.
 
@@ -695,6 +701,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M16 | Generated kernels with broadcasting, automatic differentiation, and tensors, and the new cases of example 2 | M9, M10 | A design in `docs/design/slango.md` |
 | M17 | Neural primitives and example 9 | M16 | Designs in `docs/design/slango.md` and `docs/design/slang-rhi.md` |
 | M18 | Typed bindings of `slango-macros` for ray tracing pipelines | M14 | `docs/design/slango-macros.md`, revised |
+| M26 | Native and shared handles and surfaces of `slang-rhi`, and the module `slango::rhi` | M10, M15 | `docs/design/slang-rhi.md`, `docs/design/slang-rhi-sys.md`, and `docs/design/slango.md`, revised |
 
 ### 15.3. M0: Tooling and Skeleton
 
@@ -1102,6 +1109,17 @@ M12 to M18 add pipeline kinds, backends, and features without breaking the relea
 
 On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
 
+### 15.31. M26: Interoperation and Presentation
+
+- Deliverables: the native handles, shared handles, buffers from native handles, and surfaces of `slang-rhi`, the module `slango::rhi`, and the window of example 3 on the backend `rhi`.
+- Depends on: M10, and M15 for the CUDA device of its tests.
+- Design document, which exists before any code of the milestone: Section 11.16 of `docs/design/slang-rhi.md` with RHI-130 to RHI-139, Section 6.6 of `docs/design/slang-rhi-sys.md` with RSYS-65, and Section 6.10 of `docs/design/slango.md` with SLO-160 to SLO-162 and SLO-164.
+- Code steps, in this order:
+  1. The wrapper functions, the native and shared handles, and the buffers from native handles, with the test that exchanges memory with CUDA.
+  2. The surfaces and the test of a window.
+  3. The module `slango::rhi` and the mode `rhi` of example 3.
+- Exit criteria: every check passes, and in the development container the tests with CUDA and of a window pass with `SLANG_RUST_REQUIRE_CUDA=1` and `SLANG_RUST_REQUIRE_DISPLAY=1`. `AGENTS.md`, `README.md`, and this document are updated.
+
 ## 16. Assumptions to Confirm
 
 Each row is a fact that comes from research that was not independently confirmed. A section that relies on one of them cites its identifier.
@@ -1137,6 +1155,7 @@ Each row is a question that this document leaves open. The design document in th
 | Q-19 | Which unsafe code would `slango` need for shader passthrough or another later feature, and why? | The design of the configurable shader target | The milestone of that target |
 | Q-23 | How is the shader target configured per backend? | The design of the configurable shader target | Deferred with no milestone assigned (Section 15.22) |
 | Q-24 | Can the windows of examples 3 and 4 be checked headless, and how? | A design document, written when a CI runner can show a window | Not scheduled |
+| Q-42 | Does the owner confirm the exception to ARCH-23 that RHI-139 of `docs/design/slang-rhi.md` makes, by which the test of a window skips unless `SLANG_RUST_REQUIRE_DISPLAY` holds `1`? | `docs/design/slang-rhi.md`, after a decision of the owner | M26 |
 
 SLO-37 of `docs/design/slango.md` answers Q-36: the slang-rhi backend of `slango` compiles to the target that slang-rhi chooses for each device backend, SPIR-V on Vulkan and DXIL on D3D12, because each load compiles in a session that reproduces the device's own session (RHI-30 of `docs/design/slang-rhi.md`). The answer does not settle Q-23, which concerns the backend `wgpu`.
 
@@ -1270,7 +1289,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-20 | 9 | `slang-slint` supports wgpu only and pins a narrow range of Slint versions. |
 | ARCH-21 | 10 | Each example has at least one automated check. |
 | ARCH-22 | 11 | Tests that need an adapter sit in a `gpu` or `hw_gpu` module. |
-| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs, a test of the CUDA device without a CUDA adapter under ARCH-39, and a test of cooperative vectors on a device without them under ARCH-40. |
+| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs, a test of the CUDA device without a CUDA adapter under ARCH-39, a test of cooperative vectors on a device without them under ARCH-40, and, not confirmed by the owner (Q-42), the test of a window under RHI-139. |
 | ARCH-24 | 13 | No crate is published without the owner's explicit go-ahead. |
 | ARCH-25 | 15.1 | Work on a milestone's code starts only once its design document exists, and the milestone ends only when its exit criteria hold. |
 | ARCH-26 | 3.2 | No library crate depends on an example, and only a `-sys` crate depends on `slang-bindgen`, as a build or development dependency. |

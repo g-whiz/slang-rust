@@ -1397,11 +1397,13 @@ The one exception is a member that needs another version requirement on a worksp
 
 A crate that depends on another crate only for its `links` metadata, which Cargo passes to the build script, uses no item of it, and Cargo's manifest lint `unused_dependencies`, which Cargo 1.100 reports, and `cargo machete` both report such a dependency as unused. The crate MUST name the dependency at its root with `use <crate> as _;`, under the same `#[cfg(feature = "...")]` as an optional dependency, and MUST NOT silence the lint or add an exception to `cargo machete`. The import keeps the dependency visible as used in the code that needs it, and a stale import fails to compile when the dependency is removed. `slang-compiler-sys` names `slang-src` this way, and so does every crate that reads the metadata of `slang-src`.
 
-**DEP-3.** Treat every dependency whose types appear in a public signature as a public dependency, whose version is part of the crate's own. Expose only a dependency at version 1.0 or later, as the Rust API Guidelines require of a stable crate (C-STABLE), and release a move to an incompatible version of it as a major release (TOOL-37 of `docs/design/tooling.md`). wgpu is the one exception.
+**DEP-3.** Treat every dependency whose types appear in a public signature as a public dependency, whose version is part of the crate's own. Expose only a dependency at version 1.0 or later, as the Rust API Guidelines require of a stable crate (C-STABLE), and release a move to an incompatible version of it as a major release (TOOL-37 of `docs/design/tooling.md`). The two exceptions are wgpu and `raw-window-handle`. The owner has not confirmed the second one (RHQ-97 of `docs/design/slang-rhi.md`).
 
 Keep the types of wgpu out of every crate except `slango` and `slang-slint`. In `slango`, confine them to the module `slango::wgpu_30` behind the opt-in feature `unstable-wgpu-30`, and in `slang-slint`, to `wgpu_configuration`. The promise of ARCH-41 of `docs/design/architecture.md` excludes both, so an incompatible move of wgpu is a minor release. The other items of `slang-slint` name stable types of Slint, so an incompatible move of Slint is a major release.
 
-Reason: a breaking change of a public dependency is a breaking change of the crate, whether or not the crate's own code changed. [IR-8] [S-10] [IR-86]
+`raw-window-handle` is exempt only from the minimum of version 1.0, by the design of `slang-rhi` (Section 4.1 of `docs/design/slang-rhi.md`). Confine its traits `HasWindowHandle` and `HasDisplayHandle`, from version 0.6, to `slang_rhi::Device::create_surface`. Unlike the types of wgpu, they are inside the promise of ARCH-41, so an incompatible move of `raw-window-handle` is a major release, unless a new function takes the new version and the old function stays.
+
+Reason: a breaking change of a public dependency is a breaking change of the crate, whether or not the crate's own code changed. [IR-8] [S-10] [IR-86] The window libraries and graphics crates of Rust exchange handles through `raw-window-handle`, which has no version 1.0. Without it, `create_surface` would have to be unsafe and take raw pointers.
 
 **DEP-4.** Declare the MSRV as `rust-version` in the workspace manifest, and do not use language or library features newer than it. Raise it only for a minor or major release, never for a patch release (TOOL-5 of `docs/design/tooling.md`). Develop on the latest stable toolchain, and use the nightly toolchain only for checkers such as Miri, never to build the crates.
 
@@ -1416,8 +1418,8 @@ Reason: predictions of future needs rarely hold, and an abstraction built on a p
 **SIMP-2.** Keep the code of each backend of `slango` in one private backend module that only the `cfg` of its Cargo feature compiles, and keep every other module of the crate free of backend code and of a backend `cfg`, except these:
 
 - The crate root, which holds the `cfg` of each backend feature and declares the backend module of the build under one name.
-- The public module `slango::wgpu_30`, which takes and returns wgpu objects.
-- Tests, which may call the public functions of `slango::wgpu_30`.
+- The public modules `slango::wgpu_30` and `slango::rhi`, which take and return the objects of wgpu and of `slang-rhi` (Section 6.1 of `docs/design/slango.md`).
+- Tests, which may call the public functions of both modules.
 
 Give each public type that holds an object of the backend a crate-private type of that module with the same name, and add no public trait and no private enumeration over the backends.
 
@@ -1662,10 +1664,10 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | TEST-12 | Miri runs the members with unsafe code that it can execute and no other. A member that opts out of `unsafe_code` for code its tests reach joins a Miri recipe in the same change, and a member with only foreign declarations or generated bindings is exempted by name in the checker. |
 | DEP-1 | Cargo features are additive and named after what they enable, except `vendored`, which SYS-7 governs, and backend features that exclude each other, one of them on by default, with which a build without exactly one backend stops with one `compile_error!` that names them. |
 | DEP-2 | Dependencies are few, preferably standard, and declared once in the workspace, except another version requirement on a member, and a dependency used only for its `links` metadata is named with `use <crate> as _;`. |
-| DEP-3 | An incompatible move of an exposed dependency is a major release, except one of wgpu, whose types appear only in `slango::wgpu_30` and `slang_slint::wgpu_configuration`, outside the promise. |
+| DEP-3 | An exposed dependency has version 1.0 or later, and an incompatible move of it is a major release, except for wgpu, whose types appear only in `slango::wgpu_30` and `slang_slint::wgpu_configuration`, outside the promise, and, not confirmed by the owner, for `raw-window-handle` 0.6, whose traits appear only in `slang_rhi::Device::create_surface`, inside the promise, where a new function beside the old one can replace the major release. |
 | DEP-4 | The MSRV is declared and respected, no patch release raises it, and nightly serves checkers only. |
 | SIMP-1 | Concrete types first, and abstractions only for two implementations that exist now. |
-| SIMP-2 | Each backend of `slango` sits in one private module under the `cfg` of its feature, with no trait or enumeration over the backends, and only the crate root, `slango::wgpu_30`, and tests hold backend code or a backend `cfg` besides it. A backend without the operations of a type gives it an uninhabited crate-private type, a struct with a field of type `Infallible` or an enumeration without variants, whose constructors return `Unsupported`. |
+| SIMP-2 | Each backend of `slango` sits in one private module under the `cfg` of its feature, with no trait or enumeration over the backends, and only the crate root, `slango::wgpu_30`, `slango::rhi`, and tests hold backend code or a backend `cfg` besides it. A backend without the operations of a type gives it an uninhabited crate-private type, a struct with a field of type `Infallible` or an enumeration without variants, whose constructors return `Unsupported`. |
 | SIMP-3 | Examples of a new API are written first and the API is reworked until they are clean. |
 | SIMP-4 | Plain code over macros, and optimization only after measurement. |
 | SIMP-5 | Generated code keeps each item of one backend of `slango` inside the hidden `wgpu_only!` or `rhi_only!`, which `slango` defines twice at its crate root under opposite backend `cfg`s with `#[macro_export]`, re-exports from `__private`, and which take items only. |
