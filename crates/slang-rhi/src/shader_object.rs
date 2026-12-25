@@ -17,6 +17,7 @@ use crate::guard;
 use crate::lookup::{AddressAt, ElementLayout, Pointee};
 use crate::owned::Owned;
 use crate::parameters::{ObjectRecord, Parameters, Record};
+use crate::resource_table::{Access, DescriptorHandle};
 use crate::sampler::Sampler;
 use crate::texture::{Texture, TextureUsage};
 
@@ -50,7 +51,7 @@ pub(crate) enum Pass<'p> {
 impl<'p> Pass<'p> {
     /// Returns the recording of the command encoder of the pass, which keeps
     /// what the shader objects of the pass name until the submission.
-    fn recording(self) -> &'p RefCell<Recording> {
+    pub(crate) fn recording(self) -> &'p RefCell<Recording> {
         match self {
             Self::Compute { recording, .. }
             | Self::Render { recording, .. }
@@ -72,6 +73,8 @@ impl<'p> Pass<'p> {
 /// - [`ShaderObject::set_data`] writes plain values.
 /// - [`ShaderObject::set_buffer_address`] writes the address of a buffer into
 ///   a pointer.
+/// - [`ShaderObject::set_descriptor_handle`] writes the handle of an entry of
+///   a resource table.
 /// - [`ShaderObject::set_buffer`], [`ShaderObject::set_texture`],
 ///   [`ShaderObject::set_sampler`], and
 ///   [`ShaderObject::set_acceleration_structure`] bind a resource.
@@ -1024,7 +1027,16 @@ impl ShaderObject<'_> {
     /// pointer takes no uniform data, so no bytes cover one.
     pub fn set_data(&mut self, offset: ShaderOffset, data: &[u8]) -> Result<()> {
         let layout = self.element_layout(Operation::SetData)?;
-        check_plain(layout.address_in(uniform_range(offset, data.len())))?;
+        let bytes = uniform_range(offset, data.len());
+        if let Some((at, name)) = self.parameters.handle_in(&bytes) {
+            return Err(Error::invalid(
+                Operation::SetData,
+                format!(
+                    "the bytes cover the DescriptorHandle {name} at the offset {at} of the object, which only set_descriptor_handle sets"
+                ),
+            ));
+        }
+        check_plain(layout.address_in(bytes))?;
         self.write_data(Operation::SetData, offset, data, layout.uniform_size())
     }
 
@@ -1138,6 +1150,100 @@ impl ShaderObject<'_> {
         self.write_address(offset, buffer.owned(), place, layout.uniform_size())
     }
 
+    /// Sets the parameter at `offset`, a `DescriptorHandle<T>`, to `handle`.
+    ///
+    /// The table that issued the handle must be attached to the command encoder
+    /// of the pass, with
+    /// [`CommandEncoder::attach_resource_table`](crate::CommandEncoder::attach_resource_table),
+    /// after the entry of the handle joined it. When the code of the pipeline
+    /// reaches a resource through a handle, a bind fails unless its closure
+    /// sets every parameter of this type that the program declares, also one
+    /// that the code does not use, because Slang does not report which of them
+    /// it uses. An array of handles has no element that this method can set,
+    /// so such a program cannot declare one as a parameter. It can declare a
+    /// buffer of handles, for which it calls
+    /// [`ShaderObject::assume_buffer_handles`].
+    ///
+    /// # Examples
+    ///
+    /// This example chooses the texture that a pipeline draws, which its
+    /// shader declares as
+    /// `uniform DescriptorHandle<Texture2D<float4>> albedo;`:
+    ///
+    /// ```
+    /// use slang_rhi::{DescriptorHandle, RenderPassEncoder, RenderPipeline};
+    ///
+    /// fn draw_with(
+    ///     pass: &mut RenderPassEncoder<'_>,
+    ///     pipeline: &RenderPipeline,
+    ///     albedo: &DescriptorHandle,
+    /// ) -> slang_rhi::Result<()> {
+    ///     pass.bind_pipeline(pipeline, |root| {
+    ///         let offset = root.offset_of("albedo")?;
+    ///         root.set_descriptor_handle(offset, albedo)
+    ///     })?;
+    ///     pass.draw(3, 1)
+    /// }
+    /// # let _ = draw_with;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) in
+    /// these cases:
+    ///
+    /// - The table that issued the handle is not attached to the command
+    ///   encoder, or the handle joined the table after it was attached.
+    /// - The parameter is not a `DescriptorHandle`, or it is an array of them.
+    /// - The parameter is a `DescriptorHandle` of another kind of resource, or
+    ///   of a texture of another shape or with elements of another type.
+    ///
+    /// Returns an error that classifies the result code of slang-rhi when it
+    /// refuses the handle.
+    pub fn set_descriptor_handle(
+        &mut self,
+        offset: ShaderOffset,
+        handle: &DescriptorHandle,
+    ) -> Result<()> {
+        let layout = self.element_layout(Operation::SetDescriptorHandle)?;
+        self.write_handle(offset, handle, layout.uniform_size())
+    }
+
+    /// Promises that every handle that the shaders of the pipeline read from
+    /// the contents of a buffer is valid.
+    ///
+    /// A shader can read a `DescriptorHandle` from the bytes of a buffer, such
+    /// as one of the type `StructuredBuffer<DescriptorHandle<T>>`, a buffer of
+    /// structures that hold a handle, or the values behind a pointer. The crate
+    /// sees only bytes there. When the code of the pipeline reaches a resource
+    /// through a handle and a parameter leads to such a buffer, a bind fails
+    /// unless its closure calls this method on any of its shader objects. A
+    /// handle that [`ShaderObject::set_descriptor_handle`] sets needs no
+    /// promise.
+    ///
+    /// # Safety
+    ///
+    /// Until the device has run the pass, every `DescriptorHandle` that a
+    /// shader of the pipeline reads from the contents of a buffer, bound in
+    /// the pass, reached through a handle, or reached through an address, must
+    /// hold the bytes that [`DescriptorHandle::to_bytes`] returned for a handle
+    /// that meets these conditions:
+    ///
+    /// - It was issued by a [`ResourceTable`](crate::ResourceTable) that is
+    ///   attached to the command encoder of the pass, and it joined the table
+    ///   before the attachment.
+    /// - It names a resource of the kind that the shader declares, and for a
+    ///   texture one of the shape and of the type of elements that the shader
+    ///   declares.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ResourceTable`](crate::ResourceTable).
+    pub unsafe fn assume_buffer_handles(&mut self) {
+        self.parameters.promise_stored_handles();
+    }
+
     /// Binds the whole of `buffer` at `offset`.
     ///
     /// The shader object keeps its own reference to the buffer, so the
@@ -1183,6 +1289,11 @@ impl ShaderObject<'_> {
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
     /// no layout for the object, and the error that slang-rhi reports for the
     /// binding.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) also
+    /// when the buffer is a read-write entry of an attached
+    /// [`ResourceTable`](crate::ResourceTable), or a read-only one and the
+    /// shader writes the parameter.
     pub fn set_buffer(&mut self, offset: ShaderOffset, buffer: &Buffer) -> Result<()> {
         let range = self
             .element_layout(Operation::SetBuffer)?
@@ -1582,6 +1693,55 @@ impl ShaderObject<'_> {
         error::check(operation, result, None)
     }
 
+    /// Writes `handle` into the parameter of `offset`, after the checks of
+    /// [`ShaderObject::set_descriptor_handle`], where the object has
+    /// `uniform_size` bytes of uniform data.
+    fn write_handle(
+        &mut self,
+        offset: ShaderOffset,
+        handle: &DescriptorHandle,
+        uniform_size: usize,
+    ) -> Result<()> {
+        let operation = Operation::SetDescriptorHandle;
+        self.pass
+            .recording()
+            .borrow()
+            .attachments()
+            .check_handle(handle, operation)?;
+        let bytes = handle.to_bytes();
+        let declared = self
+            .parameters
+            .handle_at(offset.uniform_offset)
+            .filter(|_| usize::try_from(offset.uniform_size) == Ok(bytes.len()));
+        let Some((ty, name)) = declared else {
+            return Err(Error::invalid(
+                operation,
+                format!(
+                    "the {} bytes of uniform data at the offset {} of the object are not a DescriptorHandle",
+                    offset.uniform_size, offset.uniform_offset
+                ),
+            ));
+        };
+        handle.check_type(ty, name, operation)?;
+        check_data(operation, offset, bytes.len(), uniform_size)?;
+        let raw = self.raw.as_ptr();
+        let place = slang_rhi_sys::ShaderOffset {
+            uniformOffset: offset.uniform_offset,
+            bindingRangeIndex: offset.binding_range_index,
+            bindingArrayIndex: 0,
+        };
+        let native = handle.to_raw();
+        let result = guard::call("IShaderObject::setDescriptorHandle", || {
+            // SAFETY: `raw` is live, `place` is a live offset at which the
+            // object holds the 8 bytes of a handle by the checks above, and
+            // `native` is a live handle, which slang-rhi copies.
+            unsafe { IShaderObject::setDescriptorHandle(raw, &raw const place, &raw const native) }
+        });
+        error::check(operation, result, None)?;
+        self.parameters.set_handle(offset.uniform_offset);
+        Ok(())
+    }
+
     /// Writes `pointer`, an address inside `buffer`, with
     /// [`ShaderObject::write_data`], and gives `buffer` to the recording of
     /// the command encoder of the pass.
@@ -1622,6 +1782,16 @@ impl ShaderObject<'_> {
             ));
         }
         let place = check_buffer_binding(offset, range, usage)?;
+        let access = match range.map(|range| range.kind) {
+            Some(RangeKind::MutableBuffer) => Access::ReadWrite,
+            _ => Access::ReadOnly,
+        };
+        self.pass.recording().borrow().attachments().check_buffer(
+            buffer,
+            access,
+            "the buffer",
+            Operation::SetBuffer,
+        )?;
         let raw = self.raw.as_ptr();
         let binding = buffer_binding(buffer);
         let result = guard::call("IShaderObject::setBinding", || {
@@ -1782,6 +1952,7 @@ mod tests {
     use crate::lookup::{AddressAt, Pointee};
     use crate::owned::Owned;
     use crate::parameters::{Parameters, Record};
+    use crate::resource_table::{Access, Attachments, DescriptorHandleKind, HandleType};
     use crate::texture::TextureUsage;
 
     /// The pass of an object of a compute pass whose encoder holds
@@ -2327,6 +2498,116 @@ mod tests {
                 Event::freed("buffer"),
             ]
         );
+    }
+
+    #[test]
+    fn bind_buffer_refuses_an_entry_of_an_attached_table_that_the_parameter_uses_otherwise() {
+        let log = Log::new();
+        let root = FakeShaderObject::create(&log, "root");
+        let raw = FakeBuffer::create(&log, "buffer");
+        // SAFETY: the new fake buffer carries one reference, which `adopt`
+        // takes.
+        let buffer = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        let parameters = Parameters::default();
+        for (entry, kind, allowed) in [
+            (Access::ReadOnly, RangeKind::ReadOnlyBuffer, true),
+            (Access::ReadOnly, RangeKind::MutableBuffer, false),
+            (Access::ReadWrite, RangeKind::ReadOnlyBuffer, false),
+            (Access::ReadWrite, RangeKind::MutableBuffer, false),
+        ] {
+            let mut recording = Recording::default();
+            *recording.attachments_mut() = Attachments::of_buffer(buffer.clone(), entry).0;
+            let recording = RefCell::new(recording);
+            let settings = Record::new(&parameters);
+            let range = BindingRange {
+                kind,
+                ..buffer_range(3)
+            };
+            // SAFETY: the fake object lives until the test releases it below,
+            // and nothing else uses it while the wrapper lives.
+            let mut object = unsafe {
+                ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+            };
+            let usage = BufferUsage::SHADER_RESOURCE | BufferUsage::UNORDERED_ACCESS;
+            let result = object.bind_buffer(binding(1, 2), Some(range), raw, device(8), usage);
+            assert_eq!(result.is_ok(), allowed, "{entry:?} {kind:?}");
+            if let Err(error) = result {
+                assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+                assert_eq!(error.operation(), Operation::SetBuffer);
+                assert!(
+                    error.to_string().contains("entry of an attached"),
+                    "{error}"
+                );
+            }
+        }
+        // SAFETY: the test owns the reference of `create` and releases it
+        // once.
+        unsafe { FakeShaderObject::release_raw(root) };
+    }
+
+    #[test]
+    fn write_handle_writes_a_handle_of_an_attached_table_into_a_parameter_of_its_type_only() {
+        let log = Log::new();
+        let root = FakeShaderObject::create(&log, "root");
+        let raw = FakeBuffer::create(&log, "buffer");
+        // SAFETY: the new fake buffer carries one reference, which `adopt`
+        // takes.
+        let buffer = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        let (attachments, handle) = Attachments::of_buffer(buffer, Access::ReadOnly);
+        let of = |kind| HandleType::Resource {
+            kind,
+            texture: None,
+        };
+        let parameters = Parameters::default().with_heap(&[
+            (0, 8, of(DescriptorHandleKind::Buffer), "`values`"),
+            (0, 24, of(DescriptorHandleKind::Sampler), "`sampler`"),
+        ]);
+        let settings = Record::new(&parameters);
+        let recording = RefCell::new(Recording::default());
+        // SAFETY: the fake object lives until the test releases it below, and
+        // nothing else uses it while the wrapper lives.
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
+        let mut refused = |offset, uniform_size, text: &str| {
+            let error = object
+                .write_handle(offset, &handle, uniform_size)
+                .expect_err("the handle is refused");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::SetDescriptorHandle);
+            assert!(error.to_string().contains(text), "{error}");
+        };
+        refused(pointer(8), 32, "is not attached to the command encoder");
+        *recording.borrow_mut().attachments_mut() = attachments;
+        refused(pointer(16), 32, "are not a DescriptorHandle");
+        refused(
+            ShaderOffset::new(8, 24, 0, 0),
+            32,
+            "are not a DescriptorHandle",
+        );
+        refused(pointer(24), 32, "`sampler` takes the handle of a sampler");
+        refused(pointer(8), 12, "do not fit the 12 bytes");
+        let error = settings
+            .check(Operation::BindComputePipeline)
+            .expect_err("no handle is set");
+        assert!(error.to_string().contains("`values` is not set"), "{error}");
+        object
+            .write_handle(pointer(8), &handle, 32)
+            .expect("the parameter takes the handle");
+        let error = settings
+            .check(Operation::BindComputePipeline)
+            .expect_err("one handle is not set");
+        assert!(
+            error.to_string().contains("`sampler` is not set"),
+            "{error}"
+        );
+        assert_eq!(
+            log.events(),
+            [Event::set_descriptor_handle("root", (8, 0, 0), 77)]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it
+        // once.
+        unsafe { FakeShaderObject::release_raw(root) };
     }
 
     #[test]

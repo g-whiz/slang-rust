@@ -651,6 +651,7 @@ mod program;
 mod ray_tracing;
 mod render_pass;
 mod render_pipeline;
+mod resource_table;
 mod sampler;
 mod shader_object;
 mod texture;
@@ -683,6 +684,7 @@ pub use render_pipeline::{
     Blend, CullMode, InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, RenderPipelineDesc,
     VertexFormat, VertexStreamDesc,
 };
+pub use resource_table::{BindlessLimits, DescriptorHandle, DescriptorHandleKind, ResourceTable};
 pub use sampler::{Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode};
 pub use shader_object::{ShaderObject, ShaderOffset};
 pub use slang_compiler;

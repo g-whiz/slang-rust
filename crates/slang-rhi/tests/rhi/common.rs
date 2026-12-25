@@ -1,8 +1,8 @@
 //! Helpers of the tests on an adapter of the graphics API of the platform,
 //! Vulkan on Linux and Direct3D 12 on Windows, and of the tests of the CUDA
 //! and CPU device types: devices whose debug callback records every message,
-//! the device of a test of ray tracing, the device of a test of cooperative
-//! vectors, the CUDA device of a test, the linking of a program, buffers of
+//! the device of a test of ray tracing, of cooperative vectors, or of bindless
+//! resources, the CUDA device of a test, the linking of a program, buffers of
 //! `float` values and of other 4-byte values, a command buffer that the test
 //! submits later, a submission, a compute pass, and a ray tracing pass that run
 //! and wait, the kernel that doubles four values, and the check of empty
@@ -146,11 +146,16 @@ pub(crate) fn ray_tracing_device(
     needs: &[RayTracingFeature],
 ) -> Option<(Device, Messages)> {
     platform_device(test, "ray tracing", REQUIRE_RAY_TRACING, |device| {
-        needs
-            .iter()
-            .find(|feature| !feature.offered_by(device))
-            .map(|feature| feature.name())
+        missing_feature(device, needs)
     })
+}
+
+/// Returns the name of the first of `needs` that `device` lacks.
+fn missing_feature(device: &Device, needs: &[RayTracingFeature]) -> Option<&'static str> {
+    needs
+        .iter()
+        .find(|feature| !feature.offered_by(device))
+        .map(|feature| feature.name())
 }
 
 /// Opens the device of the test `test` and returns it with the messages of
@@ -209,6 +214,53 @@ pub(crate) fn cooperative_vector_device(test: &str) -> Option<(Device, Messages)
         REQUIRE_COOPERATIVE_VECTORS,
         |device| (!device.info().cooperative_vectors()).then_some("cooperative-vector"),
     )
+}
+
+/// The environment variable that turns the skip of a test of bindless
+/// resources on a device without them into a failure.
+const REQUIRE_BINDLESS: &str = "SLANG_RUST_REQUIRE_BINDLESS";
+
+/// Opens the device of the test `test`, which needs bindless resources and the
+/// features `needs`, with the description that `configure` returns, and
+/// returns it with the messages of its debug callback, or prints one line and
+/// returns `None` to skip the test when the device lacks them.
+///
+/// The test fails instead of skipping when the device lacks bindless resources
+/// and `SLANG_RUST_REQUIRE_BINDLESS` is `1`, or when it lacks another feature
+/// and `SLANG_RUST_REQUIRE_RAY_TRACING` is `1`. It fails when no adapter is
+/// found or no device opens, as every test of an adapter does.
+pub(crate) fn bindless_device_with(
+    test: &str,
+    needs: &[RayTracingFeature],
+    configure: impl FnOnce(DeviceDesc) -> DeviceDesc,
+) -> Option<(Device, Messages)> {
+    let (options, messages) = options(true);
+    let device = Device::new(&configure(options)).expect("slang-rhi opens a device");
+    let adapter = device.info().adapter_name();
+    let missing = (!device.info().bindless())
+        .then_some(("bindless", REQUIRE_BINDLESS))
+        .or_else(|| missing_feature(&device, needs).map(|name| (name, REQUIRE_RAY_TRACING)));
+    if let Some((feature, require)) = missing {
+        let line = format!(
+            "slang-rhi bindless test skipped: {test} needs {feature}, which {adapter} lacks"
+        );
+        skip_or_fail(&line, require);
+        return None;
+    }
+    let _ignored = writeln!(
+        std::io::stderr(),
+        "{test} runs on the {API} adapter {adapter}"
+    );
+    Some((device, messages))
+}
+
+/// Opens the device of the test `test` as [`bindless_device_with`] does, with
+/// the default limits.
+pub(crate) fn bindless_device(
+    test: &str,
+    needs: &[RayTracingFeature],
+) -> Option<(Device, Messages)> {
+    bindless_device_with(test, needs, |desc| desc)
 }
 
 /// The environment variable that turns the skip of a test of the CUDA device

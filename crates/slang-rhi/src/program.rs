@@ -7,11 +7,12 @@ use slang_compiler_sys::{IComponentType, ISlangBlob};
 use slang_rhi_sys::{IComputePipeline, IDevice, IShaderProgram};
 
 use crate::device::{Device, DeviceType, within_limit};
-use crate::error::{self, Error, Operation, Result};
+use crate::error::{self, Error, Operation, Result, check_feature};
 use crate::guard;
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::render_pipeline::{InputType, Numbers, VertexInput};
+use crate::resource_table::HeapUse;
 
 /// A shader program of a device, which holds a linked Slang program for that
 /// device.
@@ -111,12 +112,27 @@ impl ShaderProgram {
         &self.entry_point_records
     }
 
+    /// Checks that the device offers bindless resources when the generated
+    /// code of the program reaches a resource through a handle.
+    ///
+    /// A failure to generate the code passes, because the creation of the
+    /// pipeline then reports it with its diagnostics.
+    pub(crate) fn check_heap(&self, operation: Operation) -> Result<()> {
+        if self.device.info().bindless() {
+            return Ok(());
+        }
+        match self.parameters.heap_use(&self.linked) {
+            Ok(HeapUse::Reads) => check_feature(false, "Bindless", operation),
+            Ok(HeapUse::None) | Err(_) => Ok(()),
+        }
+    }
+
     /// Returns the parameters that a bind of a pipeline of the program has to
     /// set, after the creation of the pipeline has generated the code of the
     /// program, whose metadata says which parameters the code uses. The errors
     /// are those of `operation`.
     pub(crate) fn required_parameters(&self, operation: Operation) -> Result<Rc<Parameters>> {
-        if !self.parameters.depend_on_usage() {
+        if !self.parameters.depend_on_usage() && !self.device.info().bindless() {
             return Ok(Rc::clone(&self.parameters));
         }
         self.parameters
@@ -540,6 +556,10 @@ impl Device {
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), with the messages of
     /// Slang as its diagnostics, when slang-rhi cannot compile the program or
     /// create the pipeline.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the code
+    /// reaches a resource through a `DescriptorHandle` and
+    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false.
     pub fn create_compute_pipeline(&self, program: &ShaderProgram) -> Result<ComputePipeline> {
         if program.device.as_non_null() != self.as_non_null() {
             return Err(Error::invalid(
@@ -555,6 +575,7 @@ impl Device {
         };
         let (max_size, max_threads) = self.thread_group_limits();
         check_thread_group_size(size, max_size, max_threads)?;
+        program.check_heap(Operation::CreateComputePipeline)?;
         let desc = slang_rhi_sys::ComputePipelineDesc {
             program: program.raw.as_ptr(),
             ..slang_rhi_sys::ComputePipelineDesc::default()

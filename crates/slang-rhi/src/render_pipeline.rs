@@ -881,6 +881,10 @@ impl Device {
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), with the messages of
     /// Slang as its diagnostics, when slang-rhi cannot compile the program or
     /// create the pipeline.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the code
+    /// reaches a resource through a `DescriptorHandle` and
+    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false.
     pub fn create_render_pipeline(
         &self,
         program: &ShaderProgram,
@@ -905,6 +909,7 @@ impl Device {
         let plan = plan_inputs(&desc.vertex_streams, max_streams, max_elements)?;
         check_inputs(program.vertex_inputs(), &desc.vertex_streams)?;
         let plan = for_device(plan, info.device_type());
+        program.check_heap(Operation::CreateRenderPipeline)?;
         let input_layout = if plan.streams.is_empty() {
             None
         } else {

@@ -14,6 +14,7 @@ use crate::guard;
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::render_pipeline::{InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, StreamLayout};
+use crate::resource_table::{Access, HeapUse, check_heap_use, prepare_pass, whole};
 use crate::shader_object::{self, Pass, ShaderObject, TextureRecord};
 use crate::texture::{Format, Texture, TextureUsage};
 
@@ -498,6 +499,7 @@ pub struct RenderPassEncoder<'e> {
     colour: Option<Target>,
     depth: Option<Target>,
     pipeline: Option<BoundPipeline>,
+    heap: HeapUse,
     vertex_buffers: Vec<PassBuffer>,
     index_buffer: Option<PassBuffer>,
     textures: TextureRecord,
@@ -631,6 +633,10 @@ impl CommandEncoder {
     /// outside the range from 0 to 1. Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// an attached resource table does not fit the pass, as
+    /// [`CommandEncoder::attach_resource_table`] states.
     pub fn render_pass<R, E: From<Error>>(
         &mut self,
         desc: &RenderPassDesc<'_>,
@@ -680,6 +686,27 @@ impl CommandEncoder {
             colorAttachmentCount: u32::from(colour_attachment.is_some()),
             depthStencilAttachment: depth_attachment.as_ref().map_or(ptr::null(), ptr::from_ref),
         };
+        let targets = whole(
+            [
+                desc.colour.map(|(texture, _)| texture),
+                desc.depth.map(|(texture, _)| texture),
+            ]
+            .into_iter()
+            .flatten()
+            .map(Texture::as_non_null),
+        );
+        // SAFETY: the encoder is live while `self` lives, it is not finished,
+        // because `finish` consumes it, no pass of it is open, because every
+        // pass ends before its method returns or unwinds, and
+        // `attach_resource_table` takes only tables of its device.
+        unsafe {
+            prepare_pass(
+                self.as_non_null(),
+                self.recording(),
+                &targets,
+                Operation::BeginRenderPass,
+            )
+        }?;
         let encoder: *mut ICommandEncoder = self.as_ptr();
         let pass = guard::call("ICommandEncoder::beginRenderPass", || {
             // SAFETY: `encoder` is live while `self` lives, and no other pass
@@ -725,6 +752,7 @@ unsafe fn run_render_pass<R, E>(
         colour,
         depth,
         pipeline: None,
+        heap: HeapUse::None,
         vertex_buffers: Vec::new(),
         index_buffer: None,
         textures: RefCell::new(Vec::new()),
@@ -821,16 +849,14 @@ impl RenderPassEncoder<'_> {
             shader_object::set_parameters(
                 root,
                 self.device,
-                Pass::Render {
-                    textures: &self.textures,
-                    recording: self.recording,
-                },
+                self.pass(),
                 parameters,
                 Operation::BindRenderPipeline,
                 f,
             )
         }?;
         self.pipeline = Some(bound);
+        self.heap = parameters.heap();
         Ok(value)
     }
 
@@ -854,8 +880,10 @@ impl RenderPassEncoder<'_> {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// when there are more than
     /// [`MAX_VERTEX_STREAMS`](crate::MAX_VERTEX_STREAMS) buffers, or when a
-    /// buffer belongs to another device or lacks the use
-    /// [`BufferUsage::VERTEX_BUFFER`](crate::BufferUsage::VERTEX_BUFFER).
+    /// buffer belongs to another device, lacks the use
+    /// [`BufferUsage::VERTEX_BUFFER`](crate::BufferUsage::VERTEX_BUFFER), or is
+    /// a read-write entry of an attached
+    /// [`ResourceTable`](crate::ResourceTable).
     /// The buffers of the pass do not change then.
     pub fn set_vertex_buffers(&mut self, buffers: &[&Buffer]) -> Result<()> {
         if buffers.len() > MAX_VERTEX_STREAMS as usize {
@@ -875,6 +903,7 @@ impl RenderPassEncoder<'_> {
                 "the buffer",
                 Operation::SetVertexBuffers,
             )?;
+            self.check_read(buffer, Operation::SetVertexBuffers)?;
         }
         self.vertex_buffers = buffers
             .iter()
@@ -907,8 +936,10 @@ impl RenderPassEncoder<'_> {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
-    /// when the buffer belongs to another device or lacks the use
-    /// [`BufferUsage::INDEX_BUFFER`](crate::BufferUsage::INDEX_BUFFER).
+    /// when the buffer belongs to another device, lacks the use
+    /// [`BufferUsage::INDEX_BUFFER`](crate::BufferUsage::INDEX_BUFFER), or is a
+    /// read-write entry of an attached
+    /// [`ResourceTable`](crate::ResourceTable).
     pub fn set_index_buffer(&mut self, buffer: &Buffer) -> Result<()> {
         check_region(
             &Region::of(buffer),
@@ -917,6 +948,7 @@ impl RenderPassEncoder<'_> {
             "the buffer",
             Operation::SetIndexBuffer,
         )?;
+        self.check_read(buffer, Operation::SetIndexBuffer)?;
         self.index_buffer = Some(PassBuffer {
             raw: buffer.owned(),
             size: buffer.size(),
@@ -942,6 +974,11 @@ impl RenderPassEncoder<'_> {
     /// the pass, or when a vertex stream of the pipeline has no vertex buffer
     /// or one that holds fewer elements than the vertices, or the instances
     /// for a stream that steps for each instance.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// the pipeline reaches resources through handles and no resource table is
+    /// attached to the encoder, or an attached one holds an acceleration
+    /// structure.
     pub fn draw(&mut self, vertex_count: u32, instance_count: u32) -> Result<()> {
         self.record(Some(vertex_count), instance_count, None)
     }
@@ -984,6 +1021,25 @@ impl RenderPassEncoder<'_> {
         self.record(None, instance_count, Some(index_count))
     }
 
+    /// Returns the pass as its shader objects see it.
+    fn pass(&self) -> Pass<'_> {
+        Pass::Render {
+            textures: &self.textures,
+            recording: self.recording,
+        }
+    }
+
+    /// Checks that no attached resource table holds `buffer`, which draws read
+    /// as `operation` states, as a read-write entry.
+    fn check_read(&self, buffer: &Buffer, operation: Operation) -> Result<()> {
+        self.recording.borrow().attachments().check_buffer(
+            buffer.as_non_null(),
+            Access::ReadOnly,
+            "the buffer",
+            operation,
+        )
+    }
+
     /// Checks and records a draw of `vertex_count` vertices, or of
     /// `index_count` indices, and `instance_count` instances.
     fn record(
@@ -998,6 +1054,7 @@ impl RenderPassEncoder<'_> {
                 "no pipeline is bound in the pass",
             ));
         };
+        check_heap_use(self.heap, self.pass(), Operation::Draw)?;
         check_formats(
             self.colour.map(|target| target.format),
             self.depth.map(|target| target.format),
@@ -1624,6 +1681,26 @@ mod tests {
         unsafe { FakeRenderPass::release_raw(pass) };
         // SAFETY: as above.
         unsafe { FakeBuffer::release_raw(view) };
+    }
+
+    #[test]
+    fn a_pipeline_that_reads_the_heap_draws_nothing_without_an_attached_table() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let error = with_pass(pass, |pass| {
+            let heap = Parameters::default().with_heap(&[]);
+            pass.bind(bound(&log, &[]), &heap, |_root| crate::Result::Ok(()))?;
+            pass.draw(3, 1)
+        })
+        .expect_err("no table is attached");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.operation(), Operation::Draw);
+        assert!(
+            error.to_string().contains("no resource table is attached"),
+            "{error}"
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRenderPass::release_raw(pass) };
     }
 
     #[test]

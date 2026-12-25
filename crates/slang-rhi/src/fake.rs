@@ -22,13 +22,14 @@ use std::slice;
 use slang_compiler_sys::{ISlangUnknown, ISlangUnknownVtbl, SlangResult, SlangUUID};
 use slang_rhi_sys::{
     Binding, CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
-    CooperativeVectorMatrixLayout, DrawArguments, IAccelerationStructure,
+    CooperativeVectorMatrixLayout, DescriptorHandle, DrawArguments, IAccelerationStructure,
     IAccelerationStructureVtbl, IBuffer, IBufferVtbl, ICommandBuffer, ICommandBufferVtbl,
     ICommandEncoder, ICommandEncoderVtbl, ICommandQueue, ICommandQueueVtbl, IComputePassEncoder,
     IComputePassEncoderVtbl, IComputePipeline, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl,
     IRayTracingPassEncoder, IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder,
     IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl,
-    IShaderObject, IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
+    IShaderObject, IShaderObjectVtbl, IShaderTable, RenderState, ResourceState, ShaderOffset,
+    SubmitDesc,
 };
 
 /// One call that the crate made on a fake object.
@@ -110,6 +111,16 @@ pub(crate) enum Event {
         source: &'static str,
         matrices: Vec<(NativeMatrix, NativeMatrix)>,
     },
+    SetBufferState {
+        object: &'static str,
+        buffer: &'static str,
+        state: ResourceState,
+    },
+    SetDescriptorHandle {
+        object: &'static str,
+        offset: (u32, u32, u32),
+        value: u64,
+    },
 }
 
 /// The fields of the native descriptor of one matrix of a cooperative vector,
@@ -173,6 +184,30 @@ impl Event {
             offset,
             resource,
             resource_count,
+        }
+    }
+
+    pub(crate) fn set_buffer_state(
+        object: &'static str,
+        buffer: &'static str,
+        state: ResourceState,
+    ) -> Self {
+        Self::SetBufferState {
+            object,
+            buffer,
+            state,
+        }
+    }
+
+    pub(crate) fn set_descriptor_handle(
+        object: &'static str,
+        offset: (u32, u32, u32),
+        value: u64,
+    ) -> Self {
+        Self::SetDescriptorHandle {
+            object,
+            offset,
+            value,
         }
     }
 
@@ -586,7 +621,7 @@ static SHADER_OBJECT_VTABLE: Shared<IShaderObjectVtbl> = Shared(IShaderObjectVtb
     getObject: unwinding3(shader_object_object),
     setObject: unwinding3(unexpected3),
     setBinding: unwinding3(shader_object_set_binding),
-    setDescriptorHandle: unwinding3(unexpected3),
+    setDescriptorHandle: unwinding3(shader_object_set_descriptor_handle),
     reserveData: unwinding4(unexpected4),
     setSpecializationArgs: unwinding4(unexpected4),
     getRawData: unwinding1(unexpected1),
@@ -681,6 +716,25 @@ unsafe extern "system" fn shader_object_set_data(
         object.header.name,
         offset_tuple(offset),
         data,
+    ));
+    SlangResult::SLANG_OK
+}
+
+unsafe extern "system" fn shader_object_set_descriptor_handle(
+    this: *mut IShaderObject,
+    offset: *const ShaderOffset,
+    handle: *const DescriptorHandle,
+) -> SlangResult {
+    // SAFETY: as in `shader_object_entry_point_count`.
+    let object = unsafe { ShaderObjectObject::from_this(this) };
+    // SAFETY: the crate passes a live offset.
+    let offset = unsafe { &*offset };
+    // SAFETY: the crate passes a live handle.
+    let handle = unsafe { &*handle };
+    object.header.log.push(Event::set_descriptor_handle(
+        object.header.name,
+        offset_tuple(offset),
+        handle.value,
     ));
     SlangResult::SLANG_OK
 }
@@ -1029,7 +1083,7 @@ static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl 
     queryAccelerationStructureProperties: unwinding5(unexpected5),
     executeClusterOperation: unwinding2(unexpected2),
     convertCooperativeVectorMatrix: unwinding6(encoder_convert_cooperative_vector_matrix),
-    setBufferState: unwinding3(unexpected3),
+    setBufferState: unwinding3(encoder_set_buffer_state),
     setTextureState: ptr::null(),
     globalBarrier: unwinding1(encoder_global_barrier),
     aliasResources: unwinding5(unexpected5),
@@ -1104,6 +1158,20 @@ unsafe extern "system" fn encoder_convert_cooperative_vector_matrix(
             .map(|(to, from)| (NativeMatrix::of(to), NativeMatrix::of(from)))
             .collect(),
     ));
+}
+
+unsafe extern "system" fn encoder_set_buffer_state(
+    this: *mut ICommandEncoder,
+    buffer: *mut IBuffer,
+    state: ResourceState,
+) {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
+    let encoder = unsafe { header(this) };
+    // SAFETY: the crate passes a live fake buffer.
+    let buffer = unsafe { header(buffer) };
+    encoder
+        .log
+        .push(Event::set_buffer_state(encoder.name, buffer.name, state));
 }
 
 unsafe extern "system" fn encoder_global_barrier(this: *mut ICommandEncoder) {

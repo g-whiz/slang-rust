@@ -15,6 +15,7 @@ use crate::guard;
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::program::{EntryPointRecord, ShaderProgram, diagnostics};
+use crate::resource_table::{HeapUse, check_heap_use, prepare_pass};
 use crate::shader_object::{self, Pass, ShaderObject};
 
 /// The largest number of rays of one dispatch, the product of its three
@@ -444,6 +445,7 @@ pub struct RayTracingPassEncoder<'e> {
     /// pipeline, or `None` while no bind has succeeded since the last one
     /// began.
     bound: Option<u32>,
+    heap: HeapUse,
     encoder: PhantomData<&'e mut ()>,
 }
 
@@ -869,6 +871,10 @@ impl Device {
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), with the messages of
     /// Slang as its diagnostics, when slang-rhi cannot compile the program or
     /// create the pipeline.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the code
+    /// reaches a resource through a `DescriptorHandle` and
+    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false.
     pub fn create_ray_tracing_pipeline(
         &self,
         program: &ShaderProgram,
@@ -886,6 +892,7 @@ impl Device {
         check_program_stages(entry_points)?;
         check_payload_sizes(desc.sizes.max_payload_size, desc.sizes.max_attribute_size)?;
         let names = check_hit_groups(desc.hit_groups, entry_points)?;
+        program.check_heap(operation)?;
         let raw_groups: Vec<slang_rhi_sys::HitGroupDesc> =
             names.iter().map(HitGroupNames::to_raw).collect();
         let raw_desc = slang_rhi_sys::RayTracingPipelineDesc {
@@ -1064,6 +1071,10 @@ impl CommandEncoder {
     /// the error that `f` returns, and an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// an attached resource table does not fit the pass, as
+    /// [`CommandEncoder::attach_resource_table`] states.
     pub fn ray_tracing_pass<R, E: From<Error>>(
         &mut self,
         f: impl FnOnce(&mut RayTracingPassEncoder<'_>) -> std::result::Result<R, E>,
@@ -1076,6 +1087,18 @@ impl CommandEncoder {
         )?;
         let device_ptr = device.as_non_null();
         let max_extents = device.max_ray_extents();
+        // SAFETY: the encoder is live while `self` lives, it is not finished,
+        // because `finish` consumes it, no pass of it is open, because every
+        // pass ends before its method returns or unwinds, and
+        // `attach_resource_table` takes only tables of its device.
+        unsafe {
+            prepare_pass(
+                self.as_non_null(),
+                self.recording(),
+                &[],
+                Operation::BeginRayTracingPass,
+            )
+        }?;
         let encoder = self.as_ptr();
         let pass = guard::call("ICommandEncoder::beginRayTracingPass", || {
             // SAFETY: `encoder` is live while `self` lives, and no other pass
@@ -1115,6 +1138,7 @@ unsafe fn run_ray_tracing_pass<R, E>(
         max_extents,
         recording,
         bound: None,
+        heap: HeapUse::None,
         encoder: PhantomData,
     };
     let pass_encoder = raw.as_ptr();
@@ -1235,6 +1259,7 @@ impl RayTracingPassEncoder<'_> {
             )
         }?;
         self.bound = Some(ray_generation_count);
+        self.heap = parameters.heap();
         Ok(value)
     }
 
@@ -1259,6 +1284,10 @@ impl RayTracingPassEncoder<'_> {
     /// of thread groups of a compute dispatch times the largest size of a
     /// thread group along its axis, or when the three extents give more than
     /// 2^26 rays.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// the pipeline reaches resources through handles and no resource table is
+    /// attached to the encoder.
     pub fn dispatch_rays(&mut self, ray_generation: u32, size: [u32; 3]) -> Result<()> {
         let Some(ray_generation_count) = self.bound else {
             return Err(Error::invalid(
@@ -1266,6 +1295,11 @@ impl RayTracingPassEncoder<'_> {
                 "no pipeline is bound in the pass",
             ));
         };
+        check_heap_use(
+            self.heap,
+            Pass::RayTracing(self.recording),
+            Operation::DispatchRays,
+        )?;
         check_rays(ray_generation, ray_generation_count, size, self.max_extents)?;
         if size.contains(&0) {
             return Ok(());
@@ -1402,6 +1436,35 @@ mod tests {
         };
         assert_invalid(result, Operation::DispatchRays, "no pipeline is bound");
         assert_eq!(log.events(), [Event::call("pass", "end")]);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRayTracingPass::release_raw(pass) };
+    }
+
+    #[test]
+    fn a_pipeline_that_reads_the_heap_dispatches_no_rays_without_an_attached_table() {
+        let log = Log::new();
+        let pass = FakeRayTracingPass::create(&log, "pass");
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline or the table pointer.
+        let result = unsafe {
+            run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
+                pass.bind(
+                    (
+                        ptr::without_provenance_mut(64),
+                        &Parameters::default().with_heap(&[]),
+                    ),
+                    ptr::without_provenance_mut(96),
+                    1,
+                    |_root| crate::Result::Ok(()),
+                )?;
+                pass.dispatch_rays(0, [1, 1, 1])
+            })
+        };
+        assert_invalid(
+            result,
+            Operation::DispatchRays,
+            "no resource table is attached",
+        );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeRayTracingPass::release_raw(pass) };
     }

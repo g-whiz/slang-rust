@@ -412,6 +412,10 @@ impl Texture {
         self.raw.as_non_null()
     }
 
+    pub(crate) fn owned(&self) -> Owned<ITexture> {
+        self.raw.clone()
+    }
+
     pub(crate) fn view(&self) -> NonNull<ITextureView> {
         self.view.as_non_null()
     }

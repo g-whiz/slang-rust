@@ -42,6 +42,12 @@ mod render;
 #[cfg(test)]
 mod required;
 #[cfg(test)]
+#[expect(
+    unsafe_code,
+    reason = "the tests promise that the handles in their buffers are valid, which only an unsafe method can do"
+)]
+mod resource_table;
+#[cfg(test)]
 mod upload;
 
 #[test]

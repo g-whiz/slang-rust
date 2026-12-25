@@ -1,3 +1,4 @@
+use std::cell::Cell;
 #[cfg(feature = "optix")]
 use std::ffi::CString;
 use std::ffi::{CStr, c_char};
@@ -5,6 +6,7 @@ use std::fmt;
 #[cfg(feature = "optix")]
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(feature = "optix")]
@@ -22,6 +24,7 @@ use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::instance;
 use crate::owned::Owned;
+use crate::resource_table::BindlessLimits;
 
 /// A graphics or compute API that this crate can open a device on.
 ///
@@ -372,6 +375,7 @@ pub struct DeviceDesc {
     adapter: Option<Adapter>,
     validation: bool,
     callback: Option<Arc<Callback>>,
+    bindless_limits: BindlessLimits,
     #[cfg(feature = "optix")]
     optix_include_dir: Option<PathBuf>,
 }
@@ -398,6 +402,7 @@ impl DeviceDesc {
             adapter: None,
             validation: false,
             callback: None,
+            bindless_limits: BindlessLimits::new(),
             #[cfg(feature = "optix")]
             optix_include_dir: None,
         }
@@ -469,6 +474,29 @@ impl DeviceDesc {
     #[must_use]
     pub fn with_validation(self, validation: bool) -> Self {
         Self { validation, ..self }
+    }
+
+    /// Returns the description with the numbers of descriptors that the device
+    /// has for the entries of its resource tables, which are those of
+    /// [`BindlessLimits::new`] by default.
+    ///
+    /// [`Device::new`] refuses numbers whose sum is larger than
+    /// [`BindlessLimits::MAX_DESCRIPTORS`], and a device that offers no
+    /// bindless resources ignores the numbers. A driver may still allow fewer
+    /// descriptors of one kind. slang-rhi does not report that limit, so the
+    /// crate cannot check it. On Vulkan, a tool such as `vulkaninfo` lists the
+    /// limits of the driver, whose names start with
+    /// `maxDescriptorSetUpdateAfterBind`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`BindlessLimits`].
+    #[must_use]
+    pub fn with_bindless_limits(self, limits: BindlessLimits) -> Self {
+        Self {
+            bindless_limits: limits,
+            ..self
+        }
     }
 
     /// Returns the description with the closure that receives every message of
@@ -578,7 +606,8 @@ impl fmt::Debug for DeviceDesc {
             .field("device_type", &self.device_type)
             .field("adapter", &self.adapter)
             .field("validation", &self.validation)
-            .field("debug_callback", &self.callback.is_some());
+            .field("debug_callback", &self.callback.is_some())
+            .field("bindless_limits", &self.bindless_limits);
         #[cfg(feature = "optix")]
         debug.field("optix_include_dir", &self.optix_include_dir);
         debug.finish()
@@ -607,6 +636,7 @@ pub struct DeviceInfo {
     ray_tracing: bool,
     ray_queries: bool,
     cooperative_vectors: CooperativeVectorSupport,
+    bindless: bool,
 }
 
 /// What a device offers of cooperative vectors.
@@ -837,6 +867,35 @@ impl DeviceInfo {
         self.ray_queries
     }
 
+    /// Returns whether the shaders of the device can reach resources through
+    /// handles, which [`Device::create_resource_table`] needs.
+    ///
+    /// On Vulkan, the device offers it with descriptor indexing and mutable
+    /// descriptors, and on Direct3D 12 with the resource binding tier 3 and
+    /// the shader model 6.6. A CUDA or CPU device does not offer it.
+    ///
+    /// # Examples
+    ///
+    /// This example creates a table for the textures of a scene where the
+    /// device offers one:
+    ///
+    /// ```
+    /// use slang_rhi::{Device, ResourceTable};
+    ///
+    /// fn texture_table(device: &Device) -> slang_rhi::Result<Option<ResourceTable>> {
+    ///     if device.info().bindless() {
+    ///         device.create_resource_table().map(Some)
+    ///     } else {
+    ///         Ok(None)
+    ///     }
+    /// }
+    /// # let _ = texture_table;
+    /// ```
+    #[must_use]
+    pub fn bindless(&self) -> bool {
+        self.bindless
+    }
+
     /// Returns whether the device offers cooperative vectors, which
     /// [`Device::cooperative_vector_properties`],
     /// [`Device::cooperative_vector_matrix_size`],
@@ -946,6 +1005,10 @@ pub struct Device {
     session: Session,
     global_session: GlobalSession,
     info: DeviceInfo,
+    bindless_limits: BindlessLimits,
+    /// The number of the resource tables that the device created, which gives
+    /// each table a number of its own.
+    resource_tables: Rc<Cell<u64>>,
     #[cfg(feature = "optix")]
     optix: Option<OptixArgument>,
 }
@@ -969,7 +1032,10 @@ impl Device {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
     /// the description names an adapter whose device type differs from the
     /// device type of the description, or one that slang-rhi no longer lists,
-    /// and when it names a directory of the OptiX headers for a device type
+    /// when a number of its [`BindlessLimits`] is 0, when their sum is larger
+    /// than [`BindlessLimits::MAX_DESCRIPTORS`], or on Direct3D 12 when the
+    /// numbers of samplers and combined texture-samplers together are larger
+    /// than 2048, and when it names a directory of the OptiX headers for a device type
     /// other than [`DeviceType::Cuda`], or a directory whose path is not UTF-8
     /// or holds a NUL byte or a newline. Returns an error of kind
     /// [`ErrorKind::NoDevice`](crate::ErrorKind::NoDevice) when slang-rhi
@@ -1001,6 +1067,7 @@ impl Device {
                 ),
             ));
         }
+        desc.bindless_limits.check(desc.device_type)?;
         let global_session = desc.global_session.clone();
         let raw = instance::with_instance(Operation::CreateDevice, "Device::new", |rhi| {
             let adapter = match &desc.adapter {
@@ -1032,6 +1099,7 @@ impl Device {
                 enableValidation: desc.validation,
                 debugCallback: callback::leak(desc.callback.clone()),
                 pipelineCompilationMode: slang_rhi_sys::PipelineCompilationMode::Serial,
+                bindless: desc.bindless_limits.to_raw(),
                 ..slang_rhi_sys::DeviceDesc::default()
             };
             let mut out: *mut IDevice = ptr::null_mut();
@@ -1075,6 +1143,8 @@ impl Device {
             session,
             global_session,
             info,
+            bindless_limits: desc.bindless_limits,
+            resource_tables: Rc::default(),
             #[cfg(feature = "optix")]
             optix,
         })
@@ -1158,6 +1228,17 @@ impl Device {
             self.info.max_vertex_streams,
             self.info.max_vertex_input_elements,
         )
+    }
+
+    pub(crate) fn bindless_limits(&self) -> BindlessLimits {
+        self.bindless_limits
+    }
+
+    /// Returns the number of the next resource table of the device.
+    pub(crate) fn next_resource_table(&self) -> u64 {
+        let number = self.resource_tables.get();
+        self.resource_tables.set(number.wrapping_add(1));
+        number
     }
 
     pub(crate) fn global_session(&self) -> &GlobalSession {
@@ -1252,6 +1333,7 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         ray_tracing: traces(Feature::RayTracing),
         ray_queries: traces(Feature::RayQuery),
         cooperative_vectors,
+        bindless: offers_bindless(device_type) && has_feature(Feature::Bindless),
     })
 }
 
@@ -1265,6 +1347,18 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
 /// `optix` replaces with a stub.
 fn offers_ray_tracing(device_type: DeviceType, optix: bool) -> bool {
     device_type != DeviceType::Cpu && (device_type != DeviceType::Cuda || optix)
+}
+
+/// Returns whether a device of the type `device_type` can offer resource
+/// tables when it reports bindless resources.
+///
+/// A CUDA device reports them, but slang-rhi gives it no handle of a buffer or
+/// a sampler.
+fn offers_bindless(device_type: DeviceType) -> bool {
+    match device_type {
+        DeviceType::Vulkan | DeviceType::D3d12 => true,
+        DeviceType::Default | DeviceType::Cuda | DeviceType::Cpu => false,
+    }
 }
 
 /// Returns what a device of the type `device_type` offers of cooperative
@@ -1402,7 +1496,7 @@ mod tests {
     use super::optix_argument;
     use super::{
         Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, name_from_array,
-        offers_ray_tracing, reported, reported_axes, within_limit,
+        offers_bindless, offers_ray_tracing, reported, reported_axes, within_limit,
     };
     use crate::ErrorKind;
     use crate::error::Operation;
@@ -1494,6 +1588,19 @@ mod tests {
     }
 
     #[test]
+    fn only_vulkan_and_direct3d_12_offer_resource_tables() {
+        let offered = [
+            DeviceType::Default,
+            DeviceType::Vulkan,
+            DeviceType::D3d12,
+            DeviceType::Cuda,
+            DeviceType::Cpu,
+        ]
+        .map(offers_bindless);
+        assert_eq!(offered, [false, true, true, false, false]);
+    }
+
+    #[test]
     fn only_vulkan_offers_cooperative_vectors_and_their_training_needs_both_reports() {
         for (device_type, feature, training, expected) in [
             (DeviceType::Vulkan, false, false, [false, false]),
@@ -1518,6 +1625,7 @@ mod tests {
                 ray_tracing: false,
                 ray_queries: false,
                 cooperative_vectors: cooperative_vector_support(device_type, feature, training),
+                bindless: false,
             };
             assert_eq!(
                 [
