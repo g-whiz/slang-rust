@@ -40,6 +40,7 @@ impl Operation {
             | Self::CreateTypeConformance
             | Self::CountSpecializationParams
             | Self::Specialize
+            | Self::RenameEntryPoint
             | Self::Link
             | Self::GenerateCode
             | Self::ReadMetadata

@@ -556,6 +556,87 @@ fn specialize_fills_a_generic_parameter_and_reports_wrong_arguments() {
 }
 
 #[test]
+fn renamed_specializations_of_one_entry_point_share_a_program() {
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = Session::builder(&global)
+        .target(Target::new(CompileTarget::Spirv))
+        .options(CompilerOptions::new().vulkan_use_entry_point_name(Toggle::On))
+        .build()
+        .expect("Slang creates the session");
+    let target = session.target_index(0).expect("a target");
+    let source = format!(
+        "{GENERIC}\nstruct Two : IValue {{ uint pad; uint get() {{ return pad + 2; }} }}\n"
+    );
+    let module = session
+        .load_module_from_source("generic", "generic.slang", &source)
+        .expect("the source compiles")
+        .into_value();
+    let entry_point = module.entry_point("main").expect("the entry point exists");
+    let generic = session
+        .compose(&[Component::EntryPoint(&entry_point)])
+        .expect("one part composes")
+        .into_value();
+    let variant = |type_name: &str, name: &str| {
+        let ty = find_type(&session, &module, type_name).expect("the module defines the type");
+        generic
+            .specialize(&[SpecializationArg::Type(ty)])
+            .expect("the type implements IValue")
+            .into_value()
+            .rename_entry_point(name)
+            .expect("Slang renames the entry point")
+    };
+    let first = variant("One", "mainOne");
+    let second = variant("Two", "mainTwo");
+    let program = session
+        .compose(&[
+            Component::Module(&module),
+            Component::ComponentType(&first),
+            Component::ComponentType(&second),
+        ])
+        .expect("the parts compose")
+        .into_value()
+        .link()
+        .expect("the program links")
+        .into_value();
+    assert_eq!(program.entry_point_count(), 2);
+
+    let layout = program
+        .layout(target)
+        .expect("Slang lays out the program")
+        .into_value();
+    let names = layout
+        .entry_point_layouts()
+        .map(|entry_point| {
+            (
+                entry_point.name().expect("UTF-8"),
+                entry_point.name_override().expect("UTF-8"),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            (Some("main"), Some("mainOne")),
+            (Some("main"), Some("mainTwo"))
+        ]
+    );
+    for (position, name) in ["mainOne", "mainTwo"].into_iter().enumerate() {
+        let code = program
+            .entry_point_code(position, target)
+            .expect("Slang generates code")
+            .into_value();
+        assert_eq!(entry_point_names(&words(code.as_bytes())), [name]);
+    }
+    let code = program
+        .target_code(target)
+        .expect("Slang generates code for the whole program")
+        .into_value();
+    let mut names = entry_point_names(&words(code.as_bytes()));
+    names.sort();
+    assert_eq!(names, ["mainOne", "mainTwo"]);
+}
+
+#[test]
 fn a_type_conformance_composes_and_a_non_conforming_type_fails() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = spirv_session(&global);

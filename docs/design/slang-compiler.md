@@ -186,6 +186,7 @@ Slang's own examples and documentation describe one flow (documentation `docs/us
 | Find an entry point | `IModule::findEntryPointByName` (header `slang.h:5719`), `findAndCheckEntryPoint` (`:5747`) | A new reference | `SLANG_FAIL` with a null output (run) | Only `findAndCheckEntryPoint` |
 | Compose | `ISession::createCompositeComponentType` (header `slang.h:4576`) | A new reference | Negative result code | Yes |
 | Specialize | `IComponentType::specialize` (header `slang.h:5544`) | A new reference | Negative result code | Yes |
+| Rename an entry point | `IComponentType::renameEntryPoint` (header `slang.h:5750`, at the recorded commit) | A new reference (run) | None, because it always returns `SLANG_OK` (implementation `source/slang/slang-linkable.cpp:522-529`, at the recorded commit) | None |
 | Link | `IComponentType::link` (header `slang.h:5569`), `linkWithOptions` (`:5600`) | A new reference, which can be the input object itself (run) | Negative result code | Declared, and written only when an exception is caught (implementation `source/slang/slang-linkable.cpp:474-501`) |
 | Generate code | `IComponentType::getEntryPointCode` (header `slang.h:5509`), `getTargetCode` (`:5612`) | A new blob reference | Negative result code | Yes, also on success (run) |
 | Reflect | `IComponentType::getLayout` (header `slang.h:5481`) | A pointer that is not counted | Null | Yes, but null for an invalid target index (run) |
@@ -204,6 +205,10 @@ The header states that "Entry point code requires a component type that is fully
 
 `specialize` can set its output even when it fails (implementation `source/slang/slang-linkable.cpp:446-448`). `link` and `linkWithOptions` on a composite that needs nothing more linked return the input object itself (run).
 
+`renameEntryPoint` takes a component type with one entry point (header `slang.h:5744-5748`, at the recorded commit). It does not check that count, and the renamed component type gives its one new name for every entry point, behind an assertion that the position is 0 (implementation `source/slang/slang-linkable-impls.h:295-300`, at the recorded commit). It copies the name.
+
+The new name is the name override of the entry point in reflection, while its name there and `findEntryPointByName` keep the source name. The SPIR-V of `getEntryPointCode` holds it when the option `VulkanUseEntryPointName` is on. An empty name leaves the source name in both. A specialization of a renamed component type keeps the new name. Two renamed copies of the same specialization in one program give one entry point in the SPIR-V of `getTargetCode`, under the second name, while `getEntryPointCode` returns each under its own name (run).
+
 The number of entry points of a component type follows from how it was made:
 
 - A module has none (implementation `source/slang/slang-module.h:358`).
@@ -211,6 +216,7 @@ The number of entry points of a component type follows from how it was made:
 - A type conformance has none (`source/slang/slang-linkable-impls.h:502`).
 - A composite has the entry points of its children, in order (`source/slang/slang-linkable-impls.cpp:60-66`, `:113-116`).
 - A specialized component type has those of its base (`source/slang/slang-linkable-impls.h:132`).
+- A renamed component type has those of its base (`source/slang/slang-linkable-impls.h:286`, at the recorded commit).
 - A linked program has the entry points of its input, because linking adds only the requirements of modules (`source/slang/slang-check-shader.cpp:2943-2975`).
 
 Section 6.7 relies on these rules, because the alternative, reading the count from the layout, can let an exception escape (Section 3.12, KB-1).
@@ -351,6 +357,7 @@ This table lists the channels that each call that the crate makes uses.
 | `getDefinedEntryPoint` | Yes | None | No parameter |
 | `createCompositeComponentType`, `specialize` | Yes | None | Yes |
 | `link`, `linkWithOptions` | Yes | None | Only when an exception is caught |
+| `renameEntryPoint` | Always `SLANG_OK` | None | No parameter |
 | `getEntryPointCode`, `getTargetCode` | Yes | None | Yes, also on success |
 | `getLayout` | None | Yes | Yes, but none for an invalid target index |
 | `getTargetMetadata`, `getEntryPointMetadata` | Yes | None | Yes |
@@ -619,8 +626,11 @@ An agent that meets a new defect adds a row with the next identifier and investi
 | KB-18 | The compiler crashes for the backward derivative of a loop whose condition has `&&` with a flag. The input is `[Differentiable] float f(float x) { float s = x; bool hit = false; [MaxIters(20)] while (s < 100 && !hit) { if (s > 60) hit = true; else s = s * 2; } return s; }`, called in a compute kernel as `var p = diffPair(r[0], 0.0); bwd_diff(f)(p, 1.0); r[1] = p.d;` | `slangc` with `-target hlsl` | A segmentation fault without a message. With the condition `(s < 100) & !hit`, the kernel compiles. Observed with Slang 2026.23.1 and 2026.24.2 on x86_64 Linux | Not established | Not reported |
 | KB-19 | The compiler crashes for the backward derivative of a `while` loop with both a `return` and a `continue`. The input is `[Differentiable] float f(float x) { int i = 0; [MaxIters(2)] while (i < 2) { if (i == 1) return x * x; i++; if (i > 50) continue; } return 0; }`, called as `var p = diffPair(3.0, 0.0); bwd_diff(f)(p, 1.0);` | `slangi` | A segmentation fault. Observed with Slang 2026.23.1 and 2026.24.2 on x86_64 Linux | Not established | Not reported |
 | KB-20 | The backward derivative of a `while (true)` loop with a `return` inside and an unreachable `return` after it does not compile. The input is `[Differentiable] float f(float x) { float s = x; [MaxIters(20)] while (true) { if (s > 60) return 3 * s; s = s * 2; } return s; }`, with a call of `bwd_diff(f)` | Compiling a program with this call | The internal compiler error E99997, "Unhandled control flow inst". Observed with Slang 2026.23.1 and 2026.24.2 on x86_64 Linux | Not established | Not reported |
+| KB-21 | A generic entry point cannot be compiled when its type argument comes from an imported module that declares a global shader parameter and is not in the composition. The smallest input is two files. `tracer.slang` holds `interface I { float f(); } struct Checker : I { float f() { return 7.0; } } RWStructuredBuffer<float> unused;`. `grid.slang` holds `import tracer; RWStructuredBuffer<float> o; [shader("compute")] [numthreads(1,1,1)] void evalGeneric<T : I>(uint3 id : SV_DispatchThreadID) { T t = {}; o[id.x] = t.f(); }`. The composition of `grid` and `evalGeneric` is specialized with `Checker` and linked | `IComponentType::getEntryPointCode` and `IComponentType::getLayout`, through `LinkedProgram::entry_point_code` and `LinkedProgram::layout` | `entry_point_code` fails with the assertion "slang-dictionary.h(325): The key already exists in Dictionary", and `layout` aborts the process. With `tracer` in the composition, or without its global parameter, the entry point compiles. Observed on x86_64 Linux with Slang 2026.23.1 | The assertion is at `core/slang-dictionary.h:325`. Its caller is not established | Not reported |
+| KB-22 | A session keeps a module whose load failed because it imports a missing module. The input is the text `import nowhere; import main;`, where only `main` is loaded. It is loaded twice under one name, and then a text without the first import under the same name | `ISession::loadModuleFromSource`, through `Session::load_module_from_source` | The first load fails with E00001. The second returns success with no diagnostics, and the corrected text is refused with E38202. After a syntax or a semantic error, the corrected text loads. Observed on x86_64 Linux with Slang 2026.23.1 | Not established | Not reported |
+| KB-23 | The size that reflection gives for the element of a `StructuredBuffer` of an interface without `[anyValueSize]` does not follow the conforming types. The input is a `StructuredBuffer<IShape>`, where `IShape` is such an interface, and one type conformance to it, whose type has 4, 20, or 32 bytes | The size of the element type layout, against `IComponentType::getEntryPointCode` for SPIR-V | Reflection gives 32 bytes for each type, while the stride in the SPIR-V is 24, 40, and 48 bytes. With `[anyValueSize(32)]`, both are 48. Observed on x86_64 Linux with Slang 2026.23.1 | Not established | Not reported |
 
-The line numbers in the table are those of the recorded commit. The identifiers KB-4 and KB-8 belonged to defects that the recorded Slang does not have. The next defect takes KB-21.
+The line numbers in the table are those of the recorded commit. The identifiers KB-4 and KB-8 belonged to defects that the recorded Slang does not have. The next defect takes KB-24.
 
 ## 4. Crate Structure
 
@@ -699,6 +709,7 @@ COM-2 of the coding standard requires this design to record, for each Slang func
 | `IModule::findEntryPointByName`, `findAndCheckEntryPoint`, `getDefinedEntryPoint` | A new reference (Section 3.3) | Adopts it |
 | `ISession::createCompositeComponentType`, `createTypeConformanceComponentType` | A new reference, which can be an input with one more reference | Adopts it as a handle of its own, and assumes nothing about whether it is a distinct object |
 | `IComponentType::specialize` | A new reference, possibly set on failure | Adopts it before it reads the result code, so it releases an output of a failed call |
+| `IComponentType::renameEntryPoint` | A new reference | Adopts it |
 | `IComponentType::link`, `linkWithOptions` | A new reference, which can be the input object | Adopts it, and assumes nothing about whether it is a distinct object |
 | `getEntryPointCode`, `getTargetCode`, `IModule::serialize`, `spReflectionType_GetFullName`, `spReflection_ToJson`, every diagnostics output | A new blob reference, or null, possibly set on failure | Adopts it before it reads the result code. A diagnostics blob and a blob that holds a name or text are copied and released at once |
 | `getTargetMetadata`, `getEntryPointMetadata` | A new reference | Adopts it |
@@ -980,6 +991,10 @@ A type that does not implement the interface fails with kind `Internal`, because
 
 `ComponentType` offers `entry_point_count(&self) -> usize` (Section 6.7), `specialization_param_count(&self) -> Result<usize>`, `specialize(&self, &[SpecializationArg<'_>]) -> Result<Compiled<ComponentType>>`, where `SpecializationArg` is a `#[non_exhaustive]` enum whose one variant `Type` holds a `reflection::Type`, and the component methods.
 
+It also offers `rename_entry_point(&self, name: &str) -> Result<ComponentType>`, so that one program can hold several specializations of a generic entry point, each under a name of its own. It returns no `Compiled`, because the raw call has no diagnostics output.
+
+SLC-45. `ComponentType::rename_entry_point` MUST fail with kind `InvalidArgument`, without calling Slang, when the component type does not have exactly one entry point or the name contains a NUL byte. Slang checks neither (Section 3.2), so it would give one name to several entry points or cut the name short.
+
 The component methods are inherent methods of `Module`, `EntryPoint`, `ComponentType`, and `TypeConformance` (COM-12): `link(&self) -> Result<Compiled<LinkedProgram>>`, `link_with_options(&self, &CompilerOptions) -> Result<Compiled<LinkedProgram>>`, and `layout(&self, TargetIndex) -> Result<Compiled<ProgramLayout<'_>>>`. `layout` checks the target index against the target count before the call, and calls `getLayout` through the guard of Section 11.6, which aborts the process for the inputs of KB-1 (Section 3.12).
 
 SLC-7. Every method that takes a wrapper or a reflection handle as an argument MUST check that the argument belongs to the same session as `self` before it calls Slang. It MUST return an error of kind `InvalidArgument`, without calling Slang, when it does not.
@@ -1004,7 +1019,7 @@ Refusing the call when the result is the input object is rejected, because that 
 
 The crate tracks the entry point count instead of reading it from Slang, by the rules of Section 3.2. A `Module` and a `TypeConformance` count 0 and an `EntryPoint` 1.
 
-`Session::compose` sums the counts of its parts with checked addition, and fails with kind `InvalidArgument` when the sum overflows. `specialize` keeps the count of its input, and a link keeps the count of the object that it links. `ComponentType` and `LinkedProgram` hold the count and expose it as `entry_point_count`, and their `from_raw` takes it (Section 5.4).
+`Session::compose` sums the counts of its parts with checked addition, and fails with kind `InvalidArgument` when the sum overflows. `specialize` and `rename_entry_point` keep the count of their input, and a link keeps the count of the object that it links. `ComponentType` and `LinkedProgram` hold the count and expose it as `entry_point_count`, and their `from_raw` takes it (Section 5.4).
 
 Reading the count from the layout of the program is rejected, because `getLayout` can let a C++ exception escape for a program that links and generates code without an error (Section 3.12, KB-1). The count has to be exact, because a position past the end is memory-unsafe inside Slang.
 
@@ -1099,6 +1114,7 @@ The kind `FileSystem` of a failure in a custom file system is added together wit
 | `CreateTypeConformance` | `create a type conformance` | Other |
 | `CountSpecializationParams` | `count the specialization parameters` | Other |
 | `Specialize` | `specialize a component type` | Other |
+| `RenameEntryPoint` | `rename an entry point` | Other |
 | `Link` | `link a component type` | Other |
 | `GenerateCode` | `generate code` | Other |
 | `ReadMetadata` | `read metadata` | Other |
@@ -1889,7 +1905,7 @@ This section answers Q-15 of the architecture design. This table lists the Slang
 | `parseCommandLineArguments`, `getSessionDescDigest` | Return a descriptor that points into a hidden allocation, and the builders replace them |
 | `IModule::writeToFile` and the setters that change the global session for downstream compilers and language preludes | Write files or change shared state, and `serialize` covers `writeToFile` |
 | Coverage, synthetic-resource, and bindless metadata | New interfaces reached through uncounted `castAs`, not needed for compute kernels. The metadata of cooperative types is wrapped (SLC-39) |
-| `getEntryPointHash`, `renameEntryPoint`, `ISession::getTypeLayout`, `getContainerType`, `getDynamicType`, `getDeclSourceLocation`, `loadModuleInfoFromIRBlob`, `isBinaryModuleUpToDate` | Not needed by the example or by `slango`, and each can be added later without a breaking change |
+| `getEntryPointHash`, `ISession::getTypeLayout`, `getContainerType`, `getDynamicType`, `getDeclSourceLocation`, `loadModuleInfoFromIRBlob`, `isBinaryModuleUpToDate` | Not needed by the example or by `slango`, and each can be added later without a breaking change |
 | The C++ wrapper classes of reflection | Inline C++, not part of the bindings (Section 3.9) |
 | The reflection families of Section 9.5 | Not needed to print parameters or to bind the parameters of compute kernels |
 
@@ -1968,6 +1984,7 @@ The `ffi` tests cover these cases. A case is in the module `ffi::compile` unless
 - `link` that returns its input, and `link_with_options` on such an input, whose options then apply to the input (Section 6.6).
 - Metadata that reports a used and an unused binding, and `entry_point_metadata` for an entry point whose code generation fails, with kind `Compile`.
 - `specialize` that fills a generic parameter, and wrong arguments with `E38029` and `E38025`.
+- `rename_entry_point` on two specializations of one generic entry point, which share a program under two names, in the layout and in the SPIR-V.
 - `type_conformance` that composes, and a type that does not conform, with kind `Internal`.
 - `entry_point_with_stage` on a function without a `[shader]` attribute, and on a name that the module does not define, with kind `Compile` and `E38000`.
 - Blobs and metadata that stay valid after every other object is released (Section 3.3).
@@ -2077,7 +2094,7 @@ The fake objects model these behaviours:
 - The global session answers the counting methods, `getBuildTagString`, `checkCompileTargetSupport`, `findProfile` and `findCapability`, each of which knows one name, and `createSession`, which a test can make fail with a chosen result code.
 - `createSession` reads the whole descriptor, every string, array, and nested array of option entries, into a snapshot in the log. So Miri checks every pointer of the descriptor during the call, and the tests read the snapshot back.
 - The fake `ISession` answers the counting methods and `getGlobalSession`, and holds a counted reference to its global session, as Slang's session does. When it is freed, it releases that reference and then increments a counter in the global session, in the order of Slang's session (Section 3.4). A release order in which the session holds the last reference to its global session is then a use after free, which Miri reports.
-- A script on the fake session chooses the result of each load, link, specialization, composition, and code generation. The fake models the borrowed return of a loader, which the fake session holds, and `link` that returns its input, a new object, or a failure.
+- A script on the fake session chooses the result of each load, link, specialization, renaming, composition, and code generation. The fake models the borrowed return of a loader, which the fake session holds, and `link` that returns its input, a new object, or a failure.
 - It also models `specialize` that fails with or without an output, a composite of one input that returns that input, code and metadata with null diagnostics or with diagnostics on success, `SLANG_E_NOT_AVAILABLE` with diagnostics, and a failed code generation that still writes a blob.
 - A fake `IModule`, `IEntryPoint`, `IComponentType`, or `IMetadata` reads its session at every call, so a session freed too early is a use after free under Miri.
 - A fake blob can hold an owning pointer until it is freed, so that a release can cause another release.
@@ -2420,3 +2437,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLC-42 | 6.10 | `CompileTarget` offers `Ptx` and `ShaderHostCallable`, documented with the downstream compiler that each needs. |
 | SLC-43 | 7.2 | `CompilerOptions::downstream_args` adds the option `DownstreamArgs` with the name of a downstream compiler and its arguments, one per item and each followed by a newline, and a newline in an argument fails with `InvalidArgument`. |
 | SLC-44 | 9.6 | The handle `Decl` gives the declaration of a function or a module, its parent, and its kind, and compares by identity. |
+| SLC-45 | 6.6 | `ComponentType::rename_entry_point` fails with `InvalidArgument` before the call without exactly one entry point or with a NUL byte in the name. |
