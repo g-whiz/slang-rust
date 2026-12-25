@@ -1107,7 +1107,7 @@ On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Sec
 
 - Deliverables: `LinkSession` of `slango` on both backends, with link-time types and constants, specializations of generic entry points, and type conformances, and the methods `Shader::link_modules` and `Shader::from_module` of the bindings of `slango-macros` on the backend `rhi`. A generic entry point does not fail the load of its module.
 - Depends on: M10 for the backend `rhi`, M14 for ray tracing pipelines, and M18 for their typed bindings.
-- Design document: Sections 3.16, 5.9, 7.14 to 7.16, and 13.14 of `docs/design/slango.md`, with SLO-90 to SLO-99, and Section 7.11 of `docs/design/slango-macros.md`, with SLM-40.
+- Design document: Sections 3.16, 5.9, 7.14 to 7.16, and 13.14 of `docs/design/slango.md`, with SLO-100 to SLO-109, and Section 7.11 of `docs/design/slango-macros.md`, with SLM-40.
 - Exit criteria: every check passes, including the tests that Section 13.14 of `docs/design/slango.md` and Section 10 of `docs/design/slango-macros.md` name for linking, on lavapipe and on WARP in CI. `AGENTS.md` and this document are updated.
 
 ## 16. Assumptions to Confirm
