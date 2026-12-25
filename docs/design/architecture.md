@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies the architecture of slang-rust, a set of Rust crates for using the Slang shader language and its compiler. It defines the crates, the direction of the dependencies between them, and what each crate is responsible for. It also fixes how the native Slang library is obtained, which Slang version the workspace records and tests, and sets out the roadmap of milestones M0 to M18.
+This document specifies the architecture of slang-rust, a set of Rust crates for using the Slang shader language and its compiler. It defines the crates, the direction of the dependencies between them, and what each crate is responsible for. It also fixes how the native Slang library is obtained, which Slang version the workspace records and tests, and sets out the roadmap of milestones M0 to M18 and M20.
 
 ## 1. Introduction
 
@@ -87,7 +87,7 @@ It also uses the terms that Section 2.2 of `docs/rust-coding-standards.md` defin
 - marshalling: Converting a Rust value into the memory layout that a shader parameter expects, and converting a result back.
 - mesh shading: A render pipeline in which a task stage and a mesh stage, which run like compute shaders, produce the primitives that the fragment stage draws, in place of the vertex stage.
 - Metal: The graphics API of macOS. Metal Shading Language (MSL) is its shader language.
-- milestone: One step of the roadmap in Section 15, identified as M0 to M18.
+- milestone: One step of the roadmap in Section 15, identified as M0 to M18 and M20.
 - Miri: An interpreter for Rust that detects some undefined behaviour in unsafe code. It runs on the nightly toolchain and cannot call native code.
 - module: One file of Slang source, like a Rust module.
 - nextest profile: A named set of settings in the configuration of cargo-nextest, such as a filter that selects tests.
@@ -695,6 +695,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M16 | Generated kernels with broadcasting, automatic differentiation, and tensors, and the new cases of example 2 | M9, M10 | A design in `docs/design/slango.md` |
 | M17 | Neural primitives and example 9 | M16 | Designs in `docs/design/slango.md` and `docs/design/slang-rhi.md` |
 | M18 | Typed bindings of `slango-macros` for ray tracing pipelines | M14 | `docs/design/slango-macros.md`, revised |
+| M20 | Textures of every shape but one-dimensional and multisample ones, with mip levels, high dynamic range formats, and writes from a shader (Section 15.24) | M10, M14 | Designs in `docs/design/slang-rhi.md` and `docs/design/slango.md`, with revisions of `docs/design/slang-rhi-sys.md` and `docs/design/slango-macros.md` |
 
 ### 15.3. M0: Tooling and Skeleton
 
@@ -1101,6 +1102,29 @@ M9 and M10 add slang-rhi and the feature `rhi` of `slango` and its macro crates,
 M12 to M18 add pipeline kinds, backends, and features without breaking the released API. M15 follows M14 because OptiX runs the ray tracing interface of M14, and comes before M16 because training workloads commonly run on CUDA. M18 comes last before the release `1.0.0`, by the owner's decision 1 of 2026-12-22 (Section 15.19), and its typed bindings wrap the ray tracing pipelines of M14.
 
 On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
+
+M20 is additive to the released API, so it needs no place before a release.
+
+### 15.24. M20: Textures
+
+- Deliverables: textures of `slang-rhi` and `slango` for a renderer. They cover 2D textures, 2D arrays, 3D textures, cubes, and cube arrays with mip levels, formats of high dynamic range and of integers, a query of format support, textures that a shader writes on the backend `rhi`, and samplers with anisotropy, a range of levels, and a comparison. `slango-macros` binds each of them.
+- The design makes these choices, each stated with its reason in the section or rule that its item names:
+  - Read-write textures exist on the backend `rhi` only (SLO-98 of `docs/design/slango.md`).
+  - A dispatch cannot read and write the same mip level of the same layer through two parameters (RHI-64 of `docs/design/slang-rhi.md`).
+  - No draw goes into a cube texture (RHI-60 and RHI-65 of that design), so `slango` does not generate the mip levels of a cube (SLO-93).
+  - No crate offers a copy between textures. New textures get their contents as initial data, and a draw or a kernel computes the mip levels (Section 11.10.8 of `docs/design/slang-rhi.md`).
+- Code steps, in this order:
+  1. The wrapper of `uploadTextureData` in `slang-rhi-sys` (RSYS-35 of `docs/design/slang-rhi-sys.md`).
+  2. The textures and samplers of `slang-rhi` (RHI-60 to RHI-68).
+  3. The textures and samplers of `slango` on both backends, with the encoding and the bindings of `slango-macros` (SLO-90 to SLO-99, SLM-45).
+  4. The block-compressed formats, which the milestone can leave out.
+- Depends on: M10 for textures and M14 for the trace that binds them.
+- Design document, which exists before any code of the milestone: Section 11.10 of `docs/design/slang-rhi.md`, Section 6.5 of `docs/design/slang-rhi-sys.md`, Sections 8.1.1 to 8.1.6, 8.3, 9.3, and 13.14 of `docs/design/slango.md`, and Section 7.2 of `docs/design/slango-macros.md`.
+- Exit criteria:
+  - Every check passes, including the `gpu` tests of Section 11.10.9 of `docs/design/slang-rhi.md` and of SLO-99, on lavapipe and on WARP in CI, and on the CUDA device in the development container with `SLANG_RUST_REQUIRE_CUDA=1`.
+  - The assumptions RHA-21 to RHA-24 of `docs/design/slang-rhi.md` and SOA-34 of `docs/design/slango.md` are settled.
+  - The tests ran once by hand under the Khronos validation layer without an error, when the layer is installed.
+  - `AGENTS.md`, `README.md`, and this document are updated.
 
 ## 16. Assumptions to Confirm
 
