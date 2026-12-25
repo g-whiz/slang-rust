@@ -109,6 +109,7 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M16, calls of plain Slang functions, automatic differentiation, and tensors in `slango`.
 - M17, neural primitives: the optimizer `Adam`, cooperative vectors, the module `slang.neural` behind the feature `neural`, and the example `fit-function`.
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
+- M21, bindless resources in `slang-rhi`, in the backend `rhi` of `slango`, and in the typed bindings of `slango-macros`.
 
 After M18, the recorded Slang moved to `2026.23.1`, and the answers to the reviews of the public API changed names and signatures. The section `# Changes from 0.2.0-alpha.1` in the documentation of each crate except `slang-src` lists what changed in it.
 
@@ -171,7 +172,7 @@ Each crate has its crate-level documentation in `src/lib.rs`. A build script kee
 - `crates/slang-src/`: `recorded.rs` with the recorded commit, build tag, and clone entry, and the build script in `build.rs`, `source.rs`, and `system.rs`. The tests are in `tests/slang_src/`.
 - `crates/slang-compiler-sys/`: The build script in `build.rs`, `route.rs`, which holds both routes, and `system.rs`. `src/lib.rs` includes the generated bindings and holds `BuildInfo`, `Linkage`, `TargetSupport`, and `BUILD_INFO`. The tests are in `tests/sys/`.
 - `crates/slang-glslang-sys/`: The wrapper project and the loader shim in `native/`, and the build script in `build.rs`, `build_logic.rs`, and `system.rs`. The tests are in `tests/glslang/`.
-- `crates/slang-rhi-sys/`: The wrapper project `native/CMakeLists.txt` and the build script in `build.rs`, `build_logic.rs`, and `system.rs`. The tests, with those of the ABI probe and of the raw compute and ray query paths, are in `tests/rhi_sys/`.
+- `crates/slang-rhi-sys/`: The wrapper project `native/CMakeLists.txt` and the build script in `build.rs`, `build_logic.rs`, and `system.rs`. The tests, with those of the ABI probe and of the raw compute, ray query, and bindless paths, are in `tests/rhi_sys/`.
 - `crates/slang-compiler/`: The safe compiler API. These modules hold what the others depend on:
   - `owned` holds the owning interface pointer, the only code that adds or releases a reference.
   - `guard` holds the Slang call guard and `abort_on_exception`.
@@ -188,7 +189,8 @@ Each crate has its crate-level documentation in `src/lib.rs`. A build script kee
   - `instance` holds the one lock around the process-wide instance of slang-rhi.
   - `callback` holds the debug callback object, which the crate never frees.
   - `lookup` holds the lookup of shader offsets through reflection.
-  - `parameters` refuses a bind that leaves a needed parameter unset.
+  - `parameters` refuses a bind that leaves a needed parameter unset, and finds the descriptor handles that a program declares.
+  - `buffer_handles` holds the record of the handles in the contents of a buffer.
   - `error` holds the error type, the mapping of result codes, and the checks of a feature, a device type, and the device of an object.
   - `fake` holds the fake that the unit tests run against under Miri.
   - The other modules each hold one wrapper with its checks and its unsafe calls, such as `device`, `compile_session`, `buffer`, `texture`, `shader_object`, `render_pass`, `acceleration`, `ray_tracing`, and `cooperative_vector`.
@@ -203,7 +205,7 @@ Each crate has its crate-level documentation in `src/lib.rs`. A build script kee
   - `build.rs` and `neural_source.rs` embed `slang.neural` with the feature `neural`.
   - The tests on a device are in `tests/slango/gpu/`, and their shaders in `tests/slango/shaders/`. A shader file that does not compile alone goes into the subdirectory `included/`, because one test compiles every file directly under `shaders/`.
 - `crates/slang-slint/`: The modules `device`, `view`, and `error`, with the tests in `tests/slang_slint/`.
-- `crates/slango-codegen/`: The modules `emit`, with its submodules `ray_tracing`, `structs`, and `types`, `names`, and `error`. `tests/codegen/` compares the generated code with `insta` snapshots.
+- `crates/slango-codegen/`: The modules `emit`, with its submodules `handles`, `ray_tracing`, `structs`, and `types`, `names`, and `error`. `tests/codegen/` compares the generated code with `insta` snapshots.
 - `crates/slango-macros/`: The macro in `src/lib.rs`, and the build script in `build.rs` and `instructions.rs`, which sets the rpath of the macro library. `tests/macros/` holds the trybuild cases under `ui/` and shaders that the examples package also compiles.
 
 ### Examples
@@ -267,7 +269,7 @@ Git ignores `target/`, `.worktrees/`, `.code-review/`, and `.idea/`. The recipes
 - `slang-glslang-sys` builds slang-glslang from the tree of `slang-src` and holds the in-process loader through which a statically linked Slang optimizes SPIR-V.
 - `slang-compiler` is the safe compile and reflection API, with no GPU dependency. With its feature `vendored`, it installs the loader of `slang-glslang-sys` on every global session that it creates.
 - `slang-rhi-sys` builds slang-rhi, the render hardware interface of Slang, from the same tree and generates its raw bindings.
-- `slang-rhi` is the safe API over slang-rhi: compute, rendering, ray tracing, cooperative vectors, and device addresses.
+- `slang-rhi` is the safe API over slang-rhi: compute, rendering, ray tracing, cooperative vectors, device addresses, and bindless resources.
 - `slango` is the high-level library, with a feature set like SlangPy. It runs kernels, calls plain Slang functions over tensors, computes gradients, trains, draws, and traces rays.
 - `slango-codegen` holds the generator of `slango-macros`, so that a build script and tests can call it.
 - `slango-macros` holds the procedural macro `shader!`, which compiles a Slang file while the calling crate builds and generates typed bindings to its kernels and, on the backend `rhi`, to its ray tracing pipelines.
@@ -338,7 +340,7 @@ The `-sys` and `-src` crates have the licence of Slang, `slang-slint` has `GPL-3
 
 A test that needs any GPU adapter sits in a module named `gpu`, which also runs on lavapipe, the software implementation of Vulkan, and on WARP. A test that needs a hardware GPU sits in a module named `hw_gpu`, and a test that calls native code or starts a process in a module named `ffi`. Miri skips all three.
 
-A test that finds no adapter fails and never skips silently. The exceptions are the tests of ray tracing, of the CUDA device, and of cooperative vectors, which print one line and skip on a device without the feature. An environment variable for each kind turns the skip into a failure (Section 14.2 of `docs/design/tooling.md`).
+A test that finds no adapter fails and never skips silently. The exceptions are the tests of ray tracing, of the CUDA device, of cooperative vectors, and of bindless resources, which print one line and skip on a device without the feature. An environment variable for each kind turns the skip into a failure (Section 14.2 of `docs/design/tooling.md`).
 
 ### Publishing
 
@@ -497,10 +499,10 @@ These recipes lint, document, and test the crates of slang-rhi, then `slango` wi
 
 A change to a shared module of `slango` needs `test-rhi` as well as `just check`, because each build compiles one backend. A change to `slang-bindgen` needs it too, because both rule sets share one generator.
 
-In the development container, the agent sets the three variables that turn a skipped test into a failure, so that no test of ray tracing, CUDA, or cooperative vectors skips unnoticed on the NVIDIA adapter:
+In the development container, the agent sets the four variables that turn a skipped test into a failure, so that no test of ray tracing, CUDA, cooperative vectors, or bindless resources skips unnoticed on the NVIDIA adapter:
 
 ```sh
-SLANG_RUST_REQUIRE_RAY_TRACING=1 SLANG_RUST_REQUIRE_CUDA=1 SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 just test-rhi
+SLANG_RUST_REQUIRE_RAY_TRACING=1 SLANG_RUST_REQUIRE_CUDA=1 SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 SLANG_RUST_REQUIRE_BINDLESS=1 just test-rhi
 ```
 
 `test-rhi` runs every command after a failing one and names each failed command at the end.

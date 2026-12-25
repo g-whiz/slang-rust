@@ -226,7 +226,7 @@ Because of RKB-14, a program uses a scratch buffer for a second build only once 
 
 This is the one list of the known defects of the recorded slang-rhi. It has the columns of Section 3.12 of the `slang-compiler` design and follows the rules stated there, and every path in the column "Source" is in the slang-rhi tree.
 
-The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The defects that the design of M20 found take RKB-110 and higher, and the next of them takes RKB-114.
+The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The defects that the design of M20 found take RKB-110 and higher, and the next of them takes RKB-114. Those of M21 take RKB-120 and higher, and the next of them takes RKB-122.
 
 The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` requires for Slang. The checks of RHI-8, RHI-11, RHI-20, RHI-60, RHI-62, RHI-64, and RHI-65 are not guards, because a safe interface checks the bounds of an index and the valid use of the graphics API whatever slang-rhi does (Section 9.1).
 
@@ -1010,9 +1010,9 @@ On D3D12 on WARP, a ray tracing pipeline with the hit groups of triangles and of
 
 In CI run 51537059915, all twelve tests of `gpu/ray_tracing/stale.rs` ran on WARP. Eleven passed, so the checks of stale recordings and structures (RHI-35 to RHI-37) and an update that names other bottom-level structures behave there as on Vulkan. The test of updates in place of compacted structures failed because of WKB-2, with the 128 triangles that it uses on the other platforms (Section 11.5.2).
 
-## 11. Additions for M10, M14 to M17, and M20
+## 11. Additions for M10, M14 to M17, M20, and M21
 
-Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, Section 11.8 those of M17, and Section 11.10 those of M20. Section 11.11 holds those of M21.
+Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, Section 11.8 those of M17, Section 11.10 those of M20, and Section 11.11 those of M21.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -1851,7 +1851,7 @@ RHI-69. After the closure of a bind has set its parameters, `bind_pipeline` of e
 - The bind holds a sampler with a linear filter for minification, magnification, or the mip levels, or with an anisotropy above 1. It also holds at least one texture for a read-only parameter, and the format of none of them has `LINEAR_FILTER` on the device (RHI-66).
 - The bind holds a comparison sampler and at least one texture for a read-only parameter, and none of them has a depth format.
 
-The message MUST name the setting of the sampler that no texture supports. The check counts the textures and samplers that the bind set, used or not, as RHI-64 does.
+The message MUST name the setting of the sampler that no texture supports. The check counts the textures and samplers that the bind set, used or not, as RHI-64 does. RHI-87 exempts a pipeline that uses the bindless heap.
 
 The shader decides which sampler meets which texture, and reflection does not report the pairs. Shader source is trusted input (Hard Rule 14 of `AGENTS.md`), as it is for a pointer in Section 11.8.3, so the crate refuses only a bind in which no pair can be valid. It accepts these binds:
 
@@ -1907,7 +1907,7 @@ These facts were read in the recorded Slang and slang-rhi. A probe, which the te
 - `IBuffer`, `ITextureView`, `ISampler`, and `IAccelerationStructure` each have `getDescriptorHandle`, and `ITextureView` also has `getCombinedTextureSamplerDescriptorHandle`. Each returns a `DescriptorHandle`, which holds a type and a value of 64 bits (`include/slang-rhi.h:671-695`).
 - `DeviceDesc::bindless` sets the number of descriptors of the device: 1024 buffers, 1024 textures, 128 samplers, 1024 combined texture-samplers, and 128 acceleration structures by default (`include/slang-rhi.h:3587-3599`).
 - On Vulkan, a device has one descriptor set for all handles, with the samplers in binding 0, the combined texture-samplers in binding 1, and the buffers, textures, and acceleration structures one after the other in binding 2. The set is partially bound and is updated after it is bound. A full range returns `SLANG_E_OUT_OF_MEMORY`, and a combined handle of a texture without a sampler returns `SLANG_FAIL` (`src/vulkan/vk-bindless-descriptor-set.cpp`).
-- A resource caches its handle and frees the descriptor in its destructor. A buffer, a texture, a sampler, and an acceleration structure defer that destructor past the last submission made before their release (`CommandQueueImpl::deferDelete`).
+- A resource caches its handle and frees the descriptor in its destructor. A buffer, a texture, a sampler, and an acceleration structure defer that destructor past the last submission made before their release (`CommandQueueImpl::deferDelete`). `submit` and `waitOnHost` of the queue run the deferred destructors of the submissions that the GPU has finished (`src/vulkan/vk-command.cpp:2044-2096` and `src/d3d12/d3d12-command.cpp:2093-2141`).
 - The default view of a texture is destroyed with the texture. Any other view keeps its texture alive, but is destroyed at once with its last reference (`src/rhi-shared.cpp:303-338`), so its descriptor could be reused while a submission still reads it.
 - `IShaderObject::setDescriptorHandle` only copies 8 bytes into the uniform data. slang-rhi neither retains nor transitions a resource that a shader reaches by a handle.
 - Inside one command buffer, a resource keeps the state that an earlier pass gave it, and it returns to its default state at the end of the command buffer. `ICommandEncoder::setBufferState` and `setTextureState` queue a barrier, which the next bind of a pass commits.
@@ -2020,11 +2020,11 @@ impl ShaderObject<'_> {
 RHI-82. A `ResourceTable` MUST keep a counted reference to each of its entries for as long as it lives, and MUST offer no way to remove one, so that a handle of a live table always names a live resource. Each method that adds an entry MUST fail with `InvalidArgument` before the native call in these cases:
 
 - The resource belongs to another device.
-- The resource lacks the usage that the matching setter requires: `SHADER_RESOURCE` for a read-only buffer (RHI-11), a texture (RHI-25), and a read-only view, and `UNORDERED_ACCESS` for a read-write buffer (RHI-11) and a read-write view (Section 11.10).
-- The view of `add_read_write_texture_view` does not have exactly one mip level, or its texture is a cube or a cube array, because neither binds to a read-write parameter (Section 11.10).
+- The resource lacks the usage that the matching setter requires: `SHADER_RESOURCE` for a read-only buffer (RHI-11), a texture (RHI-25), and a read-only view, and `UNORDERED_ACCESS` for a read-write buffer (RHI-11) and a read-write view (RHI-63).
+- The view of `add_read_write_texture_view` does not have exactly one mip level, or its texture is a cube or a cube array, because neither binds to a read-write parameter (RHI-63).
 - The buffer is already an entry of the same table with the other access, because it cannot be in both states in one pass.
 - The acceleration structure is not top-level or not built (RHI-36).
-- The sampler is a comparison sampler (Section 11.10), because the crate offers no handle of a `SamplerComparisonState`.
+- The sampler is a comparison sampler (RHI-68), because the crate offers no handle of a `SamplerComparisonState`.
 
 `add_acceleration_structure` MUST also fail with the kind `Unsupported` on a device that has neither `RayTracing` nor `RayQuery` (RHI-31), because no shader of that device can trace the structure.
 
@@ -2034,15 +2034,15 @@ On Vulkan, such an entry takes no descriptor, so the count of acceleration struc
 
 When slang-rhi returns `SLANG_E_OUT_OF_MEMORY`, the method MUST fail with the kind `OutOfMemory` and a message that names the kind of descriptor and the count of the device for it (RHI-81), because the native code alone does not say which count to raise. When the kind is that of a texture, the message MUST also name `CommandQueue::wait_on_host`, which can free the descriptors of views (RHI-84).
 
-`add_texture` uses the default view of the texture, which covers every mip level and layer. `add_texture_view` and `add_read_write_texture_view` take a `TextureView` of Section 11.10, which RHI-84 keeps past the submission.
+`add_texture` uses the default view of the texture, which covers every mip level and layer. `add_texture_view` and `add_read_write_texture_view` take a `TextureView` (RHI-62), which RHI-84 keeps past the submission.
 
 Read-write textures stay in the safe interface, because the crate checks what the caller controls: the usage, the mip level, and the shape here, the kind of the parameter in RHI-88, and the states and conflicts in RHI-85 and RHI-86.
 
-A handle can declare no format (RHA-42), so the shader needs the features of the device that Section 11.10 documents for a parameter without `[format(...)]`. Two unordered writes of one texel leave its value undefined, as for a bound read-write buffer.
+A handle can declare no format (RHA-42), so the shader needs the features of the device that RHI-63 documents for a parameter without `[format(...)]`. Two unordered writes of one texel leave its value undefined, as for a bound read-write buffer.
 
 The crate offers no handle of a combined texture-sampler. Its sampler would have to be the texture's own, set at creation, for the same reason of lifetime. A `TextureDesc` that holds a `Sampler` could no longer be `Copy`, `Eq`, `Hash`, `Send`, or `Sync`, which breaks its callers, and a shader reads the same texel through one handle of a texture and one of a sampler.
 
-RHI-83. `DescriptorHandle` MUST be `Copy`, `Send`, and `Sync`, and MUST hold in private fields its kind, its native value, the identity of its table, its index in that table, and, for a texture, its shape and numeric kind (Section 11.10). The crate MUST offer no way to build a handle from numbers, because the checks of RHI-88 rest on the table that issued it.
+RHI-83. `DescriptorHandle` MUST be `Copy`, `Send`, and `Sync`, and MUST hold in private fields its kind, its native value, the identity of its table, its index in that table, and, for a texture, its shape and numeric kind (RHI-63). The crate MUST offer no way to build a handle from numbers, because the checks of RHI-88 rest on the table that issued it.
 
 `kind` returns a `DescriptorHandleKind`, which is `#[non_exhaustive]` and names the six kinds of entries of RHI-82: a read-only or read-write buffer, a read-only or read-write texture, a sampler, and an acceleration structure. `to_bytes` returns the 8 bytes that a shader reads as a `DescriptorHandle`, for the contents of a buffer. Its documentation MUST name `Device::create_buffer_with_handles` and `CommandEncoder::upload_buffer_with_handles`, because a pipeline refuses a buffer that got its handles in another way.
 
@@ -2055,6 +2055,8 @@ These two calls write data that holds handles. Each pair in `handles` is a byte 
 - The elements do not all have handles at the same offsets.
 - A handle is of another device.
 
+The sessions of the crate force the scalar layout (Section 3), so the element `struct { float factor; DescriptorHandle<T> value; }` has the stride 12 and its handle at the offset 4.
+
 A `Buffer` and all its clones MUST share one record of the handles in its contents, because the bytes do not name the table that issued a handle. The record is either "none" or the stride of the element with, for each offset in the element, the set of the entries written there. An entry is the identity of its table, its index, its kind, and the shape and the numeric kind of a texture.
 
 These rules set the record:
@@ -2062,10 +2064,12 @@ These rules set the record:
 - `create_buffer_with_handles` sets it from its handles, and every other new buffer has the record "none".
 - An upload with handles that covers the whole buffer defines a new record, with its own stride, offsets, and sets, because no earlier handle remains in the contents. The old record can be "none" or have another stride.
 - An upload with handles that covers a part of the buffer adds its entries to the sets, because the other elements keep their handles. It leaves "none" as it is, because the other elements could then hold any bytes.
-- An upload with handles takes effect on the record only when `CommandQueue::submit` succeeds, because the contents change only then. A bind before that sees the old record.
-- Every other write of the crate sets the record to "none" when it is recorded. This covers `upload_buffer`, a copy, a conversion, and a build that uses the buffer for scratch data.
+- An upload with handles takes effect on the record only when `CommandQueue::submit` succeeds, because the contents change only then. A bind before that sees the old record. A program therefore submits the first upload with handles into a buffer before it records a bind that reads them.
+- Every other write of the crate sets the record to "none" when it is recorded. This covers `upload_buffer`, the destination of a conversion of matrices, and the scratch buffer of a build.
+- An upload with handles that overlaps an earlier write of the same encoder into the buffer sets the record to "none", also when both have handles, because slang-rhi does not order the two (RKB-20). A write without handles counts as one of the whole buffer.
+- A native submission that fails sets the record of every buffer that its commands write to "none", because part of its work can have run.
 - A submission applies the effects of its commands in their order, so an upload with handles does not restore the record when a later command of the encoder overwrites the buffer. Among several encoders, the order of submission decides.
-- After another write was recorded, the record stays "none" until an upload with handles that covers the whole buffer is submitted after that write.
+- After another write was recorded, the record stays "none" until an upload with handles from another encoder covers the whole buffer and is submitted after that write.
 
 `CommandQueue::submit` MUST fail with `InvalidArgument` before the native call when an upload with handles covers a part of a buffer and its stride or offsets differ from those of the record at that place in the order of the commands, because one record cannot describe elements of two layouts. When the record is "none", there is nothing to compare.
 
@@ -2091,13 +2095,15 @@ Each top-level acceleration structure of the snapshot MUST take part in the chec
 
 RHI-85. Before each compute, render, or ray tracing pass that follows the attachment, the encoder MUST record the state of every entry of its snapshots: `ShaderResource` for a read-only texture or buffer, and `UnorderedAccess` for a read-write one. The state of a view MUST cover the subresource range of the view, because another mip level or layer of its texture can need another state. The encoder MUST also record one global barrier (RHI-55) when an entry is an acceleration structure.
 
-The encoder records the states for each pass, because an earlier pass can change them. A texture that one pass draws into and a later one reads by its handle is therefore in the right state. The cost is one state command for each entry in each pass.
+The encoder records the states for each pass, because an earlier pass can change them. A texture that a pass draws into before the attachment is therefore in the right state when a later pass reads it by its handle. The cost is one state command for each entry in each pass.
+
+After the attachment, no pass of the encoder can draw into a subresource of an entry (RHI-86). A program draws into it before the attachment or in another encoder, and the documentation of `attach_resource_table` MUST say so, because the refusal alone does not tell the user how to avoid it.
 
 #### 11.11.5. Conflicts and the Check of a Pipeline
 
 RHI-86. A pass with an attached table MUST fail with `InvalidArgument` in these cases, because one resource would need two states in one pass:
 
-- A target of the pass and an entry share a subresource, which is one mip level of one layer of a texture (Section 11.10).
+- A target of the pass and an entry share a subresource, which is one mip level of one layer of a texture (RHI-64).
 - A read-only entry shares a subresource with a read-write entry or a read-write parameter.
 - A read-only parameter shares a subresource with a read-write entry.
 - A parameter binds, with any access, a buffer that is a read-write entry.
@@ -2120,11 +2126,13 @@ RHI-87. The creation of a compute, render, or ray tracing pipeline whose generat
 
 Both rules on acceleration structures apply the limits of RHI-36 to entries. They refuse the call whichever handles the shader reads, because the crate cannot see them.
 
-A pipeline uses the heap when the metadata of the code of any of its entry points says so (Section 11.11.1), which the crate reads through `slang-compiler`. A pipeline that does not use it is free of the checks of this rule: it needs neither the feature nor a table, and an acceleration structure in an attached table does not stop it. RHI-84 and RHI-86 still apply to its pass.
+A pipeline uses the heap when the metadata of the code of any of its entry points says so (Section 11.11.1), which the crate reads through `slang-compiler`. When the metadata does not report the use, the crate MUST take a program that declares a `DescriptorHandle` anywhere as one that uses the heap, because it would otherwise skip the checks without an error. It takes a program that declares none as one that does not.
+
+A pipeline that does not use the heap is free of the checks of this rule: it needs neither the feature nor a table, and an acceleration structure in an attached table does not stop it. RHI-84 and RHI-86 still apply to its pass.
 
 Code that only traces through the handle of an acceleration structure counts as code that uses the heap, because its metadata says so. On Vulkan, such code reads no descriptor set (Section 11.11.1), so the rule is stricter there than Vulkan needs. The crate keeps one rule for every kind of handle.
 
-A check of the crate that compares the samplers of a bind with its textures (Section 11.10) MUST NOT run for a pipeline that uses the heap, because it cannot see a sampler or a texture that the shader reaches by a handle. The pairing is then a duty of the shader (Section 11.11.7).
+The check of RHI-69 MUST NOT run for a pipeline that uses the heap, because it cannot see a sampler or a texture that the shader reaches by a handle. The pairing is then a duty of the shader (Section 11.11.7).
 
 #### 11.11.6. A Handle as a Parameter
 
@@ -2132,12 +2140,12 @@ RHI-88. `ShaderObject::set_descriptor_handle` MUST write the 8 bytes of the hand
 
 - The table that issued the handle is not attached to the encoder of the pass, or the handle joined the table after the attachment.
 - The parameter is not a `DescriptorHandle`, or is one of another kind of resource, or of a texture of another shape or numeric kind.
-- The components of the element of the declared texture do not have 16 or 32 bits, as Section 11.10 requires of a texture parameter. The check of the record of a buffer refuses such a handle too.
+- The components of the element of the declared texture do not have 16 or 32 bits, as RHI-63 requires of a texture parameter. The check of the record of a buffer refuses such a handle too.
 - The 8 bytes do not lie within the uniform data of the object, as for `set_data`.
 
 `set_data` MUST refuse with `InvalidArgument` bytes that cover a `DescriptorHandle`, as it does for a pointer (RHI-11), because the handle would then reach the shader without these checks.
 
-The setter compares no declared `[format(...)]`, unlike `set_texture_view` (Section 11.10), because the type inside a `DescriptorHandle` can declare none (RHA-42).
+The setter compares no declared `[format(...)]`, unlike `set_texture_view` (RHI-63), because the type inside a `DescriptorHandle` can declare none (RHA-42).
 
 Every check for a handle MUST walk the declared type of a variable, and the element types that follow from it, beside the layout, because the type of the layout is that of a plain `uint2` (Section 11.11.1). The check MUST take a type as a handle only when all of these hold, so that a structure of the user with the same name is not one:
 
@@ -2153,23 +2161,28 @@ The closure MAY leave every handle unset when the pipeline does not use the heap
 
 A pipeline that uses the heap and declares an array of handles can never be bound, because the crate offers no path to an element of an array (RHQ-25).
 
-When the pipeline uses the bindless heap, `bind_pipeline` MUST also check the record (RHI-83) of each bound structured buffer whose declared element holds a `DescriptorHandle`, at any depth of its fields and arrays. The shader could otherwise read a freed descriptor after safe calls only. The bind MUST fail with `InvalidArgument`, naming the parameter, unless all of these hold:
+When the pipeline uses the bindless heap, `set_buffer` MUST also check the record (RHI-83) of a structured buffer whose declared element holds a `DescriptorHandle`, at any depth of its fields and arrays. The shader could otherwise read a freed descriptor after safe calls only. The setter MUST fail with `InvalidArgument`, naming the parameter, unless all of these hold:
 
 - The buffer has a record, and its stride is that of the declared element.
-- The start of the bound range is a multiple of the stride.
 - The record has entries at every offset at which the declared element has a handle.
 - The table of each entry there is attached, and its snapshot holds the index of the entry.
 - Each entry there has the declared kind, and a texture has the declared shape and numeric kind.
 
-A declared handle can itself name a structured buffer whose element holds handles. The bind MUST then make the same check on the buffer of each entry in the set, and for a handle of `set_descriptor_handle` on the buffer of that handle. A pair of an entry and a declared type that was already visited ends its branch of the walk, because buffers can name each other in a cycle.
+A declared handle can itself name a structured buffer whose element holds handles. `set_buffer` MUST then make the same check on the buffer of each entry in the set, and `set_descriptor_handle` on the buffer of its handle. A pair of an entry and a declared type that was already visited ends its branch of the walk, because buffers can name each other in a cycle.
+
+The error carries the operation of the setter, `SetBuffer` or `SetDescriptorHandle`.
 
 The check follows the entries that the shader can reach. An entry of a table that no handle names therefore blocks no bind.
 
-`CommandQueue::submit` MUST repeat the check for each such bind before the native call, with the record that the order of the commands gives the buffer at that place, and MUST fail with `InvalidArgument` when the check does not hold. An upload with handles of another table could otherwise reach the GPU between the check of the bind and the pass. The comparison of a partial upload (RHI-83) uses the record in the same order.
+`CommandQueue::submit` MUST repeat the check for each such setter before the native call, with the record that the order of the commands gives the buffer at that place, and MUST fail with `InvalidArgument` when the check does not hold. An upload with handles of another table could otherwise reach the GPU between the check of the setter and the pass. The comparison of a partial upload (RHI-83) uses the record in the same order.
 
 For this check, the encoder MUST keep the buffer, the declared element, and the snapshots that were attached at the pass. RHI-36 checks a stale acceleration structure in the same way.
 
-When the pipeline uses the bindless heap, `bind_pipeline` MUST fail with `InvalidArgument` if the program declares a `DescriptorHandle` inside the pointee of a pointer parameter, at any depth, because the crate does not follow the record of a buffer through an address.
+When the pipeline uses the bindless heap, `bind_pipeline` MUST fail with `InvalidArgument`, naming the parameter, if a shader can read a handle from memory that the crate does not check. These are the cases:
+
+- The pointee of a pointer holds a `DescriptorHandle` at any depth, because the crate does not follow the record of a buffer through an address. A pointer whose pointee Slang does not report counts as one that holds a handle.
+- The element of a structured buffer has an array without a length, because the crate cannot list the offsets in it.
+- The arrays in the element of a structured buffer hold more than 4096 handles. The limit bounds the work of the check.
 
 A byte-address buffer declares no element, so a handle that a shader builds from its bytes is one built from numbers (Section 11.11.7).
 
@@ -2182,7 +2195,7 @@ The crate checks what the caller passes (RHI-88). It does not check what the sou
 - A handle that the shader builds from numbers names a live entry of an attached table, of the declared kind.
 - A handle that the shader writes into a buffer of handles names a live entry of an attached table, of the declared kind, in every pass that reads it.
 - A sampler fits the texture that the shader samples with it, when the shader reaches either by a handle.
-- The element of a read-write texture inside a `DescriptorHandle` has neither `unorm` nor `snorm`. Slang derives an image format from the modifier that the crate does not see (Section 11.10), and no attribute can declare another one there (RHA-42). The documentation of `add_read_write_texture_view` MUST state this duty too.
+- The element of a read-write texture inside a `DescriptorHandle` has neither `unorm` nor `snorm`. Slang derives an image format from the modifier that the crate does not see (RHI-63), and no attribute can declare another one there (RHA-42). The documentation of `add_read_write_texture_view` MUST state this duty too.
 
 By the rules of Vulkan, a read through a descriptor that was never written or was freed is undefined. A correct shader keeps these duties for every value that the caller passes, for example by a check of each index. Shader source is trusted input, so the calls are safe on the same terms as an access through a device address (RHI-54).
 
@@ -2200,11 +2213,12 @@ The unit tests run under Miri with the fake of RHI-16 and cover these:
 - Disjoint layers of one mip level, which the pass accepts, for an entry against a parameter, another entry, and a target. No `gpu` test covers these cases, because they meet RKB-110.
 - The checks of a handle, and an unset one, which is refused only in a pipeline that uses the heap (RHI-88).
 - Each refusal of the two calls that write handles (RHI-83).
-- Each rule that sets the record: a partial upload, which keeps the earlier entries, a whole upload, which drops them and can change the stride and the offsets, every other write, both orders of an upload with handles and another write in one encoder and in two, and a clone (RHI-83).
+- Each rule that sets the record: a partial upload, which keeps the earlier entries, a whole upload, which drops them and can change the stride and the offsets, every other write, both orders of an upload with handles and another write in one encoder and in two, two uploads with handles in one encoder that overlap and two that do not, a failed submission, and a clone (RHI-83).
 - Each condition of the check of a record, also for a buffer that the shader reaches only through a handle in another buffer or in a parameter, for two nested buffers that differ in shape, for an entry that no handle names, and for a cycle of buffers (RHI-88).
 - A submission that is refused because another upload with handles, in the same encoder or in one submitted before, changed the record after the bind (RHI-88).
-- A partial upload with another stride or other offsets than the record, which only the submission refuses, and one that fits the record of a whole upload before it in the same encoder, which the submission accepts (RHI-83).
-- A handle inside the pointee of a pointer, which is refused only in a pipeline that uses the heap, and a texture whose components have neither 16 nor 32 bits (RHI-88).
+- A partial upload with another stride or other offsets than the record, which only the submission refuses (RHI-83).
+- Metadata that does not report the use of the heap, for a program with a declared handle and for one without (RHI-87).
+- A handle in memory that the crate does not check, which is refused only in a pipeline that uses the heap, and a texture whose components have neither 16 nor 32 bits (RHI-88).
 - The refusals for an entry that is an acceleration structure (RHI-82, RHI-84, RHI-87).
 - The handle of an acceleration structure, which holds the device address on Vulkan without a call of `getDescriptorHandle` and the native handle on D3D12, and the refusal of an address of 0 (RHI-82).
 - A sampler in the bind with its texture in a table, and the reverse, which no check of the pairing refuses (RHI-87).
@@ -2219,7 +2233,7 @@ The `gpu` tests sit in `gpu/resource_table.rs` and cover these:
 - A ray that a shader traces through the handle of an acceleration structure, and a check of the hit. The test also skips as the tests of ray tracing do (RHI-41).
 - A handle at an offset that is not a multiple of 8, through which the shader reads the expected values.
 - A plain `uint2` and a structure of the user named `DescriptorHandle`, which the checks of RHI-88 do not take as handles.
-- A texture that an earlier pass of the same encoder draws into and a later pass reads by its handle.
+- A texture that a pass draws into before the attachment and a later pass of the same encoder reads by its handle.
 - A program that drops every resource and the table right after the submission.
 - A view of one mip level that a shader reads by its handle.
 - A read-write view that a shader writes by its handle, and a check of the values read back.
@@ -2431,10 +2445,11 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | An acceleration structure for which a Vulkan device gives the address 0 | `ErrorKind::Unsupported` from `add_acceleration_structure` (RHI-82) | Bind the structure to a parameter instead |
 | A declared `DescriptorHandle` parameter that the closure of a bind leaves unset, in a pipeline whose code uses the bindless heap | `ErrorKind::InvalidArgument` from `bind_pipeline` (RHI-88) | Set the handle, and declare an array of handles as a structured buffer instead |
 | Wrong offsets, a wrong stride, or bytes that are not those of the handle, in a write of handles into a buffer | `ErrorKind::InvalidArgument` from `create_buffer_with_handles` or `upload_buffer_with_handles` (RHI-83) | Take the offsets and the stride from the layout of the element, and the bytes from `to_bytes` |
-| A buffer whose declared element holds a `DescriptorHandle` and whose handles were written in another way, belong to a table that is not attached, or are of another kind, in a pipeline whose code uses the bindless heap | `ErrorKind::InvalidArgument` from `bind_pipeline`, with the parameter (RHI-88) | Write the handles with one of the two calls and submit the upload first, and attach every table that issued one |
+| A buffer whose declared element holds a `DescriptorHandle` and whose handles were written in another way, belong to a table that is not attached, or are of another kind, in a pipeline whose code uses the bindless heap | `ErrorKind::InvalidArgument` from `set_buffer` or `set_descriptor_handle`, with the parameter (RHI-88) | Write the handles with one of the two calls and submit the upload first, and attach every table that issued one |
 | A write that changes the handles of a buffer between the bind and its place in the submission | `ErrorKind::InvalidArgument` from `submit` (RHI-88) | Submit the write before recording the pass |
 | An upload with handles into a part of a buffer, with another stride or other offsets than the record of the buffer | `ErrorKind::InvalidArgument` from `submit` (RHI-83) | Use the layout of the elements in the buffer, or upload the whole buffer |
-| A `DescriptorHandle` inside the pointee of a pointer parameter, in a pipeline whose code uses the bindless heap | `ErrorKind::InvalidArgument` from `bind_pipeline` (RHI-88) | Declare a structured buffer instead of the pointer |
+| An upload with handles that overlaps an earlier write of the same encoder into the buffer | `ErrorKind::InvalidArgument` from a later `set_buffer` or `set_descriptor_handle` (RHI-83, RHI-88) | Record the later upload in another encoder |
+| A `DescriptorHandle` behind a pointer, or in an element with an array without a length or with more than 4096 handles, in a pipeline whose code uses the bindless heap | `ErrorKind::InvalidArgument` from `bind_pipeline` (RHI-88) | Declare a structured buffer instead of the pointer, give each array a length, and keep at most 4096 handles in the element |
 | A wrong index, a missing `nonuniform`, a handle built from wrong numbers, or a `unorm` or `snorm` element inside the handle of a read-write texture | Not detected (Section 11.11.7) | Correct the shader |
 
 ### 14.5. Logs
@@ -2573,10 +2588,10 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-80 | 11.11.2 | `DeviceInfo::bindless` is true only for a Vulkan or D3D12 device with the feature, and a resource table fails with `Unsupported` elsewhere. |
 | RHI-81 | 11.11.2 | `BindlessLimits` sets the descriptor counts of a device, and `Device::new` refuses a count of 0, a sum above 262144, and on D3D12 more than 1024 samplers. |
 | RHI-82 | 11.11.3 | A `ResourceTable` keeps its entries alive, removes none, takes textures whole or by view, checks the device, usage, and access of each, refuses a comparison sampler and an acceleration structure that no shader of the device can trace, and names the count that ran out. On Vulkan, the handle of an acceleration structure is its device address. |
-| RHI-83 | 11.11.3 | A `DescriptorHandle` is a `Copy` value that knows its table and its kind, gives its 8 bytes, and cannot be built from numbers. A buffer keeps a record of the handles that `create_buffer_with_handles` and `upload_buffer_with_handles` wrote, and every other write clears it. The submission refuses an upload into a part of a buffer whose stride or offsets differ from the record. |
+| RHI-83 | 11.11.3 | A `DescriptorHandle` is a `Copy` value that knows its table and its kind, gives its 8 bytes, and cannot be built from numbers. A buffer keeps a record of the handles that `create_buffer_with_handles` and `upload_buffer_with_handles` wrote, and every other write, an overlapping upload of one encoder, and a failed submission clear it. The submission refuses an upload into a part of a buffer whose stride or offsets differ from the record. |
 | RHI-84 | 11.11.4 | An attached table counts for every later pass, its entries live until the submission and its views until a wait of the queue, which the drop of the device also makes, its acceleration structures join the check for stale ones, and a pass fails after the encoder has written one. |
 | RHI-85 | 11.11.4 | Each pass after an attachment first records the state of every entry, and a global barrier when one is an acceleration structure. |
 | RHI-86 | 11.11.5 | A pass refuses a target, parameter, vertex or index buffer, or entry that conflicts with an entry of an attached table. Textures conflict where uses of one mip level of one layer need different states. |
 | RHI-87 | 11.11.5 | A pipeline that uses the bindless heap needs a device with the feature at its creation and an attached table at each dispatch or draw, without an acceleration structure in a render pass or in a compute pass without `RayQuery`. No check pairs its samplers with its textures. Any other pipeline needs neither the feature nor a table. |
-| RHI-88 | 11.11.6 | `ShaderObject::set_descriptor_handle` writes a handle of an attached table into a parameter whose declared type is of its kind, and `set_data` refuses bytes that cover one. A bind of a pipeline that uses the bindless heap fails when a declared handle is unset, when the record of a buffer does not fit the declared handles and the attached tables, or when a pointee declares a handle. The submission checks the records again. |
+| RHI-88 | 11.11.6 | `ShaderObject::set_descriptor_handle` writes a handle of an attached table into a parameter whose declared type is of its kind, and `set_data` refuses bytes that cover one. A bind of a pipeline that uses the bindless heap fails when a declared handle is unset, when the record of a buffer does not fit the declared handles and the attached tables, or when a shader can read a handle from memory that the crate does not check. The submission checks the records again. |
 | RHI-89 | 11.11.8 | Each `gpu` test of bindless resources takes its device through one helper that skips without the feature under ARCH-62 unless `SLANG_RUST_REQUIRE_BINDLESS` is `1`. |

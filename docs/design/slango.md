@@ -1512,6 +1512,7 @@ impl ResourceTable {
     pub fn add_read_write_texture(&mut self, texture: &Texture) -> Result<RwTextureHandle>;
     pub fn add_sampler(&mut self, sampler: &Sampler) -> Result<SamplerHandle>;
     pub fn add_tlas(&mut self, tlas: &Tlas) -> Result<TlasHandle>;
+    pub fn device(&self) -> &Device;
 }
 
 // `Draw` and `Trace` have the same two setters.
@@ -2948,7 +2949,9 @@ These alternatives were rejected:
 
 SLO-112. A `ResourceTable` MUST hold a clone of each `Buffer`, `Texture`, `Sampler`, and `Tlas` that a program adds, for as long as the table lives, and MUST offer no way to remove one. A handle of a live table therefore always names a live resource. The program can drop its own clones of the resources, and also the table once the call that uses it has returned (RHI-84 of `docs/design/slang-rhi.md`).
 
-`add_texture` and `add_read_write_texture` take a whole texture, or one level of it from `Texture::level`. The backend passes one level, and every read-write texture, as a view (RHI-82 of that design). The descriptors of dropped views become free only when a call waits for the queue, as `Buffer::read` does (SLO-40, RHI-84 of that design).
+`add_texture` and `add_read_write_texture` take a whole texture, or one level of it from `Texture::level`. The backend passes one level, and every read-write texture, as a view (RHI-82 of that design).
+
+The descriptors of dropped views become free only when a call waits for the queue, as `Buffer::read` does (SLO-40, RHI-84 of that design). Those of a dropped buffer, sampler, or whole texture become free at the first submission or wait after the GPU has finished the work submitted before the drop (Section 11.11.1 of that design). A wait therefore frees every kind.
 
 Each method that adds an entry MUST return `ErrorKind::InvalidArgument` and `ErrorKind::Unsupported` in the cases in which RHI-82 of that design gives these kinds, so `add_sampler` refuses a comparison sampler. It maps the failure of a full range of descriptors by the table of SLO-42, with the text of `slang-rhi`, which names the count to raise.
 
@@ -2964,6 +2967,8 @@ Each handle stands for one Slang type:
 | `RwTextureHandle` | `DescriptorHandle` of a read-write texture, such as `DescriptorHandle<RWTexture2D<float4>>`, of any such shape but a cube |
 | `SamplerHandle` | `DescriptorHandle<SamplerState>` |
 | `TlasHandle` | `DescriptorHandle<RaytracingAccelerationStructure>` |
+
+`T` matches `S` under the rules of a bound buffer (Section 9.3, SLO-115). For a matrix or an array without handles, only the stride is therefore checked.
 
 SLO-114. For a `Buffer<T>` whose element holds a handle, `Buffer::from_slice` and `Buffer::write` MUST write the data through `create_buffer_with_handles` and `upload_buffer_with_handles` of `slang-rhi`, with the stride of the element and each handle at the offset that `Element` or `StructElement` gives. `slang-rhi` then records the handles in the buffer and checks them at each bind and submission (RHI-83 and RHI-88 of `docs/design/slang-rhi.md`), so `slango` keeps no record of its own. `Buffer::write` covers the whole buffer, so a later call needs only the tables of the handles last written.
 
@@ -3070,6 +3075,8 @@ The calls MUST also fail with that kind, naming the parameter of the sampler, wh
 
 - A sampler with a linear `filter` or `mip_filter` needs a texture whose format has `LINEAR_FILTER`.
 - A sampler with a comparison needs a depth texture.
+
+This check of the pairs MUST NOT run for a kernel or a pipeline that uses the bindless heap, for the reason that RHI-87 of that design gives.
 
 The shader decides which sampler meets which texture, and shader source is trusted input (Section 1.6), so the check refuses only a call in which no pair can be valid. A mixed call, such as a shadow map beside colour textures, and a call with samplers and no texture are accepted. The documentation of `SamplerOptions` MUST state which textures the shader may sample through each kind of sampler. On the backend `rhi`, no check finds a wrong pair in a mixed call, while wgpu checks the pairs that the shader uses.
 
@@ -4314,7 +4321,9 @@ The `ffi` tests of the walk take a snapshot of each parameter of SLO-94, on SPIR
 
 ### 13.15. Tests of Bindless Resources
 
-SLO-119. Every `gpu` test of bindless resources of `slango` and of the examples MUST take its device through one helper of its test binary. The helper MUST skip the test under ARCH-62 of the architecture design when `Device::supports_bindless` is false, and MUST fail it instead when `SLANG_RUST_REQUIRE_BINDLESS` is `1`, so that a lost feature does not pass unseen. It MUST fail the test when it finds no adapter or the device does not open. The tests of the refusals of Section 6.10 MUST NOT skip.
+SLO-119. Every `gpu` test of bindless resources of `slango` and of the examples MUST take its device through one helper of its test binary. The helper MUST skip the test under ARCH-62 of the architecture design when `Device::supports_bindless` is false, and MUST fail it instead when `SLANG_RUST_REQUIRE_BINDLESS` is `1`, so that a lost feature does not pass unseen. It MUST fail the test when it finds no adapter or the device does not open. The tests of the refusals of Section 6.10 MUST NOT skip, except the test of the refusal of a render pipeline on the backend `rhi`.
+
+On the backend `rhi`, the refusals of a table and of a kernel are therefore tested on the CPU device type, which never offers the feature (Section 13.10). The refusal of a render pipeline needs a device that draws and lacks the feature, so its test runs only where the default device is one, and prints a line elsewhere.
 
 The line of a skip is "slango bindless test skipped: {test} needs bindless resources, which {adapter} lacks".
 
