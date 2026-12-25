@@ -18,14 +18,14 @@ use slang_compiler_sys::{
     BUILD_INFO, BuiltinModuleName, CompileCoreModuleFlags, CompilerOptionEntry,
     CompilerOptionValueKind, ContainerType, CooperativeMatrixCombination, CooperativeMatrixType,
     CooperativeVectorCombination, CooperativeVectorTypeUsageInfo, DeclReflection,
-    FunctionReflection, ICompileRequest, IComponentType, IComponentTypeVtbl,
-    ICooperativeTypesMetadata, ICooperativeTypesMetadataVtbl, IEntryPoint, IEntryPointVtbl,
-    IGlobalSession, IGlobalSessionVtbl, IMetadata, IMetadataVtbl, IModule, IModuleVtbl, ISession,
-    ISessionVtbl, ISlangBlob, ISlangBlobVtbl, ISlangCastable, ISlangCastableVtbl,
-    ISlangMutableFileSystem, ISlangSharedLibrary, ISlangSharedLibraryLoader, ISlangUnknown,
-    ISlangUnknownVtbl, ITypeConformance, Interface, LayoutRules, ProgramLayout, SessionDesc,
-    SlangArchiveType, SlangCapabilityID, SlangCompileRequest, SlangCompileTarget, SlangInt,
-    SlangInt32, SlangParameterCategory, SlangPassThrough, SlangProfileID, SlangResult,
+    FunctionReflection, IBindlessResourceMetadata, IBindlessResourceMetadataVtbl, ICompileRequest,
+    IComponentType, IComponentTypeVtbl, ICooperativeTypesMetadata, ICooperativeTypesMetadataVtbl,
+    IEntryPoint, IEntryPointVtbl, IGlobalSession, IGlobalSessionVtbl, IMetadata, IMetadataVtbl,
+    IModule, IModuleVtbl, ISession, ISessionVtbl, ISlangBlob, ISlangBlobVtbl, ISlangCastable,
+    ISlangCastableVtbl, ISlangMutableFileSystem, ISlangSharedLibrary, ISlangSharedLibraryLoader,
+    ISlangUnknown, ISlangUnknownVtbl, ITypeConformance, Interface, LayoutRules, ProgramLayout,
+    SessionDesc, SlangArchiveType, SlangCapabilityID, SlangCompileRequest, SlangCompileTarget,
+    SlangInt, SlangInt32, SlangParameterCategory, SlangPassThrough, SlangProfileID, SlangResult,
     SlangSourceLanguage, SlangStage, SlangUInt, SlangUUID, SourceLocation, SpecializationArg,
     TargetDesc, TypeLayoutReflection, TypeReflection,
 };
@@ -2115,13 +2115,16 @@ static MODULE_VTABLE: IModuleVtbl = IModuleVtbl {
 
 /// A fake `IMetadata`, which reports the binding 0 of the binding space 0 as
 /// used and every other binding as unused, and which answers `castAs` for
-/// the cooperative types interface when it holds such records.
+/// the cooperative types interface and for the bindless resource interface
+/// when it holds one.
 pub(crate) struct FakeMetadata;
 
-/// The state of a fake metadata object: the cooperative types interface that
-/// its `castAs` returns, if any.
+/// The state of a fake metadata object: the interfaces that its `castAs`
+/// returns, if any.
+#[derive(Default)]
 struct MetadataState {
     cooperative: Option<CooperativeFace>,
+    bindless: Option<BindlessFace>,
 }
 
 type MetadataObject = FakeObject<IMetadataVtbl, MetadataState>;
@@ -2144,7 +2147,7 @@ impl FakeMetadata {
             log,
             "metadata",
             &METADATA_INTERFACES,
-            MetadataState { cooperative: None },
+            MetadataState::default(),
         )
     }
 
@@ -2164,6 +2167,28 @@ impl FakeMetadata {
             &METADATA_INTERFACES,
             MetadataState {
                 cooperative: Some(face),
+                ..MetadataState::default()
+            },
+        )
+    }
+
+    /// Creates a fake metadata object whose `castAs` returns a bindless
+    /// resource interface that reports `uses`, which lives inside the object
+    /// and is not counted, as Slang's metadata object answers.
+    pub(crate) fn create_bindless(log: &Log, uses: bool) -> NonNull<IMetadata> {
+        let face = BindlessFace {
+            vtable: &BINDLESS_VTABLE,
+            log: log.clone(),
+            uses,
+        };
+        MetadataObject::create(
+            &METADATA_VTABLE,
+            log,
+            "metadata",
+            &METADATA_INTERFACES,
+            MetadataState {
+                bindless: Some(face),
+                ..MetadataState::default()
             },
         )
     }
@@ -2178,12 +2203,81 @@ unsafe extern "system" fn metadata_cast_as(
     object.log.push(Event::call(object.name, "castAs"));
     // SAFETY: the crate passes a live identifier.
     let uuid = unsafe { &*uuid };
-    match &object.state.cooperative {
-        Some(face) if *uuid == ICooperativeTypesMetadata::UUID => {
+    let state = &object.state;
+    match (&state.cooperative, &state.bindless) {
+        (Some(face), _) if *uuid == ICooperativeTypesMetadata::UUID => {
+            ptr::from_ref(face).cast_mut().cast()
+        }
+        (_, Some(face)) if *uuid == IBindlessResourceMetadata::UUID => {
             ptr::from_ref(face).cast_mut().cast()
         }
         _ => ptr::null_mut(),
     }
+}
+
+/// The bindless resource interface inside a fake metadata object, whose
+/// first field is the vtable, so that a pointer to it is a valid pointer to
+/// `IBindlessResourceMetadata`.
+#[repr(C)]
+struct BindlessFace {
+    vtable: &'static IBindlessResourceMetadataVtbl,
+    log: Log,
+    uses: bool,
+}
+
+impl BindlessFace {
+    /// Returns the face behind an interface pointer.
+    ///
+    /// # Safety
+    ///
+    /// `this` comes from `metadata_cast_as` of a metadata object that is not
+    /// freed while the returned reference lives. Breaking it is undefined
+    /// behaviour.
+    unsafe fn from_this<'a, I>(this: *mut I) -> &'a Self {
+        // SAFETY: the caller guarantees that `this` points to the live face of
+        // a metadata object, which is only read through shared references.
+        unsafe { &*this.cast::<Self>() }
+    }
+}
+
+static BINDLESS_VTABLE: IBindlessResourceMetadataVtbl = IBindlessResourceMetadataVtbl {
+    base: ISlangCastableVtbl {
+        base: ISlangUnknownVtbl {
+            queryInterface: unwinding3(bindless_query_interface),
+            addRef: unwinding1(bindless_count),
+            release: unwinding1(bindless_count),
+        },
+        castAs: unwinding2(cooperative_cast_as),
+    },
+    usesBindlessResourceHeap: unwinding1(bindless_uses_heap),
+};
+
+unsafe extern "system" fn bindless_query_interface(
+    this: *mut ISlangUnknown,
+    _: *const SlangUUID,
+    out: *mut *mut c_void,
+) -> SlangResult {
+    // SAFETY: `BINDLESS_VTABLE` belongs to a live face only.
+    let face = unsafe { BindlessFace::from_this(this) };
+    face.log.push(Event::call("bindless", "queryInterface"));
+    // SAFETY: a caller passes a live out-pointer.
+    unsafe { out.write(ptr::null_mut()) };
+    SlangResult::SLANG_E_NO_INTERFACE
+}
+
+unsafe extern "system" fn bindless_count(this: *mut ISlangUnknown) -> u32 {
+    // SAFETY: `BINDLESS_VTABLE` belongs to a live face only.
+    let face = unsafe { BindlessFace::from_this(this) };
+    face.log.push(Event::call("bindless", "addRef or release"));
+    1
+}
+
+unsafe extern "system" fn bindless_uses_heap(this: *mut IBindlessResourceMetadata) -> bool {
+    // SAFETY: `BINDLESS_VTABLE` belongs to a live face only.
+    let face = unsafe { BindlessFace::from_this(this) };
+    face.log
+        .push(Event::call("bindless", "usesBindlessResourceHeap"));
+    face.uses
 }
 
 /// The records that the cooperative types interface of a fake metadata

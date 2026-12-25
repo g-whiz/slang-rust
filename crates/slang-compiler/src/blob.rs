@@ -3,7 +3,8 @@ use std::ptr::NonNull;
 use std::slice;
 
 use slang_compiler_sys::{
-    ICooperativeTypesMetadata, IMetadata, ISlangBlob, Interface, SlangResult, SlangUInt,
+    IBindlessResourceMetadata, ICooperativeTypesMetadata, IMetadata, ISlangBlob, Interface,
+    SlangResult, SlangUInt,
 };
 
 use crate::cooperative::CooperativeTypes;
@@ -666,6 +667,65 @@ impl Metadata {
         })
     }
 
+    /// Returns whether the generated code reaches resources through the
+    /// bindless resource heap, or `None` when the metadata does not report it.
+    ///
+    /// The heap is one table of descriptors that a program fills once and
+    /// that a shader indexes with values of the Slang type
+    /// `DescriptorHandle<T>`. A host that gets `true` binds the heap before it
+    /// runs the code, if the target needs a binding for it: a target that
+    /// lowers a handle to a native handle or an address may need none. SPIR-V
+    /// code that only reads handles of acceleration structures is such a case,
+    /// because Slang lowers these handles to device addresses by default. The
+    /// answer describes the code after optimization, so a parameter of the
+    /// type `DescriptorHandle<T>` that the code never uses does not count.
+    ///
+    /// # Examples
+    ///
+    /// This example tells whether a program has to bind the heap for an entry
+    /// point:
+    ///
+    /// ```
+    /// use slang_compiler::{LinkedProgram, TargetIndex};
+    ///
+    /// fn needs_heap(program: &LinkedProgram, target: TargetIndex) -> slang_compiler::Result<bool> {
+    ///     let metadata = program.entry_point_metadata(0, target)?.into_value();
+    ///     Ok(metadata.uses_bindless_resource_heap().unwrap_or(false))
+    /// }
+    /// # let _ = needs_heap;
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    #[must_use]
+    pub fn uses_bindless_resource_heap(&self) -> Option<bool> {
+        guard::call("Metadata::uses_bindless_resource_heap", || {
+            // SAFETY: `self.raw` points to a live metadata object, used only on
+            // this thread, the identifier is a constant of the bindings, and
+            // the call runs with the Slang call guard raised.
+            let raw = unsafe {
+                guard::abort_on_exception("IMetadata::castAs", || {
+                    IMetadata::castAs(self.raw.as_ptr(), &IBindlessResourceMetadata::UUID)
+                })
+            };
+            NonNull::new(raw.cast::<IBindlessResourceMetadata>()).map(|raw| {
+                // SAFETY: `castAs` returned the bindless resource interface of
+                // this metadata object, without a reference of its own, and
+                // `self` keeps the object alive during the call, which runs
+                // with the Slang call guard raised.
+                unsafe {
+                    guard::abort_on_exception(
+                        "IBindlessResourceMetadata::usesBindlessResourceHeap",
+                        || IBindlessResourceMetadata::usesBindlessResourceHeap(raw.as_ptr()),
+                    )
+                }
+            })
+        })
+    }
+
     /// Adopts a metadata object that the caller obtained through the raw
     /// bindings of `slang-compiler-sys`.
     ///
@@ -762,10 +822,10 @@ mod tests {
 
     use std::ptr::NonNull;
 
-    use slang_compiler_sys::ISlangBlob;
+    use slang_compiler_sys::{IMetadata, ISlangBlob};
 
-    use super::{Blob, take_diagnostics};
-    use crate::fake::{self, Event, FakeBlob, Log, Reported};
+    use super::{Blob, Metadata, take_diagnostics};
+    use crate::fake::{self, Event, FakeBlob, FakeMetadata, Log, Reported};
     use crate::owned::Owned;
     use crate::{ErrorKind, Operation};
 
@@ -926,6 +986,40 @@ mod tests {
         let error = blob(&log, &[0xFF, 0xFE]).to_str().expect_err("not UTF-8");
         assert_eq!(error.kind(), ErrorKind::InvalidUtf8);
         assert_eq!(error.operation(), Operation::ReadBlob);
+    }
+
+    fn metadata(log: &Log, raw: NonNull<IMetadata>) -> Metadata {
+        let global = fake::global_session(log);
+        let session = fake::session(&global, 1);
+        // SAFETY: the new fake metadata carries one reference, which
+        // `from_raw` takes, and it belongs to no other session.
+        unsafe { Metadata::from_raw(raw, session) }
+    }
+
+    #[test]
+    fn the_use_of_the_bindless_heap_is_read_through_the_interface_that_cast_as_returns() {
+        for uses in [false, true] {
+            let log = Log::new();
+            let metadata = metadata(&log, FakeMetadata::create_bindless(&log, uses));
+            assert_eq!(metadata.uses_bindless_resource_heap(), Some(uses));
+            assert_eq!(
+                fake::calls(&log),
+                [
+                    Event::call("metadata", "castAs"),
+                    Event::call("bindless", "usesBindlessResourceHeap"),
+                ]
+            );
+            drop(metadata);
+            assert!(log.events().contains(&Event::freed("metadata")));
+        }
+    }
+
+    #[test]
+    fn metadata_without_the_interface_reports_no_use_of_the_bindless_heap() {
+        let log = Log::new();
+        let metadata = metadata(&log, FakeMetadata::create(&log));
+        assert_eq!(metadata.uses_bindless_resource_heap(), None);
+        assert_eq!(fake::calls(&log), [Event::call("metadata", "castAs")]);
     }
 
     #[test]

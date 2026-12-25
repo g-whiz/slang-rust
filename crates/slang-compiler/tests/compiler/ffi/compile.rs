@@ -971,6 +971,51 @@ fn the_metadata_of_a_program_without_cooperative_types_has_empty_lists() {
 }
 
 #[test]
+fn the_metadata_says_whether_the_code_uses_the_bindless_resource_heap() {
+    const WITH_HANDLE: &str = r#"
+uniform DescriptorHandle<StructuredBuffer<float>> values;
+RWStructuredBuffer<float> output;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main() { output[0] = values[0]; }
+"#;
+    const UNUSED_HANDLE: &str = r#"
+uniform DescriptorHandle<StructuredBuffer<float>> values;
+RWStructuredBuffer<float> output;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main() { output[0] = 1.0; }
+"#;
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = Session::builder(&global)
+        .target(Target::new(CompileTarget::Spirv).profile("spirv_1_6"))
+        .build()
+        .expect("Slang creates the session");
+    let target = session.target_index(0).expect("a target");
+    for (name, source, uses) in [
+        ("with_handle", WITH_HANDLE, true),
+        ("unused_handle", UNUSED_HANDLE, false),
+        ("without_handle", KERNEL, false),
+    ] {
+        let program = link_main(&session, name, source);
+        for metadata in [
+            program
+                .target_metadata(target)
+                .expect("Slang generates the code")
+                .into_value(),
+            program
+                .entry_point_metadata(0, target)
+                .expect("Slang generates the code")
+                .into_value(),
+        ] {
+            assert_eq!(metadata.uses_bindless_resource_heap(), Some(uses), "{name}");
+        }
+    }
+}
+
+#[test]
 fn each_wrapper_returns_the_session_that_created_it() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
