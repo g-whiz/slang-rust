@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang.
+This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang. M22 adds fences, which let a program follow its submissions and wait for one of them, dispatches and draws whose arguments the device writes, timestamps, read-back without a wait, and debug groups.
 
 ## 1. Introduction
 
@@ -28,13 +28,13 @@ The primary readers are the coding agents that implement the crate and the `rhi`
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, and of the cooperative vectors and device addresses of M17, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, of the cooperative vectors and device addresses of M17, and of the commands and synchronization of M22, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
 This document does not cover, in M9:
 
-- Rendering, textures, samplers, fences, mapped buffers, copy commands, and every other part of the API of slang-rhi that the compute path does not need, which M10 adds as `slango` needs them (Section 11).
+- Rendering, textures, samplers, fences, mapped buffers, copy commands, and every other part of the API of slang-rhi that the compute path does not need. M10 and later milestones add some of them (Section 11).
 - Backends other than Vulkan on Linux and D3D12 on Windows, which follow the platforms of Section 7 of `docs/design/slang-rhi-sys.md`, apart from the CUDA and CPU device types that M15 adds behind features (Section 11.6).
 - A version of the API whose types are `Send` or `Sync`, which slang-rhi's missing threading rules forbid (Section 7).
 - The raw bindings and the native build, which `docs/design/slang-rhi-sys.md` specifies.
@@ -64,18 +64,23 @@ This document calls those files the writing guide, the coding standard, the arch
 - compute pipeline: A GPU object that holds a compiled compute shader.
 - cooperative vector: A vector of a shader whose product with a matrix in a buffer the device computes with dedicated hardware. Its matrix is in one of four layouts, two of which, `InferencingOptimal` and `TrainingOptimal`, only the device knows.
 - debug callback: The object through which slang-rhi reports messages of its debug device, the validation layer, the driver, and Slang (Section 3.3 of the sys design).
+- debug group: A named range of the commands of a command encoder, which a tool that captures or validates a frame shows under its name.
 - debug device: The layer of slang-rhi that wraps a device when `DeviceDesc::enableValidation` is set and checks each call into slang-rhi against slang-rhi's own rules (`src/rhi.cpp:341-356`). It is not a validation layer of the graphics API.
+- fence: An object of a device that holds a 64-bit value. A submission signals a fence, which raises its value once the work of the submission has finished, and the host or a later submission waits until the fence reaches a value. On Vulkan, a fence of slang-rhi is a timeline semaphore and not a `VkFence`.
+- indirect command: A dispatch or a draw whose counts the device reads from a buffer, the argument buffer, when it runs the command.
 - per-thread guard: The crate-private mark of this crate that records, for each thread, whether a call of the crate into slang-rhi is in progress on it (Section 8.2).
 - queue: The object of a device that executes command buffers.
+- read-back: A copy of a range of a buffer into memory that the host can map, which a program reads once the submission of the copy has finished.
 - root shader object: The shader object that holds the global parameters of the program of a bound pipeline.
 - shader object: The slang-rhi object that holds the values and resources of the parameters of a program or of one of its entry points.
 - shader offset: The position of a parameter in a shader object, made of a byte offset of uniform data, a binding range index, and an index in the array of that range.
 - shader program: The slang-rhi object that holds a linked Slang program for a device.
+- timestamp: A count of the clock of the device, which a command writes into a slot of a pool when the device reaches it.
 - valid use: The conditions that the specification of the graphics API places on each call, such as the valid usage rules of Vulkan. A call that breaks one has undefined behaviour by that specification.
 
 ## 3. Facts
 
-This section is non-normative. Section 3 of the sys design states the facts about slang-rhi on which this design relies, and this section adds the facts of the compute path, of rendering, and of ray tracing.
+This section is non-normative. Section 3 of the sys design states the facts about slang-rhi on which this design relies, and this section adds the facts of the compute path, of rendering, of ray tracing, and of the commands and synchronization of M22.
 
 Paths are in the slang-rhi tree of the sys design. Unless a citation says otherwise, its line numbers are those of the slang-rhi in the tree of the Slang commit `c7954ebd1f1984ad2bfde15f76248db41dc34aa3`, and the same code can sit on other lines of the recorded slang-rhi.
 
@@ -219,6 +224,32 @@ lavapipe reports a `maxRayDispatchInvocationCount` of 2^26, below the minimum of
 
 Because of RKB-14, a program uses a scratch buffer for a second build only once the device has finished the first, and every test of this crate gives each build of one command encoder its own scratch buffer.
 
+The fences of Section 11.12.1 rely on these facts. They were read in the source of the recorded slang-rhi, whose line numbers they give, and in the Vulkan specification where they name it. Nothing was run:
+
+- `FenceDesc` holds `initialValue`, `isShared`, and `label` (`include/slang-rhi.h:1818-1828`), and `IFence` offers `getCurrentValue`, `setCurrentValue`, and the native and shared handles (`:1830-1843`). `IDevice::createFence` creates a fence (`:4120`), and `IDevice::waitForFences` waits on the host with a timeout in nanoseconds (`:4131`), where `kTimeoutInfinite`, the largest `uint64_t`, sets no limit (`:60`).
+- `SubmitDesc` holds one pair of parallel arrays of fences and values to wait for and one to signal (`:3104-3119`).
+- On Vulkan, a fence is a timeline semaphore, and its creation returns `SLANG_E_NOT_AVAILABLE` on a device without the feature `timelineSemaphore` (`src/vulkan/vk-fence.cpp:22-38`).
+- `ICommandQueue::submit` keeps no reference to the fences of its descriptor on Vulkan and D3D12 (`src/vulkan/vk-command.cpp:2112-2215`, `src/d3d12/d3d12-command.cpp:2157-2211`). On Vulkan, the destructor of a fence calls `vkDestroySemaphore` at once and defers nothing (`src/vulkan/vk-fence.cpp:12-20`), while the Vulkan specification requires that every submitted batch that refers to a semaphore has completed before the semaphore is destroyed (`VUID-vkDestroySemaphore-semaphore-05149`).
+- By the Vulkan specification, the value that a submission signals must be greater than the current value of the semaphore and than every pending signal of it. No value that a submission waits for or signals may differ by more than `maxTimelineSemaphoreValueDifference`, which is at least 2^31 - 1, from the current value of the semaphore or from the value of any outstanding wait or signal of it (`VUID-VkSubmitInfo-pWaitSemaphores-03243`, `VUID-VkSubmitInfo-pSignalSemaphores-03244`). slang-rhi checks none of this and does not report the limit.
+- A wait on the host that times out returns `SLANG_E_TIME_OUT` (`src/vulkan/vk-device.cpp:2920-2921`, `src/d3d12/d3d12-device.cpp:2213-2214`). D3D12 truncates the timeout to whole milliseconds (`src/d3d12/d3d12-device.cpp:2211`), and its wait has the defect RKB-132 in Section 3.1.
+- On CUDA, `submit` sets the values to signal before the GPU has finished (`src/cuda/cuda-command.cpp:1316-1320`), and it fails when a fence has not reached a value to wait for (`:1260-1269`). The CPU backend has the same two loops, but it runs each submission inside `submit`, so the work has finished when it sets a value (`src/cpu/cpu-command.cpp:360-390`).
+- On the CPU, a wait on the host for several fences stops its search at the first entry that it has already found signalled, so it never looks at the entries after it (`src/cpu/cpu-fence.cpp:71-81`). The CUDA backend does the same.
+- On Vulkan, `submit` waits for the fences of its descriptor at the stage `VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT` (`src/vulkan/vk-command.cpp:2132`, `:2148`), which is RKB-130 in Section 3.1.
+
+Sections 11.12.2 to 11.12.6 rely on these facts, which were read in the same way. Nothing was run:
+
+- `drawIndirect`, `drawIndexedIndirect`, and `dispatchComputeIndirect` take a `BufferOffsetPair` by value (`include/slang-rhi.h:2741`, `:2746`, `:2763`), so the crate calls them through the wrapper functions of RSYS-45 of the sys design. slang-rhi has no indirect dispatch of rays.
+- The arguments are structures of 3, 4, and 5 fields of 32 bits (`include/slang-rhi-device.h:19-41`). All fields are `uint32_t`, apart from the signed `baseVertexLocation`.
+- On Vulkan, slang-rhi moves the argument buffer into the state `IndirectArgument` itself, for a dispatch in `cmdDispatchComputeIndirect` (`src/vulkan/vk-command.cpp:1082-1092`) and for a draw in the scan before the render pass (`:165-212`). Each indirect draw requires the state again inside the pass (`:946-1022`). When the argument buffer has another role in the same pass, that can record a barrier inside rendering, which Vulkan forbids.
+- On Vulkan, a draw count above 1 needs the feature `multiDrawIndirect`, and a first instance other than 0 needs `drawIndirectFirstInstance`. slang-rhi reports neither.
+- On CUDA, `submit` reads the arguments of an indirect dispatch on the host while it executes the command buffer (`src/cuda/cuda-command.cpp:696-722`), and an error of CUDA there aborts the process. The indirect draws on CUDA and all three calls on the CPU only print a warning (`src/cpu/cpu-command.cpp:182`).
+- The command list keeps a reference to each argument buffer, both buffers of a copy, and each query pool (`src/command-list.cpp:27-28`, `:130-140`, `:170-172`, `:422-427`) until the submission has finished.
+- `IQueryPool::getResultState` compares the submission that wrote a query with the semaphore or counter with which slang-rhi tracks its own submissions, on Vulkan (`src/vulkan/vk-query.cpp:55-104`), D3D12 (`src/d3d12/d3d12-query.cpp:77-108`), and CUDA (`src/cuda/cuda-query.cpp:53-93`). The state `Resolved` therefore means that the whole submission has finished, and no fence of a program takes part. A query that no submission has written is in the state `Reset`.
+- `IQueryPool::getResult` waits while a query is `Pending` and fails for one that is `Reset` (`src/vulkan/vk-query.cpp:106-160`).
+- On Vulkan, `writeTimestamp` resets its slot and writes it at the stage `VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT` (`src/vulkan/vk-command.cpp:1682-1690`). `DeviceInfo::timestampFrequency` is 1e9 divided by `timestampPeriod`, cut off to a whole number (`src/vulkan/vk-device.cpp:1816`). slang-rhi neither checks `timestampValidBits` nor masks a result with it.
+- On Vulkan, `ReadBack` memory is visible to the host, coherent, and cached where the device offers that (`src/vulkan/vk-buffer.cpp:469-483`). slang-rhi records no barrier to the host stage after a copy into it, which is RKB-134 in Section 3.1.
+- On Vulkan, debug groups and markers have an effect only when the extension `VK_EXT_debug_utils` is on, which slang-rhi turns on with validation (`src/vulkan/vk-command.cpp:1630-1680`). D3D12 passes a group on through a function that it loads for this purpose, when it finds it (`src/d3d12/d3d12-command.cpp:1683-1702`). CUDA and the CPU ignore both. slang-rhi copies the names.
+
 ### 3.1. Known Upstream Bugs
 
 This is the one list of the known defects of the recorded slang-rhi. It has the columns of Section 3.12 of the `slang-compiler` design and follows the rules stated there, and every path in the column "Source" is in the slang-rhi tree.
@@ -232,7 +263,7 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-1 | The range check of `readBuffer` adds `offset` and `size` with no guard against overflow, so a sum that wraps lets a range past the end of the buffer pass. By a reading, the smallest input is a buffer of any size read with `offset` set to `SIZE_MAX` and `size` set to 1, whose sum wraps to 0 | `IDevice::readBuffer` | Not observed, because the defect was read in the source and not reproduced. By the reading, the check passes and the backend reads from `offset` bytes past the start of the buffer, as the CPU backend does with `memcpy` | `if (offset + size > bufferImpl->m_desc.size)` in the Vulkan backend (`src/vulkan/vk-device.cpp:2096`), where `Offset` and `Size` are `size_t` (`include/slang-rhi.h:57-58`) and `m_desc` is a `BufferDesc` (`src/rhi-shared.h:131`) whose `size` is `uint64_t` (`include/slang-rhi.h:759`). The CPU, WebGPU, CUDA, Metal, D3D12, and D3D11 backends have the same check (`src/cpu/cpu-buffer.cpp:60`, `src/wgpu/wgpu-device.cpp:474`, `src/cuda/cuda-device.cpp:578`, `src/metal/metal-device.cpp:395`, `src/d3d12/d3d12-device.cpp:1912`, `src/d3d11/d3d11-device.cpp:572`), and so does the debug layer (`src/debug-layer/debug-device.cpp:1291`, `:1321`) | Not reported |
 | RKB-2 | A compute or render pipeline of a program with a constant buffer and a global uniform fails on D3D12. The smallest input is a module with `struct Params { float4 value; };`, `ConstantBuffer<Params> constants;`, `uniform float scale;`, and `RWStructuredBuffer<float> values;`, and a compute entry point with `[numthreads(1, 1, 1)]` whose body is `values[0] = constants.value.x + scale;`. The same kernel with `ParameterBlock<Params>` in place of `ConstantBuffer<Params>`, and the kernel without the global uniform, both work on D3D12, and all three work on Vulkan. A render pipeline fails the same way, such as one whose vertex stage reads `uniform float4x4 transform;` and whose fragment stage reads `ConstantBuffer<Frame> frame;` | `IDevice::createComputePipeline`, through `Device::create_compute_pipeline`, and `IDevice::createRenderPipeline`, through `Device::create_render_pipeline`, on a D3D12 device on WARP on x86_64 Windows, with the vendored Slang built with DXIL support and `dxcompiler.dll` 10.0.26100.0 | `SLANG_FAIL` (-2147467259), with no diagnostics and no message of the debug callback, while the debug device of slang-rhi was off. Observed for a compute pipeline in CI run 44282421547, and for two render pipelines of the `gpu` tests of `slango` in CI run 44470355051, where `slango` reported the kind `Compile`. The failing `HRESULT` and the message of the D3D12 debug layer are not captured. Whether the root signature of slang-rhi or the DXIL layout of Slang is at fault is not established. Both kinds of pipeline use the root signature that slang-rhi builds once from the layout of the program. slang-rhi chooses the DXIL target and its options, because the crate accepts only a program of the device's own session (RHI-7) | `DeviceImpl::createComputePipeline2` turns any failing `HRESULT` of `CreateComputePipelineState` into `SLANG_FAIL` with no report (`src/d3d12/d3d12-pipeline.cpp:543-544`), and the render path does the same (`:443-444`). Both use the root signature of the program (`src/d3d12/d3d12-pipeline.cpp:245`, `:505-507`, `src/d3d12/d3d12-shader-object-layout.cpp:1001`) | Not reported |
 | RKB-3 | An exhausted GPU descriptor heap on D3D12 leaves an empty chunk in the arena of a command buffer, which aborts the process when the arena is reset. By a reading, the smallest input is about 7,800 finished command buffers that each recorded one dispatch and that the program keeps, or a very large number of dispatches in one pass. The heap holds 1,000,000 descriptors (`src/d3d12/d3d12-device.cpp:697-700`), and the arena of each command buffer takes chunks of 128 (`src/d3d12/d3d12-command.cpp:2398`) | Every call that binds a shader object on D3D12, such as `IComputePassEncoder::dispatchCompute` | Not observed, because the defect was read in the source and not reproduced, which needs Windows. By the reading, `GPUDescriptorHeap::allocate` returns an empty range when the heap is full, and `GPUDescriptorArena::allocate` keeps it as a chunk without a check. The shader object finds the range invalid and the bind fails with `SLANG_E_OUT_OF_MEMORY`, so no descriptor is written through it. The reset of the arena then fails the assertion of `GPUDescriptorHeap::free` for the empty chunk, which aborts the process | `src/d3d12/d3d12-descriptor-heap.cpp:193-209` for the allocation, `:250-267` for the arena, and `:211-220` for the assertion, and `src/d3d12/d3d12-shader-object.cpp:189-193` for the check | Not reported |
-| RKB-4 | `readBuffer` on D3D12 ignores `offset` for a buffer in `ReadBack` memory. By a reading, the smallest input is a `ReadBack` buffer of 8 bytes read with `offset` 4 and `size` 4, which returns its first 4 bytes | `IDevice::readBuffer` on D3D12 | Not observed, because the defect was read in the source and not reproduced. `slang-rhi` cannot reach it, because the crate creates no buffer in `ReadBack` memory (Section 6.6) | For a `ReadBack` buffer, the backend maps the buffer itself and copies from its start, with the range `{0, size}` (`src/d3d12/d3d12-device.cpp:1949-1962`), while the copy for other memory types starts at `offset` (`:1943`) | Not reported |
+| RKB-4 | `readBuffer` on D3D12 ignores `offset` for a buffer in `ReadBack` memory. By a reading, the smallest input is a `ReadBack` buffer of 8 bytes read with `offset` 4 and `size` 4, which returns its first 4 bytes | `IDevice::readBuffer` on D3D12 | Not observed, because the defect was read in the source and not reproduced. `slang-rhi` cannot reach it, because the only buffers of the crate in `ReadBack` memory are private to a `Readback`, which maps them and never calls `readBuffer` (RHI-97) | For a `ReadBack` buffer, the backend maps the buffer itself and copies from its start, with the range `{0, size}` (`src/d3d12/d3d12-device.cpp:1949-1962`), while the copy for other memory types starts at `offset` (`:1943`) | Not reported |
 | RKB-5 | On Vulkan, an array of `ConstantBuffer` parameters is bound as if it had one element. The smallest input is a module with `struct P { float v; };`, `ConstantBuffer<P> cbs[3];`, and `RWStructuredBuffer<float> o;`, and a compute entry point that writes `o[i] = cbs[i].v` for each `i` below 3, with `v` of element `i` set to `(i + 1) * 10` through the object that `ShaderObject::object` returns at array index `i` | The binding of the root shader object at `IComputePassEncoder::dispatchCompute`, through `ComputePassEncoder::dispatch`, on Vulkan | `o` held `[30.0, 0.0, 0.0]` on the NVIDIA RTX 4070 and `[30.0, 30.0, 0.0]` on lavapipe. The Khronos validation layer reported `VUID-VkComputePipelineCreateInfo-layout-07991`, with an array size of 3 in the SPIR-V against a `descriptorCount` of 1. Reproduced by a probe on 2026-11-18. Not observed on D3D12, where it did not run | The Vulkan backend steps the offset for each element of the range, while the descriptor set layout holds one descriptor for it (`src/vulkan/vk-shader-object.cpp:635-658`, `src/vulkan/vk-shader-object-layout.cpp:298`) | Not reported |
 | RKB-7 | On D3D12, `getFormatSupport` reports the support of the shader resource view format of a format, so `D32Float` reports no `DepthStencil`, although D3D12 requires depth-stencil support of `DXGI_FORMAT_D32_FLOAT`. By a reading, the smallest input is `getFormatSupport` with `Format::D32Float` on a D3D12 device | `IDevice::getFormatSupport` on D3D12 | Not observed, because the defect was read in the source and not reproduced. By the reading, the bit `DepthStencil` is missing. The crate asks for the support of a format on Vulkan only, where the format is not guaranteed, so it does not reach the defect (RHI-23) | The loop at `src/d3d12/d3d12-device.cpp:1138-1191` queries `formatMapping.srvFormat`, which is `DXGI_FORMAT_R32_FLOAT` for `D32Float` (`src/d3d/d3d-utils.cpp:89`) | Not reported |
 | RKB-8 | On Vulkan, `getFormatSupport` takes the bits `CopySource` and `CopyDestination` from the features of linear tiling, while slang-rhi creates textures with optimal tiling, so both bits can be wrong for a texture. By a reading, the smallest input is `getFormatSupport` for a format whose features of linear and optimal tiling differ on the device | `IDevice::getFormatSupport` on Vulkan | Not observed, because the defect was read in the source and not reproduced. The crate does not read these bits | `src/vulkan/vk-device.cpp:1950-1953` | Not reported |
@@ -252,6 +283,11 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-24 | On Vulkan, slang-rhi records no barrier after an update in place, so a later read of the structure is not ordered with the write of the update. The smallest input is a structure built with `ALLOW_UPDATE`, an update of it in place, and a copy from it in a later submission | `ICommandEncoder::buildAccelerationStructure` with the same structure as source and destination, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-READ-AFTER-WRITE` for the copy on the NVIDIA RTX 4070 Laptop GPU on 2026-12-24, and nothing for a copy after a full rebuild. Loops of updates and ray queries gave the right pixels, and the layer reported nothing for a ray query. The crate does not guard against it, and its documentation recommends `CommandEncoder::global_barrier` after the update (Section 10.4) | `cmdBuildAccelerationStructure` requires the state `AccelerationStructureWrite` for the destination and then `AccelerationStructureRead` for the source (`src/vulkan/vk-command.cpp:1260-1264`), and commits both barriers before the build (`:1390`). For one buffer, the tracked state is then `AccelerationStructureRead`, which is also its default state (`src/vulkan/vk-device.cpp:2253`), so neither the end of the command buffer nor a later read adds a barrier (`src/state-tracking.h:53`, `:228-236`) | Not reported |
 | RKB-25 | On Vulkan, slang-rhi records no barrier between two builds of one command encoder into the same destination, so their writes are not ordered. The smallest input is two builds of one triangle into one bottom-level structure in one encoder, each with a scratch buffer of its own | `ICommandEncoder::buildAccelerationStructure`, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` on the destination on 2026-12-24. The crate does not guard against it, and its documentation tells a program to record the two builds into two command buffers | Each build requires the state `AccelerationStructureWrite` for its destination (`src/vulkan/vk-command.cpp:1260`), and `StateTracking::setBufferState` adds a barrier only when the state changes or is `UnorderedAccess` (`src/state-tracking.h:53`) | Not reported |
 | RKB-26 | The bind of a pipeline aborts the process when the program has an array of resources without a length or with a link-time length. The smallest known inputs are a compute kernel with `StructuredBuffer<float> table[];`, and one with `extern static const int N = 2;` and `StructuredBuffer<float> table[N];`, each also with two `uniform float` parameters and one `RWStructuredBuffer<float>` | `IComputePassEncoder::bindPipeline`, through `ComputePass::bind_pipeline`, on a device of the type `Vulkan` or `Cpu` | Without a length, "Assertion failed: index < m_size" (`src/core/short_vector.h:187`), and with the link-time length, "Assertion failed: new_data != nullptr" (`src/core/short_vector.h:582`). Both observed on Vulkan on the NVIDIA adapter. On the CPU, the abort was observed for the array without a length and for a length that another module exports. Not run on CUDA or D3D12. The crate does not guard against it, and its documentation states the limit | Read in the source: Slang reports the binding count of the range as unbounded or unknown, which is -1 or -2, and the shader object layouts add it to their slot count without a check (`src/vulkan/vk-shader-object-layout.cpp:347`, `:362`, `src/cpu/cpu-shader-object-layout.cpp:26`, `:66`, `:70`) | Not reported |
+| RKB-130 | On Vulkan, a submission waits for its fences at the stage `VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT`. By the Vulkan specification, such a wait blocks no stage that does work, so the commands of the submission are not ordered after the wait. By the deduction, the smallest input is a submission that signals a fence and a second one that waits for that value and reads what the first wrote | `ICommandQueue::submit` with `waitFences`, through `CommandQueue::submit_with` with `SubmitDesc::with_wait`, on Vulkan | Deduced from the source and the Vulkan specification, and never observed. By the deduction, the commands of the second submission can run before the fence reaches the value. The crate does not guard against it | The default of the parameter `stage` of `addWaitSemaphore` (`src/vulkan/vk-command.cpp:2132`), which the loop over the fences uses (`:2148`) | Not reported |
+| RKB-131 | On CUDA, a submission sets the values that it signals before the GPU has finished its work, so a fence reports work as complete too early. By a reading, the smallest input is one submission of a dispatch that signals a fence, followed by a read of the value of the fence | `ICommandQueue::submit` with `signalFences`, on a device of the type `Cuda` | Not observed, because the defect was read in the source and not reproduced. By the reading, the fence holds the value when `submit` returns, whether the dispatch has finished or not. The crate cannot reach it, because `Device::create_fence` fails on CUDA (RHI-90) | `submit` calls `setCurrentValue` for each fence right after it has started the command buffers (`src/cuda/cuda-command.cpp:1316-1320`) | Not reported |
+| RKB-132 | On D3D12, a wait on the host for a fence can report success before the fence has reached the value, and a long finite timeout can end early. Each fence reuses one auto-reset event, which `waitForFences` never resets. By a reading, the smallest input for the first is a wait for the value 1 that times out, the signal of 1, and then a wait for the value 2, which nothing has reached. For the second, it is a wait with a finite timeout above about 49.7 days | `IDevice::waitForFences`, through `Fence::wait`, on D3D12 | Not observed, because the defect was read in the source and not reproduced. By the reading, the signal of 1 sets the event, so the wait for 2 returns `SLANG_OK` at once. The timeout wraps in the cast to 32-bit milliseconds. The crate does not guard against it, and the documentation of `Fence::wait` names `Fence::current_value` as the authority (RHI-94) | The event at `src/d3d12/d3d12-fence.cpp:44-50`, and the wait at `src/d3d12/d3d12-device.cpp:2200-2215`, with the cast at `:2211` | Not reported |
+| RKB-133 | On Vulkan, an indirect draw without indices that has a count buffer reads the count from the wrong place, because slang-rhi passes the offset of the arguments as the offset of the count. By a reading, the smallest input is one such draw whose count buffer has another offset than its argument buffer | `IRenderPassEncoder::drawIndirect` with a count buffer, on Vulkan | Not observed, because the defect was read in the source and not reproduced. The crate cannot reach it, because it passes no count buffer (RHI-95) | `cmdDrawIndirect` passes `cmd.argBuffer.offset` as the offset of the count (`src/vulkan/vk-command.cpp:968`). `cmdDrawIndexedIndirect` passes the right one (`:1007`) | Not reported |
+| RKB-134 | On Vulkan, slang-rhi records no barrier that makes a copy into a buffer in `ReadBack` memory visible to the host, which Vulkan requires before the host reads it, also from coherent memory. By the deduction, the smallest input is a copy into such a buffer whose submission has finished, followed by a map and a read of the buffer | `ICommandEncoder::copyBuffer` and `IDevice::mapBuffer`, through `CommandEncoder::read_back` and `Readback::read`, on Vulkan | Deduced from the source and the Vulkan specification, and never observed. By the deduction, the host can read stale bytes. The crate does not guard against it | A buffer outside `DeviceLocal` memory never changes its state (`src/state-tracking.h:44-58`), so no barrier follows the copy (`src/vulkan/vk-command.cpp:239-254`) | Not reported |
 
 #### 3.1.1. Defects of the Platform
 
@@ -452,6 +488,7 @@ The public items are at the crate root (API-10):
 - From the same phase, `VertexFormat`, `InputSlotClass`, `VertexStreamDesc`, `Blend`, `CullMode`, `RenderPipelineDesc`, `RenderPipeline`, and the constant `MAX_VERTEX_STREAMS`, and `ColourLoadOp`, `DepthLoadOp`, `RenderPassDesc`, and `RenderPassEncoder`.
 - The types of acceleration structures and ray tracing pipelines of Section 11.5.
 - From Section 11.8, `CooperativeVectorComponentType`, `CooperativeVectorMatrixLayout`, `CooperativeVectorProperties`, `CooperativeVectorMatrixDesc`, and `CooperativeVectorConversionDesc`.
+- From Section 11.12, `FenceDesc`, `Fence`, `SubmitDesc`, `DispatchArguments`, `DrawArguments`, `DrawIndexedArguments`, `IndirectPromise`, `TimestampPool`, and `Readback`.
 - `Error`, `ErrorKind`, `Operation`, and the alias `Result`.
 - The crate `slang_compiler`, re-exported whole.
 
@@ -464,6 +501,9 @@ A type or method that has a counterpart in `slang-rhi.h` takes the name of that 
 - `VertexStreamDesc` merges the C++ `InputElementDesc` and `VertexStreamDesc`, because a stream of the crate holds one attribute.
 - `AccelerationStructureBuildInputs` is plural, because it is the whole list of inputs of one kind.
 - `compute_pass`, `render_pass`, and `ray_tracing_pass` have no `begin` in their names, because each call also ends its pass.
+- `DispatchArguments`, `DrawArguments`, and `DrawIndexedArguments` leave out the `Indirect` of the C++ names, and `TimestampPool` is a C++ `IQueryPool` of timestamps only.
+- `Readback` has no counterpart. It holds a buffer and a query pool (RHI-97).
+- `IndirectPromise` has no counterpart. It holds no data (RHI-95).
 
 Each enumeration that mirrors an enumeration of slang-rhi follows SLC-14 of the `slang-compiler` design: it is `#[non_exhaustive]`, names its variants after the enumerators in Rust case, and is converted by an explicit `match` in a crate-private function, fallibly with the kind `Unrecognized` from slang-rhi. A list that slang-rhi reports leaves out an entry with such an unknown value, so that one new value does not fail the whole list (Section 6.3, RHI-51).
 
@@ -583,11 +623,11 @@ slang-rhi aborts the process on a compute pipeline of a program without an entry
 
 `BufferDesc::new(size: u64, usage: BufferUsage) -> BufferDesc` creates a descriptor with the element size 0 and the memory type `MemoryType::DeviceLocal`, and `with_element_size(u32)` and `with_memory_type(MemoryType)` return changed copies. `Buffer` offers `size(&self) -> u64`, `memory_type(&self) -> MemoryType`, and `usage(&self) -> BufferUsage`, the usage that the checks of Section 6.7 read, as `Texture` offers its usage (API-3).
 
-`BufferUsage` is a set of flags of `bitflags` with seven flags. Six of them, `VERTEX_BUFFER`, `INDEX_BUFFER`, `SHADER_RESOURCE`, `UNORDERED_ACCESS`, `COPY_SOURCE`, and `COPY_DESTINATION`, each map to a buffer usage bit of core Vulkan 1.0, which is valid on every device. The seventh, `ACCELERATION_STRUCTURE_BUILD_INPUT` of Section 11.5, maps to a usage bit of an extension, so `create_buffer` refuses it with the kind `Unsupported` on a device without the feature `AccelerationStructure` (RHI-31).
+`BufferUsage` is a set of flags of `bitflags` with eight flags. Seven of them, `VERTEX_BUFFER`, `INDEX_BUFFER`, `INDIRECT_ARGUMENT`, `SHADER_RESOURCE`, `UNORDERED_ACCESS`, `COPY_SOURCE`, and `COPY_DESTINATION`, each map to a buffer usage bit of core Vulkan 1.0, which is valid on every device. The eighth, `ACCELERATION_STRUCTURE_BUILD_INPUT` of Section 11.5, maps to a usage bit of an extension, so `create_buffer` refuses it with the kind `Unsupported` on a device without the feature `AccelerationStructure` (RHI-31).
 
-The flags `ACCELERATION_STRUCTURE`, `SHADER_TABLE`, and `SHARED` of `rhi::BufferUsage` are left out, because each needs an extension or external memory that a plain compute device need not enable (Section 3), and no call of the crate needs them. `ConstantBuffer` and `IndirectArgument` are left out as well, because the crate binds no buffer as a constant buffer and has no indirect dispatch or draw.
+The flags `ACCELERATION_STRUCTURE`, `SHADER_TABLE`, and `SHARED` of `rhi::BufferUsage` are left out, because each needs an extension or external memory that a plain compute device need not enable (Section 3), and no call of the crate needs them. `ConstantBuffer` is left out as well, because the crate binds no buffer as a constant buffer.
 
-`MemoryType` has `DeviceLocal` and `Upload` and leaves out `ReadBack` of slang-rhi, because no call of the crate can fill such a buffer. A shader cannot write it, the crate has no command that copies into it and does not map it, and on D3D12 slang-rhi creates it without `CopySource` and aborts the process on initial data for it (Section 3). `read_buffer` reads a buffer in `DeviceLocal` memory directly, so a program needs no staging buffer.
+`MemoryType` has `DeviceLocal` and `Upload` and leaves out `ReadBack` of slang-rhi, because the crate uses that memory only for the private buffer of a `Readback` (RHI-97). A shader cannot write such a buffer, and on D3D12 slang-rhi creates it without `CopySource` and aborts the process on initial data for it (Section 3). `read_buffer` reads a buffer in `DeviceLocal` memory directly, so a program needs no staging buffer.
 
 RHI-8. `Device::create_buffer(&self, desc: &BufferDesc, initial: Option<&[u8]>) -> Result<Buffer>` MUST fail with the kind `InvalidArgument` when the size of the descriptor is 0, when its usage is empty or holds a bit outside `BufferUsage::all()`, when its memory type is `Upload` and its usage holds `UNORDERED_ACCESS`, or when `initial` is given and its length differs from the size of the descriptor. `Device::read_buffer(&self, buffer: &Buffer, offset: u64, out: &mut [u8]) -> Result<()>` MUST fail with `InvalidArgument` when the buffer belongs to another device, when its usage lacks `COPY_SOURCE`, or when `offset` plus the length of `out` exceeds the size of the buffer, with checked arithmetic, before it calls `readBuffer`.
 
@@ -736,7 +776,7 @@ RHI-12. Every failure of the crate MUST be its one type `Error`, which is `Send`
 
 ## 7. Threading
 
-RHI-13. No type of the crate that holds a pointer of slang-rhi or a wrapper of `slang-compiler`, which are `DeviceDesc`, `Device`, `ShaderProgram`, `ComputePipeline`, `Buffer`, `CommandQueue`, `CommandEncoder`, `ComputePassEncoder`, `ShaderObject`, and `CommandBuffer`, and from M10 `CompileSession`, `Texture`, `Sampler`, `RenderPipeline`, `RenderPassEncoder`, and `RenderPassDesc`, MUST be `Send` or `Sync`. `Adapter`, `DeviceInfo`, `BufferDesc`, `ShaderOffset`, the enumerations, `BufferUsage`, and `Error`, and from M10 the other value types of Section 11, MUST be `Send` and `Sync`. Each auto trait that a type implements gets a compile-time assertion test (CONC-1).
+RHI-13. No type of the crate that holds a pointer of slang-rhi or a wrapper of `slang-compiler`, which are `DeviceDesc`, `Device`, `ShaderProgram`, `ComputePipeline`, `Buffer`, `CommandQueue`, `CommandEncoder`, `ComputePassEncoder`, `ShaderObject`, and `CommandBuffer`, and from M10 `CompileSession`, `Texture`, `Sampler`, `RenderPipeline`, `RenderPassEncoder`, and `RenderPassDesc`, and from M22 `Fence`, `SubmitDesc`, `TimestampPool`, and `Readback`, MUST be `Send` or `Sync`. `Adapter`, `DeviceInfo`, `BufferDesc`, `ShaderOffset`, the enumerations, `BufferUsage`, and `Error`, and from M10 the other value types of Section 11, MUST be `Send` and `Sync`. Each auto trait that a type implements gets a compile-time assertion test (CONC-1).
 
 `RenderPassDesc<'t>` is a value type that borrows its target textures, so it is neither `Send` nor `Sync`. The crate has no public `TextureView` type, because each `Texture` holds its default view, which is the only view that the crate uses. `Texture`, `Sampler`, `RenderPipeline`, and `RenderPassEncoder` each have two `compile_fail` doctests for the missing traits. Further `compile_fail` doctests show that neither the encoder of a pass nor a root object can leave its closure.
 
@@ -813,6 +853,8 @@ The upload of M16 adds the checks of RHI-49: the device, usage, and memory type 
 
 The cooperative vectors of M17 add the checks of RHI-52 and RHI-53, and device addresses those of RHI-54 and the refusal of addresses in `set_data` (RHI-11). The setters of resources and `object` take the place of a resource from the layout of their own object (RHI-11). The combinations of component types of a shader, its offsets into a matrix buffer, and its accesses through an address are not checked, and the documentation of the calls states this.
 
+The fences of M22 add the checks of RHI-92 and the release of a fence only once no submission uses it (RHI-93). The other commands of M22 add the checks of the argument buffer of an indirect command (RHI-95), of the slot of a timestamp (RHI-96), and of the range of a read-back (RHI-97). The conditions of an indirect command that the crate cannot check are those that the caller of the unsafe `IndirectPromise::new` promises (RHI-95).
+
 The crate does not check these conditions:
 
 - An unset element of an array on a Vulkan device without the feature `nullDescriptor` (RHQ-7).
@@ -836,6 +878,8 @@ These are the invariants on which the unsafe code of the crate relies, each with
 | Every vertex buffer, index buffer, and pipeline of a draw lives until slang-rhi retains it in `setRenderState` | The references that `RenderPassEncoder` holds (RHI-27) |
 | No pass samples a texture that it draws into | The record of the textures of a pass (RHI-27) |
 | No command buffer is submitted after slang-rhi has recycled it | RHI-21 |
+| No fence is destroyed while a submission uses it | RHI-93 |
+| The host maps the buffer of a `Readback` only after the submission that writes it has finished | RHI-97 |
 | Every call stays within valid use of the graphics API, as far as the crate can check | RHI-20 |
 | The debug callback object lives for every call that slang-rhi makes to it | RHI-6 |
 | No object is used from two threads at once | RHI-13 and RHI-14 |
@@ -853,21 +897,21 @@ The crate has unit tests in its modules and one integration-test binary, `tests/
 
 ### 10.2. The Fake for Miri
 
-RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, that no pipeline is bound after an error or a panic of the closure of a bind, the record of RHI-58, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, RHI-49, and RHI-52 to RHI-54, the return of an empty dispatch of compute and of rays after its checks and without a native call, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the ten interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`.
+RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, that no pipeline is bound after an error or a panic of the closure of a bind, the record of RHI-58, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, RHI-49, and RHI-52 to RHI-54, the creation and the wait of RHI-90 and RHI-94, the checks and the release of a fence of RHI-92 and RHI-93, the checks of RHI-95 to RHI-97, the balance of the debug groups of RHI-98, the return of an empty dispatch of compute and of rays after its checks and without a native call, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the twelve interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IDevice`, `IFence`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`.
 
 TEST-7 of the coding standard asks for a fake of the interfaces, and the fake of `slang-compiler` is the model (SLC-25 of the `slang-compiler` design). The fake covers the interfaces whose counting and borrowing the unsafe code relies on. Its queue records the command buffers of each submission and holds a reference to each until it is freed, as slang-rhi does. Its shader object answers `getObject` from a list of objects keyed by binding range and array index, holds a reference to each, and writes null with `SLANG_OK` for a missing entry, as slang-rhi does. Its render pass records the binds, the render states, and the draws, shares its log with its root objects, and creates a new root object on each `bindPipeline`, as slang-rhi does (Section 3), so a unit test checks that a texture bound on a root object stays in the record of the pass after a rebind and that a draw then refuses it as a target. Its render pipeline exists because a bind holds an owned pipeline.
 
-The command encoder of the fake records uploads, conversions of matrices, and global barriers only and aborts the process on any other call. With it, a unit test shows that a refused upload reaches no native call, and that the offset and the bytes of an accepted one reach slang-rhi unchanged. Another shows that a conversion passes both buffers and every pair of matrices, and a third shows that a global barrier reaches the encoder.
+The command encoder of the fake records uploads, conversions of matrices, global barriers, and debug groups and markers only and aborts the process on any other call. With it, a unit test shows that a refused upload reaches no native call, and that the offset and the bytes of an accepted one reach slang-rhi unchanged. Another shows that a conversion passes both buffers and every pair of matrices, and a third shows that a global barrier reaches the encoder.
 
-A fake of `IDevice` and `IRHI` would need a function for each of their many slots and would test only that the crate passes descriptors, which the `gpu` tests do on a real device. The bounds checks are pure functions over the numbers that the reflection calls return, so they run under Miri without the reflection of Slang (UNS-2).
+The fake of `IDevice` creates fake fences and waits for them, and aborts the process on any other call. A fake of `IRHI`, or of the other creating calls of `IDevice`, would test only that the crate passes descriptors, which the `gpu` tests do on a real device. The bounds checks are pure functions over the numbers that the reflection calls return, so they run under Miri without the reflection of Slang (UNS-2).
 
-The `Clone` of the handle types of Section 6.4 is tested at `Owned`, which each derived `Clone` calls. A unit test clones an `Owned` of the fakes of `IBuffer`, `ICommandQueue`, `IRenderPipeline`, and `IAccelerationStructure`, and checks that the clone adds a reference, that dropping the original releases one, and that the object is freed only when the clone drops. The handle types themselves hold a `Device`, which no fake provides, so two `gpu` tests of Section 10.3 cover their clones on a real device.
+The `Clone` of the handle types of Section 6.4 is tested at `Owned`, which each derived `Clone` calls. A unit test clones an `Owned` of the fakes of `IBuffer`, `ICommandQueue`, `IRenderPipeline`, and `IAccelerationStructure`, and checks that the clone adds a reference, that dropping the original releases one, and that the object is freed only when the clone drops. The handle types themselves hold a `Device` of the crate, which the fake of `IDevice` cannot stand in for, so two `gpu` tests of Section 10.3 cover their clones on a real device.
 
 The unit tests of the record of RHI-58 use lists of parameters written by hand and run under Miri. The three `ffi` tests build the list from a program that Slang links. They check that the used parameters on Vulkan and D3D12 are those that the SPIR-V or the DXIL reads or writes, and that the CPU requires every declared resource and each element of an array. The test of DXIL prints a line and returns when Slang finds no DXIL compiler.
 
 ### 10.3. GPU Tests
 
-The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skips are those of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41), and of a test of cooperative vectors on a device without them, under ARCH-40 (RHI-57). Without the tests of the CUDA and CPU devices, the module holds 117 tests on Linux and 116 on Windows, 22 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 7 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 14 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, 4 in `gpu/ray_tracing/portable.rs`, 12 in `gpu/ray_tracing/stale.rs`, 9 in `gpu/cooperative_vector.rs`, 1 in `gpu/places.rs`, 1 in `gpu/required.rs`, and in `gpu/address.rs` 2 on Linux and 1 on Windows. The 32 of ray tracing, its pipelines, and stale recordings cover the cases of Section 11.5.2, the 4 of the portable program those of Section 11.6.6, those of `gpu/upload.rs` the cases of Section 11.7, and those of `gpu/cooperative_vector.rs` and `gpu/address.rs`, with one of `gpu/compile_session.rs`, the cases of Section 11.8.5. The tests of `gpu/places.rs` and `gpu/required.rs` are described at the end of this section. The other 62 cover:
+The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skips are those of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41), and of a test of cooperative vectors on a device without them, under ARCH-40 (RHI-57). Sections 11.12.1 and 11.12.7 describe the tests of M22. Without those and the tests of the CUDA and CPU devices, the module holds 117 tests on Linux and 116 on Windows, 22 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 7 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 14 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, 4 in `gpu/ray_tracing/portable.rs`, 12 in `gpu/ray_tracing/stale.rs`, 9 in `gpu/cooperative_vector.rs`, 1 in `gpu/places.rs`, 1 in `gpu/required.rs`, and in `gpu/address.rs` 2 on Linux and 1 on Windows. The 32 of ray tracing, its pipelines, and stale recordings cover the cases of Section 11.5.2, the 4 of the portable program those of Section 11.6.6, those of `gpu/upload.rs` the cases of Section 11.7, and those of `gpu/cooperative_vector.rs` and `gpu/address.rs`, with one of `gpu/compile_session.rs`, the cases of Section 11.8.5. The tests of `gpu/places.rs` and `gpu/required.rs` are described at the end of this section. The other 62 cover:
 
 - `adapters` for the device type of the platform returns at least one adapter, and a device opens on each. An adapter of another device type than the description is refused.
 - A device of the type `Default` opens on the graphics API of the platform.
@@ -954,6 +998,10 @@ These are not verified:
 - A device with cooperative vectors but without their training.
 - Conversions of `FloatE4M3`, `FloatE5M2`, and integer matrices on a device. The unit tests cover only the checks of these types.
 - The order of a conversion with the dispatches around it, which no test checks (RKB-18).
+- On Vulkan, the order of the commands of a submission after the fences that it waits for (RKB-130, RHA-51). The `gpu` test in which one submission waits for another cannot detect the defect, because the buffer barriers of slang-rhi order its two dispatches without the fence.
+- On D3D12, a wait for a fence after a wait for a lower value that timed out, and a finite timeout above about 49.7 days (RKB-132).
+- On Vulkan, that the host sees the bytes of a read-back without a barrier to the host stage (RKB-134). Every read of a `Readback` relies on it, and a test that passes does not prove it.
+- That a debug group reaches a tool that captures a frame.
 - `CommandEncoder::global_barrier` after an update of an acceleration structure in place, which the documentation recommends because of RKB-24. That it orders a later read after the update is a reading, and no test covers it.
 - On D3D12, an update of a copy, or into another structure, with several triangles or instances. WARP loses geometry there (WKB-2), so the tests of `gpu/ray_tracing/stale.rs` do not cover these cases on Windows, and no hardware D3D12 adapter has run them.
 - The rules of OptiX on the handles of bottom-level structures (RHI-47) and on a top-level structure after an update of a child (RHI-36), against the OptiX programming guide, which could not be opened. The rule on an update of a child rests on excerpts of the guide. The rules on the handles rest on `optix_host.h` of `external/optix-dev`, which lists the handle as an output of each build, on an answer of an NVIDIA employee in the developer forum, and on excerpts of the guide.
@@ -977,9 +1025,9 @@ On D3D12 on WARP, a ray tracing pipeline with the hit groups of triangles and of
 
 In CI run 51537059915, all twelve tests of `gpu/ray_tracing/stale.rs` ran on WARP. Eleven passed, so the checks of stale recordings and structures (RHI-35 to RHI-37) and an update that names other bottom-level structures behave there as on Vulkan. The test of updates in place of compacted structures failed because of WKB-2, with the 128 triangles that it uses on the other platforms (Section 11.5.2).
 
-## 11. Additions for M10 and M14 to M17
+## 11. Additions for M10, M14 to M17, and M22
 
-Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, and Section 11.8 those of M17.
+Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, Section 11.8 those of M17, and Section 11.12 those of M22.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -1114,8 +1162,8 @@ RHI-28. `Device::read_texture(&self, texture: &Texture, out: &mut [u8]) -> Resul
 These parts of slang-rhi stay unwrapped:
 
 - Surfaces, which no window of M10 needs (Section 4.6 of `docs/design/slango.md`).
-- Fences, mapped buffers, timestamp queries, other queues, several command buffers in one submission with fences, and the persistent caches.
-- Copy and clear commands, indirect draws, and every other method of a placeholder slot (RSYS-10 of the sys design).
+- Mapped buffers other than the private one of a `Readback`, other queues, the persistent caches, and the parts of fences and timestamp queries that Section 11.12 leaves out.
+- Copy and clear commands, and every other method of a placeholder slot (RSYS-10 of the sys design). M22 adds the indirect dispatch and the two indirect draws (RHI-95).
 - Buffers with a format and the typed buffer ranges that need them, textures of other shapes, arrays, mip levels, and samples, textures of integer elements, and combined textures and samplers.
 - Comparison samplers, the address modes `ClampToBorder` and `MirrorOnce`, store operations other than `Store`, and the support of formats other than `D32Float` on Vulkan.
 - Lookup of nested fields and of array elements by name, specialization arguments of shader objects, and shader objects that the program does not create.
@@ -1630,6 +1678,329 @@ These tests need no cooperative vectors and never skip for lack of them:
 - The refusal of an address on D3D12, after which the pass stays usable.
 - A module marked `[ExperimentalModule]` that loads only in a session of RHI-56.
 
+### 11.12. Commands and Synchronization for M22
+
+M22 adds fences to the submission of command buffers, indirect commands, timestamps, read-back without a wait, and debug groups. Every addition keeps the rule of RHI-20, and each call reports its failures under an `Operation` of its own (RHI-12).
+
+#### 11.12.1. Fences
+
+`CommandQueue::wait_on_host` waits for every submission of the queue. With a fence, a program waits for one submission, asks without waiting how far the queue has come, and names in a submission the earlier work that it depends on. The types and calls sit in the private module `fence`, a wrapper module under RHI-2, and Section 3 states the native facts that this section relies on.
+
+These are the public signatures, without the bodies:
+
+```rust
+impl FenceDesc {
+    pub fn new() -> Self;
+    pub fn with_initial_value(self, initial_value: u64) -> Self;
+}
+
+impl Device {
+    pub fn create_fence(&self, desc: &FenceDesc) -> Result<Fence>;
+}
+
+impl Fence {
+    pub fn current_value(&self) -> Result<u64>;
+    pub fn wait(&self, value: u64, timeout: Duration) -> Result<bool>;
+}
+
+impl<'a> SubmitDesc<'a> {
+    pub fn new() -> Self;
+    pub fn with_wait(self, fence: &'a Fence, value: u64) -> Self;
+    pub fn with_signal(self, fence: &'a Fence, value: u64) -> Self;
+}
+
+impl CommandQueue {
+    pub fn submit_with(
+        &self,
+        command_buffers: impl IntoIterator<Item = CommandBuffer>,
+        desc: &SubmitDesc<'_>,
+    ) -> Result<()>;
+}
+```
+
+RHI-90. `Device::create_fence` MUST create a fence with the initial value of its `FenceDesc`, which is 0 by default, through `IDevice::createFence` with `isShared` set to false. On a device of the type `Cuda`, it MUST fail with the kind `Unsupported` before the native call, or else a fence would report work as complete before it is (RKB-131).
+
+A Vulkan device without the feature `timelineSemaphore` gives the kind `Unsupported` as well, through the result code of slang-rhi. `createFence` returns the fence with one reference, which the `Fence` owns (RHI-3), together with its `Device` (RHI-4).
+
+The fields of `FenceDesc` are private, so a later setting is an additive change. The descriptor has no label, because no other descriptor of the crate has one.
+
+`Fence` is not `Clone`, because it holds the record of its submissions that RHI-92 and RHI-93 read, and a clone with a record of its own would miss the submissions of the other. It is neither `Send` nor `Sync` (RHI-13).
+
+RHI-91. `CommandQueue::submit_with` MUST submit its command buffers under RHI-21, RHI-35, RHI-36, and RHI-47 as `submit` does, with the fences and values of its `SubmitDesc` as those to wait for and to signal. It MUST accept an empty list of command buffers. `submit` MUST keep its signature and behaviour and share the implementation.
+
+Each call of `with_wait` or `with_signal` adds one fence with its value, so a program cannot give slang-rhi two parallel arrays of different lengths. The descriptor borrows its fences, so each of them lives through the call. After the call, RHI-93 keeps it alive as long as the submission needs it.
+
+On Vulkan, by a deduction, the commands of a submission are not ordered after the fences that it waits for (RKB-130, RHA-51). The documentation of `with_wait` states this limit. A wait on the host with `Fence::wait` before the submission does not meet the defect.
+
+RHI-92. Before the native call, `submit_with` MUST check these conditions, and `Fence::wait` MUST check the fourth of them for its own value. Each MUST fail with the kind `InvalidArgument`:
+
+- Every fence belongs to the device of the queue.
+- A fence appears at most once among the fences to signal.
+- A value to signal is greater than the current value of the fence, which the check reads at the call, and than the last value that a submission tried to signal. It exceeds the current value by at most 2^30 - 1.
+- A value to wait for is at most the current value of the fence or the last value that a successful submission signals.
+- A value that the submission waits for is at most 2^30 - 1 below the current value of the fence.
+
+The rules on a value to signal and on the distance to the current value are those of Vulkan (`VUID-VkSubmitInfo-pWaitSemaphores-03243` and `VUID-VkSubmitInfo-pSignalSemaphores-03244`, Section 3). slang-rhi does not report the largest difference that a device allows, so the crate relies on the smallest limit that Vulkan permits a device to report, 2^31 - 1.
+
+Vulkan applies that limit also between a wait and a signal that are both outstanding. The crate therefore allows half of it, rounded down, on each side of the current value, so a wait and a signal that are checked at the same current value stay within the limit.
+
+A pair that is checked at different current values needs a rule of its own. When the fence advances after the check of a wait that stays outstanding, a later signal could lie up to 3 * (2^30 - 1) above the value of that wait. Each fence MUST therefore record, before the native call, the lowest value that a submission waited for since the crate last waited for the queue on behalf of that fence.
+
+When a value to signal or to wait for lies more than 2^31 - 1 above that record, `submit_with` MUST, after every check, call `ICommandQueue::waitOnHost`, clear the record, and then submit, or else safe calls could break the limit. When that wait fails, it MUST return the error and submit nothing. The documentation of `submit_with` MUST state that the call can block for this reason. A fence has to advance by about two billion values while its record stands, so this wait practically never runs.
+
+No other pair can exceed the limit. An outstanding signal lies above the current value, and an outstanding signal or wait lies at most 2^30 - 1 above it, so only an outstanding wait far below a new value can be too distant. The wait for the queue advances the fence by at most 2^30 - 1, so the values that were checked before it stay within the limit as well.
+
+`Fence::wait` accepts a value at any distance below the current one, because the last rule concerns submissions only.
+
+Nothing would signal a value above the last submitted one, so a wait for it would hang the queue or the thread. The fourth rule also refuses a submission that waits for the value that it signals itself. One private function, `check_wait`, makes the check for both calls.
+
+The checks read the current value at each call instead of deriving it from the submissions of the crate. They still cannot prevent that another API signals the fence between the check and the native submission, or before the GPU signals. The value to signal is then invalid, which is undefined behaviour in Vulkan. The API documentation of the check MUST state this limit, or else a caller takes the check as a guarantee.
+
+Safe code cannot cause this, because the crate gives no other API access to a fence. The crate creates no fence that another API can signal. Code that adds one follows these rules:
+
+- Every function that gives another API access to a fence MUST be unsafe, because the check cannot prevent the case above. Its `# Safety` section MUST demand that no signal of the other API overlaps a submission that signals the same fence, that the other API keeps the values increasing, and that it never raises the fence by more than 2^30 - 1 beyond the value that the fence has. A larger step could break the distance limit of Vulkan.
+- `Fence::wait` on such a fence accepts a value that nothing in the crate has signalled, because the timeout bounds the wait.
+- A submission can wait for such a value too, but it can hang the queue, and then the drop of the fence and of the device as well. The caller MUST therefore promise that the signal comes.
+- `check_wait` is the one place that exempts such a fence. For every fence that the crate creates, the refusal stands.
+
+A failed submission may still have used its fences, so RHI-93 records the use before the native call. For the same reason, the crate keeps the last value that a submission tried to signal apart from the last value of a successful submission.
+
+The first decides which values a later submission may signal, and a failed submission does not lower it. The second decides which values may be waited for, because a failed submission may never signal its value.
+
+RHI-93. After every check and before the native call, `submit_with` MUST record in each of its fences that a submission used the fence, to signal it or to wait for it, and the value that it tries to signal. It MUST record the value as submitted only after the native call has succeeded. When a `Fence` is dropped, the crate MUST act by these rules, or else it could destroy a semaphore that a pending submission uses, which Vulkan forbids:
+
+1. When no submission used the fence, it releases the fence at once.
+2. When a submission used the fence, it calls `ICommandQueue::waitOnHost` on the graphics queue and then releases the fence.
+3. When it cannot obtain the queue or the wait fails, it leaks its reference.
+
+`submit` of slang-rhi keeps no reference to a fence, and releasing the last reference on Vulkan destroys the semaphore at once (Section 3), so the crate has to keep the fence itself.
+
+A fence that has reached its last value takes no shortcut, because a value never proves that a submission has finished (RHI-94), and Vulkan requires that every submitted batch that refers to the semaphore has completed before the semaphore is destroyed (Section 3). The successful `waitOnHost` of rule 2 gives that proof.
+
+Dropping a `Fence` that a submission used can therefore block until the queue has finished every submission, which API-16 of the coding standard allows as its one exception. Using that exception is a choice of this design and not a decision of the owner. The documentation of `Fence` MUST state that a drop can block, because a caller does not expect a drop to wait. It MUST also name `CommandQueue::wait_on_host` as the explicit wait, because a caller that has to choose the point of the wait calls it before the drop.
+
+The alternatives are a list of retired fences and a hidden fence for each submission. The crate has neither, because dropping a fence at teardown would wait in any case, and `slango` keeps one long-lived fence for each device (SLO-124 of `docs/design/slango.md`).
+
+The wait also ends when the device is lost. This is knowledge of the two APIs, and no test has confirmed it: `vkQueueWaitIdle` returns an error for a lost device, after which rule 3 leaks the fence, and Direct3D 12 completes every fence of a removed device.
+
+A leaked fence costs one native object. A failed wait does not show that the submissions have finished, so the leak is the sound choice (Hard Rule 7 of `AGENTS.md`).
+
+RHI-94. `Fence::current_value` MUST return the value that `IFence::getCurrentValue` reports. `Fence::wait` MUST wait on the host through `IDevice::waitForFences`, and MUST return `true` when that call reports success and `false` when it reports a time-out. It MUST pass the timeout in nanoseconds and use `u64::MAX`, which sets no limit, for a longer one.
+
+On D3D12, the native wait can report success before the fence has reached the value (RKB-132). The documentation of `Fence::wait` MUST therefore state that `Fence::current_value` is the authority on the value that the fence has reached, and that a program reads it to follow the progress of its submissions.
+
+For soundness, a value of a fence never proves that a submission has finished. Code of the crate that needs that proof MUST take it from a query in the state `Resolved`, which slang-rhi derives from its own tracking of submissions, or from a successful `ICommandQueue::waitOnHost`. It MUST NOT take it from `current_value` or `Fence::wait`, or else it could release an object that the GPU still uses.
+
+A timeout is an expected outcome of a wait and not a failure, so `wait` handles `SLANG_E_TIME_OUT` itself instead of returning an error. D3D12 counts whole milliseconds, so a wait there can end up to one millisecond early, and a timeout below one millisecond does not wait.
+
+These parts of the native API are left out:
+
+- `IFence::setCurrentValue`: No program of the crate needs to signal a fence from the host, and the check of a value to wait for would have to follow such signals. Adding it later is an additive change.
+- A wait for several fences in one call: The CPU and CUDA backends stop at the first signalled entry (Section 3). Adding it later is an additive change.
+- Native and shared handles: No part of the crate needs them. Code that adds them follows the rules above for a fence that another API can signal.
+
+The unit tests run under Miri against the fakes of `IDevice`, `IFence`, and `ICommandQueue`. They cover each refusal of RHI-92, among them a submission that waits for a value more than 2^30 - 1 below the current one, which `Fence::wait` accepts, and the values at the limit, which a submission accepts. A failed read of the current value refuses the submission. For the lowest waited value, they cover a submission at the limit of 2^31 - 1, which does not wait for the queue, one past it, which waits, clears the record, and submits, and one whose wait fails, which submits nothing.
+
+The unit tests also cover the arguments that reach `createFence` and `waitForFences`, a time-out that gives `false`, and every other failure of a wait, which stays an error. They also cover the values that count after a failed submission, the fences and values that reach the native submission, and each rule of RHI-93: the release of an unused fence without a wait, the wait for a fence that a submission signalled or waited for, also when its last value is reached or the submission failed, and the leak after a failed wait.
+
+The `gpu` tests sit in `gpu/fence.rs`. They cover the initial value, a submission that signals a fence and a wait on the host for it, a submission without command buffers, two submissions that signal one fence and one wait for the second value, a submission that waits for an earlier one, the refusals of RHI-92, after which the refused value stays free, the values at its limit, and a drop of a fence right after its submission. A test of the CPU device runs all of these but the refusals and the limit, and a test of the CUDA device covers the refusal of RHI-90.
+
+#### 11.12.2. Indirect Commands
+
+With an indirect command, one pass can compute how much work the next one does, without a read on the host in between. The argument types and the checks sit in the private module `indirect`:
+
+```rust
+#[repr(C)]
+pub struct DispatchArguments {
+    pub thread_group_count_x: u32,
+    pub thread_group_count_y: u32,
+    pub thread_group_count_z: u32,
+}
+
+#[repr(C)]
+pub struct DrawArguments {
+    pub vertex_count_per_instance: u32,
+    pub instance_count: u32,
+    pub start_vertex_location: u32,
+    pub start_instance_location: u32,
+}
+
+#[repr(C)]
+pub struct DrawIndexedArguments {
+    pub index_count_per_instance: u32,
+    pub instance_count: u32,
+    pub start_index_location: u32,
+    pub base_vertex_location: i32,
+    pub start_instance_location: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct IndirectPromise { /* private */ }
+
+impl IndirectPromise {
+    pub unsafe fn new() -> Self;
+}
+
+impl ComputePassEncoder<'_> {
+    pub fn dispatch_indirect(
+        &mut self,
+        arguments: &Buffer,
+        offset: u64,
+        promise: IndirectPromise,
+    ) -> Result<()>;
+}
+
+impl RenderPassEncoder<'_> {
+    pub fn draw_indirect(
+        &mut self,
+        arguments: &Buffer,
+        offset: u64,
+        promise: IndirectPromise,
+    ) -> Result<()>;
+    pub fn draw_indexed_indirect(
+        &mut self,
+        arguments: &Buffer,
+        offset: u64,
+        promise: IndirectPromise,
+    ) -> Result<()>;
+}
+```
+
+The fields of the three argument structures have the order and types of the native ones (Section 3). The structures are exhaustive under API-9 of the coding standard, so that a program can write a literal of one, because the graphics APIs fix their fields. Each type offers a safe conversion to its bytes, field by field with `to_ne_bytes`, as the crate writes the records of an instance buffer (RHI-34), so it needs no new dependency.
+
+RHI-95. `dispatch_indirect`, `draw_indirect`, and `draw_indexed_indirect` MUST each record one indirect command that reads its arguments at `offset` in the buffer `arguments`, through the wrapper functions of RSYS-45 of the sys design. Before the native call, each MUST check these conditions and fail with the kind `InvalidArgument` when one does not hold, because the native calls check none of them:
+
+- The buffer belongs to the device of the pass and has the usage `INDIRECT_ARGUMENT`.
+- The offset is a multiple of 4, and the arguments fit between it and the end of the buffer, with checked arithmetic.
+- A pipeline is bound in the pass.
+- For a draw, the checks of RHI-27 that need no count hold: the formats of the pipeline, a vertex buffer for each stream, an index buffer for `draw_indexed_indirect`, and no target that the pass samples.
+- For a draw, the argument buffer is neither a vertex buffer nor the index buffer of the pass.
+
+The last check exists because a second role of the argument buffer in one render pass can make slang-rhi record a barrier inside rendering, which Vulkan forbids (Section 3).
+
+The same holds for an argument buffer that a shader of the pass reads or writes through a parameter. The crate keeps no record of the buffers that the parameters of a pass name, so it cannot refuse that case, and the promise below covers it.
+
+The crate cannot check the values in the buffer, because the device can write them after any check has run. Safe code could write values that Vulkan forbids, so each of the three calls MUST take an `IndirectPromise` as its last parameter, and the only constructor of that type MUST be the unsafe function `IndirectPromise::new`. The `# Safety` section of `new` MUST demand these conditions for every command that receives the value or a copy of it, at the time when the device reads the arguments:
+
+- The counts of thread groups stay within the limits of a dispatch that `DeviceInfo` reports (`VUID-VkDispatchIndirectCommand-x-00417`, `-y-00418`, and `-z-00419`). On CUDA, a count above the limit aborts the process at `submit`.
+- The first instance is 0. Vulkan requires this without the feature `drawIndirectFirstInstance` (`VUID-VkDrawIndirectCommand-firstInstance-00501`, `VUID-VkDrawIndexedIndirectCommand-firstInstance-00554`), and slang-rhi does not report the feature.
+- For a draw, the ranges of vertices, indices, and instances lie inside the buffers that are set, as the direct draws check them (RHI-27).
+- For a draw, no shader of the same render pass uses the argument buffer through a parameter.
+
+The three calls stay safe functions, because the caller of `new` has taken on every condition that they cannot check. Unsafe calls would force unsafe code into `slango`, which has none (SLO-2 of `docs/design/slango.md`). With the promise, `slango` passes on a value that its own caller made.
+
+A hidden compute pass that clamps the arguments would need no promise. It was rejected because it costs a dispatch for each command and a shader inside the crate. It can be added later as a safe method.
+
+These parts of the native calls are left out:
+
+- A count buffer, which would read the wrong count on Vulkan (RKB-133).
+- More than one draw in a call, because slang-rhi does not report whether a Vulkan device allows it (Section 3).
+- An indirect dispatch of rays, which slang-rhi does not have.
+
+#### 11.12.3. Timestamps
+
+The private module `timestamp` holds these items:
+
+```rust
+impl Device {
+    pub fn create_timestamp_pool(&self, count: u32) -> Result<TimestampPool>;
+}
+
+impl DeviceInfo {
+    pub fn timestamp_frequency(&self) -> u64;
+}
+
+impl CommandEncoder {
+    pub fn write_timestamp(&mut self, pool: &TimestampPool, index: u32) -> Result<()>;
+}
+
+impl TimestampPool {
+    pub fn read(&self) -> Result<Option<Vec<u64>>>;
+}
+```
+
+RHI-96. `create_timestamp_pool` MUST fail with the kind `InvalidArgument` for a count of 0, which Vulkan forbids. `write_timestamp` MUST fail with `InvalidArgument`, before the native call, when the pool belongs to another device, when `index` is not below the count of the pool, or when a timestamp was already recorded for that slot in the life of the pool. `TimestampPool::read` MUST return `None` unless `getResultState` reports `Resolved` for every slot of the pool, and MUST call `getResult` only then, because that call waits for a pending query.
+
+A slot is written once, so a result can never come from an earlier use of the slot. The slot counts as used when the command is recorded. When the encoder or its command buffer is dropped without a submission, the slot has no result, and `read` returns `None` for that pool forever. A program that measures again creates another pool.
+
+`write_timestamp` exists on the encoder only, and not inside a pass. On Vulkan, the device writes the timestamp once the commands before it have finished. It does not hold back the commands after it, so the ranges of two pairs of timestamps can overlap when no barrier separates their commands.
+
+A result is a count of ticks, and `timestamp_frequency` is the number of ticks in one second, as slang-rhi reports it. The crate does not convert, check, or mask either value. A clock with fewer than 64 valid bits can wrap between two timestamps (Section 3), and the later value is then the smaller one. The documentation of `read` MUST state this, because a caller that subtracts the two values would overflow.
+
+#### 11.12.4. Read-Back
+
+`Device::read_buffer` waits for the device. A read-back is recorded among the other commands and is read later, so the host does not wait. The private module `readback` holds these items:
+
+```rust
+impl CommandEncoder {
+    pub fn read_back(&mut self, buffer: &Buffer, offset: u64, size: u64) -> Result<Readback>;
+}
+
+impl Readback {
+    pub fn read(&self, out: &mut [u8]) -> Result<bool>;
+}
+```
+
+RHI-97. `read_back` MUST record a copy of the range into a new buffer in `ReadBack` memory and then a timestamp into a new pool of one slot, and the returned `Readback` MUST own both. `Readback::read` MUST map the buffer only when `getResultState` reports `Resolved` for that slot, and MUST otherwise return `false` without a map and without a wait. It MUST NOT take a value of a `Fence` or the result of `Fence::wait` as proof that the copy has finished (RHI-94), or else the host could read memory that the device still writes.
+
+`Resolved` means that the whole submission has finished (Section 3). A read-back uses no fence, so it does not depend on who can advance one, and it stays sound if a fence is ever advanced from outside the crate.
+
+`read_back` MUST fail with the kind `InvalidArgument`, before any native call, when the buffer belongs to another device, when its usage lacks `COPY_SOURCE`, when `size` is 0, or when the range exceeds the buffer, with checked arithmetic. `read` MUST fail with `InvalidArgument` when the length of `out` is not the size of the range. Without these checks, a copy or a write into `out` could go out of bounds in native code.
+
+The private buffer has the usage `COPY_DESTINATION` only, because slang-rhi creates such memory on D3D12 without `CopySource` (Section 6.6). `read` maps it, copies it into `out`, unmaps it, and returns `true`, and it can be called again. The command list keeps the buffer and the pool until the submission has finished, so a `Readback` can be dropped at any time without a wait.
+
+A `Readback` whose command buffer is dropped or never submitted returns `false` forever. Its documentation MUST state this, because a loop that waits for `true` would not end.
+
+On Vulkan, slang-rhi records no barrier to the host after the copy (RKB-134), and the documentation of `read` states this limit.
+
+#### 11.12.5. Debug Groups
+
+The private module `debug` adds three calls to the encoder:
+
+```rust
+impl CommandEncoder {
+    pub fn push_debug_group(&mut self, name: &str, colour: [f32; 3]) -> Result<()>;
+    pub fn pop_debug_group(&mut self) -> Result<()>;
+    pub fn insert_debug_marker(&mut self, name: &str, colour: [f32; 3]) -> Result<()>;
+}
+```
+
+RHI-98. Each `CommandEncoder` MUST count its open debug groups. `pop_debug_group` MUST fail with the kind `InvalidArgument`, before the native call, when the encoder has no open group, and `finish` MUST pop every group that is still open. Every command buffer is then balanced. Without the count, safe code could end a group that never began, which Vulkan forbids.
+
+`push_debug_group` and `insert_debug_marker` MUST fail with the kind `InvalidArgument`, before the native call, for a name with a NUL byte, because that call takes a C string.
+
+The crate has no form that takes a closure, unlike the passes. Such a form would lend out the encoder while the closure runs, and the `Batch` of `slango` owns its encoder and offers the closure itself (SLO-127 of `docs/design/slango.md`).
+
+A group can hold passes and other groups. The labels have an effect only where Section 3 names one, so on Vulkan they need validation.
+
+#### 11.12.6. Device Types
+
+RHI-99. On a device of the type `Cpu`, `dispatch_indirect` MUST fail with the kind `Unsupported` before any native call, because slang-rhi prints a warning there and records nothing. The indirect draws need a render pass, which a device of the type `Cpu` or `Cuda` refuses (RHI-46).
+
+This table states what each device type offers:
+
+| Call | Vulkan, D3D12 | CUDA | CPU |
+| --- | --- | --- | --- |
+| `create_fence`, and with it a submission with fences | Yes, on Vulkan only with the feature `timelineSemaphore` (RHI-90) | `Unsupported` (RHI-90) | Yes |
+| `dispatch_indirect` | Yes | Yes | `Unsupported` |
+| `draw_indirect`, `draw_indexed_indirect` | Yes | No render pass | No render pass |
+| Timestamps and read-back | Yes | Yes | Yes |
+| Debug groups and markers | Yes, with the limits of Section 3 | Accepted without effect | Accepted without effect |
+
+#### 11.12.7. Tests of the Commands
+
+The unit tests run under Miri. They cover each refusal of RHI-95 to RHI-97, the bytes of the three argument types, and the decision of `TimestampPool::read` and `Readback::read` for each state of a query. For RHI-98, they cover nested groups, a pop without an open group, the groups that `finish` pops, and a name with a NUL byte.
+
+The `gpu` tests check computed values:
+
+- A pass writes `DispatchArguments`, and the next pass runs with them. The same runs for each of the two draws, checked by pixels.
+- Two submissions are in flight, each with a `Readback`, and both hold the right bytes when they are read in the reverse order. `read` returns `false` for a command buffer that was dropped.
+- Two timestamps around a dispatch are in order, a slot refuses a second timestamp, and `read` returns `None` before the submission.
+- A buffer, a `Readback`, and a pool are dropped right after the submission.
+- A debug group holds a pass, with the debug device on and no message of the debug callback.
+
+A test on each of the CUDA and CPU devices covers the column of its device type in the table of Section 11.12.6.
+
 ## 12. Crate Documentation
 
 RHI-17. The crate-level documentation MUST state the compute path with a runnable example of the `gpu` tier marked `no_run`, that the crate always builds Slang and slang-rhi from source and what that build needs, the platforms of Section 7 of the sys design with the need of a program on Windows for `dxcompiler.dll`, that no type that holds a native object is `Send` or `Sync` and why, that the debug callback object of a device is never freed, that a panic in the debug callback or a C++ exception that escapes slang-rhi aborts the process, and a `# Features` section that names the Cargo features of the crate with their defaults. The methods of the compute path point to that example instead of repeating it.
@@ -1650,6 +2021,8 @@ From M16, the crate-level documentation also states the limit on overlapping upl
 
 From M17, the crate-level documentation also states the path of a cooperative vector from the list of combinations to a converted matrix, that only a Vulkan device with the feature offers these calls, and what the crate cannot check: the combinations that a shader uses, the offsets inside a shader, which MUST be multiples of 64 bytes for a matrix and of 16 for a vector, and the bounds of an access through a device address.
 
+From M22, the crate-level documentation also states how a program follows its submissions with a fence and reads results with a `Readback` or a `TimestampPool` without a wait, what a caller of `IndirectPromise::new` promises (RHI-95), what each device type offers (Section 11.12.6), and that debug groups need validation on Vulkan.
+
 ## 13. Security Considerations
 
 The threat model has four parts:
@@ -1659,7 +2032,7 @@ The threat model has four parts:
 3. slang-rhi and the graphics driver run inside the program's process and report messages through the debug callback from threads of the driver.
 4. The debug callback runs the user's code inside a call of slang-rhi.
 
-Unsafe code and FFI invariants. Section 9 lists what the crate relies on and what keeps it. The crate guarantees its callers that no safe call reaches undefined behaviour, on the reading of Section 7 for devices on several threads and within the conditions of valid use that Section 9.1 checks.
+Unsafe code and FFI invariants. Section 9 lists what the crate relies on and what keeps it. The crate guarantees its callers that no safe call reaches undefined behaviour, on the reading of Section 7 for devices on several threads within the conditions of valid use that Section 9.1 checks, and as long as the caller of an unsafe function, such as `IndirectPromise::new`, keeps its contract.
 
 Untrusted shader source and file paths. The crate passes no path or source to Slang itself. Shader source reaches Slang through `slang-compiler`, with the considerations of Section 17 of the `slang-compiler` design. A shader that an attacker controls runs on the GPU with the buffers that the program binds, and can read and write them.
 
@@ -1729,6 +2102,22 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | A parameter or a range out of bounds | `ErrorKind::InvalidArgument` | Use the offsets that `offset_of` returns and the size of the buffer |
 | A dispatch without a bound pipeline, or past the limit of the device | `ErrorKind::InvalidArgument` from `dispatch` | Bind a pipeline, and split the work into dispatches within the limit |
 | A command buffer of another device | `ErrorKind::InvalidArgument` from `submit` | Submit each command buffer to a queue of its own device |
+| A fence on CUDA, or on a Vulkan device without `timelineSemaphore` | `ErrorKind::Unsupported` from `create_fence` (RHI-90) | Wait with `CommandQueue::wait_on_host` |
+| A fence of another device, a fence that a submission signals twice, or a value to signal that does not exceed the earlier ones or exceeds the current value by more than 2^30 - 1 | `ErrorKind::InvalidArgument` from `submit_with`, which submits nothing (RHI-92) | Signal each fence of the device once in a submission, with a value that grows in smaller steps |
+| A wait for a value that no successful submission signals | `ErrorKind::InvalidArgument` from `submit_with` or `Fence::wait` (RHI-92) | Submit the work that signals the value first |
+| A submission that waits for a value more than 2^30 - 1 below the current value of the fence | `ErrorKind::InvalidArgument` from `submit_with`, which submits nothing (RHI-92) | Leave the wait out, because the fence has already reached the value |
+| On D3D12, a wait that reports success before the fence has reached the value, or a finite timeout above about 49.7 days that ends early (RKB-132) | Not detected. Read in the source and never observed | Read `Fence::current_value` after the wait, and wait again when the value is too low |
+| On Vulkan, a submission whose commands run before the fence that it waits for reaches its value (RKB-130) | Not detected. Deduced and never observed | Wait on the host with `Fence::wait` before the submission |
+| A lookup of the queue or a wait for it that fails while a used fence is dropped | Not reported. The crate leaks the fence (RHI-93) | None in the program |
+| An indirect command with an argument buffer of another device, without `INDIRECT_ARGUMENT`, at an offset that is not a multiple of 4 or leaves no room for the arguments, or, for a draw, that is also a vertex or index buffer of the pass | `ErrorKind::InvalidArgument` from `dispatch_indirect`, `draw_indirect`, or `draw_indexed_indirect` (RHI-95) | Keep the arguments in a buffer of their own with the usage |
+| Arguments that break the contract of `IndirectPromise::new`, such as counts past the limits of the device | Not detected, and undefined behaviour (RHI-95). On CUDA, counts past the limit abort the process at `submit` | Bound the counts in the shader that writes them, and keep the arguments in a buffer of their own |
+| An indirect dispatch on the CPU | `ErrorKind::Unsupported` from `dispatch_indirect` (RHI-99) | Read the counts on the host and call `dispatch` |
+| A timestamp in a slot that is already used, past the count of its pool, or in a pool of another device | `ErrorKind::InvalidArgument` from `write_timestamp` (RHI-96) | Give each timestamp a slot of its own, and create a new pool to measure again |
+| A read-back of a buffer of another device or without `COPY_SOURCE`, of an empty range, or past the buffer, or a read into an output of another length | `ErrorKind::InvalidArgument` from `read_back` or `Readback::read` (RHI-97) | Create the buffer with `COPY_SOURCE`, and give a range inside it and an output of its size |
+| A read-back or a timestamp whose command buffer is never submitted | Not an error. `Readback::read` returns `false` and `TimestampPool::read` returns `None` forever | Submit the command buffer |
+| On Vulkan, a read-back that gives stale bytes (RKB-134) | Not detected. Deduced and never observed | Read the buffer with `Device::read_buffer` |
+| A name of a debug group or marker with a NUL byte | `ErrorKind::InvalidArgument` from `push_debug_group` or `insert_debug_marker` (RHI-98) | Remove the byte |
+| A pop without an open debug group | `ErrorKind::InvalidArgument` from `pop_debug_group` (RHI-98) | Pop each group once, on the encoder that pushed it |
 | A texture with a width or height of 0 or above the limit of the device, without a usage, with an unknown usage, of a depth format with a usage other than `DEPTH_STENCIL`, or of a colour format with `DEPTH_STENCIL` | `ErrorKind::InvalidArgument` from `create_texture` | Give a size within `max_texture_dimension_2d` and the usage flags that suit the format |
 | Initial data for a depth format, or of a length other than the width times the height times 4 | `ErrorKind::InvalidArgument` from `create_texture` | Give no initial data for a depth texture and clear it with a render pass, and give the data of every pixel otherwise |
 | A Vulkan device that does not support `D32Float` as a depth target | `ErrorKind::InvalidArgument` from `create_texture` | Draw without a depth target, or use another adapter |
@@ -1804,6 +2193,7 @@ RHA-18, that a conversion of a matrix in a command encoder gives the bytes of th
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
 | RHA-9 | The buffers that slang-rhi creates on a D3D12 device with ray tracing meet the alignment of a scratch buffer at the offset 0, which is 256 bytes. slang-rhi does not align a scratch buffer itself (Section 3). The Vulkan part of the assumption is confirmed (Section 3) | RHI-33 | The `gpu` tests of Section 11.5.2 on WARP in CI |
+| RHA-51 | On Vulkan, the commands of a submission are not ordered after the fences that it waits for, because slang-rhi waits at the stage `VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT`. This was deduced from the source and the Vulkan specification and never observed (RKB-130) | The limit that the documentation of `SubmitDesc::with_wait` states (RHI-91) | A probe on Vulkan with synchronization validation, which is not assigned to a milestone |
 
 RHA-1 to RHA-8 and RHA-10 to RHA-20 are retired, as the paragraphs before the table state. The next assumption takes RHA-21.
 
@@ -1856,7 +2246,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-13 | 7 | Types that hold native objects are neither `Send` nor `Sync`, and value types are both, with assertion tests. |
 | RHI-14 | 7 | Every call through `IRHI` holds one crate-private lock, taken after the per-thread guard, and the crate never destroys the instance. |
 | RHI-15 | 8.1 | Every native call runs in the per-thread guard, the Slang call guard of `slang-compiler`, and the crate's abort guard, innermost. |
-| RHI-16 | 10.2 | Miri tests the counting, the closures of passes and binds, the record of required parameters, the guards, the checks, `Binding`, `submit`, and the result mapping against a fake of ten interfaces. |
+| RHI-16 | 10.2 | Miri tests the counting, the closures of passes and binds, the record of required parameters, the guards, the checks, `Binding`, `submit`, the checks and the release of a fence, and the result mapping against a fake of twelve interfaces. |
 | RHI-17 | 12 | The crate documentation states the path, the build, the platforms, the threading, the leaked callback, the aborts, the features, the errors of a closure, unset parameters, and the changes since the last release. |
 | RHI-18 | 8.2 | A per-thread mark makes a reentrant call into slang-rhi panic before it starts. |
 | RHI-19 | 8.3 | A per-thread collector returns the messages of Slang with the call of the same thread that caused them. |
@@ -1899,3 +2289,13 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-56 | 11.8.4 | A `CompileSessionDesc` can turn on the experimental features of Slang for its session. |
 | RHI-57 | 11.8.5 | Each `gpu` test of cooperative vectors takes its device through one helper that skips without the feature under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
 | RHI-58 | 6.7 | A bind fails when its closure leaves a required parameter unset: every declared resource and pointer on the CPU and CUDA, and every used resource on Vulkan and D3D12. |
+| RHI-90 | 11.12.1 | `Device::create_fence` creates a fence with an initial value that is not shared, and fails with `Unsupported` on CUDA. |
+| RHI-91 | 11.12.1 | `CommandQueue::submit_with` submits command buffers, or none, with the fences to wait for and to signal of a `SubmitDesc`, and shares its implementation with `submit`. |
+| RHI-92 | 11.12.1 | A submission checks the device of its fences, that it signals each fence once, and that a value to signal grows and exceeds the current value by at most 2^30 - 1. A submission and `Fence::wait` refuse a value that nothing signals, and a submission also refuses to wait for one more than 2^30 - 1 below the current value. A submission with a value more than 2^31 - 1 above the lowest recorded wait first waits for the queue. A function that lets another API signal a fence has to be unsafe. |
+| RHI-93 | 11.12.1 | A submission records its use of a fence before the native call, and dropping a fence that any submission used waits for the queue before the release. When the crate cannot obtain the queue or the wait fails, it leaks the fence. |
+| RHI-94 | 11.12.1 | `Fence::current_value` is the authority on the value that a fence has reached, and `Fence::wait` returns whether the native wait for a value succeeded or timed out. Neither proves for soundness that a submission has finished. |
+| RHI-95 | 11.12.2 | An indirect dispatch or draw checks the device, usage, offset, and range of its argument buffer, the bound pipeline, and for a draw its buffers and that none of them holds the arguments. It takes an `IndirectPromise`, whose unsafe constructor states the conditions that the crate cannot check. |
+| RHI-96 | 11.12.3 | A timestamp takes a slot that no timestamp of the pool has used, and `TimestampPool::read` returns the results without a wait, once every slot has one. |
+| RHI-97 | 11.12.4 | A `Readback` owns the buffer of its copy and a timestamp after it, and maps the buffer only when slang-rhi reports that the submission of that timestamp has finished. |
+| RHI-98 | 11.12.5 | Each encoder counts its open debug groups, refuses a pop without one, and pops those that are still open in `finish`. A name with a NUL byte is refused. |
+| RHI-99 | 11.12.6 | An indirect dispatch fails with `Unsupported` on the CPU. |
