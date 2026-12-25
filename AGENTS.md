@@ -497,10 +497,10 @@ These recipes lint, document, and test the crates of slang-rhi, then `slango` wi
 
 A change to a shared module of `slango` needs `test-rhi` as well as `just check`, because each build compiles one backend. A change to `slang-bindgen` needs it too, because both rule sets share one generator.
 
-In the development container, the agent sets the three variables that turn a skipped test into a failure, so that no test of ray tracing, CUDA, or cooperative vectors skips unnoticed on the NVIDIA adapter:
+In the development container, the agent sets the five variables that turn a skipped test into a failure, so that no test of ray tracing, CUDA, cooperative vectors, cooperative matrices, or shader execution reordering skips unnoticed on the NVIDIA adapter:
 
 ```sh
-SLANG_RUST_REQUIRE_RAY_TRACING=1 SLANG_RUST_REQUIRE_CUDA=1 SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 just test-rhi
+SLANG_RUST_REQUIRE_RAY_TRACING=1 SLANG_RUST_REQUIRE_CUDA=1 SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES=1 SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING=1 just test-rhi
 ```
 
 `test-rhi` runs every command after a failing one and names each failed command at the end.

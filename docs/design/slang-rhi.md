@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang.
+This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang. M25 adds the queries for shader execution reordering and for cooperative matrices.
 
 ## 1. Introduction
 
@@ -28,7 +28,7 @@ The primary readers are the coding agents that implement the crate and the `rhi`
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, and of the cooperative vectors and device addresses of M17, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, of the cooperative vectors and device addresses of M17, and of the queries of M25, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
@@ -62,12 +62,14 @@ This document calls those files the writing guide, the coding standard, the arch
 - command encoder: The object that records commands into a command buffer.
 - compute pass: The part of a command encoder in which compute pipelines are bound and dispatched.
 - compute pipeline: A GPU object that holds a compiled compute shader.
+- cooperative matrix: A matrix of a shader whose elements the invocations of a subgroup or workgroup share, and which they multiply together. Vulkan defines it in a different extension from the cooperative vector.
 - cooperative vector: A vector of a shader whose product with a matrix in a buffer the device computes with dedicated hardware. Its matrix is in one of four layouts, two of which, `InferencingOptimal` and `TrainingOptimal`, only the device knows.
 - debug callback: The object through which slang-rhi reports messages of its debug device, the validation layer, the driver, and Slang (Section 3.3 of the sys design).
 - debug device: The layer of slang-rhi that wraps a device when `DeviceDesc::enableValidation` is set and checks each call into slang-rhi against slang-rhi's own rules (`src/rhi.cpp:341-356`). It is not a validation layer of the graphics API.
 - per-thread guard: The crate-private mark of this crate that records, for each thread, whether a call of the crate into slang-rhi is in progress on it (Section 8.2).
 - queue: The object of a device that executes command buffers.
 - root shader object: The shader object that holds the global parameters of the program of a bound pipeline.
+- shader execution reordering: The regrouping of the invocations of a ray generation shader, at a point that the shader names, so that invocations with similar work run together.
 - shader object: The slang-rhi object that holds the values and resources of the parameters of a program or of one of its entry points.
 - shader offset: The position of a parameter in a shader object, made of a byte offset of uniform data, a binding range index, and an index in the array of that range.
 - shader program: The slang-rhi object that holds a linked Slang program for a device.
@@ -75,7 +77,7 @@ This document calls those files the writing guide, the coding standard, the arch
 
 ## 3. Facts
 
-This section is non-normative. Section 3 of the sys design states the facts about slang-rhi on which this design relies, and this section adds the facts of the compute path, of rendering, and of ray tracing.
+This section is non-normative. Section 3 of the sys design states the facts about slang-rhi on which this design relies, and this section adds the facts of the compute path, of rendering, and of ray tracing. Section 11.15.1 states those of M25, with the functions that slang-rhi lacks.
 
 Paths are in the slang-rhi tree of the sys design. Unless a citation says otherwise, its line numbers are those of the slang-rhi in the tree of the Slang commit `c7954ebd1f1984ad2bfde15f76248db41dc34aa3`, and the same code can sit on other lines of the recorded slang-rhi.
 
@@ -361,7 +363,7 @@ Matrices:
 Accumulation for training:
 
 - The outer product and the sum of a vector accumulated exactly into a `Float16` matrix in `TrainingOptimal`, also from 64 threads at once (run). Accumulation into `RowMajor` gave wrong values with no message (run), and Slang and Vulkan both require `TrainingOptimal` (read).
-- slang-rhi does not report the properties of Vulkan that say which component types accumulate, in which shader stages the instructions exist, and how many components a vector may have (read).
+- slang-rhi does not report the properties of Vulkan that say which component types accumulate, in which shader stages the instructions exist, and how many components a vector may have (read). The property of the stages is `cooperativeVectorSupportedStages` (RHI-123).
 
 Other devices:
 
@@ -452,6 +454,7 @@ The public items are at the crate root (API-10):
 - From the same phase, `VertexFormat`, `InputSlotClass`, `VertexStreamDesc`, `Blend`, `CullMode`, `RenderPipelineDesc`, `RenderPipeline`, and the constant `MAX_VERTEX_STREAMS`, and `ColourLoadOp`, `DepthLoadOp`, `RenderPassDesc`, and `RenderPassEncoder`.
 - The types of acceleration structures and ray tracing pipelines of Section 11.5.
 - From Section 11.8, `CooperativeVectorComponentType`, `CooperativeVectorMatrixLayout`, `CooperativeVectorProperties`, `CooperativeVectorMatrixDesc`, and `CooperativeVectorConversionDesc`.
+- From Section 11.15, `CooperativeMatrixComponentType`, `CooperativeMatrixScope`, `CooperativeMatrixDesc`, and `CooperativeMatrixSupport`.
 - `Error`, `ErrorKind`, `Operation`, and the alias `Result`.
 - The crate `slang_compiler`, re-exported whole.
 
@@ -819,6 +822,7 @@ The crate does not check these conditions:
 - An unset pointer on Vulkan (RHI-58).
 - The size of a buffer against the device (RHQ-8).
 - The feature `depthClamp` of Vulkan (RHQ-12).
+- The use of cooperative vectors, cooperative matrices, and shader execution reordering in a shader (RHI-123).
 
 The crate also does not refuse a buffer that a draw both reads as a vertex or index buffer and writes through a read-write parameter, whose contents that draw reads are undefined. The higher crate `slango` refuses that case itself (SLO-44 of `docs/design/slango.md`). The documentation of `set_buffer`, `set_vertex_buffers`, and `set_index_buffer` states this.
 
@@ -867,7 +871,7 @@ The unit tests of the record of RHI-58 use lists of parameters written by hand a
 
 ### 10.3. GPU Tests
 
-The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skips are those of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41), and of a test of cooperative vectors on a device without them, under ARCH-40 (RHI-57). Without the tests of the CUDA and CPU devices, the module holds 117 tests on Linux and 116 on Windows, 22 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 7 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 14 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, 4 in `gpu/ray_tracing/portable.rs`, 12 in `gpu/ray_tracing/stale.rs`, 9 in `gpu/cooperative_vector.rs`, 1 in `gpu/places.rs`, 1 in `gpu/required.rs`, and in `gpu/address.rs` 2 on Linux and 1 on Windows. The 32 of ray tracing, its pipelines, and stale recordings cover the cases of Section 11.5.2, the 4 of the portable program those of Section 11.6.6, those of `gpu/upload.rs` the cases of Section 11.7, and those of `gpu/cooperative_vector.rs` and `gpu/address.rs`, with one of `gpu/compile_session.rs`, the cases of Section 11.8.5. The tests of `gpu/places.rs` and `gpu/required.rs` are described at the end of this section. The other 62 cover:
+The `gpu` tests run on an adapter of the device type of the platform, which is Vulkan on Linux and D3D12 on Windows. In CI, that is lavapipe on Linux and WARP on Windows, and locally the NVIDIA RTX 4070 and lavapipe of the development container, and `test-rhi` runs the tests on each. Each test fails when it finds no adapter (ARCH-23). The only skips are those of a test of ray tracing on a device without the feature that it needs, under ARCH-38 (RHI-41), and of a test of cooperative vectors, cooperative matrices, or shader execution reordering on a device without them, under ARCH-40 (RHI-57, RHI-124). Without the tests of M25 and the tests of the CUDA and CPU devices, the module holds 117 tests on Linux and 116 on Windows, 22 in `gpu.rs`, 27 in `gpu/render.rs`, 7 in `gpu/objects.rs`, 7 in `gpu/compile_session.rs`, 5 in `gpu/upload.rs`, 14 in `gpu/ray_tracing.rs`, 6 in `gpu/ray_tracing/pipeline.rs`, 4 in `gpu/ray_tracing/portable.rs`, 12 in `gpu/ray_tracing/stale.rs`, 9 in `gpu/cooperative_vector.rs`, 1 in `gpu/places.rs`, 1 in `gpu/required.rs`, and in `gpu/address.rs` 2 on Linux and 1 on Windows. The 32 of ray tracing, its pipelines, and stale recordings cover the cases of Section 11.5.2, the 4 of the portable program those of Section 11.6.6, those of `gpu/upload.rs` the cases of Section 11.7, and those of `gpu/cooperative_vector.rs` and `gpu/address.rs`, with one of `gpu/compile_session.rs`, the cases of Section 11.8.5. The tests of `gpu/places.rs` and `gpu/required.rs` are described at the end of this section. The other 62 cover:
 
 - `adapters` for the device type of the platform returns at least one adapter, and a device opens on each. An adapter of another device type than the description is refused.
 - A device of the type `Default` opens on the graphics API of the platform.
@@ -979,7 +983,7 @@ In CI run 51537059915, all twelve tests of `gpu/ray_tracing/stale.rs` ran on WAR
 
 ## 11. Additions for M10 and M14 to M17
 
-Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, and Section 11.8 those of M17.
+Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, Section 11.8 those of M17, and Section 11.15 those of M25.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -1630,6 +1634,147 @@ These tests need no cooperative vectors and never skip for lack of them:
 - The refusal of an address on D3D12, after which the pass stays usable.
 - A module marked `[ExperimentalModule]` that loads only in a session of RHI-56.
 
+### 11.15. Shader Execution Reordering and Cooperative Matrices for M25
+
+`slango` refuses a ray tracing shader that reorders its invocations, and a compute kernel that multiplies cooperative matrices, on a device without the feature (Section 6.10 of `docs/design/slango.md`). This section adds the queries that it needs for that. `slang-rhi-sys` holds every method that they call.
+
+#### 11.15.1. Facts
+
+This subsection is non-normative. Its line numbers are those of the recorded slang-rhi, and a fact is marked "(run)" or "(read)" as in Section 3.3.
+
+Shader execution reordering:
+
+- On Vulkan, `Feature::ShaderExecutionReordering` is the feature bit `rayTracingInvocationReorder` of `VK_NV_ray_tracing_invocation_reorder` (`src/vulkan/vk-device.cpp:1113`, read). On D3D12, it also means only that the API exists (`src/d3d12/d3d12-device.cpp:1234-1239`, read).
+- Slang emits the opcodes of the EXT extension unless the session names the capability `spvShaderInvocationReorderNV`. slang-rhi enables the NV extension only and reports the NV capability, so a compile session of the device emits the NV opcodes (read).
+
+Cooperative matrices:
+
+- `IDevice::isCooperativeMatrixSupported` answers yes or no for one `CooperativeMatrixDesc`, which holds the dimensions `m`, `n`, and `k`, four component types, and a scope (`include/slang-rhi.h:2601-2632`, `:4157`, read). The Vulkan backend reads the lists of the driver at the first call, returns no list, and answers no for a dimension of 0 (`src/vulkan/vk-device.cpp:2543-2700`, read).
+- A fixed entry of the driver matches one size exactly. A flexible entry matches every size whose three dimensions are multiples of its granularities, which are powers of two, and not below them (`src/vulkan/vk-device.cpp:2668-2698`, read). The answer does not tell which kind of entry matched.
+- With flexible dimensions, Vulkan also bounds every dimension by `cooperativeMatrixFlexibleDimensionsMaxDimension`. slang-rhi neither checks nor reports that limit, so a yes for a flexible size is necessary and not sufficient, and a very large multiple of a granularity can get one (read).
+- `Feature::CooperativeMatrix2` is set only for the bit of the workgroup scope of `VK_NV_cooperative_matrix2`. Five other bits are features of their own: reductions, conversions, operations on each element, tensor addressing, and block loads (`src/vulkan/vk-device.cpp:1245-1300`, read).
+- `DeviceLimits::minWaveSize` and `maxWaveSize` hold the smallest and the largest subgroup size on Vulkan, and 0 when they are unknown (`src/vulkan/vk-device.cpp:1849-1862`, read). The Vulkan backend never sets the flag that requires full subgroups (read).
+
+The NVIDIA RTX 4070 Laptop GPU with the driver 620.85.02 has all three features of this milestone. `vulkaninfo` shows the reordering hint `REORDER` and 14 shader stages with cooperative vectors there (run).
+
+slang-rhi does not report these facts of the driver:
+
+- The property `rayTracingInvocationReorderReorderingHint`, which says whether the hardware reorders (read).
+- The property `cooperativeVectorSupportedStages` (Section 3.3).
+- The list of the combinations of cooperative matrices, whether a combination allows saturating accumulation, the workgroup size that a combination with flexible dimensions or the workgroup scope requires, the largest flexible dimension, and the property `cooperativeMatrixSupportedStages` (read).
+
+#### 11.15.2. Shader Execution Reordering
+
+RHI-120. `DeviceInfo` MUST offer `shader_execution_reordering(&self) -> bool`, which returns `hasFeature(Feature::ShaderExecutionReordering)`. Its documentation MUST state that `true` means that the shader functions are available, not that the hardware reorders, which slang-rhi does not report. Without that statement, a program expects a speedup that the device may not give.
+
+The crate does not refuse a pipeline whose shader reorders on a device without the feature, because the creation of a pipeline does not read the shader. `slango` makes that check (SLO-153 of `docs/design/slango.md`).
+
+#### 11.15.3. Cooperative Matrices
+
+These are the additions:
+
+```rust
+#[non_exhaustive]
+pub enum CooperativeMatrixComponentType {
+    Float16,
+    Float32,
+    Bfloat16,
+    FloatE4M3,
+    FloatE5M2,
+    Int8,
+    Uint8,
+    Int16,
+    Uint16,
+    Int32,
+    Uint32,
+}
+
+#[non_exhaustive]
+pub enum CooperativeMatrixScope {
+    Subgroup,
+    Workgroup,
+}
+
+pub struct CooperativeMatrixDesc { /* private fields */ }
+
+impl CooperativeMatrixDesc {
+    pub fn new(m: u32, n: u32, k: u32, component_type: CooperativeMatrixComponentType) -> Self;
+    pub fn with_a_type(self, component_type: CooperativeMatrixComponentType) -> Self;
+    pub fn with_b_type(self, component_type: CooperativeMatrixComponentType) -> Self;
+    pub fn with_c_type(self, component_type: CooperativeMatrixComponentType) -> Self;
+    pub fn with_result_type(self, component_type: CooperativeMatrixComponentType) -> Self;
+    pub fn with_scope(self, scope: CooperativeMatrixScope) -> Self;
+}
+
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct CooperativeMatrixSupport { /* private fields */ }
+
+impl CooperativeMatrixSupport {
+    pub fn cooperative_matrix(self) -> bool;
+    pub fn workgroup_scope(self) -> bool;
+    pub fn reductions(self) -> bool;
+    pub fn conversions(self) -> bool;
+    pub fn per_element_operations(self) -> bool;
+    pub fn tensor_addressing(self) -> bool;
+    pub fn block_loads(self) -> bool;
+}
+
+impl DeviceInfo {
+    pub fn cooperative_matrix_support(&self) -> CooperativeMatrixSupport;
+    pub fn min_wave_size(&self) -> Option<u32>;
+    pub fn max_wave_size(&self) -> Option<u32>;
+}
+
+impl Device {
+    pub fn supports_cooperative_matrix(&self, desc: &CooperativeMatrixDesc) -> Result<bool>;
+}
+```
+
+A product multiplies the matrix A of `m` by `k` elements with the matrix B of `k` by `n`, adds the matrix C of `m` by `n`, and gives a result of `m` by `n`. `new` gives all four matrices one component type and the scope `Subgroup`, which is the common case.
+
+RHI-121. `DeviceInfo::cooperative_matrix_support` MUST return one value for each of the seven features `CooperativeMatrix`, `CooperativeMatrix2`, `CooperativeMatrixReductions`, `CooperativeMatrixConversions`, `CooperativeMatrixPerElementOperations`, `CooperativeMatrixTensorAddressing`, and `CooperativeMatrixBlockLoads`, in the order of the accessors. A program that read `CooperativeMatrix2` as the whole of the second extension would use functions that the device lacks. The accessor of that feature is therefore named `workgroup_scope`, after the one bit that slang-rhi reads for it.
+
+RHI-122. `Device::supports_cooperative_matrix` MUST return the answer of `IDevice::isCooperativeMatrixSupported`. It MUST return `Ok(false)` without a native call on a device without the feature `CooperativeMatrix` and for a dimension of 0, so that a program can ask on every device without handling an error.
+
+The documentation of the method MUST state that it answers for one combination at a time, that slang-rhi offers no list, and that the answer covers neither saturating accumulation nor the workgroup size that the driver requires. It MUST also state that `true` for a size with flexible dimensions is necessary and not sufficient, because slang-rhi does not check the largest dimension (Section 11.15.1). A program that does not know this can create a pipeline that is not valid use of Vulkan.
+
+The query differs from RHI-51, which fails with `Unsupported` on a device without cooperative vectors, because "no" is a full answer to a question about one combination.
+
+RHI-125. `DeviceInfo::min_wave_size` and `DeviceInfo::max_wave_size` MUST return the limits `minWaveSize` and `maxWaveSize`, with `None` for 0 as RHI-45 states. A caller that took 0 for a size could accept a thread group size that is not valid use of Vulkan (SLO-154 of `docs/design/slango.md`).
+
+#### 11.15.4. What the Creation of a Pipeline Does Not Check
+
+RHI-123. The documentation of the creation of each kind of pipeline, and the text on invalid programs in the crate-level documentation, MUST name these conditions of valid use beside the one of RHI-51. A shader that breaks one has undefined behaviour, and no call of the crate reports it:
+
+- A shader uses cooperative vectors only in a stage that `cooperativeVectorSupportedStages` holds (`VUID-RuntimeSpirv-cooperativeVectorSupportedStages-10091`, read in the registry of the Vulkan SDK 1.4.370). The crate cannot report the stages, so the text names the property of `VkPhysicalDeviceCooperativeVectorPropertiesNV`, which `vulkaninfo` shows.
+- A shader uses only products of cooperative matrices that the device supports, which a program asks through `Device::supports_cooperative_matrix`. It also stays within the limits that the answer does not cover (RHI-122) and meets the conditions of Vulkan on the thread group size, the SPIR-V version, and the shader stage that Section 6.10 of `docs/design/slango.md` names. A program compares the thread group size with `DeviceInfo::max_wave_size`.
+- A shader reorders invocations only on a device with the feature of RHI-120.
+
+#### 11.15.5. Errors, Structure, and Tests
+
+`Operation` gains `IsCooperativeMatrixSupported`. The types and the call of Section 11.15.3 sit in a new private module `cooperative_matrix`, a wrapper module under RHI-2. It is separate from `cooperative_vector`, because the two features share no type.
+
+The unit tests run under Miri. They cover the defaults and the setters of `CooperativeMatrixDesc`, its conversion to the native descriptor with every component type and scope, the mapping of the features of RHI-120 and RHI-121 and of the wave sizes of RHI-125 through pure functions, and the two cases of RHI-122 that make no native call. The fake has no `IDevice` (Section 10.2), so only the `gpu` tests reach the native query.
+
+RHI-124. Every `gpu` test that needs shader execution reordering or cooperative matrices MUST take its device through a helper of `common.rs` that follows RHI-57, with the missing feature in its line. `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES` with the value `1` turns the skip of a test of cooperative matrices into a failure, and `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING` that of a test of reordering, whose device also needs ray tracing. Without such a helper, each test would decide by itself when to skip, and a lost feature could pass as success.
+
+These tests take their device through a helper of RHI-124:
+
+- A ray tracing pipeline whose ray generation entry point uses `HitObject` and `ReorderThread` writes the same texels as one that calls `TraceRay`.
+- A compute shader multiplies two cooperative matrices of a combination that the query accepts, and the result equals the product computed on the host.
+- The query gives `Ok(false)` for a dimension that is no multiple of a granularity, such as 7. A very large size can get a yes (Section 11.15.1).
+
+These tests run on every device and never skip for lack of a feature:
+
+- A description with a dimension of 0 gives `Ok(false)`.
+- On a device without `CooperativeMatrix`, every description gives `Ok(false)`.
+- The wave sizes that the device reports are powers of two, and the smallest is not above the largest.
+
+#### 11.15.6. What Is Left Out
+
+The crate offers none of the facts that Section 11.15.1 lists as not reported. A second binding to Vulkan could read them, but it would hold its own handles to the objects of slang-rhi and add unsafe code for these queries alone.
+
 ## 12. Crate Documentation
 
 RHI-17. The crate-level documentation MUST state the compute path with a runnable example of the `gpu` tier marked `no_run`, that the crate always builds Slang and slang-rhi from source and what that build needs, the platforms of Section 7 of the sys design with the need of a program on Windows for `dxcompiler.dll`, that no type that holds a native object is `Send` or `Sync` and why, that the debug callback object of a device is never freed, that a panic in the debug callback or a C++ exception that escapes slang-rhi aborts the process, and a `# Features` section that names the Cargo features of the crate with their defaults. The methods of the compute path point to that example instead of repeating it.
@@ -1649,6 +1794,8 @@ From M15, the crate-level documentation also states for the CUDA and CPU device 
 From M16, the crate-level documentation also states the limit on overlapping uploads on Vulkan (RKB-20).
 
 From M17, the crate-level documentation also states the path of a cooperative vector from the list of combinations to a converted matrix, that only a Vulkan device with the feature offers these calls, and what the crate cannot check: the combinations that a shader uses, the offsets inside a shader, which MUST be multiples of 64 bytes for a matrix and of 16 for a vector, and the bounds of an access through a device address.
+
+From M25, the crate-level documentation also states the queries of RHI-120 to RHI-122, with what each does not tell, and the conditions of RHI-123.
 
 ## 13. Security Considerations
 
@@ -1698,7 +1845,7 @@ This table lists the Cargo features of the crate (RHI-42). Every feature is off 
 
 ### 14.2. Environment Variables
 
-The crate reads no environment variable. Its dependencies read those of Section 12.2 of the sys design and of `slang-compiler`. At run time, slang-rhi reads `CUDA_PATH` to find NVRTC for a CUDA device, and Slang and the dynamic loader read `PATH` and the search path of shared libraries (Section 3.2). The test binary reads `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_CUDA`, `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, and `SLANG_RUST_OPTIX_INCLUDE_DIR` (RHI-41, RHI-48, RHI-57).
+The crate reads no environment variable. Its dependencies read those of Section 12.2 of the sys design and of `slang-compiler`. At run time, slang-rhi reads `CUDA_PATH` to find NVRTC for a CUDA device, and Slang and the dynamic loader read `PATH` and the search path of shared libraries (Section 3.2). The test binary reads `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_CUDA`, `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES`, `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING`, and `SLANG_RUST_OPTIX_INCLUDE_DIR` (RHI-41, RHI-48, RHI-57, RHI-124).
 
 ### 14.3. Platforms and Minimum Supported Rust Version
 
@@ -1779,6 +1926,7 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | A call of cooperative vectors on a device without the feature, which is every device but a Vulkan device that has it | `ErrorKind::Unsupported` (RHI-50) | Use an adapter whose `DeviceInfo::cooperative_vectors` is true |
 | A matrix with a count outside 1 to 128, a wrong stride, a component type that the device does not list, a range past its buffer, or, in an encoder, an address that is not a multiple of 64 or two sources or destinations that overlap | `ErrorKind::InvalidArgument` from the size or the conversion (RHI-52, RHI-53) | Give the matrix a valid shape and a listed type, and in an encoder an offset that is a multiple of 64. Record two calls to convert one matrix into two layouts |
 | A pipeline whose shader uses a combination that the device does not list | Not detected. The driver may end the process (RHI-51) | Compare the combinations of the shader with `cooperative_vector_properties` first |
+| A pipeline whose shader uses cooperative vectors in a stage without them, a product of cooperative matrices that the device does not support, or reordering on a device without it | Not detected. The behaviour is undefined (RHI-123) | Read `cooperativeVectorSupportedStages` with `vulkaninfo`, ask `supports_cooperative_matrix` for each product, and check `shader_execution_reordering` |
 | A buffer address on D3D12, or on a Vulkan device without `bufferDeviceAddress` | `ErrorKind::Unsupported` from `set_buffer_address` (RHI-54) | Declare a buffer parameter and bind the buffer with `set_buffer` |
 | More than 65536 bytes of global uniform parameters, or about 32 KB of `uniform` parameters of an entry point, on CUDA | The creation of the pipeline fails for the global parameters, and the kernel fails for those of the entry point (Section 3.2) | Move large data to a buffer |
 | A path through a structure that inherits, or a name in a `ConstantBuffer` of one | Not detected. The process crashes in `offset_of` (KB-17 of `docs/design/slang-compiler.md`) | Declare a field of the type of the base instead of inheriting |
@@ -1899,3 +2047,9 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-56 | 11.8.4 | A `CompileSessionDesc` can turn on the experimental features of Slang for its session. |
 | RHI-57 | 11.8.5 | Each `gpu` test of cooperative vectors takes its device through one helper that skips without the feature under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
 | RHI-58 | 6.7 | A bind fails when its closure leaves a required parameter unset: every declared resource and pointer on the CPU and CUDA, and every used resource on Vulkan and D3D12. |
+| RHI-120 | 11.15.2 | `DeviceInfo::shader_execution_reordering` reports that the shader functions are available, not that the hardware reorders. |
+| RHI-121 | 11.15.3 | `DeviceInfo::cooperative_matrix_support` reports each of the seven features of cooperative matrices separately. |
+| RHI-122 | 11.15.3 | `Device::supports_cooperative_matrix` answers for one combination, and gives false without a native call on a device without the feature and for a dimension of 0. |
+| RHI-123 | 11.15.4 | The documentation of each creation of a pipeline names the conditions of cooperative vectors, cooperative matrices, and reordering that the crate does not check. |
+| RHI-124 | 11.15.5 | Each `gpu` test of reordering or cooperative matrices takes its device through a helper that skips under ARCH-40 as that of RHI-57 does, unless the variable of its feature is `1`. |
+| RHI-125 | 11.15.3 | `DeviceInfo` offers the smallest and the largest wave size, each as an `Option`. |
