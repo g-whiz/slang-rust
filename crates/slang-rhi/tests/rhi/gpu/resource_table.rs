@@ -1364,13 +1364,12 @@ fn a_shader_follows_handles_in_buffers_that_other_handles_name() {
             .add_buffer(&one_value(&device, value))
             .expect("the buffer joins the table");
         bytes.extend(factor.to_le_bytes());
-        bytes.extend([0; 4]);
         handles.push((bytes.len() as u64, handle));
         bytes.extend(handle.to_bytes());
     }
-    let desc = BufferDesc::new(32, BufferUsage::SHADER_RESOURCE).with_element_size(16);
+    let desc = BufferDesc::new(24, BufferUsage::SHADER_RESOURCE).with_element_size(12);
     let leaves = device
-        .create_buffer_with_handles(&desc, &bytes, 16, &handles)
+        .create_buffer_with_handles(&desc, &bytes, 12, &handles)
         .expect("slang-rhi creates the buffer");
     let leaves = table
         .add_buffer(&leaves)
