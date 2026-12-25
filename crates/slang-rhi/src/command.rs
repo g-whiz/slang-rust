@@ -363,8 +363,16 @@ impl CommandQueue {
     /// fence after that read, so the check of the values narrows such a race
     /// and does not close it.
     ///
-    /// A failed submission may still have used its fences, so a later
-    /// submission has to signal a value greater than the one that failed.
+    /// A failed submission may still have used its fences, so its values count
+    /// as used, and a later submission has to signal a greater value. When no
+    /// greater value is within 1073741823 of the current value, the fence can no
+    /// longer be signalled, and the program needs a new one.
+    ///
+    /// The call can block. When a value of `desc` is more than 2147483647
+    /// above a value of the same fence that an earlier submission waited for,
+    /// it first waits until the queue has run every submission, because Vulkan
+    /// limits the distance of two values in use. A fence has to rise by about
+    /// two billion before that can happen.
     ///
     /// # Examples
     ///
@@ -415,12 +423,13 @@ impl CommandQueue {
     ///   of its fence.
     ///
     /// Returns the error that slang-rhi reports for the read of the current
-    /// value of a fence.
+    /// value of a fence, or for the wait for the queue, after which nothing is
+    /// submitted.
     ///
     /// # Platform support
     ///
-    /// On Vulkan, a fence to wait for does not hold back the commands of the
-    /// submission, as [`SubmitDesc::with_wait`] states.
+    /// On Vulkan, a fence to wait for is not guaranteed to hold back the
+    /// commands of the submission, as [`SubmitDesc::with_wait`] states.
     pub fn submit_with(
         &self,
         command_buffers: impl IntoIterator<Item = CommandBuffer>,
@@ -783,7 +792,7 @@ pub(crate) unsafe fn wait_for_queue(queue: NonNull<ICommandQueue>) -> Result<()>
 }
 
 /// Submits the command buffers `command_buffers` to the queue `queue` with
-/// the fences of `fences`, records the submission in the fences, and
+/// the fences of `fences`, after the wait of [`SubmitDesc::make_room`], records the submission in the fences, and
 /// releases the references of the crate to them after the call, so that no
 /// command buffer can be submitted again.
 ///
@@ -819,6 +828,8 @@ unsafe fn submit_owned(
         signalFenceCount: count(signal_fences.len(), "fences to signal")?,
         ..slang_rhi_sys::SubmitDesc::default()
     };
+    // SAFETY: the caller guarantees that `queue` is live.
+    fences.make_room(|| unsafe { wait_for_queue(queue) })?;
     let queue = queue.as_ptr();
     fences.mark_attempted();
     let result = guard::call("ICommandQueue::submit", || {

@@ -20,6 +20,10 @@ use crate::owned::Owned;
 /// are less than 2^31 - 1 apart.
 const MAX_VALUE_DIFFERENCE: u64 = 0x3FFF_FFFF;
 
+/// The largest difference between two values of a fence that pending
+/// submissions use, which every Vulkan device allows.
+const MAX_PENDING_DIFFERENCE: u64 = 0x7FFF_FFFF;
+
 /// The description of a fence that [`Device::create_fence`] creates.
 ///
 /// # Examples
@@ -90,7 +94,9 @@ impl FenceDesc {
 /// destroying a fence that a submission still uses. Call
 /// [`CommandQueue::wait_on_host`](crate::CommandQueue::wait_on_host) before the
 /// drop to make this wait explicit, and keep one fence for many submissions to
-/// avoid it. When the wait fails, the fence is never freed.
+/// avoid it. When the wait fails, the fence is never freed. The wait also ends
+/// when the device is lost, on Vulkan with an error. This follows from the
+/// rules of the graphics APIs and was not observed.
 ///
 /// A fence is neither [`Send`] nor [`Sync`], because slang-rhi documents no
 /// rule for the use of its objects from several threads.
@@ -206,6 +212,11 @@ impl Fence {
     /// earlier. After a wait that timed out, a later wait for a higher value
     /// can return `true` before the fence has reached that value. These limits
     /// were read in the source of slang-rhi and not observed.
+    ///
+    /// On the CPU device, a finite timeout of centuries can report a value that
+    /// the fence has already reached as not reached, because slang-rhi adds the
+    /// timeout to the time of the clock in signed 64 bits. [`Duration::MAX`]
+    /// works.
     pub fn wait(&self, value: u64, timeout: Duration) -> Result<bool> {
         self.timeline.check_wait(value, Operation::WaitForFence)?;
         // SAFETY: the device and the fence are live while `self` lives, and
@@ -278,11 +289,10 @@ impl<'a> SubmitDesc<'a> {
     ///
     /// # Platform support
     ///
-    /// On Vulkan, slang-rhi waits at a stage of the device that holds back no
-    /// work, so the commands of the submission can run before the fence has
-    /// reached the value. Where the order matters, wait on the host with
-    /// [`Fence::wait`] before the submission. This was read in the source of
-    /// slang-rhi and not observed.
+    /// On Vulkan, slang-rhi names the end of the pipeline as the stage that
+    /// waits, and Vulkan then guarantees no order between the fence and the
+    /// commands of the submission. Where the order matters, wait on the host
+    /// with [`Fence::wait`] before the submission.
     #[must_use]
     pub fn with_wait(mut self, fence: &'a Fence, value: u64) -> Self {
         self.waits.push(FenceUse::new(fence, value));
@@ -336,12 +346,35 @@ impl<'a> SubmitDesc<'a> {
         Ok(())
     }
 
+    /// Waits with `wait_on_host` until the queue has run every submission when
+    /// a value of the description is too far above a value that an earlier
+    /// submission waited for and may still wait for.
+    ///
+    /// The checks of [`SubmitDesc::check`] bound each value by the current
+    /// value of its fence. They do not bound the distance to a wait that was
+    /// checked at an earlier current value and is still pending.
+    pub(crate) fn make_room(&self, wait_on_host: impl FnOnce() -> Result<()>) -> Result<()> {
+        let uses = || self.waits.iter().chain(&self.signals);
+        if uses().any(|used| used.timeline.is_too_far_above_a_wait(used.value)) {
+            wait_on_host()?;
+            for used in uses() {
+                used.timeline.lowest_wait.set(None);
+            }
+        }
+        Ok(())
+    }
+
     /// Records in each fence that a submission uses it, for the call right
     /// before the native submission, which can use a fence even when it
     /// fails.
     pub(crate) fn mark_attempted(&self) {
         for wait in &self.waits {
-            wait.timeline.used.set(true);
+            let timeline = wait.timeline;
+            timeline.used.set(true);
+            let lowest = timeline.lowest_wait.get();
+            timeline.lowest_wait.set(Some(
+                lowest.map_or(wait.value, |lowest| lowest.min(wait.value)),
+            ));
         }
         for signal in &self.signals {
             signal.timeline.used.set(true);
@@ -399,12 +432,15 @@ impl<'a> FenceUse<'a> {
 /// `attempted` is the last value that a submission tried to signal, and
 /// `submitted` the last one of a successful submission. `used` says whether
 /// any submission, also a failed one, signalled the fence or waited for it.
+/// `lowest_wait` is the lowest value that a submission waited for since the
+/// crate last emptied the queue in [`SubmitDesc::make_room`] for the fence.
 #[derive(Debug)]
 struct Timeline {
     raw: Owned<IFence>,
     attempted: Cell<Option<u64>>,
     submitted: Cell<Option<u64>>,
     used: Cell<bool>,
+    lowest_wait: Cell<Option<u64>>,
 }
 
 impl Timeline {
@@ -414,6 +450,7 @@ impl Timeline {
             attempted: Cell::new(None),
             submitted: Cell::new(None),
             used: Cell::new(false),
+            lowest_wait: Cell::new(None),
         }
     }
 
@@ -475,6 +512,14 @@ impl Timeline {
             ));
         }
         Ok(())
+    }
+
+    /// Returns whether `value` is further above a value that a pending
+    /// submission may wait for than Vulkan allows.
+    fn is_too_far_above_a_wait(&self, value: u64) -> bool {
+        self.lowest_wait
+            .get()
+            .is_some_and(|lowest| value.saturating_sub(lowest) > MAX_PENDING_DIFFERENCE)
     }
 
     /// Prepares the release of the fence: when a submission used it, waits
@@ -806,6 +851,92 @@ mod tests {
             .expect_err("no submission signals it");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(error.operation(), Operation::WaitForFence);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    /// Submits a wait for the value 0 of a fence at 0, and raises the fence to
+    /// `FAR` and then to `2 * FAR` with a submission for each.
+    fn advance_past_a_wait(log: &Log, queue: NonNull<ICommandQueue>) -> Timeline {
+        let (raw, fence) = timeline(log, "fence", 0);
+        submit(queue, &wait(&fence, 0)).expect("the fence has the value");
+        for value in [FAR, 2 * FAR] {
+            submit(queue, &signal(&fence, value)).expect("within the limit");
+            FakeFence::set_value(raw, value);
+        }
+        fence
+    }
+
+    /// Returns how often the queue was waited for.
+    fn queue_waits(log: &Log) -> usize {
+        let wait = Event::call("queue", "waitOnHost");
+        log.events().iter().filter(|event| **event == wait).count()
+    }
+
+    #[test]
+    fn a_signal_too_far_above_an_earlier_wait_empties_the_queue_before_the_submission() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let fence = advance_past_a_wait(&log, queue);
+        submit(queue, &signal(&fence, 0x7FFF_FFFF)).expect("at the limit");
+        assert_eq!(queue_waits(&log), 0);
+        submit(queue, &signal(&fence, 0x8000_0000)).expect("the queue is emptied");
+        assert_eq!(
+            last(&log, 3),
+            [
+                Event::call("queue", "waitOnHost"),
+                Event::submit_fences("queue", &[], &[("fence", 0x8000_0000)]),
+                Event::submit("queue", &[]),
+            ]
+        );
+        submit(queue, &signal(&fence, 3 * FAR)).expect("no earlier wait is left");
+        assert_eq!(queue_waits(&log), 1);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_wait_too_far_above_an_earlier_wait_empties_the_queue_and_becomes_the_lowest() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let current = 0x8000_0000;
+        let (_, fence) = timeline(&log, "fence", current);
+        fence.lowest_wait.set(Some(0));
+        submit(queue, &wait(&fence, current)).expect("the queue is emptied");
+        assert_eq!(queue_waits(&log), 1);
+        assert_eq!(fence.lowest_wait.get(), Some(current));
+        submit(queue, &wait(&fence, current - 5)).expect("a lower value");
+        submit(queue, &wait(&fence, current)).expect("a higher value");
+        assert_eq!(fence.lowest_wait.get(), Some(current - 5));
+        assert_eq!(queue_waits(&log), 1);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_failed_wait_to_empty_the_queue_submits_nothing_and_keeps_the_value_free() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        let fence = advance_past_a_wait(&log, queue);
+        FakeQueue::answer_waits_with_failure(queue);
+        let error = submit(queue, &signal(&fence, 3 * FAR)).expect_err("the wait fails");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_eq!(error.operation(), Operation::WaitOnHost);
+        assert_eq!(last(&log, 1), [Event::call("queue", "waitOnHost")]);
+        assert_eq!(fence.attempted.get(), Some(2 * FAR));
+        assert_eq!(fence.lowest_wait.get(), Some(0));
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_failed_submission_that_waits_counts_as_a_pending_wait() {
+        let log = Log::new();
+        let queue = FakeQueue::create(&log, "queue");
+        FakeQueue::answer_submits_with_failure(queue);
+        let (_, fence) = timeline(&log, "fence", 3);
+        submit(queue, &wait(&fence, 2)).expect_err("the queue refuses it");
+        assert_eq!(fence.lowest_wait.get(), Some(2));
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeQueue::release_raw(queue) };
     }

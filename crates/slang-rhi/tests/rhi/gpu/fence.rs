@@ -89,6 +89,7 @@ pub(super) fn check_fences(device: &Device) {
     check_two_signals(device);
     check_wait_of_a_submission(device);
     check_drop_after_submission(device);
+    check_rise_past_a_wait(device);
 }
 
 /// Creates a fence at the value 5 and raises it to 6 with a submission without
@@ -186,6 +187,32 @@ fn check_drop_after_submission(device: &Device) {
     assert_eq!(read(device, &values), [2.0, 4.0, 6.0, 8.0]);
 }
 
+/// Raises a fence by more than 2^31 above a value that a submission waited
+/// for, doubles the same values in each submission, and checks the values.
+fn check_rise_past_a_wait(device: &Device) {
+    let pipeline = double(device);
+    let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
+    let queue = queue(device);
+    let fence = fence(device, 0);
+    queue
+        .submit_with(
+            [doubling(&queue, &pipeline, &values)],
+            &SubmitDesc::new().with_wait(&fence, 0),
+        )
+        .expect("the queue receives the first submission");
+    for value in [LIMIT, 2 * LIMIT, 3 * LIMIT] {
+        queue
+            .submit_with(
+                [doubling(&queue, &pipeline, &values)],
+                &SubmitDesc::new().with_signal(&fence, value),
+            )
+            .expect("the queue receives the work");
+        wait(&fence, value);
+    }
+    assert_eq!(current(&fence), 3 * LIMIT);
+    assert_eq!(read(device, &values), [16.0, 32.0, 48.0, 64.0]);
+}
+
 #[test]
 fn a_fence_starts_at_its_initial_value_and_an_empty_submission_raises_it() {
     let (options, messages) = options(true);
@@ -218,6 +245,13 @@ fn a_submission_that_waits_for_the_signal_of_another_gives_the_values_of_both() 
 fn a_fence_can_be_dropped_right_after_the_submission_that_signals_it() {
     let (options, messages) = options(true);
     check_drop_after_submission(&open(&options));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_fence_can_rise_by_more_than_the_limit_of_vulkan_above_a_value_that_a_submission_waited_for() {
+    let (options, messages) = options(true);
+    check_rise_past_a_wait(&open(&options));
     assert_eq!(messages.errors(), []);
 }
 
