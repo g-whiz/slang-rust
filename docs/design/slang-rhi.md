@@ -400,6 +400,8 @@ The crate calls the generated thunks of `slang-rhi-sys` and the reflection funct
 
 The private modules are `owned`, `guard`, `callback`, and `lookup` for the four abstractions, and `instance`, `device`, `buffer`, `program`, `command`, and `shader_object` for the wrappers. The private module `parameters` holds the check of RHI-58 and no unsafe code. A thunk call depends on the invariant of the wrapper that makes it, such as the open pass of a `ComputePassEncoder`, so it sits with that wrapper, as in `slang-compiler`. Moving every thunk call into one module would separate each call from the fields that its safety rests on.
 
+The one public `unsafe fn` is `CooperativeVectorStages::assume_supported` in the private module `cooperative_vector_stages`, which makes no native call and carries a promise of the caller (RHI-126).
+
 `ffi_unwind_calls` carries an exception on each direct call of a C function, each inside the abort guard, as in `slang-compiler` (Section 4.4 of the coding standard).
 
 ## 5. Ownership
@@ -454,7 +456,7 @@ The public items are at the crate root (API-10):
 - From the same phase, `VertexFormat`, `InputSlotClass`, `VertexStreamDesc`, `Blend`, `CullMode`, `RenderPipelineDesc`, `RenderPipeline`, and the constant `MAX_VERTEX_STREAMS`, and `ColourLoadOp`, `DepthLoadOp`, `RenderPassDesc`, and `RenderPassEncoder`.
 - The types of acceleration structures and ray tracing pipelines of Section 11.5.
 - From Section 11.8, `CooperativeVectorComponentType`, `CooperativeVectorMatrixLayout`, `CooperativeVectorProperties`, `CooperativeVectorMatrixDesc`, and `CooperativeVectorConversionDesc`.
-- From Section 11.15, `CooperativeMatrixComponentType`, `CooperativeMatrixScope`, `CooperativeMatrixDesc`, and `CooperativeMatrixSupport`.
+- From Section 11.15, `CooperativeMatrixComponentType`, `CooperativeMatrixScope`, `CooperativeMatrixDesc`, `CooperativeMatrixSupport`, `CooperativeVectorStageFlags`, and `CooperativeVectorStages`.
 - `Error`, `ErrorKind`, `Operation`, and the alias `Result`.
 - The crate `slang_compiler`, re-exported whole.
 
@@ -1751,11 +1753,46 @@ RHI-123. The documentation of the creation of each kind of pipeline, and the tex
 - A shader uses only products of cooperative matrices that the device supports, which a program asks through `Device::supports_cooperative_matrix`. It also stays within the limits that the answer does not cover (RHI-122) and meets the conditions of Vulkan on the thread group size, the SPIR-V version, and the shader stage that Section 6.10 of `docs/design/slango.md` names. A program compares the thread group size with `DeviceInfo::max_wave_size`.
 - A shader reorders invocations only on a device with the feature of RHI-120.
 
+A crate above, such as `slango`, can refuse a stage that its user did not promise. `CooperativeVectorStages` carries the promise:
+
+```rust
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct CooperativeVectorStageFlags: u32 {
+        const VERTEX = 1;
+        const FRAGMENT = 1 << 1;
+        const RAY_GENERATION = 1 << 2;
+        const ANY_HIT = 1 << 3;
+        const CLOSEST_HIT = 1 << 4;
+        const MISS = 1 << 5;
+        const INTERSECTION = 1 << 6;
+        const CALLABLE = 1 << 7;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CooperativeVectorStages { /* private fields */ }
+
+impl CooperativeVectorStages {
+    pub fn none() -> Self;
+    pub unsafe fn assume_supported(stages: CooperativeVectorStageFlags) -> Self;
+    pub fn stages(self) -> CooperativeVectorStageFlags;
+}
+```
+
+RHI-126. `CooperativeVectorStages::assume_supported` MUST be an `unsafe fn` and the only way to a value that holds a stage. `Default` and `none` give a value without one, and the type MUST offer no safe conversion, no public bits, and no union of values. Otherwise safe code could make a false promise, which leads to undefined behaviour.
+
+The `# Safety` section of the function MUST state these points, because nothing else checks the promise:
+
+- The caller promises that the property `cooperativeVectorSupportedStages` of `VkPhysicalDeviceCooperativeVectorPropertiesNV` holds every named stage, as `VUID-RuntimeSpirv-cooperativeVectorSupportedStages-10091` requires.
+- The promise holds for the device that the value is given to.
+- slang-rhi does not report the stages, and `vulkaninfo` shows them.
+
 #### 11.15.5. Errors, Structure, and Tests
 
-`Operation` gains `IsCooperativeMatrixSupported`. The types and the call of Section 11.15.3 sit in a new private module `cooperative_matrix`, a wrapper module under RHI-2. It is separate from `cooperative_vector`, because the two features share no type.
+`Operation` gains `IsCooperativeMatrixSupported`. The types and the call of Section 11.15.3 sit in a new private module `cooperative_matrix`, a wrapper module under RHI-2. It is separate from `cooperative_vector`, because the two features share no type. The two types of Section 11.15.4 and the `unsafe fn` of RHI-126 sit in the private module `cooperative_vector_stages`, which makes no native call.
 
-The unit tests run under Miri. They cover the defaults and the setters of `CooperativeMatrixDesc`, its conversion to the native descriptor with every component type and scope, the mapping of the features of RHI-120 and RHI-121 and of the wave sizes of RHI-125 through pure functions, and the two cases of RHI-122 that make no native call. The fake has no `IDevice` (Section 10.2), so only the `gpu` tests reach the native query.
+The unit tests run under Miri. They cover the defaults and the setters of `CooperativeMatrixDesc`, its conversion to the native descriptor with every component type and scope, the mapping of the features of RHI-120 and RHI-121 and of the wave sizes of RHI-125 through pure functions, the two cases of RHI-122 that make no native call, and the empty values and the stages of RHI-126. The fake has no `IDevice` (Section 10.2), so only the `gpu` tests reach the native query.
 
 RHI-124. Every `gpu` test that needs shader execution reordering or cooperative matrices MUST take its device through a helper of `common.rs` that follows RHI-57, with the missing feature in its line. `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES` with the value `1` turns the skip of a test of cooperative matrices into a failure, and `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING` that of a test of reordering, whose device also needs ray tracing. Without such a helper, each test would decide by itself when to skip, and a lost feature could pass as success.
 
@@ -2053,3 +2090,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-123 | 11.15.4 | The documentation of each creation of a pipeline names the conditions of cooperative vectors, cooperative matrices, and reordering that the crate does not check. |
 | RHI-124 | 11.15.5 | Each `gpu` test of reordering or cooperative matrices takes its device through a helper that skips under ARCH-40 as that of RHI-57 does, unless the variable of its feature is `1`. |
 | RHI-125 | 11.15.3 | `DeviceInfo` offers the smallest and the largest wave size, each as an `Option`. |
+| RHI-126 | 11.15.4 | Only the `unsafe fn` `CooperativeVectorStages::assume_supported` gives a value that holds a stage, and its `# Safety` section states the promise. |

@@ -799,7 +799,7 @@ The version is checked again at each Slint release. Only the module `slango::wgp
 
 SLO-27. `slango` MUST have exactly eight Cargo features beside `default`, `wgpu` of SLO-28, `unstable-wgpu-30` of SLO-31, `rhi` of SLO-33, `cuda`, `optix`, and `cpu` of SLO-58, `neural` of SLO-85, and `vendored = ["slang-compiler/vendored"]`, every one but `wgpu` off by default, and MUST NOT read `vendored` in its own code. The feature `vendored` only forwards the choice of the vendored route to `slang-compiler`, so that a user who depends on `slango` alone can link a statically built Slang (Section 19.1 of the architecture design, SLC-33 of `docs/design/slang-compiler.md`). No `gpu` test of `slango` runs on the vendored route. The forward is checked through the commands of `test-vendored` and `check-vendored` for `slango-macros` and `slang-slint`, which both reach `slang-compiler` through `slango` (TOOL-7 of `docs/design/tooling.md`).
 
-SLO-2. `slango` MUST contain no unsafe code, and the backend `wgpu` MUST load every shader through the validated path only.
+SLO-2. `slango` MUST contain no unsafe code outside its documentation examples and tests, which need it only for the promise of SLO-152, and the backend `wgpu` MUST load every shader through the validated path only.
 
 The validated path runs every kernel that M3 needs and every render shader that M4 needs without unsafe code (Sections 3.2 and 3.9), so passthrough would add unsafe code for no need. This answers Q-19 of the architecture design for `slango` through M4.
 
@@ -1207,7 +1207,7 @@ SLO-47. `slango` MUST provide these public types for ray tracing in the build of
 
 `Blas` and `Tlas` are the bottom-level and the top-level acceleration structure, the names that the D3D12 and Vulkan documentation abbreviate them to and that wgpu gives its own types. One type for each level makes a top-level structure where a bottom-level one belongs a compile error (TYPE-3), which one type with a kind would only catch at run time.
 
-The types exist on both backends, as every other public item apart from `slango::wgpu_30` does (SLO-36), so a program written for one backend still compiles on the other, and the backend `wgpu` holds uninhabited types for them (SIMP-2 of the coding standard). A public module of ray tracing for the backend `rhi` alone would make the API of the two builds differ, which SLO-36 forbids for the same reason.
+The types exist on both backends, as every other public item apart from `slango::wgpu_30` and the exception of SLO-36 does, so a program written for one backend still compiles on the other, and the backend `wgpu` holds uninhabited types for them (SIMP-2 of the coding standard). A public module of ray tracing for the backend `rhi` alone would make the API of the two builds differ, which SLO-36 forbids for the same reason.
 
 The types are these:
 
@@ -1471,31 +1471,22 @@ for _ in 0..500 {
 
 ### 5.9. Types for Shader Features
 
-SLO-150. `slango` MUST provide the items of this section on both backends with the same signatures, so that one program compiles on either:
+SLO-150. `slango` MUST provide the items of this section on both backends with the same signatures, so that one program compiles on either. The items under `cfg(feature = "rhi")` are the exception of SLO-36:
 
 ```rust
+#[cfg(feature = "rhi")]
+pub use slang_rhi::{CooperativeVectorStageFlags, CooperativeVectorStages};
+
 #[non_exhaustive]
 pub struct DeviceOptions {
+    #[cfg(feature = "rhi")]
     pub cooperative_vector_stages: CooperativeVectorStages,
     // the other fields
 }
 
 impl DeviceOptions {
+    #[cfg(feature = "rhi")]
     pub fn with_cooperative_vector_stages(self, stages: CooperativeVectorStages) -> Self;
-}
-
-bitflags::bitflags! {
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-    pub struct CooperativeVectorStages: u32 {
-        const VERTEX = 1;
-        const FRAGMENT = 1 << 1;
-        const RAY_GENERATION = 1 << 2;
-        const ANY_HIT = 1 << 3;
-        const CLOSEST_HIT = 1 << 4;
-        const MISS = 1 << 5;
-        const INTERSECTION = 1 << 6;
-        const CALLABLE = 1 << 7;
-    }
 }
 
 pub struct CooperativeMatrixDesc { /* private fields */ }
@@ -1530,7 +1521,7 @@ impl<'a> Trace<'a> {
 }
 ```
 
-`CooperativeMatrixComponentType` has the variants of the type of the same name in `slang-rhi` (Section 11.15.3 of `docs/design/slang-rhi.md`). The types are those of `slango` and not re-exports, because SLO-36 keeps the objects of `slang-rhi` out of its public API and the backend `wgpu` has no `slang-rhi`. `CooperativeVectorStages` is a flag set of `bitflags`, as `InstanceFlags` is, and is empty by default.
+`CooperativeMatrixComponentType` has the variants of the type of the same name in `slang-rhi` (Section 11.15.3 of `docs/design/slang-rhi.md`). The types of cooperative matrices are those of `slango` and not re-exports, because SLO-36 keeps the objects of `slang-rhi` out of its public API and the backend `wgpu` has no `slang-rhi`. The two types of the stages are re-exports, because only `slang-rhi` can hold the `unsafe fn` that makes the promise (RHI-126 of that design).
 
 `CooperativeMatrixDesc` has no scope. It always asks for the subgroup scope, the only one that `slango` runs (SLO-154).
 
@@ -1635,9 +1626,9 @@ A failure of `slang_rhi::Device::new` of the kind `NoDevice` gives `ErrorKind::N
 
 ### 6.3. No Module for the Objects of `slang-rhi`
 
-SLO-36. `slango` MUST NOT offer a public module that returns the objects of `slang-rhi`, or any other public item that exists only with the feature `rhi`.
+SLO-36. `slango` MUST NOT offer a public module that returns the objects of `slang-rhi`, or any other public item that exists only with the feature `rhi`. The one exception is the promise of stages of SLO-152: the re-exports `CooperativeVectorStages` and `CooperativeVectorStageFlags`, and the field and the setter of `DeviceOptions` that take the first. The backend `wgpu` does not depend on `slang-rhi`, so these items cannot exist there.
 
-A module `slango::rhi` would put `slang-rhi` into the public API of `slango`, and no program needs its objects: no window and no Slint view runs on the backend `rhi` (Section 4.6). It can be added later without a breaking change, so the design leaves it out (SIMP-1). A build with `rhi` therefore has the public items of a build with `wgpu`, without the module `slango::wgpu_30`.
+A module `slango::rhi` would put `slang-rhi` into the public API of `slango`, and no program needs its objects: no window and no Slint view runs on the backend `rhi` (Section 4.6). It can be added later without a breaking change, so the design leaves it out (SIMP-1). A build with `rhi` therefore has the public items of a build with `wgpu`, without the module `slango::wgpu_30` and with the items of the exception.
 
 ### 6.4. What the Backend `rhi` Does Not Offer
 
@@ -1683,7 +1674,7 @@ The crate documentation states these differences, and this list is their one pla
 - On the backend `wgpu`, a loop that carries the result of an atomic operation into its next round fails to load on D3D12 and panics on Metal (NKB-4 in Section 3.5). The backend `rhi` runs it. On Metal, a compare-exchange loop could also lose an addition, which was read in the source of naga and not observed (NKB-5).
 - On the backend `wgpu` on D3D12 and on Metal, a plain variable that a loop carries into its next round can get a wrong value, without an error, when its new value is computed from something else that the loop changes, such as the loop counter (NKB-6 in Section 3.5). The backend `rhi` runs such a loop correctly.
 - Cooperative vectors work on the backend `rhi` on Vulkan only, on a device that offers them, and pointer parameters on that backend on every device type but D3D12. Elsewhere, the calls of Section 6.9 return `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that needs either. Where Slang refuses the code of the module first, as for a cooperative product on D3D12 and the CPU, the load fails with `ErrorKind::Compile` instead. A cooperative vector that meets no matrix runs as plain code on D3D12, CUDA, and the CPU (Section 6.9). On D3D12, a pointer parameter counts also when the entry point declares it and does not use it, and a pipeline with a vertex, fragment, or ray tracing entry point that declares one fails with `ErrorKind::UnsupportedParameter`.
-- Cooperative vectors in a render or ray tracing pipeline need the backend `rhi` on Vulkan and the assertion of SLO-152. Cooperative matrices in kernels, and reordering in ray tracing pipelines, need that backend and a device with the feature (Section 6.10).
+- Cooperative vectors in a render or ray tracing pipeline need the backend `rhi` on Vulkan and the promise of SLO-152. Cooperative matrices in kernels, and reordering in ray tracing pipelines, need that backend and a device with the feature (Section 6.10).
 - The layers of `slang.neural` need pointer parameters, and their backward pass fails to compile on the CPU device with `ErrorKind::Compile` (KB-11 of `docs/design/slang-compiler.md`).
 - On the backend `rhi`, a correct call can crash the process in `dispatch` when a parameter has the type of a structure `S` that inherits (KB-17 of `docs/design/slang-compiler.md`). It does for a `ConstantBuffer<S>` and for an `S` that holds a pointer, because the dispatch looks up their fields by name. A plain `uniform S t;` without a pointer works on Vulkan, the CPU, and CUDA. The backend `wgpu` makes no such lookup, by a reading. `slango` does not guard against the defect, and a program avoids it with a field of the type of the base instead of inheriting.
 
@@ -1787,7 +1778,7 @@ Adam and the setter `gradient` are shared code. The shared module `adam` holds t
 | --- | --- | --- |
 | `CooperativeVectorMatrix` | An uninhabited type, because no call of the backend creates one | A `slang_rhi::Buffer`, the zero matrix as bytes, and the `slang_rhi::CooperativeVectorMatrixDesc` of the matrix |
 | `Device::cooperative_vector_support` | Two `false` values | The two features of RHI-50 of `docs/design/slang-rhi.md` |
-| The combinations of the device | None | The list of RHI-51 of that design, read once, at the first kernel or asserted pipeline entry point whose metadata reports a combination |
+| The combinations of the device | None | The list of RHI-51 of that design, read once, at the first kernel or pipeline entry point of a promised stage whose metadata reports a combination |
 | The address of a buffer in a call | None | `ShaderObject::set_buffer_address` and the barriers of Section 9.15 |
 
 `CooperativeVectorMatrix::zeroed` runs the shared checks of its arguments first and then returns `ErrorKind::Unsupported` on the backend `wgpu` and on a device without the feature, with a message that names the feature and the adapter, as the calls of ray tracing do (Section 6.6). On Vulkan, a device can offer inference without training, so the layout `Training` needs the feature of training.
@@ -1823,7 +1814,7 @@ On D3D12, the `gpu` tests observed on WARP that a render stage with a product fa
 
 A plain function with a product does not fail the load on these device types. Its call fails with `ErrorKind::Compile` instead, wherever the table gives that kind for a kernel with the same product. A program therefore keeps kernels with cooperative vectors in a module of their own, which the documentation of `Call::cooperative_vector_matrix` states.
 
-A render pipeline on both backends, and a ray tracing pipeline on the backend `rhi`, fails with `ErrorKind::UnsupportedParameter` when a stage uses a parameter for a cooperative vector matrix or a pointer parameter. On D3D12, a pointer parameter that a stage only declares is enough. On Vulkan and on the backend `wgpu`, a pipeline with an entry point whose SPIR-V declares a cooperative vector type fails in the same way, whatever kind of parameter holds the matrix. On Vulkan, a stage that the program asserted under SLO-152 is the exception for cooperative vectors and their matrices.
+A render pipeline on both backends, and a ray tracing pipeline on the backend `rhi`, fails with `ErrorKind::UnsupportedParameter` when a stage uses a parameter for a cooperative vector matrix or a pointer parameter. On D3D12, a pointer parameter that a stage only declares is enough. On Vulkan and on the backend `wgpu`, a pipeline with an entry point whose SPIR-V declares a cooperative vector type fails in the same way, whatever kind of parameter holds the matrix. On Vulkan, a stage that the program promised under SLO-152 is the exception for cooperative vectors and their matrices.
 
 On the backend `wgpu`, `RayTracingPipelineBuilder::build` returns `ErrorKind::Unsupported` for every ray tracing pipeline after its checks of the lists and the sizes (SLO-53).
 
@@ -2796,18 +2787,11 @@ SLO-152. On the backend `rhi` on Vulkan, the load MUST accept a vertex, fragment
 - The device lists every product that the metadata of the entry point reports, by the rules of SLO-83.
 - The entry point uses no training operation.
 
-Every other such entry point MUST become the rejected record of SLO-83, whose message names the entry point and the condition. For a stage that the program did not assert, the message also names `with_cooperative_vector_stages` and says that slang-rhi does not report the stages. The kind stays `UnsupportedParameter` in each case, so that a program that matches on it for a pipeline needs no change.
+Every other such entry point MUST become the rejected record of SLO-83, whose message names the entry point and the condition. For a stage that the program did not promise, the message also names `with_cooperative_vector_stages` and says that slang-rhi does not report the stages. The kind stays `UnsupportedParameter` in each case, so that a program that matches on it for a pipeline needs no change.
 
-Vulkan allows cooperative vectors only in some stages, which slang-rhi does not report (RHI-123 of `docs/design/slang-rhi.md`). `slango` therefore refuses every stage by default and leaves the assertion to the program.
+Vulkan allows cooperative vectors only in some stages, which slang-rhi does not report (RHI-123 of `docs/design/slang-rhi.md`). `slango` therefore refuses every stage by default. A program promises the stages that its device supports through the `unsafe fn` `CooperativeVectorStages::assume_supported` of `slang-rhi`, whose `# Safety` section states the duty (RHI-126 of that design).
 
-The documentation of the setter MUST state these points, because the program takes over a condition of valid use that nothing else checks:
-
-- The program asserts that the device supports cooperative vectors in the stages that it names.
-- A wrong assertion is invalid use of Vulkan, whose behaviour is undefined.
-- The property `cooperativeVectorSupportedStages` of `VkPhysicalDeviceCooperativeVectorPropertiesNV`, which `vulkaninfo` shows, holds the stages that the device supports.
-- `slango` cannot check the assertion.
-
-The setter is a safe function, although a wrong argument leads to undefined behaviour. An `unsafe fn` would state the duty in the type system, but SLO-2 allows no unsafe code in `slango`. The setter is a second exception to the rule that a safe call stays within valid use, after the recursion of SLO-53. The refusal by default limits it to programs that ask for it.
+The setter `with_cooperative_vector_stages` is a safe function, because only a caller that wrote unsafe code holds a value with a stage. Its documentation MUST state that the promise is about the device that these options open and that `slango` cannot check it. Otherwise a program can reuse a value that is true for one adapter with options that open another.
 
 `Draw::cooperative_vector_matrix` and `Trace::cooperative_vector_matrix` bind a matrix as the setter of a `Call` does, with the same checks and the same duties of the shader. On the backend `wgpu`, no matrix exists to pass to them.
 
@@ -4114,21 +4098,23 @@ Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__incl
 
 SLO-155. Every `gpu` test of `slango` that needs shader execution reordering, cooperative matrices, or cooperative vectors in a pipeline MUST take its device through a helper of its test binary that follows SLO-89, and through that of SLO-56 when it traces rays. The helper names the missing feature in its line. The variable of that feature turns the skip into a failure: `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, in a pipeline as well, `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES`, or `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING`. The tests of the refusals MUST NOT skip, because a skipped refusal hides a check that no longer runs.
 
+A test makes the promise of SLO-152 only in a helper, under an `#[expect(unsafe_code)]` with a reason on that helper.
+
 These tests are the acceptance tests of M25:
 
 - A ray tracing pipeline that reorders and one that does not render the same image, compared texel for texel. The image has hits of several materials and misses.
-- A closest-hit entry point evaluates a small network with cooperative vectors, on a device opened with `CooperativeVectorStages::CLOSEST_HIT`. The test compares the result with a plain implementation in `f32`, within a tolerance that it states and derives from the precision of `half`.
+- A closest-hit entry point evaluates a small network with cooperative vectors, on a device opened with the promise of `CooperativeVectorStageFlags::CLOSEST_HIT`. The test compares the result with a plain implementation in `f32`, within a tolerance that it states and derives from the precision of `half`.
 - A compute kernel multiplies two cooperative matrices. The test compares the result with the product computed on the CPU for equality, with inputs whose exact product the component type can hold.
 
-The unit tests cover every refusal of SLO-152 to SLO-154, through pure functions that take the SPIR-V, the metadata, and the features and answers of a device. Those of the fixed-entry test cover a fixed size, a flexible size, and a triple size that overflows. Those of the thread group size cover a multiple of the largest wave size, another size, and an unknown wave size, and those of the version cover SPIR-V 1.5 and 1.6. They also check that `CooperativeVectorStages` is empty by default.
+The unit tests cover every refusal of SLO-152 to SLO-154, through pure functions that take the SPIR-V, the metadata, and the features and answers of a device. Those of the fixed-entry test cover a fixed size, a flexible size, and a triple size that overflows. Those of the thread group size cover a multiple of the largest wave size, another size, and an unknown wave size, and those of the version cover SPIR-V 1.5 and 1.6. They also check that the default options promise no stage.
 
 These `gpu` tests cover refusals on every device that reaches them:
 
-- A closest-hit entry point with a cooperative vector on a device opened without the assertion, whose pipeline fails with `UnsupportedParameter` and a message that names the setter.
+- A closest-hit entry point with a cooperative vector on a device opened without the promise, whose pipeline fails with `UnsupportedParameter` and a message that names the setter.
 - An entry point that reorders on a device without the feature, whose pipeline fails with `Unsupported`, while a second pipeline of the module without it is created.
 - A kernel with a cooperative matrix on a device without the feature and on the backend `wgpu`, for which `Module::kernel` returns `Unsupported`, while a plain kernel of the module runs.
 
-No test opens a device with a wrong assertion of stages, because its behaviour is undefined.
+No test opens a device with a false promise of stages, because its behaviour is undefined.
 
 ## 14. Assumptions to Confirm
 
@@ -4199,7 +4185,7 @@ Of the questions of the architecture design that name this document, these secti
 
 The threat model treats the shader source, the file paths, and the options that a program passes as trusted input from the program itself, as Hard Rule 14 of `AGENTS.md` states. It covers mistakes in the arguments of a call, which Section 9.3 checks.
 
-`slango` has no unsafe code (SLO-2). Its build script does nothing without the feature `neural`, and with it only reads the clone of `slang-src` and writes one text into `OUT_DIR` (SLO-85). Its memory safety rests on the safe APIs of wgpu and `slang-compiler`, and on the backend `rhi` on the safe API of `slang-rhi`, which checks the conditions of valid use of the graphics API that it can check before each call into slang-rhi (RHI-20 of `docs/design/slang-rhi.md`).
+`slango` has no unsafe code outside its documentation examples and tests (SLO-2). Its build script does nothing without the feature `neural`, and with it only reads the clone of `slang-src` and writes one text into `OUT_DIR` (SLO-85). Its memory safety rests on the safe APIs of wgpu and `slang-compiler`, and on the backend `rhi` on the safe API of `slang-rhi`, which checks the conditions of valid use of the graphics API that it can check before each call into slang-rhi (RHI-20 of `docs/design/slang-rhi.md`).
 
 The next paragraph holds for the backend `wgpu` only. The backend `rhi` hands the code that Slang generates to the driver without the validation of naga and without injected bounds checks (Section 6.5), so the safety of the GPU's memory accesses there rests on Slang, slang-rhi, and the driver.
 
@@ -4217,7 +4203,7 @@ The indexes of a generated kernel stay inside each tensor by SLO-70, SLO-72, and
 
 A pointer parameter widens those risks, because the shader can compute any address from the one that `Call::address` gives, and no feature of a device bounds the access. A cooperative product or accumulation reads and writes where the shader says, with the shape that it names. Both rest on the shader, which the threat model trusts, and the documentation of both setters states the duties of the shader (Sections 8.6 and 9.15).
 
-`DeviceOptions::with_cooperative_vector_stages` is a safe function whose wrong use is undefined behaviour of Vulkan (SLO-152). The threat model trusts the options of a program, and the default asserts nothing. Cooperative matrices need no such assertion, because SLO-154 checks every condition known to this design except the support of the compute stage, which SOA-34 assumes.
+A false promise about the stages of cooperative vectors is undefined behaviour of Vulkan. Only a caller that writes unsafe code can make one (SLO-152), and the default promises nothing. Cooperative matrices need no such promise, because SLO-154 checks every condition known to this design except the support of the compute stage, which SOA-34 assumes.
 
 A dispatch takes the address of a pointer parameter only from a `Buffer`. The crate does not recognize a pointer that a shader reads from the contents of a buffer or computes from an integer. Such a shader trusts those contents, and a wrong address among them makes it read or write any memory, on the CPU that of the program. The section "Pointers in a shader" of the crate documentation states this, and tells a program to load such a shader only when it controls what the buffer holds.
 
@@ -4300,8 +4286,8 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A cooperative vector matrix, or a kernel that uses one, on the backend `wgpu` or on a device without the feature | `Unsupported` from `CooperativeVectorMatrix::zeroed` and `Module::kernel`. Where Slang refuses the product first, `Compile` from the load of the whole module or from the call of a function, as on D3D12, on the CPU, and on CUDA with the matrix in a `StructuredBuffer` or an `RWStructuredBuffer` (Section 6.9) | Ask `Device::cooperative_vector_support` first, use a plain layer without it, and keep the kernel in a module of its own |
 | A module has a global `ByteAddressBuffer` or `RWByteAddressBuffer`, on a CUDA or CPU device | `Unsupported` from `Module::kernel` for every kernel and from every function call of the module (Section 6.9) | Move the buffer and the kernels that use it to a module of their own |
 | A kernel multiplies with types that the device does not list, such as a matrix of `float` | `Unsupported` from `Module::kernel` (SLO-83) | Use `half` for the matrix and the vectors |
-| A render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses cooperative vectors | `UnsupportedParameter` when the pipeline is created, on the backend `wgpu`, and on Vulkan unless the entry point meets SLO-152. On D3D12, `Compile` from the load for a product, and no error for a vector without one (Section 6.9) | On Vulkan, check the stages with `vulkaninfo` and assert them. Otherwise, compute the product in a kernel and pass the result in a buffer |
-| A program asserts a stage that the device does not support for cooperative vectors | Not detected. The behaviour is undefined (SLO-152) | Assert only the stages of `cooperativeVectorSupportedStages` |
+| A render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses cooperative vectors | `UnsupportedParameter` when the pipeline is created, on the backend `wgpu`, and on Vulkan unless the entry point meets SLO-152. On D3D12, `Compile` from the load for a product, and no error for a vector without one (Section 6.9) | On Vulkan, check the stages with `vulkaninfo` and promise them through `CooperativeVectorStages::assume_supported`. Otherwise, compute the product in a kernel and pass the result in a buffer |
+| The unsafe code of a program promises a stage that the device does not support for cooperative vectors | Not detected. The behaviour is undefined (SLO-152) | Promise only the stages of `cooperativeVectorSupportedStages` |
 | A ray tracing entry point reorders on a Vulkan device without the feature | `Unsupported` when the pipeline is created (SLO-153) | Ask `Device::shader_execution_reordering` first, and name an entry point that does not reorder |
 | A kernel uses a cooperative matrix that the device or `slango` does not support | `Unsupported` from `Module::kernel` (SLO-154) | Ask `Device::supports_cooperative_matrix` for each product, and use a fixed size of the driver and the subgroup scope without saturation |
 | The thread group size along x of a kernel with a cooperative matrix is not a multiple of the largest wave size, or the device does not report that size | `Unsupported` from `Module::kernel`, with both sizes in the message (SLO-154) | Choose a multiple of the wave size that the message names. Without a reported size, use another adapter |
@@ -4408,7 +4394,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | Label | Section | Summary |
 | --- | --- | --- |
 | SLO-1 | 4.1 | Depend on `slang-compiler` and `bitflags`, under the feature `wgpu` on wgpu 30 with `spirv` and `pollster`, under the feature `rhi` on `slang-rhi`, under the feature `neural` on `slang-src`, and on no other crate. |
-| SLO-2 | 4.1 | No unsafe code, and every shader of the backend `wgpu` through the validated path. |
+| SLO-2 | 4.1 | No unsafe code outside documentation examples and tests, and every shader of the backend `wgpu` through the validated path. |
 | SLO-3 | 5.1 | `Device`, `Module`, `Kernel`, and `Buffer<T>`, cheap to clone, holding their parents, created through options. |
 | SLO-4 | 6 | wgpu types appear only in the public module `slango::wgpu_30`. |
 | SLO-5 | 7.1 | `load_module` compiles on the calling thread, and on the backend `wgpu` releases every Slang object before it returns. |
@@ -4441,7 +4427,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-32 | 5.5 | Public enumerations and structs with only public fields are `#[non_exhaustive]`, except those of `__private`, which carry a lint exception. |
 | SLO-33 | 4.7 | The feature `rhi` enables the optional `slang-rhi`, by path and exact version, and `vendored`, and the crate does not check the target. |
 | SLO-34 | 6.1 | Each backend lives in one private module under the `cfg` of its feature, the public types hold the objects of the build's backend, and no trait or enumeration over backends exists. |
-| SLO-36 | 6.3 | No public module that returns the objects of `slang-rhi`, and no other public item of `rhi` alone. |
+| SLO-36 | 6.3 | No public module that returns the objects of `slang-rhi`, and no other public item of `rhi` alone, except those of the promise of stages. |
 | SLO-37 | 7.6 | A device of the backend `rhi` owns its global session, and each load creates its own session like the device session, walks its program, and keeps its Slang objects. |
 | SLO-38 | 7.6 | The load on the backend `rhi` creates a shader program and a compute pipeline for each compute entry point and fails as a whole. |
 | SLO-39 | 9.6 | A dispatch on the backend `rhi` runs the checks of SLO-14 first and writes the byte images and arguments into the shader objects by parameter path. |
@@ -4495,9 +4481,9 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-87 | 9.15 | `Call::address` writes the address of a buffer into a pointer parameter on Vulkan, CUDA, and the CPU, refuses a buffer smaller than one value of the pointee, keeps the buffer alive until the submission, and orders the pass with global barriers. |
 | SLO-88 | 13.12 | Example 9 fits a network to a function in a plain and a cooperative mode and fails when the loss stays above a bound. |
 | SLO-89 | 13.13 | Each `gpu` test of cooperative vectors takes its device through one helper that skips under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
-| SLO-150 | 5.9 | The types, queries, and setters of the shader features exist on both backends with the same signatures. |
+| SLO-150 | 5.9 | The types, queries, and setters of the shader features exist on both backends with the same signatures, except the promise of stages, which exists with `rhi` only. |
 | SLO-151 | 5.9 | The documentation of each query states what its answer does not tell. |
-| SLO-152 | 8.6 | On Vulkan, a pipeline entry point may multiply with cooperative vectors only in a stage that the program asserts, on a device with the feature that lists every product, and without training. |
+| SLO-152 | 8.6 | On Vulkan, a pipeline entry point may multiply with cooperative vectors only in a stage that the program promises through the `unsafe fn` of `slang-rhi`, on a device with the feature that lists every product, and without training. |
 | SLO-153 | 6.10 | On Vulkan, a ray tracing entry point that reorders on a device without the feature becomes a rejected record of the kind `Unsupported`. |
 | SLO-154 | 6.10 | The load rejects a kernel whose cooperative matrices fail the fixed-entry test or another check, whose thread group size along x is no multiple of the largest wave size, or whose SPIR-V is earlier than 1.6, and every other entry point with a cooperative matrix. The public query runs the fixed-entry test. |
 | SLO-155 | 13.14 | Each `gpu` test of a shader feature takes its device through a helper that skips under ARCH-40, and the refusals never skip. |

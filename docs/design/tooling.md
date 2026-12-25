@@ -489,6 +489,14 @@ filter = "package(slang-rhi) & test(/^gpu::cooperative_vector::/)"
 success-output = "final"
 ```
 
+Another override does the same for the tests of cooperative matrices of `slang-rhi`, which sit in the module `gpu::cooperative_matrix` (TOOL-62):
+
+```toml
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::cooperative_matrix::/)"
+success-output = "final"
+```
+
 The first override already keeps the output of the tests of ray tracing of `slango`, which sit in its module `gpu::ray_tracing`, so `slango` needs no override of its own. Each later crate whose tests of ray tracing can skip gets an override of the same form in the change that adds those tests, unless an override of its `gpu` tests already keeps their output.
 
 nextest does not run doctests, so `check-doctest` runs them, as Section 4.8 of the coding standard states.
@@ -1233,7 +1241,7 @@ The tests of cooperative vectors skip on the hosted runners under ARCH-40 of the
 SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 just test-rhi
 ```
 
-TOOL-62. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, because every hosted runner would fail. `.config/nextest.toml` MUST hold two overrides of the form of Section 4, so that the log shows the line of every skip and the losses of example 9: the one for the module `gpu::cooperative_vector` of the test binary of `slang-rhi` and the one for the module `gpu::fit_function` of that of the examples package, both of which Section 4 shows. The help comment of `test-rhi` names the variable.
+TOOL-62. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES`, or `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING`, because the tests would fail on a hosted runner whose device lacks the feature. `.config/nextest.toml` MUST hold three overrides of the form of Section 4, so that the log shows the line of every skip and the losses of example 9: those for the modules `gpu::cooperative_vector` and `gpu::cooperative_matrix` of the test binary of `slang-rhi` and the one for the module `gpu::fit_function` of that of the examples package, all of which Section 4 shows. The help comment of `test-rhi` names the three variables.
 
 The override of `slango` already keeps the output of every `gpu` test of that crate.
 
@@ -2484,6 +2492,6 @@ This table lists every labelled requirement of this document with a one-line sum
 | TOOL-59 | 7.6 | A probe on an experiment branch that is never merged establishes the raytracing tier of the built-in and the NuGet WARP before any code of ray tracing reaches `main`, and its result is recorded here. The support of lavapipe rests on Section 3.12 of `docs/design/slango.md` and on TOOL-58. |
 | TOOL-60 | 3.1 | `check-rhi` lints the rhi crates and `slango` without and with the features `optix` and `cpu`, and the examples without and with `optix`, and `test-rhi` tests them with the features and sets the directory of the OptiX headers of the clone for the tests. |
 | TOOL-61 | 7.7 | No job and no recipe sets `SLANG_RUST_REQUIRE_CUDA`, and the log of CI keeps the line of each skipped CUDA test. |
-| TOOL-62 | 7.8 | No job and no recipe sets `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, and two overrides keep the output of the cooperative vector tests of `slang-rhi` and of the tests of example 9. |
+| TOOL-62 | 7.8 | No job and no recipe sets `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES`, or `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING`, and three overrides keep the output of the cooperative vector and cooperative matrix tests of `slang-rhi` and of the tests of example 9. |
 | TOOL-63 | 7.8 | `check-rhi` and `test-rhi` build `slango` with `neural` beside `optix` and `cpu`, and `check-features` leaves it out. |
 | TOOL-64 | 9.3 | `check-semver-rhi` checks `slang-rhi`, and `slango` with `rhi`, `optix`, `cpu`, and `neural`, against crates.io, and the release procedure runs it before every release after `1.0.0`. |

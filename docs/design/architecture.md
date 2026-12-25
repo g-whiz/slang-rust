@@ -216,10 +216,10 @@ M17 makes `slang-src` an optional dependency of `slango` behind the opt-in featu
 
 ### 3.3. Unsafe Code
 
-Unsafe code appears only in `slang-compiler-sys`, `slang-compiler`, `slang-glslang-sys`, `slang-rhi-sys`, and `slang-rhi`, as Hard Rule 7 of `AGENTS.md` and Section 4.4 of the coding standard state. `slang-glslang-sys` declares the one foreign function that returns its loader, in an `unsafe extern "C"` block, and has no other unsafe code (SGL-13 of `docs/design/slang-glslang-sys.md`). The other crates have none:
+Unsafe code appears only in `slang-compiler-sys`, `slang-compiler`, `slang-glslang-sys`, `slang-rhi-sys`, and `slang-rhi`, as Hard Rule 7 of `AGENTS.md` and Section 4.4 of the coding standard state. `slang-glslang-sys` declares the one foreign function that returns its loader, in an `unsafe extern "C"` block, and has no other unsafe code (SGL-13 of `docs/design/slang-glslang-sys.md`). The other crates have none, except in the documentation examples and tests of `slango` (SLO-2 of `docs/design/slango.md`):
 
 - `slang-src` runs git and `slang-bindgen` parses headers, both through safe APIs (SRC-2 of `docs/design/slang-src.md` and SCS-57 of `docs/design/slang-compiler-sys.md`).
-- `slango` loads every shader through wgpu's validated path on the backend `wgpu`, and calls only the safe API of `slang-rhi` on the backend `rhi` (SLO-2 of `docs/design/slango.md`).
+- `slango` loads every shader through wgpu's validated path on the backend `wgpu`, and calls only the safe API of `slang-rhi` on the backend `rhi`.
 - `slang-slint` shares Slint's device and imports textures through safe APIs (SLS-4 of `docs/design/slang-slint.md`).
 - `slango-codegen` and `slango-macros` generate and compile Rust tokens only.
 
@@ -1109,10 +1109,10 @@ On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Sec
 
 - Deliverables, all on the backend `rhi`:
   - Shader execution reordering in ray tracing pipelines, with a query of the device.
-  - Cooperative vectors in the vertex, fragment, and ray tracing stages that a program asserts when it opens the device. They stay refused by default.
+  - Cooperative vectors in the vertex, fragment, and ray tracing stages that a program promises in its own unsafe code when it opens the device. They stay refused by default.
   - Cooperative matrices in compute kernels, with a query for one combination.
 - Depends on: M14 and M17.
-- Design document, which exists before any code of the milestone: Section 11.15 of `docs/design/slang-rhi.md`, with RHI-120 to RHI-125, and Sections 5.9, 6.10, 8.6, and 13.14 of `docs/design/slango.md`, with SLO-150 to SLO-155.
+- Design document, which exists before any code of the milestone: Section 11.15 of `docs/design/slang-rhi.md`, with RHI-120 to RHI-126, and Sections 5.9, 6.10, 8.6, and 13.14 of `docs/design/slango.md`, with SLO-150 to SLO-155.
 - Exit criteria: every check passes, and the three acceptance tests of Section 13.14 of `docs/design/slango.md` pass in the development container with `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES`, and `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING` set to `1`. `AGENTS.md`, `README.md`, and this document are updated.
 
 ## 16. Assumptions to Confirm
