@@ -80,11 +80,11 @@ This section is the one place for status, as of 2026-12-25. The agent updates it
 
 ### Releases
 
-The published version is `0.2.0-alpha.1`, which crates.io holds for all eleven crates, with `slang-src` at `0.2.0-alpha.1.slang.2026.17.0.25.gc7954ebd1`. The first release was `0.1.0-alpha.1`, of eight crates. `0.1.0-alpha.2`, `0.2.0-alpha.2`, and `0.3.0-alpha.1` were versions of `main` that were skipped and never published.
+The published version is `1.0.0`, which crates.io holds for all eleven crates, with `slang-src` at `1.0.0-slang.2026.23.1.0.g2cce5d213`. Its tag `v1.0.0` is on the commit `d3b07a2`. The earlier releases are `0.1.0-alpha.1`, of eight crates, and `0.2.0-alpha.1`, of all eleven.
 
-The next release is `1.0.0`, with `slang-src` at `1.0.0-slang.2026.23.1.0.g2cce5d213`. The manifests carry these versions, and the owner has not published them. The owner answered every question that the reviews of the public API raised, and the code implements the answers, so no question about the API blocks the release (Section 9.11 of `docs/design/tooling.md`).
+`main` carries the provisional version `1.0.1-dev`, with `slang-src` at `1.0.1-dev.slang.2026.23.1.0.g2cce5d213`. A provisional version is never published, and a change that needs a minor or a major release raises it in the same change (TOOL-37 of `docs/design/tooling.md`).
 
-From `1.0.0` on, the crates follow Semantic Versioning within the limits of ARCH-41 of `docs/design/architecture.md`, which each crate states in the section `# Stability` of its documentation. Section 9.2 of `docs/design/tooling.md` gives the version that `main` carries between releases.
+The crates follow Semantic Versioning within the limits of ARCH-41 of `docs/design/architecture.md`, which each crate states in the section `# Stability` of its documentation.
 
 ### Milestones
 
@@ -522,9 +522,9 @@ just check-semver
 just check-semver-rhi
 ```
 
-Both run cargo-semver-checks against the last release on crates.io and need network access. `check-semver` checks the crates of the dynamic route, and CI runs it. `check-semver-rhi` checks `slang-rhi` and `slango` on the backend `rhi`, runs on Linux only, and builds Slang and slang-rhi for each crate and each baseline. CI does not run it, so an agent runs it before every release after `1.0.0` (TOOL-64 of `docs/design/tooling.md`).
+Both run cargo-semver-checks against the last release on crates.io and need network access. `check-semver` checks the crates of the dynamic route, and CI runs it. `check-semver-rhi` checks `slang-rhi` and `slango` on the backend `rhi`, runs on Linux only, and builds Slang and slang-rhi for each crate and each baseline. CI does not run it, so an agent runs it before every release (TOOL-64 of `docs/design/tooling.md`).
 
-Until crates.io holds `1.0.0`, both take the step from `0.2.0-alpha.1` as a major change and run none of their checks of the API. Afterwards they fail on a breaking change that the version does not allow. Section 9.3 of that design lists the changes that no tool sees, such as those of the generated code, which a reviewer checks.
+Both fail on a breaking change that the version does not allow. Section 9.3 of that design lists the changes that no tool sees, such as those of the generated code, which a reviewer checks.
 
 ### Release
 

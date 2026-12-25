@@ -449,8 +449,8 @@
 //! says so, where it was about a Rust name before. `load_module` accepted such
 //! a file and now refuses it too. Declare a structure instead.
 //!
-//! Names of generated items changed where the published release did not split
-//! an acronym or a name in capitals. A kernel `CSMain`, whose struct was
+//! Names of generated items changed where the release `0.2.0-alpha.1` did not
+//! split an acronym or a name in capitals. A kernel `CSMain`, whose struct was
 //! `CSMain` and whose field was `csmain`, is now `CsMain` and `cs_main`, and a
 //! parameter `gHDRScale` is now the field `g_hdr_scale`. The struct of a
 //! structure had the Slang name and now has it in upper camel case, such as
@@ -459,11 +459,11 @@
 //! with an error that names both, so rename one of them.
 //!
 //! With the feature `rhi` of `slango`, a Slang file that includes a file with
-//! `#include` or `__include` fails to compile, where the published release
-//! read the included file on the machine that ran the program. Make the
-//! included file a module and `import` it.
+//! `#include` or `__include` fails to compile, where the release
+//! `0.2.0-alpha.1` read the included file on the machine that ran the program.
+//! Make the included file a module and `import` it.
 //!
-//! The macro now accepts two kinds of file that the published release
+//! The macro now accepts two kinds of file that the release `0.2.0-alpha.1`
 //! refused: a file with a kernel that has a parameter of an acceleration
 //! structure, and a file with a global `ByteAddressBuffer` or
 //! `RWByteAddressBuffer` that no kernel uses.
