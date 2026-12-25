@@ -1,13 +1,14 @@
 use std::cell::RefCell;
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 
-use slang_rhi_sys::{ICommandEncoder, IDevice, IQueryPool, QueryResultState};
+use slang_rhi_sys::{ICommandEncoder, IDevice, IQueryPool, QueryType};
 
 use crate::command::CommandEncoder;
 use crate::device::Device;
-use crate::error::{self, Error, Operation, Result, check_device};
+use crate::error::{Error, Operation, Result, check_device};
 use crate::guard;
 use crate::owned::Owned;
+use crate::query::{create_pool, is_resolved, read_results};
 
 /// A pool of timestamps, counts of the clock of the device that a command
 /// buffer writes when the device reaches them.
@@ -63,10 +64,14 @@ impl Device {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
-    /// before any call into slang-rhi, when `count` is 0, and the error that
-    /// slang-rhi reports for the creation.
+    /// before any call into slang-rhi, when `count` is 0, and one of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), also before
+    /// any call, when the device does not offer timestamps. Returns the error
+    /// that slang-rhi reports for the creation.
     pub fn create_timestamp_pool(&self, count: u32) -> Result<TimestampPool> {
-        // SAFETY: the device is live while `self` lives.
+        self.check_timestamps(Operation::CreateTimestampPool)?;
+        // SAFETY: the device is live while `self` lives, and it offers
+        // timestamps by the check above.
         let slots = unsafe { Slots::create(self.as_non_null(), count) }?;
         Ok(TimestampPool {
             slots,
@@ -123,14 +128,18 @@ impl CommandEncoder {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the pool belongs to another
     /// device, when `index` is not below the count of the pool, or when a
-    /// timestamp was already recorded into the slot.
+    /// timestamp was already recorded into the slot. Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), also before
+    /// any call, when the device does not offer timestamps.
     ///
     /// # Platform support
     ///
-    /// On Vulkan, the queue of the device has to support timestamps, which
-    /// slang-rhi does not check. This was read in the source of slang-rhi and
-    /// not observed.
+    /// On Vulkan, the queue of the device has to support timestamps.
+    /// slang-rhi reports timestamps as offered on every Vulkan device without
+    /// looking at the queue, so the crate cannot refuse a queue without them.
+    /// This was read in the source of slang-rhi and not observed.
     pub fn write_timestamp(&mut self, pool: &TimestampPool, index: u32) -> Result<()> {
+        self.device().check_timestamps(Operation::WriteTimestamp)?;
         check_device(
             pool.device.as_non_null(),
             self.device().as_non_null(),
@@ -140,7 +149,7 @@ impl CommandEncoder {
         // SAFETY: the encoder is live while `self` lives, it is not finished,
         // because `finish` consumes `self`, and no pass of it is open, because
         // every pass ends before its method returns or unwinds. The pool
-        // belongs to its device by the check above.
+        // belongs to its device, which offers timestamps, by the checks above.
         unsafe { pool.slots.write(self.as_non_null(), index) }
     }
 }
@@ -188,22 +197,19 @@ impl Slots {
     ///
     /// # Safety
     ///
-    /// `device` points to a live device. Breaking this is undefined
-    /// behaviour.
+    /// `device` points to a live device that offers timestamps. Breaking this
+    /// is undefined behaviour.
     unsafe fn create(device: NonNull<IDevice>, count: u32) -> Result<Self> {
         let operation = Operation::CreateTimestampPool;
         if count == 0 {
             return Err(Error::invalid(operation, "the count of timestamps is 0"));
         }
-        let len = usize::try_from(count).map_err(|_overflow| {
-            Error::invalid(operation, format!("the count {count} does not fit memory"))
-        })?;
         Ok(Self {
-            // SAFETY: the caller guarantees that `device` is live, and the
-            // count is not 0 by the check above.
-            raw: unsafe { create_query_pool(device, count, operation) }?,
+            // SAFETY: the caller guarantees that `device` is live and offers
+            // timestamps, and the count is not 0 by the check above.
+            raw: unsafe { create_pool(device, QueryType::Timestamp, count, operation) }?,
             count,
-            used: RefCell::new(vec![false; len]),
+            used: RefCell::new((0..count).map(|_slot| false).collect()),
         })
     }
 
@@ -213,8 +219,8 @@ impl Slots {
     /// # Safety
     ///
     /// `encoder` points to a live command encoder of the device of the pool
-    /// that is not finished and has no open pass. Breaking any of these is
-    /// undefined behaviour.
+    /// that is not finished and has no open pass, and whose queue supports
+    /// timestamps. Breaking any of these is undefined behaviour.
     unsafe fn write(&self, encoder: NonNull<ICommandEncoder>, index: u32) -> Result<()> {
         let operation = Operation::WriteTimestamp;
         let mut used = self.used.borrow_mut();
@@ -251,49 +257,13 @@ impl Slots {
         if !unsafe { is_resolved(self.raw.as_non_null(), self.count, operation) }? {
             return Ok(None);
         }
-        let mut results = vec![0_u64; self.used.borrow().len()];
-        let pool = self.raw.as_ptr();
-        let count = self.count;
-        let out = results.as_mut_ptr();
-        let result = guard::call("IQueryPool::getResult", || {
-            // SAFETY: `pool` is live while `self` lives and has `count` slots,
-            // and `out` points to one writable `u64` for each of them. Every
-            // slot is resolved, so the call does not wait.
-            unsafe { IQueryPool::getResult(pool, 0, count, out) }
-        });
-        error::check(operation, result, None)?;
+        let mut results = vec![0; self.used.borrow().len()];
+        // SAFETY: as above, and `results` holds one value for each slot,
+        // because `used` does. Every slot is resolved, so the call does not
+        // wait.
+        unsafe { read_results(self.raw.as_non_null(), self.count, &mut results, operation) }?;
         Ok(Some(results))
     }
-}
-
-/// Creates a pool of `count` timestamps on the device `device` for
-/// `operation`.
-///
-/// # Safety
-///
-/// `device` points to a live device, and `count` is not 0. Breaking either is
-/// undefined behaviour.
-pub(crate) unsafe fn create_query_pool(
-    device: NonNull<IDevice>,
-    count: u32,
-    operation: Operation,
-) -> Result<Owned<IQueryPool>> {
-    let desc = slang_rhi_sys::QueryPoolDesc {
-        r#type: slang_rhi_sys::QueryType::Timestamp,
-        count,
-        ..slang_rhi_sys::QueryPoolDesc::default()
-    };
-    let mut out: *mut IQueryPool = ptr::null_mut();
-    let result = guard::call("IDevice::createQueryPool", || {
-        // SAFETY: the caller guarantees that `device` is live. `desc` is a
-        // live descriptor of a count that is not 0, and `out` is a live
-        // out-pointer.
-        unsafe { IDevice::createQueryPool(device.as_ptr(), &raw const desc, &raw mut out) }
-    });
-    error::check(operation, result, None)?;
-    // SAFETY: the call succeeded, and slang-rhi returns the pool with one
-    // reference added for the caller.
-    unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(operation))
 }
 
 /// Records a timestamp into the slot `index` of the pool `pool` with the
@@ -303,7 +273,10 @@ pub(crate) unsafe fn create_query_pool(
 ///
 /// `encoder` points to a live command encoder that is not finished and has no
 /// open pass, and `pool` to a live pool of timestamps of the same device with
-/// a slot `index`. Breaking any of these is undefined behaviour.
+/// a slot `index`. The device offers timestamps, and on Vulkan its queue
+/// supports them, which means that `timestampValidBits` of its queue family is
+/// not 0. slang-rhi does not report the last condition, so no caller in this
+/// crate can check it. Breaking any of these is undefined behaviour.
 pub(crate) unsafe fn record_timestamp(
     encoder: NonNull<ICommandEncoder>,
     pool: NonNull<IQueryPool>,
@@ -317,38 +290,11 @@ pub(crate) unsafe fn record_timestamp(
     });
 }
 
-/// Returns whether the device has finished every submission that writes one of
-/// the first `count` slots of the pool `pool`, and each of these slots is
-/// written, without a wait.
-///
-/// slang-rhi reports a slot as resolved only once its own count of finished
-/// submissions covers the whole submission that wrote the slot. No fence takes
-/// part.
-///
-/// # Safety
-///
-/// `pool` points to a live query pool with at least `count` slots. Breaking
-/// this is undefined behaviour.
-pub(crate) unsafe fn is_resolved(
-    pool: NonNull<IQueryPool>,
-    count: u32,
-    operation: Operation,
-) -> Result<bool> {
-    let mut state = QueryResultState::Reset;
-    let result = guard::call("IQueryPool::getResultState", || {
-        // SAFETY: the caller guarantees that `pool` is live and has the
-        // slots, and `state` is a live out-pointer.
-        unsafe { IQueryPool::getResultState(pool.as_ptr(), 0, count, &raw mut state) }
-    });
-    error::check(operation, result, None)?;
-    Ok(state == QueryResultState::Resolved)
-}
-
 #[cfg(test)]
 mod tests {
     use std::ptr::NonNull;
 
-    use slang_rhi_sys::{IDevice, IQueryPool, QueryResultState};
+    use slang_rhi_sys::{IDevice, IQueryPool, QueryResultState, QueryType};
 
     use super::Slots;
     use crate::ErrorKind;
@@ -405,7 +351,7 @@ mod tests {
         assert_eq!(
             log.events(),
             [
-                Event::create_query_pool("device", 2),
+                Event::create_query_pool("device", QueryType::Timestamp, 2),
                 Event::write_timestamp("encoder", "pool", 1),
                 Event::write_timestamp("encoder", "pool", 0),
                 Event::release("pool", 0),
@@ -432,15 +378,15 @@ mod tests {
             slots.read().expect("the results are read"),
             Some(vec![70, 90])
         );
-        let state = Event::call("pool", "getResultState");
+        let state = Event::query("pool", "getResultState", 0, 2);
         assert_eq!(
             log.events(),
             [
-                Event::create_query_pool("device", 2),
+                Event::create_query_pool("device", QueryType::Timestamp, 2),
                 state.clone(),
                 state.clone(),
                 state,
-                Event::call("pool", "getResult"),
+                Event::query("pool", "getResult", 0, 2),
             ]
         );
         drop(slots);
@@ -454,6 +400,20 @@ mod tests {
         let (device, pool, slots) = slots(&log, 1);
         FakeQueryPool::answer_states_with_failure(pool);
         let error = slots.read().expect_err("the state is not read");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_eq!(error.operation(), Operation::ReadTimestamps);
+        drop(slots);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(device) };
+    }
+
+    #[test]
+    fn a_failed_read_of_the_results_is_an_error() {
+        let log = Log::new();
+        let (device, pool, slots) = slots(&log, 1);
+        FakeQueryPool::set_state(pool, QueryResultState::Resolved);
+        FakeQueryPool::answer_results_with_failure(pool);
+        let error = slots.read().expect_err("the results are not read");
         assert_eq!(error.kind(), ErrorKind::Failed);
         assert_eq!(error.operation(), Operation::ReadTimestamps);
         drop(slots);

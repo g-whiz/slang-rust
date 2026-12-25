@@ -1,10 +1,10 @@
+use std::collections::HashSet;
 use std::ptr::NonNull;
 
-use slang_rhi_sys::{BufferOffsetPair, IBuffer, IComputePassEncoder, IDevice, IRenderPassEncoder};
+use slang_rhi_sys::{BufferOffsetPair, IBuffer, IDevice};
 
 use crate::buffer::{BufferUsage, Region, check_range, check_region};
 use crate::error::{Error, Operation, Result};
-use crate::guard;
 
 /// The arguments of a dispatch that the device reads from a buffer, as
 /// [`ComputePassEncoder::dispatch_indirect`](crate::ComputePassEncoder::dispatch_indirect)
@@ -265,7 +265,8 @@ impl Command {
     fn operation(self) -> Operation {
         match self {
             Self::Dispatch => Operation::DispatchIndirect,
-            Self::Draw | Self::DrawIndexed => Operation::Draw,
+            Self::Draw => Operation::DrawIndirect,
+            Self::DrawIndexed => Operation::DrawIndexedIndirect,
         }
     }
 
@@ -315,127 +316,46 @@ pub(crate) fn check_arguments(
 /// completes, so no other buffer has the same address during the pass.
 #[derive(Debug, Default)]
 pub(crate) struct PassUses {
-    inputs: Vec<NonNull<IBuffer>>,
-    arguments: Vec<NonNull<IBuffer>>,
+    inputs: HashSet<NonNull<IBuffer>>,
+    arguments: HashSet<NonNull<IBuffer>>,
 }
 
 impl PassUses {
     /// Checks that a draw with the vertex and index buffers `inputs` and the
     /// argument buffer `argument` gives no buffer of the pass both uses, and
-    /// adds its buffers.
+    /// adds its buffers. An error reports `operation`.
     pub(crate) fn add(
         &mut self,
-        inputs: &[NonNull<IBuffer>],
+        mut inputs: impl Iterator<Item = NonNull<IBuffer>> + Clone,
         argument: Option<NonNull<IBuffer>>,
+        operation: Operation,
     ) -> Result<()> {
-        let argument_is_input = argument
-            .is_some_and(|argument| self.inputs.contains(&argument) || inputs.contains(&argument));
-        let input_is_argument = inputs.iter().any(|input| self.arguments.contains(input));
-        if argument_is_input || input_is_argument {
+        let argument_is_input = argument.is_some_and(|argument| {
+            self.inputs.contains(&argument) || inputs.clone().any(|input| input == argument)
+        });
+        let new_inputs = inputs.clone();
+        if argument_is_input || inputs.any(|input| self.arguments.contains(&input)) {
             return Err(Error::invalid(
-                Operation::Draw,
+                operation,
                 "a buffer is both an argument buffer and a vertex or index buffer of the pass",
             ));
         }
-        for input in inputs {
-            if !self.inputs.contains(input) {
-                self.inputs.push(*input);
-            }
-        }
-        if let Some(argument) = argument
-            && !self.arguments.contains(&argument)
-        {
-            self.arguments.push(argument);
-        }
+        self.inputs.extend(new_inputs);
+        self.arguments.extend(argument);
         Ok(())
     }
 }
 
-/// Records a dispatch with the pass `pass` whose arguments lie at `offset` of
-/// the buffer `arguments`, on the promise that they are valid.
-///
-/// # Safety
-///
-/// `pass` points to the live and open pass encoder of a compute pass in which
-/// a pipeline is bound, and `arguments` to a live buffer of its device that
-/// passed [`check_arguments`] for `offset` and [`Command::Dispatch`]. Breaking
-/// any of these is undefined behaviour.
-pub(crate) unsafe fn record_dispatch(
-    pass: NonNull<IComputePassEncoder>,
+/// Returns the place at `offset` of the buffer `arguments` as slang-rhi reads
+/// it, on the promise that the arguments there are valid.
+pub(crate) fn argument_pair(
     arguments: NonNull<IBuffer>,
     offset: usize,
     IndirectPromise(()): IndirectPromise,
-) {
-    let arguments = BufferOffsetPair {
+) -> BufferOffsetPair {
+    BufferOffsetPair {
         buffer: arguments.as_ptr(),
         offset,
-    };
-    guard::call("IComputePassEncoder::dispatchComputeIndirect", || {
-        // SAFETY: the caller guarantees that the pass is live and open with a
-        // bound pipeline, and that `arguments` names a live buffer that holds
-        // the arguments. The promise covers their values. slang-rhi keeps its
-        // own reference to the buffer until the command buffer completes.
-        unsafe {
-            IComputePassEncoder::dispatchComputeIndirect(pass.as_ptr(), &raw const arguments);
-        }
-    });
-}
-
-/// Records one draw with the pass `pass` whose arguments lie at `offset` of
-/// the buffer `arguments`, with indices when `indexed` is true, on the promise
-/// that they are valid.
-///
-/// # Safety
-///
-/// `pass` points to the live and open pass encoder of a render pass in which a
-/// pipeline of the formats of the targets is bound, and whose render state
-/// sets a vertex buffer for each stream and, for a draw with indices, an index
-/// buffer. `arguments` points to a live buffer of its device that passed
-/// [`check_arguments`] for `offset` and the command. Breaking any of these is
-/// undefined behaviour.
-pub(crate) unsafe fn record_draw(
-    pass: NonNull<IRenderPassEncoder>,
-    arguments: NonNull<IBuffer>,
-    offset: usize,
-    indexed: bool,
-    IndirectPromise(()): IndirectPromise,
-) {
-    let pass = pass.as_ptr();
-    let arguments = BufferOffsetPair {
-        buffer: arguments.as_ptr(),
-        offset,
-    };
-    let no_count = BufferOffsetPair::default();
-    if indexed {
-        guard::call("IRenderPassEncoder::drawIndexedIndirect", || {
-            // SAFETY: the caller guarantees that the pass is live and open
-            // with a bound pipeline and all its buffers, and that `arguments`
-            // names a live buffer that holds the arguments of one draw, whose
-            // values the promise covers.
-            // `no_count` names no buffer, so slang-rhi reads no count.
-            // slang-rhi keeps its own reference to the buffer until the
-            // command buffer completes.
-            unsafe {
-                IRenderPassEncoder::drawIndexedIndirect(
-                    pass,
-                    1,
-                    &raw const arguments,
-                    &raw const no_count,
-                );
-            }
-        });
-    } else {
-        guard::call("IRenderPassEncoder::drawIndirect", || {
-            // SAFETY: as above.
-            unsafe {
-                IRenderPassEncoder::drawIndirect(
-                    pass,
-                    1,
-                    &raw const arguments,
-                    &raw const no_count,
-                );
-            }
-        });
     }
 }
 
@@ -588,20 +508,22 @@ mod tests {
         let [vertices, indices, arguments, other] = [8, 16, 24, 32].map(buffer);
         let mut uses = PassUses::default();
         for argument in [None, Some(arguments), Some(arguments)] {
-            uses.add(&[vertices, indices], argument)
+            uses.add([vertices, indices].into_iter(), argument, Operation::Draw)
                 .expect("each buffer has one use");
         }
-        for (inputs, argument) in [
-            (vec![], Some(vertices)),
-            (vec![], Some(indices)),
-            (vec![arguments], None),
-            (vec![other], Some(other)),
+        for (input, argument, operation) in [
+            (None, Some(vertices), Operation::DrawIndirect),
+            (None, Some(indices), Operation::DrawIndexedIndirect),
+            (Some(arguments), None, Operation::Draw),
+            (Some(other), Some(other), Operation::DrawIndirect),
         ] {
-            let error = uses.add(&inputs, argument).expect_err("two uses");
+            let error = uses
+                .add(input.into_iter(), argument, operation)
+                .expect_err("two uses");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-            assert_eq!(error.operation(), Operation::Draw);
+            assert_eq!(error.operation(), operation);
         }
-        uses.add(&[other], None)
+        uses.add([other].into_iter(), None, Operation::Draw)
             .expect("a refused draw adds no use");
     }
 }

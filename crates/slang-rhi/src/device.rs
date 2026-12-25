@@ -1,6 +1,6 @@
 #[cfg(feature = "optix")]
 use std::ffi::CString;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
 #[cfg(feature = "optix")]
 use std::path::{Path, PathBuf};
@@ -18,7 +18,8 @@ use slang_compiler_sys::{
 use slang_rhi_sys::{Capability, Feature, IAdapter, IDevice, IRHI};
 
 use crate::callback::{self, Callback, DebugMessage};
-use crate::error::{self, Error, Operation, Result};
+use crate::compile_session::has_feature;
+use crate::error::{self, Error, Operation, Result, check_feature};
 use crate::guard;
 use crate::instance;
 use crate::owned::Owned;
@@ -998,6 +999,7 @@ pub struct Device {
     global_session: GlobalSession,
     info: DeviceInfo,
     debug_labels: bool,
+    timestamps: bool,
     #[cfg(feature = "optix")]
     optix: Option<OptixArgument>,
 }
@@ -1078,17 +1080,9 @@ impl Device {
             #[cfg(feature = "optix")]
             let slang = with_entry(slang, optix_entry.as_ref());
             let extensions = [c"VK_EXT_debug_utils".as_ptr()];
-            let vulkan = slang_rhi_sys::VulkanDeviceExtendedDesc {
-                instanceExtensionCount: 1,
-                instanceExtensions: extensions.as_ptr(),
-                ..slang_rhi_sys::VulkanDeviceExtendedDesc::default()
-            };
+            let vulkan = with_extensions(&extensions);
             let raw_desc = slang_rhi_sys::DeviceDesc {
-                next: if desc.debug_labels {
-                    (&raw const vulkan).cast()
-                } else {
-                    ptr::null()
-                },
+                next: device_chain(&vulkan, desc.debug_labels),
                 deviceType: desc.device_type.to_raw(),
                 adapter,
                 slang,
@@ -1122,6 +1116,7 @@ impl Device {
         })?;
         let device = raw.as_ptr();
         let info = read_info(&raw)?;
+        let timestamps = has_feature(raw.as_non_null(), Feature::TimestampQuery);
         let mut session: *mut ISession = ptr::null_mut();
         let result = guard::call("IDevice::getSlangSession", || {
             // SAFETY: `device` is live, and `session` is a live out-pointer.
@@ -1141,6 +1136,7 @@ impl Device {
             global_session,
             info,
             debug_labels: desc.debug_labels,
+            timestamps,
             #[cfg(feature = "optix")]
             optix,
         })
@@ -1198,6 +1194,12 @@ impl Device {
     /// which are valid only when the instance has the extension.
     pub(crate) fn takes_debug_labels(&self) -> bool {
         takes_debug_labels(self.info.device_type(), self.debug_labels)
+    }
+
+    /// Checks that slang-rhi reports timestamps for the device, which
+    /// `operation` needs.
+    pub(crate) fn check_timestamps(&self, operation: Operation) -> Result<()> {
+        check_feature(self.timestamps, "TimestampQuery", operation)
     }
 
     pub(crate) fn as_ptr(&self) -> *mut IDevice {
@@ -1294,12 +1296,7 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
     let limits = &info.limits;
     let device_type = DeviceType::from_raw(info.deviceType, Operation::CreateDevice)?;
     let ray_tracing_offered = offers_ray_tracing(device_type, cfg!(feature = "optix"));
-    let has_feature = |feature: Feature| {
-        guard::call("IDevice::hasFeature", || {
-            // SAFETY: `device` is live while `raw` lives.
-            unsafe { IDevice::hasFeature(device, feature) }
-        })
-    };
+    let has_feature = |feature: Feature| has_feature(raw.as_non_null(), feature);
     let traces = |feature: Feature| ray_tracing_offered && has_feature(feature);
     let cooperative_vectors = cooperative_vector_support(
         device_type,
@@ -1328,6 +1325,30 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         cooperative_vectors,
         timestamp_frequency: info.timestampFrequency,
     })
+}
+
+/// Returns the extended description of a Vulkan device whose instance has the
+/// extension that `extensions` names.
+fn with_extensions(extensions: &[*const c_char; 1]) -> slang_rhi_sys::VulkanDeviceExtendedDesc {
+    slang_rhi_sys::VulkanDeviceExtendedDesc {
+        instanceExtensionCount: 1,
+        instanceExtensions: extensions.as_ptr(),
+        ..slang_rhi_sys::VulkanDeviceExtendedDesc::default()
+    }
+}
+
+/// Returns the chain of the description of a device, which holds `labels`, the
+/// extension of debug labels, when `debug_labels` is true, and nothing
+/// otherwise.
+fn device_chain(
+    labels: &slang_rhi_sys::VulkanDeviceExtendedDesc,
+    debug_labels: bool,
+) -> *const c_void {
+    if debug_labels {
+        ptr::from_ref(labels).cast()
+    } else {
+        ptr::null()
+    }
 }
 
 /// Returns whether a debug group or marker may reach slang-rhi on a device of
@@ -1474,6 +1495,7 @@ mod tests {
     use std::ffi::c_char;
     #[cfg(feature = "optix")]
     use std::path::Path;
+    use std::ptr;
 
     #[cfg(feature = "optix")]
     use slang_compiler::CompilerOptions;
@@ -1483,13 +1505,24 @@ mod tests {
     #[cfg(feature = "optix")]
     use super::optix_argument;
     use super::{
-        Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, name_from_array,
-        offers_ray_tracing, reported, reported_axes, takes_debug_labels, within_limit,
+        Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, device_chain,
+        name_from_array, offers_ray_tracing, reported, reported_axes, takes_debug_labels,
+        with_extensions, within_limit,
     };
     use crate::ErrorKind;
     use crate::error::Operation;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
+
+    #[test]
+    fn the_chain_of_a_device_holds_the_extension_only_with_debug_labels() {
+        let extensions = [c"VK_EXT_debug_utils".as_ptr()];
+        let vulkan = with_extensions(&extensions);
+        assert_eq!(vulkan.instanceExtensionCount, 1);
+        assert_eq!(vulkan.instanceExtensions, extensions.as_ptr());
+        assert!(device_chain(&vulkan, false).is_null());
+        assert_eq!(device_chain(&vulkan, true), ptr::from_ref(&vulkan).cast());
+    }
 
     #[test]
     fn only_a_vulkan_device_without_debug_labels_takes_none() {

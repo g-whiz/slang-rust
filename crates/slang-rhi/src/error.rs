@@ -357,11 +357,9 @@ pub enum Operation {
     /// The setting of the index buffer of a render pass, by
     /// [`RenderPassEncoder::set_index_buffer`](crate::RenderPassEncoder::set_index_buffer).
     SetIndexBuffer,
-    /// A draw, by [`RenderPassEncoder::draw`](crate::RenderPassEncoder::draw),
-    /// [`RenderPassEncoder::draw_indexed`](crate::RenderPassEncoder::draw_indexed),
-    /// [`RenderPassEncoder::draw_indirect`](crate::RenderPassEncoder::draw_indirect),
+    /// A draw, by [`RenderPassEncoder::draw`](crate::RenderPassEncoder::draw)
     /// or
-    /// [`RenderPassEncoder::draw_indexed_indirect`](crate::RenderPassEncoder::draw_indexed_indirect).
+    /// [`RenderPassEncoder::draw_indexed`](crate::RenderPassEncoder::draw_indexed).
     Draw,
     /// The query of the sizes of an acceleration structure, by
     /// [`Device::acceleration_structure_sizes`](crate::Device::acceleration_structure_sizes).
@@ -441,6 +439,12 @@ pub enum Operation {
     /// An indirect dispatch, by
     /// [`ComputePassEncoder::dispatch_indirect`](crate::ComputePassEncoder::dispatch_indirect).
     DispatchIndirect,
+    /// An indirect draw without indices, by
+    /// [`RenderPassEncoder::draw_indirect`](crate::RenderPassEncoder::draw_indirect).
+    DrawIndirect,
+    /// An indirect draw with indices, by
+    /// [`RenderPassEncoder::draw_indexed_indirect`](crate::RenderPassEncoder::draw_indexed_indirect).
+    DrawIndexedIndirect,
     /// The beginning of a debug group, by
     /// [`CommandEncoder::push_debug_group`](crate::CommandEncoder::push_debug_group).
     PushDebugGroup,
@@ -515,6 +519,8 @@ impl Operation {
             Self::RecordReadback => "record a read-back",
             Self::ReadReadback => "read the bytes of a read-back",
             Self::DispatchIndirect => "dispatch indirectly",
+            Self::DrawIndirect => "draw indirectly",
+            Self::DrawIndexedIndirect => "draw indirectly with indices",
             Self::PushDebugGroup => "begin a debug group",
             Self::PopDebugGroup => "end a debug group",
             Self::InsertDebugMarker => "insert a debug marker",

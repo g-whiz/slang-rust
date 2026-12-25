@@ -11,7 +11,7 @@ use crate::buffer::{Buffer, BufferUsage, Region, check_region};
 use crate::command::{CommandEncoder, run_then_end};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
-use crate::indirect::{Command, IndirectPromise, PassUses, check_arguments, record_draw};
+use crate::indirect::{Command, IndirectPromise, PassUses, argument_pair, check_arguments};
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::render_pipeline::{InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, StreamLayout};
@@ -220,17 +220,47 @@ fn check_targets(
     Ok(())
 }
 
+/// The kind of a draw, with the counts of a direct draw or the argument buffer
+/// of an indirect one, whose counts only the device reads.
+#[derive(Clone, Copy, Debug)]
+enum Draw {
+    Vertices { vertices: u32, instances: u32 },
+    Indices { indices: u32, instances: u32 },
+    Indirect(NonNull<IBuffer>),
+    IndexedIndirect(NonNull<IBuffer>),
+}
+
+impl Draw {
+    /// Returns the operation that an error of the draw reports.
+    fn operation(self) -> Operation {
+        match self {
+            Self::Vertices { .. } | Self::Indices { .. } => Operation::Draw,
+            Self::Indirect(_) => Operation::DrawIndirect,
+            Self::IndexedIndirect(_) => Operation::DrawIndexedIndirect,
+        }
+    }
+
+    /// Returns the argument buffer of an indirect draw.
+    fn arguments(self) -> Option<NonNull<IBuffer>> {
+        match self {
+            Self::Vertices { .. } | Self::Indices { .. } => None,
+            Self::Indirect(arguments) | Self::IndexedIndirect(arguments) => Some(arguments),
+        }
+    }
+}
+
 /// Checks that the formats of a bound pipeline, `pipeline`, equal those of
-/// the targets of the pass, `colour` and `depth`.
+/// the targets of the pass, `colour` and `depth`, for `operation`.
 fn check_formats(
     colour: Option<Format>,
     depth: Option<Format>,
     pipeline: (Format, Option<Format>),
+    operation: Operation,
 ) -> Result<()> {
     let (pipeline_colour, pipeline_depth) = pipeline;
     if colour != Some(pipeline_colour) {
         return Err(Error::invalid(
-            Operation::Draw,
+            operation,
             format!(
                 "the pipeline draws into a colour target of {pipeline_colour:?}, and the pass has {colour:?}"
             ),
@@ -238,7 +268,7 @@ fn check_formats(
     }
     if depth != pipeline_depth {
         return Err(Error::invalid(
-            Operation::Draw,
+            operation,
             format!(
                 "the pipeline has the depth format {pipeline_depth:?}, and the depth target of the pass {depth:?}"
             ),
@@ -248,14 +278,18 @@ fn check_formats(
 }
 
 /// Checks that no texture of `sampled`, the textures that a shader object of
-/// the pass bound, is a target of the pass.
-fn check_sampled(sampled: &[NonNull<ITexture>], targets: &[Target]) -> Result<()> {
+/// the pass bound, is a target of the pass, for `operation`.
+fn check_sampled(
+    sampled: &[NonNull<ITexture>],
+    targets: &[Target],
+    operation: Operation,
+) -> Result<()> {
     if sampled
         .iter()
         .any(|texture| targets.iter().any(|target| target.texture == *texture))
     {
         Err(Error::invalid(
-            Operation::Draw,
+            operation,
             "a texture that a shader object of the pass binds is also a target of the pass",
         ))
     } else {
@@ -277,30 +311,34 @@ fn holds(size: u64, count: u32, stride: u32, attribute_size: u32) -> bool {
 
 /// Checks that a buffer of `sizes` is set for each stream of `streams`, and
 /// that it holds `instance_count` elements for a stream that steps for each
-/// instance and, for a draw without indices, `vertex_count` elements for a
-/// stream that steps for each vertex.
+/// instance and `vertex_count` elements for a stream that steps for each
+/// vertex, for `operation`.
+///
+/// A count of `None` is one that the host does not know, which leaves the size
+/// of the buffers unchecked.
 fn check_vertex_buffers(
     streams: &[StreamLayout],
     sizes: &[u64],
     vertex_count: Option<u32>,
-    instance_count: u32,
+    instance_count: Option<u32>,
+    operation: Operation,
 ) -> Result<()> {
     for (index, stream) in streams.iter().enumerate() {
         let Some(size) = sizes.get(index) else {
             return Err(Error::invalid(
-                Operation::Draw,
+                operation,
                 format!("no vertex buffer is set for the vertex stream {index}"),
             ));
         };
         let count = match stream.slot_class {
-            InputSlotClass::PerInstance => Some(instance_count),
+            InputSlotClass::PerInstance => instance_count,
             InputSlotClass::PerVertex => vertex_count,
         };
         if let Some(count) = count
             && !holds(*size, count, stream.stride, stream.attribute_size)
         {
             return Err(Error::invalid(
-                Operation::Draw,
+                operation,
                 format!(
                     "the vertex buffer of {size} bytes of the stream {index} does not hold {count} elements of {} bytes",
                     stream.stride
@@ -312,21 +350,32 @@ fn check_vertex_buffers(
 }
 
 /// Checks that an index buffer of `size` bytes is set and holds `count`
-/// indices of 32 bits.
-fn check_index_buffer(size: Option<u64>, count: u32) -> Result<()> {
+/// indices of 32 bits when the host knows the count, for `operation`.
+fn check_index_buffer(size: Option<u64>, count: Option<u32>, operation: Operation) -> Result<()> {
     let Some(size) = size else {
         return Err(Error::invalid(
-            Operation::Draw,
+            operation,
             "no index buffer is set for a draw with indices",
         ));
     };
-    if holds(size, count, 4, 4) {
-        Ok(())
-    } else {
-        Err(Error::invalid(
-            Operation::Draw,
+    if let Some(count) = count
+        && !holds(size, count, 4, 4)
+    {
+        return Err(Error::invalid(
+            operation,
             format!("the index buffer of {size} bytes does not hold {count} indices of 4 bytes"),
-        ))
+        ));
+    }
+    Ok(())
+}
+
+/// Returns the raw arguments of a draw of `count` vertices or indices and
+/// `instances` instances.
+fn draw_arguments(count: u32, instances: u32) -> slang_rhi_sys::DrawArguments {
+    slang_rhi_sys::DrawArguments {
+        vertexCount: count,
+        instanceCount: instances,
+        ..slang_rhi_sys::DrawArguments::default()
     }
 }
 
@@ -353,18 +402,19 @@ fn colour_attachment(
 /// Returns the render state of a draw into a target of `size` texels, with
 /// one viewport and one scissor rectangle over the whole target and the
 /// depth range from 0 to 1, the vertex buffers `vertex`, and the index
-/// buffer `index` of 32-bit indices.
+/// buffer `index` of 32-bit indices, for `operation`.
 fn render_state(
     size: [u32; 2],
     vertex: &[NonNull<IBuffer>],
     index: Option<NonNull<IBuffer>>,
+    operation: Operation,
 ) -> Result<slang_rhi_sys::RenderState> {
     let [width, height] = size;
     let mut state = slang_rhi_sys::RenderState::default();
     let extent = |value: u32| {
         u16::try_from(value).map(f32::from).map_err(|_large| {
             Error::invalid(
-                Operation::Draw,
+                operation,
                 format!("the target of {width} by {height} texels is too large for a viewport"),
             )
         })
@@ -392,7 +442,7 @@ fn render_state(
         };
     }
     state.vertexBufferCount = u32::try_from(vertex.len().min(state.vertexBuffers.len()))
-        .map_err(|_overflow| Error::invalid(Operation::Draw, "too many vertex buffers"))?;
+        .map_err(|_overflow| Error::invalid(operation, "too many vertex buffers"))?;
     state.indexBuffer = slang_rhi_sys::BufferOffsetPair {
         buffer: index.map_or(ptr::null_mut(), NonNull::as_ptr),
         offset: 0,
@@ -946,7 +996,20 @@ impl RenderPassEncoder<'_> {
     /// or one that holds fewer elements than the vertices, or the instances
     /// for a stream that steps for each instance.
     pub fn draw(&mut self, vertex_count: u32, instance_count: u32) -> Result<()> {
-        self.record(Some(vertex_count), instance_count, None)
+        self.prepare(Draw::Vertices {
+            vertices: vertex_count,
+            instances: instance_count,
+        })?;
+        let args = draw_arguments(vertex_count, instance_count);
+        let pass = self.raw.as_ptr();
+        guard::call("IRenderPassEncoder::draw", || {
+            // SAFETY: the pass is live and open while `self` lives, a pipeline
+            // whose formats equal those of the targets is bound, and the
+            // render state sets a vertex buffer for each stream that holds the
+            // vertices or instances by the checks of `prepare`.
+            unsafe { IRenderPassEncoder::draw(pass, &raw const args) }
+        });
+        Ok(())
     }
 
     /// Draws `instance_count` instances of the vertices that the first
@@ -984,7 +1047,20 @@ impl RenderPassEncoder<'_> {
     /// the indices decide, and when no index buffer is set or it holds fewer
     /// than `index_count` indices.
     pub fn draw_indexed(&mut self, index_count: u32, instance_count: u32) -> Result<()> {
-        self.record(None, instance_count, Some(index_count))
+        self.prepare(Draw::Indices {
+            indices: index_count,
+            instances: instance_count,
+        })?;
+        let args = draw_arguments(index_count, instance_count);
+        let pass = self.raw.as_ptr();
+        guard::call("IRenderPassEncoder::drawIndexed", || {
+            // SAFETY: the pass is live and open while `self` lives, a pipeline
+            // whose formats equal those of the targets is bound, and the
+            // render state sets a vertex buffer for each stream and an index
+            // buffer that holds the indices by the checks of `prepare`.
+            unsafe { IRenderPassEncoder::drawIndexed(pass, &raw const args) }
+        });
+        Ok(())
     }
 
     /// Draws once with the bound pipeline, as a list of triangles, with the
@@ -1044,7 +1120,32 @@ impl RenderPassEncoder<'_> {
         offset: u64,
         promise: IndirectPromise,
     ) -> Result<()> {
-        self.record_indirect(arguments, offset, false, promise)
+        let region = Region::of(arguments);
+        let offset = check_arguments(&region, self.device, offset, Command::Draw)?;
+        let arguments = arguments.as_non_null();
+        self.prepare(Draw::Indirect(arguments))?;
+        let arguments = argument_pair(arguments, offset, promise);
+        let no_count = slang_rhi_sys::BufferOffsetPair::default();
+        let pass = self.raw.as_ptr();
+        guard::call("IRenderPassEncoder::drawIndirect", || {
+            // SAFETY: the pass is live and open while `self` lives, a pipeline
+            // whose formats equal those of the targets is bound, and the
+            // render state sets a vertex buffer for each stream by the
+            // checks of `prepare`. `arguments` names a live buffer that holds
+            // the arguments of one draw by the check above, whose values the
+            // promise covers. `no_count` names no buffer, so slang-rhi reads
+            // no count. slang-rhi keeps its own reference to the buffer until
+            // the command buffer completes.
+            unsafe {
+                IRenderPassEncoder::drawIndirect(
+                    pass,
+                    1,
+                    &raw const arguments,
+                    &raw const no_count,
+                );
+            }
+        });
+        Ok(())
     }
 
     /// Draws once with the bound pipeline and the index buffer, as a list of
@@ -1079,81 +1180,40 @@ impl RenderPassEncoder<'_> {
         offset: u64,
         promise: IndirectPromise,
     ) -> Result<()> {
-        self.record_indirect(arguments, offset, true, promise)
-    }
-
-    /// Checks and records an indirect draw, with indices when `indexed` is
-    /// true.
-    fn record_indirect(
-        &mut self,
-        arguments: &Buffer,
-        offset: u64,
-        indexed: bool,
-        promise: IndirectPromise,
-    ) -> Result<()> {
-        let command = if indexed {
-            Command::DrawIndexed
-        } else {
-            Command::Draw
-        };
-        let offset = check_arguments(&Region::of(arguments), self.device, offset, command)?;
-        let raw = arguments.as_non_null();
-        self.prepare(None, 0, indexed.then_some(0), Some(raw))?;
-        // SAFETY: the pass is live and open while `self` lives, `prepare`
-        // checked the pipeline and set the render state with the buffers, and
-        // the live argument buffer passed its check above.
-        unsafe { record_draw(self.raw, raw, offset, indexed, promise) };
-        Ok(())
-    }
-
-    /// Checks and records a draw of `vertex_count` vertices, or of
-    /// `index_count` indices, and `instance_count` instances.
-    fn record(
-        &mut self,
-        vertex_count: Option<u32>,
-        instance_count: u32,
-        index_count: Option<u32>,
-    ) -> Result<()> {
-        self.prepare(vertex_count, instance_count, index_count, None)?;
-        let args = slang_rhi_sys::DrawArguments {
-            vertexCount: vertex_count.or(index_count).unwrap_or(0),
-            instanceCount: instance_count,
-            ..slang_rhi_sys::DrawArguments::default()
-        };
+        let region = Region::of(arguments);
+        let offset = check_arguments(&region, self.device, offset, Command::DrawIndexed)?;
+        let arguments = arguments.as_non_null();
+        self.prepare(Draw::IndexedIndirect(arguments))?;
+        let arguments = argument_pair(arguments, offset, promise);
+        let no_count = slang_rhi_sys::BufferOffsetPair::default();
         let pass = self.raw.as_ptr();
-        if index_count.is_some() {
-            guard::call("IRenderPassEncoder::drawIndexed", || {
-                // SAFETY: the pass is live and open, a pipeline whose formats
-                // equal those of the targets is bound, and the render state
-                // sets a vertex buffer for each stream and an index buffer
-                // that holds the indices by the checks of `prepare`.
-                unsafe { IRenderPassEncoder::drawIndexed(pass, &raw const args) }
-            });
-        } else {
-            guard::call("IRenderPassEncoder::draw", || {
-                // SAFETY: the pass is live and open, a pipeline whose formats
-                // equal those of the targets is bound, and the render state
-                // sets a vertex buffer for each stream that holds the
-                // vertices or instances by the checks of `prepare`.
-                unsafe { IRenderPassEncoder::draw(pass, &raw const args) }
-            });
-        }
+        guard::call("IRenderPassEncoder::drawIndexedIndirect", || {
+            // SAFETY: the pass is live and open while `self` lives, a pipeline
+            // whose formats equal those of the targets is bound, and the render
+            // state sets a vertex buffer for each stream and an index buffer by
+            // the checks of `prepare`. `arguments` names a live buffer that
+            // holds the arguments of one draw by the check above, whose values
+            // the promise covers. `no_count` names no buffer, so slang-rhi
+            // reads no count. slang-rhi keeps its own reference to the buffer
+            // until the command buffer completes.
+            unsafe {
+                IRenderPassEncoder::drawIndexedIndirect(
+                    pass,
+                    1,
+                    &raw const arguments,
+                    &raw const no_count,
+                );
+            }
+        });
         Ok(())
     }
 
-    /// Checks a draw of `vertex_count` vertices, or of `index_count` indices,
-    /// and `instance_count` instances, whose arguments lie in the buffer
-    /// `argument` when it is indirect, and sets the render state of the draw.
-    fn prepare(
-        &mut self,
-        vertex_count: Option<u32>,
-        instance_count: u32,
-        index_count: Option<u32>,
-        argument: Option<NonNull<IBuffer>>,
-    ) -> Result<()> {
+    /// Checks the draw `draw` and sets its render state.
+    fn prepare(&mut self, draw: Draw) -> Result<()> {
+        let operation = draw.operation();
         let Some(pipeline) = &self.pipeline else {
             return Err(Error::invalid(
-                Operation::Draw,
+                operation,
                 "no pipeline is bound in the pass",
             ));
         };
@@ -1161,20 +1221,31 @@ impl RenderPassEncoder<'_> {
             self.colour.map(|target| target.format),
             self.depth.map(|target| target.format),
             pipeline.formats,
+            operation,
         )?;
         let targets: Vec<Target> = self.colour.into_iter().chain(self.depth).collect();
-        check_sampled(&self.textures.borrow(), &targets)?;
+        check_sampled(&self.textures.borrow(), &targets, operation)?;
         let sizes: Vec<u64> = self
             .vertex_buffers
             .iter()
             .map(|buffer| buffer.size)
             .collect();
-        check_vertex_buffers(&pipeline.streams, &sizes, vertex_count, instance_count)?;
-        if let Some(index_count) = index_count {
-            check_index_buffer(
-                self.index_buffer.as_ref().map(|buffer| buffer.size),
-                index_count,
-            )?;
+        let (vertices, instances) = match draw {
+            Draw::Vertices {
+                vertices,
+                instances,
+            } => (Some(vertices), Some(instances)),
+            Draw::Indices { instances, .. } => (None, Some(instances)),
+            Draw::Indirect(_) | Draw::IndexedIndirect(_) => (None, None),
+        };
+        check_vertex_buffers(&pipeline.streams, &sizes, vertices, instances, operation)?;
+        let index_size = self.index_buffer.as_ref().map(|buffer| buffer.size);
+        match draw {
+            Draw::Vertices { .. } | Draw::Indirect(_) => {}
+            Draw::Indices { indices, .. } => {
+                check_index_buffer(index_size, Some(indices), operation)?;
+            }
+            Draw::IndexedIndirect(_) => check_index_buffer(index_size, None, operation)?,
         }
         let size = self.colour.map_or([0, 0], |target| target.size);
         let vertex: Vec<NonNull<IBuffer>> = self
@@ -1187,9 +1258,9 @@ impl RenderPassEncoder<'_> {
             .index_buffer
             .as_ref()
             .map(|buffer| buffer.raw.as_non_null());
-        let state = render_state(size, &vertex, index)?;
-        let inputs: Vec<NonNull<IBuffer>> = vertex.iter().copied().chain(index).collect();
-        self.uses.add(&inputs, argument)?;
+        let state = render_state(size, &vertex, index, operation)?;
+        let inputs = vertex.iter().copied().chain(index);
+        self.uses.add(inputs, draw.arguments(), operation)?;
         let pass = self.raw.as_ptr();
         guard::call("IRenderPassEncoder::setRenderState", || {
             // SAFETY: the pass is live and open while `self` lives, and
@@ -1213,7 +1284,7 @@ mod tests {
     use slang_rhi_sys::{IBuffer, IDevice, ITexture};
 
     use super::{
-        BoundPipeline, ColourLoadOp, DepthLoadOp, PassBuffer, RenderPassEncoder, Target,
+        BoundPipeline, ColourLoadOp, DepthLoadOp, Draw, PassBuffer, RenderPassEncoder, Target,
         check_formats, check_index_buffer, check_sampled, check_targets, check_vertex_buffers,
         colour_attachment, holds, render_state, run_render_pass,
     };
@@ -1342,11 +1413,19 @@ mod tests {
 
     #[test]
     fn check_formats_requires_the_formats_of_the_pass() {
-        check_formats(Some(Format::Rgba8Unorm), None, (Format::Rgba8Unorm, None)).expect("equal");
+        let operation = Operation::Draw;
+        check_formats(
+            Some(Format::Rgba8Unorm),
+            None,
+            (Format::Rgba8Unorm, None),
+            operation,
+        )
+        .expect("equal");
         check_formats(
             Some(Format::Rgba8Unorm),
             Some(Format::D32Float),
             (Format::Rgba8Unorm, Some(Format::D32Float)),
+            operation,
         )
         .expect("equal with depth");
         for (colour, depth, pipeline) in [
@@ -1371,7 +1450,7 @@ mod tests {
                 (Format::Rgba8Unorm, Some(Format::D32Float)),
             ),
         ] {
-            let error = check_formats(colour, depth, pipeline).expect_err("refused");
+            let error = check_formats(colour, depth, pipeline, operation).expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
             assert_eq!(error.operation(), Operation::Draw);
         }
@@ -1379,11 +1458,13 @@ mod tests {
 
     #[test]
     fn check_sampled_refuses_a_target_that_a_shader_object_binds() {
+        let operation = Operation::Draw;
         let targets = [colour([4, 4]), depth([4, 4])];
-        check_sampled(&[texture(256)], &targets).expect("another texture");
-        check_sampled(&[], &targets).expect("no texture");
+        check_sampled(&[texture(256)], &targets, operation).expect("another texture");
+        check_sampled(&[], &targets, operation).expect("no texture");
         for sampled in [texture(64), texture(128)] {
-            let error = check_sampled(&[texture(256), sampled], &targets).expect_err("a target");
+            let error =
+                check_sampled(&[texture(256), sampled], &targets, operation).expect_err("a target");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         }
     }
@@ -1416,29 +1497,36 @@ mod tests {
 
     #[test]
     fn check_vertex_buffers_counts_vertices_and_instances_by_the_step_of_each_stream() {
-        check_vertex_buffers(&STREAMS, &[24, 32], Some(3), 2).expect("both fit");
-        check_vertex_buffers(&STREAMS, &[0, 32], None, 2).expect("indices decide the vertices");
-        check_vertex_buffers(&[], &[], Some(3), 1).expect("no stream");
+        let operation = Operation::DrawIndirect;
+        check_vertex_buffers(&STREAMS, &[24, 32], Some(3), Some(2), operation).expect("both fit");
+        check_vertex_buffers(&STREAMS, &[0, 32], None, Some(2), operation)
+            .expect("indices decide the vertices");
+        check_vertex_buffers(&STREAMS, &[0, 0], None, None, operation)
+            .expect("the arguments decide both");
+        check_vertex_buffers(&[], &[], Some(3), Some(1), operation).expect("no stream");
         for (sizes, vertices, instances) in [
-            (&[24][..], Some(3), 2),
-            (&[23, 32][..], Some(3), 2),
-            (&[24, 31][..], Some(3), 2),
-            (&[24, 32][..], None, 3),
+            (&[24][..], None, None),
+            (&[23, 32][..], Some(3), Some(2)),
+            (&[24, 31][..], Some(3), Some(2)),
+            (&[24, 32][..], None, Some(3)),
         ] {
-            let error =
-                check_vertex_buffers(&STREAMS, sizes, vertices, instances).expect_err("refused");
+            let error = check_vertex_buffers(&STREAMS, sizes, vertices, instances, operation)
+                .expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{sizes:?}");
-            assert_eq!(error.operation(), Operation::Draw);
+            assert_eq!(error.operation(), operation);
         }
     }
 
     #[test]
     fn check_index_buffer_requires_a_buffer_that_holds_the_indices() {
-        check_index_buffer(Some(24), 6).expect("it fits");
-        check_index_buffer(Some(0), 0).expect("no index");
-        for (size, count) in [(None, 3), (Some(23), 6)] {
-            let error = check_index_buffer(size, count).expect_err("refused");
+        let operation = Operation::DrawIndexedIndirect;
+        check_index_buffer(Some(24), Some(6), operation).expect("it fits");
+        check_index_buffer(Some(0), Some(0), operation).expect("no index");
+        check_index_buffer(Some(0), None, operation).expect("the arguments decide the count");
+        for (size, count) in [(None, Some(3)), (None, None), (Some(23), Some(6))] {
+            let error = check_index_buffer(size, count, operation).expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), operation);
         }
     }
 
@@ -1447,7 +1535,9 @@ mod tests {
         let log = Log::new();
         let vertices = FakeBuffer::create(&log, "vertices");
         let indices = FakeBuffer::create(&log, "indices");
-        let state = render_state([640, 480], &[vertices], Some(indices)).expect("it fits");
+        let operation = Operation::Draw;
+        let state =
+            render_state([640, 480], &[vertices], Some(indices), operation).expect("it fits");
         assert_eq!(state.viewportCount, 1);
         let viewport = state.viewports[0];
         assert_eq!(
@@ -1473,10 +1563,10 @@ mod tests {
         assert_eq!(state.vertexBuffers[0].offset, 0);
         assert_eq!(state.indexBuffer.buffer, indices.as_ptr());
         assert_eq!(state.indexFormat, slang_rhi_sys::IndexFormat::Uint32);
-        let without = render_state([1, 1], &[], None).expect("it fits");
+        let without = render_state([1, 1], &[], None, operation).expect("it fits");
         assert!(without.indexBuffer.buffer.is_null());
         assert_eq!(without.vertexBufferCount, 0);
-        let error = render_state([65536, 1], &[], None).expect_err("too large");
+        let error = render_state([65536, 1], &[], None, operation).expect_err("too large");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         // SAFETY: the test owns the reference of `create` of each fake and
         // releases each once.
@@ -1621,6 +1711,63 @@ mod tests {
         assert_eq!(calls, [Event::call("pass", "end")]);
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeRenderPass::release_raw(pass) };
+    }
+
+    #[test]
+    fn an_indirect_draw_without_a_pipeline_or_its_buffers_is_refused_before_any_call() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let arguments = FakeBuffer::create(&log, "arguments");
+        let stream = [STREAMS[0]];
+        for (draw, operation) in [
+            (Draw::Indirect(arguments), Operation::DrawIndirect),
+            (
+                Draw::IndexedIndirect(arguments),
+                Operation::DrawIndexedIndirect,
+            ),
+        ] {
+            let errors = with_pass(pass, |pass| {
+                let unbound = pass.prepare(draw).expect_err("nothing is bound");
+                pass.bind(bound(&log, &stream), &Parameters::default(), |_root| {
+                    crate::Result::Ok(())
+                })?;
+                let missing = pass.prepare(draw).expect_err("no vertex buffer");
+                pass.vertex_buffers = vec![pass_buffer(&log, "vertices", 0)];
+                pass.textures.borrow_mut().push(texture(64));
+                let sampled = pass.prepare(draw).expect_err("the target is sampled");
+                pass.textures.borrow_mut().clear();
+                if operation == Operation::DrawIndexedIndirect {
+                    let no_index = pass.prepare(draw).expect_err("no index buffer");
+                    assert_eq!(no_index.kind(), ErrorKind::InvalidArgument);
+                    assert_eq!(no_index.operation(), operation);
+                    pass.index_buffer = Some(pass_buffer(&log, "indices", 0));
+                }
+                pass.prepare(draw)?;
+                Ok([unbound, missing, sampled])
+            })
+            .expect("the closure returns the errors");
+            for error in errors {
+                assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+                assert_eq!(error.operation(), operation);
+            }
+        }
+        let states: Vec<Event> = log
+            .events()
+            .into_iter()
+            .filter(|event| matches!(event, Event::RenderState { .. }))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                Event::render_state("pass", [4.0, 4.0], &["vertices"], None),
+                Event::render_state("pass", [4.0, 4.0], &["vertices"], Some("indices")),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` of each fake and
+        // releases each once.
+        unsafe { FakeRenderPass::release_raw(pass) };
+        // SAFETY: as above.
+        unsafe { FakeBuffer::release_raw(arguments) };
     }
 
     #[test]

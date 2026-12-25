@@ -1,4 +1,5 @@
 use std::ffi::CString;
+use std::mem;
 use std::ptr::NonNull;
 
 use slang_rhi_sys::{ICommandEncoder, MarkerColor};
@@ -166,6 +167,13 @@ impl DebugGroups {
         Self { open: 0, native }
     }
 
+    /// Returns the record of an encoder with `open` groups that slang-rhi has
+    /// begun.
+    #[cfg(test)]
+    pub(crate) fn with_open(open: u64) -> Self {
+        Self { open, native: true }
+    }
+
     /// Begins a group on the encoder `encoder`.
     ///
     /// # Safety
@@ -200,14 +208,10 @@ impl DebugGroups {
                 "no debug group of the encoder is open",
             ));
         };
-        if self.native {
-            guard::call("ICommandEncoder::popDebugGroup", || {
-                // SAFETY: the caller guarantees the conditions on `encoder`,
-                // and a group is open on it by the check above.
-                unsafe { ICommandEncoder::popDebugGroup(encoder.as_ptr()) }
-            });
-        }
         self.open = open;
+        // SAFETY: the caller guarantees the conditions on `encoder`, and a
+        // group is open on it by the check above.
+        unsafe { self.end_native(encoder) };
         Ok(())
     }
 
@@ -216,12 +220,28 @@ impl DebugGroups {
     /// # Safety
     ///
     /// As for [`DebugGroups::push`].
-    pub(crate) unsafe fn pop_all(&mut self, encoder: NonNull<ICommandEncoder>) -> Result<()> {
-        while self.open > 0 {
-            // SAFETY: the caller guarantees the conditions of `pop`.
-            unsafe { self.pop(encoder) }?;
+    pub(crate) unsafe fn pop_all(&mut self, encoder: NonNull<ICommandEncoder>) {
+        for _group in 0..mem::take(&mut self.open) {
+            // SAFETY: the caller guarantees the conditions on `encoder`, and
+            // the count holds one open group for each turn.
+            unsafe { self.end_native(encoder) };
         }
-        Ok(())
+    }
+
+    /// Ends the last group of the encoder `encoder` in slang-rhi, when the
+    /// groups reach it.
+    ///
+    /// # Safety
+    ///
+    /// As for [`DebugGroups::push`], and a group is open on the encoder.
+    unsafe fn end_native(&self, encoder: NonNull<ICommandEncoder>) {
+        if self.native {
+            guard::call("ICommandEncoder::popDebugGroup", || {
+                // SAFETY: the caller guarantees the conditions on `encoder`
+                // and that a group is open on it.
+                unsafe { ICommandEncoder::popDebugGroup(encoder.as_ptr()) }
+            });
+        }
     }
 
     /// Records a debug marker with the encoder `encoder`.
@@ -302,7 +322,7 @@ mod tests {
         unsafe { groups.pop(encoder) }.expect("a group is open");
         for _ in 0..2 {
             // SAFETY: as above.
-            unsafe { groups.pop_all(encoder) }.expect("the groups end");
+            unsafe { groups.pop_all(encoder) };
         }
         assert_eq!(
             log.events(),
@@ -335,7 +355,7 @@ mod tests {
         unsafe { groups.pop(encoder) }.expect("a group is open");
         assert_eq!(groups.open, 2);
         // SAFETY: as above.
-        unsafe { groups.pop_all(encoder) }.expect("the groups end");
+        unsafe { groups.pop_all(encoder) };
         // SAFETY: as above.
         let error = unsafe { groups.pop(encoder) }.expect_err("no group is open");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);

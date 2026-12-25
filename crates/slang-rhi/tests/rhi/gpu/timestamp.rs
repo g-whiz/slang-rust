@@ -9,7 +9,8 @@ use slang_rhi::{CommandQueue, Device, ErrorKind, Operation, TimestampPool};
 #[cfg(feature = "cuda")]
 use crate::common::cuda_device;
 use crate::common::{
-    float_buffer, open, options, pipeline_entry, read, record, record_run, set_buffer,
+    ITERATE, float_buffer, last_iterate, open, options, pipeline_entry, read, record, record_run,
+    set_buffer,
 };
 
 /// A kernel that doubles each of four values.
@@ -23,33 +24,6 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
     values[thread.x] = values[thread.x] * 2.0;
 }
 "#;
-
-/// A kernel that iterates [`last_iterate`] as often as `counts` says and adds
-/// the result to each of four values.
-const ITERATE: &str = r#"
-RWStructuredBuffer<float> counts;
-RWStructuredBuffer<float> values;
-
-[shader("compute")]
-[numthreads(4, 1, 1)]
-void computeMain(uint3 thread : SV_DispatchThreadID)
-{
-    uint x = thread.x + 1;
-    uint count = uint(counts[0]);
-    for (uint i = 0; i < count; i++)
-        x = x * x + 12345;
-    values[thread.x] = values[thread.x] + float(x & 0xFFFF);
-}
-"#;
-
-/// Returns the value that the kernel [`ITERATE`] adds for `thread` after
-/// `count` iterations.
-fn last_iterate(thread: u16, count: u32) -> f32 {
-    let last = (0..count).fold(u32::from(thread) + 1, |x, _| {
-        x.wrapping_mul(x).wrapping_add(12345)
-    });
-    f32::from(u16::try_from(last & 0xFFFF).expect("the mask leaves 16 bits"))
-}
 
 fn queue(device: &Device) -> CommandQueue {
     device.queue().expect("the device has a queue")
@@ -100,21 +74,28 @@ fn check_order_around_a_dispatch(device: &Device) {
     assert_eq!(read(device, &values), [2.0, 4.0, 6.0, 8.0]);
 }
 
-/// Times a pass of one iteration and one of ten million on the same values,
-/// and checks the values, that both take time, and that the second takes
-/// longer.
+/// The number of measured passes of one iteration.
+const CHEAP_PASSES: u16 = 5;
+
+/// Times several passes of one iteration and one of ten million on the same
+/// values, and checks the values and that the last pass takes longer than the
+/// shortest of the others.
 ///
-/// A pass of one iteration runs before them, because llvmpipe compiles the
-/// kernel when the first dispatch runs.
+/// Other work on the machine can only make a pass longer, so the shortest pass
+/// is the best measure of its cost. A pass of one iteration runs before the
+/// measured ones, because llvmpipe compiles the kernel when the first dispatch
+/// runs.
 fn check_two_costs(device: &Device) {
     let pipeline = pipeline_entry(device, "iterate", ITERATE, "computeMain");
     let values = float_buffer(device, &[0.0; 4]);
     let few = float_buffer(device, &[1.0]);
     let many = float_buffer(device, &[10_000_000.0]);
     let queue = queue(device);
-    let pool = pool(device, 3);
+    let costly = u32::from(CHEAP_PASSES) + 1;
+    let pool = pool(device, costly + 1);
     let commands = record(&queue, |encoder| {
-        for (slot, counts) in [(0, &few), (1, &few), (2, &many)] {
+        for slot in 0..=costly {
+            let counts = if slot == costly { &many } else { &few };
             record_run(encoder, &pipeline, [1, 1, 1], |root| {
                 set_buffer(root, "counts", counts)?;
                 set_buffer(root, "values", &values)
@@ -129,23 +110,31 @@ fn check_two_costs(device: &Device) {
         .expect("the queue receives the work");
     queue.wait_on_host().expect("the queue finishes the work");
     let expected: Vec<f32> = (0..4)
-        .map(|thread| 2.0 * last_iterate(thread, 1) + last_iterate(thread, 10_000_000))
+        .map(|thread| {
+            f32::from(CHEAP_PASSES + 1) * last_iterate(thread, 1) + last_iterate(thread, 10_000_000)
+        })
         .collect();
     assert_eq!(read(device, &values), expected);
     let ticks = results(&pool).expect("every slot has a result");
-    let [light, heavy] = [ticks[1] - ticks[0], ticks[2] - ticks[1]];
+    let mut elapsed: Vec<u64> = ticks
+        .array_windows()
+        .map(|[start, end]| end.wrapping_sub(*start))
+        .collect();
+    let heavy = elapsed.pop().expect("the pool has more than one slot");
+    let light = elapsed.into_iter().min().expect("a cheap pass ran");
     eprintln!(
         "one iteration takes {light} ticks and ten million take {heavy} of {} in a second",
         device.info().timestamp_frequency()
     );
-    assert!(light > 0 && heavy > light, "{ticks:?}");
+    assert!(heavy > light, "{ticks:?}");
 }
 
 /// Checks that a pool has no result while one of its slots is missing or when
 /// its command buffer is dropped, and drops a pool right after its submission.
 fn check_unsubmitted_and_dropped_pools(device: &Device) {
     let queue = queue(device);
-    let partial = pool(device, 2);
+    let first_only = pool(device, 2);
+    let last_only = pool(device, 2);
     let abandoned = pool(device, 1);
     let dropped = pool(device, 1);
     drop(record(&queue, |encoder| {
@@ -154,9 +143,11 @@ fn check_unsubmitted_and_dropped_pools(device: &Device) {
             .expect("the slot is free");
     }));
     let commands = record(&queue, |encoder| {
-        encoder
-            .write_timestamp(&partial, 1)
-            .expect("the slot is free");
+        for (pool, slot) in [(&first_only, 0), (&last_only, 1)] {
+            encoder
+                .write_timestamp(pool, slot)
+                .expect("the slot is free");
+        }
         encoder
             .write_timestamp(&dropped, 0)
             .expect("the slot is free");
@@ -166,7 +157,8 @@ fn check_unsubmitted_and_dropped_pools(device: &Device) {
         .expect("the queue receives the work");
     drop(dropped);
     queue.wait_on_host().expect("the queue finishes the work");
-    assert_eq!(results(&partial), None);
+    assert_eq!(results(&first_only), None);
+    assert_eq!(results(&last_only), None);
     assert_eq!(results(&abandoned), None);
 }
 

@@ -58,21 +58,29 @@
 //! To wait for one submission instead of the whole queue, a program creates a
 //! [`Fence`], a counter that the queue raises, and submits with
 //! [`CommandQueue::submit_with`] and a [`SubmitDesc`] that names the fence and
-//! the value to signal.
+//! the value to signal. [`Fence::wait`] then waits on the host for a value,
+//! and [`Fence::current_value`] returns at once the value that the fence has
+//! reached.
 //!
 //! These calls let the device work ahead of the host:
 //!
 //! - [`ComputePassEncoder::dispatch_indirect`],
 //!   [`RenderPassEncoder::draw_indirect`], and
 //!   [`RenderPassEncoder::draw_indexed_indirect`] read their arguments from a
-//!   buffer that an earlier pass can write.
+//!   buffer that an earlier pass can write. Each takes an [`IndirectPromise`]
+//!   from an unsafe constructor, with which the program promises that the
+//!   arguments are valid when the device reads them and that no shader uses
+//!   their buffer in a way that conflicts with that read.
+//!   [`IndirectPromise::new`] states the full conditions.
 //! - [`CommandEncoder::read_back`] copies bytes for the host, which reads them
 //!   through a [`Readback`] without a wait.
 //! - [`CommandEncoder::write_timestamp`] writes the time of the device into a
-//!   [`TimestampPool`].
+//!   [`TimestampPool`]. [`TimestampPool::read`] does not wait, and returns the
+//!   results once every slot has one.
 //!
 //! [`CommandEncoder::push_debug_group`] names a part of a command buffer for a
-//! graphics debugger.
+//! graphics debugger. On Vulkan, the names reach a tool only on a device that
+//! was opened with [`DeviceDesc::with_debug_labels`].
 //!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
@@ -415,8 +423,8 @@
 //! - On Vulkan, slang-rhi does not order a conversion of matrices in a command
 //!   encoder with the commands around it, as
 //!   [`CommandEncoder::convert_cooperative_vector_matrices`] states.
-//! - On Vulkan, a fence that a submission waits for does not hold back its
-//!   commands, as [`SubmitDesc::with_wait`] states.
+//! - On Vulkan, a fence that a submission waits for is not guaranteed to hold
+//!   back its commands, as [`SubmitDesc::with_wait`] states.
 //! - A shader has to stay within the buffer whose address
 //!   [`ShaderObject::set_buffer_address`] wrote. The crate checks no access
 //!   through a pointer, and it does not recognize an address that a shader
@@ -483,6 +491,11 @@
 //! [`ErrorKind::Unsupported`]. On the CPU device, every limit of
 //! [`DeviceInfo`] is `None` except the largest count of thread groups, and the
 //! crate does not check a limit that is `None`.
+//!
+//! Timestamps and read-backs work on every device type. On a device for which
+//! slang-rhi reports no support of timestamps, both fail with the kind
+//! [`ErrorKind::Unsupported`]. CUDA and CPU devices accept debug groups and
+//! markers without effect.
 //!
 //! On CUDA and the CPU, a resource, such as a buffer, takes bytes of the
 //! uniform data, which hold its address or handle. [`ShaderObject::set_data`]
@@ -582,6 +595,10 @@
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
+//! This section describes the release `1.0.0`. The section
+//! [Changes from 1.0.0](#changes-from-100) lists what came after it, such as
+//! the flag `INDIRECT_ARGUMENT`, which `1.0.0` lacks.
+//!
 //! The crate gained ray tracing, the CUDA and CPU devices behind the features
 //! `cuda`, `optix`, and `cpu`, uploads into an existing buffer, addresses of
 //! buffers for the pointers of a shader, and cooperative vectors.
@@ -633,9 +650,9 @@
 //! - The limits of [`DeviceInfo`], such as [`DeviceInfo::max_buffer_size`],
 //!   are an `Option`, which is `None` for a limit that the device does not
 //!   report, instead of 0.
-//! - [`BufferUsage`] has no flag `CONSTANT_BUFFER`, and [`MemoryType`] has no
-//!   variant `ReadBack`, because no call of the crate uses such a buffer of a
-//!   program.
+//! - [`BufferUsage`] has no flags `CONSTANT_BUFFER` and `INDIRECT_ARGUMENT`,
+//!   and [`MemoryType`] has no variant `ReadBack`, because no call of the
+//!   crate uses such a buffer.
 //!
 //! Some calls refuse what that release accepted, with
 //! [`ErrorKind::InvalidArgument`]:
@@ -650,6 +667,43 @@
 //!
 //! On Linux, the build no longer needs the development headers of Xlib, the C
 //! library of the X Window System.
+//!
+//! # Changes from 1.0.0
+//!
+//! The crate gained these calls. A program that was written for `1.0.0` needs
+//! no change:
+//!
+//! - Fences: [`Device::create_fence`] creates a [`Fence`] from a
+//!   [`FenceDesc`], and [`CommandQueue::submit_with`] submits with the fences
+//!   of a [`SubmitDesc`].
+//! - Indirect commands: [`ComputePassEncoder::dispatch_indirect`],
+//!   [`RenderPassEncoder::draw_indirect`], and
+//!   [`RenderPassEncoder::draw_indexed_indirect`] take an
+//!   [`IndirectPromise`] and read their arguments from a buffer with the new
+//!   usage [`BufferUsage::INDIRECT_ARGUMENT`]. [`DispatchArguments`],
+//!   [`DrawArguments`], and [`DrawIndexedArguments`] give the bytes of these
+//!   arguments.
+//! - Timestamps: [`Device::create_timestamp_pool`] creates a
+//!   [`TimestampPool`], [`CommandEncoder::write_timestamp`] writes into it,
+//!   and [`DeviceInfo::timestamp_frequency`] gives the ticks in one second.
+//! - Read-backs: [`CommandEncoder::read_back`] returns a [`Readback`].
+//! - Debug groups: [`CommandEncoder::push_debug_group`],
+//!   [`CommandEncoder::pop_debug_group`], and
+//!   [`CommandEncoder::insert_debug_marker`] name parts of a command buffer,
+//!   and [`DeviceDesc::with_debug_labels`] turns the names on for Vulkan.
+//!
+//! [`Operation`] gained a variant for each new call that reports errors of
+//! its own:
+//!
+//! - Fences: `CreateFence`, `GetFenceValue`, and `WaitForFence`. An error of
+//!   [`CommandQueue::submit_with`] reports [`Operation::Submit`].
+//! - Indirect commands: `DispatchIndirect`, `DrawIndirect`, and
+//!   `DrawIndexedIndirect`.
+//! - Timestamps: `CreateTimestampPool`, `WriteTimestamp`, and
+//!   `ReadTimestamps`.
+//! - Read-backs: `RecordReadback` and `ReadReadback`.
+//! - Debug groups: `PushDebugGroup`, `PopDebugGroup`, and
+//!   `InsertDebugMarker`.
 
 #![expect(
     unsafe_code,
@@ -675,6 +729,7 @@ mod lookup;
 mod owned;
 mod parameters;
 mod program;
+mod query;
 mod ray_tracing;
 mod readback;
 mod render_pass;

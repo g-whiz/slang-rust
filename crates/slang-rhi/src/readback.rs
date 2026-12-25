@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
-use slang_rhi_sys::{CpuAccessMode, IBuffer, ICommandEncoder, IDevice, IQueryPool};
+use slang_rhi_sys::{CpuAccessMode, IBuffer, ICommandEncoder, IDevice, IQueryPool, QueryType};
 
 use crate::buffer::{Buffer, BufferUsage, Region, check_range, check_region};
 use crate::command::CommandEncoder;
@@ -9,7 +9,8 @@ use crate::device::Device;
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
-use crate::timestamp::{create_query_pool, is_resolved, record_timestamp};
+use crate::query::{create_pool, is_resolved};
+use crate::timestamp::record_timestamp;
 
 /// The bytes of a buffer that a command buffer copies for the host, which the
 /// program reads without a wait once the device has made the copy.
@@ -98,19 +99,24 @@ impl CommandEncoder {
     /// before any call into slang-rhi, when the buffer belongs to another
     /// device, when it does not have the use [`BufferUsage::COPY_SOURCE`],
     /// when `size` is 0, or when the range ends past the end of the buffer.
-    /// Returns the error that slang-rhi reports for the creation of the
-    /// memory of the copy or of the timestamp that marks its end.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), also before
+    /// any call, when the device does not offer timestamps. Returns the error
+    /// that slang-rhi reports for the creation of the memory of the copy or of
+    /// the timestamp that marks its end.
     ///
     /// # Platform support
     ///
     /// The call records a timestamp, so on Vulkan it has the need of
     /// [`CommandEncoder::write_timestamp`].
     pub fn read_back(&mut self, buffer: &Buffer, offset: u64, size: u64) -> Result<Readback> {
+        self.device().check_timestamps(Operation::RecordReadback)?;
         // SAFETY: the encoder is live while `self` lives and belongs to the
-        // device, which is live too. It is not finished, because `finish`
-        // consumes `self`, and no pass of it is open, because every pass ends
-        // before its method returns or unwinds. `buffer` keeps its native
-        // buffer, which the region describes, alive during the call.
+        // device, which is live too and offers timestamps by the check above.
+        // It is not finished, because `finish` consumes `self`, and no pass of
+        // it is open, because every pass ends before its method returns or
+        // unwinds. `buffer` keeps its native buffer, which the region
+        // describes, alive during the call.
         let copy = unsafe {
             HostCopy::record(
                 self.as_non_null(),
@@ -184,8 +190,9 @@ impl HostCopy {
     ///
     /// # Safety
     ///
-    /// `device` points to a live device and `encoder` to a live command
-    /// encoder of it that is not finished and has no open pass. `source`
+    /// `device` points to a live device that offers timestamps, and `encoder`
+    /// to a live command encoder of it that is not finished and has no open
+    /// pass, and whose queue supports timestamps. `source`
     /// points to a live buffer with the device, size, uses, and memory of
     /// `region`. Breaking any of these is undefined behaviour.
     unsafe fn record(
@@ -200,9 +207,9 @@ impl HostCopy {
         // SAFETY: the caller guarantees that `device` is live, and the size is
         // not 0 by the check above.
         let buffer = unsafe { create_host_buffer(device, size) }?;
-        // SAFETY: the caller guarantees that `device` is live, and the count
-        // is not 0.
-        let written = unsafe { create_query_pool(device, 1, operation) }?;
+        // SAFETY: the caller guarantees that `device` is live and offers
+        // timestamps, and the count is not 0.
+        let written = unsafe { create_pool(device, QueryType::Timestamp, 1, operation) }?;
         let destination = buffer.as_ptr();
         guard::call("ICommandEncoder::copyBuffer", || {
             // SAFETY: the caller guarantees that `encoder` and `source` are
@@ -349,7 +356,7 @@ unsafe fn create_host_buffer(device: NonNull<IDevice>, size: u64) -> Result<Owne
 mod tests {
     use std::ptr::NonNull;
 
-    use slang_rhi_sys::{IDevice, QueryResultState};
+    use slang_rhi_sys::{IDevice, QueryResultState, QueryType};
 
     use super::{HostCopy, check_source};
     use crate::ErrorKind;
@@ -407,7 +414,7 @@ mod tests {
                     slang_rhi_sys::MemoryType::ReadBack,
                     slang_rhi_sys::BufferUsage::CopyDestination
                 ),
-                Event::create_query_pool("device", 1),
+                Event::create_query_pool("device", QueryType::Timestamp, 1),
                 Event::copy_buffer("encoder", ("created", 0), ("source", 8), 4),
                 Event::write_timestamp("encoder", "pool", 0),
             ]
@@ -490,6 +497,58 @@ mod tests {
         );
         drop(copy);
         // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(device) };
+    }
+
+    #[test]
+    fn a_failed_unmap_is_an_error() {
+        let log = Log::new();
+        let device = FakeDevice::create(&log, "device");
+        FakeDevice::set_mapped(device, &[1, 2, 3, 4]);
+        let copy = record(&log, device);
+        FakeQueryPool::set_state(copy.written.as_non_null(), QueryResultState::Resolved);
+        FakeDevice::answer_unmaps_with_failure(device);
+        // SAFETY: the fake device recorded the copy and is live.
+        let error = unsafe { copy.read(device, &mut [0; 4]) }.expect_err("the unmap fails");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+        assert_eq!(error.operation(), Operation::ReadReadback);
+        drop(copy);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(device) };
+    }
+
+    #[test]
+    fn a_failed_or_null_creation_of_the_memory_records_nothing() {
+        let log = Log::new();
+        let device = FakeDevice::create(&log, "device");
+        let encoder = FakeEncoder::create(&log, "encoder");
+        let source = FakeBuffer::create(&log, "source");
+        let created = Event::create_buffer(
+            "device",
+            4,
+            slang_rhi_sys::MemoryType::ReadBack,
+            slang_rhi_sys::BufferUsage::CopyDestination,
+        );
+        for answer in [
+            FakeDevice::answer_creations_with_failure,
+            FakeDevice::answer_creations_with_null,
+        ] {
+            answer(device);
+            let region = region(device, 16, BufferUsage::COPY_SOURCE);
+            // SAFETY: the fake device, encoder, and buffer are live, and the
+            // region gives the buffer the device.
+            let error = unsafe { HostCopy::record(encoder, device, (source, region), 8, 4) }
+                .expect_err("no buffer");
+            assert_eq!(error.kind(), ErrorKind::Failed);
+            assert_eq!(error.operation(), Operation::RecordReadback);
+        }
+        assert_eq!(log.events(), [created.clone(), created]);
+        // SAFETY: the test owns the reference of `create` of each fake and
+        // releases each once.
+        unsafe { FakeEncoder::release_raw(encoder) };
+        // SAFETY: as above.
+        unsafe { FakeBuffer::release_raw(source) };
+        // SAFETY: as above.
         unsafe { FakeDevice::release_raw(device) };
     }
 

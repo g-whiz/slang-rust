@@ -16,7 +16,7 @@ use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::fence::SubmitDesc;
 use crate::guard;
-use crate::indirect::{Command, IndirectPromise, check_arguments, record_dispatch};
+use crate::indirect::{Command, IndirectPromise, argument_pair, check_arguments};
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::program::ComputePipeline;
@@ -689,27 +689,42 @@ impl CommandEncoder {
         // because this method consumes `self`, no pass of it is open, because
         // every pass ends before its method returns or unwinds, and `groups`
         // counts its groups.
-        unsafe { groups.pop_all(encoder) }?;
-        let encoder = encoder.as_ptr();
-        let desc = slang_rhi_sys::CommandBufferDesc::default();
-        let mut out: *mut ICommandBuffer = ptr::null_mut();
-        let result = guard::call("ICommandEncoder::finish", || {
-            // SAFETY: `encoder` is live while `self` lives, no pass of it is
-            // open, `desc` is a live descriptor with the defaults of the
-            // header, and `out` is a live out-pointer.
-            unsafe { ICommandEncoder::finish(encoder, &raw const desc, &raw mut out) }
-        });
-        error::check(Operation::FinishEncoder, result, None)?;
-        // SAFETY: the call succeeded, and slang-rhi returns the command
-        // buffer with one reference added for the caller.
-        let raw =
-            unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(Operation::FinishEncoder))?;
+        let raw = unsafe { finish_encoder(encoder, groups) }?;
         Ok(CommandBuffer {
             raw,
             device: self.device,
             recording: self.recording.into_inner(),
         })
     }
+}
+
+/// Ends the open debug groups of the encoder `encoder`, which `groups` counts,
+/// finishes the encoder, and returns its command buffer.
+///
+/// # Safety
+///
+/// `encoder` points to a live command encoder that is not finished and has no
+/// open pass, and `groups` counts its open groups. The caller records nothing
+/// with the encoder after the call. Breaking any of these is undefined
+/// behaviour.
+unsafe fn finish_encoder(
+    encoder: NonNull<ICommandEncoder>,
+    groups: &mut DebugGroups,
+) -> Result<Owned<ICommandBuffer>> {
+    // SAFETY: the caller guarantees the conditions on `encoder` and `groups`.
+    unsafe { groups.pop_all(encoder) };
+    let desc = slang_rhi_sys::CommandBufferDesc::default();
+    let mut out: *mut ICommandBuffer = ptr::null_mut();
+    let result = guard::call("ICommandEncoder::finish", || {
+        // SAFETY: the caller guarantees that `encoder` is live and that no
+        // pass of it is open, `desc` is a live descriptor with the defaults of
+        // the header, and `out` is a live out-pointer.
+        unsafe { ICommandEncoder::finish(encoder.as_ptr(), &raw const desc, &raw mut out) }
+    });
+    error::check(Operation::FinishEncoder, result, None)?;
+    // SAFETY: the call succeeded, and slang-rhi returns the command buffer
+    // with one reference added for the caller.
+    unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(Operation::FinishEncoder))
 }
 
 /// Checks an upload of `len` bytes at `offset` into the buffer of `region`
@@ -1157,9 +1172,18 @@ impl ComputePassEncoder<'_> {
         let region = Region::of(arguments);
         let offset = check_arguments(&region, self.device, offset, Command::Dispatch)?;
         error::check_device_type(arguments.device_type(), Operation::DispatchIndirect)?;
-        // SAFETY: the pass is live and open while `self` lives, a pipeline is
-        // bound in it, and the live buffer passed the check above.
-        unsafe { record_dispatch(self.raw, arguments.as_non_null(), offset, promise) };
+        let arguments = argument_pair(arguments.as_non_null(), offset, promise);
+        let pass = self.raw.as_ptr();
+        guard::call("IComputePassEncoder::dispatchComputeIndirect", || {
+            // SAFETY: the pass is live and open while `self` lives, a pipeline
+            // is bound in it, and `arguments` names a live buffer that holds
+            // the arguments by the check above, whose values the promise
+            // covers. slang-rhi keeps its own reference to the buffer until
+            // the command buffer completes.
+            unsafe {
+                IComputePassEncoder::dispatchComputeIndirect(pass, &raw const arguments);
+            }
+        });
         Ok(())
     }
 }
@@ -1191,12 +1215,13 @@ mod tests {
     use slang_rhi_sys::IDevice;
 
     use super::{
-        check_thread_groups, record_global_barrier, run_pass, run_then_end, submit_owned,
-        submit_recorded, upload,
+        check_thread_groups, finish_encoder, record_global_barrier, run_pass, run_then_end,
+        submit_owned, submit_recorded, upload,
     };
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained, StateProbe};
     use crate::buffer::{BufferUsage, MemoryType, Region};
+    use crate::debug::DebugGroups;
     use crate::error::{Error, Operation};
     use crate::fake::{
         Event, FakeAccelerationStructure, FakeBuffer, FakeCommandBuffer, FakeEncoder, FakePass,
@@ -1691,6 +1716,30 @@ mod tests {
         // SAFETY: the fake encoder is live, and no pass is open.
         unsafe { record_global_barrier(encoder) };
         assert_eq!(log.events(), [Event::call("encoder", "globalBarrier")]);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeEncoder::release_raw(encoder) };
+    }
+
+    #[test]
+    fn finish_ends_the_open_debug_groups_before_the_encoder() {
+        let log = Log::new();
+        let encoder = FakeEncoder::create(&log, "encoder");
+        let mut groups = DebugGroups::with_open(2);
+        // SAFETY: the fake encoder is live, is not finished, and has no open
+        // pass, and it accepts a pop for each group of `groups`.
+        let commands =
+            unsafe { finish_encoder(encoder, &mut groups) }.expect("the encoder finishes");
+        drop(commands);
+        assert_eq!(
+            log.events(),
+            [
+                Event::call("encoder", "popDebugGroup"),
+                Event::call("encoder", "popDebugGroup"),
+                Event::call("encoder", "finish"),
+                Event::release("commands", 0),
+                Event::freed("commands"),
+            ]
+        );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeEncoder::release_raw(encoder) };
     }

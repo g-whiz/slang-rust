@@ -16,7 +16,8 @@ use slang_rhi::{
 #[cfg(feature = "cuda")]
 use crate::common::cuda_device;
 use crate::common::{
-    float_buffer, open, options, pipeline_entry, read, record, record_run, set_buffer,
+    ITERATE, float_buffer, floats, last_iterate, open, options, pipeline_entry, read, record,
+    record_run, set_buffer,
 };
 
 /// A kernel that doubles each of four values.
@@ -173,22 +174,45 @@ fn check_wait_of_a_submission(device: &Device) {
     assert_eq!(read(device, &values), [4.0, 8.0, 12.0, 16.0]);
 }
 
-/// Drops a fence right after the submission that signals it and checks the
-/// values of the submission.
+/// Drops a fence right after the submission that signals it, and checks that
+/// the drop waited for the submission and that its values are right.
+///
+/// The submission runs ten million iterations, so it does not finish by itself
+/// between the submission and the check. The read-back never waits.
 fn check_drop_after_submission(device: &Device) {
-    let pipeline = double(device);
-    let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
+    let pipeline = pipeline_entry(device, "iterate", ITERATE, "computeMain");
+    let values = float_buffer(device, &[0.0; 4]);
+    let counts = float_buffer(device, &[10_000_000.0]);
     let queue = queue(device);
     let fence = fence(device, 0);
+    let mut readback = None;
+    let commands = record(&queue, |encoder| {
+        record_run(encoder, &pipeline, [1, 1, 1], |root| {
+            set_buffer(root, "counts", &counts)?;
+            set_buffer(root, "values", &values)
+        });
+        readback = Some(
+            encoder
+                .read_back(&values, 0, values.size())
+                .expect("the read-back is recorded"),
+        );
+    });
     queue
-        .submit_with(
-            [doubling(&queue, &pipeline, &values)],
-            &SubmitDesc::new().with_signal(&fence, 1),
-        )
+        .submit_with([commands], &SubmitDesc::new().with_signal(&fence, 1))
         .expect("the queue receives the work");
     drop(fence);
-    queue.wait_on_host().expect("the queue finishes the work");
-    assert_eq!(read(device, &values), [2.0, 4.0, 6.0, 8.0]);
+    let mut out = [0; 16];
+    assert!(
+        readback
+            .expect("the read-back exists")
+            .read(&mut out)
+            .expect("slang-rhi reads the read-back"),
+        "the drop returned before the submission finished"
+    );
+    let expected: Vec<f32> = (0..4)
+        .map(|thread| last_iterate(thread, 10_000_000))
+        .collect();
+    assert_eq!(floats(&out), expected);
 }
 
 /// Raises a fence by more than 2^31 above a value that a submission waited

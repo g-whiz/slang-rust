@@ -432,18 +432,27 @@ fn an_indirect_draw_without_its_buffers_or_with_a_buffer_of_two_uses_is_refused(
         .expect("slang-rhi creates the argument buffer");
     submit(&queue(&device), |encoder| {
         render(encoder, &target, &pipeline, |pass| {
-            assert_refused(pass.draw_indirect(&arguments, 0, valid()), Operation::Draw);
+            assert_refused(
+                pass.draw_indirect(&arguments, 0, valid()),
+                Operation::DrawIndirect,
+            );
             pass.set_vertex_buffers(&[&vertices])?;
             assert_refused(
                 pass.draw_indexed_indirect(&arguments, 0, valid()),
-                Operation::Draw,
+                Operation::DrawIndexedIndirect,
             );
-            assert_refused(pass.draw_indirect(&arguments, 8, valid()), Operation::Draw);
-            assert_refused(pass.draw_indirect(&vertices, 0, valid()), Operation::Draw);
+            assert_refused(
+                pass.draw_indirect(&arguments, 8, valid()),
+                Operation::DrawIndirect,
+            );
+            assert_refused(
+                pass.draw_indirect(&vertices, 0, valid()),
+                Operation::DrawIndirect,
+            );
             pass.set_index_buffer(&indices)?;
             assert_refused(
                 pass.draw_indexed_indirect(&indices, 0, valid()),
-                Operation::Draw,
+                Operation::DrawIndexedIndirect,
             );
             pass.draw_indexed_indirect(&arguments, 0, valid())?;
             pass.set_vertex_buffers(&[&arguments])?;

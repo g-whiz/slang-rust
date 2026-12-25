@@ -819,6 +819,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_or_null_creation_of_a_fence_is_an_error() {
+        let log = Log::new();
+        let native = FakeDevice::create(&log, "device");
+        for answer in [
+            FakeDevice::answer_creations_with_failure,
+            FakeDevice::answer_creations_with_null,
+        ] {
+            answer(native);
+            // SAFETY: the fake device is live.
+            let error = unsafe { create(native, &FenceDesc::new()) }.expect_err("no fence");
+            assert_eq!(error.kind(), ErrorKind::Failed);
+            assert_eq!(error.operation(), Operation::CreateFence);
+        }
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(native) };
+    }
+
+    #[test]
     fn the_fences_and_values_reach_the_native_submission_with_the_command_buffers() {
         let log = Log::new();
         let queue = FakeQueue::create(&log, "queue");
