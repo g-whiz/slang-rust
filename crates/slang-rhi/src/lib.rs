@@ -56,8 +56,8 @@
 //! [`CommandEncoder::global_barrier`].
 //!
 //! To work together with native code of another API, such as Vulkan or CUDA,
-//! a program uses the calls of the section
-//! [Interoperation](#interoperation).
+//! or to show a texture in a window, a program uses the calls of the section
+//! [Interoperation and presentation](#interoperation-and-presentation).
 //!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
@@ -267,13 +267,13 @@
 //!
 //! The crate wraps the compute path, the path of a draw, ray tracing with
 //! acceleration structures, ray queries, and ray tracing pipelines, and the
-//! matrices of cooperative vectors only. It has no surfaces or windows,
-//! fences, mapped buffers, indirect dispatches or draws, or queries other than
-//! that of the compacted size of an acceleration structure. Its only copy
-//! commands are the upload into a buffer, the copy of an acceleration
-//! structure, and the conversion of matrices, and it has no clear commands. A
-//! program that needs one of them calls the raw bindings of `slang-rhi-sys`
-//! under their safety contract. These limits also apply:
+//! matrices of cooperative vectors only. It has no fences, mapped buffers,
+//! indirect dispatches or draws, or queries other than that of the compacted
+//! size of an acceleration structure. Its only copy commands are the upload
+//! into a buffer, the copy of an acceleration structure, and the conversion of
+//! matrices, and it has no clear commands. A program that needs one of them
+//! calls the raw bindings of `slang-rhi-sys` under their safety contract. These
+//! limits also apply:
 //!
 //! - A device opens only with [`DeviceType::Vulkan`] on Linux and
 //!   [`DeviceType::D3d12`] on Windows, or with [`DeviceType::Default`], which
@@ -423,7 +423,7 @@
 //!   gives no native handle, because slang-rhi records its commands into a
 //!   native command buffer only when the encoder finishes.
 //!
-//! # Interoperation
+//! # Interoperation and presentation
 //!
 //! A program can combine the crate with code that uses the API below it, or
 //! another API on the same graphics processor:
@@ -445,6 +445,11 @@
 //! The crate orders its commands with no access of another API, so a program
 //! waits with [`CommandQueue::wait_on_host`] before the other API uses the
 //! memory, and waits for the other API before the device uses it again.
+//!
+//! To show an image, [`Device::create_surface`] creates a [`Surface`] for a
+//! window of the program, such as one of winit, and [`Surface::present`] draws
+//! a [`Texture`] over the whole window. A surface needs a Vulkan or Direct3D 12
+//! device, and a window of Xlib, Wayland, or Win32.
 //!
 //! # How the crate gets slang-rhi
 //!
@@ -603,7 +608,8 @@
 //! buffers for the pointers of a shader, and cooperative vectors. It also
 //! gained native handles, shared handles to the memory of buffers and
 //! textures, buffers over native buffers, [`Texture::allocation_size`],
-//! [`Buffer::is_of`], and [`Texture::is_of`].
+//! [`Buffer::is_of`], [`Texture::is_of`], and surfaces that show a texture in a
+//! window.
 //!
 //! These changes stop a program that was written for the published release
 //! `0.2.0-alpha.1` from compiling:
@@ -697,6 +703,7 @@ mod render_pass;
 mod render_pipeline;
 mod sampler;
 mod shader_object;
+mod surface;
 mod texture;
 
 pub use acceleration::{
@@ -731,6 +738,7 @@ pub use render_pipeline::{
 pub use sampler::{Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode};
 pub use shader_object::{ShaderObject, ShaderOffset};
 pub use slang_compiler;
+pub use surface::{PresentStatus, Surface, SurfaceDesc};
 pub use texture::{Format, Texture, TextureDesc, TextureUsage};
 
 #[cfg(doctest)]

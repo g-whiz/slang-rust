@@ -44,6 +44,7 @@ pollster = "0.4.0"
 prettyplease = "0.2.37"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
+raw-window-handle = { version = "0.6.2", features = ["std"] }
 slang-bindgen = { path = "crates/slang-bindgen", version = "=1.0.0" }
 slang-compiler = { path = "crates/slang-compiler", version = "=1.0.0" }
 slang-compiler-sys = { path = "crates/slang-compiler-sys", version = "=1.0.0" }

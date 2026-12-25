@@ -48,6 +48,8 @@ mod render;
 #[cfg(test)]
 mod required;
 #[cfg(test)]
+mod surface;
+#[cfg(test)]
 mod upload;
 
 #[test]

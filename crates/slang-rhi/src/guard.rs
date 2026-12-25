@@ -31,9 +31,16 @@ pub(crate) fn call<R>(callee: &'static str, call: impl FnOnce() -> R) -> R {
 /// a reentrant call panics before it waits for a lock that its own thread
 /// holds.
 pub(crate) fn check_not_in_call(callee: &'static str) {
-    if IN_CALL.with(Cell::get) {
+    if in_call() {
         reentrant(callee);
     }
+}
+
+/// Returns whether a call of this crate into slang-rhi is in progress on this
+/// thread, for a destructor that then leaks its object instead of calling
+/// slang-rhi again.
+pub(crate) fn in_call() -> bool {
+    IN_CALL.with(Cell::get)
 }
 
 /// Runs `call` as [`call`] does, and returns its value together with every

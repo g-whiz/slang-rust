@@ -61,11 +61,12 @@ success-output = "final"
 filter = "package(slang-rhi) & test(/^gpu::cuda::/)"
 success-output = "final"
 
-# A test of interoperation of slang-rhi passes as a skip without the CUDA
-# adapter or the ray tracing that it needs, and this keeps the line that says
-# so in the log, together with the adapter of a test that ran.
+# A test of interoperation or of a surface of slang-rhi passes as a skip
+# without the CUDA adapter, the ray tracing, or the display that it needs, and
+# this keeps the line that says so in the log, together with the adapter of a
+# test that ran.
 [[profile.default.overrides]]
-filter = "package(slang-rhi) & test(/^gpu::interop::/)"
+filter = "package(slang-rhi) & test(/^gpu::(interop|surface)::/)"
 success-output = "final"
 
 # The test of the used parameters of DXIL passes as a skip where Slang finds no

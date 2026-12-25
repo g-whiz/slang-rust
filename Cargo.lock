@@ -3709,9 +3709,11 @@ name = "slang-rhi"
 version = "1.0.0"
 dependencies = [
  "bitflags 2.13.2",
+ "raw-window-handle",
  "slang-compiler",
  "slang-compiler-sys",
  "slang-rhi-sys",
+ "winit",
 ]
 
 [[package]]

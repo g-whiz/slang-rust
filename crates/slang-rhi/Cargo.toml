@@ -19,11 +19,15 @@ cpu = ["slang-rhi-sys/cpu"]
 
 [dependencies]
 bitflags.workspace = true
+raw-window-handle.workspace = true
 slang-rhi-sys.workspace = true
 
 [target.'cfg(any(all(target_os = "linux", target_env = "gnu"), all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")))'.dependencies]
 slang-compiler = { workspace = true, features = ["vendored"] }
 slang-compiler-sys.workspace = true
+
+[dev-dependencies]
+winit.workspace = true
 
 [lints]
 workspace = true

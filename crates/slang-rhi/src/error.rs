@@ -426,6 +426,15 @@ pub enum Operation {
     /// The creation of a buffer from a native handle, by
     /// [`Device::create_buffer_from_native_handle`](crate::Device::create_buffer_from_native_handle).
     CreateBufferFromNativeHandle,
+    /// The creation of a surface for a window, by
+    /// [`Device::create_surface`](crate::Device::create_surface).
+    CreateSurface,
+    /// The configuration of a surface, by
+    /// [`Surface::configure`](crate::Surface::configure).
+    ConfigureSurface,
+    /// The presentation of a texture on a surface, by
+    /// [`Surface::present`](crate::Surface::present).
+    Present,
 }
 
 impl Operation {
@@ -486,6 +495,9 @@ impl Operation {
             Self::ExportSharedHandle => "export a shared handle",
             Self::GetTextureAllocationSize => "get the size of the memory of a texture",
             Self::CreateBufferFromNativeHandle => "create a buffer from a native handle",
+            Self::CreateSurface => "create a surface",
+            Self::ConfigureSurface => "configure a surface",
+            Self::Present => "present a texture",
         }
     }
 }
