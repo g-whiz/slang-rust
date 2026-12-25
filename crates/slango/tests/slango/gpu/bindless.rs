@@ -73,7 +73,7 @@ fn assert_plain_runs(device: &Device, module: &slango::Module) -> slango::Result
 
 /// Asserts what a device without bindless resources refuses, where `need`
 /// is part of each text.
-fn assert_unsupported(device: &Device, need: &str) -> slango::Result<()> {
+pub(super) fn assert_unsupported(device: &Device, need: &str) -> slango::Result<()> {
     assert_refused(
         ResourceTable::new(device),
         ErrorKind::Unsupported,

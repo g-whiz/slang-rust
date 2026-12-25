@@ -1239,8 +1239,8 @@ fn heap_use(at: &LinkedEntryPoint<'_>, walk: &Walk<'_>) -> Result<bool> {
 /// that the metadata of the target reports, and the walk generates the code
 /// of the entry point for the target, which its metadata needs. With
 /// [`UsageSource::AllUsed`], every binding is used, and the walk generates
-/// code only for an entry point with a handle. A failure of a kernel fails the walk. `messages` keeps the messages
-/// of Slang.
+/// code only for an entry point with a handle. A failure of a kernel fails the
+/// walk. `messages` keeps the messages of Slang.
 pub(crate) fn walk_program<K, R>(
     program: &LinkedProgram,
     target: TargetIndex,

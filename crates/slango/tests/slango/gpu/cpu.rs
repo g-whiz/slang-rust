@@ -12,6 +12,7 @@ use super::adam::{
     assert_steps_match_the_rule_on_the_host,
 };
 use super::address::assert_kernels_read_and_write_through_addresses;
+use super::bindless::assert_unsupported;
 use super::cooperative::{
     assert_a_byte_address_buffer_refuses_every_kernel_and_function,
     assert_vectors_without_a_matrix_run,
@@ -186,6 +187,13 @@ fn a_dispatch_on_the_cpu_meets_no_limit_of_the_device() {
         .dispatch_groups([1, 70_000, 1])
         .expect("the device reports no limit of a dispatch");
     assert_eq!(rows.read().expect("the rows"), [70_000]);
+}
+
+#[test]
+fn the_cpu_refuses_every_use_of_a_handle_and_runs_the_other_kernels() -> slango::Result<()> {
+    let device = cpu_device();
+    assert!(!device.supports_bindless());
+    assert_unsupported(&device, "the feature Bindless")
 }
 
 #[test]

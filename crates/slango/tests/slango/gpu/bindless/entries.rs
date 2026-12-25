@@ -314,6 +314,47 @@ void load(uint3 id : SV_DispatchThreadID)
 "#;
 
 #[test]
+fn a_call_refuses_a_table_with_a_stale_structure_until_the_structure_updates() -> slango::Result<()>
+{
+    let name = "a_call_refuses_a_table_with_a_stale_structure_until_the_structure_updates";
+    let needs = [
+        RayTracingFeature::AccelerationStructures,
+        RayTracingFeature::RayQueries,
+    ];
+    let Some(device) =
+        bindless_device(name).and_then(|device| with_ray_tracing(name, device, &needs))
+    else {
+        return Ok(());
+    };
+    let (near, far) = (triangle(0.0, 1.0), triangle(0.0, 2.0));
+    let options = BlasOptions::default().with_allow_update(true);
+    let blas = Blas::new(&device, &[BlasGeometry::triangles(&near)], &options)?;
+    let options = TlasOptions::default().with_allow_update(true);
+    let tlas = Tlas::new(&device, &[Instance::new(&blas)], &options)?;
+    let mut table = ResourceTable::new(&device)?;
+    let scene = table.add_tlas(&tlas)?;
+    let output = Buffer::<f32>::zeroed(&device, 2)?;
+    let module = load(&device, QUERY);
+    let kernel = module.kernel("query")?;
+    let mut call = kernel.call();
+    call.resources(&table)
+        .handle("scene", scene)
+        .bind("output", &output);
+    call.dispatch([2, 1, 1])?;
+    assert_eq!(output.read()?, [2.0, -1.0]);
+    blas.update(&[BlasGeometry::triangles(&far)])?;
+    assert_refused(
+        call.dispatch([2, 1, 1]),
+        ErrorKind::InvalidArgument,
+        &["resource table", "is stale"],
+    );
+    tlas.update(&[Instance::new(&blas)])?;
+    call.dispatch([2, 1, 1])?;
+    assert_eq!(output.read()?, [3.0, -1.0]);
+    Ok(())
+}
+
+#[test]
 fn a_kernel_reads_a_texture_drawn_before_through_a_handle() -> slango::Result<()> {
     let name = "a_kernel_reads_a_texture_drawn_before_through_a_handle";
     let Some(device) = bindless_device(name) else {
