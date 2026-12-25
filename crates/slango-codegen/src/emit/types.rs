@@ -5,6 +5,8 @@ use slango::__private::{
 };
 use std::fmt;
 
+use super::handles::{holds_handle, unneeded_without_heap};
+use super::inside;
 use crate::error::{Error, ErrorKind, Result};
 use crate::names::{ident, upper_camel_case};
 
@@ -49,29 +51,80 @@ impl fmt::Display for Owner<'_> {
     }
 }
 
-/// The parameters of one owner and the structures among its plain values.
-#[derive(Clone, Copy, Debug)]
+/// The parameters of one owner that take an argument, the structures among
+/// its plain values, and what its code uses.
+///
+/// Code that does not use the bindless heap, the descriptors that a shader
+/// reaches through descriptor handles, gets no argument for a handle, because
+/// a device without bindless resources can run it and offers no value for one.
+/// A structure that holds a handle is then no argument either, and each other
+/// field of it is an argument of its own.
+#[derive(Clone, Debug)]
 pub(super) struct Inputs<'a> {
     pub(super) owner: Owner<'a>,
-    pub(super) parameters: &'a [Parameter],
-    pub(super) structures: &'a [UniformStructure],
+    pub(super) parameters: Vec<&'a Parameter>,
+    pub(super) structures: Vec<&'a UniformStructure>,
+    pub(super) uses_bindless: bool,
+    /// Whether a descriptor handle, or a buffer of them, has no argument.
+    pub(super) omits_handles: bool,
 }
 
 impl<'a> Inputs<'a> {
     pub(super) fn of_kernel(kernel: &'a KernelInterface) -> Self {
-        Self {
-            owner: Owner::Kernel(&kernel.name),
-            parameters: &kernel.parameters,
-            structures: &kernel.structures,
-        }
+        Self::new(
+            Owner::Kernel(&kernel.name),
+            &kernel.parameters,
+            &kernel.structures,
+            kernel.uses_bindless,
+        )
     }
 
     pub(super) fn of_ray_tracing(ray_tracing: &'a RayTracingInterface) -> Self {
+        Self::new(
+            Owner::RayTracing,
+            &ray_tracing.parameters,
+            &ray_tracing.structures,
+            ray_tracing
+                .entry_points
+                .iter()
+                .any(|entry_point| entry_point.uses_bindless),
+        )
+    }
+
+    fn new(
+        owner: Owner<'a>,
+        parameters: &'a [Parameter],
+        structures: &'a [UniformStructure],
+        uses_bindless: bool,
+    ) -> Self {
+        let (omitted, parameters): (Vec<_>, Vec<_>) = parameters
+            .iter()
+            .partition(|parameter| !uses_bindless && unneeded_without_heap(parameter));
+        let structures = structures
+            .iter()
+            .filter(|structure| {
+                !omitted
+                    .iter()
+                    .any(|parameter| inside(&parameter.path, &structure.path).is_some())
+            })
+            .collect();
         Self {
-            owner: Owner::RayTracing,
-            parameters: &ray_tracing.parameters,
-            structures: &ray_tracing.structures,
+            owner,
+            parameters,
+            structures,
+            uses_bindless,
+            omits_handles: !omitted.is_empty(),
         }
+    }
+
+    /// Returns whether an argument is a resource table or names a handle type
+    /// of `slango`, which only the backend rhi can create.
+    pub(super) fn takes_handles(&self) -> bool {
+        self.uses_bindless
+            || self
+                .parameters
+                .iter()
+                .any(|parameter| holds_handle(parameter))
     }
 }
 

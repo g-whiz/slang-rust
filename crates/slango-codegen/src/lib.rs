@@ -23,8 +23,10 @@
 //! each ray tracing stage, the structs that describe a pipeline and the
 //! arguments of a trace, and the pipeline itself.
 //!
-//! These items, and those of a kernel that uses an acceleration structure, the
-//! geometry that rays are traced through, exist only in a program whose
+//! These items, those of a kernel that uses an acceleration structure, the
+//! geometry that rays are traced through, and those that take a descriptor
+//! handle, a value through which a shader reaches a buffer, a texture, a
+//! sampler, or an acceleration structure, exist only in a program whose
 //! `slango` has the feature `rhi`. Hidden macros of `slango` leave them out of
 //! a program with the feature `wgpu`, so the generator returns the same code
 //! for both.

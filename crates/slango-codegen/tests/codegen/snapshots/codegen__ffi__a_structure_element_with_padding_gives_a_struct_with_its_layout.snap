@@ -5,7 +5,7 @@ expression: "bindings(\"particles.slang\")"
 const _: &str = ::core::include_str!("<shaders>/particles.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 4,
+        ::slango::__private::ENCODING_VERSION == 5,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
     impl Shader {

@@ -1,10 +1,11 @@
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 use slango::__private::{
-    ElementType, Field, FieldType, ParameterKind, Scalar, Shape, Structure, UniformStructure,
-    ValueType, slang_value_type,
+    ElementType, Field, FieldType, HandleType, ParameterKind, Scalar, Shape, Structure,
+    UniformStructure, ValueType, slang_handle_type, slang_value_type,
 };
 
+use super::handles::handle_type;
 use super::types::{Inputs, Owner, scalar_type, struct_type, unsupported, value_type};
 use crate::error::{Error, ErrorKind, Result};
 use crate::names::{NAME, Scope, snake_case, upper_camel_case};
@@ -42,11 +43,13 @@ impl<'a> Member<'a> {
         })
     }
 
-    /// Returns the expression of the field with zero in every scalar.
-    fn zero(&self) -> TokenStream {
+    /// Returns the expression of the field with zero in every scalar, or
+    /// `None` for a handle, because zeros name no descriptor.
+    fn zero(&self) -> Option<TokenStream> {
         match self.kind {
-            MemberKind::Value(value) => zero(value.scalar, &value.shape),
-            MemberKind::Structure(_) => quote!(::core::default::Default::default()),
+            MemberKind::Value(value) => Some(zero(value.scalar, &value.shape)),
+            MemberKind::Structure(_) => Some(quote!(::core::default::Default::default())),
+            MemberKind::Handle => None,
         }
     }
 }
@@ -57,6 +60,8 @@ enum MemberKind<'a> {
     Value(&'a ValueType),
     /// The structure of this Slang name.
     Structure(&'a str),
+    /// A descriptor handle.
+    Handle,
 }
 
 /// The layout of a structure in a structured buffer on one backend of
@@ -124,6 +129,7 @@ struct Placed {
 enum Content {
     Value { scalar: Scalar, packed: Packed },
     Structure { size: u64 },
+    Handle,
 }
 
 /// What a field of a structure in a structured buffer holds in the layout of
@@ -161,6 +167,9 @@ enum PackedShape {
 /// The size in bytes of each scalar that a generated struct supports.
 const SCALAR_SIZE: u64 = 4;
 
+/// The size in bytes of a descriptor handle in GPU memory.
+const HANDLE_SIZE: u64 = 8;
+
 /// A Slang structure for which the generator emits a struct, with the
 /// layouts of a structured buffer when it is the element of one or a field
 /// of such an element.
@@ -186,45 +195,80 @@ impl<'a> Structures<'a> {
     pub(super) fn collect(all: &[Inputs<'a>]) -> Result<Self> {
         let mut structures = Self::default();
         for inputs in all {
-            for parameter in inputs.parameters {
-                if let ParameterKind::Buffer {
-                    element: ElementType::Structure(structure),
-                    packed,
-                    ..
-                } = &parameter.kind
-                {
-                    let at = Use {
-                        owner: inputs.owner,
-                        parameter: &parameter.path,
-                    };
-                    if structure.size == 0 {
-                        return Err(unsupported(
-                            at.owner,
-                            at.parameter,
-                            &format!(
-                                "it is a structured buffer of the structure `{}`, whose size is 0 bytes",
-                                structure.name
-                            ),
-                        ));
-                    }
-                    let Some(packed) = packed else {
-                        return Err(unsupported(
-                            at.owner,
-                            at.parameter,
-                            &format!(
-                                "Slang reports no packed layout of the structure `{}`",
-                                structure.name
-                            ),
-                        ));
-                    };
-                    structures.element(structure, packed, at)?;
+            for parameter in &inputs.parameters {
+                let at = Use {
+                    owner: inputs.owner,
+                    parameter: &parameter.path,
+                };
+                match &parameter.kind {
+                    ParameterKind::Buffer {
+                        element, packed, ..
+                    } => structures.buffer(element, packed.as_ref(), at)?,
+                    ParameterKind::Handle(handle) => structures.handle(handle, at)?,
+                    ParameterKind::Value(_)
+                    | ParameterKind::Texture
+                    | ParameterKind::Sampler
+                    | ParameterKind::AccelerationStructure { .. }
+                    | ParameterKind::UnusedCooperativeMatrix => {}
                 }
             }
-            for structure in inputs.structures {
+            for structure in &inputs.structures {
                 structures.uniform(inputs, structure)?;
             }
         }
         Ok(structures)
+    }
+
+    /// Records the structures in the elements of a structured buffer, with
+    /// the packed layout of the structure that an element is.
+    fn buffer(
+        &mut self,
+        element: &'a ElementType,
+        packed: Option<&'a Structure>,
+        at: Use<'a>,
+    ) -> Result<()> {
+        let structure = match element {
+            ElementType::Structure(structure) => structure,
+            ElementType::Handle(handle) => return self.handle(handle, at),
+            ElementType::Plain { .. } | ElementType::OtherPlain { .. } | ElementType::Composite => {
+                return Ok(());
+            }
+        };
+        if structure.size == 0 {
+            return Err(unsupported(
+                at.owner,
+                at.parameter,
+                &format!(
+                    "it is a structured buffer of the structure `{}`, whose size is 0 bytes",
+                    structure.name
+                ),
+            ));
+        }
+        let Some(packed) = packed else {
+            return Err(unsupported(
+                at.owner,
+                at.parameter,
+                &format!(
+                    "Slang reports no packed layout of the structure `{}`",
+                    structure.name
+                ),
+            ));
+        };
+        self.element(structure, packed, at)
+    }
+
+    /// Records the structures in the elements of the structured buffer that a
+    /// descriptor handle names, if it names one.
+    fn handle(&mut self, handle: &'a HandleType, at: Use<'a>) -> Result<()> {
+        match handle {
+            HandleType::Buffer {
+                element, packed, ..
+            } => self.buffer(element, packed.as_ref(), at),
+            HandleType::Texture
+            | HandleType::Sampler
+            | HandleType::AccelerationStructure
+            | HandleType::Other { .. } => Ok(()),
+        }
     }
 
     /// Records the structure that is the element of a structured buffer,
@@ -341,6 +385,9 @@ impl<'a> Structures<'a> {
                     },
                 })
             }
+            (FieldType::Handle(handle), FieldType::Handle(packed_handle)) => {
+                self.handle_shape(structure, field, (handle, packed_handle), at)
+            }
             (FieldType::Other { name }, _) => Err(field_error(
                 structure,
                 field,
@@ -356,6 +403,54 @@ impl<'a> Structures<'a> {
         }
     }
 
+    /// Returns the member for a descriptor handle in a structure in a
+    /// structured buffer, `handle` in the layout of the backend wgpu and
+    /// `packed_handle` in the packed layout, and records the structures that
+    /// it names.
+    fn handle_shape(
+        &mut self,
+        structure: &Structure,
+        field: &'a Field,
+        (handle, packed_handle): (&'a HandleType, &'a HandleType),
+        at: Use<'a>,
+    ) -> Result<FieldShape<'a>> {
+        let name = slang_handle_type(handle);
+        if name != slang_handle_type(packed_handle) {
+            return Err(field_error(
+                structure,
+                field,
+                at,
+                "a descriptor handle of another type in the packed layout",
+            ));
+        }
+        let ty = handle_type(handle).map_err(|refusal| {
+            refusal.into_error(|text| {
+                unsupported(
+                    at.owner,
+                    at.parameter,
+                    &format!(
+                        "the field `{}` of the structure `{}` is {text}",
+                        field.name, structure.name
+                    ),
+                )
+            })
+        })?;
+        self.handle(handle, at)?;
+        let held = || Held {
+            content: Content::Handle,
+            size: HANDLE_SIZE,
+        };
+        Ok(FieldShape {
+            member: Member {
+                name: &field.name,
+                ty,
+                kind: MemberKind::Handle,
+            },
+            wgpu: held(),
+            rhi: held(),
+        })
+    }
+
     fn uniform(&mut self, inputs: &Inputs<'a>, structure: &'a UniformStructure) -> Result<()> {
         let prefix = format!("{}.", structure.path);
         let child = |path: &'a str| {
@@ -367,19 +462,35 @@ impl<'a> Structures<'a> {
             let Some(name) = child(&parameter.path) else {
                 continue;
             };
-            let ParameterKind::Value(value) = &parameter.kind else {
-                return Err(unsupported(
-                    inputs.owner,
-                    &parameter.path,
-                    &format!(
-                        "it is a resource inside the structure `{}`, which a generated struct does not hold",
-                        structure.name
-                    ),
-                ));
+            let member = match &parameter.kind {
+                ParameterKind::Value(value) => Member::value(name, value),
+                ParameterKind::Handle(handle) => Member {
+                    name,
+                    ty: handle_type(handle).map_err(|refusal| {
+                        refusal.into_error(|text| {
+                            unsupported(inputs.owner, &parameter.path, &format!("it is {text}"))
+                        })
+                    })?,
+                    kind: MemberKind::Handle,
+                },
+                ParameterKind::Buffer { .. }
+                | ParameterKind::Texture
+                | ParameterKind::Sampler
+                | ParameterKind::AccelerationStructure { .. }
+                | ParameterKind::UnusedCooperativeMatrix => {
+                    return Err(unsupported(
+                        inputs.owner,
+                        &parameter.path,
+                        &format!(
+                            "it is a resource inside the structure `{}`, which a generated struct does not hold",
+                            structure.name
+                        ),
+                    ));
+                }
             };
-            children.push((position, Member::value(name, value)));
+            children.push((position, member));
         }
-        for inner in inputs.structures {
+        for inner in &inputs.structures {
             let Some(name) = child(&inner.path) else {
                 continue;
             };
@@ -459,30 +570,52 @@ impl<'a> Structures<'a> {
                     upper_camel_case(definition.name),
                     format!("the structure `{}`", definition.name),
                 )?;
-                definition.items(&name, self.has_float(definition))
+                let contents = Contents {
+                    float: self.holds(definition, &|kind| {
+                        matches!(kind, MemberKind::Value(value) if value.scalar == Scalar::Float32)
+                    }),
+                    handle: self.holds(definition, &|kind| matches!(kind, MemberKind::Handle)),
+                };
+                definition.items(&name, contents)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(quote!(#(#items)*))
     }
 
-    /// Returns whether a structure holds a `f32`, which has no total
-    /// equality, in a field of its own or of a structure inside it.
-    fn has_float(&self, definition: &Definition<'_>) -> bool {
+    /// Returns whether a structure holds a scalar or a handle for which
+    /// `matches` returns `true`, in a field of its own or of a structure inside
+    /// it.
+    fn holds(
+        &self,
+        definition: &Definition<'_>,
+        matches: &impl Fn(MemberKind<'_>) -> bool,
+    ) -> bool {
         definition.members.iter().any(|member| match member.kind {
-            MemberKind::Value(value) => value.scalar == Scalar::Float32,
             MemberKind::Structure(name) => self
                 .definitions
                 .iter()
                 .find(|inner| inner.name == name)
-                .is_none_or(|inner| self.has_float(inner)),
+                .is_none_or(|inner| self.holds(inner, matches)),
+            kind @ (MemberKind::Value(_) | MemberKind::Handle) => matches(kind),
         })
     }
 }
 
+/// What a structure holds at any depth that decides the items of its struct.
+#[derive(Clone, Copy, Debug)]
+struct Contents {
+    /// An `f32`, which has no total equality.
+    float: bool,
+    /// A descriptor handle, whose value in Rust also names the resource table
+    /// that issued it. Such a struct therefore differs from its layout in GPU
+    /// memory, has no value of zeros, and exists on the backend rhi only.
+    handle: bool,
+}
+
 impl Definition<'_> {
-    fn items(&self, name: &Ident, has_float: bool) -> Result<TokenStream> {
-        let total = (!has_float).then(|| quote!(, Eq, Hash));
-        let default = self.default_impl(name);
+    fn items(&self, name: &Ident, contents: Contents) -> Result<TokenStream> {
+        let total = (!contents.float).then(|| quote!(, Eq, Hash));
+        let default = (!contents.handle).then(|| self.default_impl(name));
         let mut scope = Scope::default();
         let fields = self
             .members
@@ -499,7 +632,11 @@ impl Definition<'_> {
             .collect::<Result<Vec<_>>>()?;
         match &self.layouts {
             None => {
-                let items = self.uniform_items(name, &fields, total.as_ref());
+                let items = self.uniform_items(name, &fields, total.as_ref(), contents);
+                if contents.handle {
+                    let rhi_only = Backend::Rhi.helper();
+                    return Ok(quote!(#rhi_only { #items }));
+                }
                 Ok(quote!(#items #default))
             }
             Some(Layouts { wgpu, rhi }) => {
@@ -508,11 +645,15 @@ impl Definition<'_> {
                     fields: &fields,
                 };
                 let total = total.as_ref();
+                let rhi_only = Backend::Rhi.helper();
+                if contents.handle {
+                    let items = self.handle_items(names, total, rhi, &mut scope)?;
+                    return Ok(quote!(#rhi_only { #items }));
+                }
                 let on_wgpu =
                     self.element_items(names, total, wgpu, Backend::Wgpu, &mut scope.clone())?;
                 let on_rhi = self.element_items(names, total, rhi, Backend::Rhi, &mut scope)?;
                 let wgpu_only = Backend::Wgpu.helper();
-                let rhi_only = Backend::Rhi.helper();
                 Ok(quote! {
                     #wgpu_only {
                         #on_wgpu
@@ -546,7 +687,7 @@ impl Definition<'_> {
     /// Returns the implementation of `Default`, which is written out because
     /// the standard library has none for an array of more than 32 elements.
     fn default_impl(&self, name: &Ident) -> TokenStream {
-        let zeroes = self.members.iter().map(Member::zero);
+        let zeroes = self.members.iter().filter_map(Member::zero);
         quote! {
             impl ::core::default::Default for #name {
                 /// Returns the structure with zero in every number and
@@ -563,7 +704,20 @@ impl Definition<'_> {
         name: &Ident,
         fields: &[Ident],
         total: Option<&TokenStream>,
+        contents: Contents,
     ) -> TokenStream {
+        let create = if contents.handle {
+            quote! {
+                /// Create a value with [`Self::new`]. The struct has no
+                /// default value, because only a resource table issues its
+                /// descriptor handles. A struct
+            }
+        } else {
+            quote! {
+                /// Create a value with [`Self::new`], or change the fields of the
+                /// value of [`Default`](::core::default::Default). A struct
+            }
+        };
         let declarations = self.field_declarations(fields);
         let types = self.members.iter().map(|member| &member.ty);
         let expect = many_arguments(fields.len());
@@ -578,8 +732,7 @@ impl Definition<'_> {
             /// A dispatch sets each field of the value by its path, so the
             /// struct has no padding.
             ///
-            /// Create a value with [`Self::new`], or change the fields of the
-            /// value of [`Default`](::core::default::Default). A struct
+            #create
             /// expression stops compiling when a structured buffer of the
             /// shader takes the structure as its element, because the struct
             /// then has private fields.
@@ -620,7 +773,8 @@ impl Definition<'_> {
             .zip(&layout.fields);
         for (((field, declaration), member), placed) in placed_fields {
             parts.padding(placed.padding, self.name, scope)?;
-            parts.field(name, field, declaration, placed, &member.ty);
+            parts.assert_offset(name, field, placed);
+            parts.field(field, declaration, placed, &member.ty);
         }
         parts.padding(layout.tail, self.name, scope)?;
         let padded = parts.paddings > 0;
@@ -639,8 +793,7 @@ impl Definition<'_> {
         let expect = many_arguments(fields.len());
         let slang_name = self.name;
         let size = Literal::u64_unsuffixed(layout.structure.size);
-        let mut struct_fields = Vec::new();
-        offsets(layout.structure, "", 0, &mut struct_fields);
+        let implementation = struct_element(name, layout, &writes, &reads, None);
         let doc = format!(
             " The Slang structure `{slang_name}`, with {}, a buffer in GPU memory that holds an array of elements of one type.",
             backend.layout_description()
@@ -685,27 +838,159 @@ impl Definition<'_> {
                 #(#assertions)*
             };
 
-            impl ::slango::__private::StructElement for #name {
-                const SLANG_NAME: &'static str = #slang_name;
-                const STRIDE: usize = #size;
-                const FIELDS: &'static [::slango::__private::StructField] = &[
-                    #(#struct_fields),*
-                ];
+            #implementation
+        })
+    }
 
-                fn write_bytes(&self, out: &mut ::std::vec::Vec<u8>) {
-                    #(#writes)*
-                }
+    /// Returns the items of a structure in a structured buffer that holds a
+    /// descriptor handle.
+    ///
+    /// A handle in Rust also names its resource table, so the fields of the
+    /// struct have offsets of their own, and only the implementation of the
+    /// hidden trait knows the layout in GPU memory. The private field of zero
+    /// size rules out a struct expression, as for every other element.
+    fn handle_items(
+        &self,
+        names: Names<'_>,
+        total: Option<&TokenStream>,
+        layout: &Layout<'_>,
+        scope: &mut Scope,
+    ) -> Result<TokenStream> {
+        let Names {
+            structure: name,
+            fields,
+        } = names;
+        let mut parts = Parts::default();
+        let mut handles = Vec::new();
+        let declarations = self.field_declarations(fields);
+        let placed_fields = fields
+            .iter()
+            .zip(declarations)
+            .zip(&self.members)
+            .zip(&layout.fields);
+        for (((field, declaration), member), placed) in placed_fields {
+            parts.gap(placed.padding);
+            parts.field(field, declaration, placed, &member.ty);
+            handles.extend(handles_of(field, placed));
+        }
+        parts.gap(layout.tail);
+        parts.seal(self.name, scope)?;
+        let Parts {
+            declarations,
+            zeroes,
+            writes,
+            reads,
+            ..
+        } = parts;
+        let types = self.members.iter().map(|member| &member.ty);
+        let expect = many_arguments(fields.len());
+        let implementation = struct_element(name, layout, &writes, &reads, Some(&handles));
+        let doc = format!(
+            " The Slang structure `{}`, which holds a descriptor handle, as the element of a structured buffer, a buffer in GPU memory that holds an array of elements of one type.",
+            self.name
+        );
+        Ok(quote! {
+            #[doc = #doc]
+            ///
+            /// Each public field holds the field of the same name. A private
+            /// field of zero size rules out a struct expression, so a value is
+            /// created with [`Self::new`]. The struct has no default value,
+            /// because only a resource table issues its descriptor handles.
+            ///
+            /// The struct is larger than the structure in GPU memory, because
+            /// a handle also names the table that issued it. A
+            /// [`slango::Buffer`] of the struct holds the bytes that the
+            /// shader reads and binds to a structured buffer of the structure.
+            #[derive(Clone, Copy, Debug, PartialEq #total)]
+            pub struct #name {
+                #(#declarations)*
+            }
 
-                fn read_bytes(bytes: &[u8]) -> ::core::option::Option<Self> {
-                    if bytes.len() != #size {
-                        return ::core::option::Option::None;
+            impl #name {
+                /// Returns the structure with the given fields.
+                #[must_use]
+                #expect
+                pub const fn new(#(#fields: #types),*) -> Self {
+                    Self {
+                        #(#fields,)*
+                        #(#zeroes)*
                     }
-                    ::core::option::Option::Some(Self {
-                        #(#reads)*
-                    })
                 }
             }
+
+            #implementation
         })
+    }
+}
+
+/// Returns the implementation of the hidden trait of `slango` that makes the
+/// struct `name` the element of a structured buffer, with the statements of
+/// `handles` that give the descriptor handles of a value when it holds any.
+fn struct_element(
+    name: &Ident,
+    layout: &Layout<'_>,
+    writes: &[TokenStream],
+    reads: &[TokenStream],
+    handles: Option<&[TokenStream]>,
+) -> TokenStream {
+    let slang_name = &layout.structure.name;
+    let size = Literal::u64_unsuffixed(layout.structure.size);
+    let mut struct_fields = Vec::new();
+    offsets(layout.structure, "", 0, &mut struct_fields);
+    let handles = handles.map(|statements| {
+        quote! {
+            fn handles(
+                &self,
+                base: usize,
+                out: &mut ::std::vec::Vec<(usize, ::slango::ResourceHandle)>,
+            ) {
+                #(#statements)*
+            }
+        }
+    });
+    quote! {
+        impl ::slango::__private::StructElement for #name {
+            const SLANG_NAME: &'static str = #slang_name;
+            const STRIDE: usize = #size;
+            const FIELDS: &'static [::slango::__private::StructField] = &[
+                #(#struct_fields),*
+            ];
+
+            fn write_bytes(&self, out: &mut ::std::vec::Vec<u8>) {
+                #(#writes)*
+            }
+
+            fn read_bytes(bytes: &[u8]) -> ::core::option::Option<Self> {
+                if bytes.len() != #size {
+                    return ::core::option::Option::None;
+                }
+                ::core::option::Option::Some(Self {
+                    #(#reads)*
+                })
+            }
+
+            #handles
+        }
+    }
+}
+
+/// Returns the statement that gives the descriptor handles in `field` with
+/// their offsets from the start of the buffer, or `None` for a plain value.
+fn handles_of(field: &Ident, placed: &Placed) -> Option<TokenStream> {
+    let base = if placed.offset == 0 {
+        quote!(base)
+    } else {
+        let offset = Literal::u64_unsuffixed(placed.offset);
+        quote!(base + #offset)
+    };
+    match placed.content {
+        Content::Value { .. } => None,
+        Content::Structure { .. } => Some(quote! {
+            ::slango::__private::StructElement::handles(&self.#field, #base, out);
+        }),
+        Content::Handle => Some(quote! {
+            out.push((#base, ::core::convert::Into::into(self.#field)));
+        }),
     }
 }
 
@@ -739,14 +1024,22 @@ impl Parts {
             format!("the padding of the structure `{structure}`"),
         )?;
         self.paddings += 1;
+        self.gap(bytes);
         let bytes = Literal::u64_unsuffixed(bytes);
         self.declarations.push(quote!(#field: [u8; #bytes],));
         let zero = quote!(#field: [0; #bytes],);
         self.zeroes.push(zero.clone());
         self.reads.push(zero);
-        self.writes
-            .push(quote!(out.extend_from_slice(&[0_u8; #bytes]);));
         Ok(())
+    }
+
+    /// Writes zero in each byte of a gap in the layout.
+    fn gap(&mut self, bytes: u64) {
+        if bytes > 0 {
+            let bytes = Literal::u64_unsuffixed(bytes);
+            self.writes
+                .push(quote!(out.extend_from_slice(&[0_u8; #bytes]);));
+        }
     }
 
     /// Adds a private field of zero size and alignment 1 to a structure
@@ -763,22 +1056,25 @@ impl Parts {
         Ok(())
     }
 
+    fn assert_offset(&mut self, name: &Ident, field: &Ident, placed: &Placed) {
+        let offset = Literal::u64_unsuffixed(placed.offset);
+        let message = format!(
+            "the offset of the field `{field}` of the struct `{name}` differs from the offset that Slang gives it"
+        );
+        self.assertions.push(quote! {
+            ::core::assert!(::core::mem::offset_of!(#name, #field) == #offset, #message);
+        });
+    }
+
     fn field(
         &mut self,
-        name: &Ident,
         field: &Ident,
         declaration: TokenStream,
         placed: &Placed,
         ty: &TokenStream,
     ) {
         let offset = Literal::u64_unsuffixed(placed.offset);
-        let message = format!(
-            "the offset of the field `{field}` of the struct `{name}` differs from the offset that Slang gives it"
-        );
         self.declarations.push(declaration);
-        self.assertions.push(quote! {
-            ::core::assert!(::core::mem::offset_of!(#name, #field) == #offset, #message);
-        });
         match &placed.content {
             Content::Value { scalar, packed } => {
                 let scalar = scalar_type(*scalar);
@@ -794,6 +1090,14 @@ impl Parts {
                 });
                 self.reads.push(quote! {
                     #field: <#ty as ::slango::__private::StructElement>::read_bytes(bytes.get(#offset..#end)?)?,
+                });
+            }
+            Content::Handle => {
+                self.writes.push(quote! {
+                    out.extend_from_slice(&::slango::__private::HandleElement::to_bytes(self.#field));
+                });
+                self.reads.push(quote! {
+                    #field: <#ty as ::slango::__private::HandleElement>::from_bytes(*bytes.get(#offset..)?.first_chunk()?),
                 });
             }
         }
@@ -866,6 +1170,10 @@ fn offsets(structure: &Structure, prefix: &str, base: u64, out: &mut Vec<TokenSt
             FieldType::Structure(inner) => {
                 let name = &inner.name;
                 quote!(::slango::__private::StructFieldType::Structure(#name))
+            }
+            FieldType::Handle(handle) => {
+                let name = slang_handle_type(handle);
+                quote!(::slango::__private::StructFieldType::Handle(#name))
             }
             FieldType::Other { name } => {
                 quote!(::slango::__private::StructFieldType::Plain(#name))

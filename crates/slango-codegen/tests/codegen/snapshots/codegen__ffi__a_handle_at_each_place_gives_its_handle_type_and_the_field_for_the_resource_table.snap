@@ -1,0 +1,946 @@
+---
+source: crates/slango-codegen/tests/codegen/ffi.rs
+expression: "bindings(\"handles.slang\")"
+---
+const _: &str = ::core::include_str!("<shaders>/handles.slang");
+::slango::__private::wgpu_only! {
+    const _: () = ::core::assert!(
+        ::slango::__private::ENCODING_VERSION == 5,
+        "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
+    );
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+        /// the crate was built.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            encoded: b"<encoded snapshot>",
+        };
+    }
+}
+::slango::__private::rhi_only! {
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `rhi`: the Slang source of the module and of each module
+        /// that it imports, each after the modules that it imports,
+        /// which a load compiles for the device.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            sources: &[
+                ::slango::__private::EmbeddedSource {
+                    name: "handles",
+                    path: "<shaders>/handles.slang",
+                    text: ::core::include_str!("<shaders>/handles.slang"),
+                },
+            ],
+        };
+    }
+}
+::slango::__private::wgpu_only! {
+    /// The Slang structure `Light`, with the std430 layout that Slang gives it in a structured buffer for slango with the feature `wgpu`, a buffer in GPU memory that holds an array of elements of one type.
+    ///
+    /// Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`] or [`Default`](::core::default::Default), as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Light {
+        /// The field `position` of the Slang structure.
+        pub position: [f32; 3],
+        /// The field `power` of the Slang structure.
+        pub power: f32,
+        _padding0: [u8; 0],
+    }
+    impl Light {
+        /// Returns the structure with the given fields.
+        #[must_use]
+        pub const fn new(position: [f32; 3], power: f32) -> Self {
+            Self {
+                position,
+                power,
+                _padding0: [],
+            }
+        }
+    }
+    const _: () = {
+        ::core::assert!(
+            ::core::mem::size_of:: < Light > () == 16,
+            "the size of the struct `Light` differs from the stride that Slang gives the structure"
+        );
+        ::core::assert!(
+            ::core::mem::offset_of!(Light, position) == 0,
+            "the offset of the field `position` of the struct `Light` differs from the offset that Slang gives it"
+        );
+        ::core::assert!(
+            ::core::mem::offset_of!(Light, power) == 12,
+            "the offset of the field `power` of the struct `Light` differs from the offset that Slang gives it"
+        );
+    };
+    impl ::slango::__private::StructElement for Light {
+        const SLANG_NAME: &'static str = "Light";
+        const STRIDE: usize = 16;
+        const FIELDS: &'static [::slango::__private::StructField] = &[
+            ::slango::__private::StructField {
+                name: "position",
+                offset: 0,
+                ty: ::slango::__private::StructFieldType::Plain("float3"),
+            },
+            ::slango::__private::StructField {
+                name: "power",
+                offset: 12,
+                ty: ::slango::__private::StructFieldType::Plain("float"),
+            },
+        ];
+        fn write_bytes(&self, out: &mut ::std::vec::Vec<u8>) {
+            for item0 in self.position {
+                out.extend_from_slice(&item0.to_le_bytes());
+            }
+            out.extend_from_slice(&self.power.to_le_bytes());
+        }
+        fn read_bytes(bytes: &[u8]) -> ::core::option::Option<Self> {
+            if bytes.len() != 16 {
+                return ::core::option::Option::None;
+            }
+            ::core::option::Option::Some(Self {
+                position: [
+                    f32::from_le_bytes(*bytes.get(0..)?.first_chunk()?),
+                    f32::from_le_bytes(*bytes.get(4..)?.first_chunk()?),
+                    f32::from_le_bytes(*bytes.get(8..)?.first_chunk()?),
+                ],
+                power: f32::from_le_bytes(*bytes.get(12..)?.first_chunk()?),
+                _padding0: [],
+            })
+        }
+    }
+}
+::slango::__private::rhi_only! {
+    /// The Slang structure `Light`, with the packed layout that Slang gives it in a structured buffer for slango with the feature `rhi`, a buffer in GPU memory that holds an array of elements of one type.
+    ///
+    /// Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`] or [`Default`](::core::default::Default), as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Light {
+        /// The field `position` of the Slang structure.
+        pub position: [f32; 3],
+        /// The field `power` of the Slang structure.
+        pub power: f32,
+        _padding0: [u8; 0],
+    }
+    impl Light {
+        /// Returns the structure with the given fields.
+        #[must_use]
+        pub const fn new(position: [f32; 3], power: f32) -> Self {
+            Self {
+                position,
+                power,
+                _padding0: [],
+            }
+        }
+    }
+    const _: () = {
+        ::core::assert!(
+            ::core::mem::size_of:: < Light > () == 16,
+            "the size of the struct `Light` differs from the stride that Slang gives the structure"
+        );
+        ::core::assert!(
+            ::core::mem::offset_of!(Light, position) == 0,
+            "the offset of the field `position` of the struct `Light` differs from the offset that Slang gives it"
+        );
+        ::core::assert!(
+            ::core::mem::offset_of!(Light, power) == 12,
+            "the offset of the field `power` of the struct `Light` differs from the offset that Slang gives it"
+        );
+    };
+    impl ::slango::__private::StructElement for Light {
+        const SLANG_NAME: &'static str = "Light";
+        const STRIDE: usize = 16;
+        const FIELDS: &'static [::slango::__private::StructField] = &[
+            ::slango::__private::StructField {
+                name: "position",
+                offset: 0,
+                ty: ::slango::__private::StructFieldType::Plain("float3"),
+            },
+            ::slango::__private::StructField {
+                name: "power",
+                offset: 12,
+                ty: ::slango::__private::StructFieldType::Plain("float"),
+            },
+        ];
+        fn write_bytes(&self, out: &mut ::std::vec::Vec<u8>) {
+            for item0 in self.position {
+                out.extend_from_slice(&item0.to_le_bytes());
+            }
+            out.extend_from_slice(&self.power.to_le_bytes());
+        }
+        fn read_bytes(bytes: &[u8]) -> ::core::option::Option<Self> {
+            if bytes.len() != 16 {
+                return ::core::option::Option::None;
+            }
+            ::core::option::Option::Some(Self {
+                position: [
+                    f32::from_le_bytes(*bytes.get(0..)?.first_chunk()?),
+                    f32::from_le_bytes(*bytes.get(4..)?.first_chunk()?),
+                    f32::from_le_bytes(*bytes.get(8..)?.first_chunk()?),
+                ],
+                power: f32::from_le_bytes(*bytes.get(12..)?.first_chunk()?),
+                _padding0: [],
+            })
+        }
+    }
+}
+impl ::core::default::Default for Light {
+    /// Returns the structure with zero in every number and
+    /// `false` in every `bool`.
+    fn default() -> Self {
+        Self::new([0.0; 3], 0.0)
+    }
+}
+::slango::__private::rhi_only! {
+    /// The Slang structure `Material`, which holds a descriptor handle, as the element of a structured buffer, a buffer in GPU memory that holds an array of elements of one type.
+    ///
+    /// Each public field holds the field of the same name. A private
+    /// field of zero size rules out a struct expression, so a value is
+    /// created with [`Self::new`]. The struct has no default value,
+    /// because only a resource table issues its descriptor handles.
+    ///
+    /// The struct is larger than the structure in GPU memory, because
+    /// a handle also names the table that issued it. A
+    /// [`slango::Buffer`] of the struct holds the bytes that the
+    /// shader reads and binds to a structured buffer of the structure.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct Material {
+        /// The field `flags` of the Slang structure.
+        pub flags: u32,
+        /// The field `colour` of the Slang structure.
+        pub colour: ::slango::TextureHandle,
+        /// The field `size` of the Slang structure.
+        pub size: [u32; 2],
+        /// The field `lights` of the Slang structure.
+        pub lights: ::slango::BufferHandle<Light>,
+        _padding0: [u8; 0],
+    }
+    impl Material {
+        /// Returns the structure with the given fields.
+        #[must_use]
+        pub const fn new(
+            flags: u32,
+            colour: ::slango::TextureHandle,
+            size: [u32; 2],
+            lights: ::slango::BufferHandle<Light>,
+        ) -> Self {
+            Self {
+                flags,
+                colour,
+                size,
+                lights,
+                _padding0: [],
+            }
+        }
+    }
+    impl ::slango::__private::StructElement for Material {
+        const SLANG_NAME: &'static str = "Material";
+        const STRIDE: usize = 28;
+        const FIELDS: &'static [::slango::__private::StructField] = &[
+            ::slango::__private::StructField {
+                name: "flags",
+                offset: 0,
+                ty: ::slango::__private::StructFieldType::Plain("uint"),
+            },
+            ::slango::__private::StructField {
+                name: "colour",
+                offset: 4,
+                ty: ::slango::__private::StructFieldType::Handle(
+                    "DescriptorHandle<Texture2D>",
+                ),
+            },
+            ::slango::__private::StructField {
+                name: "size",
+                offset: 12,
+                ty: ::slango::__private::StructFieldType::Plain("uint2"),
+            },
+            ::slango::__private::StructField {
+                name: "lights",
+                offset: 20,
+                ty: ::slango::__private::StructFieldType::Handle(
+                    "DescriptorHandle<StructuredBuffer<Light>>",
+                ),
+            },
+        ];
+        fn write_bytes(&self, out: &mut ::std::vec::Vec<u8>) {
+            out.extend_from_slice(&self.flags.to_le_bytes());
+            out.extend_from_slice(
+                &::slango::__private::HandleElement::to_bytes(self.colour),
+            );
+            for item0 in self.size {
+                out.extend_from_slice(&item0.to_le_bytes());
+            }
+            out.extend_from_slice(
+                &::slango::__private::HandleElement::to_bytes(self.lights),
+            );
+        }
+        fn read_bytes(bytes: &[u8]) -> ::core::option::Option<Self> {
+            if bytes.len() != 28 {
+                return ::core::option::Option::None;
+            }
+            ::core::option::Option::Some(Self {
+                flags: u32::from_le_bytes(*bytes.get(0..)?.first_chunk()?),
+                colour: <::slango::TextureHandle as ::slango::__private::HandleElement>::from_bytes(
+                    *bytes.get(4..)?.first_chunk()?,
+                ),
+                size: [
+                    u32::from_le_bytes(*bytes.get(12..)?.first_chunk()?),
+                    u32::from_le_bytes(*bytes.get(16..)?.first_chunk()?),
+                ],
+                lights: <::slango::BufferHandle<
+                    Light,
+                > as ::slango::__private::HandleElement>::from_bytes(
+                    *bytes.get(20..)?.first_chunk()?,
+                ),
+                _padding0: [],
+            })
+        }
+        fn handles(
+            &self,
+            base: usize,
+            out: &mut ::std::vec::Vec<(usize, ::slango::ResourceHandle)>,
+        ) {
+            out.push((base + 4, ::core::convert::Into::into(self.colour)));
+            out.push((base + 20, ::core::convert::Into::into(self.lights)));
+        }
+    }
+}
+::slango::__private::rhi_only! {
+    /// The Slang structure `Frame`, which a kernel takes as a plain value.
+    ///
+    /// A dispatch sets each field of the value by its path, so the
+    /// struct has no padding.
+    ///
+    /// Create a value with [`Self::new`]. The struct has no
+    /// default value, because only a resource table issues its
+    /// descriptor handles. A struct
+    /// expression stops compiling when a structured buffer of the
+    /// shader takes the structure as its element, because the struct
+    /// then has private fields.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Frame {
+        /// The field `exposure` of the Slang structure.
+        pub exposure: f32,
+        /// The field `point` of the Slang structure.
+        pub point: ::slango::SamplerHandle,
+    }
+    impl Frame {
+        /// Returns the structure with the given fields.
+        #[must_use]
+        pub const fn new(exposure: f32, point: ::slango::SamplerHandle) -> Self {
+            Self { exposure, point }
+        }
+    }
+}
+::slango::__private::rhi_only! {
+    /// The arguments of the kernel `shadeMaterials`, one field for each parameter.
+    ///
+    /// Each field holds the value or the resource that the call gives the
+    /// parameter of the same name. A parameter that the compiled kernel
+    /// does not use has a field too, so the fields do not change when the
+    /// compiler drops a parameter.
+    #[derive(Clone, Copy, Debug)]
+    pub struct ShadeMaterialsArgs<'a> {
+        /// The resource table that issued the descriptor handles that the kernel uses, which keeps their resources alive.
+        pub resources: &'a ::slango::ResourceTable,
+        /// The value of the parameter `extent`.
+        pub extent: [u32; 2],
+        /// The descriptor handle for the parameter `counts`, through which the kernel reaches a resource of [`resources`](Self::resources).
+        pub counts: ::slango::RwBufferHandle<u32>,
+        /// The descriptor handle for the parameter `scene`, through which the kernel reaches a resource of [`resources`](Self::resources).
+        pub scene: ::slango::TlasHandle,
+        /// The value of the parameter `frame`, whose fields the call sets one by one.
+        pub frame: Frame,
+        /// The buffer bound to the parameter `materials`, which the kernel reads.
+        pub materials: &'a ::slango::Buffer<Material>,
+        /// The buffer bound to the parameter `textures`, which the kernel reads.
+        pub textures: &'a ::slango::Buffer<::slango::TextureHandle>,
+        /// The buffer bound to the parameter `image`, which the kernel reads and writes.
+        pub image: &'a ::slango::Buffer<[f32; 4]>,
+        /// The descriptor handle for the parameter `overlay`, through which the kernel reaches a resource of [`resources`](Self::resources).
+        pub overlay: ::slango::TextureHandle,
+    }
+    /// The kernel `shadeMaterials` of the module, which [`ShadeMaterialsArgs`] gives its arguments.
+    ///
+    /// A kernel is a function of the module that runs on many threads of
+    /// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+    #[derive(Clone, Debug)]
+    pub struct ShadeMaterials {
+        kernel: ::slango::Kernel,
+    }
+    impl ShadeMaterials {
+        /// The number of threads in each thread group, a set of threads
+        /// that run together on the GPU, along x, y, and z, which the
+        /// `[numthreads]` attribute of the kernel sets.
+        pub const THREAD_GROUP_SIZE: [u32; 3] = [8, 8, 1];
+        /// Runs the kernel with `args` on at least `elements` threads
+        /// along x, y, and z, in as many thread groups as that needs.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch`] gives, such as a buffer of another
+        /// device.
+        pub fn dispatch(
+            &self,
+            args: &ShadeMaterialsArgs<'_>,
+            elements: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .resources(args.resources)
+                .set("extent", args.extent)
+                .handle("counts", args.counts)
+                .handle("scene", args.scene)
+                .set("frame.exposure", args.frame.exposure)
+                .handle("frame.point", args.frame.point)
+                .bind("materials", args.materials)
+                .bind("textures", args.textures)
+                .bind("image", args.image)
+                .handle("overlay", args.overlay)
+                .dispatch(elements)
+        }
+        /// Runs the kernel with `args` on `groups` thread groups, sets of
+        /// [`Self::THREAD_GROUP_SIZE`] threads that run together, along
+        /// x, y, and z.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch_groups`] gives, such as a buffer of
+        /// another device.
+        pub fn dispatch_groups(
+            &self,
+            args: &ShadeMaterialsArgs<'_>,
+            groups: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .resources(args.resources)
+                .set("extent", args.extent)
+                .handle("counts", args.counts)
+                .handle("scene", args.scene)
+                .set("frame.exposure", args.frame.exposure)
+                .handle("frame.point", args.frame.point)
+                .bind("materials", args.materials)
+                .bind("textures", args.textures)
+                .bind("image", args.image)
+                .handle("overlay", args.overlay)
+                .dispatch_groups(groups)
+        }
+        /// Returns the kernel, for a call that sets its parameters by
+        /// name.
+        #[must_use]
+        pub fn kernel(&self) -> &::slango::Kernel {
+            &self.kernel
+        }
+    }
+    impl Shader {
+        /// Returns the kernel `shadeMaterials`.
+        ///
+        /// The load of the module created the kernel, so the call only
+        /// looks it up and returns a handle to it, which a program can
+        /// keep.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Module::kernel`] gives, such as one of the kind
+        /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+        /// device cannot run the kernel.
+        pub fn shade_materials(&self) -> ::slango::Result<ShadeMaterials> {
+            ::core::result::Result::Ok(ShadeMaterials {
+                kernel: ::core::clone::Clone::clone(self.module.kernel("shadeMaterials")?),
+            })
+        }
+    }
+}
+/// The arguments of the kernel `clearImage`, one field for each parameter.
+///
+/// Each field holds the value or the resource that the call gives the
+/// parameter of the same name. A parameter that the compiled kernel
+/// does not use has a field too, so the fields do not change when the
+/// compiler drops a parameter.
+///
+/// A descriptor handle, and a buffer of handles that the kernel does not use, has no field, because the kernel reaches no resource through a handle.
+#[derive(Clone, Copy, Debug)]
+pub struct ClearImageArgs<'a> {
+    /// The value of the parameter `extent`.
+    pub extent: [u32; 2],
+    /// The value of the parameter `frame.exposure`.
+    pub frame_exposure: f32,
+    /// The buffer bound to the parameter `image`, which the kernel reads and writes.
+    pub image: &'a ::slango::Buffer<[f32; 4]>,
+}
+/// The kernel `clearImage` of the module, which [`ClearImageArgs`] gives its arguments.
+///
+/// A kernel is a function of the module that runs on many threads of
+/// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+#[derive(Clone, Debug)]
+pub struct ClearImage {
+    kernel: ::slango::Kernel,
+}
+impl ClearImage {
+    /// The number of threads in each thread group, a set of threads
+    /// that run together on the GPU, along x, y, and z, which the
+    /// `[numthreads]` attribute of the kernel sets.
+    pub const THREAD_GROUP_SIZE: [u32; 3] = [64, 1, 1];
+    /// Runs the kernel with `args` on at least `elements` threads
+    /// along x, y, and z, in as many thread groups as that needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Call::dispatch`] gives, such as a buffer of another
+    /// device.
+    pub fn dispatch(
+        &self,
+        args: &ClearImageArgs<'_>,
+        elements: [u32; 3],
+    ) -> ::slango::Result<()> {
+        self.kernel
+            .call()
+            .set("extent", args.extent)
+            .set("frame.exposure", args.frame_exposure)
+            .bind("image", args.image)
+            .dispatch(elements)
+    }
+    /// Runs the kernel with `args` on `groups` thread groups, sets of
+    /// [`Self::THREAD_GROUP_SIZE`] threads that run together, along
+    /// x, y, and z.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Call::dispatch_groups`] gives, such as a buffer of
+    /// another device.
+    pub fn dispatch_groups(
+        &self,
+        args: &ClearImageArgs<'_>,
+        groups: [u32; 3],
+    ) -> ::slango::Result<()> {
+        self.kernel
+            .call()
+            .set("extent", args.extent)
+            .set("frame.exposure", args.frame_exposure)
+            .bind("image", args.image)
+            .dispatch_groups(groups)
+    }
+    /// Returns the kernel, for a call that sets its parameters by
+    /// name.
+    #[must_use]
+    pub fn kernel(&self) -> &::slango::Kernel {
+        &self.kernel
+    }
+}
+impl Shader {
+    /// Returns the kernel `clearImage`.
+    ///
+    /// The load of the module created the kernel, so the call only
+    /// looks it up and returns a handle to it, which a program can
+    /// keep.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Module::kernel`] gives, such as one of the kind
+    /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+    /// device cannot run the kernel.
+    pub fn clear_image(&self) -> ::slango::Result<ClearImage> {
+        ::core::result::Result::Ok(ClearImage {
+            kernel: ::core::clone::Clone::clone(self.module.kernel("clearImage")?),
+        })
+    }
+}
+::slango::__private::rhi_only! {
+    /// The ray generation entry points of the module.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum RayGeneration {
+        /// The entry point `traceImage`.
+        TraceImage,
+    }
+    impl RayGeneration {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::TraceImage => "traceImage",
+            }
+        }
+    }
+    /// The miss entry points of the module.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Miss {
+        /// The entry point `missBlack`.
+        MissBlack,
+    }
+    impl Miss {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {
+                Self::MissBlack => "missBlack",
+            }
+        }
+    }
+    /// The closest-hit entry points of the module, which has none, so no value exists.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum ClosestHit {}
+    impl ClosestHit {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {}
+        }
+    }
+    /// The any-hit entry points of the module, which has none, so no value exists.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum AnyHit {}
+    impl AnyHit {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {}
+        }
+    }
+    /// The intersection entry points of the module, which has none, so no value exists.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Intersection {}
+    impl Intersection {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {}
+        }
+    }
+    /// The callable entry points of the module, which has none, so no value exists.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Callable {}
+    impl Callable {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {}
+        }
+    }
+    /// A hit group of a ray tracing pipeline.
+    ///
+    /// A group names at least one entry point. A group for triangles
+    /// names a closest-hit entry point, an any-hit entry point, or
+    /// both, and a group for axis-aligned boxes also names an
+    /// intersection entry point.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct ShaderHitGroup<'a> {
+        /// The name of the group, which differs from the name of
+        /// every other group and of every entry point of the
+        /// pipeline.
+        pub name: &'a str,
+        /// The entry point that runs for the closest hit of a ray.
+        pub closest_hit: ::core::option::Option<ClosestHit>,
+        /// The entry point that runs for each possible hit of a ray
+        /// and can reject it.
+        pub any_hit: ::core::option::Option<AnyHit>,
+        /// The entry point that finds the hits of a ray with a box.
+        pub intersection: ::core::option::Option<Intersection>,
+    }
+    impl<'a> ShaderHitGroup<'a> {
+        /// Returns a hit group named `name` that names no entry point
+        /// yet.
+        #[must_use]
+        pub const fn new(name: &'a str) -> Self {
+            Self {
+                name,
+                closest_hit: ::core::option::Option::None,
+                any_hit: ::core::option::Option::None,
+                intersection: ::core::option::Option::None,
+            }
+        }
+        /// Sets the entry point that runs for the closest hit of a ray.
+        #[must_use]
+        pub const fn with_closest_hit(mut self, entry_point: ClosestHit) -> Self {
+            self.closest_hit = ::core::option::Option::Some(entry_point);
+            self
+        }
+        /// Sets the entry point that runs for each possible hit of a ray
+        /// and can reject it.
+        #[must_use]
+        pub const fn with_any_hit(mut self, entry_point: AnyHit) -> Self {
+            self.any_hit = ::core::option::Option::Some(entry_point);
+            self
+        }
+        /// Sets the entry point that finds the hits of a ray with a box.
+        #[must_use]
+        pub const fn with_intersection(mut self, entry_point: Intersection) -> Self {
+            self.intersection = ::core::option::Option::Some(entry_point);
+            self
+        }
+    }
+    /// The entry points, hit groups, and limits of a ray tracing
+    /// pipeline.
+    ///
+    /// Both sizes are required and have no default. The creation of a
+    /// pipeline fails without
+    /// [`with_max_payload_size`](Self::with_max_payload_size) or
+    /// [`with_max_attribute_size`](Self::with_max_attribute_size).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct RayTracingPipelineOptions<'a> {
+        /// The ray generation entry points, at least one.
+        pub ray_generation: &'a [RayGeneration],
+        /// The miss entry points. The position of an entry point, from
+        /// 0, is the index that `TraceRay` takes as `MissShaderIndex`.
+        pub miss: &'a [Miss],
+        /// The callable entry points. The position of an entry point,
+        /// from 0, is the index that `CallShader` takes.
+        pub callable: &'a [Callable],
+        /// The hit groups, in the order of the shader table.
+        ///
+        /// The position of a group, from 0, is the index of its record
+        /// in the shader table. The offset of the hit group of an
+        /// instance counts in this order, and to it a ray adds
+        /// `RayContributionToHitGroupIndex` and the index of the
+        /// geometry times
+        /// `MultiplierForGeometryContributionToHitGroupIndex`. An order
+        /// that does not match the offsets of the instances is not
+        /// detected and gives a wrong image.
+        pub hit_groups: &'a [ShaderHitGroup<'a>],
+        /// The size in bytes of the largest ray payload, at least 4 and
+        /// a multiple of 4, which is required.
+        ///
+        /// Slang reports no size that could check it, and a value that
+        /// is too small is not valid use of the graphics API and can
+        /// pass without an error. On Direct3D 12, a payload structure
+        /// carries `[raypayload]` and an access qualifier on each field.
+        pub max_payload_size: ::core::option::Option<u32>,
+        /// The size in bytes of the largest hit attributes, from 4 to 32
+        /// and a multiple of 4, which is required.
+        ///
+        /// The barycentric coordinates of a triangle take 8 bytes. A
+        /// value that is too small is not detected.
+        pub max_attribute_size: ::core::option::Option<u32>,
+        /// The depth of `TraceRay` calls, 1 by default.
+        ///
+        /// With 1, only the ray generation entry point traces rays, and
+        /// with 2, an entry point that such a ray runs can trace one
+        /// more. The value is not checked against the device. Every
+        /// Vulkan device allows at least 1, and Direct3D 12 allows 31.
+        pub max_recursion: u32,
+    }
+    impl<'a> RayTracingPipelineOptions<'a> {
+        /// Returns the options of a pipeline with the given ray
+        /// generation entry points, at least one, no other entry point,
+        /// and a recursion of 1. The pipeline also needs both sizes.
+        #[must_use]
+        pub const fn new(ray_generation: &'a [RayGeneration]) -> Self {
+            Self {
+                ray_generation,
+                miss: &[],
+                callable: &[],
+                hit_groups: &[],
+                max_payload_size: ::core::option::Option::None,
+                max_attribute_size: ::core::option::Option::None,
+                max_recursion: 1,
+            }
+        }
+        /// Sets the miss entry points, in the order of
+        /// [`miss`](Self::miss).
+        #[must_use]
+        pub const fn with_miss(mut self, entry_points: &'a [Miss]) -> Self {
+            self.miss = entry_points;
+            self
+        }
+        /// Sets the callable entry points, in the order of
+        /// [`callable`](Self::callable).
+        #[must_use]
+        pub const fn with_callable(mut self, entry_points: &'a [Callable]) -> Self {
+            self.callable = entry_points;
+            self
+        }
+        /// Sets the hit groups, in the order of
+        /// [`hit_groups`](Self::hit_groups).
+        #[must_use]
+        pub const fn with_hit_groups(
+            mut self,
+            hit_groups: &'a [ShaderHitGroup<'a>],
+        ) -> Self {
+            self.hit_groups = hit_groups;
+            self
+        }
+        /// Sets the size in bytes of the largest ray payload, which
+        /// [`max_payload_size`](Self::max_payload_size) describes.
+        #[must_use]
+        pub const fn with_max_payload_size(mut self, bytes: u32) -> Self {
+            self.max_payload_size = ::core::option::Option::Some(bytes);
+            self
+        }
+        /// Sets the size in bytes of the largest hit attributes, which
+        /// [`max_attribute_size`](Self::max_attribute_size) describes.
+        #[must_use]
+        pub const fn with_max_attribute_size(mut self, bytes: u32) -> Self {
+            self.max_attribute_size = ::core::option::Option::Some(bytes);
+            self
+        }
+        /// Sets the depth of `TraceRay` calls, which
+        /// [`max_recursion`](Self::max_recursion) describes.
+        #[must_use]
+        pub const fn with_max_recursion(mut self, depth: u32) -> Self {
+            self.max_recursion = depth;
+            self
+        }
+    }
+    /// The arguments of a trace, one field for each global parameter of
+    /// the module.
+    #[derive(Clone, Copy, Debug)]
+    pub struct RayTracingArgs<'a> {
+        /// The resource table that issued the descriptor handles that a ray tracing entry point uses, which keeps their resources alive.
+        pub resources: &'a ::slango::ResourceTable,
+        /// The value of the parameter `extent`.
+        pub extent: [u32; 2],
+        /// The descriptor handle for the parameter `counts`, through which a ray tracing entry point reaches a resource of [`resources`](Self::resources).
+        pub counts: ::slango::RwBufferHandle<u32>,
+        /// The descriptor handle for the parameter `scene`, through which a ray tracing entry point reaches a resource of [`resources`](Self::resources).
+        pub scene: ::slango::TlasHandle,
+        /// The value of the parameter `frame`, whose fields the call sets one by one.
+        pub frame: Frame,
+        /// The buffer bound to the parameter `materials`, which a ray tracing entry point reads.
+        pub materials: &'a ::slango::Buffer<Material>,
+        /// The buffer bound to the parameter `textures`, which a ray tracing entry point reads.
+        pub textures: &'a ::slango::Buffer<::slango::TextureHandle>,
+        /// The buffer bound to the parameter `image`, which a ray tracing entry point reads and writes.
+        pub image: &'a ::slango::Buffer<[f32; 4]>,
+    }
+    /// A ray tracing pipeline of the module, created by
+    /// [`Shader::ray_tracing_pipeline`].
+    #[derive(Clone, Debug)]
+    pub struct ShaderRayTracingPipeline {
+        pipeline: ::slango::RayTracingPipeline,
+    }
+    impl ShaderRayTracingPipeline {
+        /// Traces `size[0]` by `size[1]` by `size[2]` rays from a ray
+        /// generation entry point of the pipeline, without waiting for
+        /// the device to finish. An extent of 0 along any axis runs
+        /// nothing.
+        ///
+        /// # Errors
+        ///
+        /// Returns an error of one of these kinds:
+        ///
+        /// - [`InvalidArgument`](::slango::ErrorKind::InvalidArgument)
+        ///   when the pipeline does not name the entry point, when an
+        ///   argument does not suit its parameter, or when the size
+        ///   exceeds a limit.
+        /// - [`UnsupportedParameter`](::slango::ErrorKind::UnsupportedParameter)
+        ///   when the reflected layout of a plain value does not hold
+        ///   the value.
+        /// - [`Backend`](::slango::ErrorKind::Backend) when the backend
+        ///   fails.
+        pub fn trace(
+            &self,
+            ray_generation: RayGeneration,
+            args: &RayTracingArgs<'_>,
+            size: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.pipeline
+                .trace(ray_generation.name())
+                .resources(args.resources)
+                .set("extent", args.extent)
+                .handle("counts", args.counts)
+                .handle("scene", args.scene)
+                .set("frame.exposure", args.frame.exposure)
+                .handle("frame.point", args.frame.point)
+                .bind("materials", args.materials)
+                .bind("textures", args.textures)
+                .bind("image", args.image)
+                .dispatch(size)
+        }
+        /// Returns the pipeline of `slango`, for a trace that sets its
+        /// parameters by name.
+        #[must_use]
+        pub fn pipeline(&self) -> &::slango::RayTracingPipeline {
+            &self.pipeline
+        }
+    }
+    impl Shader {
+        /// Creates a ray tracing pipeline and its shader table.
+        ///
+        /// # Errors
+        ///
+        /// Returns the errors of
+        /// [`RayTracingPipelineBuilder::build`](::slango::RayTracingPipelineBuilder::build),
+        /// such as one of the kind
+        /// [`InvalidArgument`](::slango::ErrorKind::InvalidArgument) when
+        /// the options lack a size, or one of the kind
+        /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+        /// device offers no ray tracing pipelines.
+        pub fn ray_tracing_pipeline(
+            &self,
+            options: &RayTracingPipelineOptions<'_>,
+        ) -> ::slango::Result<ShaderRayTracingPipeline> {
+            let mut builder = ::slango::RayTracingPipeline::builder(&self.module);
+            for entry in options.ray_generation {
+                builder = builder.ray_generation(entry.name());
+            }
+            for entry in options.miss {
+                builder = builder.miss(entry.name());
+            }
+            for group in options.hit_groups {
+                let hit_group = ::slango::HitGroup::new(group.name);
+                builder = builder.hit_group(hit_group);
+            }
+            if let ::core::option::Option::Some(bytes) = options.max_payload_size {
+                builder = builder.max_payload_size(bytes);
+            }
+            if let ::core::option::Option::Some(bytes) = options.max_attribute_size {
+                builder = builder.max_attribute_size(bytes);
+            }
+            let pipeline = builder.max_recursion(options.max_recursion).build()?;
+            ::core::result::Result::Ok(ShaderRayTracingPipeline {
+                pipeline,
+            })
+        }
+    }
+}
+/// The Slang module of the bindings, compiled when the crate was
+/// built, with a typed kernel for each of its compute entry points.
+///
+/// A kernel is a function of the module that runs on many threads of
+/// the GPU at once. [`Shader::load`] creates the module on a device,
+/// a method returns each kernel, and a kernel runs with typed
+/// arguments.
+///
+/// The method `shade_materials` returns the kernel `shadeMaterials`, which takes descriptor handles, so the method exists only with the feature `rhi` of `slango`.
+///
+/// The method [`clear_image`](Self::clear_image) returns the kernel `clearImage`.
+///
+/// The items for its ray tracing pipelines, such as
+/// `ray_tracing_pipeline` and `RayTracingPipelineOptions`, exist only when
+/// `slango` is built with its feature `rhi`.
+#[derive(Clone, Debug)]
+pub struct Shader {
+    module: ::slango::Module,
+}
+impl Shader {
+    /// Loads the module on `device`.
+    ///
+    /// With the feature `wgpu` of `slango`, the load creates the code
+    /// that was compiled when the crate was built, with no call into
+    /// Slang. With the feature `rhi`, it compiles the Slang source of
+    /// the module and of the modules that it imports, embedded when
+    /// the crate was built, for the device.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] when `slango` cannot load the
+    /// module on the device, for the reasons that
+    /// [`slango::Device::load_module`] gives, or when the version of
+    /// `slango` differs from the one that generated the bindings.
+    pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
+        let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;
+        ::core::result::Result::Ok(Self { module })
+    }
+    /// Returns the module, for what the typed kernels do not offer,
+    /// such as its render pipelines.
+    #[must_use]
+    pub fn module(&self) -> &::slango::Module {
+        &self.module
+    }
+}

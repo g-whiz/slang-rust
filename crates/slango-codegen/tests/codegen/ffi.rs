@@ -69,6 +69,7 @@ fn an_imported_file_is_among_the_files_read_and_included() {
                 access: Access::ReadWrite,
                 element: ElementType::Plain { scalar: Scalar::Float32, components: 1 },
                 packed: None,
+                used: true,
             }
     ));
     let text = bindings("imports.slang");
@@ -196,6 +197,50 @@ fn the_shader_of_the_path_tracer_gives_its_kernel_and_the_items_of_its_pipelines
     insta::assert_snapshot!(bindings(
         "../../../../../examples/shaders/path-tracer.slang"
     ));
+}
+
+#[test]
+fn a_handle_at_each_place_gives_its_handle_type_and_the_field_for_the_resource_table() {
+    insta::assert_snapshot!(bindings("handles.slang"));
+}
+
+#[test]
+fn a_uint2_and_a_structure_named_descriptor_handle_stay_plain_values() {
+    let text = bindings("no_handles.slang");
+    for line in [
+        "pub table: &'a ::slango::Buffer<DescriptorHandle>,",
+        "pub offset: [u32; 2],",
+        "pub index: [u32; 2],",
+        ".set(\"offset\", args.offset)",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("ResourceTable"), "{text}");
+    assert!(!text.contains("StructFieldType::Handle"), "{text}");
+}
+
+#[test]
+fn a_used_handle_that_slango_has_no_type_for_is_unsupported_and_named() {
+    for (name, parameter, ty) in [
+        ("handle_array.slang", "choices", "Texture2D"),
+        ("handle_combined.slang", "choice", "Sampler2D"),
+        (
+            "handle_comparison_sampler.slang",
+            "choice",
+            "SamplerComparisonState",
+        ),
+        ("handle_read_write_texture.slang", "choice", "RWTexture2D"),
+    ] {
+        let (kind, text, causes) = failure(name);
+        assert_eq!(kind, ErrorKind::Unsupported, "{name}");
+        assert!(
+            text.starts_with(&format!(
+                "cannot generate the bindings: the parameter `{parameter}` of the kernel `sampleImage` is not supported, because it is the descriptor handle `DescriptorHandle<{ty}"
+            )) && text.ends_with("which has no handle type in slango"),
+            "{name}: {text}"
+        );
+        assert_eq!(causes, Vec::<String>::new(), "{name}");
+    }
 }
 
 #[test]

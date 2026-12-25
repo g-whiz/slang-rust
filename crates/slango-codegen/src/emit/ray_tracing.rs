@@ -3,7 +3,7 @@ use quote::{format_ident, quote};
 use slango::__private::{RayTracingEntryPoint, RayTracingInterface, RayTracingStage};
 
 use super::types::Inputs;
-use super::{Plan, plan_arguments};
+use super::{Plan, omitted_handles, plan_arguments};
 use crate::error::Result;
 use crate::names::{Scope, upper_camel_case};
 
@@ -90,10 +90,9 @@ pub(super) fn items(
 
     let hit_group = hit_group();
     let options = options();
-    let pipeline = pipeline(
-        &args_name,
-        &plan_arguments(Inputs::of_ray_tracing(ray_tracing))?,
-    );
+    let inputs = Inputs::of_ray_tracing(ray_tracing);
+    let omitted = omitted_handles(&inputs, "the code of the ray tracing entry points");
+    let pipeline = pipeline(&args_name, &plan_arguments(&inputs)?, omitted.as_ref());
     let method = pipeline_method(entry_points);
     Ok(quote! {
         ::slango::__private::rhi_only! {
@@ -353,8 +352,9 @@ fn options() -> TokenStream {
 }
 
 /// Returns the arguments struct of a trace and the struct
-/// `ShaderRayTracingPipeline`.
-fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
+/// `ShaderRayTracingPipeline`, with `omitted` in the documentation of the
+/// arguments.
+fn pipeline(args_name: &Ident, plan: &Plan, omitted: Option<&TokenStream>) -> TokenStream {
     let declarations = plan.declarations();
     let lifetime = plan.lifetime();
     let elided = plan.elided();
@@ -364,6 +364,7 @@ fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
     quote! {
         /// The arguments of a trace, one field for each global parameter of
         /// the module.
+        #omitted
         #[derive(Clone, Copy, Debug)]
         pub struct #args_name #lifetime {
             #declarations

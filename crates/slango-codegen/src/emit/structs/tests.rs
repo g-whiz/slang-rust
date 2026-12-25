@@ -83,6 +83,7 @@ fn buffer(path: &str, element: Structure) -> Parameter {
             access: Access::ReadWrite,
             packed: Some(element.clone()),
             element: ElementType::Structure(element),
+            used: true,
         },
     }
 }
@@ -107,6 +108,7 @@ fn kernel(name: &str, parameters: Vec<Parameter>) -> KernelInterface {
         thread_group_size: [64, 1, 1],
         parameters,
         structures: Vec::new(),
+        uses_bindless: false,
     }
 }
 
@@ -162,6 +164,7 @@ fn packed_buffer(path: &str, element: Structure, packed: Structure) -> Parameter
             access: Access::ReadWrite,
             element: ElementType::Structure(element),
             packed: Some(packed),
+            used: true,
         },
     }
 }
