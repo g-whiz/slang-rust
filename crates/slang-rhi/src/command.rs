@@ -369,14 +369,8 @@ impl CommandQueue {
     ///
     /// A failed submission may still have used its fences, so its values count
     /// as used, and a later submission has to signal a greater value. When no
-    /// greater value is within 1073741823 of the current value, the fence can no
-    /// longer be signalled, and the program needs a new one.
-    ///
-    /// The call can block. When a value of `desc` is more than 2147483647
-    /// above a value of the same fence that an earlier submission waited for,
-    /// it first waits until the queue has run every submission, because Vulkan
-    /// limits the distance of two values in use. A fence has to rise by about
-    /// two billion before that can happen.
+    /// greater value is allowed, the fence can no longer be signalled, and the
+    /// program needs a new one.
     ///
     /// # Examples
     ///
@@ -417,20 +411,29 @@ impl CommandQueue {
     /// - A fence belongs to another device.
     /// - A fence appears more than once among the fences to signal.
     /// - A value to signal is not greater than the current value of its fence
-    ///   and than every value that an earlier submission tried to signal, or
-    ///   it is more than 1073741823 above the current value.
+    ///   and than every value that an earlier submission tried to signal.
     /// - A value to wait for is greater than both the current value of its
     ///   fence and the last value that a successful submission signals, such
     ///   as the value that this submission signals itself, because the wait
     ///   would never end.
-    /// - A value to wait for is more than 1073741823 below the current value
-    ///   of its fence.
+    /// - On Vulkan, a value to signal is more than 1073741823 above the current
+    ///   value of its fence, or a value to wait for is more than 1073741823
+    ///   below it.
+    /// - On Direct3D 12, a value to signal is [`u64::MAX`].
     ///
     /// Returns the error that slang-rhi reports for the read of the current
     /// value of a fence, or for the wait for the queue, after which nothing is
-    /// submitted.
+    /// submitted. On Direct3D 12, returns an error of kind
+    /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) before the submission
+    /// when `desc` names a fence and the device was removed.
     ///
     /// # Platform support
+    ///
+    /// On Vulkan, the call can block. When a value of `desc` is more than
+    /// 2147483647 above a value of the same fence that an earlier submission
+    /// waited for, it first waits until the queue has run every submission,
+    /// because Vulkan limits the distance of two values in use. A fence has to
+    /// rise by about two billion before that can happen.
     ///
     /// On Vulkan, a fence to wait for is not guaranteed to hold back the
     /// commands of the submission, as [`SubmitDesc::with_wait`] states.

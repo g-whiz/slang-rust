@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use slang_rhi::{
-    Buffer, CommandBuffer, CommandQueue, ComputePipeline, Device, ErrorKind, Fence, FenceDesc,
-    Operation, SubmitDesc,
+    Buffer, CommandBuffer, CommandQueue, ComputePipeline, Device, DeviceType, ErrorKind, Fence,
+    FenceDesc, Operation, SubmitDesc,
 };
 
 #[cfg(feature = "cuda")]
@@ -34,8 +34,8 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
 /// The timeout of every wait, which only a test that fails reaches.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The largest difference that the crate allows between the current value of a
-/// fence and a value of a submission.
+/// The largest difference that the crate allows on Vulkan between the current
+/// value of a fence and a value of a submission.
 const LIMIT: u64 = 1_073_741_823;
 
 fn double(device: &Device) -> ComputePipeline {
@@ -90,6 +90,7 @@ pub(super) fn check_fences(device: &Device) {
     check_wait_of_a_submission(device);
     check_drop_after_submission(device);
     check_rise_past_a_wait(device);
+    check_distant_values(device);
 }
 
 /// Creates a fence at the value 5 and raises it to 6 with a submission without
@@ -145,7 +146,10 @@ fn check_two_signals(device: &Device) {
 }
 
 /// Doubles the same values in two submissions, of which the second waits for
-/// the signal of the first, and checks the values.
+/// the signal of the first, and checks that both complete.
+///
+/// The values do not show that the wait has an effect, because slang-rhi
+/// orders the two dispatches with a barrier on their buffer as well.
 fn check_wait_of_a_submission(device: &Device) {
     let pipeline = double(device);
     let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
@@ -213,6 +217,50 @@ fn check_rise_past_a_wait(device: &Device) {
     assert_eq!(read(device, &values), [16.0, 32.0, 48.0, 64.0]);
 }
 
+/// Signals and waits for values that are further than [`LIMIT`] from the
+/// current value of their fence, which only Vulkan refuses, and gives fences
+/// the value `u64::MAX`, which only Direct3D 12 refuses.
+fn check_distant_values(device: &Device) {
+    let queue = queue(device);
+    let device_type = device.info().device_type();
+    let rising = fence(device, 3);
+    let risen = fence(device, LIMIT + 1);
+    let signal = 3 + LIMIT + 1;
+    for desc in [
+        SubmitDesc::new().with_signal(&rising, signal),
+        SubmitDesc::new().with_wait(&risen, 0),
+    ] {
+        let result = queue.submit_with([], &desc);
+        if device_type == DeviceType::Vulkan {
+            assert_refused(result, Operation::Submit);
+        } else {
+            result.expect("only Vulkan limits the distance");
+        }
+    }
+    if device_type != DeviceType::Vulkan {
+        wait(&rising, signal);
+    }
+
+    let last = fence(device, u64::MAX - 1);
+    let result = queue.submit_with([], &SubmitDesc::new().with_signal(&last, u64::MAX));
+    let created = device.create_fence(&FenceDesc::new().with_initial_value(u64::MAX));
+    if device_type == DeviceType::D3d12 {
+        assert_refused(result, Operation::Submit);
+        assert_refused(created, Operation::CreateFence);
+    } else {
+        result.expect("the value has no other meaning");
+        wait(&last, u64::MAX);
+        assert_eq!(current(&created.expect("slang-rhi creates it")), u64::MAX);
+    }
+}
+
+#[test]
+fn only_vulkan_limits_the_distance_of_values_and_only_direct3d_12_refuses_the_largest_one() {
+    let (options, messages) = options(true);
+    check_distant_values(&open(&options));
+    assert_eq!(messages.errors(), []);
+}
+
 #[test]
 fn a_fence_starts_at_its_initial_value_and_an_empty_submission_raises_it() {
     let (options, messages) = options(true);
@@ -235,7 +283,7 @@ fn a_wait_for_the_second_of_two_signals_covers_the_first() {
 }
 
 #[test]
-fn a_submission_that_waits_for_the_signal_of_another_gives_the_values_of_both() {
+fn a_submission_that_waits_for_the_signal_of_another_is_accepted_and_completes() {
     let (options, messages) = options(false);
     check_wait_of_a_submission(&open(&options));
     assert_eq!(messages.errors(), []);
@@ -271,12 +319,10 @@ fn a_submission_or_wait_with_an_invalid_fence_or_value_is_refused_and_the_fence_
             .with_signal(&fence, 4)
             .with_signal(&fence, 5),
         SubmitDesc::new().with_signal(&fence, 3),
-        SubmitDesc::new().with_signal(&fence, 3 + LIMIT + 1),
         SubmitDesc::new().with_wait(&fence, 4),
         SubmitDesc::new()
             .with_wait(&fence, 4)
             .with_signal(&fence, 4),
-        SubmitDesc::new().with_wait(&far, 0),
     ] {
         assert_refused(queue.submit_with([], &desc), Operation::Submit);
     }

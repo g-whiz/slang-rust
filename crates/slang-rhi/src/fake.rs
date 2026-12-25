@@ -1761,10 +1761,11 @@ impl FakeRenderPass {
     }
 }
 
-/// The state of a fake fence: its value, and whether a read of the value or a
-/// wait for it fails.
+/// The state of a fake fence: its value, the value that a wait gives it, if
+/// any, and whether a read of the value or a wait for it fails.
 struct FenceState {
     value: Cell<u64>,
+    value_in_wait: Cell<Option<u64>>,
     fail_reads: Cell<bool>,
 }
 
@@ -1809,6 +1810,7 @@ impl FakeFence {
             name,
             FenceState {
                 value: Cell::new(value),
+                value_in_wait: Cell::new(None),
                 fail_reads: Cell::new(false),
             },
         )
@@ -1820,6 +1822,14 @@ impl FakeFence {
         // SAFETY: the test passes a live fake fence.
         let object = unsafe { FenceObject::from_this(raw.as_ptr()) };
         object.state.value.set(value);
+    }
+
+    /// Makes the next wait for the fake fence `raw` give it the value `value`,
+    /// as a device does that changes the fence while the host waits.
+    pub(crate) fn set_value_in_wait(raw: NonNull<IFence>, value: u64) {
+        // SAFETY: the test passes a live fake fence.
+        let object = unsafe { FenceObject::from_this(raw.as_ptr()) };
+        object.state.value_in_wait.set(Some(value));
     }
 
     /// Makes every later read of the value of the fake fence `raw`, and every
@@ -2143,6 +2153,9 @@ unsafe extern "system" fn device_wait_for_fences(
     let fence = unsafe { FenceObject::from_this(fence) };
     // SAFETY: the crate passes one readable value.
     let value = unsafe { values.read() };
+    if let Some(value) = fence.state.value_in_wait.take() {
+        fence.state.value.set(value);
+    }
     if fence.state.fail_reads.get() {
         SlangResult::SLANG_FAIL
     } else if fence.state.value.get() >= value {

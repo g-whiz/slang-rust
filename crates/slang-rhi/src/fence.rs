@@ -5,13 +5,17 @@ use std::time::Duration;
 
 use slang_rhi_sys::{IDevice, IFence};
 
-use crate::device::Device;
+use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
 
-/// The largest difference between the current value of a fence and a value
-/// that a submission signals or waits for.
+/// The value that Direct3D 12 reports for every fence of a removed device,
+/// so no fence of that API can use it as a value of its own.
+const REMOVED_DEVICE_VALUE: u64 = u64::MAX;
+
+/// The largest difference on Vulkan between the current value of a fence and a
+/// value that a submission signals or waits for.
 ///
 /// Vulkan lets a device limit the difference between a value and the current
 /// value, and between a value and that of any pending operation on the same
@@ -20,8 +24,8 @@ use crate::owned::Owned;
 /// are less than 2^31 - 1 apart.
 const MAX_VALUE_DIFFERENCE: u64 = 0x3FFF_FFFF;
 
-/// The largest difference between two values of a fence that pending
-/// submissions use, which every Vulkan device allows.
+/// The largest difference on Vulkan between two values of a fence that
+/// pending submissions use, which every Vulkan device allows.
 const MAX_PENDING_DIFFERENCE: u64 = 0x7FFF_FFFF;
 
 /// The description of a fence that [`Device::create_fence`] creates.
@@ -58,6 +62,11 @@ impl FenceDesc {
     /// # Examples
     ///
     /// See the example of [`FenceDesc`].
+    ///
+    /// # Platform support
+    ///
+    /// On Direct3D 12, [`Device::create_fence`] refuses [`u64::MAX`], because
+    /// every fence of a removed device has that value there.
     #[must_use]
     pub fn with_initial_value(mut self, initial_value: u64) -> Self {
         self.initial_value = initial_value;
@@ -140,19 +149,24 @@ impl Device {
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
     /// call into slang-rhi, on a device of the type
     /// [`DeviceType::Cuda`](crate::DeviceType::Cuda), and also when a Vulkan
-    /// device lacks the feature `timelineSemaphore`. Returns the error that
-    /// slang-rhi reports for the creation otherwise.
+    /// device lacks the feature `timelineSemaphore`. Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, for the initial value [`u64::MAX`] on
+    /// Direct3D 12. Returns the error that slang-rhi reports for the creation
+    /// otherwise.
     ///
     /// # Platform support
     ///
     /// A CUDA device offers no fences, because slang-rhi raises a fence there
     /// before the device has run the submission.
     pub fn create_fence(&self, desc: &FenceDesc) -> Result<Fence> {
-        error::check_device_type(self.info().device_type(), Operation::CreateFence)?;
+        let device_type = self.info().device_type();
+        error::check_device_type(device_type, Operation::CreateFence)?;
+        check_value(device_type, desc.initial_value, Operation::CreateFence)?;
         // SAFETY: the device is live while `self` lives.
         let raw = unsafe { create(self.as_non_null(), desc) }?;
         Ok(Fence {
-            timeline: Timeline::new(raw),
+            timeline: Timeline::new(raw, device_type),
             device: self.clone(),
         })
     }
@@ -174,7 +188,11 @@ impl Fence {
     ///
     /// # Errors
     ///
-    /// Returns the error that slang-rhi reports for the read.
+    /// Returns the error that slang-rhi reports for the read. On Direct3D 12,
+    /// returns an error of kind
+    /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when the device was
+    /// removed, such as after a reset of the driver, because its fences no
+    /// longer tell how far the queue has come.
     pub fn current_value(&self) -> Result<u64> {
         self.timeline.current_value(Operation::GetFenceValue)
     }
@@ -188,7 +206,8 @@ impl Fence {
     /// [`Fence::current_value`] is the authority on the value that the fence
     /// has reached. Read it when the program must not go on too early, because a
     /// wait can report a value too early on Direct3D 12, as the section
-    /// "Platform support" states.
+    /// "Platform support" states. Both calls return an error, and never a
+    /// reached value, for a removed device of Direct3D 12.
     ///
     /// # Examples
     ///
@@ -202,8 +221,9 @@ impl Fence {
     /// before the wait, when `value` is greater than both the current value of
     /// the fence and the last value that a successful submission signals,
     /// because nothing would end the wait. Returns the error that slang-rhi
-    /// reports for the read of the current value or for the wait. A timeout is
-    /// not an error.
+    /// reports for the read of the current value or for the wait, and the error
+    /// of [`Fence::current_value`] when the device was removed before or during
+    /// the wait. A timeout is not an error.
     ///
     /// # Platform support
     ///
@@ -218,16 +238,11 @@ impl Fence {
     /// timeout to the time of the clock in signed 64 bits. [`Duration::MAX`]
     /// works.
     pub fn wait(&self, value: u64, timeout: Duration) -> Result<bool> {
-        self.timeline.check_wait(value, Operation::WaitForFence)?;
-        // SAFETY: the device and the fence are live while `self` lives, and
-        // the device created the fence.
+        // SAFETY: the device is live while `self` lives, and it created the
+        // fence.
         unsafe {
-            wait_for(
-                self.device.as_non_null(),
-                self.timeline.raw.as_non_null(),
-                value,
-                timeout,
-            )
+            self.timeline
+                .wait(self.device.as_non_null(), value, timeout)
         }
     }
 }
@@ -279,15 +294,17 @@ impl<'a> SubmitDesc<'a> {
     /// Returns the description with one more fence to wait for: the
     /// submission waits on the device until `fence` has reached `value`.
     ///
-    /// The value must be one that the fence has reached, at most 1073741823
-    /// below its current value, or one that an earlier successful submission
-    /// signals.
+    /// The value must be one that the fence has reached or one that an earlier
+    /// successful submission signals.
     ///
     /// # Examples
     ///
     /// See the example of [`SubmitDesc`].
     ///
     /// # Platform support
+    ///
+    /// On Vulkan, a value that the fence has reached must also be at most
+    /// 1073741823 below its current value.
     ///
     /// On Vulkan, slang-rhi names the end of the pipeline as the stage that
     /// waits, and Vulkan then guarantees no order between the fence and the
@@ -302,10 +319,9 @@ impl<'a> SubmitDesc<'a> {
     /// Returns the description with one more fence to signal: `fence` reaches
     /// `value` once the device has run the submission.
     ///
-    /// The value must be greater than the current value of the fence, by at
-    /// most 1073741823, and greater than every value that an earlier
-    /// submission tried to signal, even one that failed. A submission can
-    /// signal a fence only once.
+    /// The value must be greater than the current value of the fence, and
+    /// greater than every value that an earlier submission tried to signal,
+    /// even one that failed. A submission can signal a fence only once.
     ///
     /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with) reads
     /// the current value once, before it submits. It does not see a signal
@@ -315,6 +331,12 @@ impl<'a> SubmitDesc<'a> {
     /// # Examples
     ///
     /// See the example of [`SubmitDesc`].
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, the value must also be at most 1073741823 above the current
+    /// value of the fence. On Direct3D 12, it cannot be [`u64::MAX`], which
+    /// every fence of a removed device has there.
     #[must_use]
     pub fn with_signal(mut self, fence: &'a Fence, value: u64) -> Self {
         self.signals.push(FenceUse::new(fence, value));
@@ -348,7 +370,7 @@ impl<'a> SubmitDesc<'a> {
 
     /// Waits with `wait_on_host` until the queue has run every submission when
     /// a value of the description is too far above a value that an earlier
-    /// submission waited for and may still wait for.
+    /// submission waited for and may still wait for, which only Vulkan limits.
     ///
     /// The checks of [`SubmitDesc::check`] bound each value by the current
     /// value of its fence. They do not bound the distance to a wait that was
@@ -427,7 +449,8 @@ impl<'a> FenceUse<'a> {
     }
 }
 
-/// A native fence with the record of the submissions that use it.
+/// A native fence of a device of the type `device_type` with the record of the
+/// submissions that use it.
 ///
 /// `attempted` is the last value that a submission tried to signal, and
 /// `submitted` the last one of a successful submission. `used` says whether
@@ -437,6 +460,7 @@ impl<'a> FenceUse<'a> {
 #[derive(Debug)]
 struct Timeline {
     raw: Owned<IFence>,
+    device_type: DeviceType,
     attempted: Cell<Option<u64>>,
     submitted: Cell<Option<u64>>,
     used: Cell<bool>,
@@ -444,9 +468,10 @@ struct Timeline {
 }
 
 impl Timeline {
-    fn new(raw: Owned<IFence>) -> Self {
+    fn new(raw: Owned<IFence>, device_type: DeviceType) -> Self {
         Self {
             raw,
+            device_type,
             attempted: Cell::new(None),
             submitted: Cell::new(None),
             used: Cell::new(false),
@@ -454,15 +479,53 @@ impl Timeline {
         }
     }
 
+    /// Returns the current value of the fence, or an error when it is the one
+    /// of a removed device.
     fn current_value(&self, operation: Operation) -> Result<u64> {
         // SAFETY: `self` owns a reference to the fence, so it is live.
-        unsafe { read_value(self.raw.as_non_null(), operation) }
+        let value = unsafe { read_value(self.raw.as_non_null(), operation) }?;
+        if is_removed_device_value(self.device_type, value) {
+            return Err(Error::failed(
+                operation,
+                "the fence has the value of a removed device",
+            ));
+        }
+        Ok(value)
+    }
+
+    /// Waits until the fence has reached `value` or `timeout` has passed, and
+    /// returns whether the fence has reached `value`.
+    ///
+    /// Direct3D 12 completes every fence of a removed device, so a wait that
+    /// succeeds there counts only when the fence still has a value of its own.
+    ///
+    /// # Safety
+    ///
+    /// `device` points to the live device that created the fence. Breaking this
+    /// is undefined behaviour.
+    unsafe fn wait(&self, device: NonNull<IDevice>, value: u64, timeout: Duration) -> Result<bool> {
+        let operation = Operation::WaitForFence;
+        self.check_wait(value, operation)?;
+        // SAFETY: the caller guarantees that `device` is live and created the
+        // fence, which is live while `self` lives.
+        let reached = unsafe { wait_for(device, self.raw.as_non_null(), value, timeout) }?;
+        if reached && self.device_type == DeviceType::D3d12 {
+            self.current_value(operation)?;
+        }
+        Ok(reached)
+    }
+
+    /// Returns whether the graphics API limits the distance between the values
+    /// of a fence, which only Vulkan does.
+    fn limits_distance(&self) -> bool {
+        self.device_type == DeviceType::Vulkan
     }
 
     /// Checks that a submission can signal `value`.
     fn check_signal(&self, value: u64) -> Result<()> {
         let refuse = |detail: String| Err(Error::invalid(Operation::Submit, detail));
         let current = self.current_value(Operation::Submit)?;
+        check_value(self.device_type, value, Operation::Submit)?;
         if value <= current {
             return refuse(format!(
                 "the value {value} to signal is not greater than the current value {current} of the fence"
@@ -475,7 +538,7 @@ impl Timeline {
                 "the value {value} to signal is not greater than the value {attempted} of an earlier submission"
             ));
         }
-        if value - current > MAX_VALUE_DIFFERENCE {
+        if self.limits_distance() && value - current > MAX_VALUE_DIFFERENCE {
             return refuse(format!(
                 "the value {value} to signal is more than {MAX_VALUE_DIFFERENCE} above the current value {current} of the fence"
             ));
@@ -503,7 +566,7 @@ impl Timeline {
     /// Checks that a submission can wait for `value`.
     fn check_submitted_wait(&self, value: u64) -> Result<()> {
         let current = self.check_wait(value, Operation::Submit)?;
-        if current.saturating_sub(value) > MAX_VALUE_DIFFERENCE {
+        if self.limits_distance() && current.saturating_sub(value) > MAX_VALUE_DIFFERENCE {
             return Err(Error::invalid(
                 Operation::Submit,
                 format!(
@@ -517,9 +580,11 @@ impl Timeline {
     /// Returns whether `value` is further above a value that a pending
     /// submission may wait for than Vulkan allows.
     fn is_too_far_above_a_wait(&self, value: u64) -> bool {
-        self.lowest_wait
-            .get()
-            .is_some_and(|lowest| value.saturating_sub(lowest) > MAX_PENDING_DIFFERENCE)
+        self.limits_distance()
+            && self
+                .lowest_wait
+                .get()
+                .is_some_and(|lowest| value.saturating_sub(lowest) > MAX_PENDING_DIFFERENCE)
     }
 
     /// Prepares the release of the fence: when a submission used it, waits
@@ -534,6 +599,26 @@ impl Timeline {
             let _leaked = ManuallyDrop::new(self.raw.clone());
         }
     }
+}
+
+/// Returns whether `value` is the one that a fence has when its device was
+/// removed. No other graphics API than Direct3D 12 has such a value.
+fn is_removed_device_value(device_type: DeviceType, value: u64) -> bool {
+    device_type == DeviceType::D3d12 && value == REMOVED_DEVICE_VALUE
+}
+
+/// Checks that a program can give a fence of a device of the type
+/// `device_type` the value `value`.
+fn check_value(device_type: DeviceType, value: u64, operation: Operation) -> Result<()> {
+    if is_removed_device_value(device_type, value) {
+        return Err(Error::invalid(
+            operation,
+            format!(
+                "Direct3D 12 keeps the value {value} for the fences of a removed device, so no fence can be given it"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Creates a fence of `device`.
@@ -613,9 +698,10 @@ mod tests {
 
     use slang_rhi_sys::{ICommandQueue, IDevice, IFence};
 
-    use super::{FenceDesc, FenceUse, SubmitDesc, Timeline, create, wait_for};
+    use super::{FenceDesc, FenceUse, SubmitDesc, Timeline, check_value, create, wait_for};
     use crate::ErrorKind;
     use crate::command::{submit_recorded, wait_for_queue};
+    use crate::device::DeviceType;
     use crate::error::{Operation, Result};
     use crate::fake::{Event, FakeCommandBuffer, FakeDevice, FakeFence, FakeQueue, Log};
     use crate::owned::Owned;
@@ -634,12 +720,22 @@ mod tests {
         NonNull::new(std::ptr::without_provenance_mut(address)).expect("non-zero")
     }
 
+    /// Returns a fence of a Vulkan device, whose rules are the strictest.
     fn timeline(log: &Log, name: &'static str, value: u64) -> (NonNull<IFence>, Timeline) {
+        timeline_on(DeviceType::Vulkan, log, name, value)
+    }
+
+    fn timeline_on(
+        device_type: DeviceType,
+        log: &Log,
+        name: &'static str,
+        value: u64,
+    ) -> (NonNull<IFence>, Timeline) {
         let raw = FakeFence::create(log, name, value);
         // SAFETY: the new fake fence carries one reference, which `adopt`
         // takes.
         let owned = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
-        (raw, Timeline::new(owned))
+        (raw, Timeline::new(owned, device_type))
     }
 
     fn used(timeline: &Timeline, value: u64) -> FenceUse<'_> {
@@ -701,7 +797,7 @@ mod tests {
         // SAFETY: the fake device is live.
         let raw = unsafe { create(native, &FenceDesc::new().with_initial_value(7)) }
             .expect("the device creates the fence");
-        let fence = Timeline::new(raw);
+        let fence = Timeline::new(raw, DeviceType::Vulkan);
         assert_eq!(
             fence
                 .current_value(Operation::GetFenceValue)
@@ -792,7 +888,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_to_signal_is_above_the_current_value_by_at_most_the_limit() {
+    fn a_value_to_signal_is_above_the_current_value_by_at_most_the_limit_of_vulkan() {
         let log = Log::new();
         let (raw, fence) = timeline(&log, "fence", 5);
         assert_refused(
@@ -816,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_to_wait_for_is_reached_or_submitted_and_below_the_current_value_by_at_most_the_limit()
+    fn a_value_to_wait_for_is_reached_or_submitted_and_below_the_current_value_by_at_most_the_limit_of_vulkan()
      {
         let log = Log::new();
         let queue = FakeQueue::create(&log, "queue");
@@ -1004,6 +1100,152 @@ mod tests {
         );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeDevice::release_raw(native) };
+    }
+
+    fn assert_removed<T: std::fmt::Debug>(result: Result<T>, operation: Operation) {
+        let error = result.expect_err("the device is removed");
+        assert_eq!(error.kind(), ErrorKind::Failed, "{error}");
+        assert_eq!(error.operation(), operation, "{error}");
+        assert!(
+            error
+                .to_string()
+                .ends_with(": the fence has the value of a removed device"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_removed_direct3d_12_device_gives_an_error_and_no_reached_value() {
+        let log = Log::new();
+        let native = FakeDevice::create(&log, "device");
+        let queue = FakeQueue::create(&log, "queue");
+        let (raw, fence) = timeline_on(DeviceType::D3d12, &log, "fence", 0);
+        submit(queue, &signal(&fence, 1)).expect("the queue receives it");
+        FakeFence::set_value(raw, u64::MAX);
+        let before = log.events().len();
+        assert_removed(
+            fence.current_value(Operation::GetFenceValue),
+            Operation::GetFenceValue,
+        );
+        for desc in [wait(&fence, 1), signal(&fence, 2), signal(&fence, u64::MAX)] {
+            assert_removed(submit(queue, &desc), Operation::Submit);
+        }
+        // SAFETY: the fake device and fence are live, and the fake device
+        // waits for any fake fence.
+        let waited = unsafe { fence.wait(native, 1, Duration::MAX) };
+        assert_removed(waited, Operation::WaitForFence);
+        assert_eq!(
+            log.events()[before..],
+            vec![Event::call("fence", "getCurrentValue"); 5]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(native) };
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeQueue::release_raw(queue) };
+    }
+
+    #[test]
+    fn a_wait_during_which_a_direct3d_12_device_is_removed_gives_an_error() {
+        let log = Log::new();
+        let native = FakeDevice::create(&log, "device");
+        let (raw, fence) = timeline_on(DeviceType::D3d12, &log, "fence", 0);
+        fence.submitted.set(Some(1));
+        FakeFence::set_value_in_wait(raw, u64::MAX);
+        // SAFETY: the fake device and fence are live, and the fake device
+        // waits for any fake fence.
+        let waited = unsafe { fence.wait(native, 1, Duration::MAX) };
+        assert_removed(waited, Operation::WaitForFence);
+        assert_eq!(
+            log.events(),
+            [
+                Event::call("fence", "getCurrentValue"),
+                Event::wait_for_fences("device", &[("fence", 1)], true, u64::MAX),
+                Event::call("fence", "getCurrentValue"),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(native) };
+    }
+
+    #[test]
+    fn a_wait_reports_what_slang_rhi_does_on_each_device_that_stays() {
+        for device_type in [DeviceType::D3d12, DeviceType::Vulkan, DeviceType::Cpu] {
+            let log = Log::new();
+            let native = FakeDevice::create(&log, "device");
+            let (raw, fence) = timeline_on(device_type, &log, "fence", 0);
+            fence.submitted.set(Some(1));
+            // SAFETY: the fake device and fence are live, and the fake device
+            // waits for any fake fence.
+            let run = || unsafe { fence.wait(native, 1, Duration::ZERO) };
+            assert!(!run().expect("a timeout is no error"), "{device_type:?}");
+            FakeFence::set_value(raw, 1);
+            assert!(run().expect("the wait succeeds"), "{device_type:?}");
+            // SAFETY: the test owns the reference of `create` and releases it
+            // once.
+            unsafe { FakeDevice::release_raw(native) };
+        }
+    }
+
+    #[test]
+    fn the_value_of_a_removed_device_is_refused_on_direct3d_12_only() {
+        let reason = "Direct3D 12 keeps the value 18446744073709551615 for the fences of a removed device, so no fence can be given it";
+        let error = check_value(DeviceType::D3d12, u64::MAX, Operation::CreateFence)
+            .expect_err("the value is that of a removed device");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.to_string(),
+            format!("cannot create a fence: {reason}")
+        );
+        check_value(DeviceType::D3d12, u64::MAX - 1, Operation::CreateFence)
+            .expect("any other value");
+        for device_type in [DeviceType::Vulkan, DeviceType::Cpu] {
+            check_value(device_type, u64::MAX, Operation::CreateFence)
+                .expect("the value has no meaning");
+        }
+
+        let log = Log::new();
+        let start = u64::MAX - 2;
+        let (_, fence) = timeline_on(DeviceType::D3d12, &log, "fence", start);
+        assert_refused(&signal(&fence, u64::MAX), reason);
+        signal(&fence, u64::MAX - 1)
+            .check(device(8))
+            .expect("the largest value");
+        for device_type in [DeviceType::Vulkan, DeviceType::Cpu] {
+            let (raw, fence) = timeline_on(device_type, &log, "fence", start);
+            signal(&fence, u64::MAX)
+                .check(device(8))
+                .expect("the value has no meaning");
+            FakeFence::set_value(raw, u64::MAX);
+            assert_eq!(
+                fence
+                    .current_value(Operation::GetFenceValue)
+                    .expect("the fence is read"),
+                u64::MAX
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_that_is_not_vulkan_takes_values_at_any_distance_and_never_waits_for_the_queue() {
+        for device_type in [DeviceType::D3d12, DeviceType::Cpu] {
+            let log = Log::new();
+            let queue = FakeQueue::create(&log, "queue");
+            let (raw, fence) = timeline_on(device_type, &log, "fence", 0);
+            submit(queue, &wait(&fence, 0)).expect("the fence has the value");
+            let high = u64::MAX - 1;
+            submit(queue, &signal(&fence, high)).expect("no limit on the distance");
+            submit(queue, &wait(&fence, high)).expect("a submission signals it");
+            FakeFence::set_value(raw, high);
+            submit(queue, &wait(&fence, 0)).expect("the fence has passed the value");
+            assert_eq!(queue_waits(&log), 0, "{device_type:?}");
+            assert_refused(
+                &signal(&fence, 5),
+                "the value 5 to signal is not greater than the current value 18446744073709551614 of the fence",
+            );
+            // SAFETY: the test owns the reference of `create` and releases it
+            // once.
+            unsafe { FakeQueue::release_raw(queue) };
+        }
     }
 
     #[test]
