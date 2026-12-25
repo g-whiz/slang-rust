@@ -183,7 +183,7 @@ fn platform_device(
 
 /// Prints `line`, which says why a test skips, or fails the test with it when
 /// the environment variable `require` is `1`.
-fn skip_or_fail(line: &str, require: &str) {
+pub(crate) fn skip_or_fail(line: &str, require: &str) {
     assert!(
         std::env::var_os(require).is_none_or(|value| value != "1"),
         "{line}, and {require} is 1"
@@ -214,7 +214,7 @@ pub(crate) fn cooperative_vector_device(test: &str) -> Option<(Device, Messages)
 /// The environment variable that turns the skip of a test of the CUDA device
 /// without a CUDA adapter into a failure, which no CI job sets.
 #[cfg(feature = "cuda")]
-const REQUIRE_CUDA: &str = "SLANG_RUST_REQUIRE_CUDA";
+pub(crate) const REQUIRE_CUDA: &str = "SLANG_RUST_REQUIRE_CUDA";
 
 /// Opens a CUDA device for the test `test` and returns it with the messages
 /// of its debug callback, or prints one line and returns `None` to skip the

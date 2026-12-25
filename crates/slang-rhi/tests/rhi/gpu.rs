@@ -32,6 +32,12 @@ mod cpu;
 #[cfg(feature = "cuda")]
 mod cuda;
 #[cfg(test)]
+#[expect(
+    unsafe_code,
+    reason = "the tests of this module create buffers from native handles and call the Vulkan loader and the CUDA driver, which only unsafe code can do"
+)]
+mod interop;
+#[cfg(test)]
 mod objects;
 #[cfg(test)]
 mod places;

@@ -55,6 +55,10 @@
 //! but one of Direct3D 12, and orders the accesses through the address with
 //! [`CommandEncoder::global_barrier`].
 //!
+//! To work together with native code of another API, such as Vulkan or CUDA,
+//! a program uses the calls of the section
+//! [Interoperation](#interoperation).
+//!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
 //! higher-level API that sets parameters by name and checks them. It runs on
@@ -412,6 +416,35 @@
 //!   record that a shader names when it traces a ray or calls a callable
 //!   entry point. An index past the records of the table is not valid use
 //!   of the graphics API.
+//! - The crate exports the memory of buffers and textures, and it imports no
+//!   shared handle, because slang-rhi imports none on Linux. It creates no
+//!   texture from a native handle, because slang-rhi would track the texture
+//!   from a layout that it assumes and does not report. A [`CommandEncoder`]
+//!   gives no native handle, because slang-rhi records its commands into a
+//!   native command buffer only when the encoder finishes.
+//!
+//! # Interoperation
+//!
+//! A program can combine the crate with code that uses the API below it, or
+//! another API on the same graphics processor:
+//!
+//! - [`Device::native_handles`] and the methods `native_handle` of
+//!   [`CommandQueue`], [`CommandBuffer`], [`Buffer`], [`Texture`], and
+//!   [`AccelerationStructure`] return the native objects behind the objects of
+//!   the crate, such as a `VkBuffer`, each as a [`NativeHandle`]. The object of
+//!   the crate still owns the native one.
+//! - [`Buffer::export_shared_handle`] and [`Texture::export_shared_handle`]
+//!   return a [`SharedHandle`] to the memory of an object with the use
+//!   [`BufferUsage::SHARED`] or [`TextureUsage::SHARED`], which another API or
+//!   another process imports. The memory stays allocated while an importer
+//!   holds it.
+//! - [`Device::create_buffer_from_native_handle`] creates a [`Buffer`] over a
+//!   native buffer that the program owns. The method is unsafe, because the
+//!   crate cannot check what a handle names.
+//!
+//! The crate orders its commands with no access of another API, so a program
+//! waits with [`CommandQueue::wait_on_host`] before the other API uses the
+//! memory, and waits for the other API before the device uses it again.
 //!
 //! # How the crate gets slang-rhi
 //!
@@ -548,6 +581,13 @@
 //! release can also raise the minimum supported Rust version, and a patch
 //! release does not.
 //!
+//! The promise covers the calls that return, export, and take native handles
+//! and not what the handles name. Which native object an object of the crate
+//! has, how slang-rhi creates it, with which extensions, usage flags, and
+//! layouts, and what [`NativeHandle::value`] and the memory of a
+//! [`SharedHandle`] hold follow slang-rhi and the driver, and can change in a
+//! minor release.
+//!
 //! All crates of the slang-rust project share one version and require each
 //! other at exactly that version. A program that depends on several of them
 //! keeps them at the same version and updates them together.
@@ -560,7 +600,10 @@
 //!
 //! The crate gained ray tracing, the CUDA and CPU devices behind the features
 //! `cuda`, `optix`, and `cpu`, uploads into an existing buffer, addresses of
-//! buffers for the pointers of a shader, and cooperative vectors.
+//! buffers for the pointers of a shader, and cooperative vectors. It also
+//! gained native handles, shared handles to the memory of buffers and
+//! textures, buffers over native buffers, [`Texture::allocation_size`],
+//! [`Buffer::is_of`], and [`Texture::is_of`].
 //!
 //! These changes stop a program that was written for the published release
 //! `0.2.0-alpha.1` from compiling:
@@ -645,6 +688,7 @@ mod fake;
 mod guard;
 mod instance;
 mod lookup;
+mod native;
 mod owned;
 mod parameters;
 mod program;
@@ -673,6 +717,7 @@ pub use cooperative_vector::{
 };
 pub use device::{Adapter, AdapterType, Device, DeviceDesc, DeviceInfo, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
+pub use native::{NativeHandle, NativeHandleType, SharedHandle};
 pub use program::{ComputePipeline, ShaderProgram};
 pub use ray_tracing::{
     HitGroupDesc, RayTracingPassEncoder, RayTracingPipeline, RayTracingPipelineDesc,

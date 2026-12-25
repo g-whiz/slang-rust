@@ -412,6 +412,20 @@ pub enum Operation {
     /// A dispatch of rays, by
     /// [`RayTracingPassEncoder::dispatch_rays`](crate::RayTracingPassEncoder::dispatch_rays).
     DispatchRays,
+    /// The reading of the native handle of an object, by
+    /// [`Device::native_handles`](crate::Device::native_handles) or the method
+    /// `native_handle` of an object.
+    GetNativeHandle,
+    /// The export of the memory of a buffer or a texture, by
+    /// [`Buffer::export_shared_handle`](crate::Buffer::export_shared_handle) or
+    /// [`Texture::export_shared_handle`](crate::Texture::export_shared_handle).
+    ExportSharedHandle,
+    /// The query of the size of the memory of a texture, by
+    /// [`Texture::allocation_size`](crate::Texture::allocation_size).
+    GetTextureAllocationSize,
+    /// The creation of a buffer from a native handle, by
+    /// [`Device::create_buffer_from_native_handle`](crate::Device::create_buffer_from_native_handle).
+    CreateBufferFromNativeHandle,
 }
 
 impl Operation {
@@ -468,6 +482,10 @@ impl Operation {
             Self::BeginRayTracingPass => "begin a ray tracing pass",
             Self::BindRayTracingPipeline => "bind a ray tracing pipeline",
             Self::DispatchRays => "dispatch rays",
+            Self::GetNativeHandle => "get a native handle",
+            Self::ExportSharedHandle => "export a shared handle",
+            Self::GetTextureAllocationSize => "get the size of the memory of a texture",
+            Self::CreateBufferFromNativeHandle => "create a buffer from a native handle",
         }
     }
 }

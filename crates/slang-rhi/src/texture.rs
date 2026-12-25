@@ -6,6 +6,7 @@ use slang_rhi_sys::{IDevice, ITexture, ITextureView};
 use crate::device::{Device, DeviceType, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
+use crate::native::check_shares_memory;
 use crate::owned::Owned;
 
 /// The format of the texels of a texture.
@@ -93,6 +94,11 @@ bitflags::bitflags! {
         const COPY_SOURCE = 1 << 5;
         /// The texture is the destination of a copy.
         const COPY_DESTINATION = 1 << 6;
+        /// Another graphics or compute API can use the memory of the texture
+        /// through the handle that [`Texture::export_shared_handle`] returns.
+        /// A device of the type [`DeviceType::Cuda`] creates no texture with
+        /// this use.
+        const SHARED = 1 << 10;
     }
 }
 
@@ -375,9 +381,39 @@ pub struct Texture {
     raw: Owned<ITexture>,
     device: Device,
     desc: TextureDesc,
+    has_initial_data: bool,
 }
 
 impl Texture {
+    /// Wraps the texture `raw` of the device `device`, which has the
+    /// description `desc` and was created without initial data, with an error
+    /// of the operation `operation` when slang-rhi creates no view of it.
+    pub(crate) fn of_image(
+        raw: Owned<ITexture>,
+        device: &Device,
+        desc: TextureDesc,
+        operation: Operation,
+    ) -> Result<Self> {
+        let texture = raw.as_ptr();
+        let mut view: *mut ITextureView = ptr::null_mut();
+        let result = guard::call("ITexture::getDefaultView", || {
+            // SAFETY: `texture` is live while `raw` lives, and `view` is a
+            // live out-pointer.
+            unsafe { ITexture::getDefaultView(texture, &raw mut view) }
+        });
+        error::check(operation, result, None)?;
+        // SAFETY: the call succeeded, and slang-rhi returns the default view
+        // with one reference added for the caller.
+        let view = unsafe { Owned::adopt(view) }.ok_or_else(|| Error::null(operation))?;
+        Ok(Self {
+            view,
+            raw,
+            device: device.clone(),
+            desc,
+            has_initial_data: false,
+        })
+    }
+
     /// Returns the width and the height of the texture in texels.
     ///
     /// # Examples
@@ -408,6 +444,20 @@ impl Texture {
         self.desc.usage
     }
 
+    /// Returns whether the texture belongs to `device`, the same open device
+    /// and not only another one on the same adapter.
+    ///
+    /// A device refuses every texture of another one.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::is_of`](crate::Buffer::is_of), which asks
+    /// the same of a buffer.
+    #[must_use]
+    pub fn is_of(&self, device: &Device) -> bool {
+        self.device_ptr() == device.as_non_null()
+    }
+
     pub(crate) fn as_non_null(&self) -> NonNull<ITexture> {
         self.raw.as_non_null()
     }
@@ -418,6 +468,26 @@ impl Texture {
 
     pub(crate) fn device_ptr(&self) -> NonNull<IDevice> {
         self.device.as_non_null()
+    }
+
+    pub(crate) fn device_type(&self) -> DeviceType {
+        self.device.info().device_type()
+    }
+
+    /// Returns the raw descriptor of the texture.
+    pub(crate) fn raw_desc(&self) -> Result<slang_rhi_sys::TextureDesc> {
+        self.desc.to_raw()
+    }
+
+    /// Returns the raw descriptor of the texture with every use that slang-rhi
+    /// gave it, which includes that of a copy destination when the texture was
+    /// created with initial data.
+    pub(crate) fn raw_desc_as_created(&self) -> Result<slang_rhi_sys::TextureDesc> {
+        let mut desc = self.raw_desc()?;
+        if self.has_initial_data {
+            desc.usage.0 |= slang_rhi_sys::TextureUsage::CopyDestination.0;
+        }
+        Ok(desc)
     }
 }
 
@@ -462,8 +532,9 @@ impl Device {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
-    /// call into slang-rhi, on a device of the type
-    /// [`DeviceType::Cpu`](crate::DeviceType::Cpu). Returns an error of kind
+    /// call into slang-rhi, on a device of the type [`DeviceType::Cpu`], and
+    /// on one of the type [`DeviceType::Cuda`] when the uses hold
+    /// [`TextureUsage::SHARED`]. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before the call that creates the texture, when its width or height is 0
     /// or larger than
@@ -478,6 +549,9 @@ impl Device {
     pub fn create_texture(&self, desc: &TextureDesc, initial: Option<&[u8]>) -> Result<Texture> {
         error::check_device_type(self.info().device_type(), Operation::CreateTexture)?;
         check_desc(desc, self.max_texture_size())?;
+        if desc.usage.contains(TextureUsage::SHARED) {
+            check_shares_memory(self.info().device_type(), Operation::CreateTexture)?;
+        }
         if let Some(initial) = initial {
             check_initial(desc, initial.len())?;
         }
@@ -517,24 +591,9 @@ impl Device {
         // one reference added for the caller.
         let raw =
             unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(Operation::CreateTexture))?;
-        let texture = raw.as_ptr();
-        let mut view: *mut ITextureView = ptr::null_mut();
-        let result = guard::call("ITexture::getDefaultView", || {
-            // SAFETY: `texture` is live while `raw` lives, and `view` is a
-            // live out-pointer.
-            unsafe { ITexture::getDefaultView(texture, &raw mut view) }
-        });
-        error::check(Operation::CreateTexture, result, None)?;
-        // SAFETY: the call succeeded, and slang-rhi returns the default view
-        // with one reference added for the caller.
-        let view =
-            unsafe { Owned::adopt(view) }.ok_or_else(|| Error::null(Operation::CreateTexture))?;
-        Ok(Texture {
-            view,
-            raw,
-            device: self.clone(),
-            desc: *desc,
-        })
+        let mut texture = Texture::of_image(raw, self, *desc, Operation::CreateTexture)?;
+        texture.has_initial_data = initial.is_some();
+        Ok(texture)
     }
 
     /// Reads every texel of `texture` into `out`, four bytes each in the
@@ -877,9 +936,10 @@ mod tests {
                 TextureUsage::COPY_DESTINATION,
                 slang_rhi_sys::TextureUsage::CopyDestination,
             ),
+            (TextureUsage::SHARED, slang_rhi_sys::TextureUsage::Shared),
         ] {
             assert_eq!(i32::try_from(flag.bits()).ok(), Some(raw.0), "{flag:?}");
         }
-        assert_eq!(TextureUsage::all().bits().count_ones(), 5);
+        assert_eq!(TextureUsage::all().bits().count_ones(), 6);
     }
 }

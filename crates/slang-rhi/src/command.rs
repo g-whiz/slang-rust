@@ -250,6 +250,10 @@ impl Device {
 }
 
 impl CommandQueue {
+    pub(crate) fn as_non_null(&self) -> NonNull<ICommandQueue> {
+        self.raw.as_non_null()
+    }
+
     /// Creates a command encoder that records commands for this queue.
     ///
     /// # Examples
@@ -379,6 +383,12 @@ impl CommandQueue {
             unsafe { ICommandQueue::waitOnHost(queue) }
         });
         error::check(Operation::WaitOnHost, result, None)
+    }
+}
+
+impl CommandBuffer {
+    pub(crate) fn as_non_null(&self) -> NonNull<ICommandBuffer> {
+        self.raw.as_non_null()
     }
 }
 

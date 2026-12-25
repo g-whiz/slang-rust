@@ -6,6 +6,7 @@ use slang_rhi_sys::{Capability, IBuffer, IDevice};
 use crate::device::{Device, DeviceType, has_capability};
 use crate::error::{self, Error, Operation, Result, check_device};
 use crate::guard;
+use crate::native::check_shares_memory;
 use crate::owned::Owned;
 
 bitflags::bitflags! {
@@ -61,6 +62,12 @@ bitflags::bitflags! {
         /// [`DeviceInfo::acceleration_structures`](crate::DeviceInfo::acceleration_structures)
         /// reports, creates a buffer with this use.
         const ACCELERATION_STRUCTURE_BUILD_INPUT = 1 << 9;
+        /// Another graphics or compute API can use the memory of the buffer
+        /// through the handle that
+        /// [`Buffer::export_shared_handle`] returns. A device of the type
+        /// [`DeviceType::Cuda`] or [`DeviceType::Cpu`] creates no buffer with
+        /// this use.
+        const SHARED = 1 << 13;
     }
 }
 
@@ -161,12 +168,19 @@ impl BufferDesc {
         }
     }
 
-    fn to_raw(self) -> Result<slang_rhi_sys::BufferDesc> {
+    pub(crate) fn usage(self) -> BufferUsage {
+        self.usage
+    }
+
+    pub(crate) fn memory_type(self) -> MemoryType {
+        self.memory
+    }
+
+    /// Returns the raw descriptor for `operation`, with every field that this
+    /// description does not choose at the default of the header.
+    pub(crate) fn to_raw(self, operation: Operation) -> Result<slang_rhi_sys::BufferDesc> {
         let usage = i32::try_from(self.usage.bits()).map_err(|_overflow| {
-            Error::invalid(
-                Operation::CreateBuffer,
-                "the usage flags do not fit slang-rhi",
-            )
+            Error::invalid(operation, "the usage flags do not fit slang-rhi")
         })?;
         Ok(slang_rhi_sys::BufferDesc {
             size: self.size,
@@ -181,30 +195,24 @@ impl BufferDesc {
 /// Checks that a description has a size and at least one use, no bit of a use
 /// that this crate does not define, and no unordered access to memory that
 /// the program maps.
-fn check_desc(desc: &BufferDesc) -> Result<()> {
+pub(crate) fn check_desc(desc: &BufferDesc, operation: Operation) -> Result<()> {
     if desc.size == 0 {
-        return Err(Error::invalid(
-            Operation::CreateBuffer,
-            "the size of the buffer is 0",
-        ));
+        return Err(Error::invalid(operation, "the size of the buffer is 0"));
     }
     if desc.usage.is_empty() {
-        return Err(Error::invalid(
-            Operation::CreateBuffer,
-            "the buffer has no use",
-        ));
+        return Err(Error::invalid(operation, "the buffer has no use"));
     }
     let unknown = desc.usage.bits() & !BufferUsage::all().bits();
     if unknown != 0 {
         return Err(Error::invalid(
-            Operation::CreateBuffer,
+            operation,
             format!("the uses of the buffer hold the unknown bits {unknown:#x}"),
         ));
     }
     if desc.memory != MemoryType::DeviceLocal && desc.usage.contains(BufferUsage::UNORDERED_ACCESS)
     {
         return Err(Error::invalid(
-            Operation::CreateBuffer,
+            operation,
             format!(
                 "a buffer in {:?} memory cannot have the use UNORDERED_ACCESS, because not every graphics API allows unordered access to that memory",
                 desc.memory
@@ -218,10 +226,14 @@ fn check_desc(desc: &BufferDesc) -> Result<()> {
 /// device lacks, where `acceleration_structures` says whether it offers
 /// acceleration structures, because the use of a build input maps to a usage
 /// bit of an extension of Vulkan.
-fn check_build_input(usage: BufferUsage, acceleration_structures: bool) -> Result<()> {
+pub(crate) fn check_build_input(
+    usage: BufferUsage,
+    acceleration_structures: bool,
+    operation: Operation,
+) -> Result<()> {
     if usage.contains(BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT) && !acceleration_structures {
         Err(Error::unsupported(
-            Operation::CreateBuffer,
+            operation,
             "the use ACCELERATION_STRUCTURE_BUILD_INPUT needs acceleration structures, which the device does not offer",
         ))
     } else {
@@ -303,6 +315,18 @@ pub struct Buffer {
 }
 
 impl Buffer {
+    /// Wraps the buffer `raw` of the device `device`, which was created with
+    /// the description `desc`.
+    pub(crate) fn from_owned(raw: Owned<IBuffer>, device: &Device, desc: &BufferDesc) -> Self {
+        Self {
+            raw,
+            device: device.clone(),
+            size: desc.size,
+            usage: desc.usage,
+            memory: desc.memory,
+        }
+    }
+
     /// Returns the size of the buffer in bytes.
     ///
     /// # Examples
@@ -321,6 +345,31 @@ impl Buffer {
     #[must_use]
     pub fn usage(&self) -> BufferUsage {
         self.usage
+    }
+
+    /// Returns whether the buffer belongs to `device`, the same open device
+    /// and not only another one on the same adapter.
+    ///
+    /// A device refuses every buffer of another one.
+    ///
+    /// # Examples
+    ///
+    /// This example checks that a buffer belongs to the device that created
+    /// it. It needs a GPU driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceDesc};
+    ///
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
+    /// let desc = BufferDesc::new(16, BufferUsage::UNORDERED_ACCESS);
+    /// let buffer = device.create_buffer(&desc, None)?;
+    /// assert!(buffer.is_of(&device));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn is_of(&self, device: &Device) -> bool {
+        self.device.as_non_null() == device.as_non_null()
     }
 
     pub(crate) fn as_non_null(&self) -> NonNull<IBuffer> {
@@ -354,8 +403,10 @@ impl Buffer {
             // SAFETY: `raw` is live while `self` lives. Vulkan permits the
             // call only on a device with the feature `bufferDeviceAddress`,
             // which the check above requires, and for a buffer with the usage
-            // of device addresses, which slang-rhi gives every buffer of such
-            // a device.
+            // of device addresses. slang-rhi gives that usage to every buffer
+            // that it creates on such a device, and the caller of
+            // `create_buffer_from_native_handle` guarantees it for a buffer
+            // that slang-rhi did not create.
             unsafe { IBuffer::getDeviceAddress(raw) }
         }))
     }
@@ -470,15 +521,24 @@ impl Device {
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
     /// call into slang-rhi, when the uses hold
     /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`] and the device
-    /// offers no acceleration structures. Returns the error that slang-rhi
-    /// reports for the creation.
+    /// offers no acceleration structures, or when they hold
+    /// [`BufferUsage::SHARED`] and the device is of the type
+    /// [`DeviceType::Cuda`] or [`DeviceType::Cpu`]. Returns the error that
+    /// slang-rhi reports for the creation.
     pub fn create_buffer(&self, desc: &BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
-        check_desc(desc)?;
-        check_build_input(desc.usage, self.info().acceleration_structures())?;
+        check_desc(desc, Operation::CreateBuffer)?;
+        check_build_input(
+            desc.usage,
+            self.info().acceleration_structures(),
+            Operation::CreateBuffer,
+        )?;
+        if desc.usage.contains(BufferUsage::SHARED) {
+            check_shares_memory(self.info().device_type(), Operation::CreateBuffer)?;
+        }
         if let Some(initial) = initial {
             check_initial(initial.len(), desc.size)?;
         }
-        let raw_desc = desc.to_raw()?;
+        let raw_desc = desc.to_raw(Operation::CreateBuffer)?;
         let device = self.as_ptr();
         let data = initial.map_or(ptr::null(), |initial| initial.as_ptr().cast::<c_void>());
         let mut out: *mut IBuffer = ptr::null_mut();
@@ -494,13 +554,7 @@ impl Device {
         // one reference added for the caller.
         let raw =
             unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(Operation::CreateBuffer))?;
-        Ok(Buffer {
-            raw,
-            device: self.clone(),
-            size: desc.size,
-            usage: desc.usage,
-            memory: desc.memory,
-        })
+        Ok(Buffer::from_owned(raw, self, desc))
     }
 
     /// Reads `out.len()` bytes of `buffer`, starting `offset` bytes into it,
@@ -587,7 +641,8 @@ mod tests {
             BufferUsage::all(),
             BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE,
         ] {
-            check_desc(&BufferDesc::new(4, usage)).expect("the description is valid");
+            check_desc(&BufferDesc::new(4, usage), Operation::CreateBuffer)
+                .expect("the description is valid");
         }
     }
 
@@ -603,7 +658,8 @@ mod tests {
             ),
             BufferDesc::new(4, BufferUsage::UNORDERED_ACCESS).with_memory_type(MemoryType::Upload),
         ] {
-            let error = check_desc(&desc).expect_err("the description is refused");
+            let error =
+                check_desc(&desc, Operation::CreateBuffer).expect_err("the description is refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{desc:?}");
             assert_eq!(error.operation(), Operation::CreateBuffer);
         }
@@ -614,22 +670,29 @@ mod tests {
         check_desc(
             &BufferDesc::new(4, BufferUsage::SHADER_RESOURCE | BufferUsage::COPY_SOURCE)
                 .with_memory_type(MemoryType::Upload),
+            Operation::CreateBuffer,
         )
         .expect("the description is valid");
     }
 
     #[test]
     fn check_build_input_refuses_the_use_of_a_build_input_only_without_acceleration_structures() {
-        check_build_input(BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT, true)
-            .expect("the device offers acceleration structures");
+        check_build_input(
+            BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
+            true,
+            Operation::CreateBuffer,
+        )
+        .expect("the device offers acceleration structures");
         check_build_input(
             BufferUsage::all() - BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
             false,
+            Operation::CreateBuffer,
         )
         .expect("no use needs acceleration structures");
         let error = check_build_input(
             BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT | BufferUsage::SHADER_RESOURCE,
             false,
+            Operation::CreateBuffer,
         )
         .expect_err("the device offers no acceleration structures");
         assert_eq!(error.kind(), ErrorKind::Unsupported);
@@ -725,7 +788,7 @@ mod tests {
         let raw = BufferDesc::new(64, BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE)
             .with_element_size(4)
             .with_memory_type(MemoryType::Upload)
-            .to_raw()
+            .to_raw(Operation::CreateBuffer)
             .expect("the flags fit");
         let default = slang_rhi_sys::BufferDesc::default();
         assert_eq!(raw.size, 64);
@@ -776,10 +839,11 @@ mod tests {
                 BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
                 slang_rhi_sys::BufferUsage::AccelerationStructureBuildInput,
             ),
+            (BufferUsage::SHARED, slang_rhi_sys::BufferUsage::Shared),
         ];
         for (flag, raw) in pairs {
             assert_eq!(i32::try_from(flag.bits()).ok(), Some(raw.0), "{flag:?}");
         }
-        assert_eq!(BufferUsage::all().bits().count_ones(), 7);
+        assert_eq!(BufferUsage::all().bits().count_ones(), 8);
     }
 }
