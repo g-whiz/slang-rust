@@ -488,7 +488,7 @@ Tests belong to one of three tiers, selected by the name of the module that hold
 
 ARCH-22. An agent MUST put every test that needs an adapter in a module named `gpu`, or in a module named `hw_gpu` when the test needs a hardware GPU, because the default tier runs everywhere, and a test that needs an adapter fails there. This is the tagging mechanism that TEST-3 of the coding standard asks the design document to define.
 
-ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The one exception is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. The exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test. ARCH-39 makes a second exception, by the owner's decision of 2026-12-08, for the tests of the CUDA device type of M15. ARCH-40 makes a third, by the owner's decision of 2026-12-22, for the tests of cooperative vectors of M17.
+ARCH-23. An agent MUST write every test in a `gpu` or `hw_gpu` module so that it fails when it finds no adapter, and MUST NOT write it to skip itself, because a skipped test reports success for a check that never ran. A CI runner that loses its adapter would then pass every GPU test. The one exception is a test of ray tracing, by the owner's decision of 2026-11-28: a test that found an adapter and opened a device MAY skip itself when that device lacks a feature of slang-rhi that the test needs, which is `AccelerationStructure`, `RayTracing`, or `RayQuery`, under ARCH-38. The exception never covers a missing adapter, a device that fails to open, or any other feature, which still fail the test. ARCH-39 makes a second exception, by the owner's decision of 2026-12-08, for the tests of the CUDA device type of M15. ARCH-40 makes a third, by the owner's decision of 2026-12-22, for the tests of cooperative vectors of M17. ARCH-62 makes a fourth, by a decision of the design of M21, for the tests of bindless resources.
 
 Ray tracing is optional on both graphics APIs, so a device without it is a valid device on which the rest of the `gpu` tier must still pass. A call of `slango` that needs ray tracing on such a device returns `ErrorKind::Unsupported` (Section 10 of `docs/design/slango.md`).
 
@@ -501,6 +501,10 @@ No hosted runner of CI has an NVIDIA adapter, so a test of the CUDA device can r
 ARCH-40. A `gpu` test of cooperative vectors MAY skip itself when it opened a device that does not offer cooperative vectors, or not their training where the test needs it. It MUST then print one line that names the test, the missing part, and the adapter, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` holds `1`. The exception never covers a missing adapter, a device that fails to open, or a test that checks a refusal, which still fail. No CI job sets the variable (TOOL-62 of `docs/design/tooling.md`), and a developer sets it on a machine whose adapter offers the feature, such as the development container.
 
 slang-rhi reports no cooperative vectors on lavapipe or, by a reading, on D3D12 without NVAPI (Section 3.3 of `docs/design/slang-rhi.md`), so the hosted runners cannot run these tests, as they cannot run those of ARCH-39. This is decision 4 of Section 15.19.
+
+ARCH-62. A `gpu` test of bindless resources MAY skip itself when it opened a device that does not offer them. It MUST then print one line that names the test, the missing feature, and the adapter, and MUST fail instead of skipping when the environment variable `SLANG_RUST_REQUIRE_BINDLESS` holds `1`, because a lost feature would otherwise pass unseen. The exception never covers a missing adapter, a device that fails to open, or a test of the refusal that a device without the feature gives, which still fail. A CI job sets the variable where the adapter of the job offers the feature, once a run of the job has shown that it does.
+
+This exception is a decision of the design of M21 (Section 15.26). Vulkan and D3D12 devices without the feature are valid devices, on which the rest of the `gpu` tier must still pass.
 
 Each crate has one integration-test binary, as TEST-10 of the coding standard requires. This illustration shows where the tiers sit in that layout. The suite name is a placeholder:
 
@@ -695,6 +699,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M16 | Generated kernels with broadcasting, automatic differentiation, and tensors, and the new cases of example 2 | M9, M10 | A design in `docs/design/slango.md` |
 | M17 | Neural primitives and example 9 | M16 | Designs in `docs/design/slango.md` and `docs/design/slang-rhi.md` |
 | M18 | Typed bindings of `slango-macros` for ray tracing pipelines | M14 | `docs/design/slango-macros.md`, revised |
+| M21 | Bindless resources on the backend `rhi` (Section 15.26) | M10, M14, M18 | `docs/design/slang-rhi.md`, `docs/design/slango.md`, and `docs/design/slango-macros.md`, revised |
 
 ### 15.3. M0: Tooling and Skeleton
 
@@ -1102,6 +1107,21 @@ M12 to M18 add pipeline kinds, backends, and features without breaking the relea
 
 On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
 
+### 15.26. M21: Bindless Resources
+
+- Deliverables: a table of buffers, textures, samplers, and acceleration structures in `slang-rhi` and `slango`, whose handles a shader reads from a buffer or a parameter, and the handles in the typed bindings of `slango-macros`. Only Vulkan and D3D12 devices with the feature offer it.
+- Depends on: M10, M14 for the acceleration structures, M18 for the typed bindings, and the texture views of Section 11.10 of `docs/design/slang-rhi.md`.
+- Design document, which exists before any code of the milestone: Section 11.11 of `docs/design/slang-rhi.md`, with RHI-80 to RHI-89, Sections 5.9, 6.10, 8.7, 9.16, and 13.14 of `docs/design/slango.md`, with SLO-110 to SLO-119, and Section 7.11 of `docs/design/slango-macros.md`, with SLM-50 to SLM-54, within ARCH-23 and ARCH-62 of this document.
+- Exit criteria: every check passes, including these tests:
+  - `gpu` tests of `slang-rhi` and `slango` in which one dispatch samples at least 300 different small textures, chosen for each pixel by an index buffer, and every value is checked.
+  - `gpu` tests of both crates that read several buffers of different lengths through handles in a compute shader and in a closest-hit shader. The tests of the closest-hit shader also skip as the tests of ray tracing do (ARCH-38).
+  - `gpu` tests of a texture that an earlier pass of the same encoder draws into and a later one reads by its handle, of a program that drops every resource and the table right after the submission, of each refusal, and of small limits that run out.
+  - `gpu` tests of a view of one mip read by its handle, of a read-write view written by its handle and read back, of a conflict on one mip that is refused, and of a view dropped right after the submission, whose descriptor is not reused before a wait.
+  - A printed line and a skip on a device without bindless resources, and a failure there with `SLANG_RUST_REQUIRE_BINDLESS=1` (ARCH-62).
+  - Tests under Miri with the fake of `slang-rhi` that cover the references kept until the submission, the states recorded for each pass, the conflicts, the checks of a handle, and the limits.
+
+  RHA-41 and RHA-42 of `docs/design/slang-rhi.md` and SOA-54 of `docs/design/slango.md` are settled. `AGENTS.md`, `README.md`, and this document are updated.
+
 ## 16. Assumptions to Confirm
 
 Each row is a fact that comes from research that was not independently confirmed. A section that relies on one of them cites its identifier.
@@ -1270,7 +1290,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-20 | 9 | `slang-slint` supports wgpu only and pins a narrow range of Slint versions. |
 | ARCH-21 | 10 | Each example has at least one automated check. |
 | ARCH-22 | 11 | Tests that need an adapter sit in a `gpu` or `hw_gpu` module. |
-| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs, a test of the CUDA device without a CUDA adapter under ARCH-39, and a test of cooperative vectors on a device without them under ARCH-40. |
+| ARCH-23 | 11 | A test in a `gpu` or `hw_gpu` module fails, and never skips, when it finds no adapter, except a test of ray tracing on a device without the feature of slang-rhi that it needs, a test of the CUDA device without a CUDA adapter under ARCH-39, a test of cooperative vectors on a device without them under ARCH-40, and a test of bindless resources on a device without them under ARCH-62. |
 | ARCH-24 | 13 | No crate is published without the owner's explicit go-ahead. |
 | ARCH-25 | 15.1 | Work on a milestone's code starts only once its design document exists, and the milestone ends only when its exit criteria hold. |
 | ARCH-26 | 3.2 | No library crate depends on an example, and only a `-sys` crate depends on `slang-bindgen`, as a build or development dependency. |
@@ -1289,3 +1309,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-39 | 11 | A test of the CUDA device skips with one line when slang-rhi lists no CUDA adapter, and fails instead when `SLANG_RUST_REQUIRE_CUDA` is `1`, which no CI job sets. |
 | ARCH-40 | 11 | A test of cooperative vectors may skip with one line on a device without them, or without their training where the test needs it, and fails instead when `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`, which no CI job sets. |
 | ARCH-41 | 13 | From `1.0.0` on, Semantic Versioning covers the documented public API and the Cargo features, without the generated bindings, raw items, generated text, hidden items, `unstable-` features, and the wgpu items of `slango` and `slang-slint`, and each crate states this in its documentation. |
+| ARCH-62 | 11 | A test of bindless resources may skip with one line on a device without them, and fails instead when `SLANG_RUST_REQUIRE_BINDLESS` is `1`, which a CI job sets where its adapter offers the feature. |

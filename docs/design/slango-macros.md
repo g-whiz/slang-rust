@@ -330,7 +330,7 @@ A program outside the workspace with `slango` on the backend `rhi` and `slango-m
 
 This check changes the behaviour of `slango` for every user, macro or not.
 
-SLM-5. The layout snapshot MUST record the element type of each structured buffer in its storage buffer record. When the recorded element is a scalar or a vector, `Call::bind` and `Draw::bind` MUST report `ErrorKind::InvalidArgument` naming the parameter unless the Rust element type has the same scalar and component count. When the recorded element is a structure, they MUST keep the check of the stride alone, except for a type that implements `StructElement`, which SLM-26 also checks by the path, offset, and type of each field. A type that implements `StructElement` MUST NOT bind to an element that is not a structure.
+SLM-5. The layout snapshot MUST record the element type of each structured buffer in its storage buffer record. When the recorded element is a scalar or a vector, `Call::bind` and `Draw::bind` MUST report `ErrorKind::InvalidArgument` naming the parameter unless the Rust element type has the same scalar and component count. When the recorded element is a structure, they MUST keep the check of the stride alone, with two exceptions. SLM-26 also checks a type that implements `StructElement` by the path, offset, and type of each field, and SLO-115 of `docs/design/slango.md` checks an element that holds a descriptor handle. A type that implements `StructElement` MUST NOT bind to an element that is not a structure.
 
 A check of the stride alone reads wrong values without an error (Section 1.1), while a buffer of structures must stay usable without the macro.
 
@@ -610,7 +610,7 @@ The packed layout comes from the scalar layout of SPIR-V, which the macro can co
 
 The second compile of `precompile_file` reads only type layouts, so it generates no code and needs no `dxcompiler`. It costs one more compile of the module in each expansion of the macro, about 0.2 s (Section 3.10). It does not define the preprocessor macros that a device defines for its graphics API, such as `__VULKAN__` or `__D3D12__`. Where the structures or the kernels of a file depend on them, the generated bindings can differ from what the load reflects, and the load or the check of this requirement fails with an error of `slango` instead of running with a wrong layout (Section 14.6).
 
-The arguments struct `XxxArgs<'a>` has one public field for every parameter of the kernel, including a parameter that the compiled code does not use, so the generated API does not change when an optimization drops a parameter. The one exception is an acceleration structure or a byte-address buffer that the kernel declares and does not use (SLM-29). The struct has the lifetime only when it holds a reference.
+The arguments struct `XxxArgs<'a>` has one public field for every parameter of the kernel, including a parameter that the compiled code does not use, so the generated API does not change when an optimization drops a parameter. The exceptions are an acceleration structure or a byte-address buffer that the kernel declares and does not use (SLM-29), and a descriptor handle in the case of SLM-50. The struct has the lifetime only when it holds a reference.
 
 ### 7.2. Parameters
 
@@ -629,7 +629,7 @@ SLM-17. The generator MUST map each parameter to a field as this table shows, an
 | A sampler | `&'a slango::Sampler` | `sampler` |
 | A `RaytracingAccelerationStructure` that the kernel uses, or that a module with ray tracing items declares (SLM-29, SLM-33) | `&'a slango::Tlas` | `tlas` |
 
-The table also holds for the global parameters of the ray tracing entry points (SLM-33), whose setters are those of `slango::Trace`.
+The table also holds for the global parameters of the ray tracing entry points (SLM-33), whose setters are those of `slango::Trace`. Section 7.11 adds the rows for descriptor handles.
 
 A constant buffer or a parameter block has one of two forms:
 
@@ -955,7 +955,7 @@ The documentation of the elided fields MUST state these facts, which are those o
 
 The generated code offers no lookup of the position of a hit group. The one order of `hit_groups` is the order of the shader table, which the user also writes into the instances.
 
-SLM-33. `RayTracingArgs` MUST have one public field for every global parameter of the module, by the table of SLM-17 and the naming rules of Section 7.4, whether an entry point uses the parameter or not, because a trace on CUDA fails when an unused parameter is missing, and Vulkan accepts an argument for one (Section 3.11). It derives what an arguments struct of a kernel derives, and its documentation is "The arguments of a trace, one field for each global parameter of the module." The documentation of a field says `a ray tracing entry point` where that of a kernel says `the kernel`.
+SLM-33. `RayTracingArgs` MUST have one public field for every global parameter of the module, by the table of SLM-17 and the naming rules of Section 7.4, whether an entry point uses the parameter or not, because a trace on CUDA fails when an unused parameter is missing, and Vulkan accepts an argument for one (Section 3.11). SLM-50 leaves out some descriptor handles. The struct derives what an arguments struct of a kernel derives, and its documentation is "The arguments of a trace, one field for each global parameter of the module." The documentation of a field says `a ray tracing entry point` where that of a kernel says `the kernel`.
 
 SLM-34. `ShaderRayTracingPipeline` MUST hold the `slango::RayTracingPipeline` and offer `trace`, which sets every argument with the public setter and its literal path and dispatches, and `pipeline`, which returns the pipeline of `slango` for what the typed form does not offer:
 
@@ -1101,6 +1101,46 @@ Items that exist on both backends and return `ErrorKind::Unsupported` on `wgpu` 
 A lookup of every kernel in `Shader::load`, with a public field for each, was rejected, because the load would fail on CUDA for a module whose ray tracing pipeline works there (Section 3.11). A field for some kernels and a method for the others was rejected too, because a new parameter in the shader would then change how a program reaches a kernel.
 
 A constant with a suggested payload size was rejected, because reflection reports too few bytes in some cases (Section 3.11).
+
+### 7.11. Bindless Resources
+
+This section adds the descriptor handles of M21 to the generated code. It relies on SOA-54 of `docs/design/slango.md`, that reflection shows a `DescriptorHandle` as such.
+
+SLM-50. The generator MUST map a `DescriptorHandle` to the handle type of Section 8.7 of `docs/design/slango.md`, for a parameter of a kernel or of the ray tracing entry points and for the element of a structured buffer:
+
+| Slang parameter | Field type | Set with |
+| --- | --- | --- |
+| `DescriptorHandle<StructuredBuffer<S>>` or `DescriptorHandle<RWStructuredBuffer<S>>` | `slango::BufferHandle<T>` or `slango::RwBufferHandle<T>`, with `T` the element type of Section 7.2 for `S` | `handle` |
+| `DescriptorHandle` of a read-only or read-write texture of Section 8.7 of that design | `slango::TextureHandle` or `slango::RwTextureHandle` | `handle` |
+| `DescriptorHandle<SamplerState>` or `DescriptorHandle<RaytracingAccelerationStructure>` | `slango::SamplerHandle` or `slango::TlasHandle` | `handle` |
+| A structured buffer of one of these | `&'a slango::Buffer<H>`, with `H` the handle type | `bind` |
+
+A parameter that is a handle, and a buffer of handles that the code does not use, MUST get no field when the kernel does not use the bindless heap or, for `RayTracingArgs`, when no ray tracing entry point does. Such code needs neither (SLO-117 of that design), and a field would name a value that a device without bindless resources cannot create.
+
+Where the code uses the heap, a `DescriptorHandle` of any other type is unsupported input (Section 7.5), and so is a parameter that is an array of handles, because no call can set one (SLO-117 of that design).
+
+SLM-51. A generated struct MUST accept a handle as a field at any depth, and MAY accept an array of handles. `FIELDS` MUST list each such field with its Slang type, so that the check of SLM-26 compares handles exactly (SLO-115 of that design).
+
+A handle in Rust holds more than its native value (SLO-113 of that design), so it is larger than the 8 bytes that the shader reads. These rules of Section 7.3 therefore change for a struct that holds a handle:
+
+- The struct has no padding for its gaps, and no assertion compares its size and offsets with the layout. `write_bytes` and `read_bytes` place each field at its reflected offset, and the check of SLM-26 compares these offsets at the call.
+- The struct does not implement `Default`, because a handle of zeros would name a descriptor that no table issued.
+
+SLM-52. The arguments struct of a kernel whose code uses the bindless heap MUST have the field `resources: &'a slango::ResourceTable`, and so MUST `RayTracingArgs` when a ray tracing entry point uses it. The generated dispatch MUST pass it to `resources`, so that a program cannot forget the table that such a kernel needs (SLO-116 of that design). A parameter whose Rust name is also `resources` is then a name conflict (SLM-19).
+
+A program with several tables for one call uses the runtime API.
+
+SLM-53. The interface description MUST show a handle with the type of its resource, as a parameter, as an element, and as a field, with the shape and the numeric kind of a texture. It MUST also record whether each kernel and ray tracing entry point uses the bindless heap, because SLM-50 and SLM-52 depend on it. `ENCODING_VERSION` MUST be 5, the version of the additions for textures, when these additions change the bytes of the encoding or their meaning (Section 5.3), or else a load could decode old bytes wrongly.
+
+SLM-54. Every generated item that names a handle or a resource table MUST sit inside `rhi_only!`, because the backend `wgpu` runs no kernel that uses a handle (Section 6.10 of `docs/design/slango.md`). `precompile_file` MUST describe such a kernel instead of refusing it, as it does for an acceleration structure (SLM-27), because the macro reads the interface with its own copy of `slango`, which has the backend `wgpu`.
+
+The encoded snapshot MUST hold such a kernel, so that the load on the backend `wgpu` rejects that kernel alone and `Shader::load` works for the others, as it does for a kernel that uses an acceleration structure (Section 5.5).
+
+These tests cover the section:
+
+- Unit tests of `slango-codegen` for each row of SLM-50, a kernel that ignores a handle and gets no field for it, a struct with a handle, the field `resources` and its conflict, and the place inside `rhi_only!`.
+- A snapshot of a shader with handles.
+- `gpu` tests of the examples package on the backend `rhi`, which run a kernel and a dispatch of rays with handles through the typed bindings, with the helper of SLO-119 of `docs/design/slango.md`.
 
 ## 8. Errors
 
@@ -1385,7 +1425,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-2 | 4.2 | `slango-codegen` requires `slango`, and `slango-macros` requires `slango-codegen`, with exact versions. |
 | SLM-3 | 4.2 | Use `syn` 2 and `prettyplease` 0.2, and no `proc-macro-error`. |
 | SLM-4 | 4.2 | No unsafe code and no logs in either crate. |
-| SLM-5 | 5.1 | The snapshot records each structured buffer's element type, and `bind` rejects a mismatched scalar or vector element, keeps the stride check for a structure, and binds a generated struct only to a structure. |
+| SLM-5 | 5.1 | The snapshot records each structured buffer's element type, and `bind` rejects a mismatched scalar or vector element, keeps the stride check for a structure without a descriptor handle, and binds a generated struct only to a structure. |
 | SLM-6 | 5.2 | `slango` provides the hidden, unstable module `__private` for generated code. |
 | SLM-7 | 5.3 | The encoding is private, little-endian, and versioned, and a wrong version fails the load. |
 | SLM-8 | 5.4 | The hidden trait `StructElement` gives generated structs `BufferElement` and `Element`, and neither `Value` nor `VertexElement`. |
@@ -1412,5 +1452,10 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-30 | 7.8 | The ray tracing items sit at the top level inside `rhi_only!`, only for a module with a ray generation entry point, and the documentation names the feature `rhi`. |
 | SLM-31 | 7.8 | Each of the six ray tracing stages has an enumeration of its entry points with `name`, also when the module has none of the stage. |
 | SLM-32 | 7.8 | `ShaderHitGroup` and `RayTracingPipelineOptions` state the whole pipeline through `new` and setters, with no assumed size, `Shader::ray_tracing_pipeline` passes each stated field to the builder unchanged, and the documentation of each size and of the order of the groups states what is not checked. |
-| SLM-33 | 7.8 | `RayTracingArgs` has a field for every global parameter, used or not. |
+| SLM-33 | 7.8 | `RayTracingArgs` has a field for every global parameter, used or not, apart from the handles that SLM-50 leaves out. |
 | SLM-34 | 7.8 | `ShaderRayTracingPipeline` traces through the public API with literal paths and offers the pipeline of `slango`. |
+| SLM-50 | 7.11 | A `DescriptorHandle` parameter and a buffer of handles map to the handle types of `slango`. Code that does not use the bindless heap gets no field for a handle. |
+| SLM-51 | 7.11 | A generated struct can hold a handle, with `FIELDS` that name it, and then has no layout assertions and no `Default`. |
+| SLM-52 | 7.11 | The arguments of a kernel or a ray tracing pipeline that uses the bindless heap have the field `resources` for the table. |
+| SLM-53 | 7.11 | The interface description shows handles and the use of the bindless heap, and `ENCODING_VERSION` is 5 when the encoding changes. |
+| SLM-54 | 7.11 | Every generated item that names a handle or a table sits inside `rhi_only!`, and `precompile_file` describes and encodes a kernel with handles, which the backend `wgpu` rejects alone. |

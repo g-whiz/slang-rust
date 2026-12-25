@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slango`, the high-level library for running Slang code on a GPU from Rust, as milestones M3 and M4 define it, with the compute kernel example and the windowed renderer example. `slango` calls the existing compute entry points of a Slang module on wgpu, with bindings built from Slang's reflection alone, and draws with existing vertex and fragment entry points into a texture. The design rests on the facts about Slang's SPIR-V on wgpu's validated shader path, loads a module into an owned layout snapshot that frees every Slang object, and uses no unsafe code. The wgpu backend sits behind a default Cargo feature, the functions that take or return a wgpu object sit behind an opt-in feature that is exempt from semantic versioning, and every public option struct and enumeration is non-exhaustive. For M10, it specifies a second backend: slang-rhi behind the opt-in Cargo feature `rhi`, which excludes the feature `wgpu`, so that each build has exactly one backend, at parity with wgpu for compute kernels and for vertex and fragment pipelines, with every public type that holds a GPU object neither `Send` nor `Sync`. For M14, it specifies ray tracing on the backend `rhi`: bottom-level structures of triangles and boxes, top-level structures of instances with their update and compaction, ray tracing pipelines whose hit groups a program names in a builder, the dispatch of rays with parameters set by name, ray queries from compute kernels, and the headless path tracer example, while the backend `wgpu` reports ray tracing as unsupported. For M15, it specifies the opt-in device types CUDA, with ray tracing through OptiX, and the CPU on the backend `rhi`, chosen through an option of the device, with the walk and the marshalling that their targets need and the calls that each type refuses. For M16, it specifies calls of plain Slang functions on both backends: a kernel that `slango` generates and caches for each signature, tensors with views, broadcasting, and reverse-mode gradients that accumulate without an optional device feature. For M17, it specifies the optimizer Adam on both backends, a setter that binds the gradient of a tensor to a kernel, half-precision matrices for cooperative vectors on the backend `rhi`, the opt-in Cargo feature `neural` with Slang's module `slang.neural`, and an example that fits a small network to a function.
+This document specifies `slango`, the high-level library for running Slang code on a GPU from Rust, as milestones M3 and M4 define it, with the compute kernel example and the windowed renderer example. `slango` calls the existing compute entry points of a Slang module on wgpu, with bindings built from Slang's reflection alone, and draws with existing vertex and fragment entry points into a texture. The design rests on the facts about Slang's SPIR-V on wgpu's validated shader path, loads a module into an owned layout snapshot that frees every Slang object, and uses no unsafe code. The wgpu backend sits behind a default Cargo feature, the functions that take or return a wgpu object sit behind an opt-in feature that is exempt from semantic versioning, and every public option struct and enumeration is non-exhaustive. For M10, it specifies a second backend: slang-rhi behind the opt-in Cargo feature `rhi`, which excludes the feature `wgpu`, so that each build has exactly one backend, at parity with wgpu for compute kernels and for vertex and fragment pipelines, with every public type that holds a GPU object neither `Send` nor `Sync`. For M14, it specifies ray tracing on the backend `rhi`: bottom-level structures of triangles and boxes, top-level structures of instances with their update and compaction, ray tracing pipelines whose hit groups a program names in a builder, the dispatch of rays with parameters set by name, ray queries from compute kernels, and the headless path tracer example, while the backend `wgpu` reports ray tracing as unsupported. For M15, it specifies the opt-in device types CUDA, with ray tracing through OptiX, and the CPU on the backend `rhi`, chosen through an option of the device, with the walk and the marshalling that their targets need and the calls that each type refuses. For M16, it specifies calls of plain Slang functions on both backends: a kernel that `slango` generates and caches for each signature, tensors with views, broadcasting, and reverse-mode gradients that accumulate without an optional device feature. For M17, it specifies the optimizer Adam on both backends, a setter that binds the gradient of a tensor to a kernel, half-precision matrices for cooperative vectors on the backend `rhi`, the opt-in Cargo feature `neural` with Slang's module `slang.neural`, and an example that fits a small network to a function. For M21, it specifies bindless resources on the backend `rhi`: a table of resources whose typed handles a shader reads from a buffer or a parameter, with a check at each dispatch that every handle comes from a table of the call.
 
 ## 1. Introduction
 
@@ -54,6 +54,8 @@ For M16, it covers calls of plain Slang functions through generated kernels, ten
 
 For M17, it covers the optimizer, the binding of gradients to a kernel, cooperative vectors and `slang.neural` on the backend `rhi`, and example 9. The design is in Sections 3.15, 4.11, 5.8, 6.9, 7.13, 8.6, 9.14, 9.15, 13.12, and 13.13, and it changes the other sections where they name M17. The additions to `slang-rhi` are in Section 11.8 of `docs/design/slang-rhi.md`.
 
+For M21, it covers bindless resources on the backend `rhi`, in Sections 5.9, 6.10, 8.7, 9.16, and 13.14, and it changes the other sections where they name M21. The additions to `slang-rhi` are in Section 11.11 of `docs/design/slang-rhi.md`.
+
 ### 1.5. Non-Goals
 
 This document designs nothing beyond the milestones that Section 1.4 names. For M8, it designs no `rhi` backend, no backend trait, and no other abstraction over backends, which M10 designs (Section 4.3). The unchecked shader passthrough path belongs to a later milestone.
@@ -89,7 +91,7 @@ M17 leaves out these features:
 - Optimizers other than Adam, and a trait for optimizers.
 - Cooperative vectors on the backend `wgpu` and on D3D12, CUDA, and the CPU, and matrices of a component type other than `half` (Section 3.15).
 - Cooperative vectors in render pipelines and ray tracing pipelines.
-- The address `BindlessAddress` of `slang.neural`, which needs a descriptor handle that `slang-rhi` does not offer.
+- The address `BindlessAddress` of `slang.neural`, which needs a descriptor handle. No milestone before M21 offers one.
 
 A shader target configurable per backend of wgpu is deferred with no milestone assigned. The backend `rhi` compiles to the target that slang-rhi chooses for its device (SLO-37). Slang's SPIR-V loads and runs through wgpu's validated path on Vulkan, Direct3D 12, and Metal (Section 3.8), and a second target would need the passthrough path and unsafe code (SLO-2).
 
@@ -176,6 +178,12 @@ For M17, it adds these terms of training:
 - loss: The one number that training makes smaller, such as the mean squared error.
 - optimal layout: An arrangement of the elements of a matrix that the device chooses for cooperative vectors, one for inference and one for training. A program cannot read it and converts a matrix to and from it.
 - parameter tensor: A `Tensor<f32>` with a gradient whose elements an optimizer changes.
+
+For M21, it adds these terms of bindless resources:
+
+- handle: A Rust value of Section 5.9 that stands for one entry of a resource table and that a shader reads as a `DescriptorHandle`.
+- record of a buffer: What `slango` keeps about the handles last written into a buffer (Section 8.7).
+- resource table: A `ResourceTable`, which keeps resources alive and issues their handles.
 
 ## 3. Facts the Design Relies On
 
@@ -1163,7 +1171,7 @@ fn main() -> slango::Result<()> {
 
 SLO-32. Every public enumeration, and every public struct whose fields are all public, of `slango` outside `__private` MUST be `#[non_exhaustive]`, or else adding the option or variant that a later backend or Slang needs is a breaking release. Every such type of `__private` MUST instead carry an exception to `clippy::exhaustive_enums` or `clippy::exhaustive_structs`, or else `slango-codegen`, which builds them with struct literals and matches them without a wildcard arm, does not compile. A struct with a private field needs neither, because no other crate can write a literal of it.
 
-The rule follows API-9 of the coding standard, whose third case covers the hidden module, which is exempt from semantic versioning (SLM-6 of `docs/design/slango-macros.md`). This table lists each public type that the rule concerns, as the code has it. Section 5.6 states the attribute of the types of ray tracing:
+The rule follows API-9 of the coding standard, whose third case covers the hidden module, which is exempt from semantic versioning (SLM-6 of `docs/design/slango-macros.md`). This table lists each public type that the rule concerns, as the code has it. Section 5.6 states the attribute of the types of ray tracing, and Section 5.9 that of the types of bindless resources:
 
 | Type | File | Kind | `#[non_exhaustive]` |
 | --- | --- | --- | --- |
@@ -1458,6 +1466,67 @@ for _ in 0..500 {
 }
 ```
 
+### 5.9. Types for Bindless Resources
+
+SLO-110. `slango` MUST provide `ResourceTable`, `BindlessLimits`, and the handles `BufferHandle<T>`, `RwBufferHandle<T>`, `TextureHandle`, `RwTextureHandle`, `SamplerHandle`, and `TlasHandle`, with the same signatures in the build of either backend, so that a program written for one backend compiles on the other (SLO-36).
+
+This illustration shows the interface:
+
+```rust
+impl Device {
+    pub fn supports_bindless(&self) -> bool;
+}
+
+impl DeviceOptions {
+    pub fn with_bindless_limits(self, limits: BindlessLimits) -> Self;
+}
+
+impl ResourceTable {
+    pub fn new(device: &Device) -> Result<Self>;
+    pub fn add_buffer<T: Element>(&mut self, buffer: &Buffer<T>) -> Result<BufferHandle<T>>;
+    pub fn add_read_write_buffer<T: Element>(
+        &mut self,
+        buffer: &Buffer<T>,
+    ) -> Result<RwBufferHandle<T>>;
+    pub fn add_texture(&mut self, texture: &Texture) -> Result<TextureHandle>;
+    pub fn add_read_write_texture(&mut self, texture: &Texture) -> Result<RwTextureHandle>;
+    pub fn add_sampler(&mut self, sampler: &Sampler) -> Result<SamplerHandle>;
+    pub fn add_tlas(&mut self, tlas: &Tlas) -> Result<TlasHandle>;
+}
+
+// `Draw` and `Trace` have the same two setters.
+impl<'a> Call<'a> {
+    pub fn resources(&mut self, table: &'a ResourceTable) -> &mut Self;
+    pub fn handle(
+        &mut self,
+        path: impl Into<Cow<'a, str>>,
+        handle: impl Into<ResourceHandle>,
+    ) -> &mut Self;
+}
+```
+
+`ResourceHandle` is a `Copy` value that holds a handle of any kind, and each handle type converts into it.
+
+`BindlessLimits` has the counts and the defaults of the type of the same name of `slang-rhi` (RHI-81 of `docs/design/slang-rhi.md`) and is `#[non_exhaustive]` (SLO-32). `ResourceTable` and the handles have only private fields. SLO-17 covers `ResourceTable`. The handles hold no GPU object, so they are `Copy`, `Send`, and `Sync`. They also implement `Debug`, `PartialEq`, `Eq`, and `Hash`, which the generated structs that hold them derive (Section 7.3 of `docs/design/slango-macros.md`).
+
+This illustration samples many textures in one dispatch. The kernel reads `textures` as a `StructuredBuffer<DescriptorHandle<Texture2D>>`:
+
+```rust
+let mut table = ResourceTable::new(&device)?;
+let handles = textures
+    .iter()
+    .map(|texture| table.add_texture(texture))
+    .collect::<slango::Result<Vec<_>>>()?;
+let handles = Buffer::from_slice(&device, &handles)?;
+kernel
+    .call()
+    .resources(&table)
+    .bind("textures", &handles)
+    .sampler("point", &sampler)
+    .bind("image", &image)
+    .dispatch([64, 64, 1])?;
+```
+
 ## 6. Backend Boundary
 
 SLO-4. Every public item of `slango` that names a wgpu type MUST be in the public module `slango::wgpu_30` (SLO-31), which holds the constructors from wgpu objects and the accessors that return them. Every other use of wgpu MUST stay private, because a later backend then changes no other part of the public API (ARCH-15).
@@ -1605,6 +1674,7 @@ The crate documentation states these differences, and this list is their one pla
 - Cooperative vectors work on the backend `rhi` on Vulkan only, on a device that offers them, and pointer parameters on that backend on every device type but D3D12. Elsewhere, the calls of Section 6.9 return `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that needs either. Where Slang refuses the code of the module first, as for a cooperative product on D3D12 and the CPU, the load fails with `ErrorKind::Compile` instead. A cooperative vector that meets no matrix runs as plain code on D3D12, CUDA, and the CPU (Section 6.9). On D3D12, a pointer parameter counts also when the entry point declares it and does not use it, and a pipeline with a vertex, fragment, or ray tracing entry point that declares one fails with `ErrorKind::UnsupportedParameter`.
 - The layers of `slang.neural` need pointer parameters, and their backward pass fails to compile on the CPU device with `ErrorKind::Compile` (KB-11 of `docs/design/slang-compiler.md`).
 - On the backend `rhi`, a correct call can crash the process in `dispatch` when a parameter has the type of a structure `S` that inherits (KB-17 of `docs/design/slang-compiler.md`). It does for a `ConstantBuffer<S>` and for an `S` that holds a pointer, because the dispatch looks up their fields by name. A plain `uniform S t;` without a pointer works on Vulkan, the CPU, and CUDA. The backend `wgpu` makes no such lookup, by a reading. `slango` does not guard against the defect, and a program avoids it with a field of the type of the base instead of inheriting.
+- Bindless resources exist on the backend `rhi` only, on a Vulkan or Direct3D 12 device that offers them (Section 6.10).
 
 An attribute that the vertex entry point declares and does not use needs no buffer on either backend, by the owner's decision 7 of Section 4.6, and a buffer that a draw gives for it is ignored on both (Section 7.7).
 
@@ -1755,6 +1825,24 @@ The message for a kernel that uses a pointer names `Call::address`. In a module 
 
 On D3D12, the rule for pointer parameters covers generated kernels too, because a generated kernel imports the module with its global pointers, those of the modules that it imports included. `Module::function` still finds the function, and each call of it fails with `ErrorKind::Unsupported` before `slango` generates a kernel and before the check for parameters that are not set (SLO-74). The lookup keeps the path of the first global pointer with the signature of the function, and the error of each call names it.
 
+### 6.10. Bindless Resources on Each Backend
+
+SLO-111. `Device::supports_bindless` MUST return what `DeviceInfo::bindless` of `slang-rhi` reports on the backend `rhi` (RHI-80 of `docs/design/slang-rhi.md`), and `false` on the backend `wgpu`. Where it returns `false`, `ResourceTable::new` MUST fail with `ErrorKind::Unsupported` before any call of the backend, with a message that names the feature and the adapter, so that a program learns the reason before it builds a table.
+
+These are the outcomes of the other calls:
+
+| Item | Backend `wgpu` | Backend `rhi` with the feature | Backend `rhi` without it |
+| --- | --- | --- | --- |
+| `ResourceTable` | An uninhabited type, as `Tlas` is | A `slang_rhi::ResourceTable` and clones of its entries | None exists |
+| `Device::new` with `with_bindless_limits` | `Unsupported` | Opens the device with the counts | Opens the device, and the counts have no effect apart from the refusals of RHI-81 of that design |
+| A kernel whose code uses the bindless heap | A rejected kernel, for which `Module::kernel` returns `Unsupported` | Runs | As on the backend `wgpu` |
+| A render pipeline with such an entry point | `RenderPipeline::new` fails with `UnsupportedParameter` | Draws | `RenderPipeline::new` fails with `Unsupported` |
+| A ray tracing pipeline with such an entry point | `RayTracingPipelineBuilder::build` fails with `Unsupported`, as for every pipeline | Runs | `RayTracingPipelineBuilder::build` fails with `Unsupported` |
+
+Where the backend or the device cannot run a kernel or a pipeline that uses the bindless heap, `slango` MUST refuse that kernel or pipeline alone and load the rest of its module, as it does for an acceleration structure (Section 6.6, SLO-51), so that one shader does not make the others unusable. It refuses it before `slang-rhi` creates a pipeline (RHI-87 of that design).
+
+A driver can allow fewer descriptors than `BindlessLimits` asks for, and `slango` cannot check this either (RHQ-46 of that design).
+
 ## 7. Loading a Module
 
 ### 7.1. Compile and Snapshot
@@ -1861,7 +1949,7 @@ SLO-7 therefore stays through M4. A caller-held compiler or a cache of global se
 SLO-8. `Device::load_module` MUST create the shader module, the bind group layouts, and the compute pipeline of every compute entry point before it returns. It MUST fail as a whole when any of them fails, because every error of a module then surfaces at one call. The exceptions are the kernels that the backend or the device cannot run. The load keeps each as a rejected kernel without creating it, `Module::kernel` returns its error, and the other kernels of the module load:
 
 - A kernel that uses an acceleration structure on a backend or device that runs no ray queries, with the kind `Unsupported` (Section 6.6).
-- The kernels that Section 6.9 names, with the kind `Unsupported`.
+- The kernels that Sections 6.9 and 6.10 name, with the kind `Unsupported`.
 - On the backend `wgpu`, a kernel that uses more storage buffers than `max_storage_buffers_per_shader_stage` of the device, with the kind `InvalidArgument` and a message that names the count and the limit. The limit depends on the adapter, so one large kernel does not make the module unusable on a smaller device. The backend `rhi` checks no such limit, because slang-rhi reports none.
 
 Each creation costs under 1 ms (Section 3.6).
@@ -2435,6 +2523,7 @@ The sealed trait is `Element`, and it holds exactly these types, whose strides t
 | --- | --- | --- |
 | `f32`, `i32`, `u32` | `float`, `int`, `uint` | 4 |
 | `[f32; 4]`, `[i32; 4]`, `[u32; 4]` | `float4`, `int4`, `uint4` | 16 |
+| From M21, each handle of Section 5.9 | The `DescriptorHandle` of Section 8.7 | 8 |
 
 A further type joins `Element` only with the test of SLO-10. A call or a draw compares `T` with the element of its parameter as Section 9.3 states.
 
@@ -2709,6 +2798,47 @@ These alternatives were rejected:
 - A matrix type that is generic over its component type would offer types that no listed combination trains with.
 - A conversion on the host in each step would copy every weight and gradient through host memory.
 
+### 8.7. Resource Tables and Handles
+
+SLO-112. A `ResourceTable` MUST hold a clone of each `Buffer`, `Texture`, `Sampler`, and `Tlas` that a program adds, for as long as the table lives, and MUST offer no way to remove one. A handle of a live table therefore always names a live resource. The program can drop its own clones of the resources, and also the table once the call that uses it has returned (RHI-84 of `docs/design/slang-rhi.md`).
+
+`add_texture` and `add_read_write_texture` take a whole texture, or one level of it from `Texture::level`. The backend passes one level, and every read-write texture, as a view (RHI-82 of that design). The descriptors of dropped views become free only when a call waits for the queue, as `Buffer::read` does (SLO-40, RHI-84 of that design).
+
+Each method that adds an entry MUST return `ErrorKind::InvalidArgument` and `ErrorKind::Unsupported` in the cases in which RHI-82 of that design gives these kinds, so `add_sampler` refuses a comparison sampler. It maps the failure of a full range of descriptors by the table of SLO-42, with the text of `slang-rhi`, which names the count to raise.
+
+SLO-113. Each handle MUST hold its native value and the identity of the table that issued it, and a `TextureHandle` and an `RwTextureHandle` MUST also hold the shape and the numeric kind of the texture. Each handle MUST implement `Element` with a stride of 8 bytes, which are the native value alone. No public function MUST build a handle from a number, because the check of SLO-114 rests on what the handle holds.
+
+Each handle stands for one Slang type:
+
+| Rust type | Slang type |
+| --- | --- |
+| `BufferHandle<T>` | `DescriptorHandle<StructuredBuffer<S>>`, with `S` the Slang type that `T` matches |
+| `RwBufferHandle<T>` | `DescriptorHandle<RWStructuredBuffer<S>>` |
+| `TextureHandle` | `DescriptorHandle` of a read-only texture, such as `DescriptorHandle<Texture2D>`, of any shape and numeric kind of Section 11.10 of `docs/design/slang-rhi.md` |
+| `RwTextureHandle` | `DescriptorHandle` of a read-write texture, such as `DescriptorHandle<RWTexture2D<float4>>`, of any such shape but a cube |
+| `SamplerHandle` | `DescriptorHandle<SamplerState>` |
+| `TlasHandle` | `DescriptorHandle<RaytracingAccelerationStructure>` |
+
+SLO-114. A `Buffer<T>` whose element holds a handle MUST keep a record of the handles last written into it, and its clones MUST share the record. For each byte offset in the element at which a handle lies, the record holds the set of the tables of the handles written there, each with the shape and the numeric kind of a texture handle. These rules set it:
+
+- `Buffer::from_slice` and `Buffer::write` set the record from the handles in the slice.
+- `Buffer::zeroed` sets the record to "not written".
+- A handle that `Buffer::read` returns has no table, because the bytes of the GPU do not name one. A write of such a handle sets the record to "not written".
+
+Before the GPU runs, a dispatch, a draw, and a dispatch of rays whose code uses the bindless heap MUST check the record of each buffer that is bound to a used parameter and of each buffer that is an entry of a table of the call. They MUST fail with `ErrorKind::InvalidArgument`, naming the parameter or the entry, when the record is "not written" or holds a table that the call does not have.
+
+For a buffer that is bound to a used parameter, they MUST also compare the record with the declared type at each offset, and fail the same way when a texture handle has another shape or numeric kind. A handle of a cube in a buffer of `DescriptorHandle<Texture2D>` is therefore refused.
+
+A shader can also reach a buffer only through a handle. A dispatch, a draw, and a dispatch of rays MUST therefore collect, from the parameters down and at any depth, every element type that the shader declares inside a `DescriptorHandle` of a structured buffer. A type that was already visited ends its branch of the walk, because types can form a cycle.
+
+For each buffer entry of a table of the call, they MUST compare the record in the same way with every collected type that the Rust element type of the entry matches by SLO-115. They fail with the same kind, naming the entry.
+
+This check is conservative, because the call cannot tell which entries the shader reaches. It also refuses an entry that the shader never reaches, and an entry that matches two collected types that differ in the shape or the numeric kind of a texture. A buffer reached through a handle that the shader builds from numbers is not covered, because shader source is trusted (Section 11.11.7 of `docs/design/slang-rhi.md`).
+
+`slang-rhi` cannot make any of these checks, because it sees only the bytes of the buffer (Section 11.11.7 of that design).
+
+A buffer from `Buffer::zeroed` that a shader fills with handles still counts as "not written", so a later call refuses it (SOQ-41).
+
 ## 9. The Call
 
 ### 9.1. Arguments by Name
@@ -2754,7 +2884,7 @@ Each `Device` carries an identity that its clones share, because `==` cannot tel
 The checks of SLO-14 follow these rules:
 
 - A parameter that the kernel does not use may be omitted. An argument given for one gets every check and is then ignored.
-- Every plain value of a used uniform buffer, and every plain value of the immediates, must be set. The immediates count as used (Section 7.1).
+- Every plain value of a used uniform buffer, and every plain value of the immediates, must be set. The immediates count as used (Section 7.1). A `DescriptorHandle` among them follows SLO-117 instead.
 - A bound buffer must not be empty.
 - An argument of one kind given for a parameter of another kind, among plain values, buffers, textures, and samplers, is rejected.
 
@@ -2768,7 +2898,7 @@ The check of the element type of a bound buffer (SLM-5 of `docs/design/slango-ma
 
 - When the element of the parameter is a scalar or a vector of `bool`, `int`, `uint`, or `float`, the Rust element type of the buffer must have the same scalar type and number of components, such as `f32` for `float` or `[u32; 4]` for `uint4`. Otherwise the error names the parameter, the Slang type, such as `float`, and the Rust type, such as `u32`.
 - When the element of the parameter is a scalar or a vector of another scalar type, no Rust element type matches it, and the error names it with the name that Slang gives it.
-- When the element of the parameter is a structure, a matrix, or an array, the stride alone is checked, so a `Buffer<[f32; 4]>` binds to a `StructuredBuffer<float2x2>` and to a buffer of a structure of 16 bytes.
+- When the element of the parameter is a structure, a matrix, or an array, the stride alone is checked, so a `Buffer<[f32; 4]>` binds to a `StructuredBuffer<float2x2>` and to a buffer of a structure of 16 bytes. An element that holds a handle is the exception (SLO-115).
 - A buffer of a generated struct (Section 8) binds only to a structure, by its stride and by the path, the offset, and the Slang type of each field at every depth (SLM-26 of `docs/design/slango-macros.md`), on both backends. It does not bind to an element that is not a structure. The error names the parameter, the structure, the Rust struct, and the first field that differs, and SLM-26 lists its texts. A nested structure is compared by its fields and not by its name.
 
 A scalar or vector element matches exactly, and a structure by its stride alone, by the owner's decision. The exact check also covers `bool` and every scalar type that no `Element` has, such as `half`, `double`, and the 8-bit and 16-bit integers, because SLM-5 covers every scalar and vector and the exact check is the sounder choice.
@@ -2785,7 +2915,7 @@ The dispatch runs the checks in this order and returns the first failure, all be
 
 A mistake of the caller in these checks gives `ErrorKind::InvalidArgument`, whose message names the kernel and the parameter. The message for an unknown path lists the parameters of the kernel. For the path of a structure or an array, it names a field or an element that a call can set. A reflected layout that cannot hold a value gives `ErrorKind::UnsupportedParameter`.
 
-SLO-44. A dispatch and a draw MUST fail with `ErrorKind::InvalidArgument`, naming both parameters, when one buffer is bound to a read-only and to a read-write parameter of the same call or draw, on both backends, in the shared checks. A draw MUST fail the same way when a buffer that it takes as a vertex buffer or as its index buffer is also bound to a read-write parameter of that draw. The check considers only the parameters that the kernel or the pipeline uses, so a buffer given for an unused parameter, which is then ignored (Section 9.3), takes no part in it. It finds the same buffer through an identity that each `Buffer<T>` keeps and its clones share, so a clone of a buffer counts as that buffer.
+SLO-44. A dispatch and a draw MUST fail with `ErrorKind::InvalidArgument`, naming both parameters, when one buffer is bound to a read-only and to a read-write parameter of the same call or draw, on both backends, in the shared checks. A draw MUST fail the same way when a buffer that it takes as a vertex buffer or as its index buffer is also bound to a read-write parameter of that draw. The check considers only the parameters that the kernel or the pipeline uses, so a buffer given for an unused parameter, which is then ignored (Section 9.3), takes no part in it. It finds the same buffer through an identity that each `Buffer<T>` keeps and its clones share, so a clone of a buffer counts as that buffer. SLO-118 extends the check to the entries of resource tables.
 
 The shared check, `check_shared_buffers` in `crates/slango/src/call.rs`, follows these rules:
 
@@ -3209,6 +3339,44 @@ kernel
 
 Here, `gradient` is the gradient tensor itself. The layer accumulates with its own atomic additions of `float`, so its kernel needs a device that has them.
 
+### 9.16. Resource Tables and Handles as Arguments
+
+SLO-115. The check of the element type of a bound buffer MUST compare handles exactly. When the element of the parameter holds a `DescriptorHandle` at any depth, the Rust element type MUST have a handle of the matching type of Section 8.7 at the same offset, and no other handle, or else the dispatch MUST fail with `ErrorKind::InvalidArgument` naming the parameter. A Rust element type with a handle MUST NOT bind to an element without one at that offset.
+
+The check of the stride alone (Section 9.3) would let a `Buffer<[u32; 4]>` bind to a structure of two handles, and its numbers would reach the shader as descriptors without the check of SLO-114. Every element without a handle keeps the rules of Section 9.3. The check needs reflection to show a `DescriptorHandle` inside an element (SOA-54).
+
+The Rust types `TextureHandle` and `RwTextureHandle` name no shape or numeric kind, so SLO-114 compares those from the record of the buffer.
+
+SLO-116. `Call`, `Draw`, and `Trace` MUST have the setter `resources(table)`, which attaches a table to the call (RHI-84 of `docs/design/slang-rhi.md`). A call can attach several tables, so a second `resources` adds a table and replaces none. The dispatch or the draw MUST fail with `ErrorKind::InvalidArgument` in these cases:
+
+- A table belongs to another device.
+- The kernel or the pipeline uses the bindless heap and the call has no table, so nothing would keep the resources alive that the shader reaches.
+- The kernel or the pipeline uses the bindless heap, a table holds a `Tlas`, and the call is a `Draw` (RHI-87 of that design).
+- A table holds a stale `Tlas` (SLO-50).
+
+A dispatch of a `Call` MUST fail with `ErrorKind::Unsupported` when the kernel uses the bindless heap, a table holds a `Tlas`, and the device has no ray queries, because the device lacks a feature and the caller made no mistake (RHI-87 of that design).
+
+SLO-117. `Call`, `Draw`, and `Trace` MUST have the setter `handle(path, handle)` for a `DescriptorHandle` among the plain values, which the backend `rhi` writes with `ShaderObject::set_descriptor_handle` (RHI-88 of that design). The dispatch or the draw MUST fail with `ErrorKind::InvalidArgument` in these cases:
+
+- The parameter is not a `DescriptorHandle` of the type of the handle, with the shape and the numeric kind of its texture.
+- The handle has no table, or its table is not one of the call.
+- `set` gave a value for the path of a `DescriptorHandle`, because a plain number names no table.
+- The kernel or the pipeline uses the bindless heap, and no setter gave a `DescriptorHandle` that it declares (Section 11.11.6 of that design).
+
+A kernel or a pipeline that does not use the bindless heap may leave every handle unset, on any device and backend, as SLO-14 allows for an unused parameter.
+
+An array of handles among the plain values cannot be set (Section 11.11.6 of that design). A dispatch of a kernel that declares one and uses the bindless heap therefore always fails, and the shader declares a structured buffer of handles instead.
+
+SLO-118. The check of SLO-44 MUST also count the buffers of the tables of a call: an entry of `add_buffer` as a buffer of a used read-only parameter, and an entry of `add_read_write_buffer` as one of a used read-write parameter. Every entry counts, because reflection does not tell which entries a shader reaches.
+
+A dispatch or a draw that binds a buffer as a parameter, a vertex buffer, or an index buffer MUST also fail with `ErrorKind::InvalidArgument` when that buffer is a read-write entry. It MUST fail the same way when a texture that is an entry, a used parameter, or a target conflicts with an entry on one level. `slang-rhi` refuses the same conflicts (RHI-86 of that design), and the shared check gives them the kind of a mistake of the caller.
+
+A dispatch MUST also fail with `ErrorKind::InvalidArgument` when `Call::address` gives a buffer that is an entry of a table of the call, with either access, because slang-rhi would track one of the two uses only (SLO-87).
+
+`FunctionCall` has no setter for a resource table or a handle, as it has none for an address (Section 9.15). A call of a function whose generated kernel uses the bindless heap MUST fail with `ErrorKind::InvalidArgument` and a message that says that a function call takes no resource table, so that the program moves the work to a kernel. A global `DescriptorHandle` that the function does not use blocks no call. Where a kernel that uses the heap would be a rejected kernel (Section 6.10), the call of such a function fails with `ErrorKind::Unsupported`.
+
+An index that the shader computes and a missing `nonuniform` are not checked (Section 11.11.7 of that design), and the documentation of `resources` states this.
+
 ## 10. Errors
 
 SLO-16. `slango` MUST have one public error type as ERR-1 defines, with these kinds of `ErrorKind`, because callers match on the kind (ERR-1):
@@ -3219,12 +3387,12 @@ SLO-16. `slango` MUST have one public error type as ERR-1 defines, with these ki
 | `NoAdapter` | The backend found no adapter that matches the options |
 | `DeviceRequest` | The adapter refused the device that the options request |
 | `UnsupportedShader` | The backend rejected a kernel at load, or a render pipeline at its creation, as the text after this table states. The source error carries the backend's text |
-| `UnsupportedParameter` | A kernel or a render pipeline has a parameter that the walk or SLO-23 rejects, or whose two stages' bindings conflict (Sections 7.1, 7.4, and 7.5), or, on the backend `rhi`, a vertex attribute without a semantic or a used parameter that slang-rhi cannot address (Sections 7.6 and 7.7), or, from M17, a render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses a parameter for a cooperative matrix or a pointer parameter, whose SPIR-V declares a cooperative vector type, or that declares a pointer parameter on D3D12 (Section 6.9), or, at a call or a draw, the reflected layout of a plain value cannot hold the value (Section 9.3) |
+| `UnsupportedParameter` | A kernel or a render pipeline has a parameter that the walk or SLO-23 rejects, or whose two stages' bindings conflict (Sections 7.1, 7.4, and 7.5), or, on the backend `rhi`, a vertex attribute without a semantic or a used parameter that slang-rhi cannot address (Sections 7.6 and 7.7), or, from M17, a render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses a parameter for a cooperative matrix or a pointer parameter, whose SPIR-V declares a cooperative vector type, or that declares a pointer parameter on D3D12 (Section 6.9), or, from M21, a render pipeline uses the bindless heap on the backend `wgpu` (Section 6.10), or, at a call or a draw, the reflected layout of a plain value cannot hold the value (Section 9.3) |
 | `NotFound` | The module has no kernel, function, or entry point of the name and stage that a call gave, or a ray tracing pipeline has no ray generation entry point of the name (Sections 7.3, 7.5, 7.8, 7.10, and 9.8). A program can match on it to try another name |
 | `Io` | A Slang file cannot be read as text. `source()` returns the `std::io::Error` (Section 7.1) |
 | `InvalidArgument` | A check of Section 9.3 or of SLO-26, including a value that does not match its parameter (Section 9.2), a wrong option of a render pipeline, a path that is not UTF-8, on the backend `wgpu` a kernel with more storage buffers than the device allows (Section 7.3), a buffer larger than the device's limit, whose size overflows, or whose elements have 0 bytes, or a texture whose size or pixels Section 8.1 rejects, or, on the backend `rhi`, a vertex entry point with more attributes or locations than the device's vertex streams or input elements (Section 7.7) |
 | `Backend` | wgpu reported a validation or out-of-memory error in an error scope at load or at the creation of a render pipeline, as the text after this table states, any error while a buffer, texture, or sampler is created or read, or any error that wgpu reports during a dispatch or a draw (SLO-15). On the backend `rhi`, `slang-rhi` failed as SLO-42 states |
-| `Unsupported` | The backend, slang-rhi, or the device does not support what a call asked, such as a kernel with immediates on a device of the backend `wgpu` that lacks the feature or allows fewer bytes (SLO-18), or a load on a Direct3D 12 device below shader model 6.0, for which `create_slang_session` of `slang-rhi` fails, and from M14 a call of ray tracing on the backend `wgpu` or on a device of the backend `rhi` without the feature that it needs (Section 6.6, SLO-42), and from M15 an update of a `Tlas` on CUDA that names another `Blas` at a position (SLO-50), rendering on the CUDA and CPU device types, and textures and samplers on the CPU device type (SLO-60), and from M16 the lookup of a function in a module that `slango-macros` embedded on the backend `wgpu` (Section 7.10) and a call of a function that uses an acceleration structure (Section 9.12), and from M17 a matrix for cooperative vectors where the backend or the device does not offer them, a kernel that the load rejects for cooperative vectors or a pointer parameter (Section 6.9), a function call on D3D12 on a module that declares or imports a global pointer (SLO-74), and the option `neural` on D3D12 (SLO-86) |
+| `Unsupported` | The backend, slang-rhi, or the device does not support what a call asked, such as a kernel with immediates on a device of the backend `wgpu` that lacks the feature or allows fewer bytes (SLO-18), or a load on a Direct3D 12 device below shader model 6.0, for which `create_slang_session` of `slang-rhi` fails, and from M14 a call of ray tracing on the backend `wgpu` or on a device of the backend `rhi` without the feature that it needs (Section 6.6, SLO-42), and from M15 an update of a `Tlas` on CUDA that names another `Blas` at a position (SLO-50), rendering on the CUDA and CPU device types, and textures and samplers on the CPU device type (SLO-60), and from M16 the lookup of a function in a module that `slango-macros` embedded on the backend `wgpu` (Section 7.10) and a call of a function that uses an acceleration structure (Section 9.12), and from M17 a matrix for cooperative vectors where the backend or the device does not offer them, a kernel that the load rejects for cooperative vectors or a pointer parameter (Section 6.9), a function call on D3D12 on a module that declares or imports a global pointer (SLO-74), and the option `neural` on D3D12 (SLO-86), and from M21 bindless resources where Section 6.10 gives this kind |
 
 An error for a failure of Slang holds the messages of Slang as `Diagnostics` of `slang-compiler`, which `Error::diagnostics` returns, empty for every other error. The `Display` text is "cannot {operation}: {detail}:" followed by the messages on their own lines, and the detail names the module. A program that prints the error therefore shows what is wrong in the shader without a walk through its sources.
 
@@ -3272,7 +3440,7 @@ Three failures on the backend `rhi` have no kind of `slang-rhi` to map, so the d
 
 The mappings from the kinds `Compile`, `Unsupported`, and `NoDevice` of `slang-rhi` have no test, because no well-formed input produces them, and `slang_rhi::Error` has no public constructor for a unit test.
 
-`ErrorKind` is `#[non_exhaustive]`, so a new kind is no breaking change for a caller who matches with a wildcard arm (SLO-32). One kind covers everything that a backend or a device lacks, because a caller reacts in the same way, with another device or another shader. With one backend for each build, no operation meets a backend whose feature is off, so the only checks of `slango` that return the kind are those of the immediates (SLO-18), of ray tracing, of the device types of SLO-60, of functions (Sections 7.10 and 9.12), and of M17 (Section 6.9, SLO-86). The kind is for these cases:
+`ErrorKind` is `#[non_exhaustive]`, so a new kind is no breaking change for a caller who matches with a wildcard arm (SLO-32). One kind covers everything that a backend or a device lacks, because a caller reacts in the same way, with another device or another shader. With one backend for each build, no operation meets a backend whose feature is off, so the only checks of `slango` that return the kind are those of the immediates (SLO-18), of ray tracing, of the device types of SLO-60, of functions (Sections 7.10 and 9.12), of M17 (Section 6.9, SLO-86), and of M21 (Section 6.10). The kind is for these cases:
 
 - An error of the kind `Unsupported` of `slang-rhi`, which the table maps to it on the backend `rhi`, such as a device or graphics API that does not support an operation. No test produces one.
 - M12 to M14 add pipeline kinds on the backend `rhi` only and report them with this kind on the backend `wgpu` (Section 15.13 of the architecture design). The typed bindings of M18 do not exist on the backend `wgpu`, so they report nothing there (SLM-30 of `docs/design/slango-macros.md`).
@@ -3285,11 +3453,13 @@ Functions, tensors, and gradients add no kind either. Sections 7.10, 8.5, and 9.
 
 M17 adds no kind. A check of the arguments of `Adam`, of a `CooperativeVectorMatrix`, or of the setters of Section 9.15 gives `InvalidArgument`, a feature that the backend or the device lacks gives `Unsupported`, a render pipeline, or a ray tracing pipeline on the backend `rhi`, that Section 6.9 refuses for cooperative vectors or a pointer parameter gives `UnsupportedParameter`, a cooperative product that Slang refuses gives `Compile` from the load of the module or from the call of the function, a kernel that Slang refuses, such as the backward pass of `slang.neural` on the CPU, gives `Compile`, and every other failure of `slang-rhi` gives `Backend`. The text of a failure of the kernel of Adam begins with "cannot create an optimizer" or "cannot step an optimizer".
 
+M21 adds no kind. Sections 6.10, 8.7, and 9.16 give each refusal its kind, and every other failure of `slang-rhi` maps by the table of SLO-42.
+
 The warnings of Slang from a load that succeeds are in `Module::diagnostics` (Section 7.1), and no other call returns warnings on success. They come from `slang-compiler` on both backends, so the backend `rhi` needs none from `slang-rhi` (RHQ-4 of `docs/design/slang-rhi.md`, which Section 6.5 of that design answers).
 
 ## 11. Threading
 
-SLO-17. `Device`, `Module`, `Kernel`, `Buffer<T>`, `RenderPipeline`, `Texture`, `Sampler`, `Call`, and `Draw`, from M14 `Blas`, `Tlas`, `RayTracingPipeline`, and `Trace`, from M16 `Function`, `FunctionCall`, and `Tensor<T>`, and from M17 `Adam` and `CooperativeVectorMatrix`, MUST be neither `Send` nor `Sync` in the build of either backend, and each MUST hold a private marker field of the type `PhantomData<*const ()>` that makes it so. `Error`, `ErrorKind`, every options type, and every enumeration MUST be `Send` and `Sync`. `slango` MUST implement neither trait by hand. Each auto trait that a type implements gets a compile-time assertion test, and each that it lacks gets a `compile_fail` doctest (CONC-1, CONC-9).
+SLO-17. `Device`, `Module`, `Kernel`, `Buffer<T>`, `RenderPipeline`, `Texture`, `Sampler`, `Call`, and `Draw`, from M14 `Blas`, `Tlas`, `RayTracingPipeline`, and `Trace`, from M16 `Function`, `FunctionCall`, and `Tensor<T>`, from M17 `Adam` and `CooperativeVectorMatrix`, and from M21 `ResourceTable`, MUST be neither `Send` nor `Sync` in the build of either backend, and each MUST hold a private marker field of the type `PhantomData<*const ()>` that makes it so. `Error`, `ErrorKind`, every options type, and every enumeration MUST be `Send` and `Sync`. `slango` MUST implement neither trait by hand. Each auto trait that a type implements gets a compile-time assertion test, and each that it lacks gets a `compile_fail` doctest (CONC-1, CONC-9).
 
 This is the owner's decision 1 of Section 4.6, with the types that it covers as the design reads it there. The objects of `slang-rhi` are neither `Send` nor `Sync` (Section 3.11), and FFI-9 of the coding standard forbids an `unsafe impl` without a threading rule of slang-rhi. A type whose auto traits followed its backend would be `Send` in a build with `wgpu` and not in a build with `rhi`, so a program that compiles on one backend could fail to compile on the other. The marker makes the traits one fact of the API in both builds.
 
@@ -3965,6 +4135,23 @@ A unit test checks that the option is refused on D3D12, and another that only a 
 
 Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__include` line, every form of line that it drops, and each failure, such as an `#ifdef UNIT_TEST` without its `#endif`. They run `embed` against a fake `Host` without the feature, with it, without the variable of `slang-src`, and with a file that cannot be read or written. Other unit tests cover the mapping of combinations of SLO-83, the options of Adam with a subnormal `epsilon`, the overlap of ranges, the corrections of the moments, the bound of a storage buffer for each buffer of a step, and the thread group size of the kernel of Adam against that of the grid. Those of `call` cover the binding of a gradient, its refusal for a read-only buffer of `uint` and for read-write buffers of `float` and of `uint2`, and SLO-44 for it.
 
+### 13.14. Tests of Bindless Resources
+
+SLO-119. Every `gpu` test of bindless resources of `slango` and of the examples MUST take its device through one helper of its test binary. The helper MUST skip the test under ARCH-62 of the architecture design when `Device::supports_bindless` is false, and MUST fail it instead when `SLANG_RUST_REQUIRE_BINDLESS` is `1`, so that a lost feature does not pass unseen. It MUST fail the test when it finds no adapter or the device does not open. The tests of the refusals of Section 6.10 MUST NOT skip.
+
+The line of a skip is "slango bindless test skipped: {test} needs bindless resources, which {adapter} lacks".
+
+The `gpu` tests sit in the module `gpu/bindless.rs` and cover these cases through the API of `slango`:
+
+- The cases that Section 11.11.8 of `docs/design/slang-rhi.md` lists, apart from its refusals and from the shader test of RHA-42, which belongs to `slang-rhi` only: the textures chosen for each pixel, the buffers of different lengths in a compute shader and in a closest-hit shader, the texture that is drawn and then read, the dropped resources, the four cases of views, with `Texture::level` for a view, and the exhausted limits.
+- A kernel and a function that ignore a global handle, which run without a table, and a function that uses one, which is refused.
+- A handle as an element of a buffer, as a field of a structure in a buffer, and as a parameter through `handle`.
+- A buffer with handles of a dropped table, of a table that the call lacks, from `Buffer::zeroed`, and from `Buffer::read`, each refused, also when the buffer is itself an entry of a table.
+- A `Buffer<[u32; 4]>` for a structure of two handles, a handle of another type, and a handle of a cube in a buffer of `DescriptorHandle<Texture2D>`, each refused. The last is also refused in a nested buffer, which the shader reaches only through a handle in another buffer.
+- Each refusal of SLO-116 to SLO-118.
+
+On the backend `wgpu`, a test checks that `ResourceTable::new` returns `Unsupported`, that a module with a kernel that uses a handle loads, that `Module::kernel` returns `Unsupported` for this kernel while another kernel of the module runs, and that a render pipeline that uses a handle fails with `UnsupportedParameter`. Unit tests cover the record of a buffer at each offset, its clones, its comparison with a declared type, the walk of SLO-114 over nested buffers and a cycle of types, and the check of SLO-115 on layouts built by hand.
+
 ## 14. Assumptions to Confirm
 
 Each row is a statement that this design relies on and that no test or source establishes. A section that relies on one cites its identifier. The change in the last column confirms or corrects it, states the result in Section 3 and in the section that relies on it, and removes the row.
@@ -3978,6 +4165,7 @@ An identifier is never reused.
 | SOA-14 | On a device of the backend `rhi` without `RayQuery`, the load of a kernel that uses a ray query reaches the check of Section 6.6 and fails with `ErrorKind::Unsupported`, unless Slang refuses its code first for a missing capability of the device session, which gives `ErrorKind::Compile`. Which of the two a device without the feature gives is not known, because both adapters of the development container and the adapters of CI offer it | Section 6.6 | A device without `RayQuery`, if one becomes available. The documentation of the load names both kinds until then |
 | SOA-16 | A box of a `Blas` with a coordinate that is not a number is valid use of Vulkan and of D3D12. A reviewer recalls that Vulkan treats a box whose `minX` is not a number as an inactive primitive, and no specification text was read for it. The check of SLO-48 therefore lets such a box pass and refuses only a `min` above its `max` | SLO-48 | A reading of the Vulkan specification and of the D3D12 ray tracing specification on inactive primitives, by the change that first needs it. A rule that such a box breaks valid use makes SLO-48 refuse it |
 | SOA-24 | naga accepts, through the GLSL route, the derivative kernels that a user writes beyond the cases of Section 3.14 | Section 6.8 | Not confirmable in general. A rejected kernel gives `UnsupportedShader` with the text of naga |
+| SOA-54 | Reflection shows a `DescriptorHandle<T>` as that type with its element, and not as the `uint2` of its layout, when it is the element of a structured buffer, a field of such an element at any depth, or an array of them. RHA-41 of `docs/design/slang-rhi.md` is the same assumption for parameters | SLO-114, SLO-115, SLO-117, and Section 7.11 of `docs/design/slango-macros.md` | A probe of reflection on SPIR-V and DXIL before the code of the check. If it shows a `uint2`, the design revises SLO-115 |
 
 SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-19, SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, SOA-26, SOA-27, SOA-28, SOA-29, SOA-30, SOA-31, SOA-32, and SOA-33 are retired. Section 3.15 confirms SOA-28, SOA-29, SOA-30, SOA-31, SOA-32, and SOA-33, the last on the CPU device, the only device type on Windows that ran the module. Section 3.14 confirms SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, and SOA-26. It corrects SOA-27, because the kind of a parent alone does not tell a member of an `extension` from a function of an included file, and Section 7.10 states the rule. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure, and a run on CUDA refuted SOA-19 (Section 3.13). Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
 
@@ -4015,6 +4203,7 @@ The design of M10 answers SOQ-9, as far as the backend `rhi` needs it, by these 
 | SOQ-16 | Which parameter types of a function come after those of Section 7.10? The candidates are structures, a tensor passed whole, textures and buffers, and the element types `f16` and `f64`, which need device features. M17 needs none of them, because a layer reads its weights from a global buffer (Section 13.12) | The owner of the project, by a decision | Not assigned |
 | SOQ-17 | Should `Module::function` accept a generic function with its arguments written out, such as `lerp<float3>`, and choose among several functions of one name in the module by the types of the arguments, as SlangPy does? A wrapper function serves both today | The owner of the project, by a decision | Not assigned |
 | SOQ-18 | Should a program be able to read and restore the moments and the step count of an `Adam`, so that a training run can stop and resume exactly (Section 9.14)? Without it, a program saves the parameters only and starts the moments anew | The owner of the project, by a decision | Not assigned |
+| SOQ-41 | Should a shader be able to write handles into a buffer that a later call reads? The record of the buffer cannot tell which handles the shader wrote, so SLO-114 refuses such a buffer | The owner of the project, by a decision | Not assigned |
 
 Of the questions of the architecture design that name this document, these sections answer or defer each:
 
@@ -4052,6 +4241,8 @@ The indexes of a generated kernel stay inside each tensor by SLO-70, SLO-72, and
 A pointer parameter widens those risks, because the shader can compute any address from the one that `Call::address` gives, and no feature of a device bounds the access. A cooperative product or accumulation reads and writes where the shader says, with the shape that it names. Both rest on the shader, which the threat model trusts, and the documentation of both setters states the duties of the shader (Sections 8.6 and 9.15).
 
 A dispatch takes the address of a pointer parameter only from a `Buffer`. The crate does not recognize a pointer that a shader reads from the contents of a buffer or computes from an integer. Such a shader trusts those contents, and a wrong address among them makes it read or write any memory, on the CPU that of the program. The section "Pointers in a shader" of the crate documentation states this, and tells a program to load such a shader only when it controls what the buffer holds.
+
+A handle comes only from a `ResourceTable`, and the checks of SLO-114, SLO-115, and SLO-117 keep a number and a handle of another table from reaching a shader as a descriptor. The index with which the shader chooses a handle rests on the shader, which the threat model trusts.
 
 The residual risk is a defect of naga, wgpu, slang-rhi, or a GPU driver that lets a kernel or a draw read or write outside its buffers and textures, and on the backend `rhi` a shader that indexes out of bounds. A crash that a defect of Slang causes is also residual, and Section 3.12 of `docs/design/slang-compiler.md` records each such defect.
 
@@ -4140,6 +4331,15 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A cooperative product gives wrong values although every call succeeds | Not reported. The shader names another layout, shape, offset, or component type than the matrix has (Section 8.6), or a value exceeds the range of `half` | Match the constants of the shader to the `CooperativeVectorMatrix`, or scale the values |
 | `import slang.neural` fails | `Compile`, because the device was opened without the option `neural` | Enable the feature `neural` and set `DeviceOptions::neural` (SLO-86) |
 | The backward pass of a layer of `slang.neural` on a CPU device | `Compile` (KB-11 of `docs/design/slang-compiler.md`) | Train on Vulkan or CUDA, or with layers written by hand |
+| A resource table on the backend `wgpu` or on a device without bindless resources | `Unsupported` from `ResourceTable::new` (SLO-111) | Ask `Device::supports_bindless` first, and bind each resource to a parameter where it returns `false` |
+| A kernel or a pipeline uses handles on the backend `wgpu` or on a device without bindless resources | `Unsupported` from `Module::kernel`, `RayTracingPipelineBuilder::build`, and `RenderPipeline::new`, except that `RenderPipeline::new` gives `UnsupportedParameter` on the backend `wgpu` (Section 6.10) | Use an adapter with bindless resources, or bind each resource to a parameter |
+| A declared handle is not set, and the code uses the bindless heap | `InvalidArgument` (SLO-117) | Set it with `handle`, and declare a structured buffer in place of an array of handles |
+| A table with a `Tlas` is given to a draw, or to a kernel on a device without ray queries, whose code uses handles | `InvalidArgument` for the draw, and `Unsupported` for the kernel (SLO-116) | Keep each `Tlas` in a table of its own |
+| A resource table is full | `Backend` from the method that adds the entry, with the count of the device (SLO-112) | Raise the count with `DeviceOptions::with_bindless_limits`, or read a buffer back after dropping texture levels, which frees their descriptors (Section 8.7) |
+| A kernel or a pipeline that uses handles is called without a table | `InvalidArgument` (SLO-116) | Pass the table through `resources` |
+| A buffer holds handles of a table that the call lacks or that was dropped, handles that `Buffer::read` returned or that no write set, or texture handles of another shape or numeric kind than declared | `InvalidArgument`, naming the parameter or the entry (SLO-114) | Attach every table whose handles the buffer holds, and write the handles that the table returned for textures of the declared type |
+| A buffer without handles, or with handles of another type, is bound where the shader declares handles | `InvalidArgument` (SLO-115) | Use the handle types of Section 8.7, or a struct that `slango-macros` generates |
+| A buffer, a texture level, or a target of a call is also an entry of its table with an access that conflicts, or the call gives the address of an entry | `InvalidArgument` (SLO-118) | Use the resource in one way in each call |
 | wgpu reports a validation or out-of-memory error (Section 10), or an error while a buffer, texture, or sampler is created or read | `Backend` | Report a validation error as a defect of `slango` |
 
 ### 17.4. Costs
@@ -4322,3 +4522,13 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-87 | 9.15 | `Call::address` writes the address of a buffer into a pointer parameter on Vulkan, CUDA, and the CPU, refuses a buffer smaller than one value of the pointee, keeps the buffer alive until the submission, and orders the pass with global barriers. |
 | SLO-88 | 13.12 | Example 9 fits a network to a function in a plain and a cooperative mode and fails when the loss stays above a bound. |
 | SLO-89 | 13.13 | Each `gpu` test of cooperative vectors takes its device through one helper that skips under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
+| SLO-110 | 5.9 | `ResourceTable`, `BindlessLimits`, and the six handle types exist on both backends with the same signatures. |
+| SLO-111 | 6.10 | `Device::supports_bindless` reports the feature. Without it, `ResourceTable::new` fails with `Unsupported`, and only the kernels and pipelines that use the bindless heap are refused. |
+| SLO-112 | 8.7 | A `ResourceTable` holds clones of its entries, removes none, and refuses what the table of `slang-rhi` refuses. |
+| SLO-113 | 8.7 | A handle holds its native value, its table, and the shape and numeric kind of a texture, is an `Element` of 8 bytes, and cannot be built from a number. |
+| SLO-114 | 8.7 | A buffer records the tables and the texture types of its handles at each offset, and a call that uses the bindless heap refuses a buffer whose record does not fit its tables or the declared type. |
+| SLO-115 | 9.16 | The check of the element type compares handles exactly, at any depth of a structure or an array. |
+| SLO-116 | 9.16 | `resources` attaches one or more tables to a call, and code that uses the bindless heap needs one, without a `Tlas` in a draw or in a kernel on a device without ray queries. |
+| SLO-117 | 9.16 | `handle` sets a `DescriptorHandle` parameter from a table of the call, `set` cannot, and every declared handle must be set when the code uses the bindless heap. |
+| SLO-118 | 9.16 | The check for one buffer or texture level in two uses also counts the entries of the tables of the call, and refuses an entry that is also given by address. |
+| SLO-119 | 13.14 | Each `gpu` test of bindless resources takes its device through one helper that skips without the feature under ARCH-62 unless `SLANG_RUST_REQUIRE_BINDLESS` is `1`. |
