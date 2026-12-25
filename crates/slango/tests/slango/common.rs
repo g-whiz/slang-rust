@@ -126,6 +126,36 @@ pub(crate) fn with_ray_tracing(
     None
 }
 
+/// Creates the device of the tests on the default adapter for the test of
+/// bindless resources `test`, or prints the line of a skip and returns `None`
+/// when the device offers none.
+///
+/// The test fails instead of skipping when `SLANG_RUST_REQUIRE_BINDLESS` is
+/// `1`, and it fails as every test of the tier does when it finds no adapter
+/// or the device does not open.
+#[cfg(feature = "rhi")]
+pub(crate) fn bindless_device(test: &str) -> Option<Device> {
+    with_bindless(test, device_on(AdapterSelection::Default))
+}
+
+/// Returns `device` for the test of bindless resources `test`, or prints the
+/// line of a skip and returns `None` when the device offers none, as
+/// [`bindless_device`] does.
+#[cfg(feature = "rhi")]
+pub(crate) fn with_bindless(test: &str, device: Device) -> Option<Device> {
+    if device.supports_bindless() {
+        return Some(device);
+    }
+    skip_unless_required(
+        "SLANG_RUST_REQUIRE_BINDLESS",
+        &format!(
+            "slango bindless test skipped: {test} needs bindless resources, which {} lacks",
+            device.adapter_name()
+        ),
+    );
+    None
+}
+
 /// The environment variable that makes a test of cooperative vectors fail
 /// instead of skipping on a device that lacks a part that it needs.
 #[cfg(feature = "rhi")]

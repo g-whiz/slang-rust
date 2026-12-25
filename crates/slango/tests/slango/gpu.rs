@@ -12,6 +12,7 @@ use crate::common::instance;
 mod adam;
 #[cfg(test)]
 mod address;
+mod bindless;
 mod buffer;
 mod call;
 #[cfg(test)]
