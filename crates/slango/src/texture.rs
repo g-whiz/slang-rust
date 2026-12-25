@@ -7,12 +7,13 @@ use crate::error::{Error, ErrorKind, Result};
 
 const CREATE: &str = "create a texture";
 const READ: &str = "read a texture";
+const CONVERT: &str = "convert a texture format";
 
 /// A two-dimensional image on the GPU of a [`Device`], which a shader samples
 /// as a `Texture2D` and a draw draws into.
 ///
 /// Create one from pixels with [`Texture::from_pixels`], or filled with zeros
-/// in a [`TextureFormat`] with [`Texture::new`], and copy its pixels back
+/// in a [`TextureFormat`] with [`Texture::zeroed`], and copy its pixels back
 /// with [`Texture::read`]. A texture has one level of detail and one sample
 /// per pixel, and keeps its size and format for its whole life. Its pixels
 /// are in rows from the top, so the texture coordinates (0, 0) of a shader
@@ -58,9 +59,17 @@ pub struct Texture {
 }
 
 impl Texture {
-    /// Creates a texture of the format [`TextureFormat::Rgba8Unorm`] on the
-    /// device from its pixels, given as `[red, green, blue, alpha]` in rows
-    /// from the top, and a size of `[width, height]` pixels.
+    /// Creates a texture of `[width, height]` pixels in a colour format on the
+    /// device from its pixels, in rows from the top.
+    ///
+    /// Each pixel is its four bytes in the order of the format, as
+    /// [`Texture::read`] returns them: `[red, green, blue, alpha]` for
+    /// [`ColourFormat::Rgba8Unorm`] and [`ColourFormat::Rgba8UnormSrgb`], and
+    /// `[blue, green, red, alpha]` for [`ColourFormat::Bgra8Unorm`] and
+    /// [`ColourFormat::Bgra8UnormSrgb`]. The pixels of an image file are
+    /// usually encoded in sRGB, so give them the format
+    /// [`ColourFormat::Rgba8UnormSrgb`], with which a shader samples linear
+    /// colours.
     ///
     /// # Examples
     ///
@@ -70,11 +79,11 @@ impl Texture {
     /// run:
     ///
     /// ```no_run
-    /// use slango::{Device, DeviceOptions, Texture, TextureFormat};
+    /// use slango::{ColourFormat, Device, DeviceOptions, Texture, TextureFormat};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let pixels = [[255, 0, 0, 255], [0, 0, 255, 255]];
-    /// let image = Texture::from_pixels(&device, [2, 1], &pixels)?;
+    /// let image = Texture::from_pixels(&device, [2, 1], ColourFormat::Rgba8Unorm, &pixels)?;
     /// assert_eq!(image.size(), [2, 1]);
     /// assert_eq!(image.format(), TextureFormat::Rgba8Unorm);
     /// assert_eq!(image.read()?, pixels);
@@ -90,18 +99,19 @@ impl Texture {
     /// `DeviceType::Cpu`, which has no textures, and of kind
     /// [`ErrorKind::Backend`] when the backend reports an error, such as a
     /// lack of memory, while it creates the texture.
-    pub fn from_pixels(device: &Device, size: [u32; 2], pixels: &[[u8; 4]]) -> Result<Self> {
+    pub fn from_pixels(
+        device: &Device,
+        size: [u32; 2],
+        format: ColourFormat,
+        pixels: &[[u8; 4]],
+    ) -> Result<Self> {
         check_size(size, device.backend().max_texture_dimension())?;
         check_pixel_count(size, pixels.len())?;
         device.backend().check_textures(CREATE)?;
         let bytes: Vec<u8> = pixels.iter().flatten().copied().collect();
-        let inner = backend::Texture::from_pixels(device.backend(), size, &bytes)?;
-        Ok(Self::from_backend(
-            device,
-            inner,
-            size,
-            TextureFormat::Rgba8Unorm,
-        ))
+        let format = format.into();
+        let inner = backend::Texture::from_pixels(device.backend(), size, format, &bytes)?;
+        Ok(Self::from_backend(device, inner, size, format))
     }
 
     /// Creates a texture of `[width, height]` pixels in a format on the
@@ -117,7 +127,7 @@ impl Texture {
     /// use slango::{Device, DeviceOptions, Texture, TextureFormat};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
-    /// let target = Texture::new(&device, [4, 4], TextureFormat::Bgra8Unorm)?;
+    /// let target = Texture::zeroed(&device, [4, 4], TextureFormat::Bgra8Unorm)?;
     /// assert_eq!(target.read()?, [[0; 4]; 16]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -130,7 +140,7 @@ impl Texture {
     /// type `DeviceType::Cpu`, which has no textures, and of kind
     /// [`ErrorKind::Backend`] when the backend reports an error, such as a
     /// lack of memory, while it creates the texture.
-    pub fn new(device: &Device, size: [u32; 2], format: TextureFormat) -> Result<Self> {
+    pub fn zeroed(device: &Device, size: [u32; 2], format: TextureFormat) -> Result<Self> {
         check_size(size, device.backend().max_texture_dimension())?;
         device.backend().check_textures(CREATE)?;
         let inner = backend::Texture::zeroed(device.backend(), size, format)?;
@@ -191,7 +201,7 @@ impl Texture {
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// texture has the depth format [`TextureFormat::Depth32Float`], or was
-    /// made from a wgpu texture view by `wgpu::texture_from_view` and its
+    /// made from a wgpu texture view by `wgpu_30::texture_from_view` and its
     /// wgpu texture lacks the usage `COPY_SRC`, and of kind
     /// [`ErrorKind::Backend`] when wgpu, or slang-rhi with the feature `rhi`,
     /// reports an error while it copies the texture or reads the copy.
@@ -200,11 +210,21 @@ impl Texture {
         self.inner.read_pixels(self.device.backend(), self.size)
     }
 
+    /// Returns the device of the texture.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
     /// Returns whether the texture was created on `device` or a clone of it,
     /// and not on another [`Device`], even one built from the same wgpu
     /// device.
     pub(crate) fn is_on(&self, device: &Device) -> bool {
-        self.device.is_same(device)
+        self.device == *device
     }
 
     /// Returns whether a shader can sample the texture.
@@ -243,7 +263,7 @@ impl fmt::Debug for Texture {
 ///
 /// # Examples
 ///
-/// See the example of [`Texture::new`].
+/// See the example of [`Texture::zeroed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextureFormat {
@@ -269,6 +289,131 @@ impl TextureFormat {
             Self::Rgba8Unorm | Self::Rgba8UnormSrgb | Self::Bgra8Unorm | Self::Bgra8UnormSrgb => {
                 false
             }
+        }
+    }
+}
+
+/// A [`TextureFormat`] that holds colours, which a render pipeline draws
+/// into.
+///
+/// Every value converts into the [`TextureFormat`] of the same name with
+/// [`From`], and a colour format converts back with [`TryFrom`], such as that
+/// of a texture that a program draws into. The enumeration is non-exhaustive,
+/// so a later version can add formats, and a `match` on it needs a wildcard
+/// arm.
+///
+/// # Examples
+///
+/// This example chooses the options of a render pipeline for the format of a
+/// texture:
+///
+/// ```
+/// use slango::{ColourFormat, RenderPipelineOptions, Texture, TextureFormat};
+///
+/// fn options_for(target: &Texture) -> slango::Result<RenderPipelineOptions> {
+///     let format = ColourFormat::try_from(target.format())?;
+///     Ok(RenderPipelineOptions::default().with_colour_format(format))
+/// }
+/// # let _ = options_for;
+///
+/// assert_eq!(TextureFormat::from(ColourFormat::Bgra8Unorm), TextureFormat::Bgra8Unorm);
+/// assert!(ColourFormat::try_from(TextureFormat::Depth32Float).is_err());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ColourFormat {
+    /// The format [`TextureFormat::Rgba8Unorm`].
+    Rgba8Unorm,
+    /// The format [`TextureFormat::Rgba8UnormSrgb`].
+    Rgba8UnormSrgb,
+    /// The format [`TextureFormat::Bgra8Unorm`].
+    Bgra8Unorm,
+    /// The format [`TextureFormat::Bgra8UnormSrgb`].
+    Bgra8UnormSrgb,
+}
+
+impl From<ColourFormat> for TextureFormat {
+    fn from(format: ColourFormat) -> Self {
+        match format {
+            ColourFormat::Rgba8Unorm => Self::Rgba8Unorm,
+            ColourFormat::Rgba8UnormSrgb => Self::Rgba8UnormSrgb,
+            ColourFormat::Bgra8Unorm => Self::Bgra8Unorm,
+            ColourFormat::Bgra8UnormSrgb => Self::Bgra8UnormSrgb,
+        }
+    }
+}
+
+impl TryFrom<TextureFormat> for ColourFormat {
+    type Error = Error;
+
+    /// Returns the colour format of the same name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] for a depth
+    /// format.
+    fn try_from(format: TextureFormat) -> Result<Self> {
+        match format {
+            TextureFormat::Rgba8Unorm => Ok(Self::Rgba8Unorm),
+            TextureFormat::Rgba8UnormSrgb => Ok(Self::Rgba8UnormSrgb),
+            TextureFormat::Bgra8Unorm => Ok(Self::Bgra8Unorm),
+            TextureFormat::Bgra8UnormSrgb => Ok(Self::Bgra8UnormSrgb),
+            TextureFormat::Depth32Float => Err(Error::new(ErrorKind::InvalidArgument, CONVERT)
+                .with_detail(format!("{format:?} is a depth format and no colour format"))),
+        }
+    }
+}
+
+/// A [`TextureFormat`] that holds depths, which the depth target of a render
+/// pipeline has.
+///
+/// Every value converts into the [`TextureFormat`] of the same name with
+/// [`From`], and a depth format converts back with [`TryFrom`]. The
+/// enumeration is non-exhaustive, so a later version can add formats, and a
+/// `match` on it needs a wildcard arm.
+///
+/// # Examples
+///
+/// ```
+/// use slango::{DepthFormat, TextureFormat};
+///
+/// assert_eq!(TextureFormat::from(DepthFormat::Depth32Float), TextureFormat::Depth32Float);
+/// assert_eq!(DepthFormat::try_from(TextureFormat::Depth32Float)?, DepthFormat::Depth32Float);
+/// assert!(DepthFormat::try_from(TextureFormat::Rgba8Unorm).is_err());
+/// # Ok::<(), slango::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DepthFormat {
+    /// The format [`TextureFormat::Depth32Float`].
+    Depth32Float,
+}
+
+impl From<DepthFormat> for TextureFormat {
+    fn from(format: DepthFormat) -> Self {
+        match format {
+            DepthFormat::Depth32Float => Self::Depth32Float,
+        }
+    }
+}
+
+impl TryFrom<TextureFormat> for DepthFormat {
+    type Error = Error;
+
+    /// Returns the depth format of the same name.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] for a
+    /// colour format.
+    fn try_from(format: TextureFormat) -> Result<Self> {
+        match format {
+            TextureFormat::Depth32Float => Ok(Self::Depth32Float),
+            TextureFormat::Rgba8Unorm
+            | TextureFormat::Rgba8UnormSrgb
+            | TextureFormat::Bgra8Unorm
+            | TextureFormat::Bgra8UnormSrgb => Err(Error::new(ErrorKind::InvalidArgument, CONVERT)
+                .with_detail(format!("{format:?} is a colour format and no depth format"))),
         }
     }
 }

@@ -58,9 +58,10 @@
 //! [`ErrorKind::Libclang`]. It finds libclang in the directory that the
 //! environment variable `LIBCLANG_PATH` names, or otherwise in the locations
 //! that `clang-sys` searches on each platform. Only one libclang instance can
-//! exist in a process, so a process calls [`generate`] from one thread at a
-//! time. A later call, from the same thread or from another one, works once
-//! the earlier call has returned.
+//! exist in a process, so a process calls the generator from one thread at a
+//! time, and a call during another one is an error of kind
+//! [`ErrorKind::LibclangInUse`]. A later call, from the same thread or from
+//! another one, works once the earlier call has returned.
 //!
 //! The first call that loads libclang keeps it loaded until the process
 //! exits. On Windows, a process that unloaded `libclang.dll` after using it
@@ -72,6 +73,40 @@
 //! targets. It refuses what it cannot generate correctly for the target of
 //! the parse, and the generated layout assertions compare every struct with
 //! the layout that libclang reports for that target.
+//!
+//! # Stability
+//!
+//! This crate follows [Semantic Versioning](https://semver.org/) for its
+//! documented public API, safe and unsafe functions alike, and for the names
+//! and meanings of its Cargo features. An incompatible change of these comes
+//! only with a new major version. Cargo features whose name starts with
+//! `unstable-` are the exception and can change in a minor release. A minor
+//! release can also raise the minimum supported Rust version, and a patch
+//! release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
+//! The promise of Semantic Versioning covers the functions and types of this
+//! crate, but not the text that they generate. The generated bindings, the
+//! list of C functions, the ABI probe, and the C++ wrapper functions depend on
+//! the headers that the generator reads, and their form can change in a minor
+//! release.
+//!
+//! # Changes from 0.2.0-alpha.1
+//!
+//! - [`generate_slang_rhi`] takes its three directories in the struct
+//!   [`SlangRhiHeaders`], whose fields name them.
+//! - [`generate_slang_rhi`] returns a [`GeneratedSlangRhi`], whose field
+//!   `abi_probe` is a `String` and which also holds the C++ wrapper functions
+//!   in the field `wrappers`. [`Generated`] no longer has the field
+//!   `abi_probe`, which [`generate`] always left empty.
+//! - A call while this process already holds a libclang instance fails with
+//!   [`ErrorKind::LibclangInUse`], where it failed with
+//!   [`ErrorKind::Libclang`].
+//! - `ErrorKind::NameCollision` is [`ErrorKind::NameConflict`].
+//! - `slang-bindgen --help` prints the usage on standard output and succeeds.
 
 mod check;
 mod emit;
@@ -94,10 +129,10 @@ pub struct ReadmeDoctests;
 
 const CLANG_EXISTS: &str = "an instance of `Clang` already exists";
 
-/// The texts that one call of [`generate`] or [`generate_slang_rhi`] returns.
+/// The texts that one call of [`generate`] returns.
 ///
 /// The texts come from the same parse of the headers, so the list of C
-/// functions and the ABI probe always match the bindings.
+/// functions always matches the bindings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Generated {
@@ -106,16 +141,31 @@ pub struct Generated {
     pub bindings: String,
     /// The constant `C_FUNCTIONS`, which pairs the name of every C function
     /// of the bindings with its address, in declaration order, for a module
-    /// that includes it next to the crate of the bindings, which is
-    /// `slang_compiler_sys` for [`generate`] and `slang_rhi_sys` for
-    /// [`generate_slang_rhi`].
+    /// that includes it next to the crate `slang_compiler_sys`.
+    pub symbols: String,
+}
+
+/// The texts that one call of [`generate_slang_rhi`] returns.
+///
+/// The texts come from the same parse of the headers, so the list of C
+/// functions, the ABI probe, and the wrapper functions always match the
+/// bindings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GeneratedSlangRhi {
+    /// The raw bindings, which start with a `compile_error!` for every
+    /// target whose pointers are not 64 bits wide.
+    pub bindings: String,
+    /// The constant `C_FUNCTIONS`, which pairs the name of every C function
+    /// of the bindings with its address, in declaration order, the
+    /// declaration of the C function `slang_rhi_sys_abi_probe_slots` of the
+    /// ABI probe, and the constant `VTABLE_SLOTS`, for a module that includes
+    /// them next to the crate `slang_rhi_sys`.
     pub symbols: String,
     /// The C++ translation unit that checks the layout of the bindings
-    /// against the compiler that builds slang-rhi, which only
-    /// [`generate_slang_rhi`] returns. [`generate`] returns `None`.
-    pub abi_probe: Option<String>,
-    /// The C++ translation unit of the wrapper functions, which only
-    /// [`generate_slang_rhi`] returns. [`generate`] returns `None`.
+    /// against the compiler that builds slang-rhi.
+    pub abi_probe: String,
+    /// The C++ translation unit of the wrapper functions.
     ///
     /// A wrapper function is an `extern "C"` function that calls one virtual
     /// method that takes or returns an aggregate by value, with each such
@@ -127,7 +177,28 @@ pub struct Generated {
     /// wrapper and give the interface of its method a thunk of the same name
     /// as the method that calls it, while the vtable keeps the slot of the
     /// method as an untyped field.
-    pub wrappers: Option<String>,
+    pub wrappers: String,
+}
+
+/// The three directories of the headers that [`generate_slang_rhi`] reads.
+///
+/// The names of the fields keep the directories apart, because a swap of two
+/// of them gives an error that does not say so.
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a caller builds the struct with a literal, whose field names keep the three directories apart"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SlangRhiHeaders<'a> {
+    /// The `include` directory of slang-rhi, which holds `slang-rhi.h`.
+    pub rhi: &'a Path,
+    /// The directory that holds the `slang-rhi-config.h` that the configure
+    /// step of slang-rhi wrote, so that the parse sees the configuration that
+    /// the library was built with.
+    pub config: &'a Path,
+    /// The directory that holds the headers of the Slang that the same build
+    /// links, which is the directory that [`generate`] takes.
+    pub slang: &'a Path,
 }
 
 /// Generates the raw bindings and the list of their C functions from the
@@ -159,11 +230,11 @@ pub struct Generated {
 ///
 /// - [`ErrorKind::Io`] when the header directory, `slang.h` in it, or the
 ///   directory of the shim headers cannot be read.
-/// - [`ErrorKind::Libclang`] when libclang cannot be loaded, or when this
-///   process already holds a libclang instance, such as during a call of the
-///   generator on another thread. Only one instance may exist at a time, so
-///   call the generator from one thread at a time: a later call works once
-///   the earlier one has returned.
+/// - [`ErrorKind::Libclang`] when libclang cannot be loaded.
+/// - [`ErrorKind::LibclangInUse`] when this process already holds a libclang
+///   instance, such as during a call of the generator on another thread. Only
+///   one instance may exist at a time, so call the generator from one thread
+///   at a time: a later call works once the earlier one has returned.
 /// - [`ErrorKind::Target`] when libclang refuses to parse for `target`,
 ///   which it does for a target triple that it does not know.
 /// - [`ErrorKind::Diagnostic`] when the parse reports an error.
@@ -177,23 +248,20 @@ pub struct Generated {
 ///   is overloaded, not pure virtual, or uses another calling convention.
 /// - [`ErrorKind::Evaluation`] when a macro or a default member initializer
 ///   cannot be evaluated or does not fit its type.
-/// - [`ErrorKind::NameCollision`] when two generated items would have the
+/// - [`ErrorKind::NameConflict`] when two generated items would have the
 ///   same Rust name.
 pub fn generate(header_dir: impl AsRef<Path>, target: &str) -> Result<Generated> {
     generate_with(&rules::SLANG, header_dir.as_ref(), target)
 }
 
 /// Generates the raw bindings of slang-rhi, the list of their C functions,
-/// and the ABI probe from the slang-rhi headers for the target `target`.
+/// the ABI probe, and the wrapper functions from the slang-rhi headers for
+/// the target `target`.
 ///
 /// Use this in a build script that builds slang-rhi, to get the bindings of
-/// the slang-rhi that the build links. `rhi_header_dir` is the `include`
-/// directory of slang-rhi, which holds `slang-rhi.h`. `config_dir` is the
-/// directory that holds the `slang-rhi-config.h` that the configure step of
-/// slang-rhi wrote, so that the parse sees the configuration that the library
-/// was built with. `slang_header_dir` holds the headers of the Slang that the
-/// same build links, the directory that [`generate`] takes. `target` is a
-/// target triple that libclang knows.
+/// the slang-rhi that the build links. `headers` names the three directories
+/// that the generator reads, and `target` is a target triple that libclang
+/// knows.
 ///
 /// The bindings refer to every declaration of the Slang headers by its path
 /// in the crate `slang_compiler_sys`, whose bindings [`generate`] writes for
@@ -202,7 +270,7 @@ pub fn generate(header_dir: impl AsRef<Path>, target: &str) -> Result<Generated>
 /// The C functions are listed for a module that includes the list next to
 /// the crate `slang_rhi_sys`.
 ///
-/// [`Generated::abi_probe`] holds a C++ translation unit for the compiler
+/// [`GeneratedSlangRhi::abi_probe`] holds a C++ translation unit for the compiler
 /// that builds slang-rhi. It asserts the size, the alignment, and the offset
 /// of each field of every generated struct. It also defines the C function
 /// `slang_rhi_sys_abi_probe_slots`, which writes the byte offset of the vtable
@@ -212,17 +280,17 @@ pub fn generate(header_dir: impl AsRef<Path>, target: &str) -> Result<Generated>
 /// generates for a pointer to the virtual method, and it writes `SIZE_MAX`
 /// for a thunk whose code it does not recognize, as it does on every other
 /// architecture of that compiler.
-/// [`Generated::symbols`] then also holds the declaration of that function and
+/// [`GeneratedSlangRhi::symbols`] also holds the declaration of that function and
 /// the constant `VTABLE_SLOTS`, which pairs each method with the offset of
 /// its field in the generated vtable struct, in the same order.
 ///
-/// [`Generated::wrappers`] holds a second C++ translation unit for the same
+/// [`GeneratedSlangRhi::wrappers`] holds a second C++ translation unit for the same
 /// compiler, with one wrapper function for each method that the rule set
 /// wraps among those that take or return an aggregate by value. The bindings
 /// declare each wrapper, give the method a thunk that calls it, and keep the
 /// vtable slot of the method as an untyped field, so the ABI probe is the same
-/// with and without the wrappers. [`Generated::symbols`] lists the wrappers
-/// among the C functions.
+/// with and without the wrappers. [`GeneratedSlangRhi::symbols`] lists the
+/// wrappers among the C functions.
 ///
 /// # Examples
 ///
@@ -230,13 +298,18 @@ pub fn generate(header_dir: impl AsRef<Path>, target: &str) -> Result<Generated>
 /// needs libclang and the headers at run time, so it is compiled but not run:
 ///
 /// ```no_run
-/// let generated = slang_bindgen::generate_slang_rhi(
-///     "/tmp/slang/external/slang-rhi/include",
-///     "/tmp/slang-rhi-build/include",
-///     "/tmp/slang/include",
-///     "x86_64-unknown-linux-gnu",
-/// )?;
-/// assert!(generated.abi_probe.is_some());
+/// use std::path::Path;
+///
+/// use slang_bindgen::SlangRhiHeaders;
+///
+/// let headers = SlangRhiHeaders {
+///     rhi: Path::new("/tmp/slang/external/slang-rhi/include"),
+///     config: Path::new("/tmp/slang-rhi-build/include"),
+///     slang: Path::new("/tmp/slang/include"),
+/// };
+/// let generated = slang_bindgen::generate_slang_rhi(&headers, "x86_64-unknown-linux-gnu")?;
+/// std::fs::write("/tmp/bindings.rs", generated.bindings)?;
+/// std::fs::write("/tmp/abi-probe.cpp", generated.abi_probe)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -247,7 +320,7 @@ pub fn generate(header_dir: impl AsRef<Path>, target: &str) -> Result<Generated>
 /// parses as [`generate`] does. These are added:
 ///
 /// - [`ErrorKind::Io`] when one of the three directories, or `slang-rhi.h`
-///   in the first, cannot be read.
+///   in [`SlangRhiHeaders::rhi`], cannot be read.
 /// - [`ErrorKind::Unsupported`] when a declaration of slang-rhi refers to a
 ///   Slang type that the bindings of [`generate`] do not declare in the form
 ///   that the reference needs, and when the bindings cannot follow the
@@ -264,58 +337,41 @@ pub fn generate(header_dir: impl AsRef<Path>, target: &str) -> Result<Generated>
 /// - [`ErrorKind::StaleRule`] when the rule set wraps a method that it does
 ///   not keep as an untyped vtable slot.
 pub fn generate_slang_rhi(
-    rhi_header_dir: impl AsRef<Path>,
-    config_dir: impl AsRef<Path>,
-    slang_header_dir: impl AsRef<Path>,
+    headers: &SlangRhiHeaders<'_>,
     target: &str,
-) -> Result<Generated> {
-    generate_with_external(
-        &rules::SLANG,
-        &rules::SLANG_RHI,
-        [
-            rhi_header_dir.as_ref(),
-            config_dir.as_ref(),
-            slang_header_dir.as_ref(),
-        ],
-        target,
-    )
+) -> Result<GeneratedSlangRhi> {
+    generate_with_external(&rules::SLANG, &rules::SLANG_RHI, headers, target)
 }
 
 fn generate_with_external(
     external_rules: &rules::RuleSet,
     rules: &rules::RuleSet,
-    [header_dir, config_dir, external_dir]: [&Path; 3],
+    headers: &SlangRhiHeaders<'_>,
     target: &str,
-) -> Result<Generated> {
-    readable_dir(config_dir, "the directory of the configured header")?;
-    main_header(external_dir, external_rules)?;
-    let clang = start(header_dir, rules)?;
+) -> Result<GeneratedSlangRhi> {
+    let SlangRhiHeaders { rhi, config, slang } = *headers;
+    readable_dir(config, "the directory of the configured header")?;
+    main_header(slang, external_rules)?;
+    let clang = start(rhi, rules)?;
     let index = Index::new(&clang, false, false);
-    let external = run(&index, external_rules, &[external_dir], target, None)?;
-    let emitted = run(
+    let (_, external) = run(&index, external_rules, &[slang], target, None)?;
+    let (selection, emitted) = run(
         &index,
         rules,
-        &[header_dir, config_dir, external_dir],
+        &[rhi, config, slang],
         target,
         Some(&external.types),
     )?;
-    Ok(Generated {
-        bindings: emitted.bindings,
-        symbols: emitted.symbols,
-        abi_probe: emitted.abi_probe,
-        wrappers: emitted.wrappers,
-    })
+    emit::with_native_units(emitted, &selection, rules)
 }
 
 fn generate_with(rules: &rules::RuleSet, header_dir: &Path, target: &str) -> Result<Generated> {
     let clang = start(header_dir, rules)?;
     let index = Index::new(&clang, false, false);
-    let emitted = run(&index, rules, &[header_dir], target, None)?;
+    let (_, emitted) = run(&index, rules, &[header_dir], target, None)?;
     Ok(Generated {
         bindings: emitted.bindings,
         symbols: emitted.symbols,
-        abi_probe: emitted.abi_probe,
-        wrappers: emitted.wrappers,
     })
 }
 
@@ -346,7 +402,7 @@ fn run(
     dirs: &[&Path],
     target: &str,
     external: Option<&emit::TypeNames>,
-) -> Result<emit::Emitted> {
+) -> Result<(check::Selection, emit::Emitted)> {
     let source = parse::Source {
         dirs,
         initializers_in_place: rules.initializers_in_place,
@@ -360,7 +416,8 @@ fn run(
         parse::evaluate(index, target, &source, evaluations)
     })?;
     check::validate(&selection, rules, target, external)?;
-    emit::emit(&selection, rules, target)
+    let emitted = emit::emit(&selection, rules, target)?;
+    Ok((selection, emitted))
 }
 
 fn readable_dir(dir: &Path, what: &str) -> Result<()> {
@@ -391,7 +448,7 @@ fn keep_libclang_loaded() -> Result<()> {
 fn libclang_error(reason: &str) -> Error {
     if reason == CLANG_EXISTS {
         return Error::new(
-            ErrorKind::Libclang,
+            ErrorKind::LibclangInUse,
             "cannot use libclang, because this process already holds a libclang instance",
         );
     }

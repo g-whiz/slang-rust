@@ -5,30 +5,34 @@ expression: "bindings(\"acceleration.slang\")"
 const _: &str = ::core::include_str!("<shaders>/acceleration.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 3,
+        ::slango::__private::ENCODING_VERSION == 4,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
-    /// The module of the bindings for slango with the feature `wgpu`:
-    /// its layout snapshot with its SPIR-V, encoded when the crate
-    /// was built.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        encoded: b"<encoded snapshot>",
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+        /// the crate was built.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            encoded: b"<encoded snapshot>",
+        };
+    }
 }
 ::slango::__private::rhi_only! {
-    /// The module of the bindings for slango with the feature `rhi`:
-    /// the Slang source of the module and of each module that it
-    /// imports, each after the modules that it imports, which a load
-    /// compiles for the device.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        sources: &[
-            ::slango::__private::EmbeddedSource {
-                name: "acceleration",
-                path: "<shaders>/acceleration.slang",
-                text: ::core::include_str!("<shaders>/acceleration.slang"),
-            },
-        ],
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `rhi`: the Slang source of the module and of each module
+        /// that it imports, each after the modules that it imports,
+        /// which a load compiles for the device.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            sources: &[
+                ::slango::__private::EmbeddedSource {
+                    name: "acceleration",
+                    path: "<shaders>/acceleration.slang",
+                    text: ::core::include_str!("<shaders>/acceleration.slang"),
+                },
+            ],
+        };
+    }
 }
 ::slango::__private::rhi_only! {
     /// The arguments of the kernel `traceQueries`, one field for each parameter.
@@ -104,19 +108,21 @@ const _: &str = ::core::include_str!("<shaders>/acceleration.slang");
         }
     }
     impl Shader {
-        /// The kernel `traceQueries`, looked up when this method is called, because
-        /// a device can reject a kernel with a parameter of an acceleration
-        /// structure or a byte-address buffer while it runs the rest of the
-        /// module.
+        /// Returns the kernel `traceQueries`.
+        ///
+        /// The load of the module created the kernel, so the call only
+        /// looks it up and returns a handle to it, which a program can
+        /// keep.
         ///
         /// # Errors
         ///
-        /// Returns an error of the kind
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Module::kernel`] gives, such as one of the kind
         /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
         /// device cannot run the kernel.
         pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {
             ::core::result::Result::Ok(TraceQueries {
-                kernel: self.module.kernel("traceQueries")?.clone(),
+                kernel: ::core::clone::Clone::clone(self.module.kernel("traceQueries")?),
             })
         }
     }
@@ -187,19 +193,21 @@ impl ClearDistances {
     }
 }
 impl Shader {
-    /// The kernel `clearDistances`, looked up when this method is called, because
-    /// a device can reject a kernel with a parameter of an acceleration
-    /// structure or a byte-address buffer while it runs the rest of the
-    /// module.
+    /// Returns the kernel `clearDistances`.
+    ///
+    /// The load of the module created the kernel, so the call only
+    /// looks it up and returns a handle to it, which a program can
+    /// keep.
     ///
     /// # Errors
     ///
-    /// Returns an error of the kind
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Module::kernel`] gives, such as one of the kind
     /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
     /// device cannot run the kernel.
     pub fn clear_distances(&self) -> ::slango::Result<ClearDistances> {
         ::core::result::Result::Ok(ClearDistances {
-            kernel: self.module.kernel("clearDistances")?.clone(),
+            kernel: ::core::clone::Clone::clone(self.module.kernel("clearDistances")?),
         })
     }
 }
@@ -208,7 +216,8 @@ impl Shader {
 ///
 /// A kernel is a function of the module that runs on many threads of
 /// the GPU at once. [`Shader::load`] creates the module on a device,
-/// and each kernel of the module runs with typed arguments.
+/// a method returns each kernel, and a kernel runs with typed
+/// arguments.
 ///
 /// The method `trace_queries` returns the kernel `traceQueries`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`.
 ///
@@ -218,8 +227,7 @@ pub struct Shader {
     module: ::slango::Module,
 }
 impl Shader {
-    /// Loads the module on `device` and looks up each kernel that is a
-    /// field of `Shader`.
+    /// Loads the module on `device`.
     ///
     /// With the feature `wgpu` of `slango`, the load creates the code
     /// that was compiled when the crate was built, with no call into
@@ -234,7 +242,7 @@ impl Shader {
     /// [`slango::Device::load_module`] gives, or when the version of
     /// `slango` differs from the one that generated the bindings.
     pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
-        let module = ::slango::__private::load_embedded(device, &EMBEDDED)?;
+        let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;
         ::core::result::Result::Ok(Self { module })
     }
     /// Returns the module, for what the typed kernels do not offer,

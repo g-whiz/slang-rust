@@ -274,13 +274,13 @@ impl CooperativeVectorCombination {
 ///     let Some(cooperative) = metadata.cooperative_types() else {
 ///         return Ok(());
 ///     };
-///     for vector in cooperative.cooperative_vector_types()? {
+///     for vector in cooperative.vector_types()? {
 ///         println!(
 ///             "{:?} up to {} elements, training: {}",
 ///             vector.component_type, vector.max_size, vector.used_for_training_op
 ///         );
 ///     }
-///     for matrix in cooperative.cooperative_matrix_types()? {
+///     for matrix in cooperative.matrix_types()? {
 ///         println!(
 ///             "{:?} {}x{} as {:?} in {:?}",
 ///             matrix.component_type, matrix.row_count, matrix.column_count, matrix.matrix_use, matrix.scope
@@ -300,7 +300,7 @@ impl CooperativeVectorCombination {
 /// fn outlive(metadata: Metadata) {
 ///     let cooperative = metadata.cooperative_types();
 ///     drop(metadata);
-///     let _ = cooperative.map(|c| c.cooperative_matrix_types());
+///     let _ = cooperative.map(|c| c.matrix_types());
 /// }
 /// ```
 ///
@@ -362,9 +362,9 @@ impl<'m> CooperativeTypes<'m> {
     /// Panics when it is called while another call of this crate into Slang
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
-    pub fn cooperative_matrix_types(self) -> Result<Vec<CooperativeMatrixType>> {
+    pub fn matrix_types(self) -> Result<Vec<CooperativeMatrixType>> {
         let raw = self.raw.as_ptr();
-        guard::call("CooperativeTypes::cooperative_matrix_types", || {
+        guard::call("CooperativeTypes::matrix_types", || {
             read_all(
                 || {
                     // SAFETY: `raw` is the live interface of the metadata that
@@ -408,7 +408,7 @@ impl<'m> CooperativeTypes<'m> {
     ///
     /// fn sizes(cooperative: CooperativeTypes<'_>) -> slang_compiler::Result<Vec<[u32; 3]>> {
     ///     Ok(cooperative
-    ///         .cooperative_matrix_combinations()?
+    ///         .matrix_combinations()?
     ///         .into_iter()
     ///         .map(|combination| [combination.m, combination.n, combination.k])
     ///         .collect())
@@ -428,12 +428,12 @@ impl<'m> CooperativeTypes<'m> {
     /// Panics when it is called while another call of this crate into Slang
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
-    pub fn cooperative_matrix_combinations(self) -> Result<Vec<CooperativeMatrixCombination>> {
+    pub fn matrix_combinations(self) -> Result<Vec<CooperativeMatrixCombination>> {
         let raw = self.raw.as_ptr();
-        guard::call("CooperativeTypes::cooperative_matrix_combinations", || {
+        guard::call("CooperativeTypes::matrix_combinations", || {
             read_all(
                 || {
-                    // SAFETY: as for `cooperative_matrix_types`.
+                    // SAFETY: as for `matrix_types`.
                     unsafe {
                         guard::abort_on_exception(
                             "ICooperativeTypesMetadata::getCooperativeMatrixCombinationCount",
@@ -442,7 +442,7 @@ impl<'m> CooperativeTypes<'m> {
                     }
                 },
                 |index, out: &mut RawMatrixCombination| {
-                    // SAFETY: as for `cooperative_matrix_types`.
+                    // SAFETY: as for `matrix_types`.
                     unsafe {
                         guard::abort_on_exception(
                             "ICooperativeTypesMetadata::getCooperativeMatrixCombinationByIndex",
@@ -478,12 +478,12 @@ impl<'m> CooperativeTypes<'m> {
     /// Panics when it is called while another call of this crate into Slang
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
-    pub fn cooperative_vector_types(self) -> Result<Vec<CooperativeVectorTypeUsageInfo>> {
+    pub fn vector_types(self) -> Result<Vec<CooperativeVectorTypeUsageInfo>> {
         let raw = self.raw.as_ptr();
-        guard::call("CooperativeTypes::cooperative_vector_types", || {
+        guard::call("CooperativeTypes::vector_types", || {
             read_all(
                 || {
-                    // SAFETY: as for `cooperative_matrix_types`.
+                    // SAFETY: as for `matrix_types`.
                     unsafe {
                         guard::abort_on_exception(
                             "ICooperativeTypesMetadata::getCooperativeVectorTypeCount",
@@ -492,7 +492,7 @@ impl<'m> CooperativeTypes<'m> {
                     }
                 },
                 |index, out: &mut RawVectorType| {
-                    // SAFETY: as for `cooperative_matrix_types`.
+                    // SAFETY: as for `matrix_types`.
                     unsafe {
                         guard::abort_on_exception(
                             "ICooperativeTypesMetadata::getCooperativeVectorTypeByIndex",
@@ -521,7 +521,7 @@ impl<'m> CooperativeTypes<'m> {
     ///
     /// fn any_transposed(cooperative: CooperativeTypes<'_>) -> slang_compiler::Result<bool> {
     ///     Ok(cooperative
-    ///         .cooperative_vector_combinations()?
+    ///         .vector_combinations()?
     ///         .iter()
     ///         .any(|combination| combination.transpose))
     /// }
@@ -540,12 +540,12 @@ impl<'m> CooperativeTypes<'m> {
     /// Panics when it is called while another call of this crate into Slang
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
-    pub fn cooperative_vector_combinations(self) -> Result<Vec<CooperativeVectorCombination>> {
+    pub fn vector_combinations(self) -> Result<Vec<CooperativeVectorCombination>> {
         let raw = self.raw.as_ptr();
-        guard::call("CooperativeTypes::cooperative_vector_combinations", || {
+        guard::call("CooperativeTypes::vector_combinations", || {
             read_all(
                 || {
-                    // SAFETY: as for `cooperative_matrix_types`.
+                    // SAFETY: as for `matrix_types`.
                     unsafe {
                         guard::abort_on_exception(
                             "ICooperativeTypesMetadata::getCooperativeVectorCombinationCount",
@@ -554,7 +554,7 @@ impl<'m> CooperativeTypes<'m> {
                     }
                 },
                 |index, out: &mut RawVectorCombination| {
-                    // SAFETY: as for `cooperative_matrix_types`.
+                    // SAFETY: as for `matrix_types`.
                     unsafe {
                         guard::abort_on_exception(
                             "ICooperativeTypesMetadata::getCooperativeVectorCombinationByIndex",
@@ -585,7 +585,7 @@ impl<'m> CooperativeTypes<'m> {
     ///
     /// ```
     /// use slang_compiler::CooperativeTypes;
-    /// use slang_compiler_sys::ICooperativeTypesMetadata;
+    /// use slang_compiler::slang_compiler_sys::ICooperativeTypesMetadata;
     ///
     /// fn raw_pointer(cooperative: CooperativeTypes<'_>) -> *mut ICooperativeTypesMetadata {
     ///     cooperative.as_raw().as_ptr()
@@ -771,7 +771,7 @@ mod tests {
         let metadata = metadata(&log, records());
         let cooperative = metadata.cooperative_types().expect("the fake answers");
         assert_eq!(
-            cooperative.cooperative_matrix_types().ok(),
+            cooperative.matrix_types().ok(),
             Some(vec![CooperativeMatrixType {
                 component_type: ScalarType::Float16,
                 scope: Scope::Wave,
@@ -781,7 +781,7 @@ mod tests {
             }])
         );
         assert_eq!(
-            cooperative.cooperative_matrix_combinations().ok(),
+            cooperative.matrix_combinations().ok(),
             Some(vec![CooperativeMatrixCombination {
                 m: 16,
                 n: 8,
@@ -795,7 +795,7 @@ mod tests {
             }])
         );
         assert_eq!(
-            cooperative.cooperative_vector_types().ok(),
+            cooperative.vector_types().ok(),
             Some(vec![
                 CooperativeVectorTypeUsageInfo {
                     component_type: ScalarType::Int8,
@@ -810,7 +810,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            cooperative.cooperative_vector_combinations().ok(),
+            cooperative.vector_combinations().ok(),
             Some(vec![CooperativeVectorCombination {
                 input_type: ScalarType::Uint32,
                 input_interpretation: ScalarType::Int8,
@@ -863,9 +863,7 @@ mod tests {
             },
         );
         let cooperative = failing.cooperative_types().expect("the fake answers");
-        let error = cooperative
-            .cooperative_vector_types()
-            .expect_err("the record fails");
+        let error = cooperative.vector_types().expect_err("the record fails");
         assert_eq!(error.kind(), ErrorKind::Internal);
         assert_eq!(error.operation(), Operation::QueryMetadata);
         assert_eq!(error.code(), Some(SlangResult::SLANG_FAIL.0));
@@ -880,7 +878,7 @@ mod tests {
             empty
                 .cooperative_types()
                 .expect("the fake answers")
-                .cooperative_matrix_combinations()
+                .matrix_combinations()
                 .ok(),
             Some(Vec::new())
         );
@@ -895,7 +893,7 @@ mod tests {
         let error = unlisted
             .cooperative_types()
             .expect("the fake answers")
-            .cooperative_matrix_types()
+            .matrix_types()
             .expect_err("the scope is not listed");
         assert_eq!(error.kind(), ErrorKind::Unrecognized);
     }
@@ -907,12 +905,12 @@ mod tests {
         let cooperative = metadata.cooperative_types().expect("the fake answers");
         let before = log.events();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            with_slang_call_guard(|| cooperative.cooperative_vector_types())
+            with_slang_call_guard(|| cooperative.vector_types())
         }));
         let payload = outcome.expect_err("the read panics");
         let message = panic_message(payload.as_ref());
         assert!(
-            message.starts_with("reentrant call: CooperativeTypes::cooperative_vector_types "),
+            message.starts_with("reentrant call: CooperativeTypes::vector_types "),
             "{message}"
         );
         assert_eq!(log.events(), before);

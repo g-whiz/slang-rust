@@ -71,8 +71,9 @@ pub(super) fn assert_steps_match_the_rule_on_the_host(device: &Device) -> slango
     let view = whole.slice(0, 1..3)?;
     let of_view = of_whole.slice(0, 1..3)?;
 
-    let mut adam = Adam::new(device, &[&matrix, &scalar, &view], options)?;
-    let mut references = [&start[..], &[4.0], &rows[2..6]].map(|at| Reference::new(options, at));
+    let mut adam = Adam::new(device, &[&matrix, &scalar, &view], &options)?;
+    let mut references =
+        [&start[..], &[4.0], &rows[2..6]].map(|at| Reference::new(options.clone(), at));
     let gradients: [[&[f32]; 3]; 4] = [
         [&[0.5, -1.0, 2.0, 1e-3, 0.0, 100.0], &[3.0], &[1.0; 4]],
         [&[0.5, 1.0, -2.0, 1e-3, 0.0, 0.0], &[-1.0], &[-1.0; 4]],
@@ -116,7 +117,7 @@ fn the_first_steps_match_values_by_hand() -> slango::Result<()> {
     let device = &device_on(AdapterSelection::Default);
     let [x, gradient] = with_gradient(device, &[4], &[1.0, 1.0, 1.0, 1.0])?;
     let options = AdamOptions::default().with_rate(0.19);
-    let mut adam = Adam::new(device, &[&x], options)?;
+    let mut adam = Adam::new(device, &[&x], &options)?;
     let assert_near = |expected: [f32; 4]| -> slango::Result<()> {
         for (found, expected) in x.read()?.into_iter().zip(expected) {
             assert!((found - expected).abs() < 1e-5, "{found} is not {expected}");
@@ -138,8 +139,8 @@ fn a_step_covers_more_elements_than_one_axis_holds() -> slango::Result<()> {
     const LEN: usize = 64 * 65_535 + 65;
     let device = &device_on(AdapterSelection::Default);
     let gradient = Tensor::zeroed(device, &[LEN])?;
-    let x = Tensor::zeroed(device, &[LEN])?.with_grad(&gradient)?;
-    let mut adam = Adam::new(device, &[&x], AdamOptions::default().with_rate(0.5))?;
+    let x = Tensor::zeroed(device, &[LEN])?.attach_gradient(&gradient)?;
+    let mut adam = Adam::new(device, &[&x], &AdamOptions::default().with_rate(0.5))?;
     gradient.fill(-2.0)?;
     adam.step()?;
     let near = |value: f32| (value - 0.5).abs() < 1e-5;
@@ -177,7 +178,7 @@ pub(super) fn assert_a_fit_reaches_its_known_minimum(device: &Device) -> slango:
     let total = || -> slango::Result<f32> { Ok(call.evaluate::<f32>()?.read()?.iter().sum()) };
     let before = total()?;
     let options = AdamOptions::default().with_rate(0.05);
-    let mut adam = Adam::new(device, &[&slope, &start], options)?;
+    let mut adam = Adam::new(device, &[&slope, &start], &options)?;
     for _ in 0..400 {
         loss.call()
             .tensor("slope", &slope)
@@ -251,7 +252,7 @@ pub(super) fn assert_a_kernel_accumulates_into_a_gradient(device: &Device) -> sl
     assert_eq!(count.read()?, [2.0]);
 
     let options = AdamOptions::default().with_rate(0.25);
-    Adam::new(device, &[&weights], options)?.step()?;
+    Adam::new(device, &[&weights], &options)?.step()?;
     let expected = [0.75, -1.75, 0.25];
     for (found, expected) in weights.read()?.into_iter().zip(expected) {
         assert!((found - expected).abs() < 1e-5, "{found} is not {expected}");
@@ -319,8 +320,8 @@ fn a_parameter_that_adam_cannot_step_is_refused() -> slango::Result<()> {
     let device = &device_on(AdapterSelection::Default);
     let [good, _] = with_gradient(device, &[2], &[1.0; 2])?;
     let refused = |parameters: &[&Tensor<f32>], text: &str| {
-        let error =
-            Adam::new(device, parameters, AdamOptions::default()).expect_err("the list is refused");
+        let error = Adam::new(device, parameters, &AdamOptions::default())
+            .expect_err("the list is refused");
         assert_invalid(&error, text);
     };
     refused(&[], "the list of parameters is empty");
@@ -342,45 +343,43 @@ fn a_parameter_that_adam_cannot_step_is_refused() -> slango::Result<()> {
     );
     let transposed = Tensor::zeroed(device, &[2, 3])?.permute(&[1, 0])?;
     refused(
-        &[&counting(device, &[3, 2])?.with_grad(&transposed)?],
+        &[&counting(device, &[3, 2])?.attach_gradient(&transposed)?],
         "the tensor `parameters[0]` has a gradient that does not lie in its buffer",
     );
     refused(
         &[&matrix.slice(0, 0..2)?, &good, &matrix.slice(0, 1..3)?],
         "the tensor `parameters[0]` and the tensor `parameters[2]` share elements",
     );
-    let same_gradient = counting(device, &[3, 2])?.with_grad(&of_matrix)?;
+    let same_gradient = counting(device, &[3, 2])?.attach_gradient(&of_matrix)?;
     refused(
         &[&matrix, &same_gradient],
         "the gradient of the tensor `parameters[0]` and the gradient of the tensor `parameters[1]` share elements",
     );
-    let trained_gradient = of_matrix.with_grad(&Tensor::zeroed(device, &[3, 2])?)?;
+    let trained_gradient = of_matrix.attach_gradient(&Tensor::zeroed(device, &[3, 2])?)?;
     refused(
         &[&matrix, &trained_gradient],
         "the gradient of the tensor `parameters[0]` and the tensor `parameters[1]` share elements",
     );
-    let error = Adam::new(device, &[&good], AdamOptions::default().with_beta1(1.0))
+    let error = Adam::new(device, &[&good], &AdamOptions::default().with_beta1(1.0))
         .expect_err("the options are refused");
     assert_invalid(&error, "`beta1` is 1");
 
     Adam::new(
         device,
         &[&matrix.slice(0, 0..1)?, &matrix.slice(0, 1..3)?],
-        AdamOptions::default(),
+        &AdamOptions::default(),
     )?
     .step()
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
 fn a_failed_step_names_the_tensor_and_is_not_counted() -> slango::Result<()> {
     let device = device_on(AdapterSelection::Default);
     let [x, _] = with_gradient(&device, &[2], &[1.0; 2])?;
-    let mut adam = Adam::new(&device, &[&x], AdamOptions::default())?;
+    let mut adam = Adam::new(&device, &[&x], &AdamOptions::default())?;
     adam.step()?;
-    slango::wgpu::device(&device)
-        .expect("the wgpu device of a device")
-        .destroy();
+    slango::wgpu_30::device(&device).destroy();
     let error = adam.step().expect_err("the device is destroyed");
     assert_eq!(error.kind(), slango::ErrorKind::Backend, "{error}");
     assert!(
@@ -397,7 +396,7 @@ fn a_failed_step_names_the_tensor_and_is_not_counted() -> slango::Result<()> {
 fn a_refused_rate_leaves_the_earlier_one() -> slango::Result<()> {
     let device = &device_on(AdapterSelection::Default);
     let [x, _] = with_gradient(device, &[2], &[1.0; 2])?;
-    let mut adam = Adam::new(device, &[&x], AdamOptions::default())?;
+    let mut adam = Adam::new(device, &[&x], &AdamOptions::default())?;
     let error = adam.set_rate(-1.0).expect_err("a negative rate");
     assert_invalid(&error, "the rate is -1");
     assert_eq!((adam.rate(), adam.steps()), (0.001, 0));

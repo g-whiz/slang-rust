@@ -2,14 +2,14 @@
 
 slang-compiler provides safe Rust wrappers over the [Slang](https://shader-slang.org) shader compiler to compile Slang shaders and reflect their parameters without a graphics processing unit (GPU). It builds on the raw bindings of [slang-compiler-sys](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler-sys/README.md), and a program that runs the compiled shaders on a GPU uses [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md) instead.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> This crate follows Semantic Versioning for its documented public API. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise leaves out.
 
 ## Installation
 
 ```toml
 [dependencies]
-slang-compiler = "0.3.0-alpha.1"
+slang-compiler = "1.0"
 ```
 
 ## Example
@@ -17,7 +17,7 @@ slang-compiler = "0.3.0-alpha.1"
 This program compiles a compute shader to SPIR-V and prints the size of the code. It needs Slang when it runs, so its doctest is compiled but not run:
 
 ```rust,no_run
-use slang_compiler::{Component, GlobalSession, Session, Target, TargetFormat};
+use slang_compiler::{CompileTarget, Component, GlobalSession, Session, Target};
 
 const SOURCE: &str = r#"
     RWStructuredBuffer<float> data;
@@ -29,7 +29,7 @@ const SOURCE: &str = r#"
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let global = GlobalSession::new()?;
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv).profile("spirv_1_5"))
+        .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
         .build()?;
     let module = session.load_module_from_source("kernels", "kernels.slang", SOURCE)?.into_value();
     let entry_point = module.entry_point("scale")?;

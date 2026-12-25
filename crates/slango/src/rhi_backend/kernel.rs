@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use slang_compiler::{EntryPoint, LinkedProgram};
@@ -7,7 +8,7 @@ use super::device::Device;
 use super::error::{Call, from_rhi};
 use crate::call::{Address, Argument, Bound, CallArgument, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, Binding, KernelLayout, Place, Resource, UniformBlock, Usage};
+use crate::layout::{self, Binding, KernelLayout, Messages, Place, Resource, UniformBlock, Usage};
 
 const LOAD: &str = "load a Slang module";
 
@@ -64,19 +65,6 @@ impl Failure {
     }
 }
 
-/// Splits the outcome of [`write`] into an error of slang-rhi, which ends the
-/// pass with that error, and any other failure, which the work reports as
-/// its own error after the pass ends.
-pub(super) fn split(
-    written: std::result::Result<(), Failure>,
-) -> std::result::Result<Option<Failure>, slang_rhi::Error> {
-    match written {
-        Ok(()) => Ok(None),
-        Err(Failure::Rhi(error)) => Err(error),
-        Err(failure) => Ok(Some(failure)),
-    }
-}
-
 /// Returns the error of the work of `subject` for an error of slang-rhi.
 pub(super) fn rejected(subject: Subject<'_>, error: slang_rhi::Error) -> Error {
     from_rhi(subject.operation(), Call::Other, error).with_detail(format!(
@@ -106,7 +94,12 @@ impl Kernel {
         layout: &KernelLayout,
         places: &[Place],
     ) -> Result<Self> {
-        let linked = layout::link_program(compile.session(), modules, [entry_point])?;
+        let linked = layout::link_program(
+            compile.session(),
+            modules,
+            [entry_point],
+            &Messages::default(),
+        )?;
         Self::from_program(device, compile, &linked, layout, places)
     }
 
@@ -156,7 +149,7 @@ impl Kernel {
         subject: Subject<'_>,
         layout: &KernelLayout,
         plan: &Plan,
-        arguments: &[(&str, CallArgument<'_>)],
+        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
         groups: [u32; 3],
     ) -> Result<()> {
         let has_addresses = !plan.addresses.is_empty();
@@ -164,36 +157,30 @@ impl Kernel {
             if has_addresses {
                 encoder.global_barrier();
             }
-            let failure = encoder.compute_pass(|pass| {
-                let mut root = pass.bind_pipeline(&self.objects.pipeline)?;
-                let written = write(
-                    &mut root,
-                    &layout.bindings,
-                    &self.objects.scopes,
-                    plan,
-                    arguments,
-                    layout.immediates.as_ref(),
-                )
-                .and_then(|()| {
+            encoder.compute_pass(|pass| {
+                pass.bind_pipeline(&self.objects.pipeline, |root| {
+                    write(
+                        root,
+                        &layout.bindings,
+                        &self.objects.scopes,
+                        plan,
+                        arguments,
+                        layout.immediates.as_ref(),
+                    )?;
                     write_addresses(
-                        &mut root,
+                        root,
                         &layout.bindings,
                         &self.objects.scopes,
                         &plan.addresses,
                         arguments,
                     )
-                });
-                if let Some(failure) = split(written)? {
-                    return Ok(Some(failure));
-                }
-                drop(root);
-                pass.dispatch(groups)?;
-                Ok(None)
+                })?;
+                pass.dispatch(groups).map_err(Failure::from)
             })?;
             if has_addresses {
                 encoder.global_barrier();
             }
-            Ok(failure)
+            Ok(())
         })
     }
 }
@@ -201,20 +188,17 @@ impl Kernel {
 /// Records the work of `subject` with `record` in a command encoder of the
 /// queue of `device` and submits it.
 ///
-/// `record` records one pass and returns the failure of the writer of a call
-/// that the pass met, if any. Such a failure ends the work without a
-/// submission as an error of `subject`, and so does every error of
+/// `record` records one pass. A failure that it returns ends the work without
+/// a submission as an error of `subject`, and so does every error of
 /// slang-rhi.
 pub(super) fn submit_work(
     device: &Device,
     subject: Subject<'_>,
-    record: impl FnOnce(&mut CommandEncoder) -> std::result::Result<Option<Failure>, slang_rhi::Error>,
+    record: impl FnOnce(&mut CommandEncoder) -> std::result::Result<(), Failure>,
 ) -> Result<()> {
     let rejected = |error| rejected(subject, error);
-    let mut encoder = device.queue().encoder().map_err(rejected)?;
-    if let Some(failure) = record(&mut encoder).map_err(rejected)? {
-        return Err(failure.into_error(subject));
-    }
+    let mut encoder = device.queue().create_command_encoder().map_err(rejected)?;
+    record(&mut encoder).map_err(|failure| failure.into_error(subject))?;
     let commands = encoder.finish().map_err(rejected)?;
     device.queue().submit([commands]).map_err(rejected)
 }
@@ -277,7 +261,7 @@ pub(super) fn write<P: AsRef<Binding>>(
     bindings: &[P],
     scopes: &[Scope],
     plan: &Plan,
-    arguments: &[(&str, CallArgument<'_>)],
+    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
     immediates: Option<&UniformBlock>,
 ) -> std::result::Result<(), Failure> {
     for entry in &plan.entries {
@@ -315,7 +299,7 @@ fn write_addresses(
     bindings: &[Binding],
     scopes: &[Scope],
     addresses: &[Address],
-    arguments: &[(&str, CallArgument<'_>)],
+    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
 ) -> std::result::Result<(), Failure> {
     for address in addresses {
         let Some((path, Argument::Address(bound))) = arguments.get(address.argument) else {
@@ -329,15 +313,15 @@ fn write_addresses(
             None => ("", Some(0)),
             Some(index) => match (bindings.get(index), scopes.get(index)) {
                 (Some(binding), Some(scope)) => (binding.path.as_str(), *scope),
-                _ => return Err(Failure::Missing((*path).to_owned())),
+                _ => return Err(Failure::Missing(path.to_string())),
             },
         };
-        let field = relative(block, path).ok_or_else(|| Failure::Missing((*path).to_owned()))?;
+        let field = relative(block, path).ok_or_else(|| Failure::Missing(path.to_string()))?;
         let write = |object: &mut ShaderObject<'_>| {
             descend(object, &segments(block), path, |object| {
                 let offset = object
-                    .offset_of(field)?
-                    .ok_or_else(|| Failure::Missing((*path).to_owned()))?;
+                    .find_offset(field)?
+                    .ok_or_else(|| Failure::Missing(path.to_string()))?;
                 Ok(object.set_buffer_address(offset, buffer, 0)?)
             })
         };
@@ -368,7 +352,7 @@ fn write_entry(
     object: &mut ShaderObject<'_>,
     binding: &Binding,
     source: &Source,
-    arguments: &[(&str, CallArgument<'_>)],
+    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
 ) -> std::result::Result<(), Failure> {
     let path = binding.path.as_str();
     match source {
@@ -393,9 +377,9 @@ fn write_entry(
     }
 }
 
-/// Binds the buffer, texture, sampler, acceleration structure, or
-/// cooperative matrix of `argument` to the parameter of `binding`, which sits
-/// in the object at the path of the binding without its last segment.
+/// Binds the buffer, texture, sampler, acceleration structure, or cooperative
+/// vector matrix of `argument` to the parameter of `binding`, which sits in
+/// the object at the path of the binding without its last segment.
 fn bind(
     root: &mut ShaderObject<'_>,
     binding: &Binding,
@@ -408,7 +392,7 @@ fn bind(
     };
     descend(root, parents, path, |object| {
         let offset = object
-            .offset_of(last)?
+            .find_offset(last)?
             .ok_or_else(|| Failure::Missing(path.to_owned()))?;
         match argument {
             Argument::Buffer(bound) | Argument::Gradient(Ok(bound)) => {
@@ -419,7 +403,7 @@ fn bind(
             Argument::Tlas(bound) => {
                 object.set_acceleration_structure(offset, bound.handle.rhi_structure())?;
             }
-            Argument::CooperativeMatrix(bound) => {
+            Argument::CooperativeVectorMatrix(bound) => {
                 object.set_buffer(offset, bound.handle.rhi_buffer())?;
             }
             Argument::Value(_) | Argument::Gradient(Err(_)) | Argument::Address(_) => {}
@@ -441,7 +425,7 @@ fn descend<R>(
         return f(object);
     };
     let offset = object
-        .offset_of(first)?
+        .find_offset(first)?
         .ok_or_else(|| Failure::Missing(path.to_owned()))?;
     let mut inner = object.object(offset)?;
     descend(&mut inner, rest, path, f)
@@ -463,7 +447,7 @@ fn write_values(
             format!("{prefix}.{field}")
         };
         let offset = object
-            .offset_of(field)?
+            .find_offset(field)?
             .ok_or_else(|| Failure::Missing(path.clone()))?;
         let start = usize::try_from(offset.uniform_offset()).ok();
         let size = usize::try_from(offset.uniform_size()).ok();

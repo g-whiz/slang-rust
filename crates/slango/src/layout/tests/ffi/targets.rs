@@ -1,13 +1,13 @@
 use std::fmt::Write as _;
 
 use slang_compiler::{
-    CompilerOptions, EntryPoint, GlobalSession, LinkedProgram, MatrixLayout, Session, Target,
-    TargetFormat, TargetIndex, Toggle,
+    CompileTarget, CompilerOptions, EntryPoint, GlobalSession, LinkedProgram, MatrixLayoutMode,
+    Session, Target, TargetIndex, Toggle,
 };
 
 use super::super::super::{
-    Binding, KernelLayout, Resource, Scalar, UniformBlock, Usage, UsageSource, global_pointer,
-    link_program, render_entry, used_pointer, walk_program,
+    Binding, KernelLayout, Messages, Resource, Scalar, UniformBlock, Usage, UsageSource,
+    global_pointer, link_program, render_entry, used_pointer, walk_program,
 };
 use super::{kernels, render, render_bindings};
 use crate::ErrorKind;
@@ -49,12 +49,12 @@ void run(uint3 id : SV_DispatchThreadID, uniform float bias, uniform float2x3 sh
 fn link_in(
     target: Target,
     source: &str,
-    matrix_layout: Option<MatrixLayout>,
+    matrix_layout: Option<MatrixLayoutMode>,
 ) -> (LinkedProgram, TargetIndex) {
     let global = GlobalSession::new().expect("a global session");
     let mut builder = Session::builder(&global).target(target);
     if let Some(matrix_layout) = matrix_layout {
-        builder = builder.matrix_layout(matrix_layout);
+        builder = builder.matrix_layout_mode(matrix_layout);
     }
     let session = builder.build().expect("a session");
     let module = session
@@ -66,14 +66,15 @@ fn link_in(
         .expect("the entry points")
         .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
         .expect("each entry point");
-    let program = link_program(&session, &[&module], &entry_points).expect("the program");
+    let program = link_program(&session, &[&module], &entry_points, &Messages::default())
+        .expect("the program");
     (program, session.target_index(0).expect("the target"))
 }
 
 /// Compiles `source` for `target` in a session of the row-major matrix
 /// layout, as slang-rhi creates its sessions, and walks its kernels.
 fn walk_in(target: Target, source: &str) -> Vec<KernelLayout> {
-    let (program, target) = link_in(target, source, Some(MatrixLayout::RowMajor));
+    let (program, target) = link_in(target, source, Some(MatrixLayoutMode::RowMajor));
     let (kernels, _) = walk_program(
         &program,
         target,
@@ -81,6 +82,7 @@ fn walk_in(target: Target, source: &str) -> Vec<KernelLayout> {
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         None,
+        &Messages::default(),
     )
     .expect("the walk of every kernel");
     kernels
@@ -90,7 +92,7 @@ fn walk_in(target: Target, source: &str) -> Vec<KernelLayout> {
 /// without the metadata, so that every binding is used and no code is
 /// generated, as a load on a device of CUDA or of the CPU walks them.
 fn walk_used_in(target: Target, source: &str) -> Vec<KernelLayout> {
-    let (program, target) = link_in(target, source, Some(MatrixLayout::RowMajor));
+    let (program, target) = link_in(target, source, Some(MatrixLayoutMode::RowMajor));
     let (kernels, _) = walk_program(
         &program,
         target,
@@ -98,6 +100,7 @@ fn walk_used_in(target: Target, source: &str) -> Vec<KernelLayout> {
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         None,
+        &Messages::default(),
     )
     .expect("the walk of every kernel");
     kernels
@@ -106,9 +109,8 @@ fn walk_used_in(target: Target, source: &str) -> Vec<KernelLayout> {
 /// The SPIR-V target with the scalar layout of buffers, which slang-rhi
 /// gives its sessions on Vulkan.
 fn scalar_spirv() -> Target {
-    let mut options = CompilerOptions::default();
-    options.glsl_force_scalar_layout(Toggle::On);
-    Target::new(TargetFormat::Spirv).options(options)
+    Target::new(CompileTarget::Spirv)
+        .options(CompilerOptions::new().glsl_force_scalar_layout(Toggle::On))
 }
 
 /// What the walk records of each parameter apart from its place and its
@@ -137,8 +139,8 @@ fn shape_of(kernels: &[KernelLayout]) -> Vec<String> {
                 Resource::SampledTexture => "sampled texture".to_owned(),
                 Resource::Sampler => "sampler".to_owned(),
                 Resource::AccelerationStructure => "acceleration structure".to_owned(),
-                Resource::CooperativeMatrix { access } => {
-                    format!("cooperative matrix {access:?}")
+                Resource::CooperativeVectorMatrix { access } => {
+                    format!("cooperative vector matrix {access:?}")
                 }
             };
             lines.push(format!("{}: `{path}` {usage:?} {kind}", kernel.name));
@@ -165,8 +167,8 @@ fn the_scalar_layout_of_spirv_packs_structures_and_matrix_rows() {
 #[test]
 fn ptx_and_host_callable_lay_out_every_kind_with_every_binding_used() {
     for (name, target) in [
-        ("targets_ptx", TargetFormat::Ptx),
-        ("targets_host_callable", TargetFormat::HostCallable),
+        ("targets_ptx", CompileTarget::Ptx),
+        ("targets_host_callable", CompileTarget::ShaderHostCallable),
     ] {
         let walked = walk_used_in(Target::new(target), EVERY_KIND);
         assert!(
@@ -227,7 +229,7 @@ fn bools(kernels: &[KernelLayout]) -> Vec<(String, u64, u64)> {
 
 #[test]
 fn a_bool_takes_one_byte_on_ptx_and_host_callable_and_four_on_spirv() {
-    for target in [TargetFormat::Ptx, TargetFormat::HostCallable] {
+    for target in [CompileTarget::Ptx, CompileTarget::ShaderHostCallable] {
         assert_eq!(
             bools(&walk_used_in(Target::new(target), BOOLS)),
             [
@@ -297,7 +299,7 @@ fn an_acceleration_structure_is_a_binding_of_its_own_kind_wherever_it_sits() {
 fn an_acceleration_structure_on_dxil_keeps_the_paths_kinds_and_usage_of_spirv() {
     assert_eq!(
         shape_of(&walk_in(
-            Target::new(TargetFormat::Dxil).profile("sm_6_5"),
+            Target::new(CompileTarget::Dxil).profile("sm_6_5"),
             RAY_QUERIES
         )),
         shape_of(&walk_in(scalar_spirv(), RAY_QUERIES))
@@ -316,7 +318,7 @@ fn the_scalar_layout_of_spirv_keeps_the_paths_kinds_and_usage_of_the_default_lay
 #[test]
 fn dxil_places_each_resource_in_a_register_and_packs_the_last_row_of_a_matrix() {
     let walked = walk_in(
-        Target::new(TargetFormat::Dxil).profile("sm_6_0"),
+        Target::new(CompileTarget::Dxil).profile("sm_6_0"),
         EVERY_KIND,
     );
     insta::assert_snapshot!("targets_dxil", render(&walked));
@@ -327,7 +329,7 @@ fn dxil_places_each_resource_in_a_register_and_packs_the_last_row_of_a_matrix() 
 fn dxil_keeps_the_paths_kinds_and_usage_of_the_default_layout() {
     assert_eq!(
         shape_of(&walk_in(
-            Target::new(TargetFormat::Dxil).profile("sm_6_0"),
+            Target::new(CompileTarget::Dxil).profile("sm_6_0"),
             EVERY_KIND
         )),
         shape_of(&kernels(EVERY_KIND))
@@ -380,6 +382,7 @@ fn render_bindings_in(target: Target, source: &str) -> Vec<(String, Vec<Placed>)
             })
         },
         None,
+        &Messages::default(),
     )
     .expect("the walk");
     records
@@ -411,7 +414,7 @@ fn placed(path: &str, set: u32, index: u32, usage: Usage, in_entry_point: bool) 
 
 #[test]
 fn spirv_gives_each_binding_of_both_render_stages_its_own_set_and_binding() {
-    let walked = render_bindings_in(Target::new(TargetFormat::Spirv), BOTH_STAGES);
+    let walked = render_bindings_in(Target::new(CompileTarget::Spirv), BOTH_STAGES);
     assert_eq!(
         walked,
         [
@@ -439,7 +442,7 @@ fn spirv_gives_each_binding_of_both_render_stages_its_own_set_and_binding() {
 #[test]
 fn dxil_reports_every_binding_of_both_render_stages_at_set_0_binding_0_with_its_path_and_place() {
     let walked = render_bindings_in(
-        Target::new(TargetFormat::Dxil).profile("sm_6_0"),
+        Target::new(CompileTarget::Dxil).profile("sm_6_0"),
         BOTH_STAGES,
     );
     assert_eq!(
@@ -533,7 +536,11 @@ void box()
 #[test]
 fn an_entry_point_of_a_ray_tracing_stage_records_its_global_bindings_and_skips_what_the_stages_pass()
  {
-    let (program, target) = link_in(scalar_spirv(), RAY_TRACING, Some(MatrixLayout::RowMajor));
+    let (program, target) = link_in(
+        scalar_spirv(),
+        RAY_TRACING,
+        Some(MatrixLayoutMode::RowMajor),
+    );
     let mut walked = Vec::new();
     let (kernels, records) = walk_program(
         &program,
@@ -542,6 +549,7 @@ fn an_entry_point_of_a_ray_tracing_stage_records_its_global_bindings_and_skips_w
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         Some((UsageSource::Metadata, &mut walked)),
+        &Messages::default(),
     )
     .expect("the walk");
     assert!(kernels.is_empty() && records.is_empty());
@@ -567,7 +575,7 @@ fn an_entry_point_of_a_ray_tracing_stage_records_its_global_bindings_and_skips_w
 /// the rejection of its record, after it checks that the record holds one
 /// and no place.
 fn rejection_of_ray_generation(source: &str, usage: UsageSource) -> (ErrorKind, String) {
-    let (program, target) = link_in(scalar_spirv(), source, Some(MatrixLayout::RowMajor));
+    let (program, target) = link_in(scalar_spirv(), source, Some(MatrixLayoutMode::RowMajor));
     let mut walked = Vec::new();
     walk_program(
         &program,
@@ -576,6 +584,7 @@ fn rejection_of_ray_generation(source: &str, usage: UsageSource) -> (ErrorKind, 
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         Some((usage, &mut walked)),
+        &Messages::default(),
     )
     .expect("the walk");
     let [(_, record, places)] = walked.as_slice() else {
@@ -650,7 +659,7 @@ void rayGen() {{ {body} }}
     let reads = raw("results[0] = raw.Load<float>(0);");
     let reads_nothing = raw("results[0] = 1.0;");
     let vector = raw("let x = CoopVec<float, 4>(results[0]); results[0] = (x + x)[2];");
-    let buffer = "uses the byte-address buffer `raw`, which only a cooperative matrix binds";
+    let buffer = "uses the byte-address buffer `raw`, which only a cooperative vector matrix binds";
     let cases = [
         (&reads, UsageSource::Metadata, buffer),
         (&reads_nothing, UsageSource::AllUsed, buffer),
@@ -705,7 +714,7 @@ fn dxil_refuses_a_module_with_a_cooperative_product_in_an_entry_point_of_any_sta
     let global = GlobalSession::new().expect("a global session");
     let session = || {
         Session::builder(&global)
-            .target(Target::new(TargetFormat::Dxil).profile("sm_6_8"))
+            .target(Target::new(CompileTarget::Dxil).profile("sm_6_8"))
             .build()
             .expect("a session")
     };
@@ -747,9 +756,9 @@ fn a_cooperative_vector_without_a_product_is_plain_code_on_dxil() {
     let body = "let x = CoopVec<float, 4>(weights[0]); float value = (x + x)[2];";
     let usable = one_module_for_each_stage(body).map(|source| {
         let (program, target) = link_in(
-            Target::new(TargetFormat::Dxil).profile("sm_6_8"),
+            Target::new(CompileTarget::Dxil).profile("sm_6_8"),
             &source,
-            Some(MatrixLayout::RowMajor),
+            Some(MatrixLayoutMode::RowMajor),
         );
         let mut traced = Vec::new();
         let (kernels, render) = walk_program(
@@ -766,6 +775,7 @@ fn a_cooperative_vector_without_a_product_is_plain_code_on_dxil() {
                 .is_ok()
             },
             Some((UsageSource::Metadata, &mut traced)),
+            &Messages::default(),
         )
         .expect("the walk");
         let traced = traced.iter().map(|(_, record, _)| record.usable.is_ok());
@@ -806,7 +816,7 @@ void shade(inout Payload payload, in BuiltInTriangleIntersectionAttributes attri
     payload.value = float4(2.0, 0.0, 0.0, 0.0);
 }
 "#,
-        Some(MatrixLayout::RowMajor),
+        Some(MatrixLayoutMode::RowMajor),
     );
     let mut walked = Vec::new();
     walk_program(
@@ -816,6 +826,7 @@ void shade(inout Payload payload, in BuiltInTriangleIntersectionAttributes attri
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         Some((UsageSource::Metadata, &mut walked)),
+        &Messages::default(),
     )
     .expect("the walk");
     let keys: Vec<String> = walked
@@ -867,11 +878,11 @@ fn a_pointer_is_recorded_by_the_path_of_its_leaf_on_every_target_that_has_pointe
     for (walked, first) in [
         (walk_in(scalar_spirv(), POINTERS), "source"),
         (
-            walk_used_in(Target::new(TargetFormat::Ptx), POINTERS),
+            walk_used_in(Target::new(CompileTarget::Ptx), POINTERS),
             "places.target.ptr",
         ),
         (
-            walk_used_in(Target::new(TargetFormat::HostCallable), POINTERS),
+            walk_used_in(Target::new(CompileTarget::ShaderHostCallable), POINTERS),
             "places.target.ptr",
         ),
     ] {
@@ -925,8 +936,8 @@ void run() { numbers[0] = triples[0].x + rows[0].first.y + nested[0][0]; }
 "#;
     for walked in [
         walk_in(scalar_spirv(), source),
-        walk_used_in(Target::new(TargetFormat::Ptx), source),
-        walk_used_in(Target::new(TargetFormat::HostCallable), source),
+        walk_used_in(Target::new(CompileTarget::Ptx), source),
+        walk_used_in(Target::new(CompileTarget::ShaderHostCallable), source),
     ] {
         let block = walked
             .iter()
@@ -967,7 +978,7 @@ void run() {{ results[0] = sources[1][0]; }}
 "
         )
     };
-    let target = || Target::new(TargetFormat::Dxil).profile("sm_6_6");
+    let target = || Target::new(CompileTarget::Dxil).profile("sm_6_6");
     let (program, index) = link_in(
         target(),
         &source("[shader(\"compute\")] [numthreads(1, 1, 1)]"),
@@ -980,6 +991,7 @@ void run() {{ results[0] = sources[1][0]; }}
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         None,
+        &Messages::default(),
     )
     .expect_err("the walk refuses the array");
     assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
@@ -997,6 +1009,7 @@ void run() {{ results[0] = sources[1][0]; }}
             .0
         },
         None,
+        &Messages::default(),
     )
     .expect("the walk");
     let [record] = records.as_slice() else {
@@ -1014,7 +1027,7 @@ void run() {{ results[0] = sources[1][0]; }}
 #[test]
 fn a_global_pointer_is_found_before_a_parameter_that_the_walk_refuses() {
     let (program, target) = link_in(
-        Target::new(TargetFormat::Dxil).profile("sm_6_6"),
+        Target::new(CompileTarget::Dxil).profile("sm_6_6"),
         "uniform float* values;\nTexture3D<float> volume;\n",
         None,
     );
@@ -1043,6 +1056,7 @@ void run() { results[0] = sources[1][0]; }
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         None,
+        &Messages::default(),
     )
     .expect_err("the walk refuses the array");
     assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
@@ -1073,9 +1087,9 @@ void rayGen() { results[0] = 1.0; }
 fn a_target_without_pointers_refuses_every_entry_point_that_declares_one_without_generating_code() {
     let usage = UsageSource::MetadataWithoutPointers;
     let (program, target) = link_in(
-        Target::new(TargetFormat::Dxil).profile("sm_6_6"),
+        Target::new(CompileTarget::Dxil).profile("sm_6_6"),
         UNUSED_POINTER,
-        Some(MatrixLayout::RowMajor),
+        Some(MatrixLayoutMode::RowMajor),
     );
     let mut walked = Vec::new();
     let (kernels, records) = walk_program(
@@ -1090,6 +1104,7 @@ fn a_target_without_pointers_refuses_every_entry_point_that_declares_one_without
             .0
         },
         Some((usage, &mut walked)),
+        &Messages::default(),
     )
     .expect("the walk generates no code that could fail");
     assert_eq!(kernels, [Some("unused".to_owned())]);
@@ -1144,7 +1159,7 @@ fn a_target_without_pointers_finds_a_pointer_wherever_a_kernel_declares_it() {
             "{parameters}\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid run({arguments}) {{}}"
         );
         let (program, target) = link_in(
-            Target::new(TargetFormat::Dxil).profile("sm_6_6"),
+            Target::new(CompileTarget::Dxil).profile("sm_6_6"),
             &source,
             None,
         );
@@ -1155,6 +1170,7 @@ fn a_target_without_pointers_finds_a_pointer_wherever_a_kernel_declares_it() {
             |_, (.., pointer)| Ok(pointer),
             |_, _, _| (),
             None,
+            &Messages::default(),
         )
         .unwrap_or_else(|error| panic!("the walk of `{source}`: {error}"));
         assert_eq!(kernels, [Some(path.to_owned())], "{source}");

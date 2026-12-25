@@ -1,14 +1,16 @@
 use std::ptr::{self, NonNull};
+use std::rc::Rc;
 
 use slang_compiler::reflection::{LayoutSize, ScalarType, TypeKind, VariableLayout};
-use slang_compiler::{Blob, LinkedProgram, ParameterCategory, Session, Stage};
+use slang_compiler::{Blob, Diagnostics, LinkedProgram, ParameterCategory, Stage};
 use slang_compiler_sys::{IComponentType, ISlangBlob};
 use slang_rhi_sys::{IComputePipeline, IDevice, IShaderProgram};
 
-use crate::device::{Device, within_limit};
+use crate::device::{Device, DeviceType, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
+use crate::parameters::Parameters;
 use crate::render_pipeline::{InputType, Numbers, VertexInput};
 
 /// A shader program of a device, which holds a linked Slang program for that
@@ -50,7 +52,8 @@ use crate::render_pipeline::{InputType, Numbers, VertexInput};
 #[derive(Clone, Debug)]
 pub struct ShaderProgram {
     raw: Owned<IShaderProgram>,
-    _session: Option<Session>,
+    /// The Slang program, which holds its session.
+    linked: LinkedProgram,
     device: Device,
     /// What the entry points of the program are, which the creation of a
     /// pipeline checks.
@@ -62,6 +65,9 @@ pub struct ShaderProgram {
     /// creation of a ray tracing pipeline and of a shader table checks names
     /// against.
     entry_point_records: Vec<EntryPointRecord>,
+    /// The parameters that the program declares, from which each pipeline
+    /// takes those that a bind has to set.
+    parameters: Rc<Parameters>,
 }
 
 /// The name under which an entry point appears in generated code, and its
@@ -104,6 +110,20 @@ impl ShaderProgram {
     pub(crate) fn entry_point_records(&self) -> &[EntryPointRecord] {
         &self.entry_point_records
     }
+
+    /// Returns the parameters that a bind of a pipeline of the program has to
+    /// set, after the creation of the pipeline has generated the code of the
+    /// program, whose metadata says which parameters the code uses. The errors
+    /// are those of `operation`.
+    pub(crate) fn required_parameters(&self, operation: Operation) -> Result<Rc<Parameters>> {
+        if !self.parameters.depend_on_usage() {
+            return Ok(Rc::clone(&self.parameters));
+        }
+        self.parameters
+            .used_by(&self.linked)
+            .map(Rc::new)
+            .map_err(|error| Error::slang(operation, error))
+    }
 }
 
 /// A compute pipeline of a device, which holds the compiled code of the
@@ -111,9 +131,9 @@ impl ShaderProgram {
 ///
 /// Create one with [`Device::create_compute_pipeline`], and bind it in a
 /// compute pass with
-/// [`ComputePass::bind_pipeline`](crate::ComputePass::bind_pipeline). A
-/// compute pipeline holds its [`Device`], so the device lives at least as long
-/// as the pipeline.
+/// [`ComputePassEncoder::bind_pipeline`](crate::ComputePassEncoder::bind_pipeline).
+/// A compute pipeline holds its [`Device`], so the device lives at least as
+/// long as the pipeline.
 ///
 /// [`Clone`] returns another handle to the same compute pipeline, which adds a
 /// reference to it in slang-rhi.
@@ -144,6 +164,8 @@ impl ShaderProgram {
 pub struct ComputePipeline {
     raw: Owned<IComputePipeline>,
     device: Device,
+    /// The parameters that a bind has to set.
+    parameters: Rc<Parameters>,
 }
 
 impl ComputePipeline {
@@ -151,35 +173,38 @@ impl ComputePipeline {
         self.raw.as_ptr()
     }
 
+    pub(crate) fn parameters(&self) -> &Parameters {
+        &self.parameters
+    }
+
     pub(crate) fn device_ptr(&self) -> NonNull<IDevice> {
         self.device.as_non_null()
     }
 }
 
-/// Joins the messages that a call collected into the text of diagnostics, or
-/// returns `None` when there are none.
-pub(crate) fn diagnostics(messages: &[String]) -> Option<String> {
-    if messages.is_empty() {
-        None
-    } else {
-        Some(messages.join("\n"))
-    }
+/// Joins the messages that a call collected into diagnostics, one after the
+/// other on lines of their own.
+pub(crate) fn diagnostics(messages: &[String]) -> Diagnostics {
+    Diagnostics::new(messages.join("\n"))
 }
 
 /// What a linked program says of its entry points: their kind, the varying
-/// inputs of its vertex entry points, and the name and stage of each.
+/// inputs of its vertex entry points, the name and stage of each, and the
+/// parameters that the program declares.
 struct EntryPointFacts {
     kind: EntryPoints,
     vertex_inputs: Vec<VertexInput>,
     records: Vec<EntryPointRecord>,
+    parameters: Parameters,
 }
 
-/// Returns what the entry points of a linked program of `session` are, the
-/// varying inputs of its vertex entry points, and the name and stage of each
-/// entry point.
-fn entry_points(program: &LinkedProgram, session: &Session) -> Result<EntryPointFacts> {
+/// Returns what the entry points of a linked program are, the varying inputs
+/// of its vertex entry points, the name and stage of each entry point, and
+/// the parameters that the program declares on a device of the type
+/// `device_type`.
+fn entry_points(program: &LinkedProgram, device_type: DeviceType) -> Result<EntryPointFacts> {
     let slang = |error| Error::slang(Operation::CreateShaderProgram, error);
-    let target = session.target_index(0).map_err(slang)?;
+    let target = program.session().target_index(0).map_err(slang)?;
     let layout = program.layout(target).map_err(slang)?.into_value();
     let mut stages = Vec::new();
     let mut inputs = Vec::new();
@@ -210,6 +235,7 @@ fn entry_points(program: &LinkedProgram, session: &Session) -> Result<EntryPoint
         kind: classify_entry_points(&stages),
         vertex_inputs: inputs,
         records,
+        parameters: Parameters::of(layout, device_type).map_err(slang)?,
     })
 }
 
@@ -382,10 +408,10 @@ impl Device {
     /// that the device runs. A program of a session that
     /// [`Device::create_slang_session`] created goes to
     /// [`CompileSession::create_shader_program`](crate::CompileSession::create_shader_program)
-    /// instead. slang-rhi uses the linked program as it is, with
-    /// its entry points. The crate takes only a program without a
-    /// specialization parameter left, such as one of a generic entry point or
-    /// of a global parameter of an interface type, so specialize it with
+    /// instead. slang-rhi uses the linked program as it is, with its entry
+    /// points. The crate takes only a program without a specialization
+    /// parameter left, such as one of a generic entry point or of a global
+    /// parameter of an interface type, so specialize it with
     /// [`ComponentType::specialize`](slang_compiler::ComponentType::specialize)
     /// before it is linked.
     ///
@@ -399,8 +425,8 @@ impl Device {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when `program` belongs to another
     /// session or has a specialization parameter left. Returns an error of
-    /// kind [`ErrorKind::Slang`](crate::ErrorKind::Slang) when the reflection of
-    /// the program fails, and an error of kind
+    /// kind [`ErrorKind::Slang`](crate::ErrorKind::Slang) when the reflection
+    /// of the program fails, and an error of kind
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), with the messages of
     /// Slang as its diagnostics, when slang-rhi cannot create the program.
     pub fn create_shader_program(&self, program: &LinkedProgram) -> Result<ShaderProgram> {
@@ -410,21 +436,14 @@ impl Device {
                 "the program belongs to another session than the session of the device",
             ));
         }
-        self.shader_program(program, self.slang_session(), None)
+        self.shader_program(program)
     }
 
-    /// Creates a shader program from `program`, a linked program of
-    /// `session`, after the caller has checked that `session` is the session
-    /// of the device or one with its settings, which `compile_session` holds
-    /// for the shader program when it is not the session of the device.
-    pub(crate) fn shader_program(
-        &self,
-        program: &LinkedProgram,
-        session: &Session,
-        compile_session: Option<Session>,
-    ) -> Result<ShaderProgram> {
+    /// Creates a shader program from `program`, after the caller has checked
+    /// that its session is the session of the device or one with its settings.
+    pub(crate) fn shader_program(&self, program: &LinkedProgram) -> Result<ShaderProgram> {
         check_specialized(program)?;
-        let facts = entry_points(program, session)?;
+        let facts = entry_points(program, self.info().device_type())?;
         let desc = slang_rhi_sys::ShaderProgramDesc {
             linkingStyle: slang_rhi_sys::LinkingStyle::SingleProgram,
             slangGlobalScope: program.as_raw().as_ptr(),
@@ -450,13 +469,13 @@ impl Device {
             // reference added for the caller, created by the Slang that
             // `slang-compiler` links through the session of the program, and
             // the blob is used on this thread only.
-            unsafe { Blob::from_raw(blob, session.clone()) }
+            unsafe { Blob::from_raw(blob, program.session().clone()) }
                 .ok()
-                .map(|blob| String::from_utf8_lossy(blob.as_bytes()).into_owned())
+                .map(|blob| Diagnostics::new(String::from_utf8_lossy(blob.as_bytes())))
                 .filter(|text| !text.is_empty())
         });
         if text.is_none() {
-            text = diagnostics(&messages);
+            text = Some(diagnostics(&messages));
         }
         error::check(Operation::CreateShaderProgram, result, text)?;
         // SAFETY: the call succeeded, and slang-rhi returns the program with
@@ -465,22 +484,23 @@ impl Device {
             .ok_or_else(|| Error::null(Operation::CreateShaderProgram))?;
         Ok(ShaderProgram {
             raw,
-            _session: compile_session,
+            linked: program.clone(),
             device: self.clone(),
             entry_points: facts.kind,
             vertex_inputs: facts.vertex_inputs,
             entry_point_records: facts.records,
+            parameters: Rc::new(facts.parameters),
         })
     }
 
     /// Creates a compute pipeline from `program`, which compiles the code of
     /// its compute kernel for the device.
     ///
-    /// On a Vulkan device, a program whose shader multiplies cooperative vectors
-    /// with a combination of component types that
+    /// On a Vulkan device, a program whose shader multiplies cooperative
+    /// vectors with a combination of component types that
     /// [`Device::cooperative_vector_properties`] does not list is not valid
-    /// use of Vulkan. This method does not check it, and the driver can end the
-    /// process.
+    /// use of Vulkan. This method does not check it, and the driver can end
+    /// the process.
     ///
     /// # Examples
     ///
@@ -490,12 +510,17 @@ impl Device {
     /// ```
     /// use slang_rhi::{ComputePipeline, Device, ErrorKind, ShaderProgram};
     ///
-    /// fn pipeline(device: &Device, program: &ShaderProgram) -> slang_rhi::Result<ComputePipeline> {
-    ///     device.create_compute_pipeline(program).inspect_err(|error| {
-    ///         if error.kind() == ErrorKind::Compile {
-    ///             eprintln!("{}", error.diagnostics().unwrap_or("no diagnostics"));
-    ///         }
-    ///     })
+    /// fn pipeline(
+    ///     device: &Device,
+    ///     program: &ShaderProgram,
+    /// ) -> slang_rhi::Result<ComputePipeline> {
+    ///     device
+    ///         .create_compute_pipeline(program)
+    ///         .inspect_err(|error| {
+    ///             if error.kind() == ErrorKind::Compile {
+    ///                 eprintln!("{}", error.diagnostics());
+    ///             }
+    ///         })
     /// }
     /// # let _ = pipeline;
     /// ```
@@ -546,7 +571,7 @@ impl Device {
         error::check(
             Operation::CreateComputePipeline,
             result,
-            diagnostics(&messages),
+            Some(diagnostics(&messages)),
         )?;
         // SAFETY: the call succeeded, and slang-rhi returns the pipeline with
         // one reference added for the caller.
@@ -555,6 +580,7 @@ impl Device {
         Ok(ComputePipeline {
             raw,
             device: self.clone(),
+            parameters: program.required_parameters(Operation::CreateComputePipeline)?,
         })
     }
 }
@@ -645,11 +671,11 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_joins_the_messages_with_new_lines_and_is_none_without_any() {
-        assert_eq!(diagnostics(&[]), None);
+    fn diagnostics_joins_the_messages_with_new_lines_and_is_empty_without_any() {
+        assert!(diagnostics(&[]).is_empty());
         assert_eq!(
-            diagnostics(&[String::from("first"), String::from("second")]),
-            Some(String::from("first\nsecond"))
+            diagnostics(&[String::from("first"), String::from("second")]).as_str(),
+            "first\nsecond"
         );
     }
 }

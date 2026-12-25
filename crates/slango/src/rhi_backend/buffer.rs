@@ -3,7 +3,7 @@ use slang_rhi::{BufferDesc, BufferUsage};
 use super::device::Device;
 use super::error::{Call, from_rhi};
 use crate::error::{Error, ErrorKind, Result};
-use crate::marshal::{VertexElement, bytes_of};
+use crate::marshal::{BufferElement, bytes_of};
 
 const CREATE: &str = "create a buffer";
 const READ: &str = "read a buffer";
@@ -19,7 +19,7 @@ pub(crate) struct Buffer {
 impl Buffer {
     /// Creates a buffer of `size` bytes that holds the bytes of `elements`,
     /// which are not empty.
-    pub(crate) fn from_elements<T: VertexElement>(
+    pub(crate) fn from_elements<T: BufferElement>(
         device: &Device,
         elements: &[T],
         size: u64,

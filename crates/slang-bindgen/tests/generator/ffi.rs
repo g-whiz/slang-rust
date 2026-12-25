@@ -177,3 +177,29 @@ fn binary_without_three_arguments_prints_its_usage() {
         "{result:?}"
     );
 }
+
+#[test]
+fn binary_prints_its_usage_on_standard_output_for_help_alone() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_slang-bindgen"))
+            .args(args)
+            .output()
+            .expect("start the binary")
+    };
+    for flag in ["--help", "-h"] {
+        let result = run(&[flag]);
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        assert!(
+            result.stdout.starts_with(b"usage: slang-bindgen "),
+            "{result:?}"
+        );
+        assert!(result.stderr.is_empty(), "{result:?}");
+    }
+    let result = run(&["--help", TARGET]);
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert!(
+        result.stderr.starts_with(b"usage: slang-bindgen "),
+        "{result:?}"
+    );
+    assert!(result.stdout.is_empty(), "{result:?}");
+}

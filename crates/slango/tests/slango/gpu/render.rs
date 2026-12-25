@@ -2,8 +2,8 @@
 use std::error::Error as _;
 
 use slango::{
-    AdapterSelection, Blend, Buffer, CullMode, Device, Error, ErrorKind, RenderPipeline,
-    RenderPipelineOptions, TextureFormat,
+    AdapterSelection, Blend, Buffer, ColourFormat, CullMode, DepthFormat, Device, Error, ErrorKind,
+    RenderPipeline, RenderPipelineOptions,
 };
 
 use crate::common::{device_on, load, shader};
@@ -21,8 +21,8 @@ fn device() -> Device {
 }
 
 fn options_with(
-    colour_format: TextureFormat,
-    depth_format: Option<TextureFormat>,
+    colour_format: ColourFormat,
+    depth_format: Option<DepthFormat>,
 ) -> RenderPipelineOptions {
     let mut options = RenderPipelineOptions::default();
     options.colour_format = colour_format;
@@ -36,19 +36,18 @@ fn the_quad_of_the_illustration_becomes_a_pipeline_with_every_option() {
         .load_module(shader("quad.slang"))
         .expect("the module loads");
     for colour_format in [
-        TextureFormat::Rgba8Unorm,
-        TextureFormat::Rgba8UnormSrgb,
-        TextureFormat::Bgra8Unorm,
-        TextureFormat::Bgra8UnormSrgb,
+        ColourFormat::Rgba8Unorm,
+        ColourFormat::Rgba8UnormSrgb,
+        ColourFormat::Bgra8Unorm,
+        ColourFormat::Bgra8UnormSrgb,
     ] {
-        for depth_format in [None, Some(TextureFormat::Depth32Float)] {
+        for depth_format in [None, Some(DepthFormat::Depth32Float)] {
             for blend in [Blend::Replace, Blend::Alpha] {
                 for cull_mode in [CullMode::None, CullMode::Back] {
                     let mut options = options_with(colour_format, depth_format);
                     options.blend = blend;
                     options.cull_mode = cull_mode;
-                    let pipeline = module
-                        .render_pipeline("vsMain", "fsMain", &options)
+                    let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)
                         .unwrap_or_else(|error| panic!("{options:?}: {error}"));
                     let debug = format!("{pipeline:?}");
                     assert!(debug.starts_with("RenderPipeline {"), "{debug}");
@@ -91,9 +90,13 @@ float4 fsMain(VOut input) : SV_Target
 }
 "#,
     );
-    module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the visibility of each binding matches the stages that use it");
+    RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the visibility of each binding matches the stages that use it");
 }
 
 #[test]
@@ -132,9 +135,13 @@ float4 fsMain(VOut input) : SV_Target
 }
 "#,
     );
-    module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the visibility of each binding matches the stages that use it");
+    RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the visibility of each binding matches the stages that use it");
 }
 
 #[test]
@@ -164,9 +171,13 @@ float4 fsMain(VOut input) : SV_Target
 }
 "#,
     );
-    module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the texture and the sampler are visible to both stages");
+    RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the texture and the sampler are visible to both stages");
 }
 
 #[test]
@@ -233,19 +244,15 @@ float4 fsMain(VOut input) : SV_Target
     );
     let defaults = RenderPipelineOptions::default();
     for vertex in ["vsStruct", "vsSeparate", "vsIntegers", "vsShifted"] {
-        module
-            .render_pipeline(vertex, "fsMain", &defaults)
+        RenderPipeline::new(&module, vertex, "fsMain", &defaults)
             .unwrap_or_else(|error| panic!("{vertex}: {error}"));
     }
-    let mut instanced = RenderPipelineOptions::default();
-    instanced.instance_attributes = vec!["offset".to_owned(), "colour".to_owned()];
-    module
-        .render_pipeline("vsSeparate", "fsMain", &instanced)
+    let instanced = RenderPipelineOptions::default().with_instance_attributes(["offset", "colour"]);
+    RenderPipeline::new(&module, "vsSeparate", "fsMain", &instanced)
         .expect("attributes that step per instance");
-    let mut unused_instanced = RenderPipelineOptions::default();
-    unused_instanced.instance_attributes = vec!["input.unused".to_owned()];
-    module
-        .render_pipeline("vsStruct", "fsMain", &unused_instanced)
+    let unused_instanced =
+        RenderPipelineOptions::default().with_instance_attributes(["input.unused"]);
+    RenderPipeline::new(&module, "vsStruct", "fsMain", &unused_instanced)
         .expect("an unused attribute named as an instance attribute");
 }
 
@@ -294,15 +301,18 @@ fn checked(
     fragment: &str,
     options: &RenderPipelineOptions,
 ) -> slango::Result<RenderPipeline> {
-    load(&device(), CHECKED).render_pipeline(vertex, fragment, options)
+    RenderPipeline::new(&load(&device(), CHECKED), vertex, fragment, options)
 }
 
-fn assert_invalid(vertex: &str, fragment: &str, options: &RenderPipelineOptions, problem: &str) {
+fn assert_refused(
+    vertex: &str,
+    fragment: &str,
+    options: &RenderPipelineOptions,
+    kind: ErrorKind,
+    problem: &str,
+) {
     let error = checked(vertex, fragment, options).err();
-    assert_eq!(
-        error.as_ref().map(Error::kind),
-        Some(ErrorKind::InvalidArgument)
-    );
+    assert_eq!(error.as_ref().map(Error::kind), Some(kind));
     assert_eq!(
         error.map(|error| error.to_string()),
         Some(format!(
@@ -312,42 +322,48 @@ fn assert_invalid(vertex: &str, fragment: &str, options: &RenderPipelineOptions,
 }
 
 #[test]
-fn names_that_are_no_entry_point_of_their_stage_are_invalid_arguments() {
+fn names_that_are_no_entry_point_of_their_stage_are_not_found() {
     let defaults = RenderPipelineOptions::default();
-    assert_invalid(
+    assert_refused(
         "missing",
         "fsMain",
         &defaults,
+        ErrorKind::NotFound,
         "the module has no vertex entry point named `missing`",
     );
-    assert_invalid(
+    assert_refused(
         "vsMain",
         "missing",
         &defaults,
+        ErrorKind::NotFound,
         "the module has no fragment entry point named `missing`",
     );
-    assert_invalid(
+    assert_refused(
         "double_each",
         "fsMain",
         &defaults,
+        ErrorKind::NotFound,
         "the module has no vertex entry point named `double_each`",
     );
-    assert_invalid(
+    assert_refused(
         "vsMain",
         "double_each",
         &defaults,
+        ErrorKind::NotFound,
         "the module has no fragment entry point named `double_each`",
     );
-    assert_invalid(
+    assert_refused(
         "fsMain",
         "vsMain",
         &defaults,
+        ErrorKind::NotFound,
         "the module has no vertex entry point named `fsMain`",
     );
-    assert_invalid(
+    assert_refused(
         "vsMain",
         "vsMain",
         &defaults,
+        ErrorKind::NotFound,
         "the module has no fragment entry point named `vsMain`",
     );
 }
@@ -385,25 +401,13 @@ fn uniform_parameters_of_either_entry_point_are_unsupported() {
 }
 
 #[test]
-fn wrong_formats_and_unknown_instance_attributes_are_invalid_arguments() {
-    assert_invalid(
-        "vsMain",
-        "fsMain",
-        &options_with(TextureFormat::Depth32Float, None),
-        "`colour_format` is the depth format Depth32Float and not a colour format",
-    );
-    assert_invalid(
-        "vsMain",
-        "fsMain",
-        &options_with(TextureFormat::Rgba8Unorm, Some(TextureFormat::Rgba8Unorm)),
-        "`depth_format` is the colour format Rgba8Unorm and not the depth format Depth32Float",
-    );
-    let mut options = RenderPipelineOptions::default();
-    options.instance_attributes = vec!["input.colour".to_owned()];
-    assert_invalid(
+fn unknown_instance_attributes_are_invalid_arguments() {
+    let options = RenderPipelineOptions::default().with_instance_attributes(["input.colour"]);
+    assert_refused(
         "vsMain",
         "fsMain",
         &options,
+        ErrorKind::InvalidArgument,
         "`instance_attributes` names `input.colour`, which is no vertex attribute of the vertex entry point `vsMain`",
     );
 }
@@ -431,9 +435,13 @@ VOut vsMain(float2 position : POSITION)
 float4 fsMain(FIn input) : SV_Target { return input.colour * float4(input.uv, 0.0, 1.0); }
 "#,
     );
-    let error = module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect_err("the varyings do not match");
+    let error = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect_err("the varyings do not match");
     assert_eq!(error.kind(), ErrorKind::UnsupportedShader, "{error}");
     assert_eq!(
         error.to_string(),
@@ -467,9 +475,13 @@ VOut vsMain(float2 position : POSITION, uint vertex : SV_VertexID)
 float4 fsMain(VOut input) : SV_Target { return float4(1.0, 1.0, 1.0, 1.0); }
 "#,
     );
-    let error = module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect_err("naga rejects SV_VertexID");
+    let error = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect_err("naga rejects SV_VertexID");
     assert_eq!(error.kind(), ErrorKind::UnsupportedShader, "{error}");
     assert_eq!(
         error.to_string(),
@@ -487,7 +499,12 @@ float4 fsMain(VOut input) : SV_Target { return float4(1.0, 1.0, 1.0, 1.0); }
 fn a_kernel_runs_and_a_render_pipeline_is_created_from_one_module() -> slango::Result<()> {
     let device = device();
     let module = load(&device, CHECKED);
-    let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+    let pipeline = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )?;
     let data = Buffer::from_slice(&device, &[1.0_f32, 2.0, 3.0])?;
     module
         .kernel("double_each")?
@@ -502,13 +519,18 @@ fn a_kernel_runs_and_a_render_pipeline_is_created_from_one_module() -> slango::R
 #[test]
 fn one_module_creates_several_pipelines() -> slango::Result<()> {
     let module = load(&device(), CHECKED);
-    let first = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+    let first = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )?;
     let mut options = options_with(
-        TextureFormat::Bgra8UnormSrgb,
-        Some(TextureFormat::Depth32Float),
+        ColourFormat::Bgra8UnormSrgb,
+        Some(DepthFormat::Depth32Float),
     );
     options.blend = Blend::Alpha;
-    let second = module.render_pipeline("vsMain", "fsMain", &options)?;
+    let second = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
     assert_ne!(format!("{first:?}"), format!("{second:?}"));
     Ok(())
 }

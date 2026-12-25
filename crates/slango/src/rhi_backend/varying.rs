@@ -1,22 +1,20 @@
-use std::path::Path;
-
 use slang_compiler::{
-    CompilerOptions, EntryPoint, GlobalSession, MatrixLayout, Session, Target, TargetFormat, Toggle,
+    CompileTarget, CompilerOptions, EntryPoint, GlobalSession, MatrixLayoutMode, Session, Target,
+    Toggle,
 };
 
 use crate::__private::EmbeddedSource;
 use crate::error::{Error, Result};
-use crate::layout::{self, CompiledRender, RenderStage, Source, Usage};
+use crate::layout::{self, CompiledRender, Messages, RenderStage, Source, Usage};
 
 /// The usage of each vertex attribute of one vertex entry point, by the
 /// name of the entry point and the path of each attribute.
 pub(super) type AttributeUsage = (String, Vec<(String, Usage)>);
 
 /// The Slang source of a load: the modules that it loads first, in their
-/// order, the search paths, and the module itself.
+/// order, and the module itself.
 pub(super) struct LoadSource<'s> {
     pub(super) imports: &'s [EmbeddedSource<'s>],
-    pub(super) search_paths: &'s [&'s Path],
     pub(super) source: &'s Source<'s>,
 }
 
@@ -67,16 +65,16 @@ pub(super) fn spirv_usage(
     load: &LoadSource<'_>,
     names: &[&str],
 ) -> Result<Vec<AttributeUsage>> {
-    let mut target_options = CompilerOptions::default();
-    target_options.glsl_force_scalar_layout(Toggle::On);
+    let target_options = CompilerOptions::new().glsl_force_scalar_layout(Toggle::On);
     let mut builder = Session::builder(global)
-        .target(Target::new(TargetFormat::Spirv).options(target_options))
+        .target(Target::new(CompileTarget::Spirv).options(target_options))
         .define(define, "1")
-        .matrix_layout(MatrixLayout::RowMajor);
-    for path in load.search_paths {
+        .matrix_layout_mode(MatrixLayoutMode::RowMajor);
+    for path in load.source.search_paths {
         builder = builder.search_path(path);
     }
     let session = builder.build().map_err(Error::compile)?;
+    let messages = Messages::default();
     let mut imports = Vec::with_capacity(load.imports.len());
     for import in load.imports {
         imports.push(
@@ -95,7 +93,7 @@ pub(super) fn spirv_usage(
         .iter()
         .map(|name| module.entry_point(name).map_err(Error::compile))
         .collect::<Result<Vec<EntryPoint>>>()?;
-    let program = layout::link_program(&session, &[&module], &entry_points)?;
+    let program = layout::link_program(&session, &[&module], &entry_points, &messages)?;
     let target = session.target_index(0).map_err(Error::compile)?;
     let (_, records) = layout::walk_program(
         &program,
@@ -114,6 +112,7 @@ pub(super) fn spirv_usage(
             .0
         },
         None,
+        &messages,
     )?;
     Ok(records
         .into_iter()

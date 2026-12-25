@@ -1,4 +1,4 @@
-use slango::{Device, Draw, RenderPipeline, Texture, TextureFormat};
+use slango::{ColourFormat, Device, Draw, RenderPipeline, Texture, TextureFormat};
 
 use crate::error::{Error, ErrorKind, Result};
 
@@ -17,11 +17,11 @@ use crate::error::{Error, ErrorKind, Result};
 /// in that image on the next frame that Slint renders, and
 /// [`View::resize`] replaces the texture when the element changes size.
 ///
-/// The pipeline needs the colour format [`TextureFormat::Rgba8Unorm`],
-/// which is the default of [`slango::RenderPipelineOptions`]. A pipeline of
-/// another colour format, or of another device, fails at the draw. The view
-/// has no depth target, so a pipeline with a depth format is given one with
-/// [`Draw::depth`] at each draw.
+/// The pipeline needs the colour format [`ColourFormat::Rgba8Unorm`], which is
+/// the default of [`slango::RenderPipelineOptions`], and the device of the
+/// view. [`View::new`] and [`View::set_pipeline`], which replaces the pipeline
+/// of a view, refuse any other. The view has no depth target, so a pipeline
+/// with a depth format is given one with [`Draw::depth`] at each draw.
 ///
 /// A view is neither [`Send`] nor [`Sync`], because it holds a
 /// [`slango::Device`] and objects of that device, which stay on the thread
@@ -39,7 +39,7 @@ use crate::error::{Error, ErrorKind, Result};
 ///
 /// ```no_run
 /// use slang_slint::View;
-/// use slango::{Device, DeviceOptions, RenderPipelineOptions};
+/// use slango::{Device, DeviceOptions, RenderPipeline, RenderPipelineOptions};
 ///
 /// let device = Device::new(&DeviceOptions::default())?;
 /// let module = device.load_module_from_source(
@@ -65,9 +65,10 @@ use crate::error::{Error, ErrorKind, Result};
 ///         }
 ///     "#,
 /// )?;
-/// let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+/// let options = RenderPipelineOptions::default();
+/// let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
 /// let view = View::new(device, pipeline, [64, 32])?;
-/// view.draw().set("colour", [1.0_f32, 0.0, 0.0, 1.0]).submit(3, 1)?;
+/// view.draw().set("colour", [1.0_f32, 0.0, 0.0, 1.0]).submit(3)?;
 /// assert!(view.texture().read()?.iter().all(|pixel| *pixel == [255, 0, 0, 255]));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -101,8 +102,7 @@ impl View {
     /// with the size of the `Image` element in physical pixels, which is its
     /// size in the `.slint` file times the scale factor of the window. The
     /// texture has the format [`TextureFormat::Rgba8Unorm`], so the colours
-    /// that the shader writes appear unchanged. The view does not check the
-    /// pipeline, whose colour format and device the draw checks.
+    /// that the shader writes appear unchanged.
     ///
     /// # Examples
     ///
@@ -110,12 +110,16 @@ impl View {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] of kind [`ErrorKind::InvalidSize`] when the
-    /// width or the height is zero, and of kind [`ErrorKind::Slango`] when
-    /// `slango` cannot create the texture, such as when the size exceeds the
-    /// largest texture that the device allows.
+    /// Returns an [`Error`] of one of these kinds:
+    ///
+    /// - [`ErrorKind::InvalidPipeline`] when the pipeline belongs to another
+    ///   device or has another colour format than [`ColourFormat::Rgba8Unorm`].
+    /// - [`ErrorKind::InvalidSize`] when the width or the height is zero.
+    /// - [`ErrorKind::Slango`] when `slango` cannot create the texture, such
+    ///   as when the size exceeds the largest texture that the device allows.
     pub fn new(device: Device, pipeline: RenderPipeline, size: [u32; 2]) -> Result<Self> {
         const CREATE: &str = "create a view";
+        check_pipeline(&device, &pipeline, CREATE)?;
         check_size(size, CREATE)?;
         let texture = create_texture(&device, size, CREATE)?;
         Ok(Self {
@@ -123,6 +127,49 @@ impl View {
             pipeline,
             texture,
         })
+    }
+
+    /// Replaces the view's render pipeline, such as after the program has
+    /// loaded a changed shader.
+    ///
+    /// The view keeps its texture with its pixels, so the image that Slint
+    /// holds stays valid, and the next draw uses the new pipeline.
+    ///
+    /// # Examples
+    ///
+    /// This example loads a shader again and draws with it into the texture
+    /// that Slint already shows. It needs a GPU driver or a software driver
+    /// at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_slint::View;
+    /// use slang_slint::slango::{self, Device, DeviceOptions, RenderPipeline, RenderPipelineOptions};
+    ///
+    /// fn load(device: &Device) -> slango::Result<RenderPipeline> {
+    ///     let module = device.load_module("gradient.slang")?;
+    ///     RenderPipeline::new(&module, "vsMain", "fsMain", &RenderPipelineOptions::default())
+    /// }
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let mut view = View::new(device.clone(), load(&device)?, [400, 200])?;
+    /// let image = view.to_image()?;
+    /// view.draw().submit(3)?;
+    /// view.set_pipeline(load(&device)?)?;
+    /// view.draw().submit(3)?;
+    /// # let _ = image;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidPipeline`] when the
+    /// pipeline belongs to another device than the view or has another colour
+    /// format than [`ColourFormat::Rgba8Unorm`], the format of the texture.
+    /// The view then keeps its current pipeline.
+    pub fn set_pipeline(&mut self, pipeline: RenderPipeline) -> Result<()> {
+        check_pipeline(&self.device, &pipeline, "set the pipeline of a view")?;
+        self.pipeline = pipeline;
+        Ok(())
     }
 
     /// Starts a draw with the view's render pipeline into the view's
@@ -162,11 +209,12 @@ impl View {
     ///
     /// ```no_run
     /// use slang_slint::View;
-    /// use slango::{Device, DeviceOptions, RenderPipelineOptions};
+    /// use slango::{Device, DeviceOptions, RenderPipeline, RenderPipelineOptions};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let module = device.load_module("gradient.slang")?;
-    /// let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+    /// let options = RenderPipelineOptions::default();
+    /// let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
     /// let view = View::new(device, pipeline, [400, 200])?;
     /// let image: slint::Image = view.to_image()?;
     /// assert_eq!([image.size().width, image.size().height], [400, 200]);
@@ -176,12 +224,10 @@ impl View {
     /// # Errors
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::TextureImport`] when Slint
-    /// rejects the texture, or when the texture has no wgpu texture. Slint
-    /// accepts every texture of a view. This crate builds only with the
-    /// backend `wgpu` of `slango`, where every texture has a wgpu texture, so
-    /// this error is a defect of this crate.
+    /// rejects the texture. Slint accepts every texture of a view, so this
+    /// error is a defect of this crate.
     pub fn to_image(&self) -> Result<slint::Image> {
-        let texture = wgpu_texture(slango::wgpu::texture(&self.texture))?;
+        let texture = slango::wgpu_30::texture(&self.texture);
         slint::Image::try_from(texture.clone())
             .map_err(|error| Error::new(ErrorKind::TextureImport, TO_IMAGE).with_source(error))
     }
@@ -204,18 +250,19 @@ impl View {
     ///
     /// ```no_run
     /// use slang_slint::View;
-    /// use slango::{Device, DeviceOptions, RenderPipelineOptions};
+    /// use slango::{Device, DeviceOptions, RenderPipeline, RenderPipelineOptions};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let module = device.load_module("gradient.slang")?;
-    /// let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+    /// let options = RenderPipelineOptions::default();
+    /// let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
     /// let mut view = View::new(device, pipeline, [400, 200])?;
     /// let mut image = view.to_image()?;
     /// for size in [[400, 200], [640, 480]] {
     ///     if view.resize(size)? {
     ///         image = view.to_image()?;
     ///     }
-    ///     view.draw().submit(3, 1)?;
+    ///     view.draw().submit(3)?;
     /// }
     /// assert_eq!(view.size(), [640, 480]);
     /// assert_eq!([image.size().width, image.size().height], [640, 480]);
@@ -269,13 +316,23 @@ impl View {
 
 const TO_IMAGE: &str = "make an image of a view";
 
-fn wgpu_texture(
-    texture: Option<&slint::wgpu_30::wgpu::Texture>,
-) -> Result<&slint::wgpu_30::wgpu::Texture> {
-    texture.ok_or_else(|| {
-        Error::new(ErrorKind::TextureImport, TO_IMAGE)
-            .with_detail("the texture has no wgpu texture".to_owned())
-    })
+fn check_pipeline(
+    device: &Device,
+    pipeline: &RenderPipeline,
+    operation: &'static str,
+) -> Result<()> {
+    let problem = if pipeline.device() != device {
+        "the render pipeline belongs to another device".to_owned()
+    } else if pipeline.colour_format() != ColourFormat::Rgba8Unorm {
+        format!(
+            "the render pipeline draws into {:?}, and the texture of a view is {:?}",
+            pipeline.colour_format(),
+            ColourFormat::Rgba8Unorm
+        )
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(ErrorKind::InvalidPipeline, operation).with_detail(problem))
 }
 
 fn check_size([width, height]: [u32; 2], operation: &'static str) -> Result<()> {
@@ -290,24 +347,6 @@ fn check_size([width, height]: [u32; 2], operation: &'static str) -> Result<()> 
 }
 
 fn create_texture(device: &Device, size: [u32; 2], operation: &'static str) -> Result<Texture> {
-    Texture::new(device, size, TextureFormat::Rgba8Unorm)
+    Texture::zeroed(device, size, TextureFormat::Rgba8Unorm)
         .map_err(|error| Error::new(ErrorKind::Slango, operation).with_source(error))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::wgpu_texture;
-    use crate::ErrorKind;
-    use std::error::Error as StdError;
-
-    #[test]
-    fn a_texture_without_a_wgpu_texture_is_a_texture_import_error_without_a_source() {
-        let error = wgpu_texture(None).expect_err("a missing wgpu texture was accepted");
-        assert_eq!(error.kind(), ErrorKind::TextureImport);
-        assert_eq!(
-            error.to_string(),
-            "cannot make an image of a view: the texture has no wgpu texture"
-        );
-        assert!(error.source().is_none());
-    }
 }

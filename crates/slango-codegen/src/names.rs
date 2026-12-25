@@ -14,38 +14,75 @@ const KEYWORDS: [&str; 52] = [
 
 const NOT_RAW: [&str; 4] = ["Self", "crate", "self", "super"];
 
-/// Returns the Rust name of a field for a Slang name or parameter path: the
-/// path in snake case, with `.` replaced by `_` and `_` inserted before an
-/// uppercase letter that follows a lowercase letter or a digit.
-pub(crate) fn snake_case(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
+/// Returns the words of a Slang name or parameter path in lowercase, without
+/// the separators `_` and `.`.
+///
+/// A word also ends before an uppercase letter that follows a lowercase
+/// letter or a digit, and before the last uppercase letter of a run that a
+/// lowercase letter follows, so an acronym is one word: `HTTPServer` gives
+/// `http` and `server`.
+fn words(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
     let mut previous: Option<char> = None;
-    for character in path.chars() {
-        if character == '.' {
-            out.push('_');
-        } else if character.is_ascii_uppercase() {
-            if previous
-                .is_some_and(|previous| previous.is_ascii_lowercase() || previous.is_ascii_digit())
-            {
-                out.push('_');
-            }
-            out.push(character.to_ascii_lowercase());
-        } else {
-            out.push(character);
+    let mut characters = name.chars().peekable();
+    while let Some(character) = characters.next() {
+        if matches!(character, '_' | '.') {
+            words.push(std::mem::take(&mut word));
+            previous = None;
+            continue;
         }
+        let starts_word = character.is_ascii_uppercase()
+            && previous.is_some_and(|previous| {
+                previous.is_ascii_lowercase()
+                    || previous.is_ascii_digit()
+                    || (previous.is_ascii_uppercase()
+                        && characters.peek().is_some_and(char::is_ascii_lowercase))
+            });
+        if starts_word {
+            words.push(std::mem::take(&mut word));
+        }
+        word.push(character.to_ascii_lowercase());
         previous = Some(character);
     }
-    out
+    words.push(word);
+    words.retain(|word| !word.is_empty());
+    words
 }
 
-/// Returns the Rust name of a type for a Slang name: the name in upper camel
-/// case, with each part between `_` and `.` starting with an uppercase
-/// letter.
+/// Returns the Rust name of a field for a Slang name or parameter path: its
+/// words in snake case.
+///
+/// The underscores at both ends of the name stay, so that a name such as
+/// `self_` or `_1st` keeps what makes it a Rust identifier.
+pub(crate) fn snake_case(path: &str) -> String {
+    let words = words(path);
+    if words.is_empty() {
+        return path.to_owned();
+    }
+    let leading = path.len() - path.trim_start_matches('_').len();
+    let trailing = path.len() - path.trim_end_matches('_').len();
+    format!(
+        "{}{}{}",
+        "_".repeat(leading),
+        words.join("_"),
+        "_".repeat(trailing)
+    )
+}
+
+/// Returns the Rust name of a type for a Slang name: its words in upper camel
+/// case.
+///
+/// A leading underscore stays only before a digit, with which no Rust
+/// identifier starts.
 pub(crate) fn upper_camel_case(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
-    for part in name.split(['_', '.']) {
-        let mut characters = part.chars();
+    for word in words(name) {
+        let mut characters = word.chars();
         if let Some(first) = characters.next() {
+            if out.is_empty() && first.is_ascii_digit() && name.starts_with('_') {
+                out.push('_');
+            }
             out.push(first.to_ascii_uppercase());
             out.extend(characters);
         }
@@ -91,12 +128,18 @@ pub(crate) struct Scope {
 impl Scope {
     /// Returns a scope in which each of `reserved` is taken by `owner`.
     pub(crate) fn reserving(reserved: &[&str], owner: &str) -> Self {
-        Self {
-            taken: reserved
+        let mut scope = Self::default();
+        scope.reserve(reserved, owner);
+        scope
+    }
+
+    /// Takes each of `reserved` for `owner`.
+    pub(crate) fn reserve(&mut self, reserved: &[&str], owner: &str) {
+        self.taken.extend(
+            reserved
                 .iter()
-                .map(|name| ((*name).to_owned(), owner.to_owned()))
-                .collect(),
-        }
+                .map(|name| ((*name).to_owned(), owner.to_owned())),
+        );
     }
 
     /// Takes `name` for `what`, the Slang item it comes from, and returns
@@ -121,30 +164,53 @@ mod tests {
     use super::{Scope, ident, snake_case, upper_camel_case};
     use crate::ErrorKind;
 
+    /// Slang names with the Rust names of their field and of their type.
+    const NAMES: [(&str, &str, &str); 27] = [
+        ("count", "count", "Count"),
+        ("computeMain", "compute_main", "ComputeMain"),
+        ("compute_main", "compute_main", "ComputeMain"),
+        ("Settings", "settings", "Settings"),
+        ("CSMain", "cs_main", "CsMain"),
+        ("MY_KERNEL", "my_kernel", "MyKernel"),
+        ("HTTPServer", "http_server", "HttpServer"),
+        ("gHDRScale", "g_hdr_scale", "GHdrScale"),
+        ("loadHDR", "load_hdr", "LoadHdr"),
+        ("XYZ", "xyz", "Xyz"),
+        ("X", "x", "X"),
+        ("aB", "a_b", "AB"),
+        ("ABc", "a_bc", "ABc"),
+        ("vector3Length", "vector3_length", "Vector3Length"),
+        ("float3x3", "float3x3", "Float3x3"),
+        ("BVH8Node", "bvh8_node", "Bvh8Node"),
+        ("Texture2D", "texture2_d", "Texture2D"),
+        ("mip_0_size", "mip_0_size", "Mip0Size"),
+        ("two__parts", "two_parts", "TwoParts"),
+        ("__scale__twice", "__scale_twice", "ScaleTwice"),
+        ("_Tail", "_tail", "Tail"),
+        ("type_", "type_", "Type"),
+        ("self_", "self_", "Self"),
+        ("_3DGrid", "_3_d_grid", "_3DGrid"),
+        ("params.offset", "params_offset", "ParamsOffset"),
+        ("cb.innerValue", "cb_inner_value", "CbInnerValue"),
+        ("a._b", "a_b", "AB"),
+    ];
+
     #[test]
-    fn snake_case_splits_at_an_uppercase_letter_after_a_lowercase_letter_or_a_digit() {
-        assert_eq!(snake_case("count"), "count");
-        assert_eq!(snake_case("thresholdValue"), "threshold_value");
-        assert_eq!(snake_case("vector3Length"), "vector3_length");
-        assert_eq!(snake_case("XYZ"), "xyz");
-        assert_eq!(snake_case("_Tail"), "_tail");
-        assert_eq!(snake_case("already_snake"), "already_snake");
+    fn a_slang_name_gives_a_field_in_snake_case_and_a_type_in_upper_camel_case() {
+        for (name, field, ty) in NAMES {
+            assert_eq!(snake_case(name), field, "{name}");
+            assert_eq!(upper_camel_case(name), ty, "{name}");
+        }
     }
 
     #[test]
-    fn snake_case_replaces_each_dot_of_a_path() {
-        assert_eq!(snake_case("params.offset"), "params_offset");
-        assert_eq!(snake_case("Settings.Scale"), "settings_scale");
-        assert_eq!(snake_case("cb.innerValue"), "cb_inner_value");
-    }
-
-    #[test]
-    fn upper_camel_case_starts_each_part_with_an_uppercase_letter() {
-        assert_eq!(upper_camel_case("saxpy"), "Saxpy");
-        assert_eq!(upper_camel_case("computeMain"), "ComputeMain");
-        assert_eq!(upper_camel_case("compute_main"), "ComputeMain");
-        assert_eq!(upper_camel_case("__scale__twice"), "ScaleTwice");
-        assert_eq!(upper_camel_case("CSMain"), "CSMain");
+    fn a_name_without_a_word_or_with_a_leading_digit_gives_no_identifier() {
+        for (name, field, ty) in [("_", "_", ""), ("", "", ""), ("1st", "1st", "1st")] {
+            assert_eq!(snake_case(name), field, "{name}");
+            assert_eq!(upper_camel_case(name), ty, "{name}");
+            assert!(ident(field, "the parameter").is_err(), "{name}");
+            assert!(ident(ty, "the kernel").is_err(), "{name}");
+        }
     }
 
     #[test]

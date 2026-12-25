@@ -14,10 +14,11 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::kernel::Kernel;
 use crate::layout::{Access, Binding, Resource, Scalar, Usage};
 use crate::marshal::{
-    self, Element, Marshalled, TensorElement, Value, ValueType, marshal, scalar_type,
+    self, BufferElementType, Element, Marshalled, PlainType, TensorElement, Value, marshal,
+    scalar_type,
 };
 use crate::sampler::Sampler;
-use crate::tensor::{Strided, Tensor};
+use crate::tensor::{Strided, Tensor, kernel_uint};
 use crate::texture::Texture;
 
 /// One run of a [`Function`] on the GPU, as the arguments of its parameters.
@@ -101,10 +102,11 @@ use crate::texture::Texture;
 /// Sizes and values do not matter, so a loop over data of changing length
 /// compiles once.
 ///
-/// Every setter always succeeds, and a later use of the same setter for the
-/// same name replaces the earlier one. A call keeps its arguments, so it can
-/// run the function again with the same arguments. It borrows its function,
-/// the names, the tensors, the buffers, the textures, and the samplers.
+/// Every setter always succeeds, and a later setter for the same name replaces
+/// the earlier one, whichever two setters they are. A call keeps its arguments, so it can
+/// run the function again with the same arguments. It borrows its function, the
+/// tensors, the buffers, the textures, and the samplers. A setter takes the
+/// name as text that the call borrows, such as a literal, or as a `String`.
 ///
 /// A call is neither [`Send`] nor [`Sync`], because the function that it
 /// borrows stays on the thread that created its [`Device`]. This program
@@ -171,7 +173,7 @@ pub struct FunctionCall<'a> {
 /// handle of a buffer and `G` an [`Argument`].
 #[derive(Debug)]
 struct Given<'a, B, G> {
-    name: &'a str,
+    name: Cow<'a, str>,
     argument: Setting<B, G>,
 }
 
@@ -179,7 +181,7 @@ struct Given<'a, B, G> {
 /// the parameter `name` are.
 #[derive(Debug)]
 struct Map<'a> {
-    name: &'a str,
+    name: Cow<'a, str>,
     dims: Vec<usize>,
 }
 
@@ -188,52 +190,6 @@ enum Setting<B, G> {
     /// What a call of a kernel takes as well.
     Shared(G),
     Tensor(View<B>),
-}
-
-impl<B, C, V, S, A, M> Setting<B, Argument<C, V, S, A, M>> {
-    fn setter(&self) -> Setter {
-        match self {
-            Self::Tensor(_) => Setter::Tensor,
-            Self::Shared(Argument::Value(_)) => Setter::Set,
-            Self::Shared(Argument::Buffer(_)) => Setter::Bind,
-            Self::Shared(Argument::Gradient(_)) => Setter::Gradient,
-            Self::Shared(Argument::Texture(_)) => Setter::Texture,
-            Self::Shared(Argument::Sampler(_)) => Setter::Sampler,
-            Self::Shared(Argument::Tlas(_)) => Setter::Tlas,
-            Self::Shared(Argument::Address(_)) => Setter::Address,
-            Self::Shared(Argument::CooperativeMatrix(_)) => Setter::CooperativeMatrix,
-        }
-    }
-}
-
-/// The method that gives an argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Setter {
-    Set,
-    Tensor,
-    Bind,
-    Gradient,
-    Texture,
-    Sampler,
-    Tlas,
-    Address,
-    CooperativeMatrix,
-}
-
-impl fmt::Display for Setter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Set => "set",
-            Self::Tensor => "tensor",
-            Self::Bind => "bind",
-            Self::Gradient => "gradient",
-            Self::Texture => "texture",
-            Self::Sampler => "sampler",
-            Self::Tlas => "tlas",
-            Self::Address => "address",
-            Self::CooperativeMatrix => "cooperative_matrix",
-        })
-    }
 }
 
 /// A tensor of a call.
@@ -341,8 +297,11 @@ impl<'a> FunctionCall<'a> {
     /// # Examples
     ///
     /// See the example of [`Function::call`].
-    pub fn set(&mut self, name: &'a str, value: impl Value) -> &mut Self {
-        self.give(name, Setting::Shared(Argument::Value(marshal(&value))))
+    pub fn set<V: Value>(&mut self, name: impl Into<Cow<'a, str>>, value: V) -> &mut Self {
+        self.give(
+            name.into(),
+            Setting::Shared(Argument::Value(marshal(&value))),
+        )
     }
 
     /// Gives `tensor` to the parameter `name`, which reads it, writes it, or
@@ -356,9 +315,13 @@ impl<'a> FunctionCall<'a> {
     /// # Examples
     ///
     /// See the example of [`FunctionCall`].
-    pub fn tensor<T: TensorElement>(&mut self, name: &'a str, tensor: &'a Tensor<T>) -> &mut Self {
+    pub fn tensor<T: TensorElement>(
+        &mut self,
+        name: impl Into<Cow<'a, str>>,
+        tensor: &'a Tensor<T>,
+    ) -> &mut Self {
         let view = view(tensor, self.device());
-        self.give(name, Setting::Tensor(view))
+        self.give(name.into(), Setting::Tensor(view))
     }
 
     /// Makes the leading dimension at the position `i` of the tensor for the
@@ -405,12 +368,16 @@ impl<'a> FunctionCall<'a> {
     /// assert_eq!(products.read()?, [10.0, 20.0, 30.0, 20.0, 40.0, 60.0]);
     /// # Ok::<(), slango::Error>(())
     /// ```
-    pub fn map(&mut self, name: &'a str, dims: &[usize]) -> &mut Self {
+    pub fn map(&mut self, name: impl Into<Cow<'a, str>>, dims: &[usize]) -> &mut Self {
         let map = Map {
-            name,
+            name: name.into(),
             dims: dims.to_vec(),
         };
-        match self.maps.iter_mut().find(|earlier| earlier.name == name) {
+        match self
+            .maps
+            .iter_mut()
+            .find(|earlier| earlier.name == map.name)
+        {
             Some(earlier) => *earlier = map,
             None => self.maps.push(map),
         }
@@ -495,9 +462,13 @@ impl<'a> FunctionCall<'a> {
     /// assert_eq!(entry.read()?, [30.0]);
     /// # Ok::<(), slango::Error>(())
     /// ```
-    pub fn bind<T: Element>(&mut self, path: &'a str, buffer: &'a Buffer<T>) -> &mut Self {
+    pub fn bind<T: Element>(
+        &mut self,
+        path: impl Into<Cow<'a, str>>,
+        buffer: &'a Buffer<T>,
+    ) -> &mut Self {
         let argument = call::buffer_argument(buffer, self.device());
-        self.give(path, Setting::Shared(argument))
+        self.give(path.into(), Setting::Shared(argument))
     }
 
     /// Binds a texture to the `Texture2D` at the parameter path `path` of a
@@ -510,7 +481,7 @@ impl<'a> FunctionCall<'a> {
     /// time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slango::{Device, DeviceOptions, Sampler, SamplerOptions, Texture};
+    /// use slango::{ColourFormat, Device, DeviceOptions, Sampler, SamplerOptions, Texture};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let module = device.load_module_from_source(
@@ -521,7 +492,8 @@ impl<'a> FunctionCall<'a> {
     ///         float4 look(float2 uv) { return image.SampleLevel(nearest, uv, 0); }
     ///     ",
     /// )?;
-    /// let image = Texture::from_pixels(&device, [2, 1], &[[0, 0, 0, 255], [255, 0, 0, 255]])?;
+    /// let pixels = [[0, 0, 0, 255], [255, 0, 0, 255]];
+    /// let image = Texture::from_pixels(&device, [2, 1], ColourFormat::Rgba8Unorm, &pixels)?;
     /// let nearest = Sampler::new(&device, &SamplerOptions::default())?;
     /// let colour = module
     ///     .function("look")?
@@ -533,9 +505,9 @@ impl<'a> FunctionCall<'a> {
     /// assert_eq!(colour.read()?, [1.0, 0.0, 0.0, 1.0]);
     /// # Ok::<(), slango::Error>(())
     /// ```
-    pub fn texture(&mut self, path: &'a str, texture: &'a Texture) -> &mut Self {
+    pub fn texture(&mut self, path: impl Into<Cow<'a, str>>, texture: &'a Texture) -> &mut Self {
         let argument = call::texture_argument(texture, self.device());
-        self.give(path, Setting::Shared(argument))
+        self.give(path.into(), Setting::Shared(argument))
     }
 
     /// Binds a sampler to the `SamplerState` at the parameter path `path` of
@@ -544,9 +516,9 @@ impl<'a> FunctionCall<'a> {
     /// # Examples
     ///
     /// See the example of [`FunctionCall::texture`].
-    pub fn sampler(&mut self, path: &'a str, sampler: &'a Sampler) -> &mut Self {
+    pub fn sampler(&mut self, path: impl Into<Cow<'a, str>>, sampler: &'a Sampler) -> &mut Self {
         let argument = call::sampler_argument(sampler, self.device());
-        self.give(path, Setting::Shared(argument))
+        self.give(path.into(), Setting::Shared(argument))
     }
 
     /// Checks every argument and runs the function once for each element of
@@ -565,8 +537,7 @@ impl<'a> FunctionCall<'a> {
     /// Returns an [`Error`] of these kinds:
     ///
     /// - [`ErrorKind::InvalidArgument`] when a name is neither a parameter
-    ///   of the function nor a global parameter of its module, when two
-    ///   different setters set one name, when a parameter of the function or a
+    ///   of the function nor a global parameter of its module, when a parameter of the function or a
     ///   global parameter that it uses is not set, when an `out` or `inout`
     ///   parameter has no tensor, when [`FunctionCall::map`] names a parameter
     ///   without a tensor, when a type does not match, when
@@ -598,12 +569,12 @@ impl<'a> FunctionCall<'a> {
     ///   [`Module::kernel`](crate::Module::kernel) refuses for a kernel. On a
     ///   device with cooperative vectors, a function that uses a global
     ///   `ByteAddressBuffer` fails with [`ErrorKind::InvalidArgument`]
-    ///   instead, because a call cannot bind a cooperative matrix. A CUDA or
-    ///   CPU device refuses every function of a module with a global
+    ///   instead, because a call cannot bind a cooperative vector matrix. A
+    ///   CUDA or CPU device refuses every function of a module with a global
     ///   `ByteAddressBuffer` or `RWByteAddressBuffer`, also one that does not
-    ///   use it. A Direct3D 12 device refuses in the same way every function of
-    ///   a module with a global pointer, because Slang compiles no pointers for
-    ///   Direct3D 12.
+    ///   use it. A Direct3D 12 device refuses in the same way every function
+    ///   of a module with a global pointer, because Slang compiles no pointers
+    ///   for Direct3D 12.
     /// - [`ErrorKind::Backend`] when the backend reports another error.
     ///
     /// [`Error`]: crate::Error
@@ -633,8 +604,8 @@ impl<'a> FunctionCall<'a> {
     /// function returns and writes changes with that number. The weights are
     /// the cotangents: that of the return value comes from
     /// [`FunctionCall::cotangent`], and that of an `out` or `inout` parameter
-    /// from the gradient of its tensor, which [`Tensor::with_grad`] attaches.
-    /// A cotangent that is not given is zero.
+    /// from the gradient of its tensor, which [`Tensor::attach_gradient`]
+    /// attaches. A cotangent that is not given is zero.
     ///
     /// A parameter is differentiable when its type consists of `float` and it
     /// is not marked `no_diff`. The method treats the arguments of the
@@ -703,7 +674,7 @@ impl<'a> FunctionCall<'a> {
     /// let x = Tensor::from_slice(&device, &[3], &[1.0_f32, 2.0, 3.0])?;
     /// let y = Tensor::from_slice(&device, &[3], &[2.0_f32, 4.0, 6.0])?;
     /// let gradient = Tensor::zeroed(&device, &[])?;
-    /// let slope = Tensor::zeroed(&device, &[])?.with_grad(&gradient)?;
+    /// let slope = Tensor::zeroed(&device, &[])?.attach_gradient(&gradient)?;
     /// let one = Tensor::from_slice(&device, &[], &[1.0_f32])?;
     /// for _ in 0..20 {
     ///     gradient.fill(0.0)?;
@@ -850,7 +821,7 @@ impl<'a> FunctionCall<'a> {
                 "`evaluate` returns the result of {subject} in a new tensor, and the call also gives a tensor for it, which only `run` takes"
             )));
         }
-        check_element(subject, "the result", &T::value_type(), &ty)?;
+        check_element(subject, "the result", &T::element_type(), &ty)?;
         let device = self.device();
         let limits = device.backend().max_workgroups();
         let shaped = check_arguments(signature, &arguments, Mode::Primal, None, limits)?;
@@ -860,7 +831,7 @@ impl<'a> FunctionCall<'a> {
             bound: Bound {
                 handle: (),
                 stride: T::STRIDE,
-                element: T::value_type(),
+                element: T::element_type(),
                 len,
                 size: buffer::checked_size(device, len, T::STRIDE)?,
                 on_device: true,
@@ -879,20 +850,17 @@ impl<'a> FunctionCall<'a> {
         &self.function.module.device
     }
 
-    /// Records an argument, in place of an earlier one for the same name by
-    /// the same setter. One by another setter stays, so that the run finds
-    /// both.
+    /// Records an argument, in place of an earlier one for the same name.
     fn give(
         &mut self,
-        name: &'a str,
+        name: Cow<'a, str>,
         argument: Setting<&'a backend::Buffer, CallArgument<'a>>,
     ) -> &mut Self {
-        let setter = argument.setter();
         let given = Given { name, argument };
         match self
             .given
             .iter_mut()
-            .find(|earlier| earlier.name == name && earlier.argument.setter() == setter)
+            .find(|earlier| earlier.name == given.name)
         {
             Some(earlier) => *earlier = given,
             None => self.given.push(given),
@@ -903,22 +871,22 @@ impl<'a> FunctionCall<'a> {
     /// Makes the checks that follow those of [`check_arguments`], which gave
     /// `shaped`, creates the generated kernel, and plans its dispatch.
     /// `returned` is the tensor for the return value.
-    fn prepare(
-        &self,
+    fn prepare<'s>(
+        &'s self,
         shaped: Shaped,
         arguments: &[ParameterArgument<'_, &'a backend::Buffer>],
         returned: Option<&View<()>>,
-    ) -> Result<Prepared<'a>> {
+    ) -> Result<Prepared<'s>> {
         let Function {
             module, signature, ..
         } = self.function;
         let subject = Subject::Function(&signature.name);
-        let globals: Vec<(&'a str, &CallArgument<'a>)> = self
+        let globals: Vec<(&'s str, &CallArgument<'a>)> = self
             .given
             .iter()
-            .filter(|given| !signature.has_parameter(given.name))
+            .filter(|given| !signature.has_parameter(&given.name))
             .filter_map(|given| match &given.argument {
-                Setting::Shared(argument) => Some((given.name, argument)),
+                Setting::Shared(argument) => Some((&*given.name, argument)),
                 Setting::Tensor(_) => None,
             })
             .collect();
@@ -943,7 +911,7 @@ impl<'a> FunctionCall<'a> {
             .generated
             .get_or_create(key, |key, name| self.create(key, name))?;
         check_written_once(subject, &with_access(buffers, &kernel.layout.bindings))?;
-        let given: Vec<(Cow<'a, str>, CallArgument<'a>)> = given
+        let given: Vec<(Cow<'s, str>, CallArgument<'s>)> = given
             .into_iter()
             .map(|(path, argument)| (Cow::Owned(path), argument))
             .chain(
@@ -977,11 +945,11 @@ impl<'a> FunctionCall<'a> {
         returned: Option<Bound<&backend::Buffer>>,
     ) -> Result<()> {
         let name = prepared.returned.buffer();
-        let arguments: Vec<(&str, CallArgument<'_>)> = prepared
+        let arguments: Vec<(Cow<'_, str>, CallArgument<'_>)> = prepared
             .arguments
             .iter()
-            .map(|(path, argument)| (&**path, argument.clone()))
-            .chain(returned.map(|bound| (name.as_str(), Argument::Buffer(bound))))
+            .map(|(path, argument)| (Cow::Borrowed(&**path), argument.clone()))
+            .chain(returned.map(|bound| (Cow::Borrowed(name.as_str()), Argument::Buffer(bound))))
             .collect();
         call::submit(
             Subject::Function(&self.function.signature.name),
@@ -1017,7 +985,7 @@ impl<'a> FunctionCall<'a> {
 
 impl fmt::Debug for FunctionCall<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<&str> = self.given.iter().map(|given| given.name).collect();
+        let names: Vec<&str> = self.given.iter().map(|given| &*given.name).collect();
         f.debug_struct("FunctionCall")
             .field("function", &self.function.signature.name)
             .field("arguments", &names)
@@ -1032,7 +1000,7 @@ fn view<'a, T: TensorElement>(tensor: &'a Tensor<T>, device: &Device) -> View<&'
         bound: call::bound(tensor.buffer(), device),
         strided: tensor.strided().clone(),
         gradient: tensor
-            .gradient()
+            .attached()
             .map(|gradient| Box::new(view(gradient, device))),
     }
 }
@@ -1047,7 +1015,7 @@ type GlobalArgument<'a, 'g, B, V, S, A, M> = (&'a str, &'g Argument<B, V, S, A, 
 type KernelArgument<B, V, S, A, M> = (String, Argument<B, V, S, A, M>);
 
 /// Returns the argument of each parameter of the function, in the order of
-/// the parameters, once every name is known and set in one way, every
+/// the parameters, once every name is known, every
 /// parameter is set that `mode` needs, each has an argument of the kind that
 /// its direction takes, and each of `maps` is for a tensor.
 fn parameter_arguments<'g, B, V, S, A, M>(
@@ -1057,28 +1025,14 @@ fn parameter_arguments<'g, B, V, S, A, M>(
     mode: Mode,
 ) -> Result<Vec<ParameterArgument<'g, B>>> {
     let subject = Subject::Function(&signature.name);
-    let names = given.iter().map(|given| given.name);
+    let names = given.iter().map(|given| &*given.name);
     if let Some(name) = names
-        .chain(maps.iter().map(|map| map.name))
+        .chain(maps.iter().map(|map| &*map.name))
         .find(|name| !signature.has_parameter(name) && !signature.has_global(name))
     {
         return Err(subject.invalid(format!(
             "{subject} has no parameter `{name}`, and its module has no global parameter at that path"
         )));
-    }
-    for (position, argument) in given.iter().enumerate() {
-        let name = argument.name;
-        if let Some(other) = given
-            .iter()
-            .skip(position + 1)
-            .find(|other| other.name == name)
-        {
-            return Err(subject.invalid(format!(
-                "the call of {subject} sets the parameter `{name}` both with `{}` and with `{}`",
-                argument.argument.setter(),
-                other.argument.setter()
-            )));
-        }
     }
     let settings = signature
         .parameters
@@ -1099,7 +1053,7 @@ fn parameter_arguments<'g, B, V, S, A, M>(
         })
         .collect::<Result<Vec<_>>>()?;
     if let Some(global) = given.iter().find(|given| {
-        matches!(given.argument, Setting::Tensor(_)) && !signature.has_parameter(given.name)
+        matches!(given.argument, Setting::Tensor(_)) && !signature.has_parameter(&given.name)
     }) {
         return Err(subject.invalid(format!(
             "`{}` is a global parameter of the module of {subject}, and a tensor goes only to a parameter of the function, so bind the buffer of the tensor",
@@ -1365,8 +1319,8 @@ fn check_tensor<B>(subject: Subject<'_>, what: &str, bound: &Bound<B>, ty: &Part
     check_element(subject, what, &bound.element, ty)
 }
 
-fn check_value(subject: Subject<'_>, what: &str, value: &ValueType, ty: &Parts) -> Result<()> {
-    let expected = ValueType::Plain {
+fn check_value(subject: Subject<'_>, what: &str, value: &PlainType, ty: &Parts) -> Result<()> {
+    let expected = PlainType {
         scalar: ty.scalar,
         dims: ty.dims(),
     };
@@ -1376,12 +1330,17 @@ fn check_value(subject: Subject<'_>, what: &str, value: &ValueType, ty: &Parts) 
     Err(subject.invalid(format!(
         "{what} of {subject} has the Slang type `{}`, and the value has the Rust type `{}`",
         ty.name(),
-        marshal::rust_type_name(value)
+        marshal::plain_type_name(value)
     )))
 }
 
-fn check_element(subject: Subject<'_>, what: &str, element: &ValueType, ty: &Parts) -> Result<()> {
-    if *element == scalar_type(ty.scalar) {
+fn check_element(
+    subject: Subject<'_>,
+    what: &str,
+    element: &BufferElementType,
+    ty: &Parts,
+) -> Result<()> {
+    if *element == BufferElementType::Plain(scalar_type(ty.scalar)) {
         return Ok(());
     }
     Err(subject.invalid(format!(
@@ -1519,11 +1478,13 @@ fn check_limits(
     max_count: u32,
     max_size: u64,
 ) -> Result<()> {
-    if !u32::try_from(buffers.len()).is_ok_and(|count| count <= max_count) {
-        return Err(subject.invalid(format!(
-            "the call of {subject} binds {} storage buffers, one for each tensor, each gradient, and each buffer of a global parameter, and the device allows {max_count}",
-            buffers.len()
-        )));
+    if let Some(excess) = call::excess_storage_buffers(
+        format_args!("the call of {subject} binds"),
+        buffers.len(),
+        ", one for each tensor, each gradient, and each buffer of a global parameter",
+        max_count,
+    ) {
+        return Err(subject.invalid(excess));
     }
     buffers.iter().try_for_each(|buffer| {
         call::check_storage_size(subject, buffer.place, buffer.size, max_size)
@@ -1585,7 +1546,7 @@ fn kernel_arguments<B: Clone, V, S, A, M>(
                     given.extend(places(slot, &gradient.strided, leading, 0));
                     let mut bound = gradient.bound.clone();
                     if parameter.direction == Direction::In {
-                        bound.element = scalar_type(Scalar::Uint32);
+                        bound.element = BufferElementType::Plain(scalar_type(Scalar::Uint32));
                     }
                     given.push((slot.buffer(), Argument::Buffer(bound)));
                 }
@@ -1621,8 +1582,9 @@ fn places<B, V, S, A, M>(
         },
     );
     let steps = iter::repeat_n(0, missing).chain(own).enumerate();
-    iter::once(uint(slot.offset(), strided.offset))
-        .chain(steps.map(|(dimension, stride)| uint(slot.stride(dimension), stride)))
+    let place = |path, value| uint(path, kernel_uint(value));
+    iter::once(place(slot.offset(), strided.offset))
+        .chain(steps.map(|(dimension, stride)| place(slot.stride(dimension), stride)))
         .collect()
 }
 

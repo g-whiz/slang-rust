@@ -1,3 +1,7 @@
+use std::error::Error as StdError;
+
+use slang_compiler::Diagnostics;
+
 use crate::error::{Error, ErrorKind};
 
 /// The call of slang-rhi whose error [`from_rhi`] maps.
@@ -9,8 +13,22 @@ pub(super) enum Call {
     Other,
 }
 
+/// Returns the messages of Slang that `error` holds, itself or in the error of
+/// Slang that caused it.
+fn messages(error: &slang_rhi::Error) -> Diagnostics {
+    let own = error.diagnostics();
+    if !own.is_empty() {
+        return own.clone();
+    }
+    error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<slang_compiler::Error>())
+        .map_or_default(|cause| cause.diagnostics().clone())
+}
+
 /// Returns the error of `operation` for an error of slang-rhi from `call`,
-/// with the error of slang-rhi as its source.
+/// with the text of the error of slang-rhi and the messages of Slang when it
+/// holds any, and otherwise with that error as its source.
 ///
 /// A failure to create the device is [`ErrorKind::NoAdapter`] when slang-rhi
 /// finds no device, [`ErrorKind::InvalidArgument`] when slang-rhi refuses
@@ -31,7 +49,13 @@ pub(super) fn from_rhi(operation: &'static str, call: Call, error: slang_rhi::Er
         (Call::Other, slang_rhi::ErrorKind::Unsupported) => ErrorKind::Unsupported,
         (Call::Other, _) => ErrorKind::Backend,
     };
-    Error::new(kind, operation).with_source(error)
+    let failure = Error::new(kind, operation);
+    let messages = messages(&error);
+    if messages.is_empty() {
+        failure.with_source(error)
+    } else {
+        failure.with_messages(&error.to_string(), messages)
+    }
 }
 
 #[cfg(test)]

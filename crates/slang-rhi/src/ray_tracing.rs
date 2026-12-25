@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::ffi::{CString, c_char};
 use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
+use std::rc::Rc;
 
 use slang_compiler::Stage;
 use slang_rhi_sys::{IDevice, IRayTracingPassEncoder, IRayTracingPipeline, IShaderTable};
@@ -12,8 +13,9 @@ use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
 use crate::guard;
 use crate::owned::Owned;
+use crate::parameters::Parameters;
 use crate::program::{EntryPointRecord, ShaderProgram, diagnostics};
-use crate::shader_object::{Pass, ShaderObject};
+use crate::shader_object::{self, Pass, ShaderObject};
 
 /// The largest number of rays of one dispatch, the product of its three
 /// extents.
@@ -112,6 +114,36 @@ impl<'a> HitGroupDesc<'a> {
     }
 }
 
+/// The largest sizes in bytes of the data that the entry points of a ray
+/// tracing pipeline pass to each other, for [`RayTracingPipelineDesc::new`].
+///
+/// # Examples
+///
+/// This example states the sizes of a pipeline whose payload is one `float4`
+/// and whose rays hit triangles only:
+///
+/// ```
+/// use slang_rhi::RayTracingSizes;
+///
+/// let sizes = RayTracingSizes {
+///     max_payload_size: 16,
+///     max_attribute_size: 8,
+/// };
+/// # let _ = sizes;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a program builds the sizes with a struct literal, whose field names keep the two apart"
+)]
+pub struct RayTracingSizes {
+    /// The size of the largest ray payload, at least 4 and a multiple of 4.
+    pub max_payload_size: u32,
+    /// The size of the largest hit attributes, from 4 to 32 and a multiple of
+    /// 4. The attributes of a triangle, its two barycentrics, take 8 bytes.
+    pub max_attribute_size: u32,
+}
+
 /// The description of a ray tracing pipeline: its hit groups, the largest
 /// size of a ray payload and of hit attributes, and the largest depth of
 /// recursion of its rays.
@@ -133,36 +165,27 @@ impl<'a> HitGroupDesc<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RayTracingPipelineDesc<'a> {
     hit_groups: &'a [HitGroupDesc<'a>],
-    max_payload_size: u32,
-    max_attribute_size: u32,
+    sizes: RayTracingSizes,
     max_recursion: u32,
 }
 
 impl<'a> RayTracingPipelineDesc<'a> {
     /// Creates the description of a pipeline with the hit groups
-    /// `hit_groups`, in their order, whose ray payloads take at most
-    /// `max_payload_size` bytes and whose hit attributes take at most
-    /// `max_attribute_size` bytes, with the largest depth of recursion 1.
+    /// `hit_groups`, in their order, whose ray payloads and hit attributes
+    /// take at most the bytes of `sizes`, with the largest depth of recursion
+    /// 1.
     ///
-    /// The payload size is at least 4 and a multiple of 4, and the attribute
-    /// size from 4 to 32 and a multiple of 4. A size below the largest
-    /// payload or attribute structure of the entry points is not valid use of
-    /// the graphics API. The attributes of a triangle, its two barycentrics,
-    /// take 8 bytes.
+    /// A size below the largest payload or attribute structure of the entry
+    /// points is not valid use of the graphics API.
     ///
     /// # Examples
     ///
     /// See the example of [`Device::create_ray_tracing_pipeline`].
     #[must_use]
-    pub fn new(
-        hit_groups: &'a [HitGroupDesc<'a>],
-        max_payload_size: u32,
-        max_attribute_size: u32,
-    ) -> Self {
+    pub fn new(hit_groups: &'a [HitGroupDesc<'a>], sizes: RayTracingSizes) -> Self {
         Self {
             hit_groups,
-            max_payload_size,
-            max_attribute_size,
+            sizes,
             max_recursion: 1,
         }
     }
@@ -258,10 +281,10 @@ impl<'a> ShaderTableDesc<'a> {
 /// A ray tracing pipeline of a device, which holds the compiled code of the
 /// ray tracing entry points of a shader program and its hit groups.
 ///
-/// Create one with [`Device::create_ray_tracing_pipeline`], and bind it with
-/// a [`ShaderTable`] of the same program in a ray tracing pass with
-/// [`RayTracingPass::bind_pipeline`]. A pipeline holds its [`Device`] and its
-/// [`ShaderProgram`], so both live at least as long as the pipeline.
+/// Create one with [`Device::create_ray_tracing_pipeline`], and bind it with a
+/// [`ShaderTable`] of the same program in a ray tracing pass with
+/// [`RayTracingPassEncoder::bind_pipeline`]. A pipeline holds its [`Device`]
+/// and its [`ShaderProgram`], so both live at least as long as the pipeline.
 ///
 /// [`Clone`] returns another handle to the same pipeline, which adds a
 /// reference to it in slang-rhi.
@@ -296,6 +319,8 @@ pub struct RayTracingPipeline {
     /// The names of the hit groups of the pipeline, which a bind checks the
     /// hit groups of its shader table against.
     hit_groups: Vec<String>,
+    /// The parameters that a bind has to set.
+    parameters: Rc<Parameters>,
 }
 
 /// A shader table of a device, the records through which a ray tracing pass
@@ -357,20 +382,38 @@ pub struct ShaderTable {
 /// See the example of [`Device::create_ray_tracing_pipeline`].
 ///
 /// A pass cannot leave its closure, so this example, which tries to keep the
-/// root shader object of a pass after the closure, does not compile:
+/// pass after the closure, does not compile:
 ///
 /// ```compile_fail,E0521
-/// use slang_rhi::{CommandEncoder, RayTracingPipeline, ShaderTable};
+/// use slang_rhi::CommandEncoder;
+///
+/// fn escape(encoder: &mut CommandEncoder) -> slang_rhi::Result<()> {
+///     let mut kept = None;
+///     encoder.ray_tracing_pass(|pass| {
+///         kept = Some(pass);
+///         slang_rhi::Result::Ok(())
+///     })?;
+///     drop(kept);
+///     Ok(())
+/// }
+/// ```
+///
+/// The root shader object cannot leave the closure of
+/// [`RayTracingPassEncoder::bind_pipeline`] either, so this example does not
+/// compile:
+///
+/// ```compile_fail,E0521
+/// use slang_rhi::{RayTracingPassEncoder, RayTracingPipeline, ShaderTable};
 ///
 /// fn escape(
-///     encoder: &mut CommandEncoder,
+///     pass: &mut RayTracingPassEncoder<'_>,
 ///     pipeline: &RayTracingPipeline,
 ///     table: &ShaderTable,
 /// ) -> slang_rhi::Result<()> {
 ///     let mut kept = None;
-///     encoder.ray_tracing_pass(|pass| {
-///         kept = Some(pass.bind_pipeline(pipeline, table)?);
-///         Ok(())
+///     pass.bind_pipeline(pipeline, table, |root| {
+///         kept = Some(root);
+///         slang_rhi::Result::Ok(())
 ///     })?;
 ///     drop(kept);
 ///     Ok(())
@@ -381,7 +424,7 @@ pub struct ShaderTable {
 ///
 /// ```compile_fail,E0277
 /// fn assert_send<T: Send>() {}
-/// assert_send::<slang_rhi::RayTracingPass<'static>>();
+/// assert_send::<slang_rhi::RayTracingPassEncoder<'static>>();
 /// ```
 ///
 /// It cannot be shared between threads either, so this example does not
@@ -389,10 +432,10 @@ pub struct ShaderTable {
 ///
 /// ```compile_fail,E0277
 /// fn assert_sync<T: Sync>() {}
-/// assert_sync::<slang_rhi::RayTracingPass<'static>>();
+/// assert_sync::<slang_rhi::RayTracingPassEncoder<'static>>();
 /// ```
 #[derive(Debug)]
-pub struct RayTracingPass<'e> {
+pub struct RayTracingPassEncoder<'e> {
     raw: NonNull<IRayTracingPassEncoder>,
     device: NonNull<IDevice>,
     max_extents: [u64; 3],
@@ -749,11 +792,11 @@ impl Device {
     /// group names is an entry point of the program of the stage of its
     /// place, named as it appears in generated code.
     ///
-    /// On a Vulkan device, a program whose shader multiplies cooperative vectors
-    /// with a combination of component types that
+    /// On a Vulkan device, a program whose shader multiplies cooperative
+    /// vectors with a combination of component types that
     /// [`Device::cooperative_vector_properties`] does not list is not valid
-    /// use of Vulkan. This method does not check it, and the driver can end the
-    /// process.
+    /// use of Vulkan. This method does not check it, and the driver can end
+    /// the process.
     ///
     /// # Examples
     ///
@@ -766,8 +809,8 @@ impl Device {
     ///
     /// ```no_run
     /// use slang_rhi::{
-    ///     AccelerationStructure, Device, HitGroupDesc, RayTracingPipelineDesc, ShaderProgram,
-    ///     ShaderTableDesc,
+    ///     AccelerationStructure, Device, HitGroupDesc, RayTracingPipelineDesc, RayTracingSizes,
+    ///     ShaderProgram, ShaderTableDesc,
     /// };
     ///
     /// fn trace(
@@ -776,7 +819,11 @@ impl Device {
     ///     scene: &AccelerationStructure,
     /// ) -> slang_rhi::Result<()> {
     ///     let hit_groups = [HitGroupDesc::new("triangles").with_closest_hit("hit")];
-    ///     let desc = RayTracingPipelineDesc::new(&hit_groups, 16, 8);
+    ///     let sizes = RayTracingSizes {
+    ///         max_payload_size: 16,
+    ///         max_attribute_size: 8,
+    ///     };
+    ///     let desc = RayTracingPipelineDesc::new(&hit_groups, sizes);
     ///     let pipeline = device.create_ray_tracing_pipeline(program, &desc)?;
     ///     let table = device.create_shader_table(
     ///         program,
@@ -785,13 +832,11 @@ impl Device {
     ///             .with_hit_groups(&["triangles"]),
     ///     )?;
     ///     let queue = device.queue()?;
-    ///     let mut encoder = queue.encoder()?;
+    ///     let mut encoder = queue.create_command_encoder()?;
     ///     encoder.ray_tracing_pass(|pass| {
-    ///         let mut root = pass.bind_pipeline(&pipeline, &table)?;
-    ///         if let Some(offset) = root.offset_of("scene")? {
-    ///             root.set_acceleration_structure(offset, scene)?;
-    ///         }
-    ///         drop(root);
+    ///         pass.bind_pipeline(&pipeline, &table, |root| {
+    ///             root.set_acceleration_structure(root.offset_of("scene")?, scene)
+    ///         })?;
     ///         pass.dispatch_rays(0, [64, 64, 1])
     ///     })?;
     ///     queue.submit([encoder.finish()?])?;
@@ -839,7 +884,7 @@ impl Device {
         )?;
         let entry_points = program.entry_point_records();
         check_program_stages(entry_points)?;
-        check_payload_sizes(desc.max_payload_size, desc.max_attribute_size)?;
+        check_payload_sizes(desc.sizes.max_payload_size, desc.sizes.max_attribute_size)?;
         let names = check_hit_groups(desc.hit_groups, entry_points)?;
         let raw_groups: Vec<slang_rhi_sys::HitGroupDesc> =
             names.iter().map(HitGroupNames::to_raw).collect();
@@ -852,8 +897,8 @@ impl Device {
                 raw_groups.as_ptr()
             },
             maxRecursion: desc.max_recursion,
-            maxRayPayloadSize: desc.max_payload_size,
-            maxAttributeSizeInBytes: desc.max_attribute_size,
+            maxRayPayloadSize: desc.sizes.max_payload_size,
+            maxAttributeSizeInBytes: desc.sizes.max_attribute_size,
             ..slang_rhi_sys::RayTracingPipelineDesc::default()
         };
         let device = self.as_ptr();
@@ -871,7 +916,7 @@ impl Device {
                     IDevice::createRayTracingPipeline(device, &raw const raw_desc, &raw mut out)
                 }
             });
-        error::check(operation, result, diagnostics(&messages))?;
+        error::check(operation, result, Some(diagnostics(&messages)))?;
         // SAFETY: the call succeeded, and slang-rhi returns the pipeline with
         // one reference added for the caller.
         let raw = unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(operation))?;
@@ -884,6 +929,7 @@ impl Device {
                 .iter()
                 .map(|group| group.name.to_owned())
                 .collect(),
+            parameters: program.required_parameters(operation)?,
         })
     }
 
@@ -1001,6 +1047,11 @@ impl CommandEncoder {
     /// returns a value or an error or panics. A panic of `f` continues after
     /// the pass has ended.
     ///
+    /// `f` returns an error of any type that an [`Error`] of this crate
+    /// converts into, as the section
+    /// [Errors in the closure of a pass](crate#errors-in-the-closure-of-a-pass)
+    /// states.
+    ///
     /// # Examples
     ///
     /// See the example of [`Device::create_ray_tracing_pipeline`].
@@ -1013,10 +1064,10 @@ impl CommandEncoder {
     /// the error that `f` returns, and an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
-    pub fn ray_tracing_pass<R>(
+    pub fn ray_tracing_pass<R, E: From<Error>>(
         &mut self,
-        f: impl FnOnce(&mut RayTracingPass<'_>) -> Result<R>,
-    ) -> Result<R> {
+        f: impl FnOnce(&mut RayTracingPassEncoder<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
         let device = self.device();
         check_feature(
             device.info().ray_tracing(),
@@ -1051,14 +1102,14 @@ impl CommandEncoder {
 /// encoder, `max_extents` the largest extent of a dispatch of rays along each
 /// axis that it allows, and `recording` the recording of the encoder.
 /// Breaking any of these is undefined behaviour.
-unsafe fn run_ray_tracing_pass<R>(
+unsafe fn run_ray_tracing_pass<R, E>(
     raw: NonNull<IRayTracingPassEncoder>,
     device: NonNull<IDevice>,
     max_extents: [u64; 3],
     recording: &RefCell<Recording>,
-    f: impl FnOnce(&mut RayTracingPass<'_>) -> Result<R>,
-) -> Result<R> {
-    let pass = RayTracingPass {
+    f: impl FnOnce(&mut RayTracingPassEncoder<'_>) -> std::result::Result<R, E>,
+) -> std::result::Result<R, E> {
+    let pass = RayTracingPassEncoder {
         raw,
         device,
         max_extents,
@@ -1076,16 +1127,25 @@ unsafe fn run_ray_tracing_pass<R>(
     })
 }
 
-impl RayTracingPass<'_> {
+impl RayTracingPassEncoder<'_> {
     /// Binds `pipeline` with the shader table `table` for the dispatches that
-    /// follow, and returns the root shader object of its program, which
-    /// holds the global parameters of the program.
+    /// follow, runs `f`, which sets the parameters of the program on its root
+    /// shader object, and returns the value of `f`.
     ///
     /// The table was created from the program of the pipeline, and each hit
-    /// group that it names is a hit group of the pipeline. The root shader
-    /// object borrows the pass, so the pass can dispatch or bind another
-    /// pipeline only after the root object is dropped. After a failed bind,
-    /// the pass refuses to dispatch until a bind succeeds.
+    /// group that it names is a hit group of the pipeline.
+    ///
+    /// The root shader object holds the global parameters of the program and
+    /// exists only inside `f`. `f` returns an error of any type that an
+    /// [`Error`] of this crate converts into, as the section
+    /// [Errors in the closure of a pass](crate#errors-in-the-closure-of-a-pass)
+    /// states.
+    ///
+    /// The pipeline is bound once `f` returns a value. When the bind fails,
+    /// or `f` returns an error or panics, no pipeline is bound, not even an
+    /// earlier one, and the pass refuses to dispatch rays until a later bind
+    /// succeeds, so no dispatch runs with parameters that `f` did not finish
+    /// setting.
     ///
     /// # Examples
     ///
@@ -1093,19 +1153,26 @@ impl RayTracingPass<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an error of kind
+    /// Returns the error that `f` returns. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the pipeline or the table belongs
     /// to another device, when the table was created from another program
     /// than the pipeline, or when the table names a hit group that the
     /// pipeline does not have, and an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
-    /// no root shader object.
-    pub fn bind_pipeline(
+    /// no root shader object. `f` does not run in either case. Returns an
+    /// error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
+    /// that names the parameter when `f` returns a value and leaves a
+    /// parameter unset that the program needs, as the section
+    /// [Unset parameters](crate#unset-parameters) states.
+    pub fn bind_pipeline<R, E: From<Error>>(
         &mut self,
         pipeline: &RayTracingPipeline,
         table: &ShaderTable,
-    ) -> Result<ShaderObject<'_>> {
+        f: impl FnOnce(&mut ShaderObject<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
+        self.bound = None;
         let operation = Operation::BindRayTracingPipeline;
         check_device(
             pipeline.device.as_non_null(),
@@ -1125,21 +1192,25 @@ impl RayTracingPass<'_> {
             &pipeline.hit_groups,
         )?;
         self.bind(
-            pipeline.raw.as_ptr(),
+            (pipeline.raw.as_ptr(), &pipeline.parameters),
             table.raw.as_ptr(),
             table.ray_generation_count,
+            f,
         )
     }
 
     /// Binds the pipeline `pipeline` with the table `table` of
     /// `ray_generation_count` ray generation records, both of the device of
-    /// the pass, which the caller keeps alive through the call.
-    fn bind(
+    /// the pass, which the caller keeps alive through the call, runs `f` with
+    /// its root object, and marks the pass as bound only when `f` returns a
+    /// value.
+    fn bind<R, E: From<Error>>(
         &mut self,
-        pipeline: *mut IRayTracingPipeline,
+        (pipeline, parameters): (*mut IRayTracingPipeline, &Parameters),
         table: *mut IShaderTable,
         ray_generation_count: u32,
-    ) -> Result<ShaderObject<'_>> {
+        f: impl FnOnce(&mut ShaderObject<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
         self.bound = None;
         let pass = self.raw.as_ptr();
         let root = guard::call("IRayTracingPassEncoder::bindPipeline", || {
@@ -1149,13 +1220,22 @@ impl RayTracingPass<'_> {
             // references to both.
             unsafe { IRayTracingPassEncoder::bindPipeline(pass, pipeline, table) }
         });
-        let root =
-            NonNull::new(root).ok_or_else(|| Error::null(Operation::BindRayTracingPipeline))?;
-        self.bound = Some(ray_generation_count);
         // SAFETY: the pass holds the root object until its next
-        // `bindPipeline` or until the encoder is freed, and the returned value
-        // borrows `self` mutably, so neither happens while it lives.
-        Ok(unsafe { ShaderObject::borrowed(root, self.device, Pass::RayTracing(self.recording)) })
+        // `bindPipeline` or until the encoder is freed. `self` stays borrowed
+        // mutably until this method returns, so neither happens before the
+        // call returns.
+        let value = unsafe {
+            shader_object::set_parameters(
+                root,
+                self.device,
+                Pass::RayTracing(self.recording),
+                parameters,
+                Operation::BindRayTracingPipeline,
+                f,
+            )
+        }?;
+        self.bound = Some(ray_generation_count);
+        Ok(value)
     }
 
     /// Dispatches `size` rays along the x, y, and z axes from the ray
@@ -1163,9 +1243,7 @@ impl RayTracingPass<'_> {
     /// bound pipeline.
     ///
     /// The ray generation entry point runs once for each ray. An extent of 0
-    /// along any axis runs nothing, after the checks of the arguments. Bind
-    /// every parameter that the entry points use before the dispatch, as for
-    /// [`ComputePass::dispatch`](crate::ComputePass::dispatch).
+    /// along any axis runs nothing, after the checks of the arguments.
     ///
     /// # Examples
     ///
@@ -1210,19 +1288,21 @@ impl RayTracingPass<'_> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr::{self, NonNull};
 
     use slang_compiler::Stage;
     use slang_rhi_sys::IDevice;
 
     use super::{
-        HitGroupDesc, RayTracingPipelineDesc, ShaderTableDesc, check_hit_groups,
+        HitGroupDesc, RayTracingPipelineDesc, RayTracingSizes, ShaderTableDesc, check_hit_groups,
         check_payload_sizes, check_program_stages, check_rays, check_table, check_table_binding,
         ray_extents, run_ray_tracing_pass,
     };
     use crate::ErrorKind;
-    use crate::error::Operation;
+    use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeRayTracingPass, Log};
+    use crate::parameters::Parameters;
     use crate::program::EntryPointRecord;
 
     /// The largest extents of a dispatch of rays of the tests.
@@ -1274,11 +1354,17 @@ mod tests {
     #[test]
     fn the_description_of_a_pipeline_keeps_both_sizes_and_recurses_once_by_default() {
         let groups = [HitGroupDesc::new("triangles").with_closest_hit("hit")];
-        let desc = RayTracingPipelineDesc::new(&groups, 16, 8);
+        let desc = RayTracingPipelineDesc::new(
+            &groups,
+            RayTracingSizes {
+                max_payload_size: 16,
+                max_attribute_size: 8,
+            },
+        );
         assert_eq!(
             (
-                desc.max_payload_size,
-                desc.max_attribute_size,
+                desc.sizes.max_payload_size,
+                desc.sizes.max_attribute_size,
                 desc.max_recursion
             ),
             (16, 8, 1)
@@ -1293,7 +1379,9 @@ mod tests {
         // SAFETY: the fake pass lives until the test releases it below, and
         // nothing else uses it during the call.
         let value = unsafe {
-            run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |_| Ok(5))
+            run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |_| {
+                crate::Result::Ok(5)
+            })
         }
         .expect("the closure succeeds");
         assert_eq!(value, 5);
@@ -1319,19 +1407,20 @@ mod tests {
     }
 
     #[test]
-    fn a_bind_returns_the_root_object_and_lets_the_pass_dispatch_rays_of_its_table() {
+    fn a_bind_returns_the_value_of_its_closure_and_lets_the_pass_dispatch_rays_of_its_table() {
         let log = Log::new();
         let pass = FakeRayTracingPass::create(&log, "pass");
         // SAFETY: as in the tests above. The fake pass never reads the
         // pipeline or the table pointer.
         unsafe {
             run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
-                let root = pass.bind(
-                    ptr::without_provenance_mut(64),
+                let value = pass.bind(
+                    (ptr::without_provenance_mut(64), &Parameters::default()),
                     ptr::without_provenance_mut(96),
                     2,
+                    |_root| crate::Result::Ok(5),
                 )?;
-                drop(root);
+                assert_eq!(value, 5);
                 pass.dispatch_rays(1, [2, 3, 4])
             })
         }
@@ -1349,6 +1438,43 @@ mod tests {
     }
 
     #[test]
+    fn a_bind_that_leaves_a_parameter_unset_fails_and_the_pass_refuses_to_dispatch_rays() {
+        let log = Log::new();
+        let pass = FakeRayTracingPass::create(&log, "pass");
+        let parameters = Parameters::fake(true, &[(0, 0, "`scene`")], 64);
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline or the table pointer.
+        unsafe {
+            run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
+                let unrestricted = Parameters::default();
+                let mut bind = |parameters| {
+                    pass.bind(
+                        (ptr::without_provenance_mut(64), parameters),
+                        ptr::without_provenance_mut(96),
+                        1,
+                        |_root| crate::Result::Ok(()),
+                    )
+                };
+                bind(&unrestricted)?;
+                assert_invalid(
+                    bind(&parameters),
+                    Operation::BindRayTracingPipeline,
+                    "the parameter `scene` is not set",
+                );
+                assert_invalid(
+                    pass.dispatch_rays(0, [1, 1, 1]),
+                    Operation::DispatchRays,
+                    "no pipeline is bound",
+                );
+                crate::Result::Ok(())
+            })
+        }
+        .expect("the closure returns a value");
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRayTracingPass::release_raw(pass) };
+    }
+
+    #[test]
     fn a_dispatch_past_the_records_of_the_table_or_the_limits_fails_before_any_call() {
         let log = Log::new();
         let pass = FakeRayTracingPass::create(&log, "pass");
@@ -1356,18 +1482,19 @@ mod tests {
         // pipeline or the table pointer.
         let errors = unsafe {
             run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
-                drop(pass.bind(
-                    ptr::without_provenance_mut(64),
+                pass.bind(
+                    (ptr::without_provenance_mut(64), &Parameters::default()),
                     ptr::without_provenance_mut(96),
                     1,
-                )?);
+                    |_root| crate::Result::Ok(()),
+                )?;
                 let index = pass
                     .dispatch_rays(1, [1, 1, 1])
                     .expect_err("past the records");
                 let extent = pass
                     .dispatch_rays(0, [11, 1, 1])
                     .expect_err("past the limit");
-                Ok([index, extent])
+                crate::Result::Ok([index, extent])
             })
         }
         .expect("the closure returns both errors");
@@ -1405,11 +1532,12 @@ mod tests {
                 let unbound = pass
                     .dispatch_rays(0, [0, 1, 1])
                     .expect_err("nothing is bound");
-                drop(pass.bind(
-                    ptr::without_provenance_mut(64),
+                pass.bind(
+                    (ptr::without_provenance_mut(64), &Parameters::default()),
                     ptr::without_provenance_mut(96),
                     1,
-                )?);
+                    |_root| crate::Result::Ok(()),
+                )?;
                 for size in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
                     pass.dispatch_rays(0, size)?;
                 }
@@ -1419,7 +1547,7 @@ mod tests {
                 let extent = pass
                     .dispatch_rays(0, [0, 21, 1])
                     .expect_err("past the limit");
-                Ok([unbound.kind(), index.kind(), extent.kind()])
+                crate::Result::Ok([unbound.kind(), index.kind(), extent.kind()])
             })
         }
         .expect("the empty dispatches succeed");
@@ -1443,19 +1571,20 @@ mod tests {
         // pipeline or the table pointer.
         let result = unsafe {
             run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
-                drop(pass.bind(
-                    ptr::without_provenance_mut(64),
+                pass.bind(
+                    (ptr::without_provenance_mut(64), &Parameters::default()),
                     ptr::without_provenance_mut(96),
                     1,
-                )?);
+                    |_root| crate::Result::Ok(()),
+                )?;
                 FakeRayTracingPass::answer_binds_with_null(pass.raw);
                 let bind = pass
                     .bind(
-                        ptr::without_provenance_mut(128),
+                        (ptr::without_provenance_mut(128), &Parameters::default()),
                         ptr::without_provenance_mut(160),
                         1,
+                        |_root| crate::Result::Ok(()),
                     )
-                    .map(drop)
                     .expect_err("the fake returns no root object");
                 assert_eq!(bind.kind(), ErrorKind::Failed);
                 pass.dispatch_rays(0, [1, 1, 1])
@@ -1467,6 +1596,64 @@ mod tests {
             [
                 Event::bind_ray_tracing_pipeline("pass", 64, 96),
                 Event::bind_ray_tracing_pipeline("pass", 128, 160),
+                Event::call("pass", "end"),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRayTracingPass::release_raw(pass) };
+    }
+
+    #[test]
+    fn a_closure_that_fails_or_panics_in_a_bind_leaves_dispatch_refused_until_the_next_bind() {
+        let log = Log::new();
+        let pass = FakeRayTracingPass::create(&log, "pass");
+        let pipeline = ptr::without_provenance_mut(64);
+        let table = ptr::without_provenance_mut(96);
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline or the table pointer.
+        let result = unsafe {
+            run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
+                pass.bind((pipeline, &Parameters::default()), table, 1, |_root| {
+                    crate::Result::Ok(())
+                })?;
+                let failure = pass.bind(
+                    (pipeline, &Parameters::default()),
+                    table,
+                    1,
+                    |_root| -> crate::Result<()> {
+                        Err(Error::invalid(Operation::SetData, "a failure"))
+                    },
+                );
+                assert_invalid(failure, Operation::SetData, "a failure");
+                let refused = pass.dispatch_rays(0, [1, 1, 1]);
+                assert_invalid(refused, Operation::DispatchRays, "no pipeline is bound");
+                pass.bind((pipeline, &Parameters::default()), table, 1, |_root| {
+                    crate::Result::Ok(())
+                })?;
+                pass.dispatch_rays(0, [1, 1, 1])?;
+                catch_unwind(AssertUnwindSafe(|| {
+                    pass.bind(
+                        (pipeline, &Parameters::default()),
+                        table,
+                        1,
+                        |_root| -> crate::Result<()> {
+                            std::panic::resume_unwind(Box::new("a panic of the closure"))
+                        },
+                    )
+                }))
+                .expect_err("the panic continues");
+                pass.dispatch_rays(0, [2, 1, 1])
+            })
+        };
+        assert_invalid(result, Operation::DispatchRays, "no pipeline is bound");
+        assert_eq!(
+            log.events(),
+            [
+                Event::bind_ray_tracing_pipeline("pass", 64, 96),
+                Event::bind_ray_tracing_pipeline("pass", 64, 96),
+                Event::bind_ray_tracing_pipeline("pass", 64, 96),
+                Event::dispatch_rays("pass", 0, [1, 1, 1]),
+                Event::bind_ray_tracing_pipeline("pass", 64, 96),
                 Event::call("pass", "end"),
             ]
         );

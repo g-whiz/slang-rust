@@ -17,7 +17,8 @@ pub(crate) type Callback = dyn Fn(&DebugMessage<'_>) + Send + Sync;
 ///
 /// # Examples
 ///
-/// See the example of [`DeviceOptions::debug_callback`](crate::DeviceOptions::debug_callback).
+/// See the example of
+/// [`DeviceDesc::with_debug_callback`](crate::DeviceDesc::with_debug_callback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DebugMessageType {
@@ -47,7 +48,8 @@ impl DebugMessageType {
 ///
 /// # Examples
 ///
-/// See the example of [`DeviceOptions::debug_callback`](crate::DeviceOptions::debug_callback).
+/// See the example of
+/// [`DeviceDesc::with_debug_callback`](crate::DeviceDesc::with_debug_callback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DebugMessageSource {
@@ -79,7 +81,8 @@ impl DebugMessageSource {
 ///
 /// # Examples
 ///
-/// See the example of [`DeviceOptions::debug_callback`](crate::DeviceOptions::debug_callback).
+/// See the example of
+/// [`DeviceDesc::with_debug_callback`](crate::DeviceDesc::with_debug_callback).
 pub struct DebugMessage<'a> {
     message_type: DebugMessageType,
     source: DebugMessageSource,
@@ -91,7 +94,8 @@ impl DebugMessage<'_> {
     ///
     /// # Examples
     ///
-    /// See the example of [`DeviceOptions::debug_callback`](crate::DeviceOptions::debug_callback).
+    /// See the example of
+    /// [`DeviceDesc::with_debug_callback`](crate::DeviceDesc::with_debug_callback).
     #[must_use]
     pub fn message_type(&self) -> DebugMessageType {
         self.message_type
@@ -101,7 +105,8 @@ impl DebugMessage<'_> {
     ///
     /// # Examples
     ///
-    /// See the example of [`DeviceOptions::debug_callback`](crate::DeviceOptions::debug_callback).
+    /// See the example of
+    /// [`DeviceDesc::with_debug_callback`](crate::DeviceDesc::with_debug_callback).
     #[must_use]
     pub fn source(&self) -> DebugMessageSource {
         self.source
@@ -112,7 +117,8 @@ impl DebugMessage<'_> {
     ///
     /// # Examples
     ///
-    /// See the example of [`DeviceOptions::debug_callback`](crate::DeviceOptions::debug_callback).
+    /// See the example of
+    /// [`DeviceDesc::with_debug_callback`](crate::DeviceDesc::with_debug_callback).
     #[must_use]
     pub fn text(&self) -> Cow<'_, str> {
         self.text.to_string_lossy()

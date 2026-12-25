@@ -6,17 +6,18 @@ use std::rc::Rc;
 use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
-use crate::marshal::VertexElement;
+use crate::marshal::{BufferElement, bytes_of};
 
 const CREATE: &str = "create a buffer";
 const READ: &str = "read a buffer";
+const WRITE: &str = "write a buffer";
 
 /// A buffer on the GPU of a [`Device`], which holds elements of type `T` for
 /// kernels and draws to read and write.
 ///
 /// A kernel reaches it as a `StructuredBuffer` or `RWStructuredBuffer` of
 /// the matching Slang element type, which [`Element`](crate::Element) lists.
-/// A buffer of any [`VertexElement`] can also hold the values of a vertex
+/// A buffer of any [`VertexElement`](crate::VertexElement) can also hold the values of a vertex
 /// attribute of a draw, which [`Draw::vertex`](crate::Draw::vertex) gives,
 /// and a `Buffer<u32>` the indices of the vertices of triangles, which
 /// [`Draw::submit_indexed`](crate::Draw::submit_indexed) reads. Create one
@@ -63,7 +64,7 @@ pub struct Buffer<T> {
     thread_bound: PhantomData<*const ()>,
 }
 
-impl<T: VertexElement> Buffer<T> {
+impl<T: BufferElement> Buffer<T> {
     /// Creates a buffer on the device that holds a copy of the elements of a
     /// slice.
     ///
@@ -186,13 +187,59 @@ impl<T: VertexElement> Buffer<T> {
         })
     }
 
+    /// Replaces every element of the buffer by those of `elements`, in place.
+    ///
+    /// The method creates no buffer, so every argument that names this buffer
+    /// or a clone of it stays valid. A run submitted before still uses the
+    /// old elements, and a later one uses the new ones. To replace only some
+    /// elements, write to a view of the buffer from
+    /// [`Tensor::from_buffer`](crate::Tensor::from_buffer) and
+    /// [`Tensor::slice`](crate::Tensor::slice).
+    ///
+    /// # Examples
+    ///
+    /// This example replaces the elements of a buffer. It needs a GPU driver
+    /// or a software driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Buffer, Device, DeviceOptions};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let weights = Buffer::from_slice(&device, &[1.0_f32, 2.0])?;
+    /// weights.write(&[3.0, 4.0])?;
+    /// assert_eq!(weights.read()?, [3.0, 4.0]);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
+    /// length of `elements` is not [`Buffer::len`], and of kind
+    /// [`ErrorKind::Backend`] when the backend reports an error, such as a
+    /// lack of memory.
+    pub fn write(&self, elements: &[T]) -> Result<()> {
+        if elements.len() != self.len {
+            return Err(
+                Error::new(ErrorKind::InvalidArgument, WRITE).with_detail(format!(
+                    "the slice has {} elements, and the buffer has {}",
+                    elements.len(),
+                    self.len
+                )),
+            );
+        }
+        if elements.is_empty() {
+            return Ok(());
+        }
+        self.write_runs(WRITE, std::iter::once((0, bytes_of(elements).as_slice())))
+    }
+
     /// Replaces elements in place, after every submission made before and
     /// before every later one.
     ///
     /// Each run is the position of its first element and the bytes of its
     /// elements. The runs are not empty, lie in the buffer, and do not
     /// overlap. An error of the backend names `operation`.
-    pub(crate) fn write<'b>(
+    pub(crate) fn write_runs<'b>(
         &self,
         operation: &'static str,
         runs: impl Iterator<Item = (usize, &'b [u8])>,
@@ -238,10 +285,34 @@ impl<T: VertexElement> Buffer<T> {
     /// Returns whether the buffer was created on `device` or a clone of it,
     /// and not on another [`Device`], even one built from the same wgpu device.
     pub(crate) fn is_on(&self, device: &Device) -> bool {
-        self.device.is_same(device)
+        self.device == *device
     }
 
-    pub(crate) fn device(&self) -> &Device {
+    /// Returns the device of the buffer.
+    ///
+    /// A function that takes a buffer can create what it needs beside it on
+    /// the same device.
+    ///
+    /// # Examples
+    ///
+    /// This example creates a buffer of results beside a buffer of inputs. It
+    /// needs a GPU driver or a software driver at run time, so it is compiled
+    /// but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Buffer, Device, DeviceOptions};
+    ///
+    /// fn results_for(inputs: &Buffer<f32>) -> slango::Result<Buffer<f32>> {
+    ///     Buffer::zeroed(inputs.device(), inputs.len())
+    /// }
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let results = results_for(&Buffer::from_slice(&device, &[1.0, 2.0])?)?;
+    /// assert_eq!(*results.device(), device);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    #[must_use]
+    pub fn device(&self) -> &Device {
         &self.device
     }
 

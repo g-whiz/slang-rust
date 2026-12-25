@@ -114,7 +114,7 @@ fn a_device_lacks_the_first_feature_that_it_does_not_offer() {
         (
             products,
             true,
-            Some((TRAINING, "accumulates into a cooperative matrix")),
+            Some((TRAINING, "accumulates into a cooperative vector matrix")),
         ),
         (both, false, None),
         (both, true, None),

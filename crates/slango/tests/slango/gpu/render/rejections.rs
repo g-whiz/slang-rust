@@ -2,8 +2,8 @@
 use std::error::Error as _;
 
 use slango::{
-    AdapterSelection, Buffer, Device, ErrorKind, RenderPipeline, RenderPipelineOptions, Sampler,
-    SamplerOptions, Texture, TextureFormat,
+    AdapterSelection, Buffer, DepthFormat, Device, ErrorKind, RenderPipeline,
+    RenderPipelineOptions, Sampler, SamplerOptions, Texture, TextureFormat,
 };
 
 use crate::common::{
@@ -31,9 +31,9 @@ impl Setup {
         let device = device_on(AdapterSelection::Default);
         let other = device_on(AdapterSelection::Default);
         let flat = render_pipeline(&device, FLAT, &RenderPipelineOptions::default());
-        let mut options = RenderPipelineOptions::default();
-        options.depth_format = Some(TextureFormat::Depth32Float);
+        let options = RenderPipelineOptions::default().with_depth_format(DepthFormat::Depth32Float);
         let with_depth = render_pipeline(&device, FLAT, &options);
+        assert_eq!(with_depth.depth_format(), Some(DepthFormat::Depth32Float));
         let triangle = Triangles::new(
             &device,
             &[([[-1.0, -1.0, 0.5], [3.0, -1.0, 0.5], [-1.0, 3.0, 0.5]], RED)],
@@ -45,7 +45,7 @@ impl Setup {
             .vertex("input.colour", &triangle.colours)
             .target(&target)
             .clear(GREEN)
-            .submit(0, 1);
+            .submit(0);
         assert!(cleared.is_ok(), "the clear: {cleared:?}");
         Self {
             device,
@@ -91,7 +91,7 @@ fn mistakes_of_vertex_buffers_and_counts_are_rejected_before_any_work() {
             .vertex("input.colour", &triangle.colours)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "the render pipeline of `vsMain` and `fsMain` has no vertex attribute at the path `input.place`",
     );
     setup.assert_invalid(
@@ -99,7 +99,7 @@ fn mistakes_of_vertex_buffers_and_counts_are_rejected_before_any_work() {
             .vertex("input.position", &triangle.positions)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "no vertex buffer is given for the vertex attribute `input.colour` of the render pipeline of `vsMain` and `fsMain`",
     );
     let three = Buffer::from_slice(device, &[[1.0_f32, 0.0, 0.0]; 3]).expect("a buffer");
@@ -109,7 +109,7 @@ fn mistakes_of_vertex_buffers_and_counts_are_rejected_before_any_work() {
             .vertex("input.colour", &three)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "the vertex attribute `input.colour` of the render pipeline of `vsMain` and `fsMain` has the type float4, and its vertex buffer has elements of the type float3",
     );
     let foreign = Buffer::from_slice(other, &[RED; 3]).expect("a buffer");
@@ -119,7 +119,7 @@ fn mistakes_of_vertex_buffers_and_counts_are_rejected_before_any_work() {
             .vertex("input.colour", &foreign)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "the vertex buffer of the attribute `input.colour` of the render pipeline of `vsMain` and `fsMain` belongs to another device",
     );
     let empty = Buffer::<[f32; 4]>::zeroed(device, 0).expect("a buffer");
@@ -129,7 +129,7 @@ fn mistakes_of_vertex_buffers_and_counts_are_rejected_before_any_work() {
             .vertex("input.colour", &empty)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "the vertex buffer of the attribute `input.colour` of the render pipeline of `vsMain` and `fsMain` is empty",
     );
     let four = Buffer::from_slice(device, &[RED; 4]).expect("a buffer");
@@ -139,7 +139,7 @@ fn mistakes_of_vertex_buffers_and_counts_are_rejected_before_any_work() {
             .vertex("input.colour", &four)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "the vertex buffers of the attributes `input.position` and `input.colour` of the render pipeline of `vsMain` and `fsMain`, which step once per vertex, have the different lengths 3 and 4",
     );
     setup.assert_invalid(
@@ -148,13 +148,11 @@ fn mistakes_of_vertex_buffers_and_counts_are_rejected_before_any_work() {
             .vertex("input.colour", &triangle.colours)
             .target(target)
             .clear(RED)
-            .submit(4, 1),
+            .submit(4),
         "the draw with the render pipeline of `vsMain` and `fsMain` draws 4 vertices, and the vertex buffers that step once per vertex hold 3",
     );
-    let mut options = RenderPipelineOptions::default();
-    options.instance_attributes = vec!["input.colour".to_owned()];
-    let instanced = load(device, FLAT)
-        .render_pipeline("vsMain", "fsMain", &options)
+    let options = RenderPipelineOptions::default().with_instance_attributes(["input.colour"]);
+    let instanced = RenderPipeline::new(&load(device, FLAT), "vsMain", "fsMain", &options)
         .expect("the instanced pipeline");
     let one = Buffer::from_slice(device, &[RED]).expect("a buffer");
     setup.assert_invalid(
@@ -164,7 +162,7 @@ fn mistakes_of_vertex_buffers_and_counts_are_rejected_before_any_work() {
             .vertex("input.colour", &one)
             .target(target)
             .clear(RED)
-            .submit(3, 2),
+            .instances(2).submit(3),
         "the draw with the render pipeline of `vsMain` and `fsMain` draws 2 instances, and the vertex buffers that step once per instance hold 1",
     );
 }
@@ -190,17 +188,17 @@ fn mistakes_of_index_buffers_are_rejected_before_any_work() {
     };
     let indices = Buffer::from_slice(device, &[0_u32, 1, 2]).expect("the indices");
     setup.assert_invalid(
-        draw().submit_indexed(&indices, 4, 1),
+        draw().submit_indexed(&indices, 4),
         "the draw with the render pipeline of `vsMain` and `fsMain` draws 4 indices, and the index buffer holds 3",
     );
     let foreign = Buffer::from_slice(other, &[0_u32, 1, 2]).expect("the indices");
     setup.assert_invalid(
-        draw().submit_indexed(&foreign, 3, 1),
+        draw().submit_indexed(&foreign, 3),
         "the index buffer of the draw with the render pipeline of `vsMain` and `fsMain` belongs to another device",
     );
     let empty = Buffer::<u32>::zeroed(device, 0).expect("the indices");
     setup.assert_invalid(
-        draw().submit_indexed(&empty, 0, 1),
+        draw().submit_indexed(&empty, 0),
         "the index buffer of the draw with the render pipeline of `vsMain` and `fsMain` is empty",
     );
 }
@@ -228,7 +226,7 @@ fn mistakes_of_targets_are_rejected_before_any_work() {
         if let Some(depth) = depth {
             draw.depth(depth);
         }
-        draw.submit(3, 1)
+        draw.submit(3)
     };
     setup.assert_invalid(
         draw(flat, None, None),
@@ -244,11 +242,10 @@ fn mistakes_of_targets_are_rejected_before_any_work() {
         draw(flat, Some(&foreign), None),
         "the colour target of the draw with the render pipeline of `vsMain` and `fsMain` belongs to another device",
     );
-    #[cfg(feature = "wgpu")]
+    #[cfg(feature = "unstable-wgpu-30")]
     {
-        let sampled_only = slango::wgpu::device(device)
-            .expect("the wgpu device of a device")
-            .create_texture(&wgpu::TextureDescriptor {
+        let sampled_only =
+            slango::wgpu_30::device(device).create_texture(&wgpu::TextureDescriptor {
                 label: Some("a texture that cannot be drawn into"),
                 size: wgpu::Extent3d {
                     width: SIZE,
@@ -262,7 +259,7 @@ fn mistakes_of_targets_are_rejected_before_any_work() {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
-        let wrapped = slango::wgpu::texture_from_view(
+        let wrapped = slango::wgpu_30::texture_from_view(
             device,
             &sampled_only.create_view(&wgpu::TextureViewDescriptor::default()),
         )
@@ -316,16 +313,20 @@ fn mistakes_of_parameters_are_rejected_as_for_a_call() {
             .vertex("input.colour", &triangle.colours)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
-        "the render pipeline of `vsMain` and `fsMain` has no parameter at the path `tint`",
+            .submit(3),
+        "the render pipeline of `vsMain` and `fsMain` has no parameter at the path `tint`, because it has no parameters",
     );
-    let quad = device
-        .load_module(shader("quad.slang"))
-        .expect("the module")
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the pipeline");
+    let quad = RenderPipeline::new(
+        &device
+            .load_module(shader("quad.slang"))
+            .expect("the module"),
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the pipeline");
     let positions = Buffer::from_slice(device, &[[0.0_f32, 0.0]; 3]).expect("the positions");
-    let image = Texture::new(device, [1, 1], TextureFormat::Rgba8Unorm).expect("an image");
+    let image = Texture::zeroed(device, [1, 1], TextureFormat::Rgba8Unorm).expect("an image");
     let sampler = Sampler::new(device, &SamplerOptions::default()).expect("a sampler");
     setup.assert_invalid(
         quad.draw()
@@ -335,10 +336,10 @@ fn mistakes_of_parameters_are_rejected_as_for_a_call() {
             .vertex("input.uv", &positions)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "the parameter `transform` of the render pipeline of `vsMain` and `fsMain` is not set",
     );
-    let foreign = Texture::new(other, [1, 1], TextureFormat::Rgba8Unorm).expect("an image");
+    let foreign = Texture::zeroed(other, [1, 1], TextureFormat::Rgba8Unorm).expect("an image");
     setup.assert_invalid(
         quad.draw()
             .set("transform", [[0.0_f32; 4]; 4])
@@ -348,7 +349,7 @@ fn mistakes_of_parameters_are_rejected_as_for_a_call() {
             .vertex("input.uv", &positions)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "the texture bound to the parameter `image` of the render pipeline of `vsMain` and `fsMain` belongs to another device",
     );
     setup.assert_invalid(
@@ -360,7 +361,7 @@ fn mistakes_of_parameters_are_rejected_as_for_a_call() {
             .vertex("input.uv", &positions)
             .target(target)
             .clear(RED)
-            .submit(3, 1),
+            .submit(3),
         "the render pipeline of `vsMain` and `fsMain` cannot take the value of the parameter `transform`",
     );
 }
@@ -370,11 +371,15 @@ fn mistakes_of_parameters_are_rejected_as_for_a_call() {
 fn a_texture_both_sampled_and_the_target_of_one_draw_is_rejected_by_wgpu_as_a_backend_error() {
     let setup = Setup::new();
     let Setup { device, target, .. } = &setup;
-    let quad = device
-        .load_module(shader("quad.slang"))
-        .expect("the module")
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the pipeline");
+    let quad = RenderPipeline::new(
+        &device
+            .load_module(shader("quad.slang"))
+            .expect("the module"),
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the pipeline");
     let positions = Buffer::from_slice(device, &[[-1.0_f32, -1.0], [3.0, -1.0], [-1.0, 3.0]])
         .expect("the positions");
     let sampler = Sampler::new(device, &SamplerOptions::default()).expect("a sampler");
@@ -395,7 +400,7 @@ fn a_texture_both_sampled_and_the_target_of_one_draw_is_rejected_by_wgpu_as_a_ba
         .vertex("input.uv", &positions)
         .target(target)
         .clear(RED)
-        .submit(3, 1);
+        .submit(3);
     let source = result
         .as_ref()
         .err()
@@ -423,7 +428,7 @@ fn a_depth_clear_value_outside_zero_to_one_is_rejected_before_any_work() {
             .clear(RED)
             .depth(&depth)
             .clear_depth(2.0)
-            .submit(3, 1),
+            .submit(3),
         "the draw with the render pipeline of `vsMain` and `fsMain` clears the depth target to 2.0, and a depth is from 0.0 to 1.0",
     );
 }
@@ -481,7 +486,7 @@ fn a_vertex_or_index_buffer_also_written_by_a_parameter_is_rejected_and_also_rea
             .vertex("position", &corners)
             .target(target)
             .clear(RED)
-            .submit_indexed(&indices, 3, 1)
+            .submit_indexed(&indices, 3)
     };
     let written_corners = corners.clone();
     setup.assert_invalid(
@@ -542,7 +547,7 @@ float4 fsMain() : SV_Target
         .vertex("position", &corners)
         .target(target)
         .clear(RED)
-        .submit(3, 1)?;
+        .submit(3)?;
     assert_eq!(read(target), [GREEN_PIXEL; 16]);
     assert_eq!(shared.read()?, [7, 9]);
     Ok(())

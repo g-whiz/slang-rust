@@ -6,6 +6,7 @@ use crate::error::Result;
 use crate::layout::{Binding, RayTracingLayout};
 use crate::ray_tracing::{CREATE, RayTracingSnapshot};
 use crate::render::SlotKey;
+use std::borrow::Cow;
 
 /// The pipeline and shader table of a [`crate::RayTracingPipeline`], which
 /// the backend wgpu never creates, because wgpu offers ray tracing only
@@ -44,7 +45,7 @@ impl RayTracingPipeline {
         _subject: Subject<'_>,
         _bindings: &[Binding],
         _plan: &Plan,
-        _arguments: &[(&str, CallArgument<'_>)],
+        _arguments: &[(Cow<'_, str>, CallArgument<'_>)],
         _ray_generation: usize,
         _size: [u32; 3],
     ) -> Result<()> {

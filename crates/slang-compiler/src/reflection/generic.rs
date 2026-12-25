@@ -1,4 +1,5 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 
 use slang_compiler_sys::{
@@ -29,6 +30,15 @@ use crate::strings::borrowed_str;
 /// calls it `GenericReflection`. It borrows the object that it came from, so
 /// it cannot outlive it, and it belongs to the session of that object: a
 /// method of another session rejects it.
+///
+/// Within that session, two handles are equal exactly when they stand for the
+/// generic of the same declaration with the same arguments, whatever module or
+/// layout each came from. The generic of `Box<float>` differs from that of
+/// `Box<int>`, and the generic of a function differs from that of its
+/// specializations.
+///
+/// Do not compare handles of two sessions. Two sessions of one global session
+/// share the declarations of the core module, such as `float`, and no others.
 ///
 /// # Examples
 ///
@@ -595,7 +605,7 @@ impl<'a> Generic<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::Generic;
-    /// use slang_compiler_sys::SlangReflectionGeneric;
+    /// use slang_compiler::slang_compiler_sys::SlangReflectionGeneric;
     ///
     /// fn raw_pointer(generic: Generic<'_>) -> *mut SlangReflectionGeneric {
     ///     generic.as_raw().as_ptr()
@@ -605,6 +615,20 @@ impl<'a> Generic<'a> {
     #[must_use]
     pub fn as_raw(&self) -> NonNull<SlangReflectionGeneric> {
         self.raw
+    }
+}
+
+impl PartialEq for Generic<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl Eq for Generic<'_> {}
+
+impl Hash for Generic<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.raw.hash(state);
     }
 }
 

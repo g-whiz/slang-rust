@@ -40,11 +40,11 @@ impl Session {
     /// not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .search_path("/tmp/shaders")
     ///     .build()?;
     /// let module = session.load_module("lighting")?;
@@ -175,18 +175,18 @@ impl Session {
     /// run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let first = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .build()?;
     /// let ir = first
     ///     .load_module_from_source("shapes", "shapes.slang", "float twice(float x) { return 2.0 * x; }")?
     ///     .into_value()
     ///     .serialize()?;
     /// let second = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .build()?;
     /// let module = second
     ///     .load_module_from_ir("shapes", "shapes.slang-module", ir.as_bytes())?
@@ -629,11 +629,11 @@ impl Module {
     /// so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Stage, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Stage, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .build()?;
     /// let module = session
     ///     .load_module_from_source(
@@ -811,8 +811,8 @@ impl Module {
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
     #[must_use]
-    pub fn module_reflection(&self) -> Option<Decl<'_>> {
-        let raw = guard::call("Module::module_reflection", || {
+    pub fn decl(&self) -> Option<Decl<'_>> {
+        let raw = guard::call("Module::decl", || {
             // SAFETY: as in `name`.
             unsafe {
                 guard::abort_on_exception("IModule::getModuleReflection", || {
@@ -877,11 +877,11 @@ impl Module {
     /// library at run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Hlsl))
+    ///     .target(Target::new(CompileTarget::Hlsl))
     ///     .build()?;
     /// let module = session
     ///     .load_module_from_source("shapes", "shapes.slang", "float twice(float x) { return 2.0 * x; }")?
@@ -928,17 +928,16 @@ impl Module {
     /// compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{CompilerOptions, GlobalSession, Session, Target, TargetFormat, Toggle};
+    /// use slang_compiler::{CompileTarget, CompilerOptions, GlobalSession, Session, Target, Toggle};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .build()?;
     /// let module = session
     ///     .load_module_from_source("shapes", "shapes.slang", "float twice(float x) { return 2.0 * x; }")?
     ///     .into_value();
-    /// let mut options = CompilerOptions::default();
-    /// options.preserve_parameters(Toggle::On);
+    /// let options = CompilerOptions::new().preserve_parameters(Toggle::On);
     /// let program = module.link_with_options(&options)?.into_value();
     /// # let _ = program;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -1077,9 +1076,10 @@ impl Module {
     /// bindings:
     ///
     /// ```
+    /// use slang_compiler::slang_compiler_sys::IModule;
     /// use slang_compiler::Module;
     ///
-    /// fn raw_pointer(module: &Module) -> *mut slang_compiler_sys::IModule {
+    /// fn raw_pointer(module: &Module) -> *mut IModule {
     ///     module.as_raw().as_ptr()
     /// }
     /// # let _ = raw_pointer;
@@ -1313,6 +1313,44 @@ impl EntryPoint {
         component::layout(&self.raw, &self.session, target, "EntryPoint::layout")
     }
 
+    /// Returns the name of the entry point in the source, or `None` when
+    /// Slang returns none.
+    ///
+    /// It is the name of its [`function`](EntryPoint::function).
+    ///
+    /// # Examples
+    ///
+    /// This example lists the names of the entry points of a module:
+    ///
+    /// ```
+    /// use slang_compiler::Module;
+    ///
+    /// fn entry_point_names(module: &Module) -> slang_compiler::Result<Vec<String>> {
+    ///     let mut names = Vec::new();
+    ///     for entry_point in module.entry_points()? {
+    ///         if let Some(name) = entry_point?.name()? {
+    ///             names.push(name.to_owned());
+    ///         }
+    ///     }
+    ///     Ok(names)
+    /// }
+    /// # let _ = entry_point_names;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind [`ErrorKind::InvalidUtf8`] when the name is
+    /// not UTF-8.
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    pub fn name(&self) -> Result<Option<&str>> {
+        self.function().map_or(Ok(None), Function::name)
+    }
+
     /// Returns the function of the entry point, which describes its
     /// declaration in the source with its name, parameters, and return type,
     /// or `None` when Slang returns none.
@@ -1435,9 +1473,10 @@ impl EntryPoint {
     /// bindings:
     ///
     /// ```
+    /// use slang_compiler::slang_compiler_sys::IEntryPoint;
     /// use slang_compiler::EntryPoint;
     ///
-    /// fn raw_pointer(entry_point: &EntryPoint) -> *mut slang_compiler_sys::IEntryPoint {
+    /// fn raw_pointer(entry_point: &EntryPoint) -> *mut IEntryPoint {
     ///     entry_point.as_raw().as_ptr()
     /// }
     /// # let _ = raw_pointer;
@@ -2213,7 +2252,7 @@ mod tests {
     }
 
     #[test]
-    fn module_reflection_is_none_for_null_and_compares_by_the_declaration() {
+    fn decl_is_none_for_null_and_compares_by_the_declaration() {
         let log = Log::new();
         let global = fake::global_session(&log);
         let session = fake::session(&global, 1);
@@ -2222,28 +2261,25 @@ mod tests {
             .load_module_from_source("other", "other.slang", SOURCE)
             .expect("the fake loads the module")
             .into_value();
-        assert!(module.module_reflection().is_none());
+        assert!(module.decl().is_none());
         // SAFETY: `session` keeps the fake session alive while the script
         // is used.
         unsafe { FakeSession::script(session.as_raw()) }
             .declaration
             .set(true);
         let clone = module.clone();
-        let declarations = [&module, &clone, &other].map(|module| {
-            module
-                .module_reflection()
-                .expect("the fake returns a declaration")
-        });
+        let declarations = [&module, &clone, &other]
+            .map(|module| module.decl().expect("the fake returns a declaration"));
         assert_eq!(declarations[0], declarations[1]);
         assert_ne!(declarations[0], declarations[2]);
         assert_eq!(HashSet::from(declarations).len(), 2);
         let panic = catch_unwind(AssertUnwindSafe(|| {
             let _raised = guard::raise();
-            let _declaration = module.module_reflection();
+            let _declaration = module.decl();
         }))
         .expect_err("a reentrant call panics");
         assert!(
-            panic_message(&*panic).starts_with("reentrant call: Module::module_reflection"),
+            panic_message(&*panic).starts_with("reentrant call: Module::decl"),
             "{}",
             panic_message(&*panic)
         );

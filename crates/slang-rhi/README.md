@@ -4,30 +4,29 @@ The crate slang-rhi provides safe Rust wrappers over the C++ library [slang-rhi]
 
 It builds on the raw bindings of [slang-rhi-sys](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-rhi-sys/README.md) and compiles through [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md). Most programs use [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md) instead, which runs kernels and render pipelines behind one API that sets parameters by name, through wgpu by default and through this crate with its feature `rhi`, with which it also traces rays.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> This crate follows Semantic Versioning for its documented public API. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise leaves out.
 
 ## Installation
 
-A program also depends on slang-compiler at the same version, because a device takes a global session of slang-compiler:
-
 ```toml
 [dependencies]
-slang-rhi = "0.3.0-alpha.1"
-slang-compiler = "0.3.0-alpha.1"
+slang-rhi = "1.0"
 ```
+
+A device takes a global session of slang-compiler, which this crate re-exports as `slang_rhi::slang_compiler`, so a program needs no dependency of its own on it.
 
 ## Example
 
 This program opens a device with the graphics API of the platform and prints the API and the name of its adapter. It needs a Vulkan driver on Linux or a Direct3D 12 adapter on Windows when it runs, so its doctest is compiled but not run:
 
 ```rust,no_run
-use slang_compiler::GlobalSession;
-use slang_rhi::{Device, DeviceOptions};
+use slang_rhi::slang_compiler::GlobalSession;
+use slang_rhi::{Device, DeviceDesc};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let options = DeviceOptions::new(GlobalSession::new()?);
-    let device = Device::new(&options)?;
+    let desc = DeviceDesc::new(GlobalSession::new()?);
+    let device = Device::new(&desc)?;
     let info = device.info();
     println!("{} on {}", info.api_name(), info.adapter_name());
     Ok(())

@@ -12,8 +12,8 @@ const MAX_IMMEDIATE_SIZE: u32 = 128;
 /// Pass it to Slint's backend selector with `require_wgpu_30` before the
 /// program creates its first window. A device that Slint creates with its own
 /// defaults has no immediates and no storage buffers, so a kernel of `slango`
-/// with a `uniform` parameter of its entry point or with a buffer does not
-/// load on it. With this configuration, Slint requests the immediates
+/// with a `uniform` parameter of its entry point or with a buffer cannot run
+/// on it. With this configuration, Slint requests the immediates
 /// feature, through which a kernel receives the `uniform` parameters of its
 /// entry point, with 128 bytes of immediate data, and wgpu's default limits
 /// for everything else. Every other setting keeps Slint's default.
@@ -34,8 +34,11 @@ const MAX_IMMEDIATE_SIZE: u32 = 128;
 ///
 /// - The creation of a [`slango::Buffer`] or [`slango::Tensor`] of more than
 ///   256 MiB fails with [`slango::ErrorKind::InvalidArgument`].
-/// - A kernel with more than 8 storage buffers does not load, and a dispatch
-///   that binds one of more than 128 MiB fails, both with
+/// - [`slango::Module::kernel`] fails for a kernel that uses more than 8
+///   storage buffers, and a dispatch that binds one of more than 128 MiB
+///   fails, both with [`slango::ErrorKind::InvalidArgument`].
+/// - The creation of a render pipeline with more than 8 storage buffers in one
+///   stage, and a draw that binds one of more than 128 MiB, fail with
 ///   [`slango::ErrorKind::Backend`].
 /// - A call of a function that needs more or larger storage buffers fails with
 ///   [`slango::ErrorKind::InvalidArgument`]. The tensor of each parameter, the
@@ -82,6 +85,11 @@ pub fn wgpu_configuration() -> WGPUConfiguration {
 /// shares the wgpu device and queue with Slint, and has the features and
 /// limits with which Slint created it, which [`wgpu_configuration`] sets.
 ///
+/// The device has no
+/// [search paths](slango::DeviceOptions::search_paths), so a shader that it
+/// loads imports other modules from the directory of its own file or from the
+/// working directory.
+///
 /// # Examples
 ///
 /// This example creates the device when Slint sets up rendering. It needs a
@@ -110,7 +118,7 @@ pub fn wgpu_configuration() -> WGPUConfiguration {
 /// the graphics API is not wgpu 30, such as when Slint renders with OpenGL.
 pub fn device(graphics_api: &GraphicsAPI<'_>) -> Result<slango::Device> {
     match graphics_api {
-        GraphicsAPI::WGPU30 { device, queue, .. } => Ok(slango::wgpu::from_device_and_queue(
+        GraphicsAPI::WGPU30 { device, queue, .. } => Ok(slango::wgpu_30::from_device_and_queue(
             device.clone(),
             queue.clone(),
         )),

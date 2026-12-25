@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use slango::{
-    Buffer, Device, RenderPipeline, RenderPipelineOptions, Result, Sampler, SamplerOptions,
-    Texture, TextureFormat,
+    Buffer, ColourFormat, Device, RenderPipeline, RenderPipelineOptions, Result, Sampler,
+    SamplerOptions, Texture,
 };
 
 use crate::watched::Watched;
@@ -30,9 +30,8 @@ impl Scene {
     /// Loads the Slang file at `path`, creates its render pipeline from the
     /// entry points `vsMain` and `fsMain` for targets of `colour_format`,
     /// and creates the quad and its texture.
-    pub(crate) fn new(device: &Device, path: &Path, colour_format: TextureFormat) -> Result<Self> {
-        let mut options = RenderPipelineOptions::default();
-        options.colour_format = colour_format;
+    pub(crate) fn new(device: &Device, path: &Path, colour_format: ColourFormat) -> Result<Self> {
+        let options = RenderPipelineOptions::default().with_colour_format(colour_format);
         let file = Watched::new(path);
         let pipeline = load(device, path, &options)?;
         let corners = [[-1.0_f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
@@ -45,7 +44,7 @@ impl Scene {
             positions: Buffer::from_slice(device, &corners)?,
             uvs: Buffer::from_slice(device, &uvs)?,
             indices: Buffer::from_slice(device, &[0_u32, 1, 2, 0, 2, 3])?,
-            image: Texture::from_pixels(device, [8, 8], &checkerboard())?,
+            image: Texture::from_pixels(device, [8, 8], ColourFormat::Rgba8Unorm, &checkerboard())?,
             sampler: Sampler::new(device, &SamplerOptions::default())?,
         })
     }
@@ -95,14 +94,12 @@ impl Scene {
             .vertex("input.uv", &self.uvs)
             .target(target)
             .clear(CLEAR)
-            .submit_indexed(&self.indices, 6, 1)
+            .submit_indexed(&self.indices, 6)
     }
 }
 
 fn load(device: &Device, path: &Path, options: &RenderPipelineOptions) -> Result<RenderPipeline> {
-    device
-        .load_module(path)?
-        .render_pipeline("vsMain", "fsMain", options)
+    RenderPipeline::new(&device.load_module(path)?, "vsMain", "fsMain", options)
 }
 
 fn checkerboard() -> Vec<[u8; 4]> {

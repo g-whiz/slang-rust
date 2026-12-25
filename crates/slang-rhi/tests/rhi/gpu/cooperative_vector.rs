@@ -8,7 +8,6 @@
 //! `1`. The test of the refusals without them runs on every device, and the
 //! tests of the CPU and CUDA devices call [`check_refusals`] as well.
 
-use slang_compiler::Toggle;
 use slang_rhi::{
     Buffer, BufferDesc, BufferUsage, CooperativeVectorComponentType,
     CooperativeVectorConversionDesc, CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout,
@@ -120,9 +119,11 @@ fn convert(
     device
         .convert_cooperative_vector_matrix(
             &mut destination,
-            destination_matrix,
             source,
-            source_matrix,
+            &CooperativeVectorConversionDesc {
+                destination: *destination_matrix,
+                source: *source_matrix,
+            },
         )
         .expect("the host converts the matrix");
     destination
@@ -220,16 +221,23 @@ fn a_host_conversion_places_the_components_at_the_offset_and_stride() {
     device
         .convert_cooperative_vector_matrix(
             &mut destination,
-            &CooperativeVectorMatrixDesc::new(
-                2,
-                2,
-                half,
-                CooperativeVectorMatrixLayout::ColumnMajor,
-            )
-            .with_offset(2)
-            .with_stride(6),
             &source,
-            &CooperativeVectorMatrixDesc::new(2, 2, half, CooperativeVectorMatrixLayout::RowMajor),
+            &CooperativeVectorConversionDesc {
+                destination: CooperativeVectorMatrixDesc::new(
+                    2,
+                    2,
+                    half,
+                    CooperativeVectorMatrixLayout::ColumnMajor,
+                )
+                .with_offset(2)
+                .with_stride(6),
+                source: CooperativeVectorMatrixDesc::new(
+                    2,
+                    2,
+                    half,
+                    CooperativeVectorMatrixLayout::RowMajor,
+                ),
+            },
         )
         .expect("the host converts the matrix");
     assert_eq!(destination[..2], [0xab; 2]);
@@ -398,7 +406,7 @@ fn a_size_or_host_conversion_with_a_wrong_matrix_or_a_short_slice_is_refused() {
         &device
             .cooperative_vector_matrix_size(&double)
             .expect_err("no combination has the type"),
-        Operation::CooperativeVectorMatrixSize,
+        Operation::GetCooperativeVectorMatrixSize,
         "the device takes no matrix of Float64",
     );
 
@@ -424,9 +432,11 @@ fn a_size_or_host_conversion_with_a_wrong_matrix_or_a_short_slice_is_refused() {
             &device
                 .convert_cooperative_vector_matrix(
                     &mut vec![0; destination],
-                    &optimal,
                     &rows[..source],
-                    &row_major,
+                    &CooperativeVectorConversionDesc {
+                        destination: optimal,
+                        source: row_major,
+                    },
                 )
                 .expect_err("a matrix does not fit"),
             Operation::ConvertCooperativeVectorMatrix,
@@ -536,38 +546,35 @@ pub(crate) fn check_refusals(device: &Device) {
     assert!(!info.cooperative_vector_training());
 
     let row_major = half_matrix(CooperativeVectorMatrixLayout::RowMajor);
+    let conversion = CooperativeVectorConversionDesc {
+        destination: row_major,
+        source: row_major,
+    };
     let source = matrix_buffer(device, &[0; 64]);
     let destination = matrix_buffer(device, &[0; 64]);
     let mut encoder = device
         .queue()
         .expect("the device has a queue")
-        .encoder()
+        .create_command_encoder()
         .expect("slang-rhi creates an encoder");
     for (error, operation) in [
         (
             device.cooperative_vector_properties().err(),
-            Operation::CooperativeVectorProperties,
+            Operation::GetCooperativeVectorProperties,
         ),
         (
             device.cooperative_vector_matrix_size(&row_major).err(),
-            Operation::CooperativeVectorMatrixSize,
+            Operation::GetCooperativeVectorMatrixSize,
         ),
         (
             device
-                .convert_cooperative_vector_matrix(&mut [0; 64], &row_major, &[0; 64], &row_major)
+                .convert_cooperative_vector_matrix(&mut [0; 64], &[0; 64], &conversion)
                 .err(),
             Operation::ConvertCooperativeVectorMatrix,
         ),
         (
             encoder
-                .convert_cooperative_vector_matrices(
-                    &destination,
-                    &source,
-                    &[CooperativeVectorConversionDesc {
-                        destination: row_major,
-                        source: row_major,
-                    }],
-                )
+                .convert_cooperative_vector_matrices(&destination, &source, &[conversion])
                 .err(),
             Operation::ConvertCooperativeVectorMatrix,
         ),
@@ -584,8 +591,9 @@ fn every_adapter_without_cooperative_vectors_refuses_their_calls() {
     assert!(!adapters.is_empty(), "slang-rhi finds no adapter");
     let mut refusing = 0;
     for adapter in &adapters {
-        let (mut options, messages) = options(Toggle::Off);
-        let device = Device::new(options.adapter(adapter)).expect("a device opens on the adapter");
+        let (options, messages) = options(false);
+        let device =
+            Device::new(&options.with_adapter(adapter)).expect("a device opens on the adapter");
         let offered = device.info().cooperative_vectors();
         eprintln!("{} offers cooperative vectors: {offered}", adapter.name());
         if offered {

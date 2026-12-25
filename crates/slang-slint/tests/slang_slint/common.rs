@@ -1,7 +1,7 @@
 use slang_slint::View;
-use slango::{Device, DeviceOptions, RenderPipeline, RenderPipelineOptions, TextureFormat};
+use slango::{ColourFormat, Device, DeviceOptions, RenderPipeline, RenderPipelineOptions};
 
-const FILL: &str = r#"
+pub(crate) const FILL: &str = r#"
 uniform float4 colour;
 
 struct VOut { float4 position : SV_Position; };
@@ -29,26 +29,37 @@ pub(crate) fn device() -> Device {
     Device::new(&DeviceOptions::default()).expect("a device on the default adapter")
 }
 
-pub(crate) fn pipeline_with(device: &Device, colour_format: TextureFormat) -> RenderPipeline {
-    let mut options = RenderPipelineOptions::default();
-    options.colour_format = colour_format;
-    device
-        .load_module_from_source("fill", FILL)
-        .expect("the module loads")
-        .render_pipeline("vsMain", "fsMain", &options)
-        .expect("the render pipeline")
+pub(crate) fn pipeline_with(device: &Device, colour_format: ColourFormat) -> RenderPipeline {
+    pipeline_of(device, FILL, colour_format)
+}
+
+pub(crate) fn pipeline_of(
+    device: &Device,
+    source: &str,
+    colour_format: ColourFormat,
+) -> RenderPipeline {
+    let options = RenderPipelineOptions::default().with_colour_format(colour_format);
+    RenderPipeline::new(
+        &device
+            .load_module_from_source("fill", source)
+            .expect("the module loads"),
+        "vsMain",
+        "fsMain",
+        &options,
+    )
+    .expect("the render pipeline")
 }
 
 pub(crate) fn view(size: [u32; 2]) -> View {
     let device = device();
-    let pipeline = pipeline_with(&device, TextureFormat::Rgba8Unorm);
+    let pipeline = pipeline_with(&device, ColourFormat::Rgba8Unorm);
     View::new(device, pipeline, size).expect("the view")
 }
 
 pub(crate) fn fill(view: &View, colour: [f32; 4]) {
     view.draw()
         .set("colour", colour)
-        .submit(3, 1)
+        .submit(3)
         .expect("the draw");
 }
 
@@ -66,7 +77,5 @@ pub(crate) fn assert_filled(view: &View, pixel: [u8; 4]) {
 }
 
 pub(crate) fn wgpu_texture(view: &View) -> slint::wgpu_30::wgpu::Texture {
-    slango::wgpu::texture(view.texture())
-        .expect("the wgpu texture of a texture")
-        .clone()
+    slango::wgpu_30::texture(view.texture()).clone()
 }

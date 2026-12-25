@@ -47,7 +47,7 @@ fn usage_of(define: &str) -> Vec<(String, Vec<(String, Usage)>)> {
         name: "stages",
         path: "stages.slang",
         text: SHADER,
-        search_path: None,
+        search_paths: &[],
     };
     let imports = [EmbeddedSource {
         name: "shared",
@@ -56,7 +56,6 @@ fn usage_of(define: &str) -> Vec<(String, Vec<(String, Usage)>)> {
     }];
     let load = LoadSource {
         imports: &imports,
-        search_paths: &[],
         source: &source,
     };
     spirv_usage(&global, define, &load, &["vsMain"]).expect("the compile for SPIR-V")

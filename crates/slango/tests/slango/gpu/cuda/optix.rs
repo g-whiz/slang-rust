@@ -78,21 +78,18 @@ fn an_update_and_a_compaction_of_a_blas_on_optix_move_and_keep_its_hits() {
     };
     let pipeline = scene.pipeline();
     let build = |blas: &Blas, options: &TlasOptions| {
-        scene
-            .device
-            .build_tlas(&[Instance::new(blas).with_id(3)], options)
+        Tlas::new(&scene.device, &[Instance::new(blas).with_id(3)], options)
             .expect("the top-level structure builds")
     };
     let hits = |tlas: &Tlas| trace(&scene, &pipeline, tlas, &[[2, 1, 1]]);
-    let blas = scene
-        .device
-        .build_blas(
-            &[BlasGeometry::triangles(&triangle(0.0, 1.0))],
-            &BlasOptions::default()
-                .with_allow_update(true)
-                .with_allow_compaction(true),
-        )
-        .expect("the bottom-level structure builds");
+    let blas = Blas::new(
+        &scene.device,
+        &[BlasGeometry::triangles(&triangle(0.0, 1.0))],
+        &BlasOptions::default()
+            .with_allow_update(true)
+            .with_allow_compaction(true),
+    )
+    .expect("the bottom-level structure builds");
     let tlas = build(&blas, &TlasOptions::default().with_allow_update(true));
     assert_results(&hits(&tlas), &[TRIANGLE_HIT, ADD_FIVE_MISS]);
     blas.update(&[BlasGeometry::triangles(&triangle(2.0, 1.0))])

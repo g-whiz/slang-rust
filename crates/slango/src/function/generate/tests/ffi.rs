@@ -1,14 +1,14 @@
 use std::cell::OnceCell;
 use std::iter;
 
-use slang_compiler::{CompilerOptions, GlobalSession, Target, TargetFormat, Toggle};
+use slang_compiler::{CompileTarget, CompilerOptions, GlobalSession, Target, Toggle};
 
 use super::super::super::{Direction, FunctionModule, Generated, Signature};
 use super::{
     EVERY_TYPE, GROUPSHARED_SIZE, derivative, differentiated, every_type, leads, tensors, text,
     values,
 };
-use crate::layout::{self, Source};
+use crate::layout::{self, Messages, Source};
 
 /// Compiles the kernels of the function with every type and of its
 /// derivative for `target`, whose code has groupshared memory when
@@ -21,10 +21,11 @@ fn assert_the_kernels_compile_for(target: Target, has_groupshared: bool) {
             name: "two words",
             path: "two words.slang",
             text: EVERY_TYPE,
-            search_path: None,
+            search_paths: &[],
         },
         target,
         None,
+        &Messages::default(),
     )
     .expect("the module compiles");
     let linked = OnceCell::new();
@@ -76,22 +77,21 @@ fn assert_the_kernels_compile_for(target: Target, has_groupshared: bool) {
 
 #[test]
 fn the_kernels_compile_for_spirv() {
-    assert_the_kernels_compile_for(Target::new(TargetFormat::Spirv), true);
+    assert_the_kernels_compile_for(Target::new(CompileTarget::Spirv), true);
 }
 
 #[test]
 fn the_kernels_compile_for_spirv_through_glsl() {
-    let mut options = CompilerOptions::default();
-    options.emit_spirv_directly(Toggle::Off);
-    assert_the_kernels_compile_for(Target::new(TargetFormat::Spirv).options(options), true);
+    let options = CompilerOptions::new().emit_spirv_directly(Toggle::Off);
+    assert_the_kernels_compile_for(Target::new(CompileTarget::Spirv).options(options), true);
 }
 
 /// Checks the kernels for `target`, whose format is `format`, or prints the
 /// line of a skip when Slang finds no downstream compiler for it.
-fn assert_the_kernels_compile_downstream(format: TargetFormat, target: Target) {
+fn assert_the_kernels_compile_downstream(format: CompileTarget, target: Target) {
     let global = GlobalSession::new().expect("a global session");
     if global.check_target_support(format).is_ok() {
-        assert_the_kernels_compile_for(target, format != TargetFormat::HostCallable);
+        assert_the_kernels_compile_for(target, format != CompileTarget::ShaderHostCallable);
     } else {
         println!("slango test skipped: Slang finds no downstream compiler for {format:?}");
     }
@@ -99,7 +99,7 @@ fn assert_the_kernels_compile_downstream(format: TargetFormat, target: Target) {
 
 #[test]
 fn the_kernels_compile_for_ptx() {
-    let format = TargetFormat::Ptx;
+    let format = CompileTarget::Ptx;
     assert_the_kernels_compile_downstream(format, Target::new(format));
 }
 
@@ -107,7 +107,7 @@ fn the_kernels_compile_for_ptx() {
 /// feature `vendored` always finds one here.
 #[test]
 fn the_kernels_compile_for_host_callable_code() {
-    let format = TargetFormat::HostCallable;
+    let format = CompileTarget::ShaderHostCallable;
     if cfg!(feature = "vendored") {
         assert_the_kernels_compile_for(Target::new(format), false);
     } else {
@@ -117,6 +117,6 @@ fn the_kernels_compile_for_host_callable_code() {
 
 #[test]
 fn the_kernels_compile_for_dxil() {
-    let format = TargetFormat::Dxil;
+    let format = CompileTarget::Dxil;
     assert_the_kernels_compile_downstream(format, Target::new(format).profile("sm_6_0"));
 }

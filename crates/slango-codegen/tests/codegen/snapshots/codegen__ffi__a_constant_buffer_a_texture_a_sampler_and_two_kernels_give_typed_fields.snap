@@ -5,30 +5,67 @@ expression: "bindings(\"resources.slang\")"
 const _: &str = ::core::include_str!("<shaders>/resources.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 3,
+        ::slango::__private::ENCODING_VERSION == 4,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
-    /// The module of the bindings for slango with the feature `wgpu`:
-    /// its layout snapshot with its SPIR-V, encoded when the crate
-    /// was built.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        encoded: b"<encoded snapshot>",
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+        /// the crate was built.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            encoded: b"<encoded snapshot>",
+        };
+    }
 }
 ::slango::__private::rhi_only! {
-    /// The module of the bindings for slango with the feature `rhi`:
-    /// the Slang source of the module and of each module that it
-    /// imports, each after the modules that it imports, which a load
-    /// compiles for the device.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        sources: &[
-            ::slango::__private::EmbeddedSource {
-                name: "resources",
-                path: "<shaders>/resources.slang",
-                text: ::core::include_str!("<shaders>/resources.slang"),
-            },
-        ],
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `rhi`: the Slang source of the module and of each module
+        /// that it imports, each after the modules that it imports,
+        /// which a load compiles for the device.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            sources: &[
+                ::slango::__private::EmbeddedSource {
+                    name: "resources",
+                    path: "<shaders>/resources.slang",
+                    text: ::core::include_str!("<shaders>/resources.slang"),
+                },
+            ],
+        };
+    }
+}
+/// The Slang structure `Settings`, which a kernel takes as a plain value.
+///
+/// A dispatch sets each field of the value by its path, so the
+/// struct has no padding.
+///
+/// Create a value with [`Self::new`], or change the fields of the
+/// value of [`Default`](::core::default::Default). A struct
+/// expression stops compiling when a structured buffer of the
+/// shader takes the structure as its element, because the struct
+/// then has private fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    /// The field `tint` of the Slang structure.
+    pub tint: [f32; 4],
+    /// The field `rotation` of the Slang structure.
+    pub rotation: [[f32; 2]; 2],
+    /// The field `mode` of the Slang structure.
+    pub mode: u32,
+}
+impl Settings {
+    /// Returns the structure with the given fields.
+    #[must_use]
+    pub const fn new(tint: [f32; 4], rotation: [[f32; 2]; 2], mode: u32) -> Self {
+        Self { tint, rotation, mode }
+    }
+}
+impl ::core::default::Default for Settings {
+    /// Returns the structure with zero in every number and
+    /// `false` in every `bool`.
+    fn default() -> Self {
+        Self::new([0.0; 4], [[0.0; 2]; 2], 0)
+    }
 }
 /// The arguments of the kernel `shadeImage`, one field for each parameter.
 ///
@@ -42,12 +79,8 @@ pub struct ShadeImageArgs<'a> {
     pub weights: [i32; 3],
     /// The value of the parameter `enabled`.
     pub enabled: bool,
-    /// The value of the parameter `settings.tint`.
-    pub settings_tint: [f32; 4],
-    /// The value of the parameter `settings.rotation`.
-    pub settings_rotation: [[f32; 2]; 2],
-    /// The value of the parameter `settings.mode`.
-    pub settings_mode: u32,
+    /// The value of the parameter `settings`, whose fields the call sets one by one.
+    pub settings: Settings,
     /// The texture bound to the parameter `image`, which the kernel samples.
     pub image: &'a ::slango::Texture,
     /// The sampler bound to the parameter `linearSampler`, which states how the kernel reads a texture.
@@ -87,9 +120,9 @@ impl ShadeImage {
             .call()
             .set("weights", args.weights)
             .set("enabled", args.enabled)
-            .set("settings.tint", args.settings_tint)
-            .set("settings.rotation", args.settings_rotation)
-            .set("settings.mode", args.settings_mode)
+            .set("settings.tint", args.settings.tint)
+            .set("settings.rotation", args.settings.rotation)
+            .set("settings.mode", args.settings.mode)
             .texture("image", args.image)
             .sampler("linearSampler", args.linear_sampler)
             .bind("offsets", args.offsets)
@@ -114,9 +147,9 @@ impl ShadeImage {
             .call()
             .set("weights", args.weights)
             .set("enabled", args.enabled)
-            .set("settings.tint", args.settings_tint)
-            .set("settings.rotation", args.settings_rotation)
-            .set("settings.mode", args.settings_mode)
+            .set("settings.tint", args.settings.tint)
+            .set("settings.rotation", args.settings.rotation)
+            .set("settings.mode", args.settings.mode)
             .texture("image", args.image)
             .sampler("linearSampler", args.linear_sampler)
             .bind("offsets", args.offsets)
@@ -128,6 +161,25 @@ impl ShadeImage {
     #[must_use]
     pub fn kernel(&self) -> &::slango::Kernel {
         &self.kernel
+    }
+}
+impl Shader {
+    /// Returns the kernel `shadeImage`.
+    ///
+    /// The load of the module created the kernel, so the call only
+    /// looks it up and returns a handle to it, which a program can
+    /// keep.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Module::kernel`] gives, such as one of the kind
+    /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+    /// device cannot run the kernel.
+    pub fn shade_image(&self) -> ::slango::Result<ShadeImage> {
+        ::core::result::Result::Ok(ShadeImage {
+            kernel: ::core::clone::Clone::clone(self.module.kernel("shadeImage")?),
+        })
     }
 }
 /// The arguments of the kernel `clear_output`, one field for each parameter.
@@ -142,12 +194,8 @@ pub struct ClearOutputArgs<'a> {
     pub weights: [i32; 3],
     /// The value of the parameter `enabled`.
     pub enabled: bool,
-    /// The value of the parameter `settings.tint`.
-    pub settings_tint: [f32; 4],
-    /// The value of the parameter `settings.rotation`.
-    pub settings_rotation: [[f32; 2]; 2],
-    /// The value of the parameter `settings.mode`.
-    pub settings_mode: u32,
+    /// The value of the parameter `settings`, whose fields the call sets one by one.
+    pub settings: Settings,
     /// The texture bound to the parameter `image`, which the kernel samples.
     pub image: &'a ::slango::Texture,
     /// The sampler bound to the parameter `linearSampler`, which states how the kernel reads a texture.
@@ -187,9 +235,9 @@ impl ClearOutput {
             .call()
             .set("weights", args.weights)
             .set("enabled", args.enabled)
-            .set("settings.tint", args.settings_tint)
-            .set("settings.rotation", args.settings_rotation)
-            .set("settings.mode", args.settings_mode)
+            .set("settings.tint", args.settings.tint)
+            .set("settings.rotation", args.settings.rotation)
+            .set("settings.mode", args.settings.mode)
             .texture("image", args.image)
             .sampler("linearSampler", args.linear_sampler)
             .bind("offsets", args.offsets)
@@ -214,9 +262,9 @@ impl ClearOutput {
             .call()
             .set("weights", args.weights)
             .set("enabled", args.enabled)
-            .set("settings.tint", args.settings_tint)
-            .set("settings.rotation", args.settings_rotation)
-            .set("settings.mode", args.settings_mode)
+            .set("settings.tint", args.settings.tint)
+            .set("settings.rotation", args.settings.rotation)
+            .set("settings.mode", args.settings.mode)
             .texture("image", args.image)
             .sampler("linearSampler", args.linear_sampler)
             .bind("offsets", args.offsets)
@@ -230,23 +278,42 @@ impl ClearOutput {
         &self.kernel
     }
 }
+impl Shader {
+    /// Returns the kernel `clear_output`.
+    ///
+    /// The load of the module created the kernel, so the call only
+    /// looks it up and returns a handle to it, which a program can
+    /// keep.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Module::kernel`] gives, such as one of the kind
+    /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+    /// device cannot run the kernel.
+    pub fn clear_output(&self) -> ::slango::Result<ClearOutput> {
+        ::core::result::Result::Ok(ClearOutput {
+            kernel: ::core::clone::Clone::clone(self.module.kernel("clear_output")?),
+        })
+    }
+}
 /// The Slang module of the bindings, compiled when the crate was
 /// built, with a typed kernel for each of its compute entry points.
 ///
 /// A kernel is a function of the module that runs on many threads of
 /// the GPU at once. [`Shader::load`] creates the module on a device,
-/// and each kernel of the module runs with typed arguments.
+/// a method returns each kernel, and a kernel runs with typed
+/// arguments.
+///
+/// The method [`shade_image`](Self::shade_image) returns the kernel `shadeImage`.
+///
+/// The method [`clear_output`](Self::clear_output) returns the kernel `clear_output`.
 #[derive(Clone, Debug)]
 pub struct Shader {
-    /// The kernel `shadeImage`.
-    pub shade_image: ShadeImage,
-    /// The kernel `clear_output`.
-    pub clear_output: ClearOutput,
     module: ::slango::Module,
 }
 impl Shader {
-    /// Loads the module on `device` and looks up each kernel that is a
-    /// field of `Shader`.
+    /// Loads the module on `device`.
     ///
     /// With the feature `wgpu` of `slango`, the load creates the code
     /// that was compiled when the crate was built, with no call into
@@ -261,16 +328,8 @@ impl Shader {
     /// [`slango::Device::load_module`] gives, or when the version of
     /// `slango` differs from the one that generated the bindings.
     pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
-        let module = ::slango::__private::load_embedded(device, &EMBEDDED)?;
-        ::core::result::Result::Ok(Self {
-            shade_image: ShadeImage {
-                kernel: module.kernel("shadeImage")?.clone(),
-            },
-            clear_output: ClearOutput {
-                kernel: module.kernel("clear_output")?.clone(),
-            },
-            module,
-        })
+        let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;
+        ::core::result::Result::Ok(Self { module })
     }
     /// Returns the module, for what the typed kernels do not offer,
     /// such as its render pipelines.

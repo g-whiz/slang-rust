@@ -2,6 +2,7 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::ptr::NonNull;
 
+use slang_compiler::Diagnostics;
 use slang_compiler_sys::SlangResult;
 use slang_rhi_sys::IDevice;
 
@@ -33,11 +34,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// needs a Vulkan driver at run time, so it is compiled but not run:
 ///
 /// ```no_run
-/// use slang_compiler::GlobalSession;
-/// use slang_rhi::{Device, DeviceOptions, ErrorKind};
+/// use slang_rhi::slang_compiler::GlobalSession;
+/// use slang_rhi::{Device, DeviceDesc, ErrorKind};
 ///
-/// let options = DeviceOptions::new(GlobalSession::new()?);
-/// match Device::new(&options) {
+/// let desc = DeviceDesc::new(GlobalSession::new()?);
+/// match Device::new(&desc) {
 ///     Ok(device) => println!("{}", device.info().adapter_name()),
 ///     Err(error) if error.kind() == ErrorKind::NoDevice => {
 ///         eprintln!("install a Vulkan driver, such as lavapipe: {error}");
@@ -52,7 +53,7 @@ pub struct Error {
     operation: Operation,
     code: Option<i32>,
     detail: Option<String>,
-    diagnostics: Option<String>,
+    diagnostics: Diagnostics,
     source: Option<Box<slang_compiler::Error>>,
 }
 
@@ -63,7 +64,7 @@ impl Error {
             operation,
             code: None,
             detail: None,
-            diagnostics: None,
+            diagnostics: Diagnostics::default(),
             source: None,
         }
     }
@@ -134,11 +135,11 @@ impl Error {
     /// not run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
-    /// use slang_rhi::{Device, DeviceOptions, Operation};
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc, Operation};
     ///
-    /// let options = DeviceOptions::new(GlobalSession::new()?);
-    /// if let Err(error) = Device::new(&options) {
+    /// let desc = DeviceDesc::new(GlobalSession::new()?);
+    /// if let Err(error) = Device::new(&desc) {
     ///     assert_eq!(error.operation(), Operation::CreateDevice);
     /// }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -166,15 +167,16 @@ impl Error {
         self.code
     }
 
-    /// Returns the messages that Slang reported for the failed call, or
-    /// `None` when it reported none.
+    /// Returns the messages that Slang reported for the failed call, which are
+    /// empty when it reported none.
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::create_compute_pipeline`](crate::Device::create_compute_pipeline).
+    /// See the example of
+    /// [`Device::create_compute_pipeline`](crate::Device::create_compute_pipeline).
     #[must_use]
-    pub fn diagnostics(&self) -> Option<&str> {
-        self.diagnostics.as_deref()
+    pub fn diagnostics(&self) -> &Diagnostics {
+        &self.diagnostics
     }
 }
 
@@ -187,8 +189,8 @@ impl fmt::Display for Error {
         if let Some(detail) = &self.detail {
             write!(f, ": {detail}")?;
         }
-        if let Some(diagnostics) = &self.diagnostics {
-            write!(f, ":\n{diagnostics}")?;
+        if !self.diagnostics.is_empty() {
+            write!(f, ":\n{}", self.diagnostics)?;
         }
         Ok(())
     }
@@ -282,24 +284,25 @@ pub enum Operation {
     /// [`Device::queue`](crate::Device::queue).
     GetQueue,
     /// The creation of a command encoder, by
-    /// [`Queue::encoder`](crate::Queue::encoder).
+    /// [`CommandQueue::create_command_encoder`](crate::CommandQueue::create_command_encoder).
     CreateCommandEncoder,
     /// The beginning of a compute pass, by
     /// [`CommandEncoder::compute_pass`](crate::CommandEncoder::compute_pass).
     BeginComputePass,
     /// The binding of a compute pipeline, by
-    /// [`ComputePass::bind_pipeline`](crate::ComputePass::bind_pipeline).
+    /// [`ComputePassEncoder::bind_pipeline`](crate::ComputePassEncoder::bind_pipeline).
     BindComputePipeline,
-    /// A dispatch, by [`ComputePass::dispatch`](crate::ComputePass::dispatch).
+    /// A dispatch, by
+    /// [`ComputePassEncoder::dispatch`](crate::ComputePassEncoder::dispatch).
     Dispatch,
     /// The end of the encoding, by
     /// [`CommandEncoder::finish`](crate::CommandEncoder::finish).
     FinishEncoder,
     /// The submission of command buffers, by
-    /// [`Queue::submit`](crate::Queue::submit).
+    /// [`CommandQueue::submit`](crate::CommandQueue::submit).
     Submit,
     /// The wait for a queue, by
-    /// [`Queue::wait_on_host`](crate::Queue::wait_on_host).
+    /// [`CommandQueue::wait_on_host`](crate::CommandQueue::wait_on_host).
     WaitOnHost,
     /// The lookup of a parameter by its name, by
     /// [`ShaderObject::offset_of`](crate::ShaderObject::offset_of).
@@ -318,9 +321,7 @@ pub enum Operation {
     /// [`ShaderObject::object`](crate::ShaderObject::object).
     GetObject,
     /// The creation of a Slang session like the session of a device, by
-    /// [`Device::create_slang_session`](crate::Device::create_slang_session)
-    /// or
-    /// [`Device::create_slang_session_with`](crate::Device::create_slang_session_with).
+    /// [`Device::create_slang_session`](crate::Device::create_slang_session).
     CreateSlangSession,
     /// The creation of a texture, by
     /// [`Device::create_texture`](crate::Device::create_texture).
@@ -347,16 +348,17 @@ pub enum Operation {
     /// [`CommandEncoder::render_pass`](crate::CommandEncoder::render_pass).
     BeginRenderPass,
     /// The binding of a render pipeline, by
-    /// [`RenderPass::bind_pipeline`](crate::RenderPass::bind_pipeline).
+    /// [`RenderPassEncoder::bind_pipeline`](crate::RenderPassEncoder::bind_pipeline).
     BindRenderPipeline,
     /// The setting of the vertex buffers of a render pass, by
-    /// [`RenderPass::set_vertex_buffers`](crate::RenderPass::set_vertex_buffers).
+    /// [`RenderPassEncoder::set_vertex_buffers`](crate::RenderPassEncoder::set_vertex_buffers).
     SetVertexBuffers,
     /// The setting of the index buffer of a render pass, by
-    /// [`RenderPass::set_index_buffer`](crate::RenderPass::set_index_buffer).
+    /// [`RenderPassEncoder::set_index_buffer`](crate::RenderPassEncoder::set_index_buffer).
     SetIndexBuffer,
-    /// A draw, by [`RenderPass::draw`](crate::RenderPass::draw) or
-    /// [`RenderPass::draw_indexed`](crate::RenderPass::draw_indexed).
+    /// A draw, by [`RenderPassEncoder::draw`](crate::RenderPassEncoder::draw)
+    /// or
+    /// [`RenderPassEncoder::draw_indexed`](crate::RenderPassEncoder::draw_indexed).
     Draw,
     /// The query of the sizes of an acceleration structure, by
     /// [`Device::acceleration_structure_sizes`](crate::Device::acceleration_structure_sizes).
@@ -391,11 +393,11 @@ pub enum Operation {
     /// The query of the combinations of component types of cooperative
     /// vectors, by
     /// [`Device::cooperative_vector_properties`](crate::Device::cooperative_vector_properties).
-    CooperativeVectorProperties,
+    GetCooperativeVectorProperties,
     /// The query of the size of a matrix that multiplies a cooperative vector,
     /// by
     /// [`Device::cooperative_vector_matrix_size`](crate::Device::cooperative_vector_matrix_size).
-    CooperativeVectorMatrixSize,
+    GetCooperativeVectorMatrixSize,
     /// The conversion of matrices that multiply a cooperative vector, by
     /// [`Device::convert_cooperative_vector_matrix`](crate::Device::convert_cooperative_vector_matrix)
     /// or
@@ -405,10 +407,10 @@ pub enum Operation {
     /// [`CommandEncoder::ray_tracing_pass`](crate::CommandEncoder::ray_tracing_pass).
     BeginRayTracingPass,
     /// The binding of a ray tracing pipeline and a shader table, by
-    /// [`RayTracingPass::bind_pipeline`](crate::RayTracingPass::bind_pipeline).
+    /// [`RayTracingPassEncoder::bind_pipeline`](crate::RayTracingPassEncoder::bind_pipeline).
     BindRayTracingPipeline,
     /// A dispatch of rays, by
-    /// [`RayTracingPass::dispatch_rays`](crate::RayTracingPass::dispatch_rays).
+    /// [`RayTracingPassEncoder::dispatch_rays`](crate::RayTracingPassEncoder::dispatch_rays).
     DispatchRays,
 }
 
@@ -458,10 +460,10 @@ impl Operation {
             Self::SetAccelerationStructure => "bind an acceleration structure",
             Self::CreateRayTracingPipeline => "create a ray tracing pipeline",
             Self::CreateShaderTable => "create a shader table",
-            Self::CooperativeVectorProperties => {
+            Self::GetCooperativeVectorProperties => {
                 "list the combinations of component types of cooperative vectors"
             }
-            Self::CooperativeVectorMatrixSize => "get the size of a cooperative vector matrix",
+            Self::GetCooperativeVectorMatrixSize => "get the size of a cooperative vector matrix",
             Self::ConvertCooperativeVectorMatrix => "convert a cooperative vector matrix",
             Self::BeginRayTracingPass => "begin a ray tracing pass",
             Self::BindRayTracingPipeline => "bind a ray tracing pipeline",
@@ -471,21 +473,22 @@ impl Operation {
 }
 
 /// Returns `Ok` for a result code that is not negative, and the classified
-/// error, which holds the diagnostics, for a negative one.
+/// error, which holds the diagnostics of the call if it has any, for a
+/// negative one.
 ///
 /// This is the one function of the crate that reads a result code of
 /// slang-rhi.
 pub(crate) fn check(
     operation: Operation,
     result: SlangResult,
-    diagnostics: Option<String>,
+    diagnostics: Option<Diagnostics>,
 ) -> Result<()> {
     if result.0 >= 0 {
         return Ok(());
     }
     let mut error = Error::new(classify(operation, result), operation);
     error.code = Some(result.0);
-    error.diagnostics = diagnostics;
+    error.diagnostics = diagnostics.unwrap_or_default();
     Err(error)
 }
 
@@ -578,16 +581,41 @@ pub(crate) fn check_device(
     }
 }
 
+/// Returns the entry of a list that slang-rhi reported, or `None` for an
+/// entry with a value that this crate does not know, so that one such entry
+/// does not hide the others.
+pub(crate) fn known<T>(entry: Result<T>) -> Result<Option<T>> {
+    match entry {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if error.kind() == ErrorKind::Unrecognized => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
 
+    use slang_compiler::Diagnostics;
     use slang_compiler_sys::SlangResult;
 
-    use super::{Error, ErrorKind, Operation, check, check_device_type, check_feature};
+    use super::{Error, ErrorKind, Operation, check, check_device_type, check_feature, known};
     use crate::device::DeviceType;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
+
+    #[test]
+    fn known_drops_an_unrecognized_entry_and_keeps_every_other_error() {
+        let operation = Operation::ListAdapters;
+        assert_eq!(known(Ok(3)).expect("the entry is known"), Some(3));
+        assert_eq!(
+            known::<u32>(Err(Error::unrecognized(operation, "the type 99")))
+                .expect("the entry is left out"),
+            None
+        );
+        let error = known::<u32>(Err(Error::null(operation))).expect_err("another error");
+        assert_eq!(error.kind(), ErrorKind::Failed);
+    }
 
     #[test]
     fn error_and_its_kinds_are_send_sync_and_static() {
@@ -629,7 +657,8 @@ mod tests {
             assert_eq!(error.kind(), kind, "{result:?}");
             assert_eq!(error.code(), Some(result.0));
             assert_eq!(error.operation(), Operation::SetData);
-            assert_eq!(error.diagnostics(), None);
+            assert!(error.diagnostics().is_empty(), "{error}");
+            assert!(!error.to_string().contains('\n'), "{error}");
         }
     }
 
@@ -656,13 +685,13 @@ mod tests {
             let error = check(
                 operation,
                 SlangResult::SLANG_E_INVALID_ARG,
-                Some(String::from("error[E30015]: undefined identifier")),
+                Some(Diagnostics::new("error[E30015]: undefined identifier")),
             )
             .expect_err("it fails");
             assert_eq!(error.kind(), ErrorKind::Compile);
             assert_eq!(
-                error.diagnostics(),
-                Some("error[E30015]: undefined identifier")
+                error.diagnostics().as_str(),
+                "error[E30015]: undefined identifier"
             );
             assert_eq!(
                 error.to_string(),

@@ -1,15 +1,15 @@
 # slang-bindgen
 
-slang-bindgen generates the raw Rust bindings of slang-compiler-sys from the headers of the [Slang](https://shader-slang.org) shader compiler with libclang. The build script of [slang-compiler-sys](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler-sys/README.md) runs it in every build, so a program that uses Slang depends on slang-compiler-sys or the safe crate [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md) instead.
+slang-bindgen generates the raw Rust bindings of slang-compiler-sys from the headers of the [Slang](https://shader-slang.org) shader compiler, and those of slang-rhi-sys from the headers of slang-rhi, the render hardware interface of Slang, with libclang. The build scripts of [slang-compiler-sys](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler-sys/README.md) and [slang-rhi-sys](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-rhi-sys/README.md) run it in every build, so a program that uses Slang depends on one of them or on the safe crate [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md) instead.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> This crate follows Semantic Versioning for its documented public API. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise leaves out.
 
 ## Installation
 
 ```toml
 [build-dependencies]
-slang-bindgen = "0.3.0-alpha.1"
+slang-bindgen = "1.0"
 ```
 
 ## Example
@@ -39,7 +39,7 @@ Running the generator needs libclang, which it loads when it runs, as the [slang
 
 ## Documentation
 
-The [API documentation](https://g-whiz.github.io/slang-rust/slang_bindgen/) describes `generate`, its errors, and the binary `slang-bindgen`. The [project README](https://github.com/g-whiz/slang-rust) lists the other crates.
+The [API documentation](https://g-whiz.github.io/slang-rust/slang_bindgen/) describes `generate`, `generate_slang_rhi`, their errors, and the binary `slang-bindgen`. The [project README](https://github.com/g-whiz/slang-rust) lists the other crates.
 
 ## Licence
 

@@ -168,11 +168,11 @@ pub(crate) unsafe fn take_output<T: ComInterface>(
 /// is compiled but not run:
 ///
 /// ```no_run
-/// use slang_compiler::{Component, GlobalSession, Session, Target, TargetFormat};
+/// use slang_compiler::{CompileTarget, Component, GlobalSession, Session, Target};
 ///
 /// let global = GlobalSession::new()?;
 /// let session = Session::builder(&global)
-///     .target(Target::new(TargetFormat::Spirv))
+///     .target(Target::new(CompileTarget::Spirv))
 ///     .build()?;
 /// let source = "[shader(\"compute\")] [numthreads(1, 1, 1)] void main() {}";
 /// let module = session
@@ -185,7 +185,7 @@ pub(crate) unsafe fn take_output<T: ComInterface>(
 ///     .link()?
 ///     .into_value();
 /// let code = program.entry_point_code(0, session.target_index(0)?)?.into_value();
-/// std::fs::write("/tmp/kernel.spv", code.as_bytes())?;
+/// std::fs::write("/tmp/kernel.spv", &code)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -402,7 +402,7 @@ impl Blob {
     ///
     /// ```
     /// use slang_compiler::Blob;
-    /// use slang_compiler_sys::ISlangBlob;
+    /// use slang_compiler::slang_compiler_sys::ISlangBlob;
     ///
     /// fn size(code: &Blob) -> usize {
     ///     // SAFETY: `code` keeps the blob alive during the call, and only this
@@ -414,6 +414,12 @@ impl Blob {
     #[must_use]
     pub fn as_raw(&self) -> NonNull<ISlangBlob> {
         self.raw.as_non_null()
+    }
+}
+
+impl AsRef<[u8]> for Blob {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
     }
 }
 
@@ -493,13 +499,13 @@ impl BindingIndex {
 ///
 /// ```no_run
 /// use slang_compiler::{
-///     BindingIndex, BindingSpace, Component, GlobalSession, ParameterCategory, Session, Target,
-///     TargetFormat,
+///     BindingIndex, BindingSpace, CompileTarget, Component, GlobalSession, ParameterCategory,
+///     Session, Target,
 /// };
 ///
 /// let global = GlobalSession::new()?;
 /// let session = Session::builder(&global)
-///     .target(Target::new(TargetFormat::Spirv))
+///     .target(Target::new(CompileTarget::Spirv))
 ///     .build()?;
 /// let source = r#"
 ///     RWStructuredBuffer<float> data;
@@ -628,7 +634,7 @@ impl Metadata {
     /// ) -> slang_compiler::Result<bool> {
     ///     let metadata = program.entry_point_metadata(0, target)?.into_value();
     ///     Ok(match metadata.cooperative_types() {
-    ///         Some(cooperative) => !cooperative.cooperative_vector_types()?.is_empty(),
+    ///         Some(cooperative) => !cooperative.vector_types()?.is_empty(),
     ///         None => false,
     ///     })
     /// }
@@ -731,7 +737,7 @@ impl Metadata {
     /// ```
     /// use slang_compiler::Metadata;
     ///
-    /// fn raw_pointer(metadata: &Metadata) -> *mut slang_compiler_sys::IMetadata {
+    /// fn raw_pointer(metadata: &Metadata) -> *mut slang_compiler::slang_compiler_sys::IMetadata {
     ///     metadata.as_raw().as_ptr()
     /// }
     /// # let _ = raw_pointer;

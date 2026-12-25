@@ -112,9 +112,13 @@ pub enum ErrorKind {
     /// to Slint's backend selector.
     UnsupportedGraphicsApi,
     /// Slint rejected the texture that this crate gave it as an image, and
-    /// the source error is Slint's error, or the texture has no wgpu texture,
-    /// with no source error. Report it as a defect of this crate.
+    /// the source error is Slint's error. Report it as a defect of this crate.
     TextureImport,
+    /// A render pipeline belongs to another device than the view, or its colour
+    /// format is not that of the view's texture. Create the pipeline on the
+    /// device of the view with the default colour format of
+    /// [`RenderPipelineOptions`](slango::RenderPipelineOptions).
+    InvalidPipeline,
     /// A size has a width or a height of zero. Skip resizing and drawing
     /// until the element has an area.
     InvalidSize,
@@ -129,9 +133,10 @@ mod tests {
     use std::error::Error as StdError;
     use std::io;
 
-    const KINDS: [ErrorKind; 4] = [
+    const KINDS: [ErrorKind; 5] = [
         ErrorKind::UnsupportedGraphicsApi,
         ErrorKind::TextureImport,
+        ErrorKind::InvalidPipeline,
         ErrorKind::InvalidSize,
         ErrorKind::Slango,
     ];

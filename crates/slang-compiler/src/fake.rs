@@ -31,7 +31,7 @@ use slang_compiler_sys::{
 };
 
 use crate::owned::Owned;
-use crate::{GlobalSession, Session, Target, TargetFormat};
+use crate::{CompileTarget, GlobalSession, Session, Target};
 
 /// One call that the crate made on a fake object.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2386,7 +2386,7 @@ pub(crate) fn global_session(log: &Log) -> GlobalSession {
 pub(crate) fn session(global: &GlobalSession, target_count: usize) -> Session {
     let mut builder = Session::builder(global);
     for _ in 0..target_count {
-        builder = builder.target(Target::new(TargetFormat::Spirv));
+        builder = builder.target(Target::new(CompileTarget::Spirv));
     }
     builder.build().expect("the fake creates the session")
 }

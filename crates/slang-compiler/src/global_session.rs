@@ -7,7 +7,7 @@ use slang_compiler_sys::{
     slang_createGlobalSession2, spGetBuildTagString,
 };
 
-use crate::enums::{LanguageVersion, TargetFormat, Toggle};
+use crate::enums::{CompileTarget, LanguageVersion, Toggle};
 use crate::error::{Diagnostics, Error, ErrorKind, Operation, Result};
 use crate::guard;
 use crate::mapping;
@@ -20,7 +20,7 @@ use crate::owned::Owned;
 /// shares, above all the core module, Slang's module of built-in types and
 /// functions, which Slang loads when it creates the global session. Creating
 /// one is slow, so a program creates one global session and keeps it. Use it
-/// to check which target formats this installation of Slang can produce,
+/// to check which compile targets this installation of Slang can produce,
 /// with [`GlobalSession::check_target_support`].
 ///
 /// A global session is neither [`Send`] nor [`Sync`], so it stays on the
@@ -125,10 +125,10 @@ impl GlobalSession {
         BUILD_INFO.slang_build_tag
     }
 
-    /// Checks whether Slang reports that it can produce code in a target
-    /// format.
+    /// Checks whether Slang reports that it can produce code for a compile
+    /// target.
     ///
-    /// Some target formats need a downstream compiler, a separate program or
+    /// Some compile targets need a downstream compiler, a separate program or
     /// library that Slang calls to produce or check that format, such as the
     /// glslang library that validates SPIR-V. Use this check to find a
     /// missing one before a compilation fails. A successful check does not
@@ -143,10 +143,10 @@ impl GlobalSession {
     /// compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{ErrorKind, GlobalSession, TargetFormat};
+    /// use slang_compiler::{CompileTarget, ErrorKind, GlobalSession};
     ///
     /// let global = GlobalSession::new()?;
-    /// match global.check_target_support(TargetFormat::Spirv) {
+    /// match global.check_target_support(CompileTarget::Spirv) {
     ///     Ok(()) => println!("SPIR-V is available"),
     ///     Err(error) if error.kind() == ErrorKind::Unsupported => eprintln!("{error}"),
     ///     Err(error) => return Err(error.into()),
@@ -165,7 +165,7 @@ impl GlobalSession {
     /// Panics when it is called while another call of this crate into Slang
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
-    pub fn check_target_support(&self, target: TargetFormat) -> Result<()> {
+    pub fn check_target_support(&self, target: CompileTarget) -> Result<()> {
         guard::call("GlobalSession::check_target_support", || {
             // SAFETY: `self.raw` points to a live global session, the session
             // is used only on this thread, and the call runs with the Slang
@@ -257,7 +257,7 @@ impl GlobalSession {
     /// use std::ffi::CStr;
     ///
     /// use slang_compiler::GlobalSession;
-    /// use slang_compiler_sys::IGlobalSession;
+    /// use slang_compiler::slang_compiler_sys::IGlobalSession;
     ///
     /// let global = GlobalSession::new()?;
     /// // SAFETY: `global` keeps the global session alive during the call, and
@@ -311,7 +311,7 @@ impl GlobalSession {
             }
         };
         #[cfg(feature = "vendored")]
-        let loader = Some(slang_glslang_sys::slang_glslang_sys_loader());
+        let loader = Some(slang_glslang_sys::loader());
         #[cfg(not(feature = "vendored"))]
         let loader = None;
         // SAFETY: `create` calls the creation function of the linked Slang
@@ -417,6 +417,11 @@ fn check_build_tag(tag: Option<&CStr>) -> Result<()> {
 /// so a setting that is never set differs from one that is set to Slang's
 /// default.
 ///
+/// The setters take and return `&mut self`, unlike those of
+/// [`SessionBuilder`](crate::SessionBuilder), so a chain that starts with
+/// [`GlobalSession::builder`] ends with [`GlobalSessionBuilder::build`] in the
+/// same expression.
+///
 /// # Examples
 ///
 /// This example creates a global session that accepts source in the OpenGL
@@ -518,7 +523,7 @@ mod tests {
 
     use super::{GlobalSession, GlobalSessionBuilder, check_build_tag};
     use crate::fake::{Event, FakeGlobalSession, Log, panic_message};
-    use crate::{ErrorKind, LanguageVersion, Operation, TargetFormat, Toggle, guard};
+    use crate::{CompileTarget, ErrorKind, LanguageVersion, Operation, Toggle, guard};
 
     fn adopt(log: &Log, name: &'static str, target_support: SlangResult) -> GlobalSession {
         // SAFETY: the new fake global session carries one reference, it
@@ -773,7 +778,7 @@ mod tests {
     fn check_target_support_returns_ok_when_slang_reports_support() {
         let log = Log::new();
         let global = adopt(&log, "global", SlangResult::SLANG_OK);
-        assert!(global.check_target_support(TargetFormat::Spirv).is_ok());
+        assert!(global.check_target_support(CompileTarget::Spirv).is_ok());
         drop(global);
         assert_eq!(
             log.events(),
@@ -790,7 +795,7 @@ mod tests {
         let log = Log::new();
         let global = adopt(&log, "global", SlangResult::SLANG_E_NOT_FOUND);
         let error = global
-            .check_target_support(TargetFormat::Dxil)
+            .check_target_support(CompileTarget::Dxil)
             .expect_err("the fake reports no support");
         assert_eq!(error.kind(), ErrorKind::Unsupported);
         assert_eq!(error.operation(), Operation::CheckTargetSupport);
@@ -807,7 +812,7 @@ mod tests {
         let global = adopt(&log, "global", SlangResult::SLANG_OK);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             guard::call("Test::callback", || {
-                global.check_target_support(TargetFormat::Spirv)
+                global.check_target_support(CompileTarget::Spirv)
             })
         }));
         let message = panic_message(outcome.expect_err("the nested call panics").as_ref());

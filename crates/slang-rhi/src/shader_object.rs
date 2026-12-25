@@ -16,6 +16,7 @@ use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::lookup::{AddressAt, ElementLayout, Pointee};
 use crate::owned::Owned;
+use crate::parameters::{ObjectRecord, Parameters, Record};
 use crate::sampler::Sampler;
 use crate::texture::{Texture, TextureUsage};
 
@@ -96,10 +97,8 @@ impl<'p> Pass<'p> {
 /// use slang_rhi::{Buffer, ShaderObject};
 ///
 /// fn bind_third(root: &mut ShaderObject<'_>, buffer: &Buffer) -> slang_rhi::Result<()> {
-///     if let Some(offset) = root.offset_of("values")? {
-///         root.set_buffer(offset.with_binding_array_index(2), buffer)?;
-///     }
-///     Ok(())
+///     let offset = root.offset_of("values")?;
+///     root.set_buffer(offset.with_binding_array_index(2), buffer)
 /// }
 /// # let _ = bind_third;
 /// ```
@@ -175,7 +174,11 @@ impl ShaderOffset {
     /// ```
     /// use slang_rhi::{ShaderObject, ShaderOffset};
     ///
-    /// fn write(root: &mut ShaderObject<'_>, offset: ShaderOffset, bytes: &[u8]) -> slang_rhi::Result<bool> {
+    /// fn write(
+    ///     root: &mut ShaderObject<'_>,
+    ///     offset: ShaderOffset,
+    ///     bytes: &[u8],
+    /// ) -> slang_rhi::Result<bool> {
     ///     if usize::try_from(offset.uniform_size()).is_ok_and(|size| bytes.len() <= size) {
     ///         println!("writing at the byte {}", offset.uniform_offset());
     ///         root.set_data(offset, bytes)?;
@@ -225,11 +228,10 @@ impl ShaderOffset {
     /// use slang_rhi::ShaderObject;
     ///
     /// fn last(root: &ShaderObject<'_>) -> slang_rhi::Result<()> {
-    ///     if let Some(offset) = root.offset_of("values")? {
-    ///         let last = offset.with_binding_array_index(3);
-    ///         assert_eq!(last.binding_range_index(), offset.binding_range_index());
-    ///         assert_eq!(last.binding_array_index(), 3);
-    ///     }
+    ///     let offset = root.offset_of("values")?;
+    ///     let last = offset.with_binding_array_index(3);
+    ///     assert_eq!(last.binding_range_index(), offset.binding_range_index());
+    ///     assert_eq!(last.binding_array_index(), 3);
     ///     Ok(())
     /// }
     /// # let _ = last;
@@ -797,16 +799,17 @@ fn sampler_binding(sampler: NonNull<ISampler>) -> Binding {
 /// A shader object of a bound compute, render, or ray tracing pipeline, which
 /// holds the values of the parameters of its program.
 ///
-/// [`ComputePass::bind_pipeline`](crate::ComputePass::bind_pipeline),
-/// [`RenderPass::bind_pipeline`](crate::RenderPass::bind_pipeline), and
-/// [`RayTracingPass::bind_pipeline`](crate::RayTracingPass::bind_pipeline)
-/// return the root shader object, which holds the global parameters of the
-/// program, [`ShaderObject::entry_point`] returns the shader object of one
-/// entry point, which holds its `uniform` parameters, and
-/// [`ShaderObject::object`] returns the shader object of a `ConstantBuffer`,
-/// a `cbuffer`, or a `ParameterBlock` parameter, which holds its fields. A shader object borrows
-/// the pass, or the object, that it came from, so it cannot outlive them, and
-/// a pass cannot dispatch or bind another pipeline while it lives.
+/// [`ComputePassEncoder::bind_pipeline`](crate::ComputePassEncoder::bind_pipeline),
+/// [`RenderPassEncoder::bind_pipeline`](crate::RenderPassEncoder::bind_pipeline),
+/// and
+/// [`RayTracingPassEncoder::bind_pipeline`](crate::RayTracingPassEncoder::bind_pipeline)
+/// pass the root shader object, which holds the global parameters of the
+/// program, to a closure. [`ShaderObject::entry_point`] returns the shader
+/// object of one entry point, which holds its `uniform` parameters, and
+/// [`ShaderObject::object`] returns the shader object of a `ConstantBuffer`, a
+/// `cbuffer`, or a `ParameterBlock` parameter, which holds its fields. A
+/// shader object borrows the pass, or the object, that it came from, so it
+/// cannot outlive them.
 ///
 /// A shader object is neither [`Send`] nor [`Sync`], because slang-rhi
 /// documents no rule for the use of its objects from several threads.
@@ -837,7 +840,40 @@ pub struct ShaderObject<'p> {
     device: NonNull<IDevice>,
     /// The pass of the object, with what it records of the bindings.
     pass: Pass<'p>,
+    /// The record of the parameters of the object that are set.
+    parameters: ObjectRecord<'p>,
     borrow: PhantomData<&'p mut ()>,
+}
+
+/// Runs `f` with the root shader object `root`, which slang-rhi returned for
+/// the bind `operation`, and returns the value of `f` once every parameter of
+/// `parameters` is set.
+///
+/// `f` gets the object by a reference whose lifetimes it cannot name, so it
+/// cannot keep the object.
+///
+/// # Safety
+///
+/// `root` is null, which this reports as an error, or it points to a live root
+/// shader object of the device `device`, of the pass `pass`, and of the program
+/// of `parameters`. The object stays alive and is not used in any other way
+/// until this function returns. Breaking any of these is undefined behaviour.
+pub(crate) unsafe fn set_parameters<R, E: From<Error>>(
+    root: *mut IShaderObject,
+    device: NonNull<IDevice>,
+    pass: Pass<'_>,
+    parameters: &Parameters,
+    operation: Operation,
+    f: impl FnOnce(&mut ShaderObject<'_>) -> std::result::Result<R, E>,
+) -> std::result::Result<R, E> {
+    let root = NonNull::new(root).ok_or_else(|| Error::null(operation))?;
+    let record = Record::new(parameters);
+    // SAFETY: the caller guarantees each condition of `borrowed` until this
+    // function returns, and the object does not outlive it.
+    let mut root = unsafe { ShaderObject::borrowed(root, device, pass, record.root()) };
+    let value = f(&mut root)?;
+    record.check(operation)?;
+    Ok(value)
 }
 
 impl ShaderObject<'_> {
@@ -848,24 +884,27 @@ impl ShaderObject<'_> {
     /// `raw` points to a live shader object that stays alive and is not used
     /// in any other way for the lifetime of the returned value, which the
     /// caller ties to a mutable borrow of the owner. `device` is the device
-    /// of the object, and `pass` the pass of the object with its records.
-    /// Breaking either is undefined behaviour.
-    pub(crate) unsafe fn borrowed(
+    /// of the object, `pass` the pass of the object with its records, and
+    /// `parameters` the record of the program of the object. Breaking any of
+    /// these is undefined behaviour.
+    pub(crate) unsafe fn borrowed<'p>(
         raw: NonNull<IShaderObject>,
         device: NonNull<IDevice>,
-        pass: Pass<'_>,
-    ) -> ShaderObject<'_> {
+        pass: Pass<'p>,
+        parameters: ObjectRecord<'p>,
+    ) -> ShaderObject<'p> {
         ShaderObject {
             raw,
             _owned: None,
             device,
             pass,
+            parameters,
             borrow: PhantomData,
         }
     }
 
-    /// Finds a parameter of the object by its name, and returns its offset,
-    /// or `None` when the object has no such parameter.
+    /// Returns the offset of a parameter of the object, which it finds by its
+    /// name.
     ///
     /// For the root object, the parameters are the global parameters of the
     /// program, which a Slang module declares outside every function, such as
@@ -886,15 +925,53 @@ impl ShaderObject<'_> {
     /// [limits of the crate](crate#what-the-crate-does-not-cover) state what
     /// works instead.
     ///
+    /// Use [`ShaderObject::find_offset`] for a parameter that a program may
+    /// not declare.
+    ///
     /// # Examples
     ///
     /// See the example of the [crate documentation](crate).
     ///
     /// # Errors
     ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) that
+    /// names the parameter when the object has none of that name, and an error
+    /// of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi
+    /// returns no layout for the object.
+    pub fn offset_of(&self, name: &str) -> Result<ShaderOffset> {
+        self.find_offset(name)?.ok_or_else(|| {
+            Error::invalid(
+                Operation::FindOffset,
+                format!("the object has no parameter `{name}`"),
+            )
+        })
+    }
+
+    /// Returns the offset of a parameter as [`ShaderObject::offset_of`] does,
+    /// or `None` when the object has no parameter of that name.
+    ///
+    /// # Examples
+    ///
+    /// This example sets a parameter that only some programs declare:
+    ///
+    /// ```
+    /// use slang_rhi::ShaderObject;
+    ///
+    /// fn set_time(root: &mut ShaderObject<'_>, seconds: f32) -> slang_rhi::Result<()> {
+    ///     if let Some(offset) = root.find_offset("time")? {
+    ///         root.set_data(offset, &seconds.to_le_bytes())?;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// # let _ = set_time;
+    /// ```
+    ///
+    /// # Errors
+    ///
     /// Returns an error of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed)
     /// when slang-rhi returns no layout for the object.
-    pub fn offset_of(&self, name: &str) -> Result<Option<ShaderOffset>> {
+    pub fn find_offset(&self, name: &str) -> Result<Option<ShaderOffset>> {
         Ok(self.element_layout(Operation::FindOffset)?.find_path(name))
     }
 
@@ -976,8 +1053,8 @@ impl ShaderObject<'_> {
     /// and after it. Record a
     /// [`CommandEncoder::global_barrier`](crate::CommandEncoder::global_barrier)
     /// between a command that writes the buffer and a pass that reads it
-    /// through the address, and between a pass that writes through the
-    /// address and a command that reads the buffer.
+    /// through the address, and between a pass that writes through the address
+    /// and a command that reads the buffer.
     ///
     /// The command encoder keeps the buffer until the queue has received its
     /// command buffer, so the program can drop its handles before.
@@ -999,11 +1076,9 @@ impl ShaderObject<'_> {
     /// ) -> slang_rhi::Result<()> {
     ///     for (pipeline, name) in [(fill, "output"), (read, "input")] {
     ///         encoder.compute_pass(|pass| {
-    ///             let mut root = pass.bind_pipeline(pipeline)?;
-    ///             if let Some(offset) = root.offset_of(name)? {
-    ///                 root.set_buffer_address(offset, values, 0)?;
-    ///             }
-    ///             drop(root);
+    ///             pass.bind_pipeline(pipeline, |root| {
+    ///                 root.set_buffer_address(root.offset_of(name)?, values, 0)
+    ///             })?;
     ///             pass.dispatch([1, 1, 1])
     ///         })?;
     ///         encoder.global_barrier();
@@ -1075,7 +1150,8 @@ impl ShaderObject<'_> {
     /// [`BufferUsage::UNORDERED_ACCESS`](crate::BufferUsage::UNORDERED_ACCESS),
     /// and one that it only reads needs
     /// [`BufferUsage::SHADER_RESOURCE`](crate::BufferUsage::SHADER_RESOURCE)
-    /// or [`BufferUsage::UNORDERED_ACCESS`](crate::BufferUsage::UNORDERED_ACCESS).
+    /// or
+    /// [`BufferUsage::UNORDERED_ACCESS`](crate::BufferUsage::UNORDERED_ACCESS).
     /// A typed buffer, such as an `RWBuffer<float>`, needs a buffer with a
     /// format, which this crate does not create.
     ///
@@ -1084,17 +1160,10 @@ impl ShaderObject<'_> {
     /// parameter, and the contents that such a draw reads from the buffer
     /// are undefined.
     ///
-    /// Bind a buffer to every buffer parameter that the kernel uses before
-    /// the dispatch. A parameter left without a buffer reads zeros and drops
-    /// writes on Direct3D 12, where slang-rhi binds a null descriptor, and on
-    /// Vulkan, where it works only on a device whose driver offers the feature
-    /// `nullDescriptor`, which this crate does not check. On the CPU device
-    /// and on a CUDA device, its address is null. A kernel that uses it
-    /// crashes the process on the CPU. On CUDA, the wait for the queue and
-    /// every later use of the device fail, and the process can abort when it
-    /// drops the device. The same holds for each element of an array of
-    /// buffers, so bind every element that the kernel uses, with
-    /// [`ShaderOffset::with_binding_array_index`].
+    /// The bind of the pipeline fails when a buffer that the program needs is
+    /// left out, as the section
+    /// [Unset parameters](crate#unset-parameters) states. Bind each element of
+    /// an array of buffers with [`ShaderOffset::with_binding_array_index`].
     ///
     /// # Examples
     ///
@@ -1156,14 +1225,13 @@ impl ShaderObject<'_> {
     /// ```
     /// use slang_rhi::{Sampler, ShaderObject, Texture};
     ///
-    /// fn bind(root: &mut ShaderObject<'_>, texture: &Texture, sampler: &Sampler) -> slang_rhi::Result<()> {
-    ///     if let Some(offset) = root.offset_of("colours")? {
-    ///         root.set_texture(offset, texture)?;
-    ///     }
-    ///     if let Some(offset) = root.offset_of("nearest")? {
-    ///         root.set_sampler(offset, sampler)?;
-    ///     }
-    ///     Ok(())
+    /// fn bind(
+    ///     root: &mut ShaderObject<'_>,
+    ///     texture: &Texture,
+    ///     sampler: &Sampler,
+    /// ) -> slang_rhi::Result<()> {
+    ///     root.set_texture(root.offset_of("colours")?, texture)?;
+    ///     root.set_sampler(root.offset_of("nearest")?, sampler)
     /// }
     /// # let _ = bind;
     /// ```
@@ -1248,11 +1316,12 @@ impl ShaderObject<'_> {
     ///
     /// The shader object keeps its own reference to the structure, and the
     /// command encoder keeps the structure and the bottom-level structures
-    /// that it names until the queue has received its command buffer, so
-    /// they stay alive while the device may read them. A command buffer that
-    /// is submitted earlier may change the structure, and the pass then reads
-    /// the changed structure. [`Queue::submit`](crate::Queue::submit) refuses
-    /// the pass when the structure is stale, as
+    /// that it names until the queue has received its command buffer, so they
+    /// stay alive while the device may read them. A command buffer that is
+    /// submitted earlier may change the structure, and the pass then reads the
+    /// changed structure.
+    /// [`CommandQueue::submit`](crate::CommandQueue::submit) refuses the pass
+    /// when the structure is stale, as
     /// [`AccelerationStructure`](crate::AccelerationStructure) describes.
     ///
     /// # Examples
@@ -1314,10 +1383,7 @@ impl ShaderObject<'_> {
     ///
     /// fn set_scale(root: &mut ShaderObject<'_>, scale: f32) -> slang_rhi::Result<()> {
     ///     let mut entry = root.entry_point(0)?;
-    ///     if let Some(offset) = entry.offset_of("scale")? {
-    ///         entry.set_data(offset, &scale.to_le_bytes())?;
-    ///     }
-    ///     Ok(())
+    ///     entry.set_data(entry.offset_of("scale")?, &scale.to_le_bytes())
     /// }
     /// # let _ = set_scale;
     /// ```
@@ -1360,6 +1426,7 @@ impl ShaderObject<'_> {
             _owned: Some(owned),
             device: self.device,
             pass: self.pass,
+            parameters: self.parameters.entry_point(index),
             borrow: PhantomData,
         })
     }
@@ -1395,14 +1462,9 @@ impl ShaderObject<'_> {
     /// use slang_rhi::ShaderObject;
     ///
     /// fn set_value(root: &mut ShaderObject<'_>, value: [f32; 4]) -> slang_rhi::Result<()> {
-    ///     if let Some(offset) = root.offset_of("constants")? {
-    ///         let mut constants = root.object(offset)?;
-    ///         if let Some(field) = constants.offset_of("value")? {
-    ///             let bytes: Vec<u8> = value.iter().flat_map(|v| v.to_le_bytes()).collect();
-    ///             constants.set_data(field, &bytes)?;
-    ///         }
-    ///     }
-    ///     Ok(())
+    ///     let mut constants = root.object(root.offset_of("constants")?)?;
+    ///     let bytes: Vec<u8> = value.iter().flat_map(|v| v.to_le_bytes()).collect();
+    ///     constants.set_data(constants.offset_of("value")?, &bytes)
     /// }
     /// # let _ = set_value;
     /// ```
@@ -1423,7 +1485,7 @@ impl ShaderObject<'_> {
     /// slang-rhi returns no object only for a parameter whose element it has
     /// no layout for, because it creates every other object when it binds
     /// the pipeline, or fails the bind. With
-    /// [`DeviceOptions::validation`](crate::DeviceOptions::validation) on,
+    /// [`DeviceDesc::with_validation`](crate::DeviceDesc::with_validation) on,
     /// slang-rhi wraps the missing object in an object of its debug device,
     /// so this function returns that object instead of an error, and the
     /// next call on it crashes the process inside slang-rhi.
@@ -1469,6 +1531,7 @@ impl ShaderObject<'_> {
             _owned: Some(owned),
             device: self.device,
             pass: self.pass,
+            parameters: self.parameters.object(&place),
             borrow: PhantomData,
         })
     }
@@ -1536,6 +1599,7 @@ impl ShaderObject<'_> {
             uniform_size,
         )?;
         self.pass.recording().borrow_mut().retain_buffer(buffer);
+        self.parameters.set_pointer(offset.uniform_offset);
         Ok(())
     }
 
@@ -1571,7 +1635,9 @@ impl ShaderObject<'_> {
             // its own.
             unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
-        error::check(Operation::SetBuffer, result, None)
+        error::check(Operation::SetBuffer, result, None)?;
+        self.parameters.set(&place);
+        Ok(())
     }
 
     /// Binds the default view of a texture after the checks against
@@ -1606,6 +1672,7 @@ impl ShaderObject<'_> {
             unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
         error::check(Operation::SetTexture, result, None)?;
+        self.parameters.set(&place);
         if let Pass::Render { textures, .. } = self.pass {
             textures.borrow_mut().push(texture.texture);
         }
@@ -1642,7 +1709,9 @@ impl ShaderObject<'_> {
             // its own.
             unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
-        error::check(Operation::SetSampler, result, None)
+        error::check(Operation::SetSampler, result, None)?;
+        self.parameters.set(&place);
+        Ok(())
     }
 }
 
@@ -1674,6 +1743,7 @@ impl ShaderObject<'_> {
             unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
         error::check(Operation::SetAccelerationStructure, result, None)?;
+        self.parameters.set(&place);
         recording.borrow_mut().retain(retained);
         Ok(())
     }
@@ -1711,6 +1781,7 @@ mod tests {
     use crate::fake::{Event, FakeAccelerationStructure, FakeBuffer, FakeShaderObject, Log};
     use crate::lookup::{AddressAt, Pointee};
     use crate::owned::Owned;
+    use crate::parameters::{Parameters, Record};
     use crate::texture::TextureUsage;
 
     /// The pass of an object of a compute pass whose encoder holds
@@ -1830,7 +1901,7 @@ mod tests {
             (
                 binding(0, 0),
                 range(RangeKind::ReadOnlyBuffer),
-                BufferUsage::CONSTANT_BUFFER | BufferUsage::COPY_SOURCE,
+                BufferUsage::VERTEX_BUFFER | BufferUsage::COPY_SOURCE,
             ),
         ];
         for (offset, range, usage) in cases {
@@ -2117,6 +2188,8 @@ mod tests {
             // `adopt` takes.
             let buffer = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
             let recording = RefCell::default();
+            let parameters = Parameters::default();
+            let settings = Record::new(&parameters);
             let pass = match kind {
                 "compute" => compute(&recording),
                 "render" => Pass::Render {
@@ -2127,7 +2200,8 @@ mod tests {
             };
             // SAFETY: the fake object lives until the test releases it below,
             // and nothing else uses it while the wrapper lives.
-            let mut object = unsafe { ShaderObject::borrowed(root, device(8), pass) };
+            let mut object =
+                unsafe { ShaderObject::borrowed(root, device(8), pass, settings.root()) };
             object
                 .write_address(pointer(8), buffer, 0x1_0004, 16)
                 .expect("the pointer fits");
@@ -2162,9 +2236,13 @@ mod tests {
         // takes.
         let buffer = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
         let outside = object
             .write_address(pointer(8), buffer, 64, 8)
             .expect_err("the object has 8 bytes");
@@ -2181,9 +2259,12 @@ mod tests {
         let log = Log::new();
         let raw = FakeShaderObject::create(&log, "root");
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(raw, device(8), compute(&recording)) };
+        let mut object =
+            unsafe { ShaderObject::borrowed(raw, device(8), compute(&recording), settings.root()) };
         object
             .write_data(Operation::SetData, uniform(4), &[1, 2, 3, 4], 8)
             .expect("the data fits");
@@ -2206,9 +2287,13 @@ mod tests {
         let root = FakeShaderObject::create(&log, "root");
         let buffer = FakeBuffer::create(&log, "buffer");
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
         object
             .bind_buffer(
                 binding(1, 2),
@@ -2250,9 +2335,13 @@ mod tests {
         let root = FakeShaderObject::create(&log, "root");
         let buffer = FakeBuffer::create(&log, "buffer");
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
         let other = object
             .bind_buffer(
                 binding(0, 0),
@@ -2329,9 +2418,13 @@ mod tests {
         let root = FakeShaderObject::create(&log, "root");
         FakeShaderObject::add_object(root, (1, 2), constants);
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
         let mut found = object
             .sub_object(binding(1, 2), Some(object_range(3)))
             .expect("the object exists");
@@ -2372,9 +2465,13 @@ mod tests {
         let log = Log::new();
         let root = FakeShaderObject::create(&log, "root");
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
         let null = object
             .sub_object(binding(0, 0), Some(object_range(1)))
             .map(drop)
@@ -2404,9 +2501,13 @@ mod tests {
         let root = FakeShaderObject::create(&log, "root");
         FakeShaderObject::add_entry_point(root, entry);
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
         let missing = object.entry_point(1).expect_err("one entry point only");
         assert_eq!(missing.kind(), ErrorKind::InvalidArgument);
         assert_eq!(missing.operation(), Operation::GetEntryPoint);
@@ -2649,9 +2750,13 @@ mod tests {
         // takes.
         let structure = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
         object
             .bind_structure(
                 binding(1, 0),
@@ -2743,6 +2848,8 @@ mod tests {
             usage: SAMPLED,
         };
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
         let mut object = unsafe {
@@ -2753,6 +2860,7 @@ mod tests {
                     textures: &record,
                     recording: &recording,
                 },
+                settings.root(),
             )
         };
         object
@@ -2816,9 +2924,13 @@ mod tests {
         let root = FakeShaderObject::create(&log, "root");
         let view = FakeBuffer::create(&log, "view");
         let recording = RefCell::default();
+        let parameters = Parameters::default();
+        let settings = Record::new(&parameters);
         // SAFETY: the fake object lives until the test releases it below,
         // and nothing else uses it while the wrapper lives.
-        let mut object = unsafe { ShaderObject::borrowed(root, device(8), compute(&recording)) };
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
         object
             .bind_texture(
                 binding(0, 0),
@@ -2837,5 +2949,162 @@ mod tests {
         unsafe { FakeShaderObject::release_raw(root) };
         // SAFETY: as above.
         unsafe { FakeBuffer::release_raw(view) };
+    }
+
+    #[test]
+    fn each_setter_records_the_parameter_only_when_it_succeeds() {
+        let log = Log::new();
+        let root = FakeShaderObject::create(&log, "root");
+        let raw = FakeBuffer::create(&log, "buffer");
+        // SAFETY: the new fake buffer carries one reference, which `adopt`
+        // takes.
+        let buffer = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        let recording = RefCell::default();
+        let parameters = Parameters::fake(
+            true,
+            &[
+                (0, 0, "buffer"),
+                (0, 16, "texture"),
+                (0, 24, "sampler"),
+                (0, 32, "structure"),
+                (0, 40, "pointer"),
+            ],
+            64,
+        );
+        let settings = Record::new(&parameters);
+        let assert_missing = |name: &str| {
+            let error = settings
+                .check(Operation::BindComputePipeline)
+                .expect_err("a parameter is missing");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert!(error.to_string().contains(name), "{error} for {name}");
+        };
+        let at = |kind, place| {
+            Some(BindingRange {
+                uniform_offset: Some(place),
+                ..kind_range(kind)
+            })
+        };
+        // SAFETY: the fake object lives until the test releases it below,
+        // and nothing else uses it while the wrapper lives.
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
+        let mutable = at(RangeKind::MutableBuffer, 0);
+        object
+            .bind_buffer(
+                binding(0, 0),
+                mutable,
+                raw,
+                device(8),
+                BufferUsage::SHADER_RESOURCE,
+            )
+            .expect_err("the buffer cannot be written");
+        assert_missing("buffer");
+        object
+            .bind_buffer(binding(0, 0), mutable, raw, device(8), WRITABLE)
+            .expect("the buffer is bound");
+        assert_missing("texture");
+        let texture = BoundTexture {
+            texture: raw.cast(),
+            view: raw.cast(),
+            device: device(8),
+            usage: SAMPLED,
+        };
+        let assert_set_on_success =
+            |object: &mut ShaderObject<'_>,
+             name: &str,
+             bind: &dyn Fn(&mut ShaderObject<'_>) -> crate::Result<()>| {
+                FakeShaderObject::fail_bindings(root, true);
+                bind(object).expect_err("slang-rhi refuses the binding");
+                assert_missing(name);
+                FakeShaderObject::fail_bindings(root, false);
+                bind(object).expect("the resource is bound");
+            };
+        let plain = at(RangeKind::ReadOnlyTexture(PLAIN_2D), 16);
+        assert_set_on_success(&mut object, "texture", &|object| {
+            object.bind_texture(binding(1, 0), plain, texture)
+        });
+        assert_missing("sampler");
+        let sampler = at(RangeKind::Sampler { comparison: false }, 24);
+        assert_set_on_success(&mut object, "sampler", &|object| {
+            object.bind_sampler(binding(2, 0), sampler, raw.cast(), device(8))
+        });
+        assert_missing("structure");
+        let structure = FakeAccelerationStructure::create(&log, "structure");
+        // SAFETY: the new fake structure carries one reference, which `adopt`
+        // takes.
+        let retained = Retained::of(unsafe { Owned::adopt(structure.as_ptr()) }.expect("non-null"));
+        let scene = at(RangeKind::AccelerationStructure, 32);
+        assert_set_on_success(&mut object, "structure", &|object| {
+            let retained = retained.clone();
+            object.bind_structure(binding(3, 0), scene, structure, &recording, retained)
+        });
+        assert_missing("pointer");
+        object
+            .write_address(pointer(40), buffer.clone(), 64, 40)
+            .expect_err("the pointer is outside the object");
+        assert_missing("pointer");
+        object
+            .write_address(pointer(40), buffer, 64, 48)
+            .expect("the pointer fits");
+        settings
+            .check(Operation::BindComputePipeline)
+            .expect("every parameter is set");
+        drop(object);
+        recording.into_inner().apply();
+        // SAFETY: the test owns the reference of `create` of the fake object
+        // and releases it once.
+        unsafe { FakeShaderObject::release_raw(root) };
+    }
+
+    #[test]
+    fn the_objects_of_an_entry_point_and_of_a_block_record_their_own_parameters() {
+        let log = Log::new();
+        let root = FakeShaderObject::create(&log, "root");
+        let entry = FakeShaderObject::create(&log, "entry");
+        let block = FakeShaderObject::create(&log, "block");
+        FakeShaderObject::add_entry_point(root, entry);
+        FakeShaderObject::add_object(root, (1, 0), block);
+        let buffer = FakeBuffer::create(&log, "buffer");
+        let recording = RefCell::default();
+        let parameters = Parameters::fake(false, &[(1, 0, "entry"), (2, 0, "block")], 1);
+        let settings = Record::new(&parameters);
+        // SAFETY: the fake object lives until the test releases it below,
+        // and nothing else uses it while the wrapper lives.
+        let mut object = unsafe {
+            ShaderObject::borrowed(root, device(8), compute(&recording), settings.root())
+        };
+        let set = |object: &mut ShaderObject<'_>| {
+            object
+                .bind_buffer(
+                    binding(0, 0),
+                    Some(buffer_range(1)),
+                    buffer,
+                    device(8),
+                    WRITABLE,
+                )
+                .expect("the buffer is bound");
+        };
+        set(&mut object);
+        set(&mut object.entry_point(0).expect("the entry point"));
+        let error = settings
+            .check(Operation::BindComputePipeline)
+            .expect_err("the parameter of the block is missing");
+        assert!(error.to_string().contains("block"), "{error}");
+        set(&mut object
+            .sub_object(binding(1, 0), Some(object_range(1)))
+            .expect("the object of the block"));
+        settings
+            .check(Operation::BindComputePipeline)
+            .expect("every parameter is set");
+        drop(object);
+        for fake in [root, entry, block] {
+            // SAFETY: the test owns the reference of `create` of each fake
+            // and releases each once.
+            unsafe { FakeShaderObject::release_raw(fake) };
+        }
+        // SAFETY: as above.
+        unsafe { FakeBuffer::release_raw(buffer) };
     }
 }

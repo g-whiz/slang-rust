@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-24 |
+| Date | 2026-12-25 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -93,7 +93,7 @@ It also uses the terms that Section 2.2 of `docs/rust-coding-standards.md` defin
 - nextest profile: A named set of settings in the configuration of cargo-nextest, such as a filter that selects tests.
 - OptiX: NVIDIA's ray-tracing API, which runs on CUDA.
 - pkg-config: A tool that reports the compiler and linker flags of an installed library from a `.pc` file.
-- pre-release identifier: The part of a Semantic Versioning (SemVer) 2.0.0 version after the first hyphen and before any plus sign, such as `alpha.1.slang.2026.17.0.25.gc7954ebd1` in `0.1.0-alpha.1.slang.2026.17.0.25.gc7954ebd1`. It consists of identifiers separated by dots, and SemVer compares identifiers that consist of digits only numerically.
+- pre-release identifier: The part of a Semantic Versioning (SemVer) 2.0.0 version after the first hyphen and before any plus sign, such as `slang.2026.23.1.0.g2cce5d213` in `1.0.0-slang.2026.23.1.0.g2cce5d213`. It consists of identifiers separated by dots, and SemVer compares identifiers that consist of digits only numerically.
 - procedural macro: A Rust macro, compiled as a crate of its own, that runs during the compilation of the code that uses it and generates Rust code.
 - ray query: A query that traces a ray through an acceleration structure from inside an ordinary shader, without a ray tracing pipeline.
 - ray tracing pipeline: A GPU pipeline whose stages generate rays, run a hit group on each hit, and run a miss shader on each miss.
@@ -320,7 +320,9 @@ ARCH-34. `slang-compiler` MUST check, when it creates a global session, that the
 
 ARCH-30. An agent that moves the recorded Slang to the Slang of a new Vulkan SDK MUST, in one change, update the SDK version and its checksums in the CI configuration, the recorded commit and build tag of `slang-src` with its manifest version and every exact requirement of it, fix what the new headers break, and run every check, including the vendored CI jobs. Records that disagree on the main branch make CI test two different Slangs or fail on every run (Section 8.2 of `docs/design/slang-compiler-sys.md`).
 
-ARCH-32. An agent that prepares a release after a move of the recorded Slang MUST release `slang-src` at the version that SRC-13 of `docs/design/slang-src.md` gives for the new Slang and release every crate that requires it exactly. It MUST release `slang-compiler-sys` as a breaking change, except when the generated bindings of the old and the new recorded Slang are identical. A user who upgrades within a compatible version range expects code that compiled against the bindings to keep compiling.
+ARCH-32. An agent that prepares a release after a move of the recorded Slang MUST release `slang-src` at the version that SRC-13 of `docs/design/slang-src.md` gives for the new Slang and release every crate that requires it exactly. The release MUST raise at least the minor number of the shared version. It MUST raise the major number when the move breaks something that the promise of ARCH-41 covers, such as when a public item of `slang-compiler` disappears with a feature of Slang.
+
+The generated bindings are outside that promise, so a change of them alone does not raise the major number. They follow the headers of the Slang that a build links, and a user of the dynamic route can change that Slang without any release of the crates.
 
 Slang is reported to release every one to three weeks. That is background to why the recorded Slang follows the SDK and not each Slang release.
 
@@ -336,7 +338,7 @@ Another Slang version, from another SDK or from a fork of `slang-src` that the u
 
 `slang-compiler-sys` contains the build script of Section 4, which generates the bindings into `OUT_DIR` in every build, the inclusion of those bindings, the build information, and its crate-level documentation, with no other hand-written API, as FFI-1 of the coding standard requires. No generated code is in the repository or the published package. Its manifest declares `links = "slang-compiler"` and the one feature `vendored`, and its build script emits every link directive (FFI-2).
 
-The build information `BUILD_INFO` records the build tag of the Slang of the build, its full commit on the vendored route, its linkage, and a full version whose build metadata names the Slang version and the route, such as `0.3.0-alpha.1+slang.2026.23.1.0.vendored` (SCS-53 of `docs/design/slang-compiler-sys.md`). The build script also exports the include directory, the library directory, the linkage, and the build tag as `links` metadata, which a later `-sys` crate that builds against the same Slang reads (SCS-54).
+The build information `BUILD_INFO` records the build tag of the Slang of the build, its full commit on the vendored route, its linkage, and a full version whose build metadata names the Slang version, such as `1.0.0+slang.2026.23.1.0` (SCS-53 of `docs/design/slang-compiler-sys.md`). The build script also exports the include directory, the library directory, the linkage, and the build tag as `links` metadata, which a later `-sys` crate that builds against the same Slang reads (SCS-54).
 
 The generated code consists of these items:
 
@@ -438,9 +440,9 @@ The agent MUST record what fails in the design document of `slango` before the r
 
 ARCH-19. `slango` MUST use a wgpu major version that the current Slint release supports, because `slang-slint` passes wgpu objects between `slango` and Slint, and two major versions of wgpu in one build have incompatible types.
 
-Slint 1.18 supports wgpu 29 and 30 through features named `unstable-wgpu-29` and `unstable-wgpu-30` (Section 3.7 of `docs/design/slango.md`). `slango` uses wgpu 30 (SLO-1 of that document).
+Slint 1.18 and 1.19 support wgpu 29 and 30 through features named `unstable-wgpu-29` and `unstable-wgpu-30` (Section 3.7 of `docs/design/slango.md`). `slango` uses wgpu 30 (SLO-1 of that document).
 
-wgpu and the crates around it are below version 1.0, so a breaking upgrade of wgpu is a breaking release of every crate that exposes it, as DEP-3 of the coding standard states.
+wgpu gets a new, incompatible major version often, and `slango` does not follow each one with a major version of its own. The types of wgpu therefore appear in the public API of `slango` only in the module `slango::wgpu_30` behind the opt-in feature `unstable-wgpu-30`, which the promise of ARCH-41 excludes. The promise also excludes the items of `slang-slint` that depend on the version of wgpu, so an incompatible move of wgpu is a minor release (DEP-3 of the coding standard).
 
 ## 9. The `slang-slint` Crate
 
@@ -533,16 +535,30 @@ ARCH-37. A build MUST NOT stop because its target is not one of the tested targe
 
 ## 13. Publishing
 
-The workspace is published on crates.io in two releases, both of which are published. A third release, of the same crates as the second, is planned (Section 9.11 of `docs/design/tooling.md`). The examples set `publish = false` and are never published. Every other member that a release does not publish also sets `publish = false` until the release that publishes it, so Cargo refuses to publish it (TOOL-35 of `docs/design/tooling.md`).
+The workspace is published on crates.io in the releases of this table. The examples set `publish = false` and are never published. Every other member that a release does not publish also sets `publish = false` until the release that publishes it, so Cargo refuses to publish it (TOOL-35 of `docs/design/tooling.md`).
 
 | Release | Milestone | Crates | Condition |
 | --- | --- | --- | --- |
 | First | M8 | `slang-bindgen`, `slang-src`, `slang-glslang-sys`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, and `slango-macros` | The rework of M7, the forward-compatibility pass of `slango`, and the publishing prerequisites of M8 are done |
 | Second | M11 | The eight crates of the first release, with the versions of `slango`, `slango-codegen`, and `slango-macros` that carry the feature `rhi`, and the new `slang-rhi-sys`, `slang-rhi`, and `slang-slint`, all at `0.2.0-alpha.1` (Section 9.10 of `docs/design/tooling.md`) | M10 has added the opt-in `rhi` backend to `slango` |
+| Third | None, after M18 | The eleven crates of the second release, at `1.0.0` (Section 9.11 of `docs/design/tooling.md`) | M14 to M18 are done, and no question of a review of the public API is open |
 
 The first release holds the crates whose shape the rework of M7 settles, together with `slango` and its two macro crates, whose default backend stays wgpu. `slang-slint` is not in it. A published version locks in its public API and its build behaviour, so every change that would break them comes before the release that publishes them (Section 15.23).
 
-The owner accepts one exception to that order, a breaking version 0.2 of `slango` if the `rhi` backend of M10 needs one (Section 15.11). M10 breaks the API of `slango`, so the second release raises the minor number of every crate, as TOOL-37 of `docs/design/tooling.md` requires.
+The owner accepts one exception to that order, a breaking version 0.2 of `slango` if the `rhi` backend of M10 needs one (Section 15.11). M10 breaks the API of `slango`, so the second release raises the minor number of every crate, which marks a break below version 1.0 (Section 9.10.1 of `docs/design/tooling.md`).
+
+ARCH-41. From `1.0.0` on, every release MUST keep the promise of Semantic Versioning for the documented public API of every crate, safe and unsafe functions alike, and for the names and meanings of its Cargo features. The crate-level documentation of each crate MUST state the promise with the exclusions that apply to that crate. The promise excludes these parts, which a minor release can change incompatibly:
+
+| Excluded part | Reason |
+| --- | --- |
+| The generated bindings of `slang-compiler-sys` and `slang-rhi-sys`, also where another crate re-exports them | They follow the headers of the Slang that a build links, which the user chooses |
+| Every `as_raw`, `from_raw`, and `into_raw`, and every other public item that takes or returns a raw type, such as `OptionName::new` of `slang-compiler` and `loader` of `slang-glslang-sys` | Their signatures name types of the generated bindings |
+| The text that `slang-bindgen` and `slango-codegen` generate, apart from the generated items that the documentation of `shader!` describes | The text changes with Slang and with the hidden interface of `slango` |
+| Every item with `#[doc(hidden)]` | The crates share them with each other only |
+| Every Cargo feature whose name starts with `unstable-`, and the items behind it, such as the module `slango::wgpu_30` behind `unstable-wgpu-30` | wgpu releases major versions more often than the crates can (Section 8.6) |
+| Every item of `slang-slint` whose signature names a type of wgpu or of Slint's unstable wgpu API, which is `wgpu_configuration`, and the version of wgpu that `slang_slint::device` accepts | They change with the version of wgpu, and Slint does not keep its wgpu API stable (A-14) |
+
+The promise covers every other hand-written item of a `-sys` crate, such as `BUILD_INFO`, and the functions and types through which a program calls the two generators. TOOL-37 of `docs/design/tooling.md` derives the version of a release from the promise.
 
 On 2026-11-15, every planned crate name above was free on crates.io in both its hyphen and its underscore form.
 
@@ -564,7 +580,7 @@ Publishing readiness means complete publication metadata, the text of its licenc
 
 docs.rs is not supported. CI builds the documentation of every published crate and hosts it outside docs.rs, such as on GitHub Pages, and the documentation link of each crate's manifest points there. The reason is that every build of `slang-compiler-sys` after M7 generates its bindings with libclang and either clones Slang over the network or links an installed Slang, and docs.rs builds without network access. Section 9.4 of `docs/design/tooling.md` gives the source and the hosted site.
 
-Milestone M0 set up the metadata so that it is checked from the start. The check for breaking changes came after the first release in M8, because cargo-semver-checks needs a published version to compare with (TOOL-39 of `docs/design/tooling.md`). Every crate stays below version 1.0, as DEP-3 of the coding standard requires. By the owner's decision, every release is an alpha release with an unstable API until the owner decides otherwise, and TOOL-37 of `docs/design/tooling.md` defines its versions.
+Milestone M0 set up the metadata so that it is checked from the start. The check for breaking changes came after the first release in M8, because cargo-semver-checks needs a published version to compare with (TOOL-39 of `docs/design/tooling.md`).
 
 ARCH-24. An agent MUST NOT publish a crate to crates.io without the owner's explicit go-ahead, because a published version cannot be deleted, only yanked, so a mistaken release stays visible to every user.
 
@@ -760,7 +776,7 @@ Several milestones replace requirements of this document that the code satisfies
   - `slang-glslang-sys` builds slang-glslang, which consists of glslang, SPIRV-Tools, and Slang's glue code. A statically built `slang-compiler` depends on it and installs its loader when it creates a global session, so a vendored build emits optimized SPIR-V.
   - `vendored` is an opt-in Cargo feature, off by default, and no environment variable selects the linkage. Dynamic linking keeps default builds fast and small.
   - No pin gates a build. A dynamic build accepts the Slang of any installed Vulkan SDK, generates the bindings from its headers, and records the real version. This is best effort, because the safe crates are written and tested against one Slang version and document any other version as unsupported.
-  - The recorded Slang commit lives only in `slang-src`. The manifest version of `slang-src` carries the Slang version as pre-release identifiers, by deliberate abuse of the notation, for example `0.1.0-alpha.1.slang.2026.17.0.25.gc7954ebd1`. The design fixes the spelling of the identifiers (SRC-13 of `docs/design/slang-src.md`).
+  - The recorded Slang commit lives only in `slang-src`. The manifest version of `slang-src` carries the Slang version as pre-release identifiers, by deliberate abuse of the notation, for example `1.0.0-slang.2026.23.1.0.g2cce5d213`. The design fixes the spelling of the identifiers (SRC-13 of `docs/design/slang-src.md`).
   - `slang-compiler-sys` has a plain manifest version. It exposes a constant with the build information, which names the real Slang version or commit and whether Slang is linked statically or dynamically.
   - The Slang loaded at run time must be the Slang that the bindings were generated from, and the check compares it with the build's own record.
   - The dynamic CI jobs install a pinned Vulkan SDK version, recorded in the CI configuration. The commit of `slang-src` is the commit of the Slang in that SDK, and a check fails when the two differ, so that the crates are tested against one Slang.
@@ -789,12 +805,12 @@ Several milestones replace requirements of this document that the code satisfies
   - The first release, after the owner's go-ahead (ARCH-24).
 - Owner decisions that bind it:
   - The first release holds `slang-bindgen`, `slang-src`, `slang-glslang-sys`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, and `slango-macros`, and not `slang-slint`. It follows as soon as the rework of M7 and the publishing prerequisites are done.
-  - Before the release, `slango` gets a small forward-compatibility pass, so that the feature `rhi` of M10 is additive where that is cheap. The wgpu backend moves behind a default Cargo feature `wgpu`, the accessors in `slango::wgpu` that return a raw wgpu object become fallible, and a check confirms that the option structs and enumerations are `#[non_exhaustive]`.
+  - Before the release, `slango` gets a small forward-compatibility pass, so that the feature `rhi` of M10 is additive where that is cheap. The wgpu backend moves behind a default Cargo feature `wgpu`, and a check confirms that the option structs and enumerations are `#[non_exhaustive]`. The access to raw wgpu objects is in the module `slango::wgpu_30`, behind a feature of its own (SLO-31 of `docs/design/slango.md`).
   - No slang-rhi spike precedes the release. The owner accepts a breaking version 0.2 of `slango` if the `rhi` backend later needs one, for example if slang-rhi objects are not thread-safe while the public types of `slango` are `Send` and `Sync`.
   - docs.rs is not supported. CI builds the documentation and hosts it elsewhere, such as on GitHub Pages, and the documentation link of each crate points there.
   - Nothing is published without the owner's explicit go-ahead.
   - The crates of the release are published under the licences that Section 13 assigns (ARCH-36).
-  - The public API ships as it is after the review of the public API. Every published release is an alpha release until the owner decides otherwise, and the questions that the review deferred are decided before the first release that is not an alpha (TOOL-37 of `docs/design/tooling.md`).
+  - The public API ships as it is after the review of the public API. The first two releases are alphas, and `1.0.0` is the first release that is not (Section 9.11 of `docs/design/tooling.md`).
 - Replaces: the docs.rs requirements of `docs/design/tooling.md`, and the statement of `docs/design/slango.md` that the crate has exactly one Cargo feature, `vendored` (SLO-27).
 - Depends on: M7.
 - Design document, which exists before any code of the milestone: the publishing sections of `docs/design/tooling.md`, revised, and `docs/design/slango.md`, revised for the forward-compatibility pass.
@@ -871,7 +887,7 @@ Several milestones replace requirements of this document that the code satisfies
      - A key of the merge of the bindings of the two stages that each backend chooses.
      - A second compile to SPIR-V on D3D12 that reads which vertex inputs are used.
      - The refusal of a vertex attribute without a semantic at load (Sections 6.1, 7.6, and 7.7 of `docs/design/slango.md`).
-  7. The crate documentation of `slango`, `slango-macros`, `slango-codegen`, `slang-slint`, and `slang-rhi`, with the migration to version 0.2 of Section 17.6 of `docs/design/slango.md`, the crate READMEs, and the documents that the exit criteria name.
+  7. The crate documentation of `slango`, `slango-macros`, `slango-codegen`, `slang-slint`, and `slang-rhi`, with the migration of Section 17.6 of `docs/design/slango.md`, the crate READMEs, and the documents that the exit criteria name.
 - Replaces: ARCH-15 with Section 8.2, the parts of Sections 3.3, 8.1, 8.5, and 8.6 that assume wgpu is the only backend, and SLO-17 of `docs/design/slango.md`. ARCH-19 then binds the wgpu feature. The design answers Q-36 (Section 17).
 - Depends on: M9.
 - Design document, which exists before any code of the milestone: `docs/design/slango.md`, `docs/design/slango-macros.md`, and `docs/design/slang-slint.md`, revised, and `docs/design/slang-rhi.md`, `docs/design/slang-rhi-sys.md`, and `docs/design/tooling.md`, revised for the additions that the backend needs.
@@ -957,7 +973,7 @@ Several milestones replace requirements of this document that the code satisfies
   - Within these decisions, the design makes these choices, each stated with its reason in the section that its item names:
     - The directory of the OptiX headers is an option of the device, which `slang-rhi` passes to NVRTC through the Slang option `DownstreamArgs`, and which `slango` forwards. No crate embeds a path of the build (RHI-44 of `docs/design/slang-rhi.md`).
     - A CUDA device needs the NVIDIA driver and the CUDA toolkit at run time, and a CPU device `g++` on Linux or a Visual Studio that Slang finds on Windows. No crate downloads slang-llvm, which Hard Rule 7 of `AGENTS.md` would forbid as a binary download (Section 11.6.2 of that design).
-    - A limit of 0 that a device reports is a limit that it does not report (RHI-45 of that design).
+    - A limit that slang-rhi gives as 0 is a limit that the device does not report, and `DeviceInfo` returns `None` for it (RHI-45 of that design).
     - `slango` chooses the device type through `DeviceType` in `DeviceOptions`, with `Platform` as its default, and returns `ErrorKind::Unsupported` for what a device type does not offer (SLO-59 and SLO-60 of `docs/design/slango.md`).
     - On PTX and host-callable, the walk of `slango` takes every binding as used (SLO-61 of that design), and a `bool` of one byte is supported (SLO-62).
     - The instance record follows the device type, and a CUDA device waits for the builds before it reads their handles (RHI-47 of `docs/design/slang-rhi.md`).
@@ -965,7 +981,7 @@ Several milestones replace requirements of this document that the code satisfies
     - The defects that the probe met are recorded and not guarded against, under Hard Rule 14 of `AGENTS.md`. Those that the recorded Slang still has are RKB-15 and RKB-17 of `docs/design/slang-rhi.md`, each with its entry in `docs/upstream-reports.md`.
 - Code steps, in this order, each on its own branch with its own CI run, and each merged when it is verified:
   1. The twelfth required submodule `external/optix-dev` of `slang-src` and its new clone entry (Section 3.4 of `docs/design/slang-src.md`).
-  2. `TargetFormat::Ptx`, `TargetFormat::HostCallable`, and `CompilerOptions::downstream_args` of `slang-compiler` (SLC-42 and SLC-43 of `docs/design/slang-compiler.md`), which are additive.
+  2. `CompileTarget::Ptx`, `CompileTarget::ShaderHostCallable`, and `CompilerOptions::downstream_args` of `slang-compiler` (SLC-42 and SLC-43 of `docs/design/slang-compiler.md`), which are additive.
   3. The features of `slang-rhi-sys` with the options of its wrapper project, its entry key, and its crate documentation (RSYS-20 to RSYS-22 of `docs/design/slang-rhi-sys.md`), and the commands of TOOL-60 for `slang-rhi-sys` and `slang-rhi`. These commands pass the features in the form `slang-rhi-sys/<feature>`, because `slang-rhi` has no features before step 4. Its CI run on Windows confirmed the former assumption RSA-10 of `docs/design/slang-rhi-sys.md` (Section 7.3 of that design).
   4. The device types of `slang-rhi` without the instance record of OptiX: the features, the targets of the sessions, the option of the OptiX headers, the reading of a limit of 0, and the refusals (RHI-42 to RHI-46 of `docs/design/slang-rhi.md`), with the tests of the CPU device and of the compute path of the CUDA device, the helper of RHI-48, and the override of TOOL-61. The step reports the three features of RHI-31 as false on CUDA, even with `optix`, because without the record of RHI-47 a build of instances on OptiX reads records of the wrong size. The step switches the commands of TOOL-60 to the form `slang-rhi/<feature>` and makes `test-rhi` set `SLANG_RUST_OPTIX_INCLUDE_DIR`.
   5. Ray tracing on OptiX in `slang-rhi`: the instance record of OptiX and the wait before the handles (RHI-47 of that design), the report of the features of RHI-31 on CUDA with `optix` that RHI-46 states, the crate documentation of the wait and of the differences of Section 11.6.5 of that design, and the tests of OptiX.
@@ -984,7 +1000,7 @@ Several milestones replace requirements of this document that the code satisfies
   Slang offers no API that returns a derivative, so a generated kernel calls `bwd_diff(f)` in Slang source. The design uses the reflection of functions that M9 adds.
 - Owner decisions that bind it:
   - On 2026-12-22, the owner decided four points on M16 to M18. This section is their one place, and other documents cite them by number:
-    1. The order is M16, M17, M18, and then the third release. M18 delivers the typed bindings of ray tracing pipelines and does not wait for the deferred M12 and M13.
+    1. The order is M16, M17, M18, and then the release `1.0.0`. M18 delivers the typed bindings of ray tracing pipelines and does not wait for the deferred M12 and M13.
     2. Generated kernels, broadcasting, tensors, and gradients work on both backends of `slango`: on wgpu, and on slang-rhi with Vulkan, D3D12, CUDA, and the CPU. On wgpu, only the kernels that hold a derivative generate SPIR-V through Slang's GLSL route, because naga rejects most derivative kernels with loops on the direct route. The design applies this to the kernels of `backward` (SLO-65 of `docs/design/slango.md`).
     3. In M17, trainable parameters and the optimizer work wherever the gradients of M16 do. Cooperative vectors and `slang.neural` exist on the backend `rhi` only.
     4. A test of cooperative vectors skips with a printed line on a device that does not support them, and fails instead when an environment variable requires them, as ARCH-39 allows for the CUDA device. The design of M17 names the variable and states the exception to ARCH-23.
@@ -999,7 +1015,7 @@ Several milestones replace requirements of this document that the code satisfies
   1. The declarations of reflection in `slang-compiler` (SLC-44), and then the lookup: `Module::function` with its checks (SLO-67), the session of functions on the backend `wgpu` (SLO-66), and the composition of a program from several modules on both backends.
   2. The generator with its snapshots, the kernel cache, the limits that `Device::new` requests (SLO-18), and calls in which every argument is a plain value or a tensor without leading dimensions, with `evaluate` and `result` (SLO-64, SLO-68 to SLO-70, SLO-74). This step adds `Tensor<T>` without its views, and its tests on WARP show that generated kernels, each linked from two modules, run on D3D12 and on the backend `wgpu`.
   3. The upload into a buffer of `slang-rhi` (RHI-49), and then the views of `Tensor<T>`, `write` and `fill`, the call shape, broadcasting, `map`, and the dispatch grid (SLO-72, SLO-73, SLO-79).
-  4. Gradients: `with_grad`, `cotangent`, `backward`, the accumulation in its forms with the contended tests, and the GLSL route on the backend `wgpu` (SLO-65, SLO-71, SLO-75, SLO-76).
+  4. Gradients: `attach_gradient`, `cotangent`, `backward`, the accumulation in its forms with the contended tests, and the GLSL route on the backend `wgpu` (SLO-65, SLO-71, SLO-75, SLO-76).
   5. The new cases of example 2, the crate documentation with SLO-78, the README of `slango`, the root `README.md`, and the documents that the exit criteria name, which close the milestone.
 
   Each step adds its tests of SLO-77 for the backend `wgpu`, for the backend `rhi`, and for the CPU and CUDA device types. The tests of the CUDA device run in the development container with `SLANG_RUST_REQUIRE_CUDA=1`.
@@ -1037,7 +1053,7 @@ Several milestones replace requirements of this document that the code satisfies
 ### 15.21. M18: Typed Bindings for the New Pipeline Kinds
 
 - Deliverables: typed bindings of `slango-macros` for ray tracing pipelines. Those for render pipelines with hull, domain, and geometry stages and for mesh shading pipelines follow M12 and M13, with no milestone assigned.
-- Owner decisions that bind it: the new pipeline kinds exist on the slang-rhi backend only, so their typed bindings do too. By decision 1 of 2026-12-22 (Section 15.19), M18 does not wait for M12 and M13, and the third release follows it.
+- Owner decisions that bind it: the new pipeline kinds exist on the slang-rhi backend only, so their typed bindings do too. By decision 1 of 2026-12-22 (Section 15.19), M18 does not wait for M12 and M13, and the release `1.0.0` follows it.
   - Within these decisions, the design makes these choices, each stated with its reason in the section or rule that its item names:
     - Each ray tracing stage gets an enumeration of its entry points, and structs hold the statement of a pipeline and the arguments of a trace (SLM-30 to SLM-34 of `docs/design/slango-macros.md`). The pipeline is not part of the input of the macro (Section 7.10 of that design).
     - Every kernel with a parameter of an acceleration structure is reached through a method that returns `Result`. Every other kernel stays a field (SLM-29).
@@ -1049,7 +1065,7 @@ Several milestones replace requirements of this document that the code satisfies
 
      The step also changes `slango-codegen`, which names every field and variant of the description: its exhaustive `let Interface { .. }`, its matches on `ParameterKind`, two literals of its tests, and the doctest of `generate_precompiled` in `src/lib.rs`. A file that SLM-28 refuses fails from this step on.
   2. The kernels of files with an acceleration structure in `slango-codegen`: the parameter, the method of `Shader`, and their unit tests, with the `gpu` test of `slango-macros` on the backend `wgpu` (SLM-29). This step alone makes a file with both kinds of entry points usable.
-  3. The ray tracing items in `slango-codegen`: the enumerations, `HitGroup`, `RayTracingDesc`, `RayTracingArgs`, `RayTracingPipeline`, their names and conflicts, the unit tests, and the snapshots (SLM-30 to SLM-34).
+  3. The ray tracing items in `slango-codegen`: the enumerations, `ShaderHitGroup`, `RayTracingPipelineOptions`, `RayTracingArgs`, `RayTracingPipeline`, their names and conflicts, the unit tests, and the snapshots (SLM-30 to SLM-34).
   4. The trybuild cases of `slango-macros`, the `gpu` tests and compile-time assertions of the examples package with its feature `optix`, the change of `check-rhi` and `test-rhi` for that feature and for the documentation build of that package, which changes TOOL-53 and TOOL-60 of `docs/design/tooling.md`, and the move of the example `path-tracer` to the typed bindings (Section 10 of `docs/design/slango-macros.md`). Its tests confirm the former assumption SLMA-9 of that design on Direct3D 12 (Section 3.11 of that design).
 
      The test with OptiX needs a module whose kernel only declares the acceleration structure, or reaches the ray query through an interface. On CUDA, a module whose kernel calls `TraceRayInline` directly does not load (Section 3.11 of `docs/design/slango-macros.md`).
@@ -1082,7 +1098,7 @@ wgpu staying the default backend is what lets `slango` and its macro crates ship
 
 M9 and M10 add slang-rhi and the feature `rhi` of `slango` and its macro crates, so they precede the second release in M11. The reflection of M9 is additive, but M16 and M17 depend on it.
 
-M12 to M18 add pipeline kinds, backends, and features without breaking the released API. M15 follows M14 because OptiX runs the ray tracing interface of M14, and comes before M16 because training workloads commonly run on CUDA. M18 comes last before the third release, by the owner's decision 1 of 2026-12-22 (Section 15.19), and its typed bindings wrap the ray tracing pipelines of M14.
+M12 to M18 add pipeline kinds, backends, and features without breaking the released API. M15 follows M14 because OptiX runs the ray tracing interface of M14, and comes before M16 because training workloads commonly run on CUDA. M18 comes last before the release `1.0.0`, by the owner's decision 1 of 2026-12-22 (Section 15.19), and its typed bindings wrap the ray tracing pipelines of M14.
 
 On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
 
@@ -1263,7 +1279,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-29 | 5.1 | The recorded commit lives only in `slang-src`, the SDK version of CI only in the CI configuration, and CI fails when their Slang differs. |
 | ARCH-30 | 5.2 | Moving the recorded Slang updates the CI SDK, `slang-src`, and its exact requirements, fixes the breakage, and runs every check in one change. |
 | ARCH-31 | 5.3 | The crates target only the recorded Slang, and nothing relaxes the generator or the run-time check for another version. |
-| ARCH-32 | 5.2 | A release after a move of the recorded Slang is a new minor of `slang-src`, a release of its dependents, and a breaking release of `slang-compiler-sys` unless the bindings are identical. |
+| ARCH-32 | 5.2 | A release after a move of the recorded Slang publishes `slang-src` and every dependent, as a minor release, or as a major one when the move breaks what ARCH-41 covers. |
 | ARCH-33 | 6.2 | The binding generator produces every generated item from the headers of the Slang that the same build links. |
 | ARCH-34 | 5.1 | `slang-compiler` checks that the loaded Slang reports the build tag of the build information. |
 | ARCH-35 | 4.3 | Only `slang-src` reaches the network during a build, only to clone the recorded commit by its hash, and no build script writes outside `OUT_DIR` except into the shared folder in the Cargo target directory. |
@@ -1272,3 +1288,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | ARCH-38 | 11 | A skipped test of ray tracing prints what it lacks and on which adapter, fails when `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`, and every CI job that runs such tests sets it. |
 | ARCH-39 | 11 | A test of the CUDA device skips with one line when slang-rhi lists no CUDA adapter, and fails instead when `SLANG_RUST_REQUIRE_CUDA` is `1`, which no CI job sets. |
 | ARCH-40 | 11 | A test of cooperative vectors may skip with one line on a device without them, or without their training where the test needs it, and fails instead when `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`, which no CI job sets. |
+| ARCH-41 | 13 | From `1.0.0` on, Semantic Versioning covers the documented public API and the Cargo features, without the generated bindings, raw items, generated text, hidden items, `unstable-` features, and the wgpu items of `slango` and `slang-slint`, and each crate states this in its documentation. |

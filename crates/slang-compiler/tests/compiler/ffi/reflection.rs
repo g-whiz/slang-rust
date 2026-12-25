@@ -5,16 +5,17 @@
 //! lifetime of the handles.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
+use std::fmt::{Debug, Write as _};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use slang_compiler::reflection::{
     BindingType, Decl, DeclKind, EntryPointLayout, Function, LayoutSize, ModifierId, ProgramLayout,
     ScalarType, Type, TypeKind, TypeLayout, Variable, VariableLayout,
 };
 use slang_compiler::{
-    BindingIndex, BindingSpace, Component, ErrorKind, GlobalSession, LinkedProgram, MatrixLayout,
-    Operation, ParameterCategory, Session, Stage, Target, TargetFormat,
+    BindingIndex, BindingSpace, CompileTarget, Component, ErrorKind, GlobalSession, LinkedProgram,
+    MatrixLayoutMode, Operation, ParameterCategory, Session, Stage, Target,
 };
 
 use super::support::scratch_dir;
@@ -74,7 +75,7 @@ void process(uint3 id : SV_DispatchThreadID, uniform float scale, uniform uint c
 
 fn spirv_session(global: &GlobalSession) -> Session {
     Session::builder(global)
-        .target(Target::new(TargetFormat::Spirv).profile("spirv_1_5"))
+        .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
         .build()
         .expect("Slang creates the session")
 }
@@ -265,10 +266,7 @@ fn print_layout(layout: ProgramLayout<'_>) -> String {
     let mut out = String::new();
     writeln!(
         out,
-        "global constant buffer: binding {:?}, size {:?}",
-        layout
-            .global_constant_buffer_binding()
-            .map(BindingIndex::get),
+        "global constant buffer: size {:?}",
         layout.global_constant_buffer_size()
     )
     .expect("a String takes text");
@@ -418,7 +416,7 @@ fn types_report_their_kinds_and_shapes() {
             .expect("a layout")
             .matrix_layout_mode()
             .expect("a mode"),
-        Some(MatrixLayout::RowMajor)
+        Some(MatrixLayoutMode::RowMajor)
     );
     let light = layout
         .find_type_by_name("Light")
@@ -770,8 +768,8 @@ fn layout_rejects_a_target_index_of_another_session_past_the_end() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = spirv_session(&global);
     let wide = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
-        .target(Target::new(TargetFormat::Hlsl))
+        .target(Target::new(CompileTarget::Spirv))
+        .target(Target::new(CompileTarget::Hlsl))
         .build()
         .expect("Slang creates the session");
     let second = wide.target_index(1).expect("a second target");
@@ -816,6 +814,7 @@ fn every_component_type_has_a_layout_and_an_entry_point_has_a_function() {
         .function()
         .expect("the entry point has a function");
     assert_eq!(function.name().expect("UTF-8"), Some("scale"));
+    assert_eq!(entry_point.name().expect("UTF-8"), Some("scale"));
     let parameters = function
         .parameters()
         .map(|p| p.name().expect("UTF-8").unwrap_or_default())
@@ -1043,13 +1042,10 @@ fn binding_spaces_and_binding_numbers_report_explicit_bindings() {
         let pinned = scene_parameter(layout, "pinned");
         assert_eq!(pinned.binding_space(slot), Some(BindingSpace::new(5)));
         assert_eq!(pinned.offset(slot).amount, LayoutSize::Finite(2));
+        assert_eq!(pinned.binding_index(slot), Some(BindingIndex::new(2)));
         assert_eq!(
             scene_parameter(layout, "masks").binding_space(slot),
             Some(BindingSpace::new(0))
-        );
-        assert_eq!(
-            layout.global_constant_buffer_binding(),
-            Some(BindingIndex::new(0))
         );
         let globals = layout
             .global_params_var_layout()
@@ -1698,7 +1694,7 @@ fn the_parents_of_a_function_lead_to_the_declaration_of_its_module() {
     fs::write(dir.join("imported.slang"), IMPORTED).expect("the imported file is written");
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .search_path(&dir)
         .build()
         .expect("Slang creates the session");
@@ -1710,7 +1706,7 @@ fn the_parents_of_a_function_lead_to_the_declaration_of_its_module() {
         .load_module("imported")
         .expect("the session holds the imported module")
         .into_value();
-    let own = module.module_reflection().expect("a declaration");
+    let own = module.decl().expect("a declaration");
     assert_eq!(own.kind().expect("a known kind"), DeclKind::Module);
     assert_eq!(own.parent(), None);
     let layout = module
@@ -1749,7 +1745,7 @@ fn the_parents_of_a_function_lead_to_the_declaration_of_its_module() {
 
     let foreign = parents(function(layout, "foreign"));
     assert_eq!(kinds(&foreign), [DeclKind::Module]);
-    assert_eq!(foreign.last(), imported.module_reflection().as_ref());
+    assert_eq!(foreign.last(), imported.decl().as_ref());
     assert_ne!(foreign.last(), Some(&own));
 
     let lerp = function(layout, "lerp");
@@ -1768,6 +1764,213 @@ fn the_parents_of_a_function_lead_to_the_declaration_of_its_module() {
         .collect::<HashSet<_>>();
     assert_eq!(
         modules,
-        [own, imported.module_reflection().expect("a declaration")].into()
+        [own, imported.decl().expect("a declaration")].into()
     );
+}
+
+/// Generic and plain declarations that a second module and a linked program
+/// reach as well.
+const IDENTITY: &str = r#"
+struct Box<T : IArithmetic>
+{
+    T inner;
+    T get() { return inner; }
+}
+
+struct Grid<let N : int>
+{
+    float cells[N];
+}
+
+typealias Alias = Box<float>;
+
+struct Plain
+{
+    float x;
+    Box<float> boxed;
+    Alias alias;
+    Grid<4> grid;
+}
+
+T twice<T : IArithmetic>(T value) { return value + value; }
+float pick(float value) { return value; }
+int pick(int value) { return value; }
+
+RWStructuredBuffer<Plain> buffer;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uniform Plain first) { buffer[0] = first; }
+"#;
+
+fn hash(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Asserts that two handles that came from different routes are equal and
+/// have the same hash.
+fn assert_same<H: Copy + Debug + Eq + Hash>(first: H, second: H) {
+    assert_eq!(first, second);
+    assert_eq!(hash(first), hash(second));
+}
+
+fn fields(ty: Type<'_>) -> Vec<Variable<'_>> {
+    ty.fields().collect()
+}
+
+/// Finds the method `get` of the type `ty`, a `Box`.
+fn get<'a>(layout: ProgramLayout<'a>, ty: Type<'a>) -> Function<'a> {
+    layout
+        .find_function_by_name_in_type(ty, "get")
+        .expect("same session")
+        .expect("Box has get")
+}
+
+/// Loads `IDENTITY` into `session` and returns the module.
+fn identity_module(session: &Session) -> slang_compiler::Module {
+    session
+        .load_module_from_source("identity", "identity.slang", IDENTITY)
+        .expect("the source compiles")
+        .into_value()
+}
+
+#[test]
+fn reflection_handles_of_one_declaration_are_equal_whatever_layout_they_came_from() {
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = Session::builder(&global)
+        .target(Target::new(CompileTarget::Spirv))
+        .target(Target::new(CompileTarget::Hlsl).profile("sm_6_0"))
+        .build()
+        .expect("Slang creates the session");
+    let spirv = session.target_index(0).expect("a target");
+    let hlsl = session.target_index(1).expect("a target");
+    let module = identity_module(&session);
+    let user = session
+        .load_module_from_source(
+            "user",
+            "user.slang",
+            "import identity; Box<float> unpack(Plain plain) { return plain.boxed; }",
+        )
+        .expect("the source compiles")
+        .into_value();
+    let entry_point = module.entry_point("main").expect("the entry point exists");
+    let program = entry_point.link().expect("the program links").into_value();
+    let layout = module.layout(spirv).expect("a layout").into_value();
+    let program_layout = program.layout(spirv).expect("a layout").into_value();
+    let user_layout = user.layout(spirv).expect("a layout").into_value();
+    let boxed = named_type(layout, "Box<float>");
+    let plain = named_type(layout, "Plain");
+    let twice = function(layout, "twice");
+
+    for other in [
+        module.layout(hlsl).expect("a layout").into_value(),
+        program_layout,
+        user_layout,
+    ] {
+        for name in ["float", "Box<float>", "Plain", "RWStructuredBuffer<Plain>"] {
+            assert_same(named_type(layout, name), named_type(other, name));
+        }
+        let other_box = named_type(other, "Box<float>");
+        assert_same(boxed.generic_container(), other_box.generic_container());
+        assert_same(get(layout, boxed), get(other, other_box));
+        for (first, second) in [(plain, named_type(other, "Plain")), (boxed, other_box)] {
+            assert_eq!(fields(first), fields(second));
+        }
+        assert_same(twice, function(other, "twice"));
+        assert_same(
+            twice.generic_container(),
+            function(other, "twice").generic_container(),
+        );
+        let overloads = |layout| function(layout, "pick").overloads().collect::<Vec<_>>();
+        assert_eq!(overloads(layout).len(), 2);
+        assert_eq!(overloads(layout), overloads(other));
+    }
+
+    let types = fields(plain)
+        .into_iter()
+        .map(|field| field.ty().expect("a type"))
+        .collect::<Vec<_>>();
+    assert_same(types[1], boxed);
+    assert_same(types[2], boxed);
+    assert_same(named_type(layout, "Alias"), boxed);
+    assert_same(types[3], named_type(layout, "Grid<2 + 2>"));
+    assert_same(function(user_layout, "unpack").return_type(), Some(boxed));
+    let main = entry_point.function().expect("a function");
+    assert_same(main, function(layout, "main"));
+    assert_same(
+        Some(main),
+        program_layout
+            .entry_point_layouts()
+            .next()
+            .and_then(EntryPointLayout::function),
+    );
+}
+
+#[test]
+fn a_specialization_is_equal_whatever_route_built_it() {
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = spirv_session(&global);
+    let module = identity_module(&session);
+    let layout = module
+        .layout(session.target_index(0).expect("a target"))
+        .expect("a layout")
+        .into_value();
+    let twice = function(layout, "twice");
+    let float = named_type(layout, "float");
+    let by_types = twice
+        .specialize_with_arg_types(&[float])
+        .expect("same session")
+        .expect("twice takes a float");
+    let arguments = by_types.generic_container().expect("a generic");
+    let by_arguments = twice
+        .apply_specializations(arguments)
+        .expect("same session")
+        .expect("Slang applies the arguments");
+    assert_same(by_types, by_arguments);
+    assert_same(
+        by_types.parameters().next(),
+        by_arguments.parameters().next(),
+    );
+    assert_same(by_types.return_type(), Some(float));
+    let generic = twice.generic_container().expect("twice is generic");
+    assert_same(
+        generic
+            .apply_specializations(arguments)
+            .expect("same session"),
+        Some(arguments),
+    );
+    assert_ne!(twice, by_types);
+    assert_ne!(generic, arguments);
+}
+
+#[test]
+fn reflection_handles_of_other_declarations_arguments_or_sessions_differ() {
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = spirv_session(&global);
+    let module = identity_module(&session);
+    let layout = module
+        .layout(session.target_index(0).expect("a target"))
+        .expect("a layout")
+        .into_value();
+    let twice = function(layout, "twice");
+    let boxed = named_type(layout, "Box<float>");
+    let box_of_int = named_type(layout, "Box<int>");
+    let plain = named_type(layout, "Plain");
+    assert_ne!(boxed, box_of_int);
+    assert_ne!(boxed.generic_container(), box_of_int.generic_container());
+    assert_ne!(fields(boxed), fields(box_of_int));
+    assert_ne!(get(layout, boxed), get(layout, box_of_int));
+    assert_ne!(plain, boxed);
+    assert_eq!(fields(plain).into_iter().collect::<HashSet<_>>().len(), 4);
+
+    let other_session = spirv_session(&global);
+    let other_module = identity_module(&other_session);
+    let other = other_module
+        .layout(other_session.target_index(0).expect("a target"))
+        .expect("a layout")
+        .into_value();
+    assert_ne!(named_type(other, "Plain"), plain);
+    assert_ne!(function(other, "twice"), twice);
 }

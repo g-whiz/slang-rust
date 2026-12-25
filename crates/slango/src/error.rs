@@ -1,6 +1,10 @@
 use std::error::Error as StdError;
 use std::fmt;
 
+use slang_compiler::{Diagnostics, Operation};
+
+pub(crate) const COMPILE: &str = "compile a Slang module";
+
 /// The result type of every fallible operation of this crate.
 ///
 /// # Examples
@@ -11,17 +15,24 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The error of every fallible operation of this crate.
 ///
 /// Every operation that can fail returns this one type. Match on
-/// [`Error::kind`] to decide what to do. When another library caused the
-/// failure, such as wgpu or slang-rhi, the graphics libraries on which the
-/// two backends of this crate run, or `slang-compiler`, the Slang shader
-/// compiler, [`source`](StdError::source) returns its error.
+/// [`Error::kind`] to decide what to do.
 ///
 /// The text that [`Display`](fmt::Display) prints is a lowercase phrase that
 /// begins with `cannot` and names the failed operation, followed by a colon
-/// and a detail when there is one, such as ``cannot find a GPU adapter: no
-/// adapter has a name that contains `Radeon` ``. It does not repeat the text
-/// of the source error. The text is meant for people and can change between
-/// versions, so code matches on the kind and not on the text.
+/// and a detail when there is one, such as ``cannot compile a Slang module:
+/// `scale` ``. When Slang, the shader compiler, reported messages for the
+/// failure, they follow on lines of their own, because they say what to fix
+/// in the shader. So a program that prints only this error shows them, and
+/// [`Error::diagnostics`] returns them alone. The text is meant for people and
+/// can change between versions, so code matches on the kind and not on the
+/// text.
+///
+/// [`source`](StdError::source) returns the error of another library that
+/// caused the failure, such as the error of wgpu or of slang-rhi, the graphics
+/// libraries on which the two backends of this crate run, or of the file
+/// system. The text of this error does not repeat it. A failure that Slang
+/// reported has no source, on both backends, because its text and its messages
+/// are already part of this error.
 ///
 /// # Examples
 ///
@@ -45,7 +56,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Error {
     kind: ErrorKind,
     operation: &'static str,
+    cause: Box<Cause>,
+}
+
+/// What an [`Error`] knows about its failure, which is boxed so that a
+/// `Result` stays small.
+#[derive(Debug, Default)]
+struct Cause {
     detail: Option<String>,
+    diagnostics: Diagnostics,
     source: Option<Box<dyn StdError + Send + Sync + 'static>>,
 }
 
@@ -54,18 +73,37 @@ impl Error {
         Self {
             kind,
             operation,
-            detail: None,
-            source: None,
+            cause: Box::default(),
         }
     }
 
+    /// Adds `detail` in front of the detail that the error has, if any.
     pub(crate) fn with_detail(mut self, detail: String) -> Self {
-        self.detail = Some(detail);
+        self.cause.detail = Some(match self.cause.detail.take() {
+            Some(inner) => format!("{detail}: {inner}"),
+            None => detail,
+        });
         self
     }
 
+    pub(crate) fn with_diagnostics(mut self, diagnostics: Diagnostics) -> Self {
+        self.cause.diagnostics = diagnostics;
+        self
+    }
+
+    /// Takes in the text of an error of another library that ends with
+    /// `diagnostics`, or that does not hold them: the messages become those of
+    /// this error, and the text before them its detail.
+    pub(crate) fn with_messages(self, text: &str, diagnostics: Diagnostics) -> Self {
+        let head = text
+            .strip_suffix(diagnostics.as_str())
+            .map_or(text, |head| head.trim_end().trim_end_matches(':'));
+        self.with_detail(head.to_owned())
+            .with_diagnostics(diagnostics)
+    }
+
     pub(crate) fn with_source(mut self, source: impl StdError + Send + Sync + 'static) -> Self {
-        self.source = Some(Box::new(source));
+        self.cause.source = Some(Box::new(source));
         self
     }
 
@@ -73,19 +111,42 @@ impl Error {
     /// with the kind, the detail, and the source that it has.
     pub(crate) fn during(mut self, operation: &'static str, context: String) -> Self {
         self.operation = operation;
-        self.detail = Some(match self.detail {
-            Some(detail) => format!("{context}: {detail}"),
-            None => context,
-        });
-        self
+        self.with_detail(context)
     }
 
     pub(crate) fn detail(&self) -> Option<&str> {
-        self.detail.as_deref()
+        self.cause.detail.as_deref()
     }
 
+    /// Returns whether [`Error::compile`] made the error.
+    pub(crate) fn is_of_slang(&self) -> bool {
+        self.operation == COMPILE
+    }
+
+    /// Returns the error of a failed call of Slang, with the text and the
+    /// messages of `error`. It leaves out the text of a failed load of a
+    /// module that has messages, which only repeats the operation.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the function maps the error of a call, which gives it by value"
+    )]
     pub(crate) fn compile(error: slang_compiler::Error) -> Self {
-        Self::new(ErrorKind::Compile, "compile a Slang module").with_source(error)
+        let failure = Self::new(ErrorKind::Compile, COMPILE);
+        let diagnostics = error.diagnostics().clone();
+        if error.operation() == Operation::LoadModule && !diagnostics.is_empty() {
+            failure.with_diagnostics(diagnostics)
+        } else {
+            failure.with_messages(&error.to_string(), diagnostics)
+        }
+    }
+
+    /// Names the module `name` in an error that [`Error::compile`] made.
+    pub(crate) fn in_module(self, name: &str) -> Self {
+        if self.is_of_slang() {
+            self.with_detail(format!("`{name}`"))
+        } else {
+            self
+        }
     }
 
     /// Returns the kind of the failure, which says what went wrong and how a
@@ -98,13 +159,47 @@ impl Error {
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
+
+    /// Returns the messages that Slang reported for the failure, which are
+    /// empty when it reported none.
+    ///
+    /// They are the errors and warnings of the shader with their file, line,
+    /// and column. The text of this error holds them as well, so use this
+    /// method to show them apart from it, such as in an editor.
+    ///
+    /// # Examples
+    ///
+    /// This example prints the messages of Slang for a shader that uses a name
+    /// that it does not declare. It needs a GPU driver or a software driver at
+    /// run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions, ErrorKind};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// match device.load_module_from_source("broken", "void run() { missing = 1; }") {
+    ///     Ok(module) => println!("{module:?}"),
+    ///     Err(error) if error.kind() == ErrorKind::Compile => {
+    ///         eprintln!("keeping the old shader:\n{}", error.diagnostics());
+    ///     }
+    ///     Err(error) => return Err(error),
+    /// }
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    #[must_use]
+    pub fn diagnostics(&self) -> &Diagnostics {
+        &self.cause.diagnostics
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "cannot {}", self.operation)?;
-        if let Some(detail) = &self.detail {
+        if let Some(detail) = &self.cause.detail {
             write!(f, ": {detail}")?;
+        }
+        if !self.cause.diagnostics.is_empty() {
+            write!(f, ":\n{}", self.cause.diagnostics)?;
         }
         Ok(())
     }
@@ -112,23 +207,10 @@ impl fmt::Display for Error {
 
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        let source: &(dyn StdError + 'static) = self.source.as_deref()?;
+        let source: &(dyn StdError + 'static) = self.cause.source.as_deref()?;
         Some(source)
     }
 }
-
-/// The text of an error that a snapshot kept in place of the error itself,
-/// which an [`Error`] returns as its source.
-#[derive(Debug)]
-pub(crate) struct SourceText(pub(crate) String);
-
-impl fmt::Display for SourceText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl StdError for SourceText {}
 
 /// The kind of an [`Error`], which says what went wrong and how a caller can
 /// recover.
@@ -143,14 +225,13 @@ impl StdError for SourceText {}
 #[non_exhaustive]
 pub enum ErrorKind {
     /// Slang failed to compile or link a module, or the kernel that this
-    /// crate generates to call a function. The source error is the error of
-    /// `slang-compiler`, with the messages that Slang printed. Fix the
+    /// crate generates to call a function. The text of the error and
+    /// [`Error::diagnostics`] hold the messages that Slang printed. Fix the
     /// shader.
     ///
-    /// An error of this kind for a vertex or fragment entry point that Slang
-    /// failed on, which [`Module::render_pipeline`](crate::Module::render_pipeline)
-    /// returns, has as its source error an error whose text is the text of
-    /// the error of `slang-compiler`, with the messages that Slang printed.
+    /// [`RenderPipeline::new`](crate::RenderPipeline::new) also returns this
+    /// kind, with the messages, for a vertex or fragment entry point that Slang
+    /// failed on while the module was loaded.
     ///
     /// With the feature `rhi`, this kind also reports a failure to generate
     /// the code of the device's graphics API, such as DXIL without
@@ -191,16 +272,22 @@ pub enum ErrorKind {
     /// constant buffer whose element is not a structure, which slang-rhi
     /// cannot address.
     UnsupportedParameter,
-    /// A kernel needs a feature of the device that the device lacks. Request
-    /// the feature, or use another adapter. Only a build with the feature
-    /// `wgpu` returns this kind.
-    MissingFeature,
-    /// An argument was invalid, such as an unknown kernel, entry point, or
-    /// function name, a wrong option of a render pipeline, an argument that
+    /// A module has no kernel, entry point, or function of the name that a
+    /// call gave, or a ray tracing pipeline has no ray generation entry point
+    /// of the name that a trace gave. Correct the name.
+    /// [`Module::kernels`](crate::Module::kernels) lists the kernels of a
+    /// module.
+    NotFound,
+    /// A file could not be read, or its contents are not text in UTF-8. The
+    /// source error is the [`std::io::Error`] of the read.
+    Io,
+    /// An argument was invalid, such as a path that is not valid UTF-8, a
+    /// wrong option of a render pipeline, an argument that
     /// does not fit the parameters of a call or a draw, a tensor whose shape
     /// does not fit its data or its parameter, a vertex buffer, index buffer,
-    /// target, or count that does not fit a draw, a file that cannot be read
-    /// as text, a buffer or texture of a size that the device does not allow,
+    /// target, or count that does not fit a draw,
+    /// a buffer or texture of a size that the device does not allow,
+    /// a kernel or a call with more or larger storage buffers than it allows,
     /// a texture that cannot be read, or a wgpu texture view that cannot serve
     /// as a texture. Correct the call.
     InvalidArgument,
@@ -216,9 +303,9 @@ pub enum ErrorKind {
     /// These are examples of such input:
     ///
     /// - One texture that a draw both samples and draws into.
-    /// - With the feature `wgpu`, a kernel with more storage buffers than the
-    ///   wgpu device allows, or a bound buffer that is larger than the device
-    ///   allows for a storage buffer.
+    /// - With the feature `wgpu`, a render pipeline with more storage buffers
+    ///   than the wgpu device allows, or a draw with one that is larger than
+    ///   the device allows.
     Backend,
     /// The backend or the device does not support what the call asked. Use
     /// another adapter, device type, or backend, or avoid what the call asked
@@ -249,12 +336,17 @@ pub enum ErrorKind {
     ///   needs.
     ///   [`Device::cooperative_vector_support`](crate::Device::cooperative_vector_support)
     ///   reports what a device offers. This covers
-    ///   [`CooperativeMatrix::zeroed`](crate::CooperativeMatrix::zeroed), and
-    ///   `Module::kernel` and `FunctionCall::run` in the cases that the
+    ///   [`CooperativeVectorMatrix::zeroed`](crate::CooperativeVectorMatrix::zeroed),
+    ///   and `Module::kernel` and `FunctionCall::run` in the cases that the
     ///   documentation of `Module::kernel` lists.
     /// - Render pipelines on a CUDA or CPU device, and textures and samplers on
     ///   a CPU device.
     /// - The option `DeviceOptions::neural` for a device of Direct3D 12.
+    /// - With the feature `wgpu`, the load of a module with a kernel that has
+    ///   `uniform` parameters of its entry point, when the device lacks the
+    ///   wgpu feature `IMMEDIATES` or allows less immediate data than they
+    ///   need. Declare them as global `uniform` parameters instead, or create
+    ///   the device with the feature.
     /// - With the feature `wgpu`, [`Module::function`](crate::Module::function)
     ///   for a module that the macro `shader!` of the crate `slango-macros`
     ///   compiled, which holds no Slang source.
@@ -269,16 +361,18 @@ pub enum ErrorKind {
 #[cfg(test)]
 mod tests {
     use super::{Error, ErrorKind};
+    use slang_compiler::Diagnostics;
     use std::error::Error as StdError;
     use std::io;
 
-    const KINDS: [ErrorKind; 9] = [
+    const KINDS: [ErrorKind; 10] = [
         ErrorKind::Compile,
         ErrorKind::NoAdapter,
         ErrorKind::DeviceRequest,
         ErrorKind::UnsupportedShader,
         ErrorKind::UnsupportedParameter,
-        ErrorKind::MissingFeature,
+        ErrorKind::NotFound,
+        ErrorKind::Io,
         ErrorKind::InvalidArgument,
         ErrorKind::Backend,
         ErrorKind::Unsupported,
@@ -314,18 +408,48 @@ mod tests {
     }
 
     #[test]
-    fn compile_keeps_the_error_of_slang_compiler_as_its_source() {
-        let Err(cause) = slang_compiler::OptionName::new(-1) else {
+    fn compile_takes_in_the_text_of_the_error_of_slang() {
+        let Err(cause) = slang_compiler::OptionName::try_from(-1) else {
             panic!("a negative compiler option name was accepted");
         };
         let cause_text = cause.to_string();
         let error = Error::compile(cause);
         assert_eq!(error.kind(), ErrorKind::Compile);
-        assert_eq!(error.to_string(), "cannot compile a Slang module");
-        let source = error
-            .source()
-            .and_then(|source| source.downcast_ref::<slang_compiler::Error>());
-        assert_eq!(source.map(ToString::to_string), Some(cause_text));
+        assert_eq!(
+            error.to_string(),
+            format!("cannot compile a Slang module: {cause_text}")
+        );
+        assert!(error.diagnostics().is_empty());
+        assert!(error.source().is_none());
+        assert_eq!(
+            error.in_module("scale").to_string(),
+            format!("cannot compile a Slang module: `scale`: {cause_text}")
+        );
+    }
+
+    #[test]
+    fn the_messages_of_slang_follow_the_text_once() {
+        let messages = Diagnostics::new("scale.slang(1): error 30015: undefined identifier\n");
+        for text in [
+            "cannot link a program:\nscale.slang(1): error 30015: undefined identifier\n",
+            "cannot link a program",
+        ] {
+            let error = Error::new(ErrorKind::Compile, "create a render pipeline")
+                .with_messages(text, messages.clone())
+                .with_detail("for `vs` and `fs`".to_owned());
+            assert_eq!(*error.diagnostics(), messages);
+            assert_eq!(
+                error.to_string(),
+                "cannot create a render pipeline: for `vs` and `fs`: cannot link a program:\nscale.slang(1): error 30015: undefined identifier\n"
+            );
+            assert!(error.source().is_none());
+        }
+    }
+
+    #[test]
+    fn only_an_error_of_slang_names_its_module() {
+        let error = Error::new(ErrorKind::Backend, "load a Slang module").in_module("scale");
+        assert_eq!(error.to_string(), "cannot load a Slang module");
     }
 
     #[test]

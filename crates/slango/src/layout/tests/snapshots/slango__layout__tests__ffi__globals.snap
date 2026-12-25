@@ -15,3 +15,4 @@ kernel `run` thread group [8, 4, 1]
     +16 12 bytes `params.offset`: Float32 vector 3
     +28 4 bytes `params.count`: Uint32 scalar
     +32 8 bytes `params.pair`: Float32 vector 2
+  structure `params`: Params

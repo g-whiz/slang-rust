@@ -1,8 +1,8 @@
 use std::cell::OnceCell;
-use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
 
-use slang_compiler::{EntryPoint, LinkedProgram};
+use slang_compiler::{Compiled, Diagnostics, EntryPoint, LinkedProgram};
 use slang_rhi::{CompileSession, CompileSessionDesc};
 
 use super::cooperative;
@@ -16,7 +16,7 @@ use crate::device::DeviceType;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FunctionModule, Generated, Mode};
 use crate::layout::{
-    self, CompiledRayTracing, CompiledRender, KernelLayout, Place, RayTracingEntry,
+    self, CompiledRayTracing, CompiledRender, KernelLayout, Messages, Place, RayTracingEntry,
     RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource, WalkedKernel,
 };
 use crate::module::{Loaded, Origin, RejectedKernel};
@@ -92,14 +92,13 @@ impl Module {
     /// device's target, and creates the compute pipeline of each kernel. A
     /// module of the crate itself gets no module `slang.neural`.
     pub(crate) fn load(device: &Device, source: &Source<'_>, origin: Origin) -> Result<Loaded> {
-        let search_paths: Vec<&Path> = source.search_path.into_iter().collect();
-        let (compile, imports) = session(device, &search_paths, origin)?;
+        let messages = Messages::default();
+        let (compile, imports) = session(device, source.search_paths, origin, &messages)?;
         let load = LoadSource {
             imports: &[],
-            search_paths: &search_paths,
             source,
         };
-        Self::load_in(device, compile, imports, &load)
+        Self::load_in(device, compile, imports, &load, messages)
     }
 
     /// Compiles the embedded sources in a session of their own that
@@ -111,22 +110,25 @@ impl Module {
             return Err(Error::new(ErrorKind::InvalidArgument, LOAD)
                 .with_detail("the embedded module holds no Slang source".to_owned()));
         };
-        let (compile, mut imports) = session(device, &[], Origin::Program)?;
+        let messages = Messages::default();
+        let (compile, mut imports) = session(device, &[], Origin::Program, &messages)?;
         for import in embedded_imports {
-            imports.push(load_import(&compile, import).map_err(Error::compile)?);
+            let import = load_import(&compile, import)
+                .map_err(|error| Error::compile(error).in_module(import.name))?;
+            imports.push(messages.keep(import));
         }
         let source = Source {
             name: last.name,
             path: last.path,
             text: last.text,
-            search_path: None,
+            search_paths: &[],
         };
         let load = LoadSource {
             imports: embedded_imports,
-            search_paths: &[],
             source: &source,
         };
-        Self::load_in(device, compile, imports, &load)
+        Self::load_in(device, compile, imports, &load, messages)
+            .map_err(|error| error.in_module(last.name))
     }
 
     /// Compiles the module of the source of `load` in the session
@@ -137,25 +139,27 @@ impl Module {
     /// On a device of Direct3D 12, the usage of each vertex attribute is the
     /// one that a compile of the source for SPIR-V reports, because the
     /// metadata of DXIL reports every declared vertex attribute as used.
+    /// `messages` holds the messages of Slang for the session.
     fn load_in(
         device: &Device,
         compile: CompileSession,
         imports: Vec<slang_compiler::Module>,
         load: &LoadSource<'_>,
+        messages: Messages,
     ) -> Result<Loaded> {
         let source = load.source;
         let session = compile.session();
         let target = session.target_index(0).map_err(Error::compile)?;
         let module = session
             .load_module_from_source(source.name, source.path, source.text)
-            .map_err(Error::compile)?
-            .into_value();
+            .map_err(Error::compile)?;
+        let module = messages.keep(module);
         let entry_points = module
             .entry_points()
             .map_err(Error::compile)?
             .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
             .map_err(Error::compile)?;
-        let program = layout::link_program(session, &[&module], &entry_points)?;
+        let program = layout::link_program(session, &[&module], &entry_points, &messages)?;
         let device_type = device.device_type();
         let usage = usage_source(device);
         let mut facts = Vec::new();
@@ -183,6 +187,7 @@ impl Module {
                 record
             },
             has_ray_tracing(device_type).then_some((usage, &mut walked)),
+            &messages,
         )?;
         if device.info().device_type() == slang_rhi::DeviceType::D3d12 {
             varying::use_spirv_usage(device.global_session(), "__D3D12__", load, &mut records);
@@ -218,6 +223,7 @@ impl Module {
             rejected,
             render: records,
             ray_tracing,
+            diagnostics: messages.into_diagnostics(),
         })
     }
 }
@@ -373,7 +379,7 @@ fn without_rendering(name: String, stage: RenderStage, error: &Error) -> Compile
     let rejection = Rejection {
         kind: error.kind(),
         detail: error.detail().unwrap_or_default().to_owned(),
-        source: None,
+        diagnostics: Diagnostics::default(),
     };
     CompiledRender {
         name,
@@ -397,7 +403,7 @@ fn ray_query_rejection(device: &Device, layout: &KernelLayout) -> Option<Rejecti
             layout.name,
             device.adapter_name()
         ),
-        source: None,
+        diagnostics: Diagnostics::default(),
     })
 }
 
@@ -411,7 +417,7 @@ fn pointer_rejection(device: &Device, name: &str, pointer: Option<&str>) -> Opti
         detail: format!(
             "the kernel `{name}` declares the pointer `{path}`, and Slang compiles no pointers for Direct3D 12"
         ),
-        source: None,
+        diagnostics: Diagnostics::default(),
     })
 }
 
@@ -461,10 +467,12 @@ fn neural_for<T>(origin: Origin, neural: Option<T>) -> Option<T> {
 /// and returns it with the modules that it holds already: `slang.neural` when
 /// the options of the device ask for it and `origin` is the program, for
 /// which the session has the experimental features of Slang, or none.
+/// `messages` keeps the messages of Slang.
 fn session(
     device: &Device,
-    search_paths: &[&Path],
+    search_paths: &[PathBuf],
     origin: Origin,
+    messages: &Messages,
 ) -> Result<(CompileSession, Vec<slang_compiler::Module>)> {
     let neural = neural_for(origin, device.neural());
     let desc = CompileSessionDesc::new()
@@ -472,15 +480,16 @@ fn session(
         .with_experimental_features(neural.is_some());
     let compile = device
         .rhi_device()
-        .create_slang_session_with(&desc)
+        .create_slang_session(&desc)
         .map_err(|error| from_rhi(LOAD, Call::Other, error))?;
     let mut modules = Vec::new();
     if let Some(neural) = neural {
-        modules.push(load_import(&compile, neural).map_err(|error| {
+        let neural = load_import(&compile, neural).map_err(|error| {
             Error::compile(error).with_detail(
                 "Slang refused the module `slang.neural`, which the option `neural` of the device adds to each load".to_owned(),
             )
-        })?);
+        })?;
+        modules.push(messages.keep(neural));
     }
     Ok((compile, modules))
 }
@@ -490,11 +499,10 @@ fn session(
 fn load_import(
     compile: &CompileSession,
     import: &EmbeddedSource<'_>,
-) -> slang_compiler::Result<slang_compiler::Module> {
+) -> slang_compiler::Result<Compiled<slang_compiler::Module>> {
     compile
         .session()
         .load_module_from_source(import.name, import.path, import.text)
-        .map(slang_compiler::Compiled::into_value)
 }
 
 #[cfg(test)]

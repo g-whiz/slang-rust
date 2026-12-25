@@ -220,7 +220,8 @@ pub(crate) fn layout<'a, I: ComponentInterface>(
 /// component type, or a type conformance.
 ///
 /// [`Session::compose`] takes a slice of them and combines the parts into
-/// one [`ComponentType`]. The enumeration is non-exhaustive, so a later
+/// one [`ComponentType`]. [`From`] also makes a part from a reference to each
+/// of these objects. The enumeration is non-exhaustive, so a later
 /// version can add kinds of part, and a `match` on it needs a wildcard arm.
 ///
 /// It borrows an object that holds a Slang object, so it is neither [`Send`]
@@ -248,13 +249,37 @@ pub enum Component<'a> {
     TypeConformance(&'a TypeConformance),
 }
 
+impl<'a> From<&'a Module> for Component<'a> {
+    fn from(module: &'a Module) -> Self {
+        Self::Module(module)
+    }
+}
+
+impl<'a> From<&'a EntryPoint> for Component<'a> {
+    fn from(entry_point: &'a EntryPoint) -> Self {
+        Self::EntryPoint(entry_point)
+    }
+}
+
+impl<'a> From<&'a ComponentType> for Component<'a> {
+    fn from(component: &'a ComponentType) -> Self {
+        Self::ComponentType(component)
+    }
+}
+
+impl<'a> From<&'a TypeConformance> for Component<'a> {
+    fn from(conformance: &'a TypeConformance) -> Self {
+        Self::TypeConformance(conformance)
+    }
+}
+
 impl<'a> Component<'a> {
     fn session(self) -> &'a Session {
         match self {
             Self::Module(module) => module.session(),
             Self::EntryPoint(entry_point) => entry_point.session(),
-            Self::ComponentType(component) => &component.session,
-            Self::TypeConformance(conformance) => &conformance.session,
+            Self::ComponentType(component) => component.session(),
+            Self::TypeConformance(conformance) => conformance.session(),
         }
     }
 
@@ -298,11 +323,11 @@ impl Session {
     /// at run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{Component, GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, Component, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .build()?;
     /// let source = "[shader(\"compute\")] [numthreads(1, 1, 1)] void main() {}";
     /// let module = session
@@ -986,9 +1011,10 @@ impl ComponentType {
     /// bindings:
     ///
     /// ```
+    /// use slang_compiler::slang_compiler_sys::IComponentType;
     /// use slang_compiler::ComponentType;
     ///
-    /// fn raw_pointer(composed: &ComponentType) -> *mut slang_compiler_sys::IComponentType {
+    /// fn raw_pointer(composed: &ComponentType) -> *mut IComponentType {
     ///     composed.as_raw().as_ptr()
     /// }
     /// # let _ = raw_pointer;
@@ -1041,6 +1067,27 @@ pub struct TypeConformance {
 }
 
 impl TypeConformance {
+    /// Returns the session that the type conformance belongs to, which keeps
+    /// it alive.
+    ///
+    /// # Examples
+    ///
+    /// This example tells whether two values of [`TypeConformance`] belong
+    /// to the same Slang session, by the pointers of their sessions:
+    ///
+    /// ```
+    /// use slang_compiler::TypeConformance;
+    ///
+    /// fn same_session(first: &TypeConformance, second: &TypeConformance) -> bool {
+    ///     first.session().as_raw() == second.session().as_raw()
+    /// }
+    /// # let _ = same_session;
+    /// ```
+    #[must_use]
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
     /// Links the type conformance on its own, as [`ComponentType::link`]
     /// does for a component type.
     ///
@@ -1200,9 +1247,10 @@ impl TypeConformance {
     /// bindings:
     ///
     /// ```
+    /// use slang_compiler::slang_compiler_sys::ITypeConformance;
     /// use slang_compiler::TypeConformance;
     ///
-    /// fn raw_pointer(conformance: &TypeConformance) -> *mut slang_compiler_sys::ITypeConformance {
+    /// fn raw_pointer(conformance: &TypeConformance) -> *mut ITypeConformance {
     ///     conformance.as_raw().as_ptr()
     /// }
     /// # let _ = raw_pointer;
@@ -1641,9 +1689,10 @@ impl LinkedProgram {
     /// bindings:
     ///
     /// ```
+    /// use slang_compiler::slang_compiler_sys::IComponentType;
     /// use slang_compiler::LinkedProgram;
     ///
-    /// fn raw_pointer(program: &LinkedProgram) -> *mut slang_compiler_sys::IComponentType {
+    /// fn raw_pointer(program: &LinkedProgram) -> *mut IComponentType {
     ///     program.as_raw().as_ptr()
     /// }
     /// # let _ = raw_pointer;
@@ -1927,8 +1976,7 @@ mod tests {
     #[test]
     fn link_with_options_passes_the_entries_and_rejects_a_nul_byte_first() {
         let fixture = Fixture::new(1);
-        let mut options = CompilerOptions::default();
-        options.optimization(OptimizationLevel::Maximal);
+        let options = CompilerOptions::new().optimization(OptimizationLevel::Maximal);
         let program = fixture
             .module
             .link_with_options(&options)
@@ -1944,8 +1992,7 @@ mod tests {
             )],
         }));
         let before = fake::calls(&fixture.log);
-        let mut options = CompilerOptions::default();
-        options.disable_warning("a\0b");
+        let options = CompilerOptions::new().disable_warning("a\0b");
         let error = fixture
             .module
             .link_with_options(&options)

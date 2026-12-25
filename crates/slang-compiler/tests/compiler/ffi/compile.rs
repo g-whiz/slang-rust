@@ -7,9 +7,9 @@ use std::slice;
 
 use slang_compiler::reflection::ScalarType;
 use slang_compiler::{
-    BindingIndex, BindingSpace, CompilerOptions, Component, ErrorKind, GlobalSession,
-    LinkedProgram, Module, Operation, ParameterCategory, Session, SpecializationArg, Stage, Target,
-    TargetFormat, Toggle,
+    BindingIndex, BindingSpace, CompileTarget, CompilerOptions, Component, ErrorKind,
+    GlobalSession, LinkedProgram, Module, Operation, ParameterCategory, Session, SpecializationArg,
+    Stage, Target, Toggle,
 };
 use slang_compiler_sys::{IMetadata, ISlangBlob, SlangResult};
 
@@ -43,7 +43,7 @@ void main<T : IValue>(uniform T value)
 }
 "#;
 
-fn session(global: &GlobalSession, format: TargetFormat) -> Session {
+fn session(global: &GlobalSession, format: CompileTarget) -> Session {
     Session::builder(global)
         .target(Target::new(format))
         .build()
@@ -51,7 +51,7 @@ fn session(global: &GlobalSession, format: TargetFormat) -> Session {
 }
 
 fn spirv_session(global: &GlobalSession) -> Session {
-    session(global, TargetFormat::Spirv)
+    session(global, CompileTarget::Spirv)
 }
 
 fn link_kernel(session: &Session) -> (Module, LinkedProgram) {
@@ -74,20 +74,20 @@ fn link_kernel(session: &Session) -> (Module, LinkedProgram) {
 }
 
 #[test]
-fn every_supported_target_format_compiles_a_compute_kernel() {
+fn every_supported_compile_target_compiles_a_compute_kernel() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     for format in [
-        TargetFormat::Spirv,
-        TargetFormat::SpirvAssembly,
-        TargetFormat::Glsl,
-        TargetFormat::Hlsl,
-        TargetFormat::Wgsl,
-        TargetFormat::Metal,
-        TargetFormat::CppSource,
-        TargetFormat::CudaSource,
-        TargetFormat::Dxil,
-        TargetFormat::Ptx,
-        TargetFormat::HostCallable,
+        CompileTarget::Spirv,
+        CompileTarget::SpirvAssembly,
+        CompileTarget::Glsl,
+        CompileTarget::Hlsl,
+        CompileTarget::Wgsl,
+        CompileTarget::Metal,
+        CompileTarget::CppSource,
+        CompileTarget::CudaSource,
+        CompileTarget::Dxil,
+        CompileTarget::Ptx,
+        CompileTarget::ShaderHostCallable,
     ] {
         if let Err(error) = global.check_target_support(format) {
             assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
@@ -100,10 +100,10 @@ fn every_supported_target_format_compiles_a_compute_kernel() {
             .into_value();
         assert!(!code.as_bytes().is_empty(), "{format:?}");
         match format {
-            TargetFormat::Spirv => {
+            CompileTarget::Spirv => {
                 assert_eq!(words(code.as_bytes()).first(), Some(&SPIRV_MAGIC));
             }
-            TargetFormat::Dxil | TargetFormat::HostCallable => {}
+            CompileTarget::Dxil | CompileTarget::ShaderHostCallable => {}
             _ => {
                 let text = code.to_str().expect("a text target returns text");
                 assert!(text.contains("main"), "{format:?}: {text}");
@@ -117,10 +117,10 @@ fn every_supported_target_format_compiles_a_compute_kernel() {
 fn one_linked_program_generates_code_for_each_target_of_its_session() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv).profile("spirv_1_5"))
-        .target(Target::new(TargetFormat::Wgsl))
-        .target(Target::new(TargetFormat::Hlsl))
-        .target(Target::new(TargetFormat::Metal))
+        .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
+        .target(Target::new(CompileTarget::Wgsl))
+        .target(Target::new(CompileTarget::Hlsl))
+        .target(Target::new(CompileTarget::Metal))
         .build()
         .expect("Slang creates the session");
     let (_module, program) = link_kernel(&session);
@@ -196,7 +196,7 @@ fn a_missing_module_fails_to_compile_and_a_second_load_is_not_found() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let builder = || {
         Session::builder(&global)
-            .target(Target::new(TargetFormat::Spirv))
+            .target(Target::new(CompileTarget::Spirv))
             .search_path(&dir)
     };
     let session = builder().build().expect("Slang creates the session");
@@ -303,7 +303,7 @@ fn modules_report_their_names_paths_entry_points_and_files() {
     fs::write(dir.join("kernel.slang"), KERNEL).expect("the file is written");
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .search_path(&dir)
         .build()
         .expect("Slang creates the session");
@@ -427,8 +427,7 @@ fn link_returns_its_input_and_link_with_options_changes_that_input() {
     };
     assert!(strides(&linked).contains(&16));
     let composed = compose("scalar");
-    let mut options = CompilerOptions::default();
-    options.glsl_force_scalar_layout(Toggle::On);
+    let options = CompilerOptions::new().glsl_force_scalar_layout(Toggle::On);
     let with_options = composed
         .link_with_options(&options)
         .expect("the composition links")
@@ -572,13 +571,19 @@ fn a_type_conformance_composes_and_a_non_conforming_type_fails() {
     let entry_point = module.entry_point("main").expect("the entry point exists");
     let composed = session
         .compose(&[
-            Component::Module(&module),
-            Component::EntryPoint(&entry_point),
-            Component::TypeConformance(&conformance),
+            Component::from(&module),
+            Component::from(&entry_point),
+            Component::from(&conformance),
         ])
         .expect("the parts compose")
         .into_value();
     assert_eq!(composed.entry_point_count(), 1);
+    let recomposed = session
+        .compose(&[(&composed).into()])
+        .expect("a composition composes on its own")
+        .into_value();
+    assert_eq!(recomposed.entry_point_count(), 1);
+    assert_eq!(conformance.session().as_raw(), session.as_raw());
     let linked = conformance
         .link()
         .expect("a type conformance links on its own")
@@ -647,8 +652,8 @@ fn every_call_that_takes_a_target_index_checks_it_against_the_session_again() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = spirv_session(&global);
     let wider = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
-        .target(Target::new(TargetFormat::Hlsl))
+        .target(Target::new(CompileTarget::Spirv))
+        .target(Target::new(CompileTarget::Hlsl))
         .build()
         .expect("Slang creates the session");
     let past = wider.target_index(1).expect("two targets");
@@ -737,6 +742,7 @@ fn blobs_and_metadata_stay_valid_after_every_other_object_is_released() {
         .expect("Slang returns metadata")
         .into_value();
     let copy = code.to_vec();
+    assert_eq!(AsRef::<[u8]>::as_ref(&code), copy);
     let (raw_code, code_session) = code.into_raw();
     let (raw_metadata, metadata_session) = metadata.into_raw();
     drop(module);
@@ -795,7 +801,7 @@ fn code_of_a_compute_kernel_is_spirv_with_its_entry_point() {
 fn entry_point_with_stage_checks_a_function_without_a_shader_attribute() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .build()
         .expect("Slang creates the session");
     let target = session.target_index(0).expect("a target");
@@ -885,7 +891,7 @@ fn the_metadata_of_spirv_lists_the_cooperative_vector_types_that_it_uses() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
         .target(
-            Target::new(TargetFormat::Spirv)
+            Target::new(CompileTarget::Spirv)
                 .profile("spirv_1_6")
                 .capability("spvCooperativeVectorNV"),
         )
@@ -907,7 +913,7 @@ fn the_metadata_of_spirv_lists_the_cooperative_vector_types_that_it_uses() {
             .cooperative_types()
             .expect("the metadata reports cooperative types");
         let mut types = cooperative
-            .cooperative_vector_types()
+            .vector_types()
             .expect("Slang returns each record")
             .into_iter()
             .map(|ty| (ty.component_type, ty.max_size, ty.used_for_training_op))
@@ -918,7 +924,7 @@ fn the_metadata_of_spirv_lists_the_cooperative_vector_types_that_it_uses() {
             [(ScalarType::Int32, 4, false), (ScalarType::Int8, 4, false)]
         );
         let combinations = cooperative
-            .cooperative_vector_combinations()
+            .vector_combinations()
             .expect("Slang returns each record");
         assert_eq!(combinations.len(), 1);
         let combination = combinations[0];
@@ -931,13 +937,13 @@ fn the_metadata_of_spirv_lists_the_cooperative_vector_types_that_it_uses() {
         assert!(!combination.transpose);
         assert_eq!(
             cooperative
-                .cooperative_matrix_types()
+                .matrix_types()
                 .expect("Slang returns each record"),
             []
         );
         assert_eq!(
             cooperative
-                .cooperative_matrix_combinations()
+                .matrix_combinations()
                 .expect("Slang returns each record"),
             []
         );
@@ -948,7 +954,7 @@ fn the_metadata_of_spirv_lists_the_cooperative_vector_types_that_it_uses() {
 fn the_metadata_of_a_program_without_cooperative_types_has_empty_lists() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .build()
         .expect("Slang creates the session");
     let metadata = link_main(&session, "kernel", KERNEL)
@@ -958,37 +964,21 @@ fn the_metadata_of_a_program_without_cooperative_types_has_empty_lists() {
     let cooperative = metadata
         .cooperative_types()
         .expect("the metadata reports cooperative types");
-    assert_eq!(
-        cooperative.cooperative_vector_types().expect("no record"),
-        []
-    );
-    assert_eq!(
-        cooperative
-            .cooperative_vector_combinations()
-            .expect("no record"),
-        []
-    );
-    assert_eq!(
-        cooperative.cooperative_matrix_types().expect("no record"),
-        []
-    );
-    assert_eq!(
-        cooperative
-            .cooperative_matrix_combinations()
-            .expect("no record"),
-        []
-    );
+    assert_eq!(cooperative.vector_types().expect("no record"), []);
+    assert_eq!(cooperative.vector_combinations().expect("no record"), []);
+    assert_eq!(cooperative.matrix_types().expect("no record"), []);
+    assert_eq!(cooperative.matrix_combinations().expect("no record"), []);
 }
 
 #[test]
 fn each_wrapper_returns_the_session_that_created_it() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .build()
         .expect("Slang creates the session");
     let other = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .build()
         .expect("Slang creates the session");
     let module = session
@@ -1019,7 +1009,7 @@ fn each_wrapper_returns_the_session_that_created_it() {
 fn a_method_called_inside_the_slang_call_guard_panics_without_calling_slang() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .build()
         .expect("Slang creates the session");
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -69,6 +69,44 @@ fn a_later_argument_for_a_path_replaces_the_earlier_one_whatever_its_kind() -> s
     Ok(())
 }
 
+const LISTS: &str = r#"
+struct Lists
+{
+    RWStructuredBuffer<uint> list0;
+    RWStructuredBuffer<uint> list1;
+    uint value0;
+    uint value1;
+};
+ParameterBlock<Lists> lists;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void store()
+{
+    lists.list0[0] = lists.value0;
+    lists.list1[0] = lists.value1;
+}
+"#;
+
+#[test]
+fn a_call_keeps_the_paths_that_a_loop_builds() -> slango::Result<()> {
+    let device = device();
+    let module = load(&device, LISTS);
+    let buffers = [
+        Buffer::<u32>::zeroed(&device, 1)?,
+        Buffer::zeroed(&device, 1)?,
+    ];
+    let mut call = module.kernel("store")?.call();
+    for (index, (buffer, value)) in buffers.iter().zip([7_u32, 9]).enumerate() {
+        call.bind(format!("lists.list{index}"), buffer)
+            .set(format!("lists.value{index}"), value);
+    }
+    call.dispatch([1, 1, 1])?;
+    assert_eq!(buffers[0].read()?, [7]);
+    assert_eq!(buffers[1].read()?, [9]);
+    Ok(())
+}
+
 const SHAPES: &str = r#"
 RWStructuredBuffer<float> output;
 
@@ -478,16 +516,14 @@ fn a_dispatch_of_zero_elements_runs_no_thread() -> slango::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
 fn a_dispatch_with_plain_values_on_a_destroyed_device_is_a_backend_error() -> slango::Result<()> {
     let device = device();
     let module = device.load_module(shader("scale.slang"))?;
     let data = Buffer::from_slice(&device, &[1.0_f32, 2.0])?;
     let kernel = module.kernel("scale")?;
-    slango::wgpu::device(&device)
-        .expect("the wgpu device of a device")
-        .destroy();
+    slango::wgpu_30::device(&device).destroy();
     let error = kernel
         .call()
         .set("factor", 2.0_f32)

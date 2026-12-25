@@ -623,6 +623,18 @@ check-msrv:
 check-semver:
     cargo semver-checks --workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features
 
+# Check slang-rhi with the features of rhi_device_features, and slango with its feature rhi in place of wgpu, the features of rhi_device_features, and neural, for breaking changes against their last releases on crates.io, before a release. It builds in target/vendored, without VULKAN_SDK and without a loader path, on Linux only. It fetches each baseline from crates.io, which needs network access, and builds Slang and slang-rhi from source for each crate and again for its baseline, which takes several minutes
+[group('checks')]
+check-semver-rhi:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "{{ os() }}" != linux ]]; then
+        printf 'check-semver-rhi: the recipe runs only on Linux\n' >&2
+        exit 1
+    fi
+    {{ vendored_environment }} cargo semver-checks -p slang-rhi --only-explicit-features --features "{{ rhi_device_features }}"
+    {{ vendored_environment }} cargo semver-checks -p slango --only-explicit-features --features "rhi,{{ rhi_device_features }},neural"
+
 # Write a test coverage report to target/lcov.info, run by CI only
 [group('rust')]
 coverage:

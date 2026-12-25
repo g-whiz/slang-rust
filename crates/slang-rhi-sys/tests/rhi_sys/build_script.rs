@@ -200,8 +200,8 @@ fn fake_generated() -> Generated {
     Generated {
         bindings: "pub struct Bindings;".to_owned(),
         symbols: "pub(super) const C_FUNCTIONS: &[(&str, *const ())] = &[];".to_owned(),
-        abi_probe: Some(PROBE_TEXT.to_owned()),
-        wrappers: Some(WRAPPERS_TEXT.to_owned()),
+        abi_probe: PROBE_TEXT.to_owned(),
+        wrappers: WRAPPERS_TEXT.to_owned(),
     }
 }
 
@@ -1461,7 +1461,7 @@ fn configure_keys_the_entry_by_the_generated_probe_the_wrappers_and_the_configur
         if case == "probe" {
             let probe = "static_assert(sizeof(rhi::Desc) == 16);";
             host.generated = Ok(Generated {
-                abi_probe: Some(probe.to_owned()),
+                abi_probe: probe.to_owned(),
                 ..fake_generated()
             });
             inputs = inputs.replace(
@@ -1471,7 +1471,7 @@ fn configure_keys_the_entry_by_the_generated_probe_the_wrappers_and_the_configur
         } else if case == "wrappers" {
             let wrappers = "#include \"slang-rhi.h\"\nextern \"C\" void f() noexcept {}\n";
             host.generated = Ok(Generated {
-                wrappers: Some(wrappers.to_owned()),
+                wrappers: wrappers.to_owned(),
                 ..fake_generated()
             });
             inputs = inputs.replace(
@@ -1645,58 +1645,6 @@ fn configure_stops_on_a_generator_failure_before_any_link_instruction() {
                 "{kind:?}"
             );
         }
-    }
-}
-
-#[test]
-fn configure_stops_when_the_generator_returns_no_abi_probe() {
-    let mut host = linux_host();
-    host.generated = Ok(Generated {
-        abi_probe: None,
-        ..fake_generated()
-    });
-    failure(
-        &host,
-        &["the binding generator returned no ABI probe for the target x86_64-unknown-linux-gnu"],
-    );
-    assert!(
-        cmake_runs(&host)
-            .iter()
-            .all(|(invocation, _)| invocation.args.first().map(String::as_str) != Some("--build"))
-    );
-}
-
-#[test]
-fn configure_stops_when_the_generator_returns_no_wrapper_functions() {
-    for complete in [false, true] {
-        let mut host = linux_host();
-        if complete {
-            complete_entry(&mut host, &linux_inputs());
-        }
-        host.generated = Ok(Generated {
-            wrappers: None,
-            ..fake_generated()
-        });
-        failure(
-            &host,
-            &[
-                "the binding generator returned no wrapper functions for the target x86_64-unknown-linux-gnu",
-            ],
-        );
-        assert!(
-            host.events
-                .borrow()
-                .iter()
-                .all(|event| !event.starts_with("Lock")),
-            "{complete}"
-        );
-        assert!(
-            cmake_runs(&host).iter().all(|(invocation, _)| invocation
-                .args
-                .first()
-                .map(String::as_str)
-                != Some("--build"))
-        );
     }
 }
 

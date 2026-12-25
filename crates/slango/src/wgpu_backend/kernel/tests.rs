@@ -197,10 +197,10 @@ fn immediates_up_to_the_limit_of_the_device_fit() {
 }
 
 #[test]
-fn immediates_over_the_limit_of_the_device_are_a_missing_feature() {
+fn immediates_over_the_limit_of_the_device_are_unsupported() {
     for size in [u64::from(LIMIT) + 1, 4096] {
         let error = checked_immediate_size("run", true, LIMIT, size).expect_err("over the limit");
-        assert_eq!(error.kind(), ErrorKind::MissingFeature);
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
         assert_eq!(
             error.to_string(),
             format!(
@@ -211,17 +211,17 @@ fn immediates_over_the_limit_of_the_device_are_a_missing_feature() {
 }
 
 #[test]
-fn immediates_that_do_not_fit_u32_are_a_missing_feature() {
+fn immediates_that_do_not_fit_u32_are_unsupported() {
     let size = u64::from(u32::MAX) + 1;
     let error = checked_immediate_size("run", true, u32::MAX, size).expect_err("over u32");
-    assert_eq!(error.kind(), ErrorKind::MissingFeature);
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
     assert!(error.to_string().contains(&size.to_string()), "{error}");
 }
 
 #[test]
-fn immediates_on_a_device_without_the_feature_are_a_missing_feature() {
+fn immediates_on_a_device_without_the_feature_are_unsupported() {
     let error = checked_immediate_size("run", false, LIMIT, 4).expect_err("no feature");
-    assert_eq!(error.kind(), ErrorKind::MissingFeature);
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
     assert_eq!(
         error.to_string(),
         "cannot load a Slang module: the kernel `run` has `uniform` parameters, which need the feature IMMEDIATES that the device lacks"

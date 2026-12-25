@@ -134,7 +134,7 @@ mod tests {
     }
 
     fn some() -> Diagnostics {
-        Diagnostics::from_text("error[E30015]: undefined identifier")
+        Diagnostics::new("error[E30015]: undefined identifier")
     }
 
     fn code(result: SlangResult) -> Failure {

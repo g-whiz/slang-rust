@@ -1,11 +1,13 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-#[cfg(feature = "optix")]
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::backend;
-use crate::error::Result;
+use crate::error::{Error, ErrorKind, Result};
+
+const CREATE: &str = "create a device";
 
 /// A GPU device on which this crate runs compute kernels and draws, with the
 /// queue through which it submits work to the device.
@@ -13,9 +15,13 @@ use crate::error::Result;
 /// A device is the connection of a program to one adapter, which is a GPU or
 /// a software implementation of one, such as lavapipe. Create one with
 /// [`Device::new`], or, in a build with the feature `wgpu`, from a wgpu
-/// device that the program already holds with `wgpu::from_device_and_queue`.
+/// device that the program already holds with `wgpu_30::from_device_and_queue`.
 ///
 /// Cloning a device is cheap and returns another handle to the same device.
+/// Two devices are equal when one is a clone of the other. Devices of two
+/// calls of [`Device::new`] differ, even on one adapter, and so do two that a
+/// program builds from one wgpu device with `wgpu_30::from_device_and_queue`.
+/// An object works only with the device that created it and with its clones.
 ///
 /// A device is neither [`Send`] nor [`Sync`]: it and every object created
 /// from it stay on the thread that created them, because the crate keeps all
@@ -42,6 +48,7 @@ use crate::error::Result;
 #[derive(Clone)]
 pub struct Device {
     inner: backend::Device,
+    search_paths: Arc<[PathBuf]>,
     identity: Arc<()>,
     thread_bound: PhantomData<*const ()>,
 }
@@ -61,8 +68,7 @@ impl Device {
     /// ```no_run
     /// use slango::{AdapterSelection, Device, DeviceOptions};
     ///
-    /// let mut options = DeviceOptions::default();
-    /// options.adapter = AdapterSelection::Software;
+    /// let options = DeviceOptions::default().with_adapter(AdapterSelection::Software);
     /// let device = Device::new(&options)?;
     /// println!("running on {}", device.adapter_name());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -74,9 +80,10 @@ impl Device {
     /// [`ErrorKind::NoAdapter`](crate::ErrorKind::NoAdapter) when no adapter
     /// matches [`DeviceOptions::adapter`], and of kind
     /// [`ErrorKind::DeviceRequest`](crate::ErrorKind::DeviceRequest) when the
-    /// adapter refuses to create the device. With the feature `optix`, it
-    /// also returns an error of kind
-    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) for a
+    /// adapter refuses to create the device. The kind is
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// a path of [`DeviceOptions::search_paths`] is not valid UTF-8 or holds
+    /// a NUL byte. With the feature `optix`, it is also the kind for a
     /// directory of the OptiX headers that the options cannot give the
     /// device, as `DeviceOptions::optix_include_dir` states. With the feature
     /// `neural`, it also returns an error of kind
@@ -101,7 +108,11 @@ impl Device {
     /// parameters without a feature of the adapter, or on CUDA or the CPU
     /// when [`DeviceOptions::device_type`] names one of them.
     pub fn new(options: &DeviceOptions) -> Result<Self> {
-        Ok(Self::from_backend(backend::Device::new(options)?))
+        check_search_paths(&options.search_paths)?;
+        Ok(Self::from_backend(
+            backend::Device::new(options)?,
+            &options.search_paths,
+        ))
     }
 
     /// Returns the name of the adapter of the device, as its driver reports
@@ -111,29 +122,80 @@ impl Device {
     ///
     /// See the example of [`Device::new`].
     #[must_use]
-    pub fn adapter_name(&self) -> String {
+    pub fn adapter_name(&self) -> &str {
         self.inner.adapter_name()
     }
 
-    pub(crate) fn from_backend(inner: backend::Device) -> Self {
+    /// Returns the names of the adapters of the machine on which
+    /// [`Device::new`] can create a device of the type `device_type`, in the
+    /// order in which [`AdapterSelection::Name`] searches them, or an empty
+    /// vector when it finds none.
+    ///
+    /// Use it to show a user the adapters to choose from. Two adapters can
+    /// have the same name, of which [`AdapterSelection::Name`] selects the
+    /// first.
+    ///
+    /// # Examples
+    ///
+    /// This example prints each adapter and opens a device on the last. It
+    /// needs a GPU driver or a software driver at run time, so it is compiled
+    /// but not run:
+    ///
+    /// ```no_run
+    /// use slango::{AdapterSelection, Device, DeviceOptions, DeviceType};
+    ///
+    /// let names = Device::adapter_names(DeviceType::Platform)?;
+    /// for name in &names {
+    ///     println!("{name}");
+    /// }
+    /// if let Some(name) = names.last() {
+    ///     let adapter = AdapterSelection::Name(name.clone());
+    ///     let device = Device::new(&DeviceOptions::default().with_adapter(adapter))?;
+    ///     assert_eq!(device.adapter_name(), name);
+    /// }
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`](crate::Error) of kind
+    /// [`ErrorKind::NoAdapter`](crate::ErrorKind::NoAdapter) when slang-rhi
+    /// cannot list the adapters, which only a build with the feature `rhi`
+    /// can return.
+    pub fn adapter_names(device_type: DeviceType) -> Result<Vec<String>> {
+        backend::Device::adapter_names(device_type)
+    }
+
+    pub(crate) fn from_backend(inner: backend::Device, search_paths: &[PathBuf]) -> Self {
         Self {
             inner,
+            search_paths: search_paths.into(),
             identity: Arc::new(()),
             thread_bound: PhantomData,
         }
     }
 
-    /// Returns whether `other` is this device or a clone of it.
-    ///
-    /// wgpu 30 compares two devices by an identifier that counts within one
-    /// wgpu instance only, so two devices of two instances can compare
-    /// equal, and this compares the allocation that the clones share instead.
-    pub(crate) fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.identity, &other.identity)
-    }
-
     pub(crate) fn backend(&self) -> &backend::Device {
         &self.inner
+    }
+
+    /// Returns the search paths of the options of the device.
+    pub(crate) fn search_paths(&self) -> &[PathBuf] {
+        &self.search_paths
+    }
+}
+
+impl PartialEq for Device {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.identity, &other.identity)
+    }
+}
+
+impl Eq for Device {}
+
+impl Hash for Device {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.identity).hash(state);
     }
 }
 
@@ -147,10 +209,10 @@ impl fmt::Debug for Device {
 
 /// The options with which [`Device::new`] creates a device.
 ///
-/// Start from [`DeviceOptions::default`] and change the fields that matter.
-/// The struct is non-exhaustive, so a later version can add options, and a
-/// program sets each field on a default value instead of writing a struct
-/// literal.
+/// Start from [`DeviceOptions::default`] and change the options that matter
+/// with the methods whose names start with `with_`, or through the fields. The
+/// struct is non-exhaustive, so a later version can add options, and a program
+/// cannot write it as a struct literal.
 ///
 /// # Examples
 ///
@@ -163,6 +225,17 @@ pub struct DeviceOptions {
     pub adapter: AdapterSelection,
     /// The kind of device to create, [`DeviceType::Platform`] by default.
     pub device_type: DeviceType,
+    /// The directories in which Slang searches for the files that a module
+    /// imports or includes, in their order, which are none by default.
+    ///
+    /// [`Device::load_module`] searches the directory of the file first, and
+    /// [`Device::load_module_from_source`], whose source has no directory,
+    /// searches only these. The paths also apply when a call of a
+    /// [`Function`](crate::Function) of the module compiles it again. The
+    /// working directory of the load resolves a relative path. A module that
+    /// the macro `shader!` of the crate `slango-macros` compiled holds what it
+    /// imports, so the paths do not apply to it.
+    pub search_paths: Vec<PathBuf>,
     /// The directory of the OptiX headers, which holds `optix.h`, for a
     /// device of the type `DeviceType::Cuda`, or `None`, the default, for the
     /// directories that Slang searches itself.
@@ -221,6 +294,105 @@ pub struct DeviceOptions {
     pub neural: bool,
 }
 
+impl DeviceOptions {
+    /// Returns a copy that selects the adapter by `adapter`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::new`].
+    #[must_use]
+    pub fn with_adapter(mut self, adapter: AdapterSelection) -> Self {
+        self.adapter = adapter;
+        self
+    }
+
+    /// Returns a copy for a device of the type `device_type`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`DeviceType`].
+    #[must_use]
+    pub fn with_device_type(mut self, device_type: DeviceType) -> Self {
+        self.device_type = device_type;
+        self
+    }
+
+    /// Returns a copy that also searches the directory `path` for the files
+    /// that a module imports, after the directories added before.
+    ///
+    /// # Examples
+    ///
+    /// This example loads a module that a program embeds and that imports the
+    /// file `/tmp/shaders/helper.slang`. It needs that file and a GPU driver or
+    /// a software driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, DeviceOptions};
+    ///
+    /// let options = DeviceOptions::default().with_search_path("/tmp/shaders");
+    /// let device = Device::new(&options)?;
+    /// let module = device.load_module_from_source(
+    ///     "double",
+    ///     r#"
+    ///         import helper;
+    ///
+    ///         RWStructuredBuffer<float> data;
+    ///
+    ///         [shader("compute")]
+    ///         [numthreads(1, 1, 1)]
+    ///         void run(uint3 id : SV_DispatchThreadID) { data[id.x] = twice(data[id.x]); }
+    ///     "#,
+    /// )?;
+    /// # drop(module);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    #[must_use]
+    pub fn with_search_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.search_paths.push(path.into());
+        self
+    }
+
+    /// Returns a copy that names `dir` as the directory of the OptiX headers,
+    /// for a device of the type `DeviceType::Cuda`.
+    ///
+    /// Available only with the `optix` feature.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use slango::{DeviceOptions, DeviceType};
+    ///
+    /// let options = DeviceOptions::default()
+    ///     .with_device_type(DeviceType::Cuda)
+    ///     .with_optix_include_dir("/tmp/optix/include");
+    /// assert!(options.optix_include_dir.is_some());
+    /// ```
+    #[cfg(feature = "optix")]
+    #[must_use]
+    pub fn with_optix_include_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.optix_include_dir = Some(dir.into());
+        self
+    }
+
+    /// Returns a copy whose device lets a shader import Slang's module
+    /// `slang.neural` when `neural` is `true`.
+    ///
+    /// Available only with the `neural` feature.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let options = slango::DeviceOptions::default().with_neural(true);
+    /// assert!(options.neural);
+    /// ```
+    #[cfg(feature = "neural")]
+    #[must_use]
+    pub fn with_neural(mut self, neural: bool) -> Self {
+        self.neural = neural;
+        self
+    }
+}
+
 /// The kind of device on which [`Device::new`] creates a device: the
 /// graphics API of the platform, or, with the backend `rhi`, CUDA or the
 /// central processing unit (CPU).
@@ -247,8 +419,7 @@ pub struct DeviceOptions {
 /// ```no_run
 /// use slango::{Device, DeviceOptions, DeviceType};
 ///
-/// let mut options = DeviceOptions::default();
-/// options.device_type = DeviceType::Platform;
+/// let options = DeviceOptions::default().with_device_type(DeviceType::Platform);
 /// let device = Device::new(&options)?;
 /// # drop(device);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -269,25 +440,25 @@ pub enum DeviceType {
     /// [`Device::new`] finds no adapter, and the CUDA toolkit with NVRTC,
     /// without which it cannot create the device. It runs compute kernels,
     /// with textures and samplers, and offers no render pipelines and no ray
-    /// queries. [`Module::render_pipeline`](crate::Module::render_pipeline)
+    /// queries. [`RenderPipeline::new`](crate::RenderPipeline::new)
     /// fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported),
     /// and so does [`Module::kernel`](crate::Module::kernel) for a kernel that
     /// declares an acceleration structure or a `ByteAddressBuffer`, which
-    /// takes a cooperative matrix. A module whose kernel calls
+    /// takes a cooperative vector matrix. A module whose kernel calls
     /// `TraceRayInline` fails to load with
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), because Slang cannot
     /// compile a ray query for CUDA.
     ///
     /// With the feature `optix`, the device also builds acceleration
     /// structures and runs ray tracing pipelines through OptiX.
-    /// [`Device::build_tlas`] on this device waits on the host until the
-    /// builds of the [`Blas`](crate::Blas) values of its instances have run.
-    /// [`Tlas::update`](crate::Tlas::update) fails with
+    /// [`Tlas::new`](crate::Tlas::new) on this device waits on the host until
+    /// the builds of the [`Blas`](crate::Blas) values of its instances have
+    /// run. [`Tlas::update`](crate::Tlas::update) fails with
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when an
-    /// instance names another [`Blas`](crate::Blas) than before.
-    /// The [crate documentation of slang-rhi](slang_rhi#ray-tracing-on-cuda)
-    /// states the other differences of ray tracing on OptiX, among them that
-    /// OptiX refuses a payload larger than the size that the pipeline states.
+    /// instance names another [`Blas`](crate::Blas) than before. The [crate
+    /// documentation of slang-rhi](slang_rhi#ray-tracing-on-cuda) states the
+    /// other differences of ray tracing on OptiX, among them that OptiX
+    /// refuses a payload larger than the size that the pipeline states.
     ///
     /// A kernel with an entry point named `main` fails on this device through
     /// a defect of slang-rhi, which the crate does not guard against.
@@ -305,7 +476,7 @@ pub enum DeviceType {
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), and so does
     /// [`Module::kernel`](crate::Module::kernel) for a kernel that declares an
     /// acceleration structure or a `ByteAddressBuffer`, which takes a
-    /// cooperative matrix. A module whose kernel calls `TraceRayInline`,
+    /// cooperative vector matrix. A module whose kernel calls `TraceRayInline`,
     /// or whose ray generation entry point calls `TraceRay`, fails to load
     /// with [`ErrorKind::Compile`](crate::ErrorKind::Compile). The device
     /// reports no limit of buffers or dispatches, and the crate checks none.
@@ -330,8 +501,8 @@ pub enum DeviceType {
 /// ```no_run
 /// use slango::{AdapterSelection, Device, DeviceOptions};
 ///
-/// let mut options = DeviceOptions::default();
-/// options.adapter = AdapterSelection::Name("NVIDIA".to_owned());
+/// let options =
+///     DeviceOptions::default().with_adapter(AdapterSelection::Name("NVIDIA".to_owned()));
 /// let device = Device::new(&options)?;
 /// # drop(device);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -359,19 +530,110 @@ pub enum AdapterSelection {
     Software,
     /// The first adapter whose name contains this text, which matches with
     /// the case of each letter. The name is what [`Device::adapter_name`]
-    /// returns.
+    /// returns, and [`Device::adapter_names`] lists the names to choose from.
     Name(String),
+}
+
+/// Fails with [`ErrorKind::InvalidArgument`] on a path of `paths` that Slang
+/// cannot take, one that is not UTF-8 or holds a NUL byte.
+fn check_search_paths(paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        let problem = match path.to_str() {
+            None => "is not valid UTF-8",
+            Some(text) if text.contains('\0') => "holds a NUL byte",
+            Some(_) => continue,
+        };
+        return Err(
+            Error::new(ErrorKind::InvalidArgument, CREATE).with_detail(format!(
+                "the search path `{}` {problem}",
+                path.display().to_string().escape_debug()
+            )),
+        );
+    }
+    Ok(())
+}
+
+/// Returns the detail of the error that no adapter of the device type
+/// `device_type` is the one that `wanted` describes, with the names of those
+/// that the backend found.
+pub(crate) fn no_adapter_detail(wanted: &str, device_type: DeviceType, names: &[String]) -> String {
+    if names.is_empty() {
+        return format!(
+            "{wanted}, and the machine has no adapter of the device type `{device_type:?}`"
+        );
+    }
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    format!(
+        "{wanted}, and the adapters of the device type `{device_type:?}` are {}",
+        names.join(", ")
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AdapterSelection, Device, DeviceOptions, DeviceType};
+    use std::path::{Path, PathBuf};
+
+    use super::{AdapterSelection, Device, DeviceOptions, DeviceType, no_adapter_detail};
+    use crate::ErrorKind;
 
     #[test]
     fn default_options_select_the_default_adapter_of_the_platform() {
         let options = DeviceOptions::default();
         assert_eq!(options.adapter, AdapterSelection::Default);
         assert_eq!(options.device_type, DeviceType::Platform);
+    }
+
+    #[test]
+    fn search_paths_keep_their_order() {
+        let options = DeviceOptions::default()
+            .with_search_path("/tmp/first")
+            .with_search_path("/tmp/second");
+        assert_eq!(
+            options.search_paths,
+            [Path::new("/tmp/first"), Path::new("/tmp/second")]
+        );
+    }
+
+    #[test]
+    fn a_missing_adapter_names_the_adapters_that_exist() {
+        let wanted = "no adapter has a name that contains `Radeon`";
+        assert_eq!(
+            no_adapter_detail(
+                wanted,
+                DeviceType::Platform,
+                &["llvmpipe".to_owned(), "GeForce".to_owned()]
+            ),
+            "no adapter has a name that contains `Radeon`, and the adapters of the device type `Platform` are `llvmpipe`, `GeForce`"
+        );
+        assert_eq!(
+            no_adapter_detail(wanted, DeviceType::Platform, &[]),
+            "no adapter has a name that contains `Radeon`, and the machine has no adapter of the device type `Platform`"
+        );
+    }
+
+    fn assert_refused_search_path(path: impl Into<PathBuf>, detail: &str) {
+        let options = DeviceOptions::default()
+            .with_search_path("/tmp/shaders")
+            .with_search_path(path.into());
+        let error = Device::new(&options).expect_err("Slang cannot take the path");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert!(error.to_string().ends_with(detail), "{error}");
+    }
+
+    #[test]
+    fn a_search_path_with_a_nul_byte_is_refused() {
+        assert_refused_search_path("/tmp/a\0b", r"the search path `/tmp/a\0b` holds a NUL byte");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_search_path_that_is_not_utf_8_is_refused() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        assert_refused_search_path(
+            Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff")),
+            "is not valid UTF-8",
+        );
     }
 
     fn assert_clone<T: Clone + 'static>() {}

@@ -7,7 +7,7 @@ use slango::__private::{
 
 use super::types::{Inputs, Owner, scalar_type, struct_type, unsupported, value_type};
 use crate::error::{Error, ErrorKind, Result};
-use crate::names::{NAME, Scope, snake_case};
+use crate::names::{NAME, Scope, snake_case, upper_camel_case};
 
 /// The parameter through which the generator reaches a structure, which an
 /// error names.
@@ -22,6 +22,41 @@ struct Use<'a> {
 struct Member<'a> {
     name: &'a str,
     ty: TokenStream,
+    kind: MemberKind<'a>,
+}
+
+impl<'a> Member<'a> {
+    fn value(name: &'a str, value: &'a ValueType) -> Self {
+        Self {
+            name,
+            ty: value_type(value),
+            kind: MemberKind::Value(value),
+        }
+    }
+
+    fn structure(name: &'a str, structure: &'a str) -> Result<Self> {
+        Ok(Self {
+            name,
+            ty: struct_type(structure)?,
+            kind: MemberKind::Structure(structure),
+        })
+    }
+
+    /// Returns the expression of the field with zero in every scalar.
+    fn zero(&self) -> TokenStream {
+        match self.kind {
+            MemberKind::Value(value) => zero(value.scalar, &value.shape),
+            MemberKind::Structure(_) => quote!(::core::default::Default::default()),
+        }
+    }
+}
+
+/// What a field of a structure holds.
+#[derive(Clone, Copy, Debug)]
+enum MemberKind<'a> {
+    Value(&'a ValueType),
+    /// The structure of this Slang name.
+    Structure(&'a str),
 }
 
 /// The layout of a structure in a structured buffer on one backend of
@@ -99,11 +134,11 @@ struct Held {
     size: u64,
 }
 
-/// The Rust type of a field of a structure in a structured buffer, with what
+/// A field of a structure in a structured buffer, with what
 /// the field holds in the layout of each backend.
 #[derive(Debug)]
-struct FieldShape {
-    ty: TokenStream,
+struct FieldShape<'a> {
+    member: Member<'a>,
     wgpu: Held,
     rhi: Held,
 }
@@ -223,14 +258,11 @@ impl<'a> Structures<'a> {
         let mut rhi = Vec::with_capacity(structure.fields.len());
         for (field, packed_field) in structure.fields.iter().zip(&packed.fields) {
             let FieldShape {
-                ty,
+                member,
                 wgpu: on_wgpu,
                 rhi: on_rhi,
             } = self.field_shape(structure, field, packed_field, at)?;
-            members.push(Member {
-                name: &field.name,
-                ty,
-            });
+            members.push(member);
             wgpu.push(on_wgpu);
             rhi.push(on_rhi);
         }
@@ -246,7 +278,7 @@ impl<'a> Structures<'a> {
         })
     }
 
-    /// Returns the Rust type of a field of a structure in a structured
+    /// Returns the member for a field of a structure in a structured
     /// buffer and what it holds on each backend, from the field of the
     /// layout of the backend wgpu, `field`, and the field of the packed
     /// layout, `packed`, and records the structure that the field holds, if
@@ -257,7 +289,7 @@ impl<'a> Structures<'a> {
         field: &'a Field,
         packed: &'a Field,
         at: Use<'a>,
-    ) -> Result<FieldShape> {
+    ) -> Result<FieldShape<'a>> {
         match (&field.ty, &packed.ty) {
             (FieldType::Value(value), FieldType::Value(packed_value)) => {
                 let shape = |value: &ValueType| {
@@ -276,7 +308,7 @@ impl<'a> Structures<'a> {
                     ));
                 }
                 Ok(FieldShape {
-                    ty: value_type(value),
+                    member: Member::value(&field.name, value),
                     wgpu: Held {
                         size: on_wgpu.size,
                         content: Content::Value {
@@ -296,7 +328,7 @@ impl<'a> Structures<'a> {
             (FieldType::Structure(inner), FieldType::Structure(packed_inner)) => {
                 self.element(inner, packed_inner, at)?;
                 Ok(FieldShape {
-                    ty: struct_type(&inner.name)?,
+                    member: Member::structure(&field.name, &inner.name)?,
                     wgpu: Held {
                         content: Content::Structure { size: inner.size },
                         size: inner.size,
@@ -345,13 +377,7 @@ impl<'a> Structures<'a> {
                     ),
                 ));
             };
-            children.push((
-                position,
-                Member {
-                    name,
-                    ty: value_type(value),
-                },
-            ));
+            children.push((position, Member::value(name, value)));
         }
         for inner in inputs.structures {
             let Some(name) = child(&inner.path) else {
@@ -363,13 +389,7 @@ impl<'a> Structures<'a> {
                 .iter()
                 .position(|parameter| parameter.path.starts_with(&inner_prefix))
                 .unwrap_or(usize::MAX);
-            children.push((
-                position,
-                Member {
-                    name,
-                    ty: struct_type(&inner.name)?,
-                },
-            ));
+            children.push((position, Member::structure(name, &inner.name)?));
         }
         children.sort_by_key(|(position, _)| *position);
         self.define(Definition {
@@ -412,13 +432,14 @@ impl<'a> Structures<'a> {
         };
         if !(same_members && same_layout) {
             let name = definition.name;
+            let rust_name = upper_camel_case(name);
             let Use { owner, parameter } = existing.first;
             let Use {
                 owner: other_owner,
                 parameter: other_parameter,
             } = definition.first;
             return Err(Error::new(ErrorKind::NameConflict, NAME).with_detail(format!(
-                "the structure `{name}` of the parameter `{parameter}` of {owner} and the structure `{name}` of the parameter `{other_parameter}` of {other_owner} are different structures that both become the Rust name `{name}`"
+                "the structure `{name}` of the parameter `{parameter}` of {owner} and the structure `{name}` of the parameter `{other_parameter}` of {other_owner} are different structures that both become the Rust name `{rust_name}`"
             )));
         }
         if existing.layouts.is_none() {
@@ -427,26 +448,41 @@ impl<'a> Structures<'a> {
         Ok(())
     }
 
-    /// Returns the items of every structure, each named after its Slang name
-    /// in `types`.
+    /// Returns the items of every structure, each under the Rust name of its
+    /// Slang name, which it takes in `types`.
     pub(super) fn items(&self, types: &mut Scope) -> Result<TokenStream> {
         let items = self
             .definitions
             .iter()
             .map(|definition| {
                 let name = types.take(
-                    definition.name.to_owned(),
+                    upper_camel_case(definition.name),
                     format!("the structure `{}`", definition.name),
                 )?;
-                definition.items(&name)
+                definition.items(&name, self.has_float(definition))
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(quote!(#(#items)*))
     }
+
+    /// Returns whether a structure holds a `f32`, which has no total
+    /// equality, in a field of its own or of a structure inside it.
+    fn has_float(&self, definition: &Definition<'_>) -> bool {
+        definition.members.iter().any(|member| match member.kind {
+            MemberKind::Value(value) => value.scalar == Scalar::Float32,
+            MemberKind::Structure(name) => self
+                .definitions
+                .iter()
+                .find(|inner| inner.name == name)
+                .is_none_or(|inner| self.has_float(inner)),
+        })
+    }
 }
 
 impl Definition<'_> {
-    fn items(&self, name: &Ident) -> Result<TokenStream> {
+    fn items(&self, name: &Ident, has_float: bool) -> Result<TokenStream> {
+        let total = (!has_float).then(|| quote!(, Eq, Hash));
+        let default = self.default_impl(name);
         let mut scope = Scope::default();
         let fields = self
             .members
@@ -462,11 +498,19 @@ impl Definition<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
         match &self.layouts {
-            None => Ok(self.uniform_items(name, &fields)),
+            None => {
+                let items = self.uniform_items(name, &fields, total.as_ref());
+                Ok(quote!(#items #default))
+            }
             Some(Layouts { wgpu, rhi }) => {
+                let names = Names {
+                    structure: name,
+                    fields: &fields,
+                };
+                let total = total.as_ref();
                 let on_wgpu =
-                    self.element_items(name, &fields, wgpu, Backend::Wgpu, &mut scope.clone())?;
-                let on_rhi = self.element_items(name, &fields, rhi, Backend::Rhi, &mut scope)?;
+                    self.element_items(names, total, wgpu, Backend::Wgpu, &mut scope.clone())?;
+                let on_rhi = self.element_items(names, total, rhi, Backend::Rhi, &mut scope)?;
                 let wgpu_only = Backend::Wgpu.helper();
                 let rhi_only = Backend::Rhi.helper();
                 Ok(quote! {
@@ -477,6 +521,8 @@ impl Definition<'_> {
                     #rhi_only {
                         #on_rhi
                     }
+
+                    #default
                 })
             }
         }
@@ -497,7 +543,27 @@ impl Definition<'_> {
             .collect()
     }
 
-    fn uniform_items(&self, name: &Ident, fields: &[Ident]) -> TokenStream {
+    /// Returns the implementation of `Default`, which is written out because
+    /// the standard library has none for an array of more than 32 elements.
+    fn default_impl(&self, name: &Ident) -> TokenStream {
+        let zeroes = self.members.iter().map(Member::zero);
+        quote! {
+            impl ::core::default::Default for #name {
+                /// Returns the structure with zero in every number and
+                /// `false` in every `bool`.
+                fn default() -> Self {
+                    Self::new(#(#zeroes),*)
+                }
+            }
+        }
+    }
+
+    fn uniform_items(
+        &self,
+        name: &Ident,
+        fields: &[Ident],
+        total: Option<&TokenStream>,
+    ) -> TokenStream {
         let declarations = self.field_declarations(fields);
         let types = self.members.iter().map(|member| &member.ty);
         let expect = many_arguments(fields.len());
@@ -511,7 +577,13 @@ impl Definition<'_> {
             ///
             /// A dispatch sets each field of the value by its path, so the
             /// struct has no padding.
-            #[derive(Clone, Copy, Debug, PartialEq)]
+            ///
+            /// Create a value with [`Self::new`], or change the fields of the
+            /// value of [`Default`](::core::default::Default). A struct
+            /// expression stops compiling when a structured buffer of the
+            /// shader takes the structure as its element, because the struct
+            /// then has private fields.
+            #[derive(Clone, Copy, Debug, PartialEq #total)]
             pub struct #name {
                 #(#declarations)*
             }
@@ -529,12 +601,16 @@ impl Definition<'_> {
 
     fn element_items(
         &self,
-        name: &Ident,
-        fields: &[Ident],
+        names: Names<'_>,
+        total: Option<&TokenStream>,
         layout: &Layout<'_>,
         backend: Backend,
         scope: &mut Scope,
     ) -> Result<TokenStream> {
+        let Names {
+            structure: name,
+            fields,
+        } = names;
         let mut parts = Parts::default();
         let declarations = self.field_declarations(fields);
         let placed_fields = fields
@@ -573,9 +649,9 @@ impl Definition<'_> {
             "the size of the struct `{slang_name}` differs from the stride that Slang gives the structure"
         );
         let private = if padded {
-            " Each public field holds the field of the same name at the offset that Slang gives it, and private fields hold the padding, so a value is created with [`Self::new`]. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure."
+            " Each public field holds the field of the same name at the offset that Slang gives it, and private fields hold the padding, so a value is created with [`Self::new`] or [`Default`](::core::default::Default). A [`slango::Buffer`] of the struct binds to a structured buffer of the structure."
         } else {
-            " Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`], as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure."
+            " Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`] or [`Default`](::core::default::Default), as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure."
         };
         let new_doc = if padded {
             " Returns the structure with the given fields and zero in every byte of padding."
@@ -587,7 +663,7 @@ impl Definition<'_> {
             ///
             #[doc = #private]
             #[repr(C)]
-            #[derive(Clone, Copy, Debug, PartialEq)]
+            #[derive(Clone, Copy, Debug, PartialEq #total)]
             pub struct #name {
                 #(#declarations)*
             }
@@ -631,6 +707,14 @@ impl Definition<'_> {
             }
         })
     }
+}
+
+/// The Rust names of a structure and of its fields, in the order of its
+/// members.
+#[derive(Clone, Copy, Debug)]
+struct Names<'a> {
+    structure: &'a Ident,
+    fields: &'a [Ident],
 }
 
 /// The parts of the items of a structure in a structured buffer, which the
@@ -894,6 +978,30 @@ fn packed_shape(shape: &Shape) -> std::result::Result<Packed, String> {
                 size,
             })
         }
+    }
+}
+
+/// Returns the expression of a plain value with zero in every scalar.
+fn zero(scalar: Scalar, shape: &Shape) -> TokenStream {
+    let repeated = |element: TokenStream, length: u64| {
+        let length = Literal::u64_unsuffixed(length);
+        quote!([#element; #length])
+    };
+    let zero_scalar = || match scalar {
+        Scalar::Bool => quote!(false),
+        Scalar::Int32 | Scalar::Uint32 => quote!(0),
+        Scalar::Float32 => quote!(0.0),
+    };
+    match shape {
+        Shape::Scalar => zero_scalar(),
+        Shape::Vector { length } => repeated(zero_scalar(), u64::from(*length)),
+        Shape::Matrix { rows, columns } => repeated(
+            repeated(zero_scalar(), u64::from(*columns)),
+            u64::from(*rows),
+        ),
+        Shape::Array {
+            length, element, ..
+        } => repeated(zero(scalar, element), *length),
     }
 }
 

@@ -70,7 +70,7 @@ fn fit_function_names_the_missing_part_of_a_device_without_cooperative_training(
     };
     assert!(
         stderr.contains(&format!(
-            "fit-function: cannot create a cooperative matrix: {missing}"
+            "fit-function: cannot create a cooperative vector matrix: {missing}"
         )),
         "{stderr}"
     );

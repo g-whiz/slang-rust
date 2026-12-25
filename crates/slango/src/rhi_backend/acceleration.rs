@@ -1,9 +1,12 @@
 use std::rc::Rc;
 
 use slang_rhi::{
-    AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
-    BufferDesc, BufferUsage, Build, BuildFlags, BuildInputs, BuildMode, CompactedSizeQuery,
-    CopyMode, DeviceType, GeometryFlags, InstanceBuffer, TriangleGeometry,
+    AccelerationStructure, AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
+    AccelerationStructureBuildInputProceduralPrimitives, AccelerationStructureBuildInputTriangles,
+    AccelerationStructureBuildInputs, AccelerationStructureBuildMode,
+    AccelerationStructureCopyMode, AccelerationStructureGeometryFlags, AccelerationStructureKind,
+    AccelerationStructureSizes, BufferDesc, BufferUsage, CompactedSizeQuery, DeviceType,
+    InstanceBuffer,
 };
 
 use super::device::Device;
@@ -28,7 +31,7 @@ pub(crate) type Tlas = Structure;
 
 /// The record of one instance of a top-level structure, which the instance
 /// buffer of slang-rhi holds.
-pub(crate) type InstanceRecord<'a> = slang_rhi::Instance<'a>;
+pub(crate) type InstanceRecord<'a> = slang_rhi::AccelerationStructureInstanceDesc<'a>;
 
 /// Returns the record of an instance of `blas` with the checked fields.
 pub(crate) fn instance_record(
@@ -39,7 +42,7 @@ pub(crate) fn instance_record(
     hit_group_offset: u32,
     flags: InstanceFlags,
 ) -> InstanceRecord<'_> {
-    slang_rhi::Instance::new(&blas.structure, transform)
+    slang_rhi::AccelerationStructureInstanceDesc::new(&blas.structure, transform)
         .with_id(id)
         .with_mask(mask)
         .with_hit_group_offset(hit_group_offset)
@@ -133,8 +136,8 @@ impl Structure {
             None => None,
         };
         let (size, mode) = match measured {
-            Some(size) => (size, CopyMode::Compact),
-            None => (self.structure.size(), CopyMode::Clone),
+            Some(size) => (size, AccelerationStructureCopyMode::Compact),
+            None => (self.structure.size(), AccelerationStructureCopyMode::Clone),
         };
         let structure = rhi
             .create_acceleration_structure(self.structure.kind(), size, self.structure.flags())
@@ -156,7 +159,7 @@ impl Structure {
     /// allow a compaction, and records and submits the build.
     fn build(
         device: &Device,
-        inputs: BuildInputs<'_>,
+        inputs: AccelerationStructureBuildInputs<'_>,
         options: BuildOptions,
         kind: AccelerationStructureKind,
         operation: &'static str,
@@ -168,7 +171,7 @@ impl Structure {
             .acceleration_structure_sizes(&inputs, flags)
             .map_err(failed)?;
         let structure = rhi
-            .create_acceleration_structure(kind, sizes.structure_size(), flags)
+            .create_acceleration_structure(kind, sizes.acceleration_structure_size(), flags)
             .map_err(failed)?;
         let query = if options.allow_compaction {
             Some(Rc::new(rhi.create_compacted_size_query().map_err(failed)?))
@@ -220,7 +223,7 @@ fn check_references(device_type: DeviceType, other: Option<usize>) -> Result<()>
     match other {
         Some(position) if device_type == DeviceType::Cuda => {
             Err(Error::new(ErrorKind::Unsupported, UPDATE).with_detail(format!(
-                "the instance {position} names another bottom-level acceleration structure than before, which an update on a CUDA device cannot change, so build the top-level acceleration structure again with `Device::build_tlas`"
+                "the instance {position} names another bottom-level acceleration structure than before, which an update on a CUDA device cannot change, so build the top-level acceleration structure again with `Tlas::new`"
             )))
         }
         _ => Ok(()),
@@ -232,27 +235,27 @@ fn failed(operation: &'static str, error: slang_rhi::Error) -> Error {
 }
 
 /// Returns the build flags of slang-rhi of the options.
-fn build_flags(options: BuildOptions) -> BuildFlags {
+fn build_flags(options: BuildOptions) -> AccelerationStructureBuildFlags {
     let mut flags = match options.preference {
-        BuildPreference::FastTrace => BuildFlags::PREFER_FAST_TRACE,
-        BuildPreference::FastBuild => BuildFlags::PREFER_FAST_BUILD,
+        BuildPreference::FastTrace => AccelerationStructureBuildFlags::PREFER_FAST_TRACE,
+        BuildPreference::FastBuild => AccelerationStructureBuildFlags::PREFER_FAST_BUILD,
     };
     if options.allow_update {
-        flags |= BuildFlags::ALLOW_UPDATE;
+        flags |= AccelerationStructureBuildFlags::ALLOW_UPDATE;
     }
     if options.allow_compaction {
-        flags |= BuildFlags::ALLOW_COMPACTION;
+        flags |= AccelerationStructureBuildFlags::ALLOW_COMPACTION;
     }
     flags
 }
 
 /// Returns the geometry flags of slang-rhi of a geometry that is opaque or
 /// not.
-fn geometry_flags(opaque: bool) -> GeometryFlags {
+fn geometry_flags(opaque: bool) -> AccelerationStructureGeometryFlags {
     if opaque {
-        GeometryFlags::OPAQUE
+        AccelerationStructureGeometryFlags::OPAQUE
     } else {
-        GeometryFlags::empty()
+        AccelerationStructureGeometryFlags::empty()
     }
 }
 
@@ -268,7 +271,7 @@ fn geometry_flags(opaque: bool) -> GeometryFlags {
 fn record(
     device: &Device,
     destination: &Structure,
-    inputs: BuildInputs<'_>,
+    inputs: AccelerationStructureBuildInputs<'_>,
     source: Option<&AccelerationStructure>,
     sizes: Option<AccelerationStructureSizes>,
     operation: &'static str,
@@ -284,7 +287,7 @@ fn record(
     };
     let scratch_size = match source {
         Some(_) => sizes.update_scratch_size(),
-        None => sizes.build_scratch_size(),
+        None => sizes.scratch_size(),
     };
     let scratch = rhi
         .create_buffer(
@@ -292,9 +295,10 @@ fn record(
             None,
         )
         .map_err(failed)?;
-    let mut build = Build::new(&destination.structure, inputs, &scratch).with_flags(flags);
+    let mut build = AccelerationStructureBuildDesc::new(&destination.structure, inputs, &scratch)
+        .with_flags(flags);
     if let Some(source) = source {
-        build = build.with_mode(BuildMode::Update { source });
+        build = build.with_mode(AccelerationStructureBuildMode::Update { source });
     }
     if let Some(query) = &destination.query {
         build = build.with_compacted_size_query(query);
@@ -310,7 +314,7 @@ fn with_bottom_inputs<R>(
     device: &Device,
     geometries: &Geometries<'_>,
     operation: &'static str,
-    f: impl FnOnce(BuildInputs<'_>) -> Result<R>,
+    f: impl FnOnce(AccelerationStructureBuildInputs<'_>) -> Result<R>,
 ) -> Result<R> {
     match geometries {
         Geometries::Triangles(list) => {
@@ -337,19 +341,22 @@ fn with_bottom_inputs<R>(
                     .transpose()?;
                 buffers.push((vertices, indices));
             }
-            let inputs: Vec<TriangleGeometry<'_>> = list
+            let inputs: Vec<AccelerationStructureBuildInputTriangles<'_>> = list
                 .iter()
                 .zip(&buffers)
                 .map(|(geometry, (vertices, indices))| {
-                    let triangles = TriangleGeometry::new(vertices, geometry.vertex_count)
-                        .with_flags(geometry_flags(geometry.opaque));
+                    let triangles = AccelerationStructureBuildInputTriangles::new(
+                        vertices,
+                        geometry.vertex_count,
+                    )
+                    .with_flags(geometry_flags(geometry.opaque));
                     match indices {
                         Some((indices, count)) => triangles.with_indices(indices, *count),
                         None => triangles,
                     }
                 })
                 .collect();
-            f(BuildInputs::Triangles(&inputs))
+            f(AccelerationStructureBuildInputs::Triangles(&inputs))
         }
         Geometries::Aabbs(list) => {
             let mut buffers = Vec::with_capacity(list.len());
@@ -362,15 +369,17 @@ fn with_bottom_inputs<R>(
                 let count = geometry.boxes.len().saturating_mul(6);
                 buffers.push(input_buffer(device, count, corners, operation)?);
             }
-            let inputs: Vec<AabbGeometry<'_>> = list
+            let inputs: Vec<AccelerationStructureBuildInputProceduralPrimitives<'_>> = list
                 .iter()
                 .zip(&buffers)
                 .map(|(geometry, boxes)| {
-                    AabbGeometry::new(boxes, geometry.count)
+                    AccelerationStructureBuildInputProceduralPrimitives::new(boxes, geometry.count)
                         .with_flags(geometry_flags(geometry.opaque))
                 })
                 .collect();
-            f(BuildInputs::Aabbs(&inputs))
+            f(AccelerationStructureBuildInputs::ProceduralPrimitives(
+                &inputs,
+            ))
         }
     }
 }
@@ -418,12 +427,12 @@ fn instance_buffer(
 
 /// Returns the flags of slang-rhi of the flags of an instance, which have the
 /// same values.
-fn instance_flags(flags: InstanceFlags) -> slang_rhi::InstanceFlags {
-    slang_rhi::InstanceFlags::from_bits_retain(flags.bits())
+fn instance_flags(flags: InstanceFlags) -> slang_rhi::AccelerationStructureInstanceFlags {
+    slang_rhi::AccelerationStructureInstanceFlags::from_bits_retain(flags.bits())
 }
 
-fn top_inputs(buffer: &InstanceBuffer) -> BuildInputs<'_> {
-    BuildInputs::Instances {
+fn top_inputs(buffer: &InstanceBuffer) -> AccelerationStructureBuildInputs<'_> {
+    AccelerationStructureBuildInputs::Instances {
         buffer,
         count: buffer.count(),
     }

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use slang_compiler::{
-    CompilerOptions, EntryPoint, GlobalSession, MatrixLayout, Target, TargetFormat, Toggle,
+    CompileTarget, CompilerOptions, EntryPoint, GlobalSession, MatrixLayoutMode, Target, Toggle,
 };
 
 use super::super::interface::describe;
@@ -13,7 +13,7 @@ use super::super::{
 use crate::encoding::decode;
 use crate::error::{ErrorKind, Result};
 use crate::layout::{
-    self, Compilation, Compiled, PackedStructures, RayTracingRecords, Source, UsageSource,
+    self, Compilation, Compiled, Messages, PackedStructures, RayTracingRecords, Source, UsageSource,
 };
 use crate::module::SourceFile;
 
@@ -47,10 +47,15 @@ fn every_test_shader_precompiles_to_the_snapshot_and_description_that_a_load_com
     paths.sort();
     assert!(paths.len() >= 5, "the test shaders {paths:?}");
     for path in paths {
-        let file = SourceFile::read(&path).expect("the shader is read");
-        let loaded = layout::compile(&file.source(), None).expect("the shader compiles");
-        let compilation = layout::compile(&file.source(), Some(RayTracingRecords))
-            .expect("the shader compiles for its description");
+        let file = SourceFile::read(&path, &[]).expect("the shader is read");
+        let loaded = layout::compile(&file.source(), None, &Messages::default())
+            .expect("the shader compiles");
+        let compilation = layout::compile(
+            &file.source(),
+            Some(RayTracingRecords),
+            &Messages::default(),
+        )
+        .expect("the shader compiles for its description");
         let packed =
             layout::packed_structures(&file.source()).expect("the packed structures are read");
         let precompiled = precompile_file(&path).expect("the shader precompiles");
@@ -190,9 +195,9 @@ fn the_files_that_slang_read_include_every_imported_file() {
 }
 
 #[test]
-fn a_missing_file_is_an_invalid_argument_and_broken_source_a_compile_error() {
+fn a_missing_file_is_an_io_error_and_broken_source_a_compile_error() {
     let missing = precompile_file(&shaders().join("missing.slang")).expect_err("no such file");
-    assert_eq!(missing.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(missing.kind(), ErrorKind::Io);
     let broken = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shaders/broken.slang");
     let error = precompile_file(&broken).expect_err("the source does not compile");
     assert_eq!(error.kind(), ErrorKind::Compile);
@@ -242,7 +247,9 @@ fn parameter_texts(parameters: &[Parameter]) -> Vec<String> {
                 ParameterKind::AccelerationStructure { used } => {
                     format!("acceleration structure, used: {used}")
                 }
-                ParameterKind::UnusedCooperativeMatrix => "unused cooperative matrix".to_owned(),
+                ParameterKind::UnusedCooperativeMatrix => {
+                    "unused cooperative vector matrix".to_owned()
+                }
             };
             format!("{}: {kind}", parameter.path)
         })
@@ -317,6 +324,7 @@ fn the_description_lists_the_ray_tracing_entry_points_and_every_global_parameter
     assert_eq!(
         structures,
         [
+            uniform_structure("surroundings.fog", "Fog"),
             uniform_structure("camera", "Camera"),
             uniform_structure("camera.lens", "Lens"),
         ]
@@ -406,7 +414,7 @@ fn precompile_text(text: &str) -> Result<Precompiled> {
         name: "inline",
         path: "inline.slang",
         text,
-        search_path: Some(&shaders()),
+        search_paths: &[shaders()],
     })
 }
 
@@ -591,13 +599,14 @@ fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_genera
 /// entry point gives the same parameters.
 fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
     let path = shaders().join(name);
-    let file = SourceFile::read(&path).expect("the shader is read");
+    let file = SourceFile::read(&path, &[]).expect("the shader is read");
     let global = GlobalSession::new().expect("the global session");
     let module = layout::load_module(
         &global,
         &file.source(),
         target,
-        Some(MatrixLayout::RowMajor),
+        Some(MatrixLayoutMode::RowMajor),
+        &Messages::default(),
     )
     .expect("the shader compiles");
     let entry_points = module
@@ -605,8 +614,13 @@ fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
         .expect("the entry points")
         .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
         .expect("each entry point");
-    let program = layout::link_program(module.session(), &[&module], &entry_points)
-        .expect("the program links");
+    let program = layout::link_program(
+        module.session(),
+        &[&module],
+        &entry_points,
+        &Messages::default(),
+    )
+    .expect("the program links");
     let mut walked = Vec::new();
     layout::walk_program(
         &program,
@@ -615,6 +629,7 @@ fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
         |_, _| Ok(()),
         |_, _, _| (),
         Some((UsageSource::AllUsed, &mut walked)),
+        &Messages::default(),
     )
     .expect("the walk");
     let ray_tracing: Vec<_> = walked.into_iter().map(|(_, record, _)| record).collect();
@@ -657,15 +672,14 @@ fn sorted_texts(interface: &RayTracingInterface) -> Vec<String> {
 #[test]
 fn the_ray_tracing_parameters_have_the_same_paths_kinds_and_types_on_every_target() {
     let expected = sorted_texts(&precompile("ray_tracing.slang").interface.ray_tracing);
-    let mut scalar_layout = CompilerOptions::default();
-    scalar_layout.glsl_force_scalar_layout(Toggle::On);
+    let scalar_layout = CompilerOptions::new().glsl_force_scalar_layout(Toggle::On);
     for (name, target) in [
         (
             "SPIR-V with the scalar layout",
-            Target::new(TargetFormat::Spirv).options(scalar_layout),
+            Target::new(CompileTarget::Spirv).options(scalar_layout),
         ),
-        ("DXIL", Target::new(TargetFormat::Dxil).profile("sm_6_5")),
-        ("PTX", Target::new(TargetFormat::Ptx)),
+        ("DXIL", Target::new(CompileTarget::Dxil).profile("sm_6_5")),
+        ("PTX", Target::new(CompileTarget::Ptx)),
     ] {
         let interface = ray_tracing_in("ray_tracing.slang", target);
         assert_eq!(sorted_texts(&interface), expected, "{name}");

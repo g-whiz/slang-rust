@@ -69,8 +69,8 @@
 //! [`DeviceType::D3d12`] instead:
 //!
 //! ```no_run
-//! use slang_compiler::{Component, GlobalSession};
-//! use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceOptions, DeviceType};
+//! use slang_rhi::slang_compiler::{Component, GlobalSession};
+//! use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceDesc, DeviceType};
 //!
 //! const KERNEL: &str = r#"
 //! RWStructuredBuffer<float> values;
@@ -84,9 +84,8 @@
 //! }
 //! "#;
 //!
-//! let mut options = DeviceOptions::new(GlobalSession::new()?);
-//! options.device_type(DeviceType::Vulkan);
-//! let device = Device::new(&options)?;
+//! let desc = DeviceDesc::new(GlobalSession::new()?).with_device_type(DeviceType::Vulkan);
+//! let device = Device::new(&desc)?;
 //!
 //! let session = device.slang_session();
 //! let module = session
@@ -94,7 +93,10 @@
 //!     .into_value();
 //! let entry_point = module.entry_point("main")?;
 //! let linked = session
-//!     .compose(&[Component::Module(&module), Component::EntryPoint(&entry_point)])?
+//!     .compose(&[
+//!         Component::Module(&module),
+//!         Component::EntryPoint(&entry_point),
+//!     ])?
 //!     .into_value()
 //!     .link()?
 //!     .into_value();
@@ -110,16 +112,12 @@
 //! let values = device.create_buffer(&desc, Some(&input))?;
 //!
 //! let queue = device.queue()?;
-//! let mut encoder = queue.encoder()?;
+//! let mut encoder = queue.create_command_encoder()?;
 //! encoder.compute_pass(|pass| {
-//!     let mut root = pass.bind_pipeline(&pipeline)?;
-//!     if let Some(factor) = root.offset_of("factor")? {
-//!         root.set_data(factor, &2.0_f32.to_le_bytes())?;
-//!     }
-//!     if let Some(target) = root.offset_of("values")? {
-//!         root.set_buffer(target, &values)?;
-//!     }
-//!     drop(root);
+//!     pass.bind_pipeline(&pipeline, |root| {
+//!         root.set_data(root.offset_of("factor")?, &2.0_f32.to_le_bytes())?;
+//!         root.set_buffer(root.offset_of("values")?, &values)
+//!     })?;
 //!     pass.dispatch([1, 1, 1])
 //! })?;
 //! queue.submit([encoder.finish()?])?;
@@ -146,14 +144,19 @@
 //! the SPIR-V code of a Vulkan device is optimized. SPIR-V is the shader code
 //! format of Vulkan.
 //!
+//! The crate re-exports [`slang_compiler`], whose types its API takes and
+//! returns, so a program reaches the matching version of that crate through
+//! `slang_rhi::slang_compiler` without a dependency of its own.
+//!
 //! # Ownership and threads
 //!
 //! Every object that a device creates holds the device, so a device lives as
 //! long as any of its objects. A compute pass exists only inside the closure
 //! of [`CommandEncoder::compute_pass`], a render pass only inside the closure
 //! of [`CommandEncoder::render_pass`], a ray tracing pass only inside the
-//! closure of [`CommandEncoder::ray_tracing_pass`], and a shader object
-//! borrows its pass, so neither can be used after the pass ends.
+//! closure of [`CommandEncoder::ray_tracing_pass`], and the root shader
+//! object of a pipeline only inside the closure of the `bind_pipeline` method
+//! of its pass, so none of them can be used after the pass ends.
 //!
 //! No type that holds an object of slang-rhi is [`Send`] or [`Sync`], because
 //! slang-rhi documents no rule for the use of its objects from several
@@ -163,7 +166,7 @@
 //!
 //! The crate keeps the debug callback object of each device until the
 //! process exits, together with the closure that
-//! [`DeviceOptions::debug_callback`] sets, because slang-rhi gives no notice
+//! [`DeviceDesc::with_debug_callback`] sets, because slang-rhi gives no notice
 //! when it stops calling it. Each device costs one small allocation that is
 //! never freed.
 //!
@@ -180,7 +183,7 @@
 //! slang-rhi reports errors, warnings, and information through a debug
 //! callback, a function that it calls with each message. A program receives
 //! these messages by setting a closure with
-//! [`DeviceOptions::debug_callback`], which gets each one as a
+//! [`DeviceDesc::with_debug_callback`], which gets each one as a
 //! [`DebugMessage`]. A device works without a closure.
 //!
 //! slang-rhi calls the closure from the thread of the call that caused the
@@ -190,10 +193,71 @@
 //! become the diagnostics of the error of the failed call, which
 //! [`Error::diagnostics`] returns, whether or not the program sets a closure.
 //!
-//! [`DeviceOptions::validation`] turns on the debug device of slang-rhi,
+//! [`DeviceDesc::with_validation`] turns on the debug device of slang-rhi,
 //! which checks each call against the rules of slang-rhi and reports a
 //! violation through the debug callback. It does not turn on the validation
 //! layer of Vulkan or the debug layer of Direct3D 12.
+//!
+//! # Errors in the closure of a pass
+//!
+//! The methods of [`CommandEncoder`] that record a pass, and the
+//! `bind_pipeline` of each pass, take a closure whose error is of any type
+//! that an [`Error`] of this crate converts into. The closure can therefore
+//! use `?` on the errors of this crate and on its own errors, such as with
+//! `Box<dyn std::error::Error>`.
+//!
+//! The compiler takes the type from the last expression of the closure, such
+//! as a call of this crate, or from the caller that returns the result of the
+//! method. Where neither names it, such as in a closure that ends with
+//! `Ok(())` and whose result the caller handles with `?`, the compiler reports
+//! "type annotations needed". Two forms always name it:
+//!
+//! - A closure with a return type, such as
+//!   `|pass| -> Result<(), MyError> { .. }`.
+//! - A last expression that names the type, such as
+//!   `slang_rhi::Result::Ok(())` for the error of this crate.
+//!
+//! ```
+//! use slang_rhi::{CommandEncoder, ComputePipeline};
+//!
+//! fn record(
+//!     encoder: &mut CommandEncoder,
+//!     pipeline: &ComputePipeline,
+//! ) -> Result<(), Box<dyn std::error::Error>> {
+//!     encoder.compute_pass(|pass| -> slang_rhi::Result<()> {
+//!         pass.bind_pipeline(pipeline, |_root| slang_rhi::Result::Ok(()))?;
+//!         pass.dispatch([1, 1, 1])?;
+//!         Ok(())
+//!     })?;
+//!     Ok(())
+//! }
+//! # let _ = record;
+//! ```
+//!
+//! # Unset parameters
+//!
+//! A bind of a pipeline fails with [`ErrorKind::InvalidArgument`] and names
+//! the parameter when the closure leaves a parameter of the program unset that
+//! the device needs. What it needs depends on the type of the device:
+//!
+//! - On the CPU and on CUDA, every buffer, texture, sampler, acceleration
+//!   structure, and pointer that the program declares, and every element of an
+//!   array of them. Code for these devices reads the address of each from the
+//!   uniform data, where an unset one is null. The rule covers parameters that
+//!   the code does not use, because Slang does not report the use there. An
+//!   array without a length, such as `uniform float values[]`, is itself such
+//!   an address, which no call sets, so a program that declares one cannot be
+//!   bound.
+//! - On Vulkan and Direct3D 12, every buffer, texture, sampler, and
+//!   acceleration structure that the generated code uses. An array counts as
+//!   set once one of its elements is set, because Slang reports the use of the
+//!   whole array. A shader that reads another element needs that one set as
+//!   well, which the crate does not check.
+//!
+//! The crate does not check that a plain value, such as a `float`, is set. On
+//! Vulkan, it does not check that a pointer is set either, because Slang does
+//! not report the use of uniform data, so set each pointer that the shader
+//! reads.
 //!
 //! # What the crate does not cover
 //!
@@ -211,7 +275,8 @@
 //!   [`DeviceType::D3d12`] on Windows, or with [`DeviceType::Default`], which
 //!   selects that API, and on both platforms with [`DeviceType::Cuda`] and
 //!   [`DeviceType::Cpu`] in a build with their features, as the section
-//!   Features states. A device of any other type fails to open.
+//!   Features states. A device of a type that the build leaves out fails to
+//!   open.
 //! - The crate creates no buffer with a format, so a parameter takes only a
 //!   raw buffer, such as a `StructuredBuffer`, a `RWStructuredBuffer`, or a
 //!   `ByteAddressBuffer`, and not a typed buffer such as `RWBuffer<float>`.
@@ -283,10 +348,27 @@
 //! - A compute pipeline takes a program with exactly one compute entry point,
 //!   a render pipeline one with exactly one vertex and one fragment entry
 //!   point, and both no specialization parameter left.
-//! - On Vulkan, a parameter that is left without a buffer works only on a
-//!   driver with the feature `nullDescriptor`, which the crate does not check.
-//!   On CUDA and the CPU, a kernel that uses such a parameter fails, as
-//!   [`ShaderObject::set_buffer`] describes.
+//! - A parameter that the crate cannot set keeps a program from binding, as
+//!   [Unset parameters](#unset-parameters) states. These are such parameters:
+//!   - A typed buffer, an `RWTexture2D`, and a comparison sampler, on every
+//!     device type.
+//!   - A pointer in an array on the CPU and on CUDA.
+//!   - A resource in an array of structures that each hold several resources,
+//!     on every device type.
+//!   - A resource in a structure that inherits from another one, on every
+//!     device type, when the structure holds several resources or is the
+//!     content of a `ConstantBuffer` or a `ParameterBlock`.
+//!   - A texture, a sampler, and an acceleration structure on the CPU, which
+//!     offers none of them.
+//!   - An acceleration structure in a compute pass on CUDA, which offers no ray
+//!     queries.
+//!   - An acceleration structure in a render pass, on every device type.
+//!   - An array of plain numbers without a length on the CPU and on CUDA.
+//! - A bind of a program with an array of resources that has no length, such
+//!   as `StructuredBuffer<float> table[]`, or whose length is a link-time
+//!   constant, declared with `extern static const`, aborts the process inside
+//!   slang-rhi. The crate does not refuse such a program. An array of plain
+//!   numbers with a link-time length works.
 //! - A build of an acceleration structure does not read its indices, so an
 //!   index past the vertex count of its geometry reaches the device, which is
 //!   not valid use of the graphics API.
@@ -298,8 +380,9 @@
 //! - On WARP, the software adapter of Windows, rays can miss geometry of an
 //!   acceleration structure after an update of a compacted or cloned copy, or
 //!   after an update into another structure, without an error.
-//!   [`BuildMode::Update`] states what a program does instead. Hardware
-//!   adapters are not known to be affected, but none was tested on Direct3D 12.
+//!   [`AccelerationStructureBuildMode::Update`] states what a program does
+//!   instead. Hardware adapters are not known to be affected, but none was
+//!   tested on Direct3D 12.
 //! - On Vulkan, slang-rhi orders no two uploads into one buffer that follow
 //!   each other in one command buffer, so give such uploads ranges that do
 //!   not overlap. The crate does not refuse an overlap.
@@ -357,7 +440,7 @@
 //! A CUDA device runs compute kernels on an NVIDIA GPU. It needs the NVIDIA
 //! driver and the CUDA toolkit with NVRTC at run time. With the feature
 //! `optix`, a program passes the directory of the OptiX headers with
-//! `DeviceOptions::optix_include_dir`, because NVRTC needs the headers to
+//! `DeviceDesc::with_optix_include_dir`, because NVRTC needs the headers to
 //! compile code that includes them. The crate names no directory of its
 //! own, and it does not rely on the places where Slang looks for the headers
 //! without the option, such as `$HOME/NVIDIA-OptiX-SDK-*/include` on Linux.
@@ -373,9 +456,9 @@
 //! acceleration structures and ray tracing pipelines only in a build with
 //! `optix`. A CPU device offers none of these and no textures or samplers
 //! either. A call that needs one returns an error of kind
-//! [`ErrorKind::Unsupported`]. The CPU device reports every limit of
-//! [`DeviceInfo`] as 0 except the largest count of thread groups, and the
-//! crate reads a 0 as a limit that the device does not report.
+//! [`ErrorKind::Unsupported`]. On the CPU device, every limit of
+//! [`DeviceInfo`] is `None` except the largest count of thread groups, and the
+//! crate does not check a limit that is `None`.
 //!
 //! On CUDA and the CPU, a resource, such as a buffer, takes bytes of the
 //! uniform data, which hold its address or handle. [`ShaderObject::set_data`]
@@ -393,9 +476,9 @@
 //!
 //! CUDA limits the uniform data of a program. The global `uniform` parameters
 //! take at most 65536 bytes, above which the creation of the pipeline fails
-//! with an error of CUDA about invalid PTX. The `uniform` parameters of an entry
-//! point take at most about 32 KB, above which the kernel fails. Move larger
-//! data to a buffer.
+//! with an error of CUDA about invalid PTX. The `uniform` parameters of an
+//! entry point take at most about 32 KB, above which the kernel fails. Move
+//! larger data to a buffer.
 //!
 //! On CUDA and the CPU, an entry point named `main` fails, because slang-rhi
 //! looks it up under a name that Slang changes.
@@ -416,9 +499,10 @@
 //!   instances, so [`CommandEncoder::build_acceleration_structure`] refuses
 //!   one whose instance names another bottom-level structure than before, or
 //!   one that was built or copied into since. Build the top-level structure
-//!   with [`BuildMode::Build`] instead.
-//! - An update works only in place, and a copy with [`CopyMode::Clone`] needs
-//!   a source that was built with [`BuildFlags::ALLOW_COMPACTION`].
+//!   with [`AccelerationStructureBuildMode::Build`] instead.
+//! - An update works only in place, and a copy with
+//!   [`AccelerationStructureCopyMode::Clone`] needs a source that was built
+//!   with [`AccelerationStructureBuildFlags::ALLOW_COMPACTION`].
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the
 //!   payload size of its [`RayTracingPipelineDesc`], with the kind
 //!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload
@@ -428,7 +512,7 @@
 //!
 //! NVRTC compiles the OptiX modules of a ray tracing pipeline when the
 //! pipeline is created, so the creation needs the OptiX headers that
-//! `DeviceOptions::optix_include_dir` names. Without them, it fails with the
+//! `DeviceDesc::with_optix_include_dir` names. Without them, it fails with the
 //! kind [`ErrorKind::Compile`] and the message of NVRTC.
 //!
 //! # Features
@@ -438,7 +522,7 @@
 //!
 //! - `cuda` adds [`DeviceType::Cuda`].
 //! - `optix` turns on `cuda`, compiles OptiX into slang-rhi, and adds
-//!   `DeviceOptions::optix_include_dir`.
+//!   `DeviceDesc::with_optix_include_dir`.
 //! - `cpu` adds [`DeviceType::Cpu`].
 //!
 //! # Platform support
@@ -454,16 +538,91 @@
 //! The features build on both targets. The CPU device is tested on both, and
 //! the CUDA device, with OptiX, only on `x86_64` Linux on an NVIDIA GPU.
 //!
+//! # Stability
+//!
+//! This crate follows [Semantic Versioning](https://semver.org/) for its
+//! documented public API, safe and unsafe functions alike, and for the names
+//! and meanings of its Cargo features. An incompatible change of these comes
+//! only with a new major version. Cargo features whose name starts with
+//! `unstable-` are the exception and can change in a minor release. A minor
+//! release can also raise the minimum supported Rust version, and a patch
+//! release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
+//! This crate re-exports [`slang_compiler`]. The parts that the promise of
+//! `slang_compiler` does not cover, such as its raw-pointer methods, are not
+//! covered here either and can change in a minor release.
+//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! The crate gained ray tracing, the CUDA and CPU devices behind the features
 //! `cuda`, `optix`, and `cpu`, uploads into an existing buffer, addresses of
 //! buffers for the pointers of a shader, and cooperative vectors.
 //!
-//! One call refuses what the published release `0.2.0-alpha.1` accepted:
-//! [`ShaderObject::set_data`] now fails with
-//! [`ErrorKind::InvalidArgument`] when its bytes cover a pointer. Set the
-//! pointer with [`ShaderObject::set_buffer_address`] instead.
+//! These changes stop a program that was written for the published release
+//! `0.2.0-alpha.1` from compiling:
+//!
+//! - The closures of [`CommandEncoder::compute_pass`] and
+//!   [`CommandEncoder::render_pass`] return an error of any type that
+//!   [`Error`] converts into. Where the compiler asks for that type, name it
+//!   as [Errors in the closure of a pass](#errors-in-the-closure-of-a-pass)
+//!   states.
+//! - [`ComputePassEncoder::bind_pipeline`] and
+//!   [`RenderPassEncoder::bind_pipeline`] take a closure that sets the
+//!   parameters on the root shader object, instead of returning that object.
+//!   When the closure fails, no pipeline is bound.
+//! - [`RenderPassDesc::colour`] and [`RenderPassDesc::depth`] replace
+//!   `RenderPassDesc::new` and its `Default`, so a pass always has a target.
+//! - [`Error::diagnostics`] returns
+//!   [`&Diagnostics`](slang_compiler::Diagnostics), which is empty when Slang
+//!   reported nothing, instead of an `Option<&str>`.
+//! - [`DeviceDesc`] replaces `DeviceOptions`. Its methods take and return the
+//!   value, and their names start with `with_`, such as
+//!   [`DeviceDesc::with_device_type`] for `device_type`.
+//!   [`DeviceDesc::with_adapter`] also sets the device type, and
+//!   [`DeviceDesc::with_validation`] takes a `bool`.
+//! - [`DeviceType`] has no variants `D3d11`, `Metal`, and `Wgpu`, because the
+//!   crate opens no device of these types.
+//! - [`Device::create_slang_session`] takes a [`CompileSessionDesc`] instead
+//!   of search paths.
+//! - More types have the names of the C++ library: [`CommandQueue`] was
+//!   `Queue`, [`ComputePassEncoder`] was `ComputePass`, [`RenderPassEncoder`]
+//!   was `RenderPass`, [`ColourLoadOp`] was `ColourLoad`, [`DepthLoadOp`] was
+//!   `DepthLoad`, [`TextureAddressingMode`] was `AddressMode`,
+//!   [`TextureFilteringMode`] was `FilterMode`, [`VertexStreamDesc`] was
+//!   `VertexStream`, and [`InputSlotClass`] was `StepMode`. Its variants
+//!   `PerVertex` and `PerInstance` were `Vertex` and `Instance`, and
+//!   [`VertexStreamDesc::with_slot_class`] was `VertexStream::with_step`. The
+//!   variants of [`VertexFormat`] name their channels, such as `Rg32Float` in
+//!   place of `Float32x2`.
+//! - [`CommandQueue::create_command_encoder`] was `Queue::encoder`, and
+//!   [`BufferDesc::with_memory_type`] was `BufferDesc::with_memory`.
+//! - [`ShaderObject::offset_of`] returns the offset and fails when the object
+//!   has no parameter of the name. [`ShaderObject::find_offset`] returns an
+//!   `Option` instead.
+//! - [`VertexStreamDesc::new`] takes the name and the index of the semantic,
+//!   and `VertexStream::with_semantic` is gone, because every stream needs a
+//!   semantic.
+//! - The limits of [`DeviceInfo`], such as [`DeviceInfo::max_buffer_size`],
+//!   are an `Option`, which is `None` for a limit that the device does not
+//!   report, instead of 0.
+//! - [`BufferUsage`] has no flags `CONSTANT_BUFFER` and `INDIRECT_ARGUMENT`,
+//!   and [`MemoryType`] has no variant `ReadBack`, because no call of the
+//!   crate uses such a buffer.
+//!
+//! Some calls refuse what that release accepted, with
+//! [`ErrorKind::InvalidArgument`]:
+//!
+//! - [`ShaderObject::set_data`] fails when its bytes cover a pointer. Set the
+//!   pointer with [`ShaderObject::set_buffer_address`] instead.
+//! - A bind of a pipeline fails when a parameter that the program uses is not
+//!   set, as [Unset parameters](#unset-parameters) states.
+//!
+//! The crate also re-exports [`slang_compiler`], so a program no longer needs
+//! a dependency on it with the matching version.
 //!
 //! On Linux, the build no longer needs the development headers of Xlib, the C
 //! library of the X Window System.
@@ -487,6 +646,7 @@ mod guard;
 mod instance;
 mod lookup;
 mod owned;
+mod parameters;
 mod program;
 mod ray_tracing;
 mod render_pass;
@@ -496,32 +656,36 @@ mod shader_object;
 mod texture;
 
 pub use acceleration::{
-    AabbGeometry, AccelerationStructure, AccelerationStructureKind, AccelerationStructureSizes,
-    Build, BuildFlags, BuildInputs, BuildMode, CompactedSizeQuery, CopyMode, GeometryFlags,
-    Instance, InstanceBuffer, InstanceFlags, TriangleGeometry,
+    AccelerationStructure, AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
+    AccelerationStructureBuildInputProceduralPrimitives, AccelerationStructureBuildInputTriangles,
+    AccelerationStructureBuildInputs, AccelerationStructureBuildMode,
+    AccelerationStructureCopyMode, AccelerationStructureGeometryFlags,
+    AccelerationStructureInstanceDesc, AccelerationStructureInstanceFlags,
+    AccelerationStructureKind, AccelerationStructureSizes, CompactedSizeQuery, InstanceBuffer,
 };
 pub use buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
 pub use callback::{DebugMessage, DebugMessageSource, DebugMessageType};
-pub use command::{CommandBuffer, CommandEncoder, ComputePass, Queue};
+pub use command::{CommandBuffer, CommandEncoder, CommandQueue, ComputePassEncoder};
 pub use compile_session::{CompileSession, CompileSessionDesc};
 pub use cooperative_vector::{
     CooperativeVectorComponentType, CooperativeVectorConversionDesc, CooperativeVectorMatrixDesc,
     CooperativeVectorMatrixLayout, CooperativeVectorProperties,
 };
-pub use device::{Adapter, AdapterType, Device, DeviceInfo, DeviceOptions, DeviceType, adapters};
+pub use device::{Adapter, AdapterType, Device, DeviceDesc, DeviceInfo, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
 pub use program::{ComputePipeline, ShaderProgram};
 pub use ray_tracing::{
-    HitGroupDesc, RayTracingPass, RayTracingPipeline, RayTracingPipelineDesc, ShaderTable,
-    ShaderTableDesc,
+    HitGroupDesc, RayTracingPassEncoder, RayTracingPipeline, RayTracingPipelineDesc,
+    RayTracingSizes, ShaderTable, ShaderTableDesc,
 };
-pub use render_pass::{ColourLoad, DepthLoad, RenderPass, RenderPassDesc};
+pub use render_pass::{ColourLoadOp, DepthLoadOp, RenderPassDesc, RenderPassEncoder};
 pub use render_pipeline::{
-    Blend, CullMode, MAX_VERTEX_STREAMS, RenderPipeline, RenderPipelineDesc, StepMode,
-    VertexFormat, VertexStream,
+    Blend, CullMode, InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, RenderPipelineDesc,
+    VertexFormat, VertexStreamDesc,
 };
-pub use sampler::{AddressMode, FilterMode, Sampler, SamplerDesc};
+pub use sampler::{Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode};
 pub use shader_object::{ShaderObject, ShaderOffset};
+pub use slang_compiler;
 pub use texture::{Format, Texture, TextureDesc, TextureUsage};
 
 #[cfg(doctest)]

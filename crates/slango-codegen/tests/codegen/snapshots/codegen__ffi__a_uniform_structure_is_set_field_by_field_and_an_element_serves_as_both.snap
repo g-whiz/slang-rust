@@ -5,35 +5,39 @@ expression: "bindings(\"uniform.slang\")"
 const _: &str = ::core::include_str!("<shaders>/uniform.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 3,
+        ::slango::__private::ENCODING_VERSION == 4,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
-    /// The module of the bindings for slango with the feature `wgpu`:
-    /// its layout snapshot with its SPIR-V, encoded when the crate
-    /// was built.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        encoded: b"<encoded snapshot>",
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+        /// the crate was built.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            encoded: b"<encoded snapshot>",
+        };
+    }
 }
 ::slango::__private::rhi_only! {
-    /// The module of the bindings for slango with the feature `rhi`:
-    /// the Slang source of the module and of each module that it
-    /// imports, each after the modules that it imports, which a load
-    /// compiles for the device.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        sources: &[
-            ::slango::__private::EmbeddedSource {
-                name: "uniform",
-                path: "<shaders>/uniform.slang",
-                text: ::core::include_str!("<shaders>/uniform.slang"),
-            },
-        ],
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `rhi`: the Slang source of the module and of each module
+        /// that it imports, each after the modules that it imports,
+        /// which a load compiles for the device.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            sources: &[
+                ::slango::__private::EmbeddedSource {
+                    name: "uniform",
+                    path: "<shaders>/uniform.slang",
+                    text: ::core::include_str!("<shaders>/uniform.slang"),
+                },
+            ],
+        };
+    }
 }
 ::slango::__private::wgpu_only! {
     /// The Slang structure `Light`, with the std430 layout that Slang gives it in a structured buffer for slango with the feature `wgpu`, a buffer in GPU memory that holds an array of elements of one type.
     ///
-    /// Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`], as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
+    /// Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`] or [`Default`](::core::default::Default), as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Light {
@@ -108,7 +112,7 @@ const _: &str = ::core::include_str!("<shaders>/uniform.slang");
 ::slango::__private::rhi_only! {
     /// The Slang structure `Light`, with the packed layout that Slang gives it in a structured buffer for slango with the feature `rhi`, a buffer in GPU memory that holds an array of elements of one type.
     ///
-    /// Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`], as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
+    /// Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`] or [`Default`](::core::default::Default), as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Light {
@@ -180,10 +184,23 @@ const _: &str = ::core::include_str!("<shaders>/uniform.slang");
         }
     }
 }
+impl ::core::default::Default for Light {
+    /// Returns the structure with zero in every number and
+    /// `false` in every `bool`.
+    fn default() -> Self {
+        Self::new([0.0; 3], 0.0)
+    }
+}
 /// The Slang structure `Params`, which a kernel takes as a plain value.
 ///
 /// A dispatch sets each field of the value by its path, so the
 /// struct has no padding.
+///
+/// Create a value with [`Self::new`], or change the fields of the
+/// value of [`Default`](::core::default::Default). A struct
+/// expression stops compiling when a structured buffer of the
+/// shader takes the structure as its element, because the struct
+/// then has private fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Params {
     /// The field `scale` of the Slang structure.
@@ -214,6 +231,13 @@ impl Params {
             rotation,
             weights,
         }
+    }
+}
+impl ::core::default::Default for Params {
+    /// Returns the structure with zero in every number and
+    /// `false` in every `bool`.
+    fn default() -> Self {
+        Self::new(0.0, ::core::default::Default::default(), false, [[0.0; 2]; 2], [0; 3])
     }
 }
 /// The arguments of the kernel `shade`, one field for each parameter.
@@ -308,21 +332,40 @@ impl Shade {
         &self.kernel
     }
 }
+impl Shader {
+    /// Returns the kernel `shade`.
+    ///
+    /// The load of the module created the kernel, so the call only
+    /// looks it up and returns a handle to it, which a program can
+    /// keep.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Module::kernel`] gives, such as one of the kind
+    /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+    /// device cannot run the kernel.
+    pub fn shade(&self) -> ::slango::Result<Shade> {
+        ::core::result::Result::Ok(Shade {
+            kernel: ::core::clone::Clone::clone(self.module.kernel("shade")?),
+        })
+    }
+}
 /// The Slang module of the bindings, compiled when the crate was
 /// built, with a typed kernel for each of its compute entry points.
 ///
 /// A kernel is a function of the module that runs on many threads of
 /// the GPU at once. [`Shader::load`] creates the module on a device,
-/// and each kernel of the module runs with typed arguments.
+/// a method returns each kernel, and a kernel runs with typed
+/// arguments.
+///
+/// The method [`shade`](Self::shade) returns the kernel `shade`.
 #[derive(Clone, Debug)]
 pub struct Shader {
-    /// The kernel `shade`.
-    pub shade: Shade,
     module: ::slango::Module,
 }
 impl Shader {
-    /// Loads the module on `device` and looks up each kernel that is a
-    /// field of `Shader`.
+    /// Loads the module on `device`.
     ///
     /// With the feature `wgpu` of `slango`, the load creates the code
     /// that was compiled when the crate was built, with no call into
@@ -337,13 +380,8 @@ impl Shader {
     /// [`slango::Device::load_module`] gives, or when the version of
     /// `slango` differs from the one that generated the bindings.
     pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
-        let module = ::slango::__private::load_embedded(device, &EMBEDDED)?;
-        ::core::result::Result::Ok(Self {
-            shade: Shade {
-                kernel: module.kernel("shade")?.clone(),
-            },
-            module,
-        })
+        let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;
+        ::core::result::Result::Ok(Self { module })
     }
     /// Returns the module, for what the typed kernels do not offer,
     /// such as its render pipelines.

@@ -436,11 +436,29 @@ impl Diagnostics {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_text(text: &str) -> Self {
-        Self {
-            text: text.to_owned(),
-        }
+    /// Creates diagnostics from `text`, the messages of Slang, which it keeps
+    /// unchanged.
+    ///
+    /// The crate creates the diagnostics of its own calls. Use this
+    /// constructor in a crate that receives messages of Slang in another way,
+    /// such as through a callback of slang-rhi, and reports them as this
+    /// crate does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use slang_compiler::Diagnostics;
+    ///
+    /// let diagnostics = Diagnostics::new("error[E30015]: undefined identifier");
+    /// assert_eq!(
+    ///     diagnostics.as_str(),
+    ///     "error[E30015]: undefined identifier"
+    /// );
+    /// assert!(Diagnostics::new("").is_empty());
+    /// ```
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
     }
 
     /// Returns `true` when Slang printed no message.
@@ -536,13 +554,14 @@ impl<T> Compiled<T> {
 mod tests {
     use super::{Compiled, Diagnostics, Error, ErrorKind, Operation};
     use crate::{
-        BindingIndex, BindingSpace, CompilerOptions, DebugInfoLevel, FloatingPointMode,
-        GlobalSessionBuilder, LanguageVersion, LineDirectiveMode, MatrixLayout, OptimizationLevel,
-        OptionName, ParameterCategory, Stage, Target, TargetFormat, TargetIndex, Toggle,
+        BindingIndex, BindingSpace, CompileTarget, CompilerOptions, DebugInfoLevel,
+        FloatingPointMode, GlobalSessionBuilder, LanguageVersion, LineDirectiveMode,
+        MatrixLayoutMode, OptimizationLevel, OptionName, ParameterCategory, Stage, Target,
+        TargetIndex, Toggle,
     };
 
     fn diagnostics(text: &str) -> Diagnostics {
-        Diagnostics::from_text(text)
+        Diagnostics::new(text)
     }
 
     #[test]
@@ -617,10 +636,10 @@ mod tests {
         assert_send_sync::<Diagnostics>();
         assert_send_sync::<Compiled<Diagnostics>>();
         assert_send_sync::<GlobalSessionBuilder>();
-        assert_send_sync::<TargetFormat>();
+        assert_send_sync::<CompileTarget>();
         assert_send_sync::<Toggle>();
         assert_send_sync::<LanguageVersion>();
-        assert_send_sync::<MatrixLayout>();
+        assert_send_sync::<MatrixLayoutMode>();
         assert_send_sync::<Stage>();
         assert_send_sync::<OptimizationLevel>();
         assert_send_sync::<DebugInfoLevel>();

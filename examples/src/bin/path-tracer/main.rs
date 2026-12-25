@@ -69,12 +69,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use slango::{
-    Aabb, BlasGeometry, BlasOptions, Buffer, Device, DeviceOptions, Instance, Tlas, TlasOptions,
+    Aabb, Blas, BlasGeometry, BlasOptions, Buffer, Device, DeviceOptions, Instance, Tlas,
+    TlasOptions,
 };
 
 use crate::path_tracer::{
-    Callable, ClosestHit, HitGroup, Intersection, Miss, RayGeneration, RayTracingArgs,
-    RayTracingDesc, Shader, TraceQueriesArgs,
+    Callable, ClosestHit, Intersection, Miss, RayGeneration, RayTracingArgs,
+    RayTracingPipelineOptions, Shader, ShaderHitGroup, TraceQueriesArgs,
 };
 use crate::pixels::to_rgba8;
 use crate::report::report;
@@ -211,26 +212,19 @@ fn trace_through_pipeline(
     accumulation: &Buffer<[f32; 4]>,
     args: &Args,
 ) -> slango::Result<()> {
-    let pipeline = shader.ray_tracing_pipeline(&RayTracingDesc {
-        ray_generation: &[RayGeneration::TracePaths],
-        miss: &[Miss::MissBlack],
-        callable: &[Callable::ShadeSurface],
-        hit_groups: &[
-            HitGroup {
-                name: "room",
-                closest_hit: Some(ClosestHit::RoomHit),
-                intersection: None,
-            },
-            HitGroup {
-                name: "sphere",
-                closest_hit: Some(ClosestHit::SphereClosestHit),
-                intersection: Some(Intersection::SphereIntersect),
-            },
-        ],
-        max_payload_size: 36,
-        max_attribute_size: 12,
-        max_recursion: 1,
-    })?;
+    let pipeline = shader.ray_tracing_pipeline(
+        &RayTracingPipelineOptions::new(&[RayGeneration::TracePaths])
+            .with_miss(&[Miss::MissBlack])
+            .with_callable(&[Callable::ShadeSurface])
+            .with_hit_groups(&[
+                ShaderHitGroup::new("room").with_closest_hit(ClosestHit::RoomHit),
+                ShaderHitGroup::new("sphere")
+                    .with_closest_hit(ClosestHit::SphereClosestHit)
+                    .with_intersection(Intersection::SphereIntersect),
+            ])
+            .with_max_payload_size(36)
+            .with_max_attribute_size(12),
+    )?;
     for sample_index in 0..args.samples {
         let trace = RayTracingArgs {
             scene,
@@ -277,17 +271,21 @@ fn trace_with_queries(
 /// `true`.
 fn build_scene(device: &Device, sphere: bool) -> Result<Tlas, Box<dyn Error>> {
     let corners = room();
-    let room = device
-        .build_blas(
-            &[BlasGeometry::triangles(&corners)],
-            &BlasOptions::default().with_allow_compaction(true),
-        )?
-        .compact()?;
+    let room = Blas::new(
+        device,
+        &[BlasGeometry::triangles(&corners)],
+        &BlasOptions::default().with_allow_compaction(true),
+    )?
+    .compact()?;
     let boxes = [Aabb::new(
         [-SPHERE_RADIUS; 3],
         [SPHERE_RADIUS, SPHERE_RADIUS, SPHERE_RADIUS],
     )];
-    let ball = device.build_blas(&[BlasGeometry::aabbs(&boxes)], &BlasOptions::default())?;
+    let ball = Blas::new(
+        device,
+        &[BlasGeometry::aabbs(&boxes)],
+        &BlasOptions::default(),
+    )?;
     let mut instances = vec![Instance::new(&room).with_id(0)];
     if sphere {
         instances.push(
@@ -297,7 +295,7 @@ fn build_scene(device: &Device, sphere: bool) -> Result<Tlas, Box<dyn Error>> {
                 .with_hit_group_offset(1),
         );
     }
-    Ok(device.build_tlas(&instances, &TlasOptions::default())?)
+    Ok(Tlas::new(device, &instances, &TlasOptions::default())?)
 }
 
 /// Returns the 12 triangles of the room from -1 to 1 on each axis, two for

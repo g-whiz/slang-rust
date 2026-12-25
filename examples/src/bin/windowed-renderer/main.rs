@@ -4,11 +4,11 @@
 //! The example shows how `slango` draws into a window that the program owns.
 //! The window, the wgpu surface, the adapter, the device, and the frame loop
 //! are the example's own winit and wgpu code. The example hands the wgpu
-//! device and its queue to `slango` with `slango::wgpu::from_device_and_queue`,
+//! device and its queue to `slango` with `slango::wgpu_30::from_device_and_queue`,
 //! loads the Slang file given on the command line, and creates a render
 //! pipeline from its vertex entry point `vsMain` and its fragment entry point
 //! `fsMain` for the format of the surface. In each frame, it wraps the view of
-//! the surface texture with `slango::wgpu::texture_from_view` and draws a quad
+//! the surface texture with `slango::wgpu_30::texture_from_view` and draws a quad
 //! with an index buffer and a checkerboard texture into it, rotated by a
 //! `float4x4` transform whose angle grows with time.
 //!
@@ -153,7 +153,7 @@ impl State {
         eprintln!("running on {}", adapter.get_info().name);
         let (wgpu_device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
-        let device = slango::wgpu::from_device_and_queue(wgpu_device.clone(), queue.clone());
+        let device = slango::wgpu_30::from_device_and_queue(wgpu_device.clone(), queue.clone());
 
         let formats = surface.get_capabilities(&adapter).formats;
         let (format, colour_format) = colour_format(&formats).ok_or_else(|| {
@@ -209,7 +209,7 @@ impl State {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let target = slango::wgpu::texture_from_view(&self.device, &view)?;
+        let target = slango::wgpu_30::texture_from_view(&self.device, &view)?;
         self.scene.draw(&target, angle)?;
         self.window.pre_present_notify();
         self.queue.present(frame);

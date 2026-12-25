@@ -85,7 +85,7 @@ float4 fsMain(VOut input) : SV_Target { return input.colour; }
         .vertex("input.t", &t)
         .vertex("input.u", &u)
         .target(&target)
-        .submit(6, 1)
+        .submit(6)
         .expect("the draw");
     assert_eq!(
         left_and_right(&target),
@@ -132,7 +132,7 @@ float4 fsMain(VOut input) : SV_Target { return input.colour; }
         .vertex("position", &positions)
         .vertex("red", &red)
         .target(&target)
-        .submit(6, 1)
+        .submit(6)
         .expect("the draw");
     assert_eq!(
         left_and_right(&target),
@@ -194,7 +194,7 @@ float4 fsMain(VOut input) : SV_Target
         .vertex("input.c", &c)
         .vertex("input.d", &d)
         .target(&target)
-        .submit(6, 1)
+        .submit(6)
         .expect("the draw");
     assert_eq!(
         left_and_right(&target),
@@ -256,7 +256,7 @@ float4 fsMain(VOut input) : SV_Target
         .vertex("input.c", &c)
         .vertex("input.d", &d)
         .target(&target)
-        .submit(6, 1)
+        .submit(6)
         .expect("the draw");
     assert_eq!(
         left_and_right(&target),
@@ -288,7 +288,7 @@ fn an_indexed_draw_of_four_vertices_and_six_indices_fills_a_quad() {
             .vertex("input.colour", &colours)
             .target(&target)
             .clear(BLUE)
-            .submit_indexed(&indices, count, 1)
+            .submit_indexed(&indices, count)
             .expect("the draw");
         let pixels = target.read().expect("the pixels");
         assert_eq!(
@@ -311,8 +311,8 @@ fn an_indexed_draw_of_four_vertices_and_six_indices_fills_a_quad() {
 #[test]
 fn an_instanced_draw_places_each_instance_by_its_own_attributes() {
     let device = device();
-    let mut options = RenderPipelineOptions::default();
-    options.instance_attributes = vec!["input.offset".to_owned(), "input.colour".to_owned()];
+    let options =
+        RenderPipelineOptions::default().with_instance_attributes(["input.offset", "input.colour"]);
     let pipeline = pipeline(
         &device,
         r#"
@@ -349,7 +349,8 @@ float4 fsMain(VOut input) : SV_Target { return input.colour; }
             .vertex("input.colour", &colours)
             .target(&target)
             .clear([0.0, 0.0, 0.0, 1.0])
-            .submit(3, instances)
+            .instances(instances)
+            .submit(3)
             .expect("the draw");
         let pixels = target.read().expect("the pixels");
         assert_eq!(

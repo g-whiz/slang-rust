@@ -1,4 +1,4 @@
-use slang_rhi::{BuildFlags, DeviceType, GeometryFlags};
+use slang_rhi::{AccelerationStructureBuildFlags, AccelerationStructureGeometryFlags, DeviceType};
 
 use super::{build_flags, check_references, geometry_flags, instance_flags};
 use crate::acceleration::{BuildOptions, BuildPreference, InstanceFlags};
@@ -21,19 +21,21 @@ fn each_option_of_a_build_maps_to_its_build_flag() {
     let cases = [
         (
             options(false, false, BuildPreference::FastTrace),
-            BuildFlags::PREFER_FAST_TRACE,
+            AccelerationStructureBuildFlags::PREFER_FAST_TRACE,
         ),
         (
             options(false, false, BuildPreference::FastBuild),
-            BuildFlags::PREFER_FAST_BUILD,
+            AccelerationStructureBuildFlags::PREFER_FAST_BUILD,
         ),
         (
             options(true, false, BuildPreference::FastTrace),
-            BuildFlags::PREFER_FAST_TRACE | BuildFlags::ALLOW_UPDATE,
+            AccelerationStructureBuildFlags::PREFER_FAST_TRACE
+                | AccelerationStructureBuildFlags::ALLOW_UPDATE,
         ),
         (
             options(false, true, BuildPreference::FastBuild),
-            BuildFlags::PREFER_FAST_BUILD | BuildFlags::ALLOW_COMPACTION,
+            AccelerationStructureBuildFlags::PREFER_FAST_BUILD
+                | AccelerationStructureBuildFlags::ALLOW_COMPACTION,
         ),
     ];
     for (options, flags) in cases {
@@ -43,8 +45,14 @@ fn each_option_of_a_build_maps_to_its_build_flag() {
 
 #[test]
 fn an_opaque_geometry_gets_the_flag_opaque_and_another_gets_none() {
-    assert_eq!(geometry_flags(true), GeometryFlags::OPAQUE);
-    assert_eq!(geometry_flags(false), GeometryFlags::empty());
+    assert_eq!(
+        geometry_flags(true),
+        AccelerationStructureGeometryFlags::OPAQUE
+    );
+    assert_eq!(
+        geometry_flags(false),
+        AccelerationStructureGeometryFlags::empty()
+    );
 }
 
 #[test]
@@ -52,19 +60,19 @@ fn each_flag_of_an_instance_maps_to_the_flag_of_slang_rhi_of_its_name() {
     let cases = [
         (
             InstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
-            slang_rhi::InstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
+            slang_rhi::AccelerationStructureInstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
         ),
         (
             InstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE,
-            slang_rhi::InstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE,
+            slang_rhi::AccelerationStructureInstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE,
         ),
         (
             InstanceFlags::FORCE_OPAQUE,
-            slang_rhi::InstanceFlags::FORCE_OPAQUE,
+            slang_rhi::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
         ),
         (
             InstanceFlags::NO_OPAQUE,
-            slang_rhi::InstanceFlags::NO_OPAQUE,
+            slang_rhi::AccelerationStructureInstanceFlags::NO_OPAQUE,
         ),
     ];
     for (flags, rhi) in cases {
@@ -72,7 +80,7 @@ fn each_flag_of_an_instance_maps_to_the_flag_of_slang_rhi_of_its_name() {
     }
     assert_eq!(
         instance_flags(InstanceFlags::all()),
-        slang_rhi::InstanceFlags::all()
+        slang_rhi::AccelerationStructureInstanceFlags::all()
     );
 }
 

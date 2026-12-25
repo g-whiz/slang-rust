@@ -1,5 +1,6 @@
 use slango::{
-    AdapterSelection, Buffer, CullMode, Device, RenderPipelineOptions, Texture, TextureFormat,
+    AdapterSelection, Buffer, CullMode, DepthFormat, Device, RenderPipeline, RenderPipelineOptions,
+    Texture, TextureFormat,
 };
 
 use crate::common::{
@@ -14,7 +15,7 @@ fn device() -> Device {
 }
 
 fn target(device: &Device) -> slango::Result<Texture> {
-    Texture::new(device, [SIZE, SIZE], TextureFormat::Rgba8Unorm)
+    Texture::zeroed(device, [SIZE, SIZE], TextureFormat::Rgba8Unorm)
 }
 
 /// The pixels at the centres of the four corners of the target, in the
@@ -32,9 +33,13 @@ fn corners(pixels: &[[u8; 4]]) -> [[u8; 4]; 4] {
 fn a_triangle_in_the_upper_left_of_clip_space_lands_in_the_upper_left_rows_of_the_target() {
     let device = device();
     let module = load(&device, FLAT);
-    let pipeline = module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the pipeline");
+    let pipeline = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the pipeline");
     let target = target(&device).expect("a target");
     let triangle = Triangles::new(
         &device,
@@ -66,11 +71,9 @@ fn back_face_culling_keeps_the_counter_clockwise_triangle_and_discards_its_clock
         ],
     );
     for (cull_mode, right) in [(CullMode::None, GREEN_PIXEL), (CullMode::Back, BLUE_PIXEL)] {
-        let mut options = RenderPipelineOptions::default();
-        options.cull_mode = cull_mode;
-        let pipeline = module
-            .render_pipeline("vsMain", "fsMain", &options)
-            .expect("the pipeline");
+        let options = RenderPipelineOptions::default().with_cull_mode(cull_mode);
+        let pipeline =
+            RenderPipeline::new(&module, "vsMain", "fsMain", &options).expect("the pipeline");
         let target = target(&device).expect("a target");
         triangles
             .draw(&pipeline, &target, Some(BLUE))
@@ -91,11 +94,9 @@ fn back_face_culling_keeps_the_counter_clockwise_triangle_and_discards_its_clock
 fn the_nearer_triangle_hides_the_farther_one_in_either_order_within_one_draw() {
     let device = device();
     let module = load(&device, FLAT);
-    let mut options = RenderPipelineOptions::default();
-    options.depth_format = Some(TextureFormat::Depth32Float);
-    let pipeline = module
-        .render_pipeline("vsMain", "fsMain", &options)
-        .expect("the pipeline");
+    let options = RenderPipelineOptions::default().with_depth_format(DepthFormat::Depth32Float);
+    let pipeline =
+        RenderPipeline::new(&module, "vsMain", "fsMain", &options).expect("the pipeline");
     let far = (
         [[-1.0, -1.0, 0.75], [3.0, -1.0, 0.75], [-1.0, 3.0, 0.75]],
         GREEN,
@@ -107,7 +108,7 @@ fn the_nearer_triangle_hides_the_farther_one_in_either_order_within_one_draw() {
     for (order, triangles) in [("far first", [far, near]), ("near first", [near, far])] {
         let triangles = Triangles::new(&device, &triangles);
         let target = target(&device).expect("a target");
-        let depth = Texture::new(&device, [SIZE, SIZE], TextureFormat::Depth32Float)
+        let depth = Texture::zeroed(&device, [SIZE, SIZE], TextureFormat::Depth32Float)
             .expect("a depth target");
         pipeline
             .draw()
@@ -117,7 +118,7 @@ fn the_nearer_triangle_hides_the_farther_one_in_either_order_within_one_draw() {
             .clear(BLUE)
             .depth(&depth)
             .clear_depth(1.0)
-            .submit(triangles.vertices, 1)
+            .submit(triangles.vertices)
             .expect("the draw");
         let pixels = target.read().expect("the pixels");
         assert_eq!(
@@ -132,14 +133,12 @@ fn the_nearer_triangle_hides_the_farther_one_in_either_order_within_one_draw() {
 fn a_depth_target_that_is_not_cleared_keeps_the_depths_of_the_last_draw() {
     let device = device();
     let module = load(&device, FLAT);
-    let mut options = RenderPipelineOptions::default();
-    options.depth_format = Some(TextureFormat::Depth32Float);
-    let pipeline = module
-        .render_pipeline("vsMain", "fsMain", &options)
-        .expect("the pipeline");
+    let options = RenderPipelineOptions::default().with_depth_format(DepthFormat::Depth32Float);
+    let pipeline =
+        RenderPipeline::new(&module, "vsMain", "fsMain", &options).expect("the pipeline");
     let target = target(&device).expect("a target");
-    let depth =
-        Texture::new(&device, [SIZE, SIZE], TextureFormat::Depth32Float).expect("a depth target");
+    let depth = Texture::zeroed(&device, [SIZE, SIZE], TextureFormat::Depth32Float)
+        .expect("a depth target");
     let whole = |z: f32, colour: [f32; 4]| {
         Triangles::new(
             &device,
@@ -155,7 +154,7 @@ fn a_depth_target_that_is_not_cleared_keeps_the_depths_of_the_last_draw() {
         .clear(BLUE)
         .depth(&depth)
         .clear_depth(1.0)
-        .submit(near.vertices, 1)
+        .submit(near.vertices)
         .expect("the near draw");
     let far = whole(0.5, GREEN);
     pipeline
@@ -164,7 +163,7 @@ fn a_depth_target_that_is_not_cleared_keeps_the_depths_of_the_last_draw() {
         .vertex("input.colour", &far.colours)
         .target(&target)
         .depth(&depth)
-        .submit(far.vertices, 1)
+        .submit(far.vertices)
         .expect("the far draw");
     assert_eq!(corners(&target.read().expect("the pixels")), [RED_PIXEL; 4]);
 }
@@ -174,7 +173,12 @@ fn a_depth_target_that_is_not_cleared_keeps_the_depths_of_the_last_draw() {
 fn assert_depths(cases: &[(f32, [u8; 4])]) -> slango::Result<()> {
     let device = device();
     let module = load(&device, FLAT);
-    let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+    let pipeline = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )?;
     for &(z, expected) in cases {
         let triangle = Triangles::new(
             &device,
@@ -220,9 +224,13 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
 }
 "#,
     );
-    let pipeline = module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the pipeline");
+    let pipeline = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the pipeline");
     let positions = Buffer::from_slice(&device, &[[-1.0_f32, -1.0], [3.0, -1.0], [-1.0, 3.0]])
         .expect("the positions");
     let target = target(&device).expect("a target");
@@ -230,7 +238,7 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
         .draw()
         .vertex("position", &positions)
         .target(&target)
-        .submit(3, 1)
+        .submit(3)
         .expect("the draw");
     let pixels = target.read().expect("the pixels");
     for y in 0..SIZE {

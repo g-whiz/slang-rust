@@ -40,15 +40,28 @@
 //! global session, is the item of `slang-compiler-sys`, so a pointer passes
 //! between the two crates without a cast.
 //!
-//! This crate does not re-export those items, so `slang-compiler-sys` is a
-//! public dependency of it. A program that names one of them, such as to
-//! implement an interface, to call a method of `ISlangUnknown`, or to pass a
-//! global session, depends on `slang-compiler-sys` itself, with a requirement
-//! that selects the version that this crate requires exactly, which is the
-//! version of this crate. Cargo then builds one `slang-compiler-sys` for both
-//! crates, with the feature `vendored` that this crate enables, and its items
-//! are the items of the bindings. With another version, Cargo stops the build,
+//! This crate re-exports that crate as [`slang_compiler_sys`], so a program
+//! that names one of those items, such as to implement an interface, to call
+//! a method of `ISlangUnknown`, or to pass a global session, needs no
+//! dependency of its own:
+//!
+//! ```
+//! use slang_rhi_sys::slang_compiler_sys::SlangResult;
+//!
+//! let result: SlangResult = slang_rhi_sys::Result::SLANG_OK;
+//! assert_eq!(result, SlangResult::SLANG_OK);
+//! ```
+//!
+//! A program that also depends on `slang-compiler-sys` itself requires exactly
+//! the version of this crate. With another version, Cargo stops the build,
 //! because both versions declare `links = "slang-compiler"`.
+//!
+//! The bindings keep the header's aliases [`Result`], which is `SlangResult`,
+//! [`Size`], and [`Offset`], so do not import them with
+//! `use slang_rhi_sys::*;`. Such an import shadows [`std::result::Result`],
+//! and every `Result<T, E>` in the module then fails to compile with an error
+//! that does not name the cause. Import the items by name, or name them
+//! through the crate, such as `slang_rhi_sys::Result`.
 //!
 //! The bindings differ from the headers in these places:
 //!
@@ -404,6 +417,22 @@
 //! and the debug callback receives the messages `failed to load downstream
 //! compiler 'dxc'` and `pass-through compiler not found`.
 //!
+//! # Stability
+//!
+//! The bindings are not stable. The build generates them from the headers of
+//! slang-rhi in the Slang source tree, so they change when a minor release of
+//! this crate moves to another Slang. The same holds for the items of the
+//! re-exported crate [`slang_compiler_sys`], except those that its
+//! documentation names as stable.
+//!
+//! The names and meanings of the Cargo features follow [Semantic
+//! Versioning](https://semver.org/). A minor release can raise the minimum
+//! supported Rust version, and a patch release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! The bindings follow a newer slang-rhi than those of the published release
@@ -431,6 +460,10 @@
 //!   A program that implements one of them, or that calls a slot by its
 //!   position, has to follow the new order.
 //!
+//! The crate re-exports [`slang_compiler_sys`], so a program that depended on
+//! `slang-compiler-sys` only for the items of the bindings can drop that
+//! dependency.
+//!
 //! On Linux, the build no longer needs the development headers of Xlib, the C
 //! library of the X Window System.
 
@@ -443,7 +476,7 @@
     all(target_os = "linux", target_env = "gnu"),
     all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
 ))]
-use slang_compiler_sys as _;
+pub use slang_compiler_sys;
 #[cfg(any(
     all(target_os = "linux", target_env = "gnu"),
     all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")

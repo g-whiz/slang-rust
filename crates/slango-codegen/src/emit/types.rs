@@ -6,7 +6,7 @@ use slango::__private::{
 use std::fmt;
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::names::ident;
+use crate::names::{ident, upper_camel_case};
 
 pub(super) const GENERATE: &str = "generate the bindings";
 
@@ -110,9 +110,9 @@ fn shape_type(scalar: &TokenStream, shape: &Shape) -> TokenStream {
     }
 }
 
-/// Returns the Rust type of a generated struct, which keeps its Slang name.
+/// Returns the Rust type of the generated struct of the structure `name`.
 pub(super) fn struct_type(name: &str) -> Result<TokenStream> {
-    let ty = ident(name, &format!("the structure `{name}`"))?;
+    let ty = ident(&upper_camel_case(name), &format!("the structure `{name}`"))?;
     Ok(quote!(#ty))
 }
 

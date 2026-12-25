@@ -344,9 +344,9 @@ fn written(host: &FakeHost, name: &str) -> Option<String> {
         .map(|(_, text)| text.clone())
 }
 
-fn build_info_text(tag: &str, tested: bool, version: &str) -> String {
+fn build_info_text(tag: &str, version: &str) -> String {
     format!(
-        "BuildInfo {{ slang_build_tag: {tag:?}, slang_commit: None, linkage: Linkage::Dynamic, tested_target: {tested}, version: {version:?} }}\n"
+        "BuildInfo {{ slang_build_tag: {tag:?}, linkage: Linkage::Dynamic, target_support: TargetSupport::Tested, version: {version:?} }}\n"
     )
 }
 
@@ -372,8 +372,7 @@ fn configure_generates_the_bindings_from_the_sdk_and_links_its_library() {
         written(&host, "build_info.rs"),
         Some(build_info_text(
             BUILD_TAG,
-            true,
-            &format!("{CRATE_VERSION}+slang.2026.17.0.25.gc7954ebd1.dynamic")
+            &format!("{CRATE_VERSION}+slang.2026.17.0.25.gc7954ebd1")
         ))
     );
     assert_eq!(
@@ -413,8 +412,7 @@ fn configure_records_any_build_tag_without_comparing_it() {
             written(&host, "build_info.rs"),
             Some(build_info_text(
                 tag,
-                true,
-                &format!("{CRATE_VERSION}+slang.{identifiers}.dynamic")
+                &format!("{CRATE_VERSION}+slang.{identifiers}")
             )),
             "{tag}"
         );
@@ -678,8 +676,13 @@ fn configure_for_another_os_or_an_unknown_one_links_without_the_library_file() {
 }
 
 #[test]
-fn configure_on_each_tested_target_emits_no_warning() {
-    for target in TESTED_TARGETS {
+fn configure_on_each_tested_or_type_checked_target_emits_no_warning() {
+    for (target, support) in [
+        ("x86_64-unknown-linux-gnu", "Tested"),
+        ("x86_64-pc-windows-msvc", "Tested"),
+        ("aarch64-apple-darwin", "Tested"),
+        ("x86_64-apple-darwin", "TypeChecked"),
+    ] {
         let mut host = recorded_sdk_host();
         set_var(&mut host, TARGET, Some(OsString::from(target)));
         let (directives, result) = run(&host);
@@ -695,8 +698,9 @@ fn configure_on_each_tested_target_emits_no_warning() {
             [(include_dir(), target.to_owned())]
         );
         assert!(
-            written(&host, "build_info.rs")
-                .is_some_and(|text| text.contains("tested_target: true")),
+            written(&host, "build_info.rs").is_some_and(
+                |text| text.contains(&format!("target_support: TargetSupport::{support},"))
+            ),
             "{target}"
         );
     }
@@ -721,7 +725,7 @@ fn configure_on_an_untested_target_warns_once_and_goes_on() {
         warnings[0],
         &[
             "untested and unsupported on the target aarch64-unknown-linux-gnu",
-            TRIPLE,
+            "tested on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-apple-darwin and only type-checked on x86_64-apple-darwin",
         ],
     );
     assert!(
@@ -733,7 +737,8 @@ fn configure_on_an_untested_target_warns_once_and_goes_on() {
         [(include_dir(), "aarch64-unknown-linux-gnu".to_owned())]
     );
     assert!(
-        written(&host, "build_info.rs").is_some_and(|text| text.contains("tested_target: false"))
+        written(&host, "build_info.rs")
+            .is_some_and(|text| text.contains("target_support: TargetSupport::Untested,"))
     );
 }
 
@@ -819,7 +824,7 @@ fn configure_reports_each_kind_of_generator_failure() {
             GenerationErrorKind::Target,
             vec![
                 "libclang does not accept the target triple x86_64-unknown-linux-gnu",
-                "tested only on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-apple-darwin, x86_64-apple-darwin",
+                "tested only on x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-apple-darwin, and",
             ],
         ),
         (GenerationErrorKind::Other, vec![]),
@@ -1181,9 +1186,9 @@ fn vendored_links(entry: &Path, dynamic: &[&str]) -> Vec<String> {
     directives
 }
 
-fn vendored_build_info(tested: bool) -> String {
+fn vendored_build_info(support: &str) -> String {
     format!(
-        "BuildInfo {{ slang_build_tag: {BUILD_TAG:?}, slang_commit: Some({COMMIT:?}), linkage: Linkage::Static, tested_target: {tested}, version: \"{CRATE_VERSION}+slang.2026.17.0.25.gc7954ebd1.vendored\" }}\n"
+        "BuildInfo {{ slang_build_tag: {BUILD_TAG:?}, linkage: Linkage::Static {{ commit: {COMMIT:?} }}, target_support: TargetSupport::{support}, version: \"{CRATE_VERSION}+slang.2026.17.0.25.gc7954ebd1\" }}\n"
     )
 }
 
@@ -1248,7 +1253,7 @@ fn vendored_route_builds_stores_and_links_a_static_slang_without_reading_vulkan_
     assert_eq!(written(&host, "symbols.rs"), Some(generated().symbols));
     assert_eq!(
         written(&host, "build_info.rs"),
-        Some(vendored_build_info(true))
+        Some(vendored_build_info("Tested"))
     );
     assert_eq!(
         *host.locked.borrow(),
@@ -1861,7 +1866,11 @@ fn vendored_route_links_the_archives_cxx_and_system_libraries_of_each_kind_of_ta
         let warned = directives
             .iter()
             .any(|directive| directive.starts_with("cargo::warning="));
-        assert_eq!(warned, !TESTED_TARGETS.contains(&triple), "{triple}");
+        assert_eq!(
+            warned,
+            TargetSupport::of(triple) == TargetSupport::Untested,
+            "{triple}"
+        );
     }
 }
 
@@ -1910,17 +1919,18 @@ fn vendored_route_on_an_untested_target_warns_before_the_native_build() {
     let host = target_host("linux", "gnu", "", "aarch64-unknown-linux-gnu");
     assert_eq!(run(&host).1, Ok(()));
     assert!(
-        written(&host, "build_info.rs").is_some_and(|text| text.contains("tested_target: false"))
+        written(&host, "build_info.rs")
+            .is_some_and(|text| text.contains("target_support: TargetSupport::Untested,"))
     );
 }
 
 #[test]
-fn vendored_route_on_each_tested_target_emits_no_warning() {
-    for (os, env, triple) in [
-        ("linux", "gnu", "x86_64-unknown-linux-gnu"),
-        ("windows", "msvc", "x86_64-pc-windows-msvc"),
-        ("macos", "", "aarch64-apple-darwin"),
-        ("macos", "", "x86_64-apple-darwin"),
+fn vendored_route_on_each_tested_or_type_checked_target_emits_no_warning() {
+    for (os, env, triple, support) in [
+        ("linux", "gnu", "x86_64-unknown-linux-gnu", "Tested"),
+        ("windows", "msvc", "x86_64-pc-windows-msvc", "Tested"),
+        ("macos", "", "aarch64-apple-darwin", "Tested"),
+        ("macos", "", "x86_64-apple-darwin", "TypeChecked"),
     ] {
         let mut host = target_host(os, env, "", triple);
         if env == "msvc" {
@@ -1944,7 +1954,7 @@ fn vendored_route_on_each_tested_target_emits_no_warning() {
         );
         assert_eq!(
             written(&host, "build_info.rs"),
-            Some(vendored_build_info(true)),
+            Some(vendored_build_info(support)),
             "{triple}"
         );
     }

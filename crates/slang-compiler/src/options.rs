@@ -20,9 +20,10 @@ use crate::strings::c_string;
 /// Slang names each compiler option by a number. This type holds a number
 /// that names an option of the recorded Slang, for the raw setters
 /// [`CompilerOptions::set_int`] and [`CompilerOptions::set_string`], which
-/// reach the options that [`CompilerOptions`] has no typed setter for. Take
-/// the number from the constants of
-/// [`slang_compiler_sys::CompilerOptionName`] or from Slang's documentation.
+/// reach the options that [`CompilerOptions`] has no typed setter for.
+/// Create it from a constant of [`CompilerOptionName`], which a
+/// program reaches through [`slang_compiler_sys`](crate::slang_compiler_sys),
+/// or convert a number from Slang's documentation with [`TryFrom`].
 ///
 /// # Examples
 ///
@@ -30,19 +31,19 @@ use crate::strings::c_string;
 /// Slang:
 ///
 /// ```
+/// use slang_compiler::slang_compiler_sys::CompilerOptionName;
 /// use slang_compiler::OptionName;
-/// use slang_compiler_sys::CompilerOptionName;
 ///
-/// let name = OptionName::new(CompilerOptionName::ValidateUniformity.0)?;
-/// # let _ = name;
+/// let name = OptionName::new(CompilerOptionName::ValidateUniformity)?;
+/// assert_eq!(name.as_raw(), CompilerOptionName::ValidateUniformity);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OptionName(CompilerOptionName);
 
 impl OptionName {
-    /// Checks that a number names a compiler option of the recorded Slang
-    /// build, and returns the name.
+    /// Checks that `name` names a compiler option that the recorded Slang
+    /// build stores, and returns the checked name.
     ///
     /// Slang numbers its options from 0 up to a sentinel,
     /// [`CountOf`](slang_compiler_sys::CompilerOptionName::CountOf), and
@@ -56,13 +57,12 @@ impl OptionName {
     ///
     /// # Errors
     ///
-    /// Returns an error of kind [`ErrorKind::InvalidArgument`] when `value` is
-    /// negative, is not below the sentinel
+    /// Returns an error of kind [`ErrorKind::InvalidArgument`] when the number
+    /// of `name` is negative, is not below the sentinel
     /// [`CountOf`](slang_compiler_sys::CompilerOptionName::CountOf) of the
     /// recorded Slang build, or is 79, 111, or 159.
-    pub fn new(value: i32) -> Result<Self> {
-        let name = CompilerOptionName(value);
-        let stored = (0..CompilerOptionName::CountOf.0).contains(&value)
+    pub fn new(name: CompilerOptionName) -> Result<Self> {
+        let stored = (0..CompilerOptionName::CountOf.0).contains(&name.0)
             && !matches!(
                 name,
                 CompilerOptionName::REMOVED_SerialIR
@@ -74,13 +74,23 @@ impl OptionName {
         } else {
             Err(
                 Error::new(ErrorKind::InvalidArgument, Operation::CreateOptionName)
-                    .with_subject(format!("`{value}`"))
+                    .with_subject(format!("`{}`", name.0))
                     .with_detail(
                         "the number names no compiler option that the recorded Slang stores"
                             .to_owned(),
                     ),
             )
         }
+    }
+
+    /// Returns the name as the raw bindings hold it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`OptionName`].
+    #[must_use]
+    pub const fn as_raw(self) -> CompilerOptionName {
+        self.0
     }
 }
 
@@ -96,8 +106,8 @@ impl TryFrom<i32> for OptionName {
     /// uniformity analysis of Slang:
     ///
     /// ```
+    /// use slang_compiler::slang_compiler_sys::CompilerOptionName;
     /// use slang_compiler::OptionName;
-    /// use slang_compiler_sys::CompilerOptionName;
     ///
     /// let name: OptionName = CompilerOptionName::ValidateUniformity.0.try_into()?;
     /// # let _ = name;
@@ -108,7 +118,7 @@ impl TryFrom<i32> for OptionName {
     ///
     /// Returns the errors of [`OptionName::new`].
     fn try_from(value: i32) -> Result<Self> {
-        Self::new(value)
+        Self::new(CompilerOptionName(value))
     }
 }
 
@@ -123,9 +133,15 @@ impl TryFrom<i32> for OptionName {
 /// starts from the options of its session, and its own options override them.
 /// An option that is never set keeps Slang's default.
 ///
+/// Each setter takes the options and returns them, so calls can be chained
+/// into the argument of the method that takes the options. A program that sets
+/// an option on a condition assigns the result, as in
+/// `options = options.optimization(level)`.
+///
 /// Each typed setter sets one option and replaces any value of that option
-/// that the list held. The three warning setters add a value each time,
-/// because Slang applies every value of those options. The raw setters
+/// that the list held. The three warning setters and
+/// [`CompilerOptions::downstream_args`] add a value each time, because Slang
+/// applies every value of those options. The raw setters
 /// [`CompilerOptions::set_int`] and [`CompilerOptions::set_string`] add an
 /// entry for any option that Slang stores, and are `unsafe`, because Slang
 /// does not check the value of an option, and a value that it does not
@@ -152,8 +168,7 @@ impl TryFrom<i32> for OptionName {
 /// ```
 /// use slang_compiler::{CompilerOptions, DebugInfoLevel, OptimizationLevel};
 ///
-/// let mut options = CompilerOptions::default();
-/// options
+/// let options = CompilerOptions::new()
 ///     .optimization(OptimizationLevel::High)
 ///     .debug_info(DebugInfoLevel::None)
 ///     .warnings_as_errors("all");
@@ -190,6 +205,17 @@ enum Value {
 }
 
 impl CompilerOptions {
+    /// Returns a list that sets no option, so that every option keeps Slang's
+    /// default, like [`CompilerOptions::default`].
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`CompilerOptions`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Sets the version of the Slang language whose rules apply to the
     /// source, as Slang's option `LanguageVersion`.
     ///
@@ -201,7 +227,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn language_version(&mut self, version: LanguageVersion) -> &mut Self {
+    #[must_use]
+    pub fn language_version(self, version: LanguageVersion) -> Self {
         self.replace_int(
             CompilerOptionName::LanguageVersion,
             version.to_raw().0.cast_signed(),
@@ -226,7 +253,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn warnings_as_errors(&mut self, warnings: impl Into<String>) -> &mut Self {
+    #[must_use]
+    pub fn warnings_as_errors(self, warnings: impl Into<String>) -> Self {
         self.push_text(CompilerOptionName::WarningsAsErrors, warnings.into())
     }
 
@@ -234,9 +262,11 @@ impl CompilerOptions {
     /// option `EnableWarning`.
     ///
     /// `warnings` is a comma-separated list of the names or numbers of
-    /// warnings. Slang passes the text on unchanged, and it reports a name
-    /// that it does not know in the diagnostics of the call that applies the
-    /// option, such as the load of a module.
+    /// warnings, while [`CompilerOptions::disable_warning`] takes one warning.
+    /// Each call adds to the warnings of the earlier calls. Slang passes the
+    /// text on unchanged, and it reports a name that it does not know in the
+    /// diagnostics of the call that applies the option, such as the load of a
+    /// module.
     ///
     /// The recorded Slang never reads this option from the options of a
     /// target, so [`SessionBuilder::build`](crate::SessionBuilder::build)
@@ -246,17 +276,20 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn enable_warning(&mut self, warnings: impl Into<String>) -> &mut Self {
+    #[must_use]
+    pub fn enable_warnings(self, warnings: impl Into<String>) -> Self {
         self.push_text(CompilerOptionName::EnableWarning, warnings.into())
     }
 
     /// Adds one warning that Slang does not report, as Slang's option
     /// `DisableWarning`.
     ///
-    /// `warning` is the name or the number of one warning, not a list. Slang
-    /// passes the text on unchanged, and it reports a name that it does not
-    /// know in the diagnostics of the call that applies the option, such as
-    /// the load of a module.
+    /// `warning` is the name or the number of one warning, not a list like
+    /// that of [`CompilerOptions::enable_warnings`]. Each call adds one more
+    /// warning, so call the setter once for each. Slang passes the text on
+    /// unchanged, and it reports a name that it does not know in the
+    /// diagnostics of the call that applies the option, such as the load of a
+    /// module.
     ///
     /// The recorded Slang never reads this option from the options of a
     /// target, so [`SessionBuilder::build`](crate::SessionBuilder::build)
@@ -266,7 +299,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn disable_warning(&mut self, warning: impl Into<String>) -> &mut Self {
+    #[must_use]
+    pub fn disable_warning(self, warning: impl Into<String>) -> Self {
         self.push_text(CompilerOptionName::DisableWarning, warning.into())
     }
 
@@ -276,7 +310,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn optimization(&mut self, level: OptimizationLevel) -> &mut Self {
+    #[must_use]
+    pub fn optimization(self, level: OptimizationLevel) -> Self {
         self.replace_int(
             CompilerOptionName::Optimization,
             level.to_raw().0.cast_signed(),
@@ -289,7 +324,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn debug_info(&mut self, level: DebugInfoLevel) -> &mut Self {
+    #[must_use]
+    pub fn debug_info(self, level: DebugInfoLevel) -> Self {
         self.replace_int(
             CompilerOptionName::DebugInformation,
             level.to_raw().0.cast_signed(),
@@ -309,7 +345,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn floating_point_mode(&mut self, mode: FloatingPointMode) -> &mut Self {
+    #[must_use]
+    pub fn floating_point_mode(self, mode: FloatingPointMode) -> Self {
         self.replace_int(
             CompilerOptionName::FloatingPointMode,
             mode.to_raw().0.cast_signed(),
@@ -329,7 +366,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn line_directive_mode(&mut self, mode: LineDirectiveMode) -> &mut Self {
+    #[must_use]
+    pub fn line_directive_mode(self, mode: LineDirectiveMode) -> Self {
         self.replace_int(
             CompilerOptionName::LineDirectiveMode,
             mode.to_raw().0.cast_signed(),
@@ -346,7 +384,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn vulkan_use_entry_point_name(&mut self, toggle: Toggle) -> &mut Self {
+    #[must_use]
+    pub fn vulkan_use_entry_point_name(self, toggle: Toggle) -> Self {
         self.replace_toggle(CompilerOptionName::VulkanUseEntryPointName, toggle)
     }
 
@@ -367,7 +406,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn emit_spirv_directly(&mut self, toggle: Toggle) -> &mut Self {
+    #[must_use]
+    pub fn emit_spirv_directly(self, toggle: Toggle) -> Self {
         self.replace_toggle(CompilerOptionName::EmitSpirvDirectly, toggle)
     }
 
@@ -382,7 +422,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn skip_spirv_validation(&mut self, toggle: Toggle) -> &mut Self {
+    #[must_use]
+    pub fn skip_spirv_validation(self, toggle: Toggle) -> Self {
         self.replace_toggle(CompilerOptionName::SkipSPIRVValidation, toggle)
     }
 
@@ -405,7 +446,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn glsl_force_scalar_layout(&mut self, toggle: Toggle) -> &mut Self {
+    #[must_use]
+    pub fn glsl_force_scalar_layout(self, toggle: Toggle) -> Self {
         self.replace_toggle(CompilerOptionName::GLSLForceScalarLayout, toggle)
     }
 
@@ -423,7 +465,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn force_dx_layout(&mut self, toggle: Toggle) -> &mut Self {
+    #[must_use]
+    pub fn force_dx_layout(self, toggle: Toggle) -> Self {
         self.replace_toggle(CompilerOptionName::ForceDXLayout, toggle)
     }
 
@@ -441,7 +484,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn force_c_layout(&mut self, toggle: Toggle) -> &mut Self {
+    #[must_use]
+    pub fn force_c_layout(self, toggle: Toggle) -> Self {
         self.replace_toggle(CompilerOptionName::ForceCLayout, toggle)
     }
 
@@ -461,7 +505,8 @@ impl CompilerOptions {
     /// # Examples
     ///
     /// See the example of [`CompilerOptions`].
-    pub fn preserve_parameters(&mut self, toggle: Toggle) -> &mut Self {
+    #[must_use]
+    pub fn preserve_parameters(self, toggle: Toggle) -> Self {
         self.replace_toggle(CompilerOptionName::PreserveParameters, toggle)
     }
 
@@ -470,7 +515,7 @@ impl CompilerOptions {
     ///
     /// A downstream compiler is a separate program or library that Slang
     /// calls to generate some formats, such as `nvrtc` for
-    /// [`TargetFormat::Ptx`](crate::TargetFormat::Ptx). `compiler` names it,
+    /// [`CompileTarget::Ptx`](crate::CompileTarget::Ptx). `compiler` names it,
     /// and `args` holds its arguments, one argument per item, such as
     /// `["-I/tmp/optix/include", "-I/tmp/cuda/include"]`. Slang passes the
     /// arguments to the named compiler each time code generation runs it. The
@@ -489,15 +534,16 @@ impl CompilerOptions {
     /// ```
     /// use slang_compiler::CompilerOptions;
     ///
-    /// let mut options = CompilerOptions::default();
-    /// options.downstream_args("nvrtc", ["-I/tmp/optix/include", "-I/tmp/cuda/include"]);
+    /// let options = CompilerOptions::new()
+    ///     .downstream_args("nvrtc", ["-I/tmp/optix/include", "-I/tmp/cuda/include"]);
     /// # let _ = options;
     /// ```
+    #[must_use]
     pub fn downstream_args(
-        &mut self,
+        mut self,
         compiler: impl Into<String>,
         args: impl IntoIterator<Item = impl AsRef<str>>,
-    ) -> &mut Self {
+    ) -> Self {
         let args = args
             .into_iter()
             .map(|arg| arg.as_ref().to_owned())
@@ -524,14 +570,14 @@ impl CompilerOptions {
     /// Boolean that any value other than 0 turns on:
     ///
     /// ```
+    /// use slang_compiler::slang_compiler_sys::CompilerOptionName;
     /// use slang_compiler::{CompilerOptions, OptionName};
-    /// use slang_compiler_sys::CompilerOptionName;
     ///
-    /// let mut options = CompilerOptions::default();
-    /// let name = OptionName::new(CompilerOptionName::ValidateUniformity.0)?;
+    /// let name = OptionName::new(CompilerOptionName::ValidateUniformity)?;
     /// // SAFETY: the recorded Slang reads this option as an integer, and
     /// // accepts any value.
-    /// unsafe { options.set_int(name, 1, 0) };
+    /// let options = unsafe { CompilerOptions::new().set_int(name, 1, 0) };
+    /// # let _ = options;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -544,7 +590,8 @@ impl CompilerOptions {
     /// - Slang reads the option `name` as integers, not as strings.
     /// - `value0` and `value1` are values that Slang accepts for that option,
     ///   such as a value of the enumeration that the option takes.
-    pub unsafe fn set_int(&mut self, name: OptionName, value0: i32, value1: i32) -> &mut Self {
+    #[must_use]
+    pub unsafe fn set_int(mut self, name: OptionName, value0: i32, value1: i32) -> Self {
         self.entries.push(Entry {
             name: name.0,
             value: Value::Int(value0, value1),
@@ -555,8 +602,8 @@ impl CompilerOptions {
     /// Adds an option with one or two text values, for an option that has no
     /// typed setter.
     ///
-    /// Use it for an option whose value Slang reads as text. `value1` is
-    /// passed to Slang as empty text when it is `None`. The entry is added
+    /// Use it for an option whose value Slang reads as text. Pass `""` as
+    /// `value1` when the option takes no second text. The entry is added
     /// after the entries that the list holds, and for an option that holds
     /// one value, Slang uses the first entry of that option. A NUL byte in a
     /// value is reported when the options are used, by the call that takes
@@ -569,14 +616,14 @@ impl CompilerOptions {
     /// [`SessionBuilder::define`](crate::SessionBuilder::define) also sets:
     ///
     /// ```
+    /// use slang_compiler::slang_compiler_sys::CompilerOptionName;
     /// use slang_compiler::{CompilerOptions, OptionName};
-    /// use slang_compiler_sys::CompilerOptionName;
     ///
-    /// let mut options = CompilerOptions::default();
-    /// let name = OptionName::new(CompilerOptionName::MacroDefine.0)?;
+    /// let name = OptionName::new(CompilerOptionName::MacroDefine)?;
     /// // SAFETY: Slang reads this option as two strings, the name and the
     /// // value of the macro, and accepts any name and value.
-    /// unsafe { options.set_string(name, "BLOCK_SIZE", Some("64")) };
+    /// let options = unsafe { CompilerOptions::new().set_string(name, "BLOCK_SIZE", "64") };
+    /// # let _ = options;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -588,20 +635,21 @@ impl CompilerOptions {
     ///
     /// - Slang reads the option `name` as strings, not as integers.
     /// - `value0` and `value1` are values that Slang accepts for that option.
+    #[must_use]
     pub unsafe fn set_string(
-        &mut self,
+        mut self,
         name: OptionName,
-        value0: &str,
-        value1: Option<&str>,
-    ) -> &mut Self {
+        value0: impl Into<String>,
+        value1: impl Into<String>,
+    ) -> Self {
         self.entries.push(Entry {
             name: name.0,
-            value: Value::Text(value0.to_owned(), value1.unwrap_or_default().to_owned()),
+            value: Value::Text(value0.into(), value1.into()),
         });
         self
     }
 
-    fn replace_int(&mut self, name: CompilerOptionName, value: i32) -> &mut Self {
+    fn replace_int(mut self, name: CompilerOptionName, value: i32) -> Self {
         self.entries.retain(|entry| entry.name != name);
         self.entries.push(Entry {
             name,
@@ -610,11 +658,11 @@ impl CompilerOptions {
         self
     }
 
-    fn replace_toggle(&mut self, name: CompilerOptionName, toggle: Toggle) -> &mut Self {
+    fn replace_toggle(self, name: CompilerOptionName, toggle: Toggle) -> Self {
         self.replace_int(name, i32::from(toggle.is_on()))
     }
 
-    fn push_text(&mut self, name: CompilerOptionName, text: String) -> &mut Self {
+    fn push_text(mut self, name: CompilerOptionName, text: String) -> Self {
         self.entries.push(Entry {
             name,
             value: Value::Text(text, String::new()),
@@ -859,11 +907,10 @@ mod tests {
 
     #[test]
     fn every_typed_option_encodes_as_the_entry_that_slang_documents() {
-        let mut options = CompilerOptions::default();
-        options
+        let options = CompilerOptions::new()
             .language_version(LanguageVersion::V2026)
             .warnings_as_errors("all")
-            .enable_warning("30081,unused-variable")
+            .enable_warnings("30081,unused-variable")
             .disable_warning("30081")
             .optimization(OptimizationLevel::Maximal)
             .debug_info(DebugInfoLevel::Standard)
@@ -929,8 +976,7 @@ mod tests {
 
     #[test]
     fn a_typed_setter_replaces_the_earlier_value_and_warnings_accumulate() {
-        let mut options = CompilerOptions::default();
-        options
+        let options = CompilerOptions::new()
             .optimization(OptimizationLevel::None)
             .warnings_as_errors("30081")
             .optimization(OptimizationLevel::High)
@@ -947,8 +993,7 @@ mod tests {
 
     #[test]
     fn downstream_args_add_an_entry_for_each_call() {
-        let mut options = CompilerOptions::default();
-        options
+        let options = CompilerOptions::new()
             .downstream_args("nvrtc", ["-I/tmp/a"])
             .downstream_args("gcc", ["-O1"])
             .downstream_args("nvrtc", ["-I/tmp/b"]);
@@ -971,8 +1016,7 @@ mod tests {
 
     #[test]
     fn downstream_args_end_each_argument_with_a_newline() {
-        let mut options = CompilerOptions::default();
-        options
+        let options = CompilerOptions::new()
             .downstream_args("nvrtc", ["a", "b"])
             .downstream_args("gcc", ["", "-O1", ""])
             .downstream_args("gcc", Vec::<String>::new());
@@ -995,8 +1039,8 @@ mod tests {
 
     #[test]
     fn a_newline_in_an_argument_of_a_downstream_compiler_fails() {
-        let mut options = CompilerOptions::default();
-        options.downstream_args("nvrtc", ["-I/tmp/a", "-I/tmp/b\n-I/tmp/c"]);
+        let options =
+            CompilerOptions::new().downstream_args("nvrtc", ["-I/tmp/a", "-I/tmp/b\n-I/tmp/c"]);
         let error = PreparedOptions::default()
             .append(&options, Operation::CreateSession)
             .expect_err("a newline fails");
@@ -1010,8 +1054,7 @@ mod tests {
 
     #[test]
     fn a_nul_byte_in_the_arguments_of_a_downstream_compiler_fails() {
-        let mut options = CompilerOptions::default();
-        options.downstream_args("nvrtc", ["-I/tmp\0/optix"]);
+        let options = CompilerOptions::new().downstream_args("nvrtc", ["-I/tmp\0/optix"]);
         let error = PreparedOptions::default()
             .append(&options, Operation::CreateSession)
             .expect_err("a NUL byte fails");
@@ -1021,8 +1064,7 @@ mod tests {
 
     #[test]
     fn a_nul_byte_in_the_name_of_a_downstream_compiler_fails() {
-        let mut options = CompilerOptions::default();
-        options.downstream_args("nv\0rtc", ["-I/tmp/optix"]);
+        let options = CompilerOptions::new().downstream_args("nv\0rtc", ["-I/tmp/optix"]);
         let error = PreparedOptions::default()
             .append(&options, Operation::CreateSession)
             .expect_err("a NUL byte fails");
@@ -1032,29 +1074,28 @@ mod tests {
 
     #[test]
     fn a_typed_setter_replaces_a_raw_entry_of_the_same_option() {
-        let mut options = CompilerOptions::default();
-        let name = OptionName::new(CompilerOptionName::Optimization.0).expect("a stored option");
+        let name = OptionName::new(CompilerOptionName::Optimization).expect("a stored option");
         // SAFETY: Slang reads `Optimization` as an integer of
         // `SlangOptimizationLevel`, and 0 is `SLANG_OPTIMIZATION_LEVEL_NONE`.
-        unsafe { options.set_int(name, 0, 0) };
-        options.optimization(OptimizationLevel::Default);
+        let options = unsafe { CompilerOptions::new().set_int(name, 0, 0) };
+        let options = options.optimization(OptimizationLevel::Default);
         assert_eq!(encode(&options), [int(CompilerOptionName::Optimization, 1)]);
     }
 
     #[test]
     fn raw_setters_add_entries_with_non_null_strings() {
-        let mut options = CompilerOptions::default();
-        let define = OptionName::new(CompilerOptionName::MacroDefine.0).expect("a stored option");
-        let include = OptionName::new(CompilerOptionName::Include.0).expect("a stored option");
+        let define = OptionName::new(CompilerOptionName::MacroDefine).expect("a stored option");
+        let include = OptionName::new(CompilerOptionName::Include).expect("a stored option");
         let shift =
-            OptionName::new(CompilerOptionName::VulkanBindShiftAll.0).expect("a stored option");
-        // SAFETY: Slang reads `MacroDefine` and `Include` as strings and
-        // `VulkanBindShiftAll` as two integers, and accepts these values.
-        unsafe { options.set_string(define, "SIZE", Some("64")) };
-        // SAFETY: as above.
-        unsafe { options.set_string(include, "shaders", None) };
-        // SAFETY: as above.
-        unsafe { options.set_int(shift, 2, 10) };
+            OptionName::new(CompilerOptionName::VulkanBindShiftAll).expect("a stored option");
+        // SAFETY: Slang reads `MacroDefine` as two strings.
+        let options =
+            unsafe { CompilerOptions::new().set_string(define, String::from("SIZE"), "64") };
+        // SAFETY: Slang reads `Include` as a string.
+        let options = unsafe { options.set_string(include, "shaders", "") };
+        // SAFETY: Slang reads `VulkanBindShiftAll` as two integers, and
+        // accepts these values.
+        let options = unsafe { options.set_int(shift, 2, 10) };
         assert_eq!(
             encode(&options),
             [
@@ -1067,8 +1108,7 @@ mod tests {
 
     #[test]
     fn a_nul_byte_in_a_value_fails_when_the_options_are_prepared() {
-        let mut options = CompilerOptions::default();
-        options.enable_warning("30081\0");
+        let options = CompilerOptions::new().enable_warnings("30081\0");
         let mut prepared = PreparedOptions::default();
         let error = prepared
             .append(&options, Operation::CreateSession)
@@ -1080,11 +1120,10 @@ mod tests {
 
     #[test]
     fn a_nul_byte_in_the_second_raw_value_fails_too() {
-        let mut options = CompilerOptions::default();
-        let define = OptionName::new(CompilerOptionName::MacroDefine.0).expect("a stored option");
+        let define = OptionName::new(CompilerOptionName::MacroDefine).expect("a stored option");
         // SAFETY: Slang reads `MacroDefine` as two strings. The options are
         // only prepared, never passed to Slang.
-        unsafe { options.set_string(define, "SIZE", Some("6\u{0}4")) };
+        let options = unsafe { CompilerOptions::new().set_string(define, "SIZE", "6\u{0}4") };
         let error = PreparedOptions::default()
             .append(&options, Operation::CreateSession)
             .expect_err("a NUL byte fails");
@@ -1102,7 +1141,7 @@ mod tests {
     #[test]
     fn option_name_accepts_every_stored_option_below_the_sentinel() {
         for value in [0, 1, 78, 80, 110, 112, 158, 160, 165] {
-            assert!(OptionName::new(value).is_ok(), "{value}");
+            assert!(OptionName::try_from(value).is_ok(), "{value}");
         }
         assert_eq!(CompilerOptionName::CountOf.0, 166);
     }
@@ -1110,13 +1149,13 @@ mod tests {
     #[test]
     fn option_name_rejects_the_sentinel_values_above_and_negatives() {
         for value in [-1, i32::MIN, 79, 111, 159, 166, 167, i32::MAX] {
-            let error = OptionName::new(value).expect_err("the number names no stored option");
+            let error = OptionName::try_from(value).expect_err("the number names no stored option");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{value}");
             assert_eq!(error.operation(), Operation::CreateOptionName);
             assert_eq!(error.code(), None);
         }
         assert_eq!(
-            OptionName::new(79).map_err(|error| error.to_string()),
+            OptionName::try_from(79).map_err(|error| error.to_string()),
             Err(
                 "cannot name compiler option `79`: the number names no compiler option that the recorded Slang stores"
                     .to_owned()
@@ -1130,7 +1169,7 @@ mod tests {
         assert_eq!(CompilerOptionName::CountOfParsableOptions.0, 111);
         assert_eq!(CompilerOptionName::GetCompilerPath.0, 159);
         let rejected = (0..CompilerOptionName::CountOf.0)
-            .filter(|value| OptionName::new(*value).is_err())
+            .filter(|value| OptionName::try_from(*value).is_err())
             .collect::<Vec<_>>();
         assert_eq!(rejected, [79, 111, 159]);
     }
@@ -1139,12 +1178,15 @@ mod tests {
     fn options_are_equal_when_they_hold_the_same_entries_in_the_same_order() {
         use std::collections::HashSet;
 
-        let mut first = CompilerOptions::default();
-        first.enable_warning("a").disable_warning("b");
-        let mut same = CompilerOptions::default();
-        same.enable_warning("a").disable_warning("b");
-        let mut reordered = CompilerOptions::default();
-        reordered.disable_warning("b").enable_warning("a");
+        let first = CompilerOptions::new()
+            .enable_warnings("a")
+            .disable_warning("b");
+        let same = CompilerOptions::new()
+            .enable_warnings("a")
+            .disable_warning("b");
+        let reordered = CompilerOptions::new()
+            .disable_warning("b")
+            .enable_warnings("a");
         assert_eq!(first, same);
         assert_ne!(first, reordered);
         assert_ne!(first, CompilerOptions::default());
@@ -1158,7 +1200,7 @@ mod tests {
         for value in [i32::MIN, -1, 0, 78, 79, 80, 111, 158, 159, 160, i32::MAX] {
             assert_eq!(
                 OptionName::try_from(value).ok(),
-                OptionName::new(value).ok(),
+                OptionName::new(CompilerOptionName(value)).ok(),
                 "{value}"
             );
         }

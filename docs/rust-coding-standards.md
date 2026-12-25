@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-23 |
+| Date | 2026-12-25 |
 | Applies to | All Rust code in this repository, and the agents that write or review it |
 
 ## Abstract
@@ -243,7 +243,7 @@ This table says why each option has its value:
 | Option | Reason |
 | --- | --- |
 | `allow-unwrap-in-tests`, `allow-expect-in-tests`, `allow-panic-in-tests`, `allow-print-in-tests` | A panic or a print in a test reports the failure where it happens, so the restriction lints apply to non-test code only. |
-| `avoid-breaking-exported-api = false` | Every crate is below 1.0, so Clippy also reports the findings whose fix changes the public API. Section 4.5 lists the findings that this setting adds. |
+| `avoid-breaking-exported-api = false` | Clippy also reports the findings whose fix changes the public API, so that a new item gets the right shape before a release promises it. On a released item, the fix waits for a major release, and the item carries an exception until then (LINT-1). Section 4.5 lists the findings that this setting adds. |
 | `doc-valid-idents` | Names that `clippy::doc_markdown` flagged and that are not identifiers, so they stay outside code spans. The value `".."` keeps Clippy's default list. `Slang` and `Vulkan` are not flagged, because they are not written in CamelCase, and `WebGPU` is in the default list. `LunarG` is the name of the company that publishes the Vulkan SDK, and the lint flagged it in API documentation that names the LunarG Vulkan SDK, such as the crate documentation of `slang-compiler-sys`. `OptiX` is the name of NVIDIA's ray tracing API, and the lint flagged it in the crate documentation of `slang-rhi-sys`, which names its Cargo feature `optix`. `DesignWorks` is NVIDIA's name for its software family and licence agreement, and the lint flagged it in the crate documentation of `slang-rhi-sys`, which names that agreement. A name is added only after the lint flags it. |
 
 The file leaves `check-private-items` at its default, `false`. With `true`, Clippy would require `# Errors` and `# Panics` sections on private items, which Section 7.2 of the writing guide does not allow. The `# Safety` section on a private unsafe function therefore stays a judgement rule, as Section 7.6 of the writing guide states.
@@ -290,7 +290,7 @@ Nine kinds of lint exception are expected and follow fixed forms:
 
   Its reason says that Slang is C++ and that the call runs inside the abort of an escaping exception, and names no rule. In a test that calls C functions of Slang directly, it sits on the narrowest item that holds the calls, with a reason that says that an exception that escaped would unwind into the test, which is defined and fails it.
 - The private supertrait of a sealed trait (API-8), and each private type that appears only in the signatures of its methods, carries `#[expect(unnameable_types, reason = "...")]`, because the workspace warns on `unnameable_types` and such an item is unnameable by construction. In `slango`, the supertraits `SealedValue`, `SealedVertexElement`, and `SealedElement` and the type `ValueType` of the private module `marshal::sealed` carry it.
-- A module of this workspace that calls `slango_macros::shader!` carries `#[expect(clippy::partial_pub_fields, reason = "...")]`, because the workspace warns on `clippy::partial_pub_fields` and the generated items mix public and private fields by design. The generated `Shader` has a public field for each kernel without a parameter of an acceleration structure and keeps its module private (SLM-15 of `docs/design/slango-macros.md`), and each generated struct of a structure element keeps its padding private (SLM-18). A file whose kernels are all methods (SLM-29) and that has no structured buffer of a structure does not trigger the lint. Its module carries no `#[expect]`, because an unfulfilled one fails the check.
+- The module that holds the generated items of a call of `slango_macros::shader!` in this workspace carries `#[expect(clippy::partial_pub_fields, reason = "...")]`. The attribute sits in the input of the macro when the call names the module, as in `shader!(#[expect(...)] mod blur = "blur.slang")`, and otherwise on the module that holds the call. The exception is needed because the workspace warns on `clippy::partial_pub_fields` and the generated items mix public and private fields by design. The generated `Shader` has a public field for each kernel without a parameter of an acceleration structure and keeps its module private (SLM-15 of `docs/design/slango-macros.md`), and each generated struct of a structure element keeps its padding private (SLM-18). A file whose kernels are all methods (SLM-29) and that has no structured buffer of a structure does not trigger the lint. Its module carries no `#[expect]`, because an unfulfilled one fails the check.
 
   The reason describes in words each of the two that the module's shader generates, and names no rule identifier. In `slango-macros`, the modules of `tests/macros/` that call the macro carry it, except the module `ray_tracing` of `gpu.rs`, whose kernels are all methods.
 - Each `new` that `slango-macros` generates with more than seven arguments carries `#[expect(clippy::too_many_arguments, reason = "...")]`, whose reason says that `new` takes one argument for each field of the Slang structure, because Clippy's default limit of seven arguments would otherwise fire in every crate that calls the macro. A crate that raises `too-many-arguments-threshold` sees `unfulfilled_lint_expectations` from Clippy on such a `new` instead, which Section 7.3 of `docs/design/slango-macros.md` records as the cost.
@@ -527,7 +527,7 @@ The configuration of the tools that need one exists in the repository: `deny.tom
 | `cargo doc` | The rustdoc lints (Section 7.12 of the writing guide) | Run by the check |
 | `cargo deny` | Licences on the allow-list of `docs/design/tooling.md`, with `GPL-3.0-or-later` for `slang-slint` alone, security advisories, banned and duplicate crates, and the allowed sources of crates, configured in `deny.toml` as this section requires | Run by the check |
 | `cargo insta` | Reviewing changes to snapshot tests (TEST-2) | Installed, run by hand |
-| `cargo semver-checks` | Breaking changes to the public API against the last release | Run outside the check, by the CI job `semver` in every run of the workflow. While the releases are alphas, it runs none of its checks of the API (Section 9.3 of `docs/design/tooling.md`) |
+| `cargo semver-checks` | Breaking changes to the public API against the last release | Run outside the check, by the CI job `semver` in every run of the workflow, and for the backend `rhi` by the release procedure (Section 9.3 of `docs/design/tooling.md`) |
 | `cargo hack` | That every combination of Cargo features compiles (DEP-1), with `--feature-powerset`, and that the workspace builds with the toolchain of `rust-version` (DEP-4) | Run outside the check, by CI in every run of the workflow |
 | `cargo machete` | Unused dependencies | Run by the check |
 | `cargo llvm-cov` | Test coverage | Run outside the check, by the CI job `coverage` in every run of the workflow, as a report and not a gate |
@@ -576,6 +576,13 @@ This command runs the check of `cargo semver-checks`, which compares each crate 
 
 ```sh
 cargo semver-checks --workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features
+```
+
+The recipe `check-semver-rhi` runs these two commands on the vendored route, as a step of the release procedure (TOOL-64 of that design):
+
+```sh
+cargo semver-checks -p slang-rhi --only-explicit-features --features optix,cpu
+cargo semver-checks -p slango --only-explicit-features --features rhi,optix,cpu,neural
 ```
 
 The `coverage` recipe adds `--profile gpu --lcov --output-path target/lcov.info` to the `cargo llvm-cov` command, so that it writes an LCOV report to `target/lcov.info`. With these options, the command prints no coverage summary.
@@ -629,6 +636,8 @@ Put a conversion on the more specific of the two types. Reason: a `From` that pa
 Reason: users look for constructors under these names, and a `Default` that produces an invalid value bypasses the validating constructor. [IR-8] [IR-5] [IR-82] [IR-92]
 
 **API-6.** Use a builder for a type with four or more construction options or with optional configuration: `Foo::builder()` returns `FooBuilder`, its setters are infallible, and its `build()` validates and returns a `Result`. Make setters take `&mut self` and return `&mut Self`, and make the builder consuming, with setters that take and return `self`, when `build` must take ownership of what the builder holds, such as an owning interface pointer.
+
+A value that holds only settings and that a caller builds in one expression to pass by value to another call, such as `Target` and `CompilerOptions` of `slang-compiler`, MAY have setters that take and return `self`. Reason: `Target::new(CompileTarget::Spirv).options(CompilerOptions::new().debug_info(level))` needs owned values, which a chain of `&mut self` setters does not give.
 
 For a small set of independent options, use a `#[non_exhaustive]` options struct with public fields and a `Default` implementation instead.
 
@@ -706,6 +715,8 @@ Offer construction without validation only when an invalid value can cause undef
 Reason: a value that is valid by construction cannot reach code that forgot to check it. [IR-82] [IR-28] [IR-10] [S-10]
 
 **TYPE-2.** Replace a `bool` parameter or field that carries meaning with a two-variant enum, even when it is the only one, and replace a string that selects among fixed options with an enum that implements `FromStr`. Reason: a call such as `compile(source, true)` hides its meaning, an enum can gain a third state, and the pedantic lints flag only functions and structs with several `bool` values. [IR-41] [IR-68] [IR-48] [IR-90]
+
+The one exception is a `with_*` setter that takes a single `bool` and whose name states what `true` turns on, such as `DeviceDesc::with_validation` and `CompileSessionDesc::with_experimental_features` of `slang-rhi`. Reason: the call `with_validation(true)` names its meaning, and a setting that is on or off has no third state.
 
 **TYPE-3.** Model fields that depend on each other as one enum, so that an invalid combination cannot be written. Use bounded types such as `NonZeroU32` for values with a restricted range, and do not store a value that can be derived from other fields.
 
@@ -941,7 +952,7 @@ Reason: a reference must be valid when it is created, not only when it is used, 
 
 ## 10. Foreign Function Interface
 
-**FFI-1.** Keep `slang-compiler-sys` to generated declarations, constants, vtable structs, UUID constants, and thunks, plus the build information that its build script records (SYS-6) and the build script that links the native library, with no higher-level abstraction. Give the safe crate its own Rust types, and do not re-export `-sys` types from it except through the raw-pointer methods of COM-11.
+**FFI-1.** Keep `slang-compiler-sys` to generated declarations, constants, vtable structs, UUID constants, and thunks, plus the build information that its build script records (SYS-6) and the build script that links the native library, with no higher-level abstraction. Give the safe crate its own Rust types. It MAY re-export the `-sys` crate as a whole under its own name, such as `pub use slang_compiler_sys;`, because the raw-pointer methods of COM-11 and `OptionName::new` name its types, and MUST NOT re-export single items of it.
 
 Reason: the `-sys` crate then changes only when Slang changes, and every decision about ownership, lifetimes, and errors lives in the one crate that users depend on. [S-3] [S-4] [S-10] [IR-7] [IR-13]
 
@@ -1370,7 +1381,7 @@ Reason: Cargo unifies the features that different dependents request, so a subtr
 
 The second exception covers a crate whose backend Cargo features select, such as `slango`, whose default feature `wgpu` and feature `rhi` each select one backend and exclude each other by the owner's decision 5 of Section 4.6 of `docs/design/slango.md` (SLO-28 and SLO-29 of that design). Such a crate MAY stop its build with exactly one `compile_error!` when no backend feature is on or when more than one is, and the message names the features and says that exactly one is needed. The exception holds only within these bounds:
 
-- One backend feature is on by default, and every build with exactly one backend feature has the same public items, apart from items that name a type of that backend, such as the module `slango::wgpu`.
+- One backend feature is on by default, and every build with exactly one backend feature has the same public items, apart from items that name a type of that backend, such as the module `slango::wgpu_30`.
 - The combinations with no backend feature and with more than one are the only combinations that stop the build, and every combination with exactly one compiles.
 - The stop is the one error of the build, so the crate gates every other item on its backend features.
 - `check-features` leaves out the combinations that stop the build, as TOOL-48 of `docs/design/tooling.md` states, and a recipe checks the build with each backend feature, as TOOL-48 and TOOL-53 of that design state.
@@ -1386,11 +1397,13 @@ The one exception is a member that needs another version requirement on a worksp
 
 A crate that depends on another crate only for its `links` metadata, which Cargo passes to the build script, uses no item of it, and Cargo's manifest lint `unused_dependencies`, which Cargo 1.100 reports, and `cargo machete` both report such a dependency as unused. The crate MUST name the dependency at its root with `use <crate> as _;`, under the same `#[cfg(feature = "...")]` as an optional dependency, and MUST NOT silence the lint or add an exception to `cargo machete`. The import keeps the dependency visible as used in the code that needs it, and a stale import fails to compile when the dependency is removed. `slang-compiler-sys` names `slang-src` this way, and so does every crate that reads the metadata of `slang-src`.
 
-**DEP-3.** Treat every dependency whose types appear in a public signature as a public dependency, whose version is part of the crate's own. The GPU stack, wgpu and the crates around it, is below version 1.0, so the requirement of the Rust API Guidelines that a stable crate expose only stable dependencies (C-STABLE) cannot be met yet. Instead, keep every crate in this repository below 1.0, keep wgpu types out of `slang-compiler` and `slang-compiler-sys`, confine them to `slango` and `slang-slint`, and release a breaking wgpu upgrade as a breaking change of those crates.
+**DEP-3.** Treat every dependency whose types appear in a public signature as a public dependency, whose version is part of the crate's own. Expose only a dependency at version 1.0 or later, as the Rust API Guidelines require of a stable crate (C-STABLE), and release a move to an incompatible version of it as a major release (TOOL-37 of `docs/design/tooling.md`). wgpu is the one exception.
+
+Keep the types of wgpu out of every crate except `slango` and `slang-slint`. In `slango`, confine them to the module `slango::wgpu_30` behind the opt-in feature `unstable-wgpu-30`, and in `slang-slint`, to `wgpu_configuration`. The promise of ARCH-41 of `docs/design/architecture.md` excludes both, so an incompatible move of wgpu is a minor release. The other items of `slang-slint` name stable types of Slint, so an incompatible move of Slint is a major release.
 
 Reason: a breaking change of a public dependency is a breaking change of the crate, whether or not the crate's own code changed. [IR-8] [S-10] [IR-86]
 
-**DEP-4.** Declare the MSRV as `rust-version` in the workspace manifest, and do not use language or library features newer than it. Develop on the latest stable toolchain, and use the nightly toolchain only for checkers such as Miri, never to build the crates.
+**DEP-4.** Declare the MSRV as `rust-version` in the workspace manifest, and do not use language or library features newer than it. Raise it only for a minor or major release, never for a patch release (TOOL-5 of `docs/design/tooling.md`). Develop on the latest stable toolchain, and use the nightly toolchain only for checkers such as Miri, never to build the crates.
 
 Reason: the declared version is a promise to users, and Clippy reads it to hold back suggestions that need a newer compiler. [S-10] [IR-4]
 
@@ -1403,8 +1416,8 @@ Reason: predictions of future needs rarely hold, and an abstraction built on a p
 **SIMP-2.** Keep the code of each backend of `slango` in one private backend module that only the `cfg` of its Cargo feature compiles, and keep every other module of the crate free of backend code and of a backend `cfg`, except these:
 
 - The crate root, which holds the `cfg` of each backend feature and declares the backend module of the build under one name.
-- The public module `slango::wgpu`, which takes and returns wgpu objects.
-- Tests, which may call the public functions of `slango::wgpu`.
+- The public module `slango::wgpu_30`, which takes and returns wgpu objects.
+- Tests, which may call the public functions of `slango::wgpu_30`.
 
 Give each public type that holds an object of the backend a crate-private type of that module with the same name, and add no public trait and no private enumeration over the backends.
 
@@ -1429,7 +1442,7 @@ This table records each disagreement between sources, or between a source and a 
 | Blanket `From` conversions into the error, or context at each call site | `From` for `?`: [IR-56], [IR-86], [S-10]. Context per call site and no blanket `From`: [IR-34], [IR-2] | Context at each call site, and `From` only when it loses nothing (ERR-3) | One Slang result code comes from many calls, so a blanket `From` loses which call failed. |
 | Error enum, or opaque struct with a kind | Enum: [IR-32], [IR-34], [IR-63]. Struct with kind: [IR-86], [S-10] | Opaque struct with a `#[non_exhaustive]` kind (ERR-1) | A result code with diagnostic text fits a struct, and the struct can grow without a breaking change. |
 | Design traits for object safety, or only when `dyn` is needed | Object-safe if `dyn` is possible: [IR-8]. Only when needed: [IR-81] | Decide per trait and record it, with a compile test for `dyn` traits (API-11) | The tier 1 source asks for an early decision, and the tier 3 source shows the cost of designing every trait for `dyn`. |
-| Consuming or non-consuming builders, or an options struct | Non-consuming: [IR-8], [IR-5], [IR-73]. Consuming: [IR-68], [IR-2]. Options struct: [IR-63] | Non-consuming by default, consuming when `build` takes ownership, and an options struct for a few independent options (API-6) | This follows [IR-8], whose exception for ownership covers builders that hold owning interface pointers. |
+| Consuming or non-consuming builders, or an options struct | Non-consuming: [IR-8], [IR-5], [IR-73]. Consuming: [IR-68], [IR-2]. Options struct: [IR-63] | Non-consuming by default, consuming when `build` takes ownership or for a value of settings that a caller builds in one expression, and an options struct for a few independent options (API-6) | This follows [IR-8], whose exception for ownership covers builders that hold owning interface pointers. |
 | Builder errors at each step, at the end, or in `build` | Deferred to execution: [IR-44]. Validating `build`: [IR-8], [IR-63] | A validating `build` that returns `Result` (API-6) | Tier 1 wins, and one fallible step is easy to call and to document. |
 | Shared ownership to avoid lifetimes, arenas, or lifetimes on children | `Rc` and `Arc`: [IR-80]. Arena: [IR-54]. Lifetime on child: [IR-46] | A lifetime for short-lived children, a counted parent reference for stored children, and an arena for graphs (OWN-4, OWN-5) | Each tool fits one shape, and all three sources agree on avoiding lifetimes in stored public types. |
 | Generic `AsRef` parameters everywhere, or only at the edge | Everywhere: [IR-63]. At the edge with a concrete inner function: [IR-69], [IR-40], [IR-48] | At the public edge only (API-13) | It keeps the convenience for callers without compiling the body once for each argument type. |
@@ -1551,7 +1564,7 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | API-3 | One name per concept, one word order, and Slang's names for Slang concepts. |
 | API-4 | `From` only for lossless, infallible, non-panicking conversions, and `TryFrom` otherwise. |
 | API-5 | Constructors follow the standard names, and `Default` exists only when the default is valid. |
-| API-6 | A builder for four or more options, with infallible setters and a validating `build`. |
+| API-6 | A builder for four or more options, with infallible setters and a validating `build`. Setters by value only where `build` takes ownership or for a value of settings that is passed on by value. |
 | API-7 | Public types implement the common traits that apply, `Copy` never on resource owners. |
 | API-8 | Traits that users must not implement are sealed and documented as sealed. |
 | API-9 | `#[non_exhaustive]` on types that mirror Slang, describe errors, or hold options, and a lint exception on closed types, on structs that other crates construct with a literal, and on types of a hidden module that a sibling crate at an exact version builds or matches. |
@@ -1563,7 +1576,7 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | API-15 | `Deref` only on smart pointers. |
 | API-16 | `Drop` never fails or blocks, with explicit `close` and wait methods. |
 | TYPE-1 | Validation happens once, in the constructor of a newtype with a private field. |
-| TYPE-2 | Enums replace meaningful `bool` values and option strings. |
+| TYPE-2 | Enums replace meaningful `bool` values and option strings, except in a `with_*` setter whose name states what `true` turns on. |
 | TYPE-3 | Interdependent fields are one enum, bounded values use bounded types, derived data is not stored. |
 | TYPE-4 | Typestate for lifecycles where misuse is likely and the states are few, or two distinct types when the transition does not consume its input and may return it. |
 | TYPE-5 | `From` and `TryFrom` for integers, `as` only with a lint exception, `try_from` between `usize` and fixed-width integers, checked arithmetic on outside sizes. |
@@ -1592,7 +1605,7 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | UNS-5 | Soundness never depends on generic trait implementations or callbacks behaving well. |
 | UNS-6 | `# Safety` sections and safety comments follow the writing guide, generated bindings rely on one shared contract in the crate documentation instead, and `Send` or `Sync` impls and unsafe traits state their promises. |
 | UNS-7 | Raw pointers become references only when non-null, aligned, valid, and unaliased. |
-| FFI-1 | The `-sys` crate holds generated declarations and the build information only, and the safe crate re-exports none of them except through the raw-pointer methods of COM-11. |
+| FFI-1 | The `-sys` crate holds generated declarations and the build information only, and the safe crate re-exports the `-sys` crate as a whole or not at all. |
 | FFI-2 | A `links` key in each `-sys` crate, link directives from the build script, no `#[link]`. |
 | FFI-3 | `unsafe extern "C"` declarations, `#[repr(C)]` types, C types, `Option` for nullable function pointers, and `Option<NonNull<T>>` for nullable pointers in hand-written signatures, while generated bindings keep raw pointers. |
 | FFI-4 | `&CStr` tied to its owner or copied, `CString` bound to a variable, NUL bytes as errors. |
@@ -1649,10 +1662,10 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | TEST-12 | Miri runs the members with unsafe code that it can execute and no other. A member that opts out of `unsafe_code` for code its tests reach joins a Miri recipe in the same change, and a member with only foreign declarations or generated bindings is exempted by name in the checker. |
 | DEP-1 | Cargo features are additive and named after what they enable, except `vendored`, which SYS-7 governs, and backend features that exclude each other, one of them on by default, with which a build without exactly one backend stops with one `compile_error!` that names them. |
 | DEP-2 | Dependencies are few, preferably standard, and declared once in the workspace, except another version requirement on a member, and a dependency used only for its `links` metadata is named with `use <crate> as _;`. |
-| DEP-3 | wgpu types stay out of the compiler crates, and wgpu upgrades are breaking releases of the crates that expose them. |
-| DEP-4 | The MSRV is declared and respected, and nightly serves checkers only. |
+| DEP-3 | An incompatible move of an exposed dependency is a major release, except one of wgpu, whose types appear only in `slango::wgpu_30` and `slang_slint::wgpu_configuration`, outside the promise. |
+| DEP-4 | The MSRV is declared and respected, no patch release raises it, and nightly serves checkers only. |
 | SIMP-1 | Concrete types first, and abstractions only for two implementations that exist now. |
-| SIMP-2 | Each backend of `slango` sits in one private module under the `cfg` of its feature, with no trait or enumeration over the backends, and only the crate root, `slango::wgpu`, and tests hold backend code or a backend `cfg` besides it. A backend without the operations of a type gives it an uninhabited crate-private type, a struct with a field of type `Infallible` or an enumeration without variants, whose constructors return `Unsupported`. |
+| SIMP-2 | Each backend of `slango` sits in one private module under the `cfg` of its feature, with no trait or enumeration over the backends, and only the crate root, `slango::wgpu_30`, and tests hold backend code or a backend `cfg` besides it. A backend without the operations of a type gives it an uninhabited crate-private type, a struct with a field of type `Infallible` or an enumeration without variants, whose constructors return `Unsupported`. |
 | SIMP-3 | Examples of a new API are written first and the API is reworked until they are clean. |
 | SIMP-4 | Plain code over macros, and optimization only after measurement. |
 | SIMP-5 | Generated code keeps each item of one backend of `slango` inside the hidden `wgpu_only!` or `rhi_only!`, which `slango` defines twice at its crate root under opposite backend `cfg`s with `#[macro_export]`, re-exports from `__private`, and which take items only. |

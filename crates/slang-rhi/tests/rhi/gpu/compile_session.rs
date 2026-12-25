@@ -4,11 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use slang_compiler::{Component, LinkedProgram, Session, Target, Toggle};
+use slang_compiler::{Component, LinkedProgram, Session, Target};
 use slang_rhi::{CompileSession, CompileSessionDesc, Device, ErrorKind, Operation};
 
 use crate::common::{
-    DOUBLE, TARGET_FORMAT, float_buffer, link, link_entry, open, options, read, run, set_buffer,
+    COMPILE_TARGET, DOUBLE, float_buffer, link, link_entry, open, options, read, run, set_buffer,
 };
 
 /// The directory of the test shaders of `slango`.
@@ -115,10 +115,10 @@ fn compile(session: &Session, modules: &[Source]) -> slang_compiler::Result<Comp
 
 #[test]
 fn a_compile_session_gives_the_layouts_and_code_of_the_session_of_the_device() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let compile_session = device
-        .create_slang_session(std::iter::empty::<&Path>())
+        .create_slang_session(&CompileSessionDesc::new())
         .expect("the crate creates a compile session");
     for modules in shaders() {
         let name = modules.last().map(|(name, _, _)| *name);
@@ -143,10 +143,10 @@ fn a_compile_session_gives_the_layouts_and_code_of_the_session_of_the_device() {
 
 #[test]
 fn the_comparison_sees_a_session_without_the_settings_of_the_device() {
-    let (options, _) = options(Toggle::Off);
+    let (options, _) = options(false);
     let device = open(&options);
     let plain = Session::builder(device.slang_session().global_session())
-        .target(Target::new(TARGET_FORMAT))
+        .target(Target::new(COMPILE_TARGET))
         .build()
         .expect("Slang creates a session");
     let modules = shaders().pop().expect("the kernel SETTINGS");
@@ -177,11 +177,11 @@ fn link_from_search_path(session: &Session, name: &str, entry: &str) -> LinkedPr
 
 #[test]
 fn a_shader_program_of_a_compile_session_runs_after_the_compile_session_is_dropped() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let shaders = slango_shaders();
     let compile_session: CompileSession = device
-        .create_slang_session([shaders.as_path()])
+        .create_slang_session(&CompileSessionDesc::new().with_search_paths([shaders.as_path()]))
         .expect("the crate creates a compile session");
     let linked = link_from_search_path(compile_session.session(), "two_kernels", "double_each");
     let program = compile_session
@@ -195,15 +195,17 @@ fn a_shader_program_of_a_compile_session_runs_after_the_compile_session_is_dropp
     drop(program);
     let data = float_buffer(&device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let target = root.offset_of("data")?.expect("data");
-            root.set_buffer(target, &data)?;
-            let count = root.offset_of("count")?.expect("count");
-            root.set_data(count, &3_u32.to_le_bytes())?;
-            drop(root);
+            pass.bind_pipeline(&pipeline, |root| {
+                let target = root.offset_of("data")?;
+                root.set_buffer(target, &data)?;
+                let count = root.offset_of("count")?;
+                root.set_data(count, &3_u32.to_le_bytes())
+            })?;
             pass.dispatch([1, 1, 1])
         })
         .expect("the pass records");
@@ -217,10 +219,10 @@ fn a_shader_program_of_a_compile_session_runs_after_the_compile_session_is_dropp
 
 #[test]
 fn a_program_of_a_compile_session_sees_the_macro_of_the_backend_when_it_runs() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let compile_session = device
-        .create_slang_session(std::iter::empty::<&Path>())
+        .create_slang_session(&CompileSessionDesc::new())
         .expect("the crate creates a compile session");
     let linked = link(compile_session.session(), "settings", SETTINGS);
     let program = compile_session
@@ -231,13 +233,15 @@ fn a_program_of_a_compile_session_sees_the_macro_of_the_backend_when_it_runs() {
         .expect("slang-rhi creates the compute pipeline");
     let values = float_buffer(&device, &[0.0, 0.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let target = root.offset_of("values")?.expect("values");
-            root.set_buffer(target, &values)?;
-            drop(root);
+            pass.bind_pipeline(&pipeline, |root| {
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values)
+            })?;
             pass.dispatch([1, 1, 1])
         })
         .expect("the pass records");
@@ -251,13 +255,13 @@ fn a_program_of_a_compile_session_sees_the_macro_of_the_backend_when_it_runs() {
 
 #[test]
 fn each_create_shader_program_refuses_a_program_of_another_session() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let first = device
-        .create_slang_session(std::iter::empty::<&Path>())
+        .create_slang_session(&CompileSessionDesc::new())
         .expect("the crate creates a compile session");
     let second = device
-        .create_slang_session(std::iter::empty::<&Path>())
+        .create_slang_session(&CompileSessionDesc::new())
         .expect("the crate creates a compile session");
     let of_device = link(device.slang_session(), "double", DOUBLE);
     let of_first = link(first.session(), "double", DOUBLE);
@@ -296,7 +300,7 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
 "#;
     let open_session = |desc: &CompileSessionDesc| {
         let compile_session = device
-            .create_slang_session_with(desc)
+            .create_slang_session(desc)
             .expect("the crate creates a compile session");
         let _module = compile_session
             .session()
@@ -328,17 +332,19 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
 
 #[test]
 fn a_module_that_imports_an_experimental_one_loads_only_with_the_experimental_features() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     check_experimental_features(&open(&options));
     assert_eq!(messages.errors(), []);
 }
 
 #[test]
 fn a_search_path_with_a_nul_byte_fails_with_the_error_of_slang_compiler() {
-    let (options, _) = options(Toggle::Off);
+    let (options, _) = options(false);
     let device: Device = open(&options);
     let error = device
-        .create_slang_session([Path::new("bad\0path")])
+        .create_slang_session(
+            &CompileSessionDesc::new().with_search_paths([Path::new("bad\0path")]),
+        )
         .expect_err("a NUL byte is refused");
     assert_eq!(error.kind(), ErrorKind::Slang);
     assert_eq!(error.operation(), Operation::CreateSlangSession);

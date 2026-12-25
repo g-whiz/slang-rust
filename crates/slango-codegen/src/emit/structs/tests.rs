@@ -442,7 +442,7 @@ fn a_uniform_structure_is_a_plain_struct_whose_leaves_are_set_by_their_paths() {
     assert_contains(
         &text,
         &[
-            "/// A dispatch sets each field of the value by its path, so the\n/// struct has no padding.\n#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Params {\n    /// The field `scale` of the Slang structure.\n    pub scale: f32,\n    /// The field `light` of the Slang structure.\n    pub light: Light,\n    /// The field `enabled` of the Slang structure.\n    pub enabled: bool,\n    /// The field `rotation` of the Slang structure.\n    pub rotation: [[f32; 2]; 2],\n}",
+            "/// A dispatch sets each field of the value by its path, so the\n/// struct has no padding.\n///\n/// Create a value with [`Self::new`], or change the fields of the\n/// value of [`Default`](::core::default::Default). A struct\n/// expression stops compiling when a structured buffer of the\n/// shader takes the structure as its element, because the struct\n/// then has private fields.\n#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Params {\n    /// The field `scale` of the Slang structure.\n    pub scale: f32,\n    /// The field `light` of the Slang structure.\n    pub light: Light,\n    /// The field `enabled` of the Slang structure.\n    pub enabled: bool,\n    /// The field `rotation` of the Slang structure.\n    pub rotation: [[f32; 2]; 2],\n}",
             "pub const fn new(\n        scale: f32,\n        light: Light,\n        enabled: bool,\n        rotation: [[f32; 2]; 2],\n    ) -> Self {",
             "pub struct Light {\n    /// The field `colour` of the Slang structure.\n    pub colour: [f32; 3],\n    /// The field `intensity` of the Slang structure.\n    pub intensity: f32,\n}",
             "pub struct ShadeArgs {\n    /// The value of the parameter `params`, whose fields the call sets one by one.\n    pub params: Params,\n    /// The value of the parameter `count`.\n    pub count: u32,\n}",
@@ -454,7 +454,119 @@ fn a_uniform_structure_is_a_plain_struct_whose_leaves_are_set_by_their_paths() {
 }
 
 #[test]
-fn a_uniform_structure_inside_a_constant_buffer_is_named_by_its_whole_path() {
+fn every_struct_has_a_default_with_zero_in_every_scalar() {
+    let table = Shape::Array {
+        length: 40,
+        stride: 8,
+        element: Box::new(Shape::Vector { length: 2 }),
+    };
+    let table = structure(
+        "Table",
+        320,
+        vec![plain("cells", 0, value(Scalar::Uint32, table))],
+    );
+    let text = format(vec![
+        shade(),
+        kernel(
+            "settle",
+            vec![buffer("bodies", body()), buffer("tables", table)],
+        ),
+    ]);
+    let outside = outside_helpers(&text);
+    for (name, arguments) in [
+        (
+            "Params",
+            "0.0, ::core::default::Default::default(), false, [[0.0; 2]; 2]",
+        ),
+        ("Light", "[0.0; 3], 0.0"),
+        ("Body", "[0.0; 3], ::core::default::Default::default(), 0"),
+        ("Motion", "[0.0; 2], 0.0"),
+        ("Table", "[[0; 2]; 40]"),
+    ] {
+        let start = format!("impl ::core::default::Default for {name} {{\n");
+        let (_, rest) = outside.split_once(&start).expect("the default");
+        let (block, _) = rest.split_once("\n}\n").expect("the end of the default");
+        let compact = |text: &str| text.split_whitespace().collect::<String>();
+        assert!(
+            compact(block).contains(&compact(&format!("Self::new({arguments})"))),
+            "{block}"
+        );
+    }
+}
+
+#[test]
+fn a_struct_without_a_float_in_it_or_in_a_nested_struct_has_total_equality_and_a_hash() {
+    let count = || plain("count", 0, value(Scalar::Uint32, Shape::Scalar));
+    let holder = |name: &str, inner: Structure| {
+        structure(
+            name,
+            4,
+            vec![field("inner", 0, FieldType::Structure(inner))],
+        )
+    };
+    let whole = structure("Whole", 4, vec![count()]);
+    let real = structure("Real", 4, vec![plain("mass", 0, float(1))]);
+    let text = format(vec![
+        kernel(
+            "main",
+            vec![
+                buffer("wholes", holder("WholeHolder", whole)),
+                buffer("reals", holder("RealHolder", real)),
+            ],
+        ),
+        with_structures(
+            kernel(
+                "other",
+                vec![
+                    leaf("flags.enabled", value(Scalar::Bool, Shape::Scalar)),
+                    leaf("flags.id", value(Scalar::Int32, Shape::Scalar)),
+                    leaf("tint.colour", float(3)),
+                ],
+            ),
+            vec![uniform("flags", "Flags"), uniform("tint", "Tint")],
+        ),
+    ]);
+    for (name, total, count) in [
+        ("Whole", true, 2),
+        ("WholeHolder", true, 2),
+        ("Real", false, 2),
+        ("RealHolder", false, 2),
+        ("Flags", true, 1),
+        ("Tint", false, 1),
+    ] {
+        let traits = if total { ", Eq, Hash" } else { "" };
+        let forms = [wgpu_form(&text), rhi_form(&text), outside_helpers(&text)].concat();
+        let line =
+            format!("#[derive(Clone, Copy, Debug, PartialEq{traits})]\npub struct {name} {{");
+        assert_eq!(forms.matches(&line).count(), count, "{line}\n{text}");
+    }
+}
+
+#[test]
+fn the_structure_of_a_constant_buffer_is_one_argument_set_by_the_paths_of_its_fields() {
+    let mut parameters = vec![leaf("block.scale", float(1))];
+    parameters.extend(light_leaves("block.light"));
+    let text = format(vec![with_structures(
+        kernel("tint", parameters),
+        vec![
+            uniform("block", "Settings"),
+            uniform("block.light", "Light"),
+        ],
+    )]);
+    assert_contains(
+        &text,
+        &[
+            "pub scale: f32,\n    /// The field `light` of the Slang structure.\n    pub light: Light,\n}",
+            "pub block: Settings,\n}",
+            ".set(\"block.scale\", args.block.scale)",
+            ".set(\"block.light.colour\", args.block.light.colour)",
+        ],
+    );
+    assert!(!text.contains("block_"), "{text}");
+}
+
+#[test]
+fn a_uniform_structure_inside_a_constant_buffer_without_a_struct_is_named_by_its_whole_path() {
     let mut parameters = vec![leaf("settings.tint", float(4))];
     parameters.extend(light_leaves("settings.light"));
     let text = format(vec![with_structures(
@@ -844,6 +956,10 @@ fn a_structure_named_like_a_kernel_or_shader_conflicts() {
             "Shader",
             "the struct `Shader` and the structure `Shader` both become the Rust name `Shader`",
         ),
+        (
+            "SHADER",
+            "the struct `Shader` and the structure `SHADER` both become the Rust name `Shader`",
+        ),
     ];
     for (name, detail) in cases {
         let element = structure(name, 4, vec![plain("mass", 0, float(1))]);
@@ -865,6 +981,58 @@ fn a_structure_name_that_is_no_rust_identifier_conflicts() {
         (
             ErrorKind::NameConflict,
             "cannot name an item of the bindings: the structure `Pair<float>` becomes the Rust name `Pair<float>`, which is not a Rust identifier".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_structure_gets_a_type_in_upper_camel_case_and_keeps_its_slang_name() {
+    let element = structure(
+        "CELL_State",
+        8,
+        vec![
+            field(
+                "inner",
+                0,
+                FieldType::Structure(structure("gpuHDRInner", 4, vec![plain("a", 0, float(1))])),
+            ),
+            plain("b", 4, float(1)),
+        ],
+    );
+    let step = with_structures(
+        kernel(
+            "step",
+            vec![buffer("cells", element), leaf("params.scale", float(1))],
+        ),
+        vec![uniform("params", "step_params")],
+    );
+    assert_contains(
+        &format(vec![step]),
+        &[
+            "pub struct CellState {",
+            "const SLANG_NAME: &'static str = \"CELL_State\";",
+            "pub struct GpuHdrInner {",
+            "const SLANG_NAME: &'static str = \"gpuHDRInner\";",
+            "pub inner: GpuHdrInner,",
+            "pub cells: &'a ::slango::Buffer<CellState>,",
+            "pub struct StepParams {",
+            "pub params: StepParams,",
+        ],
+    );
+}
+
+#[test]
+fn two_structures_whose_names_give_one_type_name_conflict() {
+    let first = structure("GridCell", 4, vec![plain("a", 0, float(1))]);
+    let second = structure("GRID_CELL", 4, vec![plain("a", 0, float(1))]);
+    assert_eq!(
+        error(vec![kernel(
+            "main",
+            vec![buffer("first", first), buffer("second", second)]
+        )]),
+        (
+            ErrorKind::NameConflict,
+            "cannot name an item of the bindings: the structure `GridCell` and the structure `GRID_CELL` both become the Rust name `GridCell`".to_owned()
         )
     );
 }

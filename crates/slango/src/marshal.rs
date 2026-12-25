@@ -8,22 +8,33 @@ mod sealed {
     use crate::__private::StructField;
     use crate::layout::Scalar;
 
-    /// The Slang type of a Rust value.
+    /// The Slang type of a plain value in Rust: the scalar type and the
+    /// lengths of its nested arrays, from the outermost to the innermost,
+    /// which are none for a scalar.
     #[expect(
         unnameable_types,
         reason = "it appears only in the methods of the supertrait that seals `Value`"
     )]
     #[expect(
         private_interfaces,
-        reason = "no other crate can name the enum, so the crate-private scalar type of its variant reaches none"
+        reason = "no other crate can name the struct, so the crate-private scalar type of its field reaches none"
     )]
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub enum ValueType {
-        /// A scalar or an array of fixed length, with its scalar type and the
-        /// lengths of its nested arrays, from the outermost to the innermost.
-        Plain { scalar: Scalar, dims: Vec<usize> },
+    pub struct PlainType {
+        pub scalar: Scalar,
+        pub dims: Vec<usize>,
+    }
+
+    /// The Slang type of an element of a buffer.
+    #[expect(
+        unnameable_types,
+        reason = "it appears only in the methods of the supertrait that seals `BufferElement`"
+    )]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum BufferElementType {
+        Plain(PlainType),
         /// A generated struct, with the Slang name of its structure and the
-        /// offset of each of its fields, which only a buffer can hold.
+        /// offset of each of its fields.
         Structure {
             name: &'static str,
             fields: &'static [StructField],
@@ -35,22 +46,30 @@ mod sealed {
         reason = "the supertrait that seals `Value` is private so that no other crate implements it"
     )]
     pub trait SealedValue {
-        fn value_type() -> ValueType;
+        fn value_type() -> PlainType;
 
         fn write_scalars(&self, out: &mut Vec<[u8; 4]>);
     }
 
     #[expect(
         unnameable_types,
-        reason = "the supertrait that seals `VertexElement` is private so that no other crate implements it"
+        reason = "the supertrait that seals `BufferElement` is private so that no other crate implements it"
     )]
-    pub trait SealedVertexElement: SealedValue + Sized {
+    pub trait SealedBufferElement: Sized {
         const STRIDE: usize;
+
+        fn element_type() -> BufferElementType;
 
         fn write_bytes(&self, out: &mut Vec<u8>);
 
         fn read_bytes(bytes: &[u8]) -> Option<Self>;
     }
+
+    #[expect(
+        unnameable_types,
+        reason = "the supertrait that seals `VertexElement` is private so that no other crate implements it"
+    )]
+    pub trait SealedVertexElement: SealedValue {}
 
     #[expect(
         unnameable_types,
@@ -65,7 +84,7 @@ mod sealed {
     pub trait SealedTensorElement {}
 }
 
-pub(crate) use sealed::ValueType;
+pub(crate) use sealed::{BufferElementType, PlainType, SealedBufferElement};
 
 /// A Rust value that a kernel or a draw can receive as a plain value of
 /// Slang: a scalar, a vector, a matrix, or an array of fixed length.
@@ -85,10 +104,11 @@ pub(crate) use sealed::ValueType;
 /// Slang's layout gives them, so the layout of the Rust type does not
 /// matter.
 ///
-/// This trait is sealed, so code outside this crate cannot implement it. The
-/// code that `slango-macros` generates implements it for its structs through
-/// a hidden trait that is not part of the API. It is used only as a generic
-/// bound, not as a trait object.
+/// A structure is no plain value. Set each of its fields by its path, such as
+/// `params.scale` for the field `scale` of the parameter `params`.
+///
+/// This trait is sealed, so code outside this crate cannot implement it. It is
+/// used only as a generic bound, not as a trait object.
 ///
 /// # Examples
 ///
@@ -109,17 +129,30 @@ pub(crate) use sealed::ValueType;
 /// }
 /// # let _ = rotate;
 /// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a plain value of Slang",
+    label = "not a plain value",
+    note = "the plain values are `bool`, `i32`, `u32`, `f32`, and nested arrays of them, such as `[f32; 3]` for a `float3`",
+    note = "set a structure field by field, such as `params.scale`"
+)]
 pub trait Value: sealed::SealedValue + Copy {}
 
 /// A Rust type that a [`Buffer`](crate::Buffer) holds as its element, whose
-/// bytes are the packed little-endian scalars of the matching Slang type.
+/// bytes are those of the matching Slang type.
 ///
-/// The elements are [`f32`], [`i32`], and [`u32`], which stand for `float`,
-/// `int`, and `uint`, and arrays of 2, 3, or 4 of them, such as `[f32; 3]`,
-/// which stand for vectors such as `float3`. Every [`Element`] is a vertex
-/// element. The arrays of 2 and 3 scalars are not, so a buffer of them, whose
-/// elements lie packed 8 or 12 bytes apart as a vertex attribute reads them,
-/// cannot be bound to a structured buffer.
+/// These are the buffer elements, and what a buffer of each can do:
+///
+/// | Element | Structured buffer | Vertex attribute |
+/// | --- | --- | --- |
+/// | [`f32`], [`i32`], [`u32`] | yes | yes |
+/// | `[f32; 4]`, `[i32; 4]`, `[u32; 4]` | yes | yes |
+/// | Arrays of 2 or 3 of these scalars | no | yes |
+/// | A struct that `slango-macros` generates | yes | no |
+///
+/// [`Element`] marks the elements of a structured buffer, and
+/// [`VertexElement`] those of a vertex attribute. The arrays of 2 and 3
+/// scalars lie packed 8 or 12 bytes apart, as a vertex attribute reads them,
+/// and a structured buffer of `float3` can lay its elements out further apart.
 ///
 /// This trait is sealed, so code outside this crate cannot implement it. The
 /// code that `slango-macros` generates implements it for its structs through
@@ -128,18 +161,53 @@ pub trait Value: sealed::SealedValue + Copy {}
 ///
 /// # Examples
 ///
+/// This example writes a function that is generic over the element of a
+/// buffer. It is compiled but not run:
+///
+/// ```no_run
+/// use slango::{Buffer, BufferElement};
+///
+/// fn last<T: BufferElement>(buffer: &Buffer<T>) -> slango::Result<Option<T>> {
+///     Ok(buffer.read()?.last().copied())
+/// }
+/// # let _ = last::<[f32; 3]>;
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an element of a buffer",
+    label = "not an element of a `Buffer`",
+    note = "the elements are `f32`, `i32`, `u32`, arrays of 2, 3, or 4 of them, and the structs that `slango-macros` generates"
+)]
+pub trait BufferElement: SealedBufferElement + Copy + Send + Sync + 'static {}
+
+/// A [`BufferElement`] that a vertex attribute reads: [`f32`], [`i32`],
+/// [`u32`], and arrays of 2, 3, or 4 of them, such as `[f32; 3]`, which stand
+/// for `float`, `int`, and `uint`, and for vectors such as `float3`.
+///
+/// A generated struct is no vertex element, because no vertex attribute holds
+/// a structure. Give each attribute a buffer of its own.
+///
+/// This trait is sealed, so code outside this crate cannot implement it. It is
+/// used only as a generic bound, not as a trait object.
+///
+/// # Examples
+///
 /// See the example of [`RenderPipeline::draw`](crate::RenderPipeline::draw),
 /// which binds buffers of `[f32; 2]` to vertex attributes of type `float2`.
-pub trait VertexElement: sealed::SealedVertexElement + Copy + Send + Sync + 'static {}
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not the value of a vertex attribute",
+    label = "not a vertex element",
+    note = "the vertex elements are `f32`, `i32`, `u32`, and arrays of 2, 3, or 4 of them, such as `[f32; 3]` for a `float3`",
+    note = "give each attribute of a vertex structure a buffer of its own"
+)]
+pub trait VertexElement: BufferElement + sealed::SealedVertexElement {}
 
-/// A Rust type that a [`Buffer`](crate::Buffer) bound to a structured buffer
-/// holds as its element, whose bytes equal the layout of the matching Slang
-/// element type.
+/// A [`BufferElement`] that a structured buffer holds, whose bytes equal the
+/// layout of the matching Slang element type.
 ///
 /// The elements are [`f32`], [`i32`], and [`u32`], which stand for `float`,
-/// `int`, and `uint`, and `[f32; 4]`, `[i32; 4]`, and `[u32; 4]`, which
-/// stand for `float4`, `int4`, and `uint4`. Each is also a
-/// [`VertexElement`].
+/// `int`, and `uint`, `[f32; 4]`, `[i32; 4]`, and `[u32; 4]`, which stand for
+/// `float4`, `int4`, and `uint4`, and the structs that `slango-macros`
+/// generates.
 ///
 /// This trait is sealed, so code outside this crate cannot implement it. The
 /// code that `slango-macros` generates implements it for its structs through
@@ -149,7 +217,13 @@ pub trait VertexElement: sealed::SealedVertexElement + Copy + Send + Sync + 'sta
 /// # Examples
 ///
 /// See the example of [`Buffer::from_slice`](crate::Buffer::from_slice).
-pub trait Element: VertexElement + sealed::SealedElement {}
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an element of a structured buffer",
+    label = "not an element of a structured buffer",
+    note = "the elements are `f32`, `i32`, `u32`, arrays of 4 of them, and the structs that `slango-macros` generates",
+    note = "a buffer of arrays of 2 or 3 numbers only serves as a vertex buffer, so use `[f32; 4]` with a `float4` in Slang, or a generated struct"
+)]
+pub trait Element: BufferElement + sealed::SealedElement {}
 
 /// A Rust type that a [`Tensor`](crate::Tensor) holds as its element: `f32`,
 /// `i32`, or `u32`, which stand for the Slang types `float`, `int`, and
@@ -171,10 +245,15 @@ pub trait Element: VertexElement + sealed::SealedElement {}
 /// }
 /// # let _ = first::<f32>;
 /// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not an element of a tensor",
+    label = "not an element of a `Tensor`",
+    note = "the elements are `f32`, `i32`, and `u32`, and a vector is one more dimension of the tensor, such as `[n, 3]` for `n` values of `float3`"
+)]
 pub trait TensorElement: Element + sealed::SealedTensorElement {}
 
 impl sealed::SealedValue for bool {
-    fn value_type() -> ValueType {
+    fn value_type() -> PlainType {
         scalar_type(Scalar::Bool)
     }
 
@@ -186,7 +265,7 @@ impl sealed::SealedValue for bool {
 impl Value for bool {}
 
 impl sealed::SealedValue for i32 {
-    fn value_type() -> ValueType {
+    fn value_type() -> PlainType {
         scalar_type(Scalar::Int32)
     }
 
@@ -198,7 +277,7 @@ impl sealed::SealedValue for i32 {
 impl Value for i32 {}
 
 impl sealed::SealedValue for u32 {
-    fn value_type() -> ValueType {
+    fn value_type() -> PlainType {
         scalar_type(Scalar::Uint32)
     }
 
@@ -210,7 +289,7 @@ impl sealed::SealedValue for u32 {
 impl Value for u32 {}
 
 impl sealed::SealedValue for f32 {
-    fn value_type() -> ValueType {
+    fn value_type() -> PlainType {
         scalar_type(Scalar::Float32)
     }
 
@@ -222,19 +301,15 @@ impl sealed::SealedValue for f32 {
 impl Value for f32 {}
 
 impl<T: Value, const N: usize> sealed::SealedValue for [T; N] {
-    fn value_type() -> ValueType {
-        match T::value_type() {
-            ValueType::Plain {
-                scalar,
-                dims: element,
-            } => {
-                let mut dims = Vec::with_capacity(element.len().saturating_add(1));
-                dims.push(N);
-                dims.extend(element);
-                ValueType::Plain { scalar, dims }
-            }
-            structure @ ValueType::Structure { .. } => structure,
-        }
+    fn value_type() -> PlainType {
+        let PlainType {
+            scalar,
+            dims: element,
+        } = T::value_type();
+        let mut dims = Vec::with_capacity(element.len().saturating_add(1));
+        dims.push(N);
+        dims.extend(element);
+        PlainType { scalar, dims }
     }
 
     fn write_scalars(&self, out: &mut Vec<[u8; 4]>) {
@@ -246,8 +321,12 @@ impl<T: Value, const N: usize> sealed::SealedValue for [T; N] {
 
 impl<T: Value, const N: usize> Value for [T; N] {}
 
-impl sealed::SealedVertexElement for i32 {
+impl SealedBufferElement for i32 {
     const STRIDE: usize = 4;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.to_le_bytes());
@@ -257,6 +336,10 @@ impl sealed::SealedVertexElement for i32 {
         Some(Self::from_le_bytes(bytes.try_into().ok()?))
     }
 }
+
+impl BufferElement for i32 {}
+
+impl sealed::SealedVertexElement for i32 {}
 
 impl VertexElement for i32 {}
 
@@ -268,8 +351,12 @@ impl sealed::SealedTensorElement for i32 {}
 
 impl TensorElement for i32 {}
 
-impl sealed::SealedVertexElement for u32 {
+impl SealedBufferElement for u32 {
     const STRIDE: usize = 4;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.to_le_bytes());
@@ -279,6 +366,10 @@ impl sealed::SealedVertexElement for u32 {
         Some(Self::from_le_bytes(bytes.try_into().ok()?))
     }
 }
+
+impl BufferElement for u32 {}
+
+impl sealed::SealedVertexElement for u32 {}
 
 impl VertexElement for u32 {}
 
@@ -290,8 +381,12 @@ impl sealed::SealedTensorElement for u32 {}
 
 impl TensorElement for u32 {}
 
-impl sealed::SealedVertexElement for f32 {
+impl SealedBufferElement for f32 {
     const STRIDE: usize = 4;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.to_le_bytes());
@@ -301,6 +396,10 @@ impl sealed::SealedVertexElement for f32 {
         Some(Self::from_le_bytes(bytes.try_into().ok()?))
     }
 }
+
+impl BufferElement for f32 {}
+
+impl sealed::SealedVertexElement for f32 {}
 
 impl VertexElement for f32 {}
 
@@ -312,8 +411,12 @@ impl sealed::SealedTensorElement for f32 {}
 
 impl TensorElement for f32 {}
 
-impl sealed::SealedVertexElement for [f32; 2] {
+impl SealedBufferElement for [f32; 2] {
     const STRIDE: usize = 8;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -323,11 +426,19 @@ impl sealed::SealedVertexElement for [f32; 2] {
         read_vector(bytes)
     }
 }
+
+impl BufferElement for [f32; 2] {}
+
+impl sealed::SealedVertexElement for [f32; 2] {}
 
 impl VertexElement for [f32; 2] {}
 
-impl sealed::SealedVertexElement for [i32; 2] {
+impl SealedBufferElement for [i32; 2] {
     const STRIDE: usize = 8;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -337,11 +448,19 @@ impl sealed::SealedVertexElement for [i32; 2] {
         read_vector(bytes)
     }
 }
+
+impl BufferElement for [i32; 2] {}
+
+impl sealed::SealedVertexElement for [i32; 2] {}
 
 impl VertexElement for [i32; 2] {}
 
-impl sealed::SealedVertexElement for [u32; 2] {
+impl SealedBufferElement for [u32; 2] {
     const STRIDE: usize = 8;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -351,11 +470,19 @@ impl sealed::SealedVertexElement for [u32; 2] {
         read_vector(bytes)
     }
 }
+
+impl BufferElement for [u32; 2] {}
+
+impl sealed::SealedVertexElement for [u32; 2] {}
 
 impl VertexElement for [u32; 2] {}
 
-impl sealed::SealedVertexElement for [f32; 3] {
+impl SealedBufferElement for [f32; 3] {
     const STRIDE: usize = 12;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -365,11 +492,19 @@ impl sealed::SealedVertexElement for [f32; 3] {
         read_vector(bytes)
     }
 }
+
+impl BufferElement for [f32; 3] {}
+
+impl sealed::SealedVertexElement for [f32; 3] {}
 
 impl VertexElement for [f32; 3] {}
 
-impl sealed::SealedVertexElement for [i32; 3] {
+impl SealedBufferElement for [i32; 3] {
     const STRIDE: usize = 12;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -379,11 +514,19 @@ impl sealed::SealedVertexElement for [i32; 3] {
         read_vector(bytes)
     }
 }
+
+impl BufferElement for [i32; 3] {}
+
+impl sealed::SealedVertexElement for [i32; 3] {}
 
 impl VertexElement for [i32; 3] {}
 
-impl sealed::SealedVertexElement for [u32; 3] {
+impl SealedBufferElement for [u32; 3] {
     const STRIDE: usize = 12;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -393,11 +536,19 @@ impl sealed::SealedVertexElement for [u32; 3] {
         read_vector(bytes)
     }
 }
+
+impl BufferElement for [u32; 3] {}
+
+impl sealed::SealedVertexElement for [u32; 3] {}
 
 impl VertexElement for [u32; 3] {}
 
-impl sealed::SealedVertexElement for [f32; 4] {
+impl SealedBufferElement for [f32; 4] {
     const STRIDE: usize = 16;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -407,6 +558,10 @@ impl sealed::SealedVertexElement for [f32; 4] {
         read_vector(bytes)
     }
 }
+
+impl BufferElement for [f32; 4] {}
+
+impl sealed::SealedVertexElement for [f32; 4] {}
 
 impl VertexElement for [f32; 4] {}
 
@@ -414,8 +569,12 @@ impl sealed::SealedElement for [f32; 4] {}
 
 impl Element for [f32; 4] {}
 
-impl sealed::SealedVertexElement for [i32; 4] {
+impl SealedBufferElement for [i32; 4] {
     const STRIDE: usize = 16;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -425,6 +584,10 @@ impl sealed::SealedVertexElement for [i32; 4] {
         read_vector(bytes)
     }
 }
+
+impl BufferElement for [i32; 4] {}
+
+impl sealed::SealedVertexElement for [i32; 4] {}
 
 impl VertexElement for [i32; 4] {}
 
@@ -432,8 +595,12 @@ impl sealed::SealedElement for [i32; 4] {}
 
 impl Element for [i32; 4] {}
 
-impl sealed::SealedVertexElement for [u32; 4] {
+impl SealedBufferElement for [u32; 4] {
     const STRIDE: usize = 16;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Plain(<Self as sealed::SealedValue>::value_type())
+    }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         write_vector(self, out);
@@ -444,27 +611,25 @@ impl sealed::SealedVertexElement for [u32; 4] {
     }
 }
 
+impl BufferElement for [u32; 4] {}
+
+impl sealed::SealedVertexElement for [u32; 4] {}
+
 impl VertexElement for [u32; 4] {}
 
 impl sealed::SealedElement for [u32; 4] {}
 
 impl Element for [u32; 4] {}
 
-impl<T: StructElement> sealed::SealedValue for T {
-    fn value_type() -> ValueType {
-        ValueType::Structure {
+impl<T: StructElement> SealedBufferElement for T {
+    const STRIDE: usize = <T as StructElement>::STRIDE;
+
+    fn element_type() -> BufferElementType {
+        BufferElementType::Structure {
             name: T::SLANG_NAME,
             fields: T::FIELDS,
         }
     }
-
-    fn write_scalars(&self, _out: &mut Vec<[u8; 4]>) {}
-}
-
-impl<T: StructElement> Value for T {}
-
-impl<T: StructElement> sealed::SealedVertexElement for T {
-    const STRIDE: usize = <T as StructElement>::STRIDE;
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
         StructElement::write_bytes(self, out);
@@ -475,22 +640,19 @@ impl<T: StructElement> sealed::SealedVertexElement for T {
     }
 }
 
-impl<T: StructElement> VertexElement for T {}
+impl<T: StructElement> BufferElement for T {}
 
 impl<T: StructElement> sealed::SealedElement for T {}
 
 impl<T: StructElement> Element for T {}
 
-fn write_vector<S: sealed::SealedVertexElement, const N: usize>(
-    vector: &[S; N],
-    out: &mut Vec<u8>,
-) {
+fn write_vector<S: SealedBufferElement, const N: usize>(vector: &[S; N], out: &mut Vec<u8>) {
     for scalar in vector {
         scalar.write_bytes(out);
     }
 }
 
-fn read_vector<S: sealed::SealedVertexElement + Copy + Default, const N: usize>(
+fn read_vector<S: SealedBufferElement + Copy + Default, const N: usize>(
     bytes: &[u8],
 ) -> Option<[S; N]> {
     if bytes.len() != N.checked_mul(S::STRIDE)? {
@@ -503,15 +665,15 @@ fn read_vector<S: sealed::SealedVertexElement + Copy + Default, const N: usize>(
     Some(vector)
 }
 
-pub(crate) fn scalar_type(scalar: Scalar) -> ValueType {
-    ValueType::Plain {
+pub(crate) fn scalar_type(scalar: Scalar) -> PlainType {
+    PlainType {
         scalar,
         dims: Vec::new(),
     }
 }
 
 /// Returns the bytes of `elements` as a buffer stores them.
-pub(crate) fn bytes_of<T: VertexElement>(elements: &[T]) -> Vec<u8> {
+pub(crate) fn bytes_of<T: BufferElement>(elements: &[T]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(elements.len() * T::STRIDE);
     for element in elements {
         element.write_bytes(&mut bytes);
@@ -523,7 +685,7 @@ pub(crate) fn bytes_of<T: VertexElement>(elements: &[T]) -> Vec<u8> {
 /// in the order of its indexes, the last index varying fastest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Marshalled {
-    pub(crate) ty: ValueType,
+    pub(crate) ty: PlainType,
     pub(crate) scalars: Vec<[u8; 4]>,
 }
 
@@ -539,18 +701,15 @@ pub(crate) fn marshal<V: Value>(value: &V) -> Marshalled {
 /// Checks that a value of the Rust type `ty` matches the reflected plain
 /// value at `path`, and fails with [`ErrorKind::InvalidArgument`] when its
 /// scalar type or its structure differs.
-pub(crate) fn check(path: &str, ty: &ValueType, plain: &PlainValue) -> Result<()> {
-    if let ValueType::Plain { scalar, dims } = ty
-        && *scalar == plain.scalar
-        && shape_matches(&plain.shape, dims)
-    {
+pub(crate) fn check(path: &str, ty: &PlainType, plain: &PlainValue) -> Result<()> {
+    if ty.scalar == plain.scalar && shape_matches(&plain.shape, &ty.dims) {
         return Ok(());
     }
     Err(
         Error::new(ErrorKind::InvalidArgument, SET).with_detail(format!(
             "the parameter `{path}` has the Slang type `{}`, and the value has the Rust type `{}`",
             slang_layout_type(plain.scalar, &plain.shape),
-            rust_type_name(ty),
+            plain_type_name(ty),
         )),
     )
 }
@@ -616,7 +775,7 @@ fn outside(path: &str, what: &str) -> Error {
 /// type. A structure or any other element type matches every Rust type here,
 /// because the check of the stride covers it, and [`field_mismatch`] then
 /// checks a generated struct field by field.
-pub(crate) fn element_mismatch(ty: &ValueType, element: &ElementType) -> Option<String> {
+pub(crate) fn element_mismatch(ty: &BufferElementType, element: &ElementType) -> Option<String> {
     match element {
         ElementType::Plain { scalar, components } => {
             let shape = if *components == 1 {
@@ -627,11 +786,10 @@ pub(crate) fn element_mismatch(ty: &ValueType, element: &ElementType) -> Option<
                 }
             };
             let same = match ty {
-                ValueType::Plain {
-                    scalar: rust_scalar,
-                    dims,
-                } => rust_scalar == scalar && shape_matches(&shape, dims),
-                ValueType::Structure { .. } => false,
+                BufferElementType::Plain(ty) => {
+                    ty.scalar == *scalar && shape_matches(&shape, &ty.dims)
+                }
+                BufferElementType::Structure { .. } => false,
             };
             (!same).then(|| slang_layout_type(*scalar, &shape))
         }
@@ -834,16 +992,21 @@ fn rust_scalar_name(scalar: Scalar) -> &'static str {
 
 /// Returns the Rust name of a value type, such as `[[f32; 3]; 2]`, or the
 /// Slang name of the structure of a generated struct.
-pub(crate) fn rust_type_name(ty: &ValueType) -> String {
+pub(crate) fn rust_type_name(ty: &BufferElementType) -> String {
     match ty {
-        ValueType::Plain { scalar, dims } => dims
-            .iter()
-            .rev()
-            .fold(rust_scalar_name(*scalar).to_owned(), |inner, dim| {
-                format!("[{inner}; {dim}]")
-            }),
-        ValueType::Structure { name, .. } => (*name).to_owned(),
+        BufferElementType::Plain(ty) => plain_type_name(ty),
+        BufferElementType::Structure { name, .. } => (*name).to_owned(),
     }
+}
+
+/// Returns the name of the Rust type of a plain value, such as `[f32; 3]`.
+pub(crate) fn plain_type_name(ty: &PlainType) -> String {
+    ty.dims
+        .iter()
+        .rev()
+        .fold(rust_scalar_name(ty.scalar).to_owned(), |inner, dim| {
+            format!("[{inner}; {dim}]")
+        })
 }
 
 #[cfg(test)]

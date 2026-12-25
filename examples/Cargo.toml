@@ -25,7 +25,7 @@ wgpu = [
     "dep:slint",
     "dep:wgpu",
     "dep:winit",
-    "slango/wgpu",
+    "slango/unstable-wgpu-30",
 ]
 
 [dependencies]
@@ -58,6 +58,13 @@ required-features = ["wgpu"]
 name = "windowed-renderer"
 path = "src/bin/windowed-renderer/main.rs"
 required-features = ["wgpu"]
+
+[[test]]
+name = "includes"
+path = "tests/includes/main.rs"
+test = false
+harness = false
+required-features = ["rhi"]
 
 [dev-dependencies]
 insta.workspace = true

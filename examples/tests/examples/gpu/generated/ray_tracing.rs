@@ -4,8 +4,8 @@
 //! which has none of these items.
 
 use slango::{
-    Aabb, BlasGeometry, BlasOptions, Buffer, Device, Instance, Sampler, SamplerOptions, Texture,
-    Tlas, TlasOptions,
+    Aabb, Blas, BlasGeometry, BlasOptions, Buffer, ColourFormat, Device, Instance, Sampler,
+    SamplerOptions, Texture, Tlas, TlasOptions,
 };
 
 use crate::assert_not_impl::assert_not_impl;
@@ -13,7 +13,7 @@ use crate::common::{RayTracingFeature, ray_tracing_device};
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "each structure keeps a private field of zero size"
+    reason = "each generated structure keeps a private field of zero size"
 )]
 mod hit_groups {
     slango_macros::shader!(
@@ -28,12 +28,12 @@ mod queries {
 }
 
 use hit_groups::{
-    AnyHit, Callable, ClosestHit, HitGroup, Intersection, Miss, RayGeneration, RayInput, RayOutput,
-    RayTracingArgs, RayTracingDesc, RayTracingPipeline, Tint,
+    AnyHit, Callable, ClosestHit, Intersection, Miss, RayGeneration, RayInput, RayOutput,
+    RayTracingArgs, RayTracingPipelineOptions, ShaderHitGroup, ShaderRayTracingPipeline, Tint,
 };
 
-assert_not_impl!(RayTracingPipeline: Send);
-assert_not_impl!(RayTracingPipeline: Sync);
+assert_not_impl!(ShaderRayTracingPipeline: Send);
+assert_not_impl!(ShaderRayTracingPipeline: Sync);
 assert_not_impl!(RayTracingArgs<'static>: Send);
 assert_not_impl!(RayTracingArgs<'static>: Sync);
 
@@ -45,28 +45,20 @@ const PIPELINE_NEEDS: &[RayTracingFeature] = &[
 
 /// The pipeline of `hit-groups.slang`, whose hit groups are in the order of
 /// the offsets that [`scene`] gives its instances.
-const DESC: RayTracingDesc<'static> = RayTracingDesc {
-    ray_generation: &[RayGeneration::CastRays],
-    miss: &[Miss::MissDark, Miss::MissSky],
-    callable: &[Callable::Brighten],
-    hit_groups: &[
-        HitGroup {
-            name: "triangles",
-            closest_hit: Some(ClosestHit::TriangleHit),
-            any_hit: Some(AnyHit::IgnoreInstance),
-            intersection: None,
-        },
-        HitGroup {
-            name: "boxes",
-            closest_hit: Some(ClosestHit::BoxHit),
-            any_hit: None,
-            intersection: Some(Intersection::BoxIntersect),
-        },
-    ],
-    max_payload_size: 16,
-    max_attribute_size: 8,
-    max_recursion: 1,
-};
+const OPTIONS: RayTracingPipelineOptions<'static> =
+    RayTracingPipelineOptions::new(&[RayGeneration::CastRays])
+        .with_miss(&[Miss::MissDark, Miss::MissSky])
+        .with_callable(&[Callable::Brighten])
+        .with_hit_groups(&[
+            ShaderHitGroup::new("triangles")
+                .with_closest_hit(ClosestHit::TriangleHit)
+                .with_any_hit(AnyHit::IgnoreInstance),
+            ShaderHitGroup::new("boxes")
+                .with_closest_hit(ClosestHit::BoxHit)
+                .with_intersection(Intersection::BoxIntersect),
+        ])
+        .with_max_payload_size(16)
+        .with_max_attribute_size(8);
 
 /// What each ray of [`rays`] writes: the triangle, the miss behind the
 /// triangle that the any-hit entry point ignores, the box, and both misses.
@@ -95,12 +87,17 @@ fn rays() -> [RayInput; 5] {
 /// identifier 4 beside it, and a box, each in front of one ray of [`rays`].
 fn scene(device: &Device) -> slango::Result<Tlas> {
     let triangle = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
-    let triangle = device.build_blas(
+    let triangle = Blas::new(
+        device,
         &[BlasGeometry::triangles(&triangle).with_opaque(false)],
         &BlasOptions::default(),
     )?;
     let unit = [Aabb::new([0.0, 0.0, 1.0], [1.0, 1.0, 2.0])];
-    let unit = device.build_blas(&[BlasGeometry::aabbs(&unit)], &BlasOptions::default())?;
+    let unit = Blas::new(
+        device,
+        &[BlasGeometry::aabbs(&unit)],
+        &BlasOptions::default(),
+    )?;
     let at = |x| {
         [
             [1.0, 0.0, 0.0, x],
@@ -108,7 +105,8 @@ fn scene(device: &Device) -> slango::Result<Tlas> {
             [0.0, 0.0, 1.0, 0.0],
         ]
     };
-    device.build_tlas(
+    Tlas::new(
+        device,
         &[
             Instance::new(&triangle).with_id(3),
             Instance::new(&triangle).with_id(4).with_transform(at(2.0)),
@@ -136,7 +134,7 @@ fn assert_a_typed_trace_equals_the_runtime_api(
     ];
     let tints = Buffer::from_slice(device, &tints)?;
     let sky = [[0, 0, 0, 255], [255, 51, 0, 255], [0; 4], [0; 4]];
-    let sky = Texture::from_pixels(device, [2, 2], &sky)?;
+    let sky = Texture::from_pixels(device, [2, 2], ColourFormat::Rgba8Unorm, &sky)?;
     let sampler = Sampler::new(device, &SamplerOptions::default())?;
     let typed = Buffer::<RayOutput>::zeroed(device, EXPECTED.len())?;
     let args = RayTracingArgs {
@@ -151,7 +149,7 @@ fn assert_a_typed_trace_equals_the_runtime_api(
         tints: &tints,
     };
     shader
-        .ray_tracing_pipeline(&DESC)?
+        .ray_tracing_pipeline(&OPTIONS)?
         .trace(RayGeneration::CastRays, &args, [5, 1, 1])?;
     let typed = typed.read()?;
     for (output, (value, id)) in typed.iter().zip(EXPECTED) {
@@ -167,9 +165,7 @@ fn assert_a_typed_trace_equals_the_runtime_api(
     }
 
     let runtime = Buffer::<RayOutput>::zeroed(device, EXPECTED.len())?;
-    shader
-        .module()
-        .ray_tracing_pipeline()
+    slango::RayTracingPipeline::builder(shader.module())
         .ray_generation("castRays")
         .miss("missDark")
         .miss("missSky")
@@ -229,8 +225,12 @@ fn the_kernels_of_a_file_with_an_acceleration_structure_run_through_their_method
     };
     let shader = queries::Shader::load(&device)?;
     let slope = [[-8.0, -8.0, -7.0], [8.0, -8.0, 9.0], [0.0, 16.0, 1.0]];
-    let slope = device.build_blas(&[BlasGeometry::triangles(&slope)], &BlasOptions::default())?;
-    let scene = device.build_tlas(&[Instance::new(&slope)], &TlasOptions::default())?;
+    let slope = Blas::new(
+        &device,
+        &[BlasGeometry::triangles(&slope)],
+        &BlasOptions::default(),
+    )?;
+    let scene = Tlas::new(&device, &[Instance::new(&slope)], &TlasOptions::default())?;
     let results = Buffer::<f32>::zeroed(&device, 4)?;
     let trace = queries::TraceQueriesArgs {
         scene: &scene,
@@ -289,7 +289,7 @@ fn a_buffer_of_a_structure_that_cuda_lays_out_differently_does_not_bind() -> sla
         wides: &Buffer::<Wide>::zeroed(&device, 4)?,
     };
     let error = shader
-        .combine
+        .combine()?
         .dispatch(&args, [4, 1, 1])
         .expect_err("the vector of `Gap` starts at another offset on a CUDA device");
     assert_eq!(error.kind(), slango::ErrorKind::InvalidArgument);

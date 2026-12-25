@@ -1,4 +1,6 @@
-use crate::device::{AdapterSelection, DeviceOptions};
+use std::sync::Arc;
+
+use crate::device::{AdapterSelection, DeviceOptions, DeviceType, no_adapter_detail};
 use crate::error::{Error, ErrorKind, Result};
 
 const FIND_ADAPTER: &str = "find a GPU adapter";
@@ -9,6 +11,7 @@ const FIND_ADAPTER: &str = "find a GPU adapter";
 pub(crate) struct Device {
     handle: ::wgpu::Device,
     queue: ::wgpu::Queue,
+    adapter_name: Arc<str>,
 }
 
 impl Device {
@@ -34,23 +37,30 @@ impl Device {
     }
 
     pub(crate) fn new(options: &DeviceOptions) -> Result<Self> {
-        let instance = ::wgpu::Instance::new(::wgpu::InstanceDescriptor {
-            backends: ::wgpu::Backends::PRIMARY,
-            ..::wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = select_adapter(&instance, &options.adapter)?;
+        let adapter = select_adapter(&instance(), &options.adapter)?;
         request_device(&adapter)
+    }
+
+    /// Returns the names of the adapters, all of which are of the one device
+    /// type that the backend has.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "slang-rhi can fail to list the adapters, and shared code calls both backends"
+    )]
+    pub(crate) fn adapter_names(_device_type: DeviceType) -> Result<Vec<String>> {
+        Ok(names(&adapters(&instance())))
     }
 
     pub(crate) fn from_wgpu(device: ::wgpu::Device, queue: ::wgpu::Queue) -> Self {
         Self {
+            adapter_name: device.adapter_info().name.into(),
             handle: device,
             queue,
         }
     }
 
-    pub(crate) fn adapter_name(&self) -> String {
-        self.handle.adapter_info().name
+    pub(crate) fn adapter_name(&self) -> &str {
+        &self.adapter_name
     }
 
     pub(crate) fn wgpu_device(&self) -> &::wgpu::Device {
@@ -129,26 +139,48 @@ pub(super) fn scoped<T>(
     (value, validation.or(internal).or(out_of_memory))
 }
 
+fn instance() -> ::wgpu::Instance {
+    ::wgpu::Instance::new(::wgpu::InstanceDescriptor {
+        backends: ::wgpu::Backends::PRIMARY,
+        ..::wgpu::InstanceDescriptor::new_without_display_handle()
+    })
+}
+
+fn adapters(instance: &::wgpu::Instance) -> Vec<::wgpu::Adapter> {
+    pollster::block_on(instance.enumerate_adapters(::wgpu::Backends::PRIMARY))
+}
+
+fn names(adapters: &[::wgpu::Adapter]) -> Vec<String> {
+    adapters
+        .iter()
+        .map(|adapter| adapter.get_info().name)
+        .collect()
+}
+
 fn select_adapter(
     instance: &::wgpu::Instance,
     selection: &AdapterSelection,
 ) -> Result<::wgpu::Adapter> {
     match selection {
         AdapterSelection::Default => request_adapter(instance, false),
-        AdapterSelection::Software => request_adapter(instance, true)
-            .map_err(|error| error.with_detail("no adapter is a software adapter".to_owned())),
+        AdapterSelection::Software => request_adapter(instance, true).map_err(|error| {
+            error.with_detail(no_adapter_detail(
+                "no adapter is a software adapter",
+                DeviceType::Platform,
+                &names(&adapters(instance)),
+            ))
+        }),
         AdapterSelection::Name(name) => {
-            let adapters =
-                pollster::block_on(instance.enumerate_adapters(::wgpu::Backends::PRIMARY));
-            let names: Vec<String> = adapters
-                .iter()
-                .map(|adapter| adapter.get_info().name)
-                .collect();
+            let adapters = adapters(instance);
+            let names = names(&adapters);
             first_name_containing(&names, name)
                 .and_then(|index| adapters.into_iter().nth(index))
                 .ok_or_else(|| {
-                    Error::new(ErrorKind::NoAdapter, FIND_ADAPTER)
-                        .with_detail(format!("no adapter has a name that contains `{name}`"))
+                    Error::new(ErrorKind::NoAdapter, FIND_ADAPTER).with_detail(no_adapter_detail(
+                        &format!("no adapter has a name that contains `{name}`"),
+                        DeviceType::Platform,
+                        &names,
+                    ))
                 })
         }
     }

@@ -3,8 +3,8 @@
 //! a new depth target, and resources among the parameters of an entry point.
 
 use slango::{
-    AdapterSelection, Buffer, Device, RenderPipelineOptions, Sampler, SamplerOptions, Texture,
-    TextureFormat,
+    AdapterSelection, Buffer, ColourFormat, DepthFormat, Device, RenderPipeline,
+    RenderPipelineOptions, Sampler, SamplerOptions, Texture, TextureFormat,
 };
 
 use crate::common::{
@@ -44,8 +44,8 @@ const FULL: [[f32; 2]; 3] = [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]];
 #[test]
 fn attributes_that_the_shader_declares_and_does_not_use_need_no_buffer_in_any_draw() {
     let device = device();
-    let mut instanced = RenderPipelineOptions::default();
-    instanced.instance_attributes = vec!["input.unused".to_owned(), "shift".to_owned()];
+    let instanced =
+        RenderPipelineOptions::default().with_instance_attributes(["input.unused", "shift"]);
     for options in [RenderPipelineOptions::default(), instanced] {
         let pipeline = render_pipeline(&device, UNUSED, &options);
         let positions = buffer(&device, &FULL);
@@ -68,9 +68,9 @@ fn attributes_that_the_shader_declares_and_does_not_use_need_no_buffer_in_any_dr
                 draw.vertex("input.unused", &short);
             }
             let drawn = if indexed {
-                draw.submit_indexed(&indices, 9, instances)
+                draw.instances(instances).submit_indexed(&indices, 9)
             } else {
-                draw.submit(3, instances)
+                draw.instances(instances).submit(3)
             };
             drawn.unwrap_or_else(|error| {
                 panic!("{options:?}, indexed {indexed}, {instances} instances: {error}")
@@ -87,8 +87,7 @@ fn attributes_that_the_shader_declares_and_does_not_use_need_no_buffer_in_any_dr
 #[test]
 fn a_new_depth_target_holds_the_depth_0_so_a_draw_that_loads_it_draws_nothing() {
     let device = device();
-    let mut options = RenderPipelineOptions::default();
-    options.depth_format = Some(TextureFormat::Depth32Float);
+    let options = RenderPipelineOptions::default().with_depth_format(DepthFormat::Depth32Float);
     let pipeline = render_pipeline(&device, FLAT, &options);
     let triangles = Triangles::new(
         &device,
@@ -106,7 +105,7 @@ fn a_new_depth_target_holds_the_depth_0_so_a_draw_that_loads_it_draws_nothing() 
         .target(&target)
         .clear([0.0, 0.0, 0.0, 1.0])
         .depth(&depth)
-        .submit(triangles.vertices, 1)
+        .submit(triangles.vertices)
         .expect("the draw");
     assert_eq!(read(&target), [BLACK_PIXEL; 16]);
     pipeline
@@ -116,7 +115,7 @@ fn a_new_depth_target_holds_the_depth_0_so_a_draw_that_loads_it_draws_nothing() 
         .target(&target)
         .depth(&depth)
         .clear_depth(1.0)
-        .submit(triangles.vertices, 1)
+        .submit(triangles.vertices)
         .expect("the draw");
     assert_eq!(read(&target), [GREEN_PIXEL; 16]);
 }
@@ -125,9 +124,10 @@ fn a_new_depth_target_holds_the_depth_0_so_a_draw_that_loads_it_draws_nothing() 
 fn a_texture_and_a_sampler_among_the_parameters_of_the_fragment_entry_point_are_bound_by_name()
 -> slango::Result<()> {
     let device = device();
-    let pipeline = load(
-        &device,
-        r#"
+    let pipeline = RenderPipeline::new(
+        &load(
+            &device,
+            r#"
 struct VOut { float4 position : SV_Position; float2 uv : TEXCOORD0; };
 
 [shader("vertex")]
@@ -145,19 +145,22 @@ float4 fsMain(VOut input, uniform Texture2D<float4> image, uniform SamplerState 
     return image.Sample(imageSampler, input.uv);
 }
 "#,
-    )
-    .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
-    let image = Texture::from_pixels(&device, [1, 1], &[RED_PIXEL])?;
+        ),
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )?;
+    let image = Texture::from_pixels(&device, [1, 1], ColourFormat::Rgba8Unorm, &[RED_PIXEL])?;
     let sampler = Sampler::new(&device, &SamplerOptions::default())?;
     let positions = Buffer::from_slice(&device, &FULL)?;
-    let target = Texture::new(&device, [SIZE, SIZE], TextureFormat::Rgba8Unorm)?;
+    let target = Texture::zeroed(&device, [SIZE, SIZE], TextureFormat::Rgba8Unorm)?;
     pipeline
         .draw()
         .texture("image", &image)
         .sampler("imageSampler", &sampler)
         .vertex("position", &positions)
         .target(&target)
-        .submit(3, 1)?;
+        .submit(3)?;
     let pixels = target.read()?;
     assert_eq!(pixel_at(&pixels, SIZE, 1, 1), RED_PIXEL);
     assert_eq!(pixels, [RED_PIXEL; 16]);
@@ -186,9 +189,13 @@ VOut vsMain(float2 position : POSITION, float shade)
 float4 fsMain(VOut input) : SV_Target { return float4(1.0, 1.0, 1.0, 1.0); }
 "#,
     );
-    let error = module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect_err("an attribute without a semantic");
+    let error = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect_err("an attribute without a semantic");
     assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
     assert_eq!(
         error.to_string(),
@@ -219,9 +226,13 @@ float4 fsMain() : SV_Target {{ return float4(1.0, 1.0, 1.0, 1.0); }}
         fields.join(" "),
         sum.join(" + ")
     );
-    let error = load(&device(), &source)
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect_err("more attributes than streams");
+    let error = RenderPipeline::new(
+        &load(&device(), &source),
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect_err("more attributes than streams");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
     let text = error.to_string();
     assert!(

@@ -55,6 +55,18 @@ pub(crate) fn failure(name: &str) -> (ErrorKind, String, Vec<String>) {
     (error.kind(), error.to_string(), causes)
 }
 
+/// Returns the `compile_error!` messages of the bindings of the shader at
+/// `path`.
+pub(crate) fn include_errors(path: &Path) -> Vec<String> {
+    let text = generate(path)
+        .expect("the bindings of the shader")
+        .to_string();
+    text.split("compile_error ! (\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next().map(str::to_owned))
+        .collect()
+}
+
 pub(crate) fn same_file(left: &Path, right: &Path) -> bool {
     std::fs::canonicalize(left).expect("an existing file")
         == std::fs::canonicalize(right).expect("an existing file")

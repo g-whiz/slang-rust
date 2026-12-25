@@ -1,6 +1,6 @@
 use std::fmt;
 use std::marker::PhantomData;
-use std::ops::Range;
+use std::ops::{Bound, RangeBounds};
 use std::rc::Rc;
 
 use crate::Device;
@@ -10,7 +10,7 @@ use crate::marshal::{TensorElement, bytes_of};
 
 mod strided;
 
-pub(crate) use strided::Strided;
+pub(crate) use strided::{Strided, kernel_uint};
 
 const FILL: &str = "fill a tensor";
 const ATTACH: &str = "attach a gradient to a tensor";
@@ -45,10 +45,10 @@ const FILL_BLOCK: usize = 1024 * 1024;
 ///
 /// The gradient of a view is the same view of the gradient of the tensor.
 ///
-/// [`Tensor::with_grad`] attaches a gradient to a tensor of `f32`, which is
-/// a second tensor of the same shape. For a tensor that a function reads as an
-/// `in` parameter, [`FunctionCall::backward`] adds the derivative with respect
-/// to each element to the gradient.
+/// [`Tensor::attach_gradient`] attaches a gradient to a tensor of `f32`, which
+/// is a second tensor of the same shape. For a tensor that a function reads as
+/// an `in` parameter, [`FunctionCall::backward`] adds the derivative with
+/// respect to each element to the gradient.
 ///
 /// **`backward` adds to the gradient of an `in` parameter and never clears
 /// it.** Clear it with [`Tensor::fill`] before each round of a loop, or step
@@ -213,6 +213,9 @@ impl<T: TensorElement> Tensor<T> {
     /// Returns a view that keeps the indexes `range` of the dimension `dim`,
     /// where the first dimension is 0.
     ///
+    /// The range has any form that Rust offers, such as `1..3`, `1..`, `..=2`,
+    /// or `..`.
+    ///
     /// The view has the rank of the tensor, and its size in that dimension is
     /// the length of the range.
     ///
@@ -231,6 +234,7 @@ impl<T: TensorElement> Tensor<T> {
     /// assert_eq!(columns.read()?, [2.0, 3.0, 5.0, 6.0]);
     /// columns.fill(0.0)?;
     /// assert_eq!(matrix.read()?, [1.0, 0.0, 0.0, 4.0, 0.0, 0.0]);
+    /// assert_eq!(matrix.slice(0, 1..)?.read()?, [4.0, 0.0, 0.0]);
     /// # Ok::<(), slango::Error>(())
     /// ```
     ///
@@ -242,7 +246,16 @@ impl<T: TensorElement> Tensor<T> {
     ///
     /// [`Error`]: crate::Error
     /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
-    pub fn slice(&self, dim: usize, range: Range<usize>) -> Result<Self> {
+    pub fn slice(&self, dim: usize, range: impl RangeBounds<usize>) -> Result<Self> {
+        self.slice_bounds(
+            dim,
+            (range.start_bound().cloned(), range.end_bound().cloned()),
+        )
+    }
+
+    fn slice_bounds(&self, dim: usize, range: (Bound<usize>, Bound<usize>)) -> Result<Self> {
+        let size = self.shape().get(dim).copied().unwrap_or_default();
+        let range = strided::range_within(size, range);
         self.view(|strided| strided.slice(dim, range.clone()))
     }
 
@@ -429,7 +442,7 @@ impl<T: TensorElement> Tensor<T> {
         self.strided.check_write(data.len())?;
         let runs = self.strided.runs();
         let bytes = bytes_of(data);
-        self.buffer.write(
+        self.buffer.write_runs(
             strided::WRITE,
             runs.starts().zip(bytes.chunks_exact(runs.len * T::STRIDE)),
         )
@@ -465,7 +478,7 @@ impl<T: TensorElement> Tensor<T> {
         let pieces = runs
             .pieces(most)
             .map(|piece| (piece.start, &block[..piece.len() * T::STRIDE]));
-        self.buffer.write(FILL, pieces)
+        self.buffer.write_runs(FILL, pieces)
     }
 
     /// Returns where the elements of the tensor lie in its buffer.
@@ -474,20 +487,20 @@ impl<T: TensorElement> Tensor<T> {
     }
 
     /// Returns the gradient, which only a tensor of `f32` can have.
-    pub(crate) fn gradient(&self) -> Option<&Self> {
+    pub(crate) fn attached(&self) -> Option<&Self> {
         self.gradient.as_deref()
     }
 }
 
 impl Tensor<f32> {
-    /// Returns a tensor of the same elements with the gradient `grad`, in
-    /// place of an earlier gradient.
+    /// Returns a tensor of the same elements that has `gradient` as its
+    /// gradient, in place of an earlier one.
     ///
     /// The gradient of a tensor holds, for each of its elements, a derivative
     /// with respect to that element. [`FunctionCall::backward`] states what
-    /// it reads there and what it writes. The new tensor and `grad` share
+    /// it reads there and what it writes. The new tensor and `gradient` share
     /// the elements of the gradient, so that a program reads and clears them
-    /// through `grad`. A gradient that `grad` has itself is ignored.
+    /// through `gradient`. A gradient that `gradient` has itself is ignored.
     ///
     /// # Examples
     ///
@@ -504,7 +517,7 @@ impl Tensor<f32> {
     ///     "[Differentiable] float square(float x) { return x * x; }",
     /// )?;
     /// let gradient = Tensor::zeroed(&device, &[3])?;
-    /// let x = Tensor::from_slice(&device, &[3], &[1.0_f32, 2.0, 3.0])?.with_grad(&gradient)?;
+    /// let x = Tensor::from_slice(&device, &[3], &[1.0_f32, 2.0, 3.0])?.attach_gradient(&gradient)?;
     /// let one = Tensor::from_slice(&device, &[], &[1.0_f32])?;
     /// module.function("square")?.call().tensor("x", &x).cotangent(&one).backward()?;
     /// assert_eq!(gradient.read()?, [2.0, 4.0, 6.0]);
@@ -520,25 +533,25 @@ impl Tensor<f32> {
     /// [`FunctionCall::backward`]: crate::FunctionCall::backward
     /// [`Error`]: crate::Error
     /// [`ErrorKind::InvalidArgument`]: crate::ErrorKind::InvalidArgument
-    pub fn with_grad(&self, grad: &Self) -> Result<Self> {
+    pub fn attach_gradient(&self, gradient: &Self) -> Result<Self> {
         let invalid = |detail| Error::new(ErrorKind::InvalidArgument, ATTACH).with_detail(detail);
-        if grad.shape() != self.shape() {
+        if gradient.shape() != self.shape() {
             return Err(invalid(format!(
                 "the gradient has the shape {:?}, and the tensor has the shape {:?}",
-                grad.shape(),
+                gradient.shape(),
                 self.shape()
             )));
         }
-        if !grad.buffer.is_on(self.buffer.device()) {
+        if !gradient.buffer.is_on(self.buffer.device()) {
             return Err(invalid("the gradient belongs to another device".to_owned()));
         }
-        if grad.buffer.identity() == self.buffer.identity() {
+        if gradient.buffer.identity() == self.buffer.identity() {
             return Err(invalid(
                 "the gradient lies in the buffer of the tensor, so give it a buffer of its own"
                     .to_owned(),
             ));
         }
-        let gradient = Self::new(grad.buffer.clone(), grad.strided.clone());
+        let gradient = Self::new(gradient.buffer.clone(), gradient.strided.clone());
         Ok(Self {
             gradient: Some(Rc::new(gradient)),
             ..self.clone()
@@ -547,11 +560,11 @@ impl Tensor<f32> {
 
     /// Returns the gradient of the tensor, or `None` when it has none.
     ///
-    /// The gradient is the tensor that [`Tensor::with_grad`] attached, or the
-    /// same view of it when this tensor is a view. Use this method to read or
-    /// clear the gradient of a view. The returned tensor shares its elements
-    /// with the attached one, so [`Tensor::fill`] on it clears the gradient
-    /// there too.
+    /// The gradient is the tensor that [`Tensor::attach_gradient`] attached,
+    /// or the same view of it when this tensor is a view. Use this method to
+    /// read or clear the gradient of a view. The returned tensor shares its
+    /// elements with the attached one, so [`Tensor::fill`] on it clears the
+    /// gradient there too.
     ///
     /// The gradient of an `in` parameter holds the sum of the derivatives of
     /// every [`FunctionCall::backward`] since the program last cleared it,
@@ -569,17 +582,29 @@ impl Tensor<f32> {
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let gradient = Tensor::from_slice(&device, &[4], &[1.0_f32, 2.0, 3.0, 4.0])?;
     /// let x = Tensor::zeroed(&device, &[4])?;
-    /// assert!(x.grad().is_none());
-    /// let end = x.with_grad(&gradient)?.slice(0, 2..4)?;
-    /// let values = end.grad().map(Tensor::read).transpose()?;
+    /// assert!(x.gradient().is_none());
+    /// let end = x.attach_gradient(&gradient)?.slice(0, 2..4)?;
+    /// let values = end.gradient().map(Tensor::read).transpose()?;
     /// assert_eq!(values, Some(vec![3.0, 4.0]));
     /// # Ok::<(), slango::Error>(())
     /// ```
     ///
     /// [`FunctionCall::backward`]: crate::FunctionCall::backward
     #[must_use]
-    pub fn grad(&self) -> Option<&Self> {
-        self.gradient()
+    pub fn gradient(&self) -> Option<&Self> {
+        self.attached()
+    }
+}
+
+impl<T: TensorElement> Tensor<T> {
+    /// Returns the device of the tensor.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        self.buffer.device()
     }
 }
 
@@ -603,7 +628,7 @@ impl<T> Tensor<T> {
     ///
     /// See the example of [`Tensor`].
     #[must_use]
-    pub fn strides(&self) -> &[u32] {
+    pub fn strides(&self) -> &[usize] {
         &self.strided.strides
     }
 
@@ -626,7 +651,7 @@ impl<T> Tensor<T> {
     /// # Ok::<(), slango::Error>(())
     /// ```
     #[must_use]
-    pub fn offset(&self) -> u32 {
+    pub fn offset(&self) -> usize {
         self.strided.offset
     }
 

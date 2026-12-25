@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use slango::{
-    AdapterSelection, Buffer, Device, DeviceOptions, FilterMode, Kernel, Module, RenderPipeline,
-    RenderPipelineOptions, Sampler, SamplerOptions, Texture, TextureFormat, VertexElement,
+    AdapterSelection, Buffer, BufferElement, Device, DeviceOptions, FilterMode, Kernel, Module,
+    RenderPipeline, RenderPipelineOptions, Sampler, SamplerOptions, Texture, TextureFormat,
 };
 
 /// The name of the backend of the build, which every device of the tests
@@ -27,9 +27,9 @@ pub(crate) fn device_with(configure: impl FnOnce(&mut DeviceOptions)) -> Device 
         "slango gpu test backend: {BACKEND}, device type: {device_type:?}, adapter: {}",
         device.adapter_name()
     );
-    #[cfg(feature = "wgpu")]
+    #[cfg(feature = "unstable-wgpu-30")]
     {
-        let wgpu_device = slango::wgpu::device(&device).expect("the wgpu device of a device");
+        let wgpu_device = slango::wgpu_30::device(&device);
         println!(
             "slango gpu test adapter: {:?}, immediates: {}, max immediate size: {}",
             wgpu_device.adapter_info(),
@@ -243,15 +243,15 @@ pub(crate) fn cpu_device() -> Device {
 /// the tests also use, with the limits that the crate checks.
 #[cfg(feature = "rhi")]
 pub(crate) fn rhi_device_info() -> slang_rhi::DeviceInfo {
-    let mut options = slang_rhi::DeviceOptions::new(
+    let desc = slang_rhi::DeviceDesc::new(
         slang_compiler::GlobalSession::new().expect("a global session of Slang"),
-    );
-    options.device_type(if cfg!(target_os = "windows") {
+    )
+    .with_device_type(if cfg!(target_os = "windows") {
         slang_rhi::DeviceType::D3d12
     } else {
         slang_rhi::DeviceType::Vulkan
     });
-    slang_rhi::Device::new(&options)
+    slang_rhi::Device::new(&desc)
         .expect("a device of slang-rhi")
         .info()
         .clone()
@@ -265,9 +265,9 @@ pub(crate) fn instance() -> wgpu::Instance {
     })
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 pub(crate) fn assert_limits_follow_the_adapter(device: &Device) {
-    let wgpu_device = slango::wgpu::device(device).expect("the wgpu device of a device");
+    let wgpu_device = slango::wgpu_30::device(device);
     let info = wgpu_device.adapter_info();
     let adapter = pollster::block_on(instance().enumerate_adapters(wgpu::Backends::PRIMARY))
         .into_iter()
@@ -293,7 +293,7 @@ pub(crate) fn assert_limits_follow_the_adapter(device: &Device) {
     assert_eq!(wgpu_device.limits(), expected);
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 pub(crate) fn device_without_immediates() -> Device {
     let adapter =
         pollster::block_on(instance().request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -302,13 +302,30 @@ pub(crate) fn device_without_immediates() -> Device {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("a device without optional features");
     assert!(!device.features().contains(wgpu::Features::IMMEDIATES));
-    slango::wgpu::from_device_and_queue(device, queue)
+    slango::wgpu_30::from_device_and_queue(device, queue)
 }
 
 pub(crate) fn load(device: &Device, source: &str) -> Module {
     device
         .load_module_from_source("kernels", source)
         .expect("the module loads")
+}
+
+/// Asserts that `error` is an invalid argument whose text is `start`, the
+/// words `, and its parameters are `, and the paths `parameters` in backquotes
+/// in any order, because the order differs between the targets of Slang.
+pub(crate) fn assert_lists_parameters(error: &slango::Error, start: &str, parameters: &[&str]) {
+    assert_eq!(error.kind(), slango::ErrorKind::InvalidArgument, "{error}");
+    let text = error.to_string();
+    let (before, list) = text
+        .split_once(", and its parameters are ")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(before, start);
+    let mut listed: Vec<&str> = list.split(", ").collect();
+    listed.sort_unstable();
+    let mut expected: Vec<String> = parameters.iter().map(|path| format!("`{path}`")).collect();
+    expected.sort_unstable();
+    assert_eq!(listed, expected);
 }
 
 pub(crate) fn shader(name: &str) -> PathBuf {
@@ -406,7 +423,7 @@ impl Triangles {
         if let Some(colour) = clear {
             draw.clear(colour);
         }
-        draw.submit(self.vertices, 1)
+        draw.submit(self.vertices)
     }
 }
 
@@ -422,26 +439,29 @@ pub(crate) fn render_pipeline(
     source: &str,
     options: &RenderPipelineOptions,
 ) -> RenderPipeline {
-    load(device, source)
-        .render_pipeline("vsMain", "fsMain", options)
+    RenderPipeline::new(&load(device, source), "vsMain", "fsMain", options)
         .expect("the render pipeline")
 }
 
 /// Returns the pipeline of the drawing example of the crate documentation,
 /// from the shader file `quad.slang`.
 pub(crate) fn quad_pipeline(device: &Device) -> RenderPipeline {
-    device
-        .load_module(shader("quad.slang"))
-        .expect("the module loads")
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the render pipeline")
+    RenderPipeline::new(
+        &device
+            .load_module(shader("quad.slang"))
+            .expect("the module loads"),
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the render pipeline")
 }
 
 pub(crate) fn texture(device: &Device, size: [u32; 2], format: TextureFormat) -> Texture {
-    Texture::new(device, size, format).expect("a texture")
+    Texture::zeroed(device, size, format).expect("a texture")
 }
 
-pub(crate) fn buffer<T: VertexElement>(device: &Device, elements: &[T]) -> Buffer<T> {
+pub(crate) fn buffer<T: BufferElement>(device: &Device, elements: &[T]) -> Buffer<T> {
     Buffer::from_slice(device, elements).expect("a buffer")
 }
 
@@ -450,8 +470,7 @@ pub(crate) fn read(texture: &Texture) -> Vec<[u8; 4]> {
 }
 
 pub(crate) fn sampler(device: &Device, filter: FilterMode) -> Sampler {
-    let mut options = SamplerOptions::default();
-    options.filter = filter;
+    let options = SamplerOptions::default().with_filter(filter);
     Sampler::new(device, &options).expect("a sampler")
 }
 
@@ -602,9 +621,13 @@ pub(crate) fn assert_a_module_with_render_entry_points_loads_its_kernels(
         .dispatch([1, 1, 1])
         .expect("the kernel runs");
     assert_eq!(results.read().expect("the results"), [4.0]);
-    let error = module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect_err("the device has no render pipelines");
+    let error = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect_err("the device has no render pipelines");
     assert_eq!(
         (error.kind(), error.to_string()),
         (

@@ -1,8 +1,9 @@
 #[cfg(feature = "rhi")]
+use slango::{Aabb, Buffer, BuildPreference, Device, Instance, InstanceFlags, Kernel};
 use slango::{
-    Aabb, Blas, Buffer, BuildPreference, Device, Instance, InstanceFlags, Kernel, Tlas, TlasOptions,
+    AdapterSelection, Blas, BlasGeometry, BlasOptions, ErrorKind, RenderPipeline,
+    RenderPipelineOptions, Tlas, TlasOptions,
 };
-use slango::{AdapterSelection, BlasGeometry, BlasOptions, ErrorKind, RenderPipelineOptions};
 
 #[cfg(feature = "rhi")]
 use crate::common::{RayTracingFeature, kernel, ray_tracing_device, rhi_device_info};
@@ -112,16 +113,14 @@ pub(super) fn check_updates_of_compacted_structures(device: &Device, check: impl
     let options = BlasOptions::default()
         .with_allow_update(true)
         .with_allow_compaction(true);
-    let blas = device
-        .build_blas(&[BlasGeometry::triangles(&column(0.0))], &options)
+    let blas = Blas::new(device, &[BlasGeometry::triangles(&column(0.0))], &options)
         .and_then(|blas| blas.compact())
         .expect("the bottom-level structure builds and compacts");
     let instances = [Instance::new(&blas).with_id(3)];
     let options = TlasOptions::default()
         .with_allow_update(true)
         .with_allow_compaction(true);
-    let tlas = device
-        .build_tlas(&instances, &options)
+    let tlas = Tlas::new(device, &instances, &options)
         .and_then(|tlas| tlas.compact())
         .expect("the top-level structure builds and compacts");
     check(&tlas, 0.0);
@@ -200,15 +199,11 @@ impl Query {
     }
 
     fn blas(&self, geometries: &[BlasGeometry<'_>], options: &BlasOptions) -> Blas {
-        self.device
-            .build_blas(geometries, options)
-            .expect("the bottom-level structure builds")
+        Blas::new(&self.device, geometries, options).expect("the bottom-level structure builds")
     }
 
     fn tlas(&self, instances: &[Instance<'_>], options: &TlasOptions) -> Tlas {
-        self.device
-            .build_tlas(instances, options)
-            .expect("the top-level structure builds")
+        Tlas::new(&self.device, instances, options).expect("the top-level structure builds")
     }
 
     /// Builds a top-level structure of one instance of `blas` where it is.
@@ -291,6 +286,8 @@ fn a_query_hits_each_geometry_of_triangles_without_indices_at_its_distance() {
         &BlasOptions::default(),
     );
     let tlas = query.alone(&blas);
+    assert_eq!(blas.device(), &query.device);
+    assert_eq!(tlas.device(), &query.device);
     assert_eq!(
         query.trace(
             &tlas,
@@ -566,7 +563,8 @@ fn a_build_refuses_bad_geometries_and_instances_before_any_work_reaches_the_devi
     let near = triangle(0.0, 1.0);
     assert_eq!(
         refused(
-            query.device.build_blas(
+            Blas::new(
+                &query.device,
                 &[BlasGeometry::triangles(&near).with_indices(&[0, 1, 3])],
                 &BlasOptions::default()
             ),
@@ -576,7 +574,7 @@ fn a_build_refuses_bad_geometries_and_instances_before_any_work_reaches_the_devi
     );
     assert_eq!(
         refused(
-            query.device.build_tlas(&[], &TlasOptions::default()),
+            Tlas::new(&query.device, &[], &TlasOptions::default()),
             ErrorKind::InvalidArgument
         ),
         "cannot build a top-level acceleration structure: the top-level acceleration structure has no instance"
@@ -584,7 +582,8 @@ fn a_build_refuses_bad_geometries_and_instances_before_any_work_reaches_the_devi
     let blas = query.blas(&[BlasGeometry::triangles(&near)], &BlasOptions::default());
     assert_eq!(
         refused(
-            query.device.build_tlas(
+            Tlas::new(
+                &query.device,
                 &[Instance::new(&blas).with_id(1 << 24)],
                 &TlasOptions::default()
             ),
@@ -595,7 +594,7 @@ fn a_build_refuses_bad_geometries_and_instances_before_any_work_reaches_the_devi
     let other = device_on(AdapterSelection::Default);
     assert_eq!(
         refused(
-            other.build_tlas(&[Instance::new(&blas)], &TlasOptions::default()),
+            Tlas::new(&other, &[Instance::new(&blas)], &TlasOptions::default()),
             ErrorKind::InvalidArgument
         ),
         "cannot build a top-level acceleration structure: the instance 0 of the top-level acceleration structure names a bottom-level acceleration structure of another device"
@@ -659,7 +658,12 @@ float4 fsMain(float4 position : SV_Position) : SV_Target
     );
     assert_eq!(
         refused(
-            module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default()),
+            RenderPipeline::new(
+                &module,
+                "vsMain",
+                "fsMain",
+                &RenderPipelineOptions::default()
+            ),
             ErrorKind::UnsupportedParameter
         ),
         "cannot create a render pipeline: for `vsMain` and `fsMain`, the fragment entry point `fsMain` uses the acceleration structure `scene`, and slango runs ray queries in compute kernels only"
@@ -682,21 +686,25 @@ fn the_backend_wgpu_reports_no_ray_tracing_and_refuses_to_build_a_structure() {
     let near = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
     assert_eq!(
         refused(
-            device.build_blas(&[BlasGeometry::triangles(&near)], &BlasOptions::default()),
+            Blas::new(
+                &device,
+                &[BlasGeometry::triangles(&near)],
+                &BlasOptions::default()
+            ),
             ErrorKind::Unsupported
         ),
         "cannot build a bottom-level acceleration structure: ray tracing needs the feature `rhi` of slango, and this build has the feature `wgpu`"
     );
     assert_eq!(
         refused(
-            device.build_blas(&[], &BlasOptions::default()),
+            Blas::new(&device, &[], &BlasOptions::default()),
             ErrorKind::InvalidArgument
         ),
         "cannot build a bottom-level acceleration structure: the bottom-level acceleration structure has no geometry"
     );
     assert_eq!(
         refused(
-            device.build_tlas(&[], &slango::TlasOptions::default()),
+            Tlas::new(&device, &[], &TlasOptions::default()),
             ErrorKind::InvalidArgument
         ),
         "cannot build a top-level acceleration structure: the top-level acceleration structure has no instance"
@@ -737,8 +745,7 @@ void rayGen() { values[DispatchRaysIndex().x] = 1.0; }
     );
     assert_eq!(
         refused(
-            module
-                .ray_tracing_pipeline()
+            slango::RayTracingPipeline::builder(&module)
                 .ray_generation("rayGen")
                 .max_payload_size(4)
                 .build(),
@@ -748,8 +755,7 @@ void rayGen() { values[DispatchRaysIndex().x] = 1.0; }
     );
     assert_eq!(
         refused(
-            module
-                .ray_tracing_pipeline()
+            slango::RayTracingPipeline::builder(&module)
                 .ray_generation("rayGen")
                 .max_payload_size(4)
                 .max_attribute_size(8)

@@ -11,8 +11,8 @@ use std::ptr;
 
 use slang_compiler::reflection::{EntryPointLayout, LayoutSize, TypeLayout, VariableLayout};
 use slang_compiler::{
-    Component, ComponentType, ErrorKind, GlobalSession, Module, ParameterCategory, Session,
-    SpecializationArg, Stage, Target, TargetFormat,
+    CompileTarget, Component, ComponentType, ErrorKind, GlobalSession, Module, ParameterCategory,
+    Session, SpecializationArg, Stage, Target,
 };
 use slang_compiler_sys::{IComponentType, IEntryPoint, ISlangBlob, SlangResult};
 
@@ -107,7 +107,7 @@ fn nested_parameter_source(depth: usize) -> String {
 
 fn session(global: &GlobalSession) -> Session {
     Session::builder(global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .build()
         .expect("Slang creates the session")
 }

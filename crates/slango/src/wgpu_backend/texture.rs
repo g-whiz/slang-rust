@@ -7,7 +7,6 @@ use crate::texture::TextureFormat;
 
 const CREATE: &str = "create a texture";
 const READ: &str = "read a texture";
-const WRAP: &str = "wrap a texture view";
 
 /// The multiple of bytes at which each row of the copy of a texture into a
 /// buffer starts.
@@ -36,10 +35,14 @@ pub(crate) struct Texture {
 }
 
 impl Texture {
-    /// Creates a texture of the format `Rgba8Unorm` from `bytes`, the pixels
-    /// in rows from the top.
-    pub(crate) fn from_pixels(device: &Device, size: [u32; 2], bytes: &[u8]) -> Result<Self> {
-        let format = TextureFormat::Rgba8Unorm;
+    /// Creates a texture of the format from `bytes`, the pixels in rows from
+    /// the top.
+    pub(crate) fn from_pixels(
+        device: &Device,
+        size: [u32; 2],
+        format: TextureFormat,
+        bytes: &[u8],
+    ) -> Result<Self> {
         let wgpu_device = device.wgpu_device();
         let (created, error) = scoped(wgpu_device, || {
             let texture = wgpu_device.create_texture_with_data(
@@ -73,29 +76,6 @@ impl Texture {
             return Err(Error::new(ErrorKind::Backend, CREATE).with_source(error));
         }
         Ok(Self { inner, view })
-    }
-
-    /// Wraps a view of a wgpu texture as a texture, and returns it with the
-    /// size and format of the viewed texture.
-    pub(crate) fn from_view(view: &::wgpu::TextureView) -> Result<(Self, [u32; 2], TextureFormat)> {
-        let texture = view.texture();
-        let format = from_wgpu(texture.format()).ok_or_else(|| {
-            Error::new(ErrorKind::InvalidArgument, WRAP).with_detail(format!(
-                "the viewed texture has the format {:?}, which slango does not support",
-                texture.format()
-            ))
-        })?;
-        check_wrappable(
-            texture.dimension(),
-            texture.mip_level_count(),
-            texture.depth_or_array_layers(),
-            texture.sample_count(),
-        )?;
-        let wrapped = Self {
-            inner: texture.clone(),
-            view: view.clone(),
-        };
-        Ok((wrapped, [texture.width(), texture.height()], format))
     }
 
     /// Copies the pixels of the texture, of `size` pixels, back from the
@@ -174,10 +154,6 @@ impl Texture {
             .contains(::wgpu::TextureUsages::RENDER_ATTACHMENT)
     }
 
-    pub(crate) fn wgpu_texture(&self) -> &::wgpu::Texture {
-        &self.inner
-    }
-
     pub(super) fn wgpu_view(&self) -> &::wgpu::TextureView {
         &self.view
     }
@@ -190,17 +166,6 @@ pub(super) fn to_wgpu(format: TextureFormat) -> ::wgpu::TextureFormat {
         TextureFormat::Bgra8Unorm => ::wgpu::TextureFormat::Bgra8Unorm,
         TextureFormat::Bgra8UnormSrgb => ::wgpu::TextureFormat::Bgra8UnormSrgb,
         TextureFormat::Depth32Float => ::wgpu::TextureFormat::Depth32Float,
-    }
-}
-
-fn from_wgpu(format: ::wgpu::TextureFormat) -> Option<TextureFormat> {
-    match format {
-        ::wgpu::TextureFormat::Rgba8Unorm => Some(TextureFormat::Rgba8Unorm),
-        ::wgpu::TextureFormat::Rgba8UnormSrgb => Some(TextureFormat::Rgba8UnormSrgb),
-        ::wgpu::TextureFormat::Bgra8Unorm => Some(TextureFormat::Bgra8Unorm),
-        ::wgpu::TextureFormat::Bgra8UnormSrgb => Some(TextureFormat::Bgra8UnormSrgb),
-        ::wgpu::TextureFormat::Depth32Float => Some(TextureFormat::Depth32Float),
-        _ => None,
     }
 }
 
@@ -234,37 +199,6 @@ fn descriptor(size: [u32; 2], format: TextureFormat) -> ::wgpu::TextureDescripto
         usage: usages(format),
         view_formats: &[],
     }
-}
-
-/// Fails with [`ErrorKind::InvalidArgument`] unless a wgpu texture with these
-/// properties is two-dimensional, with one mip level, one array layer, and
-/// one sample per pixel, so that its only view is the one that a kernel
-/// samples and that [`crate::Texture::size`] and [`crate::Texture::read`]
-/// describe.
-fn check_wrappable(
-    dimension: ::wgpu::TextureDimension,
-    mip_level_count: u32,
-    depth_or_array_layers: u32,
-    sample_count: u32,
-) -> Result<()> {
-    let detail = if dimension != ::wgpu::TextureDimension::D2 {
-        format!(
-            "the viewed texture has the dimension {dimension:?}, and slango supports only a two-dimensional texture"
-        )
-    } else if sample_count != 1 {
-        format!(
-            "the viewed texture has {sample_count} samples per pixel, and slango supports only one"
-        )
-    } else if mip_level_count != 1 {
-        format!("the viewed texture has {mip_level_count} mip levels, and slango supports only one")
-    } else if depth_or_array_layers != 1 {
-        format!(
-            "the viewed texture has {depth_or_array_layers} array layers, and slango supports only one"
-        )
-    } else {
-        return Ok(());
-    };
-    Err(Error::new(ErrorKind::InvalidArgument, WRAP).with_detail(detail))
 }
 
 /// The layout of the copy of a texture into a buffer: the backend needs each
@@ -309,5 +243,7 @@ impl ReadLayout {
     }
 }
 
+#[cfg(feature = "unstable-wgpu-30")]
+mod interop;
 #[cfg(test)]
 mod tests;

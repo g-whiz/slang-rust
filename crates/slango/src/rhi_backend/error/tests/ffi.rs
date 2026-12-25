@@ -7,16 +7,14 @@ use crate::error::ErrorKind;
 /// a directory of the OptiX headers for a device of the platform's graphics
 /// API, before it opens any device.
 fn refused_option() -> slang_rhi::Error {
-    let mut options =
-        slang_rhi::DeviceOptions::new(GlobalSession::new().expect("a global session of Slang"));
-    options
-        .device_type(if cfg!(target_os = "windows") {
+    let desc = slang_rhi::DeviceDesc::new(GlobalSession::new().expect("a global session of Slang"))
+        .with_device_type(if cfg!(target_os = "windows") {
             slang_rhi::DeviceType::D3d12
         } else {
             slang_rhi::DeviceType::Vulkan
         })
-        .optix_include_dir("/tmp/optix/include");
-    let Err(error) = slang_rhi::Device::new(&options) else {
+        .with_optix_include_dir("/tmp/optix/include");
+    let Err(error) = slang_rhi::Device::new(&desc) else {
         panic!("only a CUDA device takes the OptiX headers");
     };
     assert_eq!(error.kind(), slang_rhi::ErrorKind::InvalidArgument);

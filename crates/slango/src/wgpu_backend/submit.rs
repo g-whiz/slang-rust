@@ -2,6 +2,7 @@ use crate::buffer::byte_count;
 use crate::call::{Argument, CallArgument, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind};
 use crate::layout::Binding;
+use std::borrow::Cow;
 
 /// Returns an error of [`ErrorKind::Backend`] for an error that wgpu
 /// reported while it prepared or submitted the work of `subject`.
@@ -57,7 +58,7 @@ pub(super) fn bind_groups<P: AsRef<Binding>>(
     bindings: &[P],
     plan: &Plan,
     layouts: &[::wgpu::BindGroupLayout],
-    arguments: &[(&str, CallArgument<'_>)],
+    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
 ) -> Vec<::wgpu::BindGroup> {
     let groups = group_entries(bindings, plan);
     let uniforms: Vec<Vec<Option<::wgpu::Buffer>>> = groups
@@ -124,7 +125,7 @@ fn uniform_buffer(device: &::wgpu::Device, label: &str, bytes: &[u8]) -> ::wgpu:
 }
 
 fn resource_of<'a>(
-    arguments: &[(&str, CallArgument<'a>)],
+    arguments: &[(Cow<'_, str>, CallArgument<'a>)],
     index: usize,
 ) -> Option<::wgpu::BindingResource<'a>> {
     match arguments.get(index) {
@@ -138,7 +139,7 @@ fn resource_of<'a>(
             bound.handle.wgpu_sampler(),
         )),
         Some((_, Argument::Tlas(bound))) => match *bound.handle {},
-        Some((_, Argument::CooperativeMatrix(bound))) => match *bound.handle {},
+        Some((_, Argument::CooperativeVectorMatrix(bound))) => match *bound.handle {},
         Some((_, Argument::Value(_) | Argument::Gradient(Err(_)) | Argument::Address(_)))
         | None => None,
     }

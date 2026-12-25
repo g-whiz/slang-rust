@@ -11,11 +11,11 @@
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use slang_compiler::{Component, GlobalSession, LinkedProgram, Session, TargetFormat, Toggle};
+use slang_compiler::{CompileTarget, Component, GlobalSession, LinkedProgram, Session};
 use slang_rhi::{
-    Buffer, BufferDesc, BufferUsage, CommandBuffer, CommandEncoder, ComputePipeline,
-    DebugMessageSource, DebugMessageType, Device, DeviceOptions, DeviceType, Queue,
-    RayTracingPipeline, ShaderObject, ShaderTable,
+    Buffer, BufferDesc, BufferUsage, CommandBuffer, CommandEncoder, CommandQueue, ComputePipeline,
+    DebugMessageSource, DebugMessageType, Device, DeviceDesc, DeviceType, RayTracingPipeline,
+    ShaderObject, ShaderTable,
 };
 
 /// The device type of the platform, whose backend `slang-rhi-sys` builds.
@@ -27,10 +27,10 @@ pub(crate) const DEVICE_TYPE: DeviceType = DeviceType::Vulkan;
 
 /// The format of the code of a device of [`DEVICE_TYPE`].
 #[cfg(windows)]
-pub(crate) const TARGET_FORMAT: TargetFormat = TargetFormat::Dxil;
+pub(crate) const COMPILE_TARGET: CompileTarget = CompileTarget::Dxil;
 /// The format of the code of a device of [`DEVICE_TYPE`].
 #[cfg(not(windows))]
-pub(crate) const TARGET_FORMAT: TargetFormat = TargetFormat::Spirv;
+pub(crate) const COMPILE_TARGET: CompileTarget = CompileTarget::Spirv;
 
 /// The name that slang-rhi gives the graphics API of [`DEVICE_TYPE`].
 #[cfg(windows)]
@@ -64,24 +64,19 @@ impl Messages {
 
 /// Returns the options of a device of [`DEVICE_TYPE`] whose debug callback records every
 /// message in the returned list.
-pub(crate) fn options(validation: Toggle) -> (DeviceOptions, Messages) {
+pub(crate) fn options(validation: bool) -> (DeviceDesc, Messages) {
     options_for(DEVICE_TYPE, validation)
 }
 
 /// Returns the options of a device of `device_type` whose debug callback
 /// records every message in the returned list.
-pub(crate) fn options_for(
-    device_type: DeviceType,
-    validation: Toggle,
-) -> (DeviceOptions, Messages) {
+pub(crate) fn options_for(device_type: DeviceType, validation: bool) -> (DeviceDesc, Messages) {
     let messages = Messages::default();
     let record = messages.clone();
-    let mut options =
-        DeviceOptions::new(GlobalSession::new().expect("Slang creates a global session"));
-    options
-        .device_type(device_type)
-        .validation(validation)
-        .debug_callback(move |message| {
+    let desc = DeviceDesc::new(GlobalSession::new().expect("Slang creates a global session"))
+        .with_device_type(device_type)
+        .with_validation(validation)
+        .with_debug_callback(move |message| {
             let entry = (
                 message.message_type(),
                 message.source(),
@@ -94,11 +89,11 @@ pub(crate) fn options_for(
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(entry);
         });
-    (options, messages)
+    (desc, messages)
 }
 
 /// Opens a device and prints its adapter.
-pub(crate) fn open(options: &DeviceOptions) -> Device {
+pub(crate) fn open(options: &DeviceDesc) -> Device {
     let device = Device::new(options).expect("slang-rhi opens a device");
     let _ignored = writeln!(
         std::io::stderr(),
@@ -170,7 +165,7 @@ fn platform_device(
     require: &str,
     missing: impl FnOnce(&Device) -> Option<&'static str>,
 ) -> Option<(Device, Messages)> {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = Device::new(&options).expect("slang-rhi opens a device");
     let adapter = device.info().adapter_name();
     if let Some(feature) = missing(&device) {
@@ -229,15 +224,15 @@ const REQUIRE_CUDA: &str = "SLANG_RUST_REQUIRE_CUDA";
 /// and it fails when a CUDA adapter is listed and the device does not open.
 #[cfg(feature = "cuda")]
 pub(crate) fn cuda_device(test: &str) -> Option<(Device, Messages)> {
-    cuda_device_with(test, |_| {})
+    cuda_device_with(test, |desc| desc)
 }
 
 /// Opens a CUDA device for the test `test` as [`cuda_device`] does, with the
-/// options that `configure` changes.
+/// description that `configure` returns.
 #[cfg(feature = "cuda")]
 pub(crate) fn cuda_device_with(
     test: &str,
-    configure: impl FnOnce(&mut DeviceOptions),
+    configure: impl FnOnce(DeviceDesc) -> DeviceDesc,
 ) -> Option<(Device, Messages)> {
     let adapters = slang_rhi::adapters(DeviceType::Cuda).expect("slang-rhi lists the adapters");
     if adapters.is_empty() {
@@ -245,9 +240,8 @@ pub(crate) fn cuda_device_with(
         skip_or_fail(&line, REQUIRE_CUDA);
         return None;
     }
-    let (mut options, messages) = options_for(DeviceType::Cuda, Toggle::Off);
-    configure(&mut options);
-    let device = Device::new(&options).expect("slang-rhi opens a CUDA device");
+    let (options, messages) = options_for(DeviceType::Cuda, false);
+    let device = Device::new(&configure(options)).expect("slang-rhi opens a CUDA device");
     let _ignored = writeln!(
         std::io::stderr(),
         "{test} runs on the CUDA adapter {}",
@@ -340,15 +334,20 @@ pub(crate) fn pipeline_entry(
 
 /// Records commands with `commands` and returns the finished command buffer,
 /// which the caller submits.
-pub(crate) fn record(queue: &Queue, commands: impl FnOnce(&mut CommandEncoder)) -> CommandBuffer {
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+pub(crate) fn record(
+    queue: &CommandQueue,
+    commands: impl FnOnce(&mut CommandEncoder),
+) -> CommandBuffer {
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     commands(&mut encoder);
     encoder.finish().expect("the encoder finishes")
 }
 
 /// Records commands with `commands`, submits them to `queue`, and waits for
 /// the queue.
-pub(crate) fn submit(queue: &Queue, commands: impl FnOnce(&mut CommandEncoder)) {
+pub(crate) fn submit(queue: &CommandQueue, commands: impl FnOnce(&mut CommandEncoder)) {
     queue
         .submit([record(queue, commands)])
         .expect("the queue receives the work");
@@ -365,9 +364,7 @@ pub(crate) fn record_run(
 ) {
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(pipeline)?;
-            set(&mut root)?;
-            drop(root);
+            pass.bind_pipeline(pipeline, |root| set(root))?;
             pass.dispatch(thread_groups)
         })
         .expect("the pass records");
@@ -397,9 +394,7 @@ pub(crate) fn record_rays(
 ) {
     encoder
         .ray_tracing_pass(|pass| {
-            let mut root = pass.bind_pipeline(pipeline, table)?;
-            set(&mut root)?;
-            drop(root);
+            pass.bind_pipeline(pipeline, table, |root| set(root))?;
             pass.dispatch_rays(ray_generation, extent)
         })
         .expect("the pass records");
@@ -408,7 +403,7 @@ pub(crate) fn record_rays(
 /// Records the pass of [`record_rays`] with `encoder`, submits the encoder to
 /// `queue`, and waits for the queue.
 pub(crate) fn run_rays(
-    queue: &Queue,
+    queue: &CommandQueue,
     mut encoder: CommandEncoder,
     program: (&RayTracingPipeline, &ShaderTable, u32),
     extent: [u32; 3],
@@ -427,7 +422,7 @@ pub(crate) fn set_floats(
     name: &str,
     values: &[f32],
 ) -> slang_rhi::Result<()> {
-    let offset = object.offset_of(name)?.expect("the object has the field");
+    let offset = object.offset_of(name)?;
     object.set_data(offset, &bytes(values))
 }
 
@@ -437,9 +432,7 @@ pub(crate) fn set_buffer(
     name: &str,
     buffer: &Buffer,
 ) -> slang_rhi::Result<()> {
-    let offset = object
-        .offset_of(name)?
-        .expect("the object has the parameter");
+    let offset = object.offset_of(name)?;
     object.set_buffer(offset, buffer)
 }
 
@@ -549,19 +542,17 @@ pub(crate) fn double(device: &Device) -> Vec<f32> {
 pub(crate) fn double_with(device: &Device, pipeline: &ComputePipeline) -> Vec<f32> {
     let values = float_buffer(device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(pipeline)?;
-            let factor = root
-                .offset_of("factor")?
-                .expect("the kernel declares factor");
-            root.set_data(factor, &2.0_f32.to_le_bytes())?;
-            let target = root
-                .offset_of("values")?
-                .expect("the kernel declares values");
-            root.set_buffer(target, &values)?;
-            drop(root);
+            pass.bind_pipeline(pipeline, |root| {
+                let factor = root.offset_of("factor")?;
+                root.set_data(factor, &2.0_f32.to_le_bytes())?;
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values)
+            })?;
             pass.dispatch([1, 1, 1])
         })
         .expect("the pass records");
@@ -594,13 +585,11 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
         |encoder| {
             encoder
                 .compute_pass(|pass| {
-                    let mut root = pass.bind_pipeline(&pipeline)?;
-                    set_buffer(&mut root, "values", &values)?;
-                    drop(root);
+                    pass.bind_pipeline(&pipeline, |root| set_buffer(root, "values", &values))?;
                     for groups in [[0, 1, 1], [1, 0, 1], [1, 1, 0], [1, 1, 1]] {
                         pass.dispatch(groups)?;
                     }
-                    Ok(())
+                    slang_rhi::Result::Ok(())
                 })
                 .expect("the pass records");
         },

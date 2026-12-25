@@ -89,7 +89,7 @@ impl Kernel {
         subject: Subject<'_>,
         layout: &KernelLayout,
         plan: &Plan,
-        arguments: &[(&str, CallArgument<'_>)],
+        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
         groups: [u32; 3],
     ) -> Result<()> {
         let ((), error) = scoped(device.wgpu_device(), || {
@@ -108,7 +108,7 @@ impl Kernel {
         device: &Device,
         layout: &KernelLayout,
         plan: &Plan,
-        arguments: &[(&str, CallArgument<'_>)],
+        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
         groups: [u32; 3],
     ) {
         let name = layout.name.as_str();
@@ -152,7 +152,7 @@ pub(super) fn pipeline_error_kind(error: &::wgpu::Error) -> ErrorKind {
 }
 
 /// Returns the size of the immediates of the kernel's pipeline layout, and
-/// fails with [`ErrorKind::MissingFeature`] when the device cannot pass them.
+/// fails with [`ErrorKind::Unsupported`] when the device cannot pass them.
 fn immediate_size(layout: &KernelLayout, device: &::wgpu::Device) -> Result<u32> {
     let Some(immediates) = &layout.immediates else {
         return Ok(0);
@@ -166,17 +166,17 @@ fn immediate_size(layout: &KernelLayout, device: &::wgpu::Device) -> Result<u32>
 }
 
 /// Returns `size` as the size of the immediates of the kernel `name`, and
-/// fails with [`ErrorKind::MissingFeature`] when the device lacks the feature
+/// fails with [`ErrorKind::Unsupported`] when the device lacks the feature
 /// or `size` exceeds the device's `limit`.
 fn checked_immediate_size(name: &str, has_feature: bool, limit: u32, size: u64) -> Result<u32> {
     if !has_feature {
-        return Err(Error::new(ErrorKind::MissingFeature, LOAD).with_detail(format!(
+        return Err(Error::new(ErrorKind::Unsupported, LOAD).with_detail(format!(
             "the kernel `{name}` has `uniform` parameters, which need the feature IMMEDIATES that the device lacks"
         )));
     }
     match u32::try_from(size) {
         Ok(size) if size <= limit => Ok(size),
-        _ => Err(Error::new(ErrorKind::MissingFeature, LOAD).with_detail(format!(
+        _ => Err(Error::new(ErrorKind::Unsupported, LOAD).with_detail(format!(
             "the `uniform` parameters of the kernel `{name}` take {size} bytes of immediates, and the device allows {limit}"
         ))),
     }
@@ -236,7 +236,7 @@ fn binding_type(resource: &Resource) -> ::wgpu::BindingType {
             },
             *stride,
         ),
-        Resource::CooperativeMatrix { access } => buffer(
+        Resource::CooperativeVectorMatrix { access } => buffer(
             ::wgpu::BufferBindingType::Storage {
                 read_only: *access == Access::ReadOnly,
             },

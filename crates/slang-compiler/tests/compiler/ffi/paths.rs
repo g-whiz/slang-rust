@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
 
 use super::support::scratch_dir;
 
@@ -57,7 +57,7 @@ fn child() {
     };
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .search_path("mods")
         .build()
         .expect("Slang creates the session");

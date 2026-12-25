@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-22 |
+| Date | 2026-12-25 |
 | Applies to | `crates/slang-glslang-sys` |
 
 ## Abstract
@@ -233,7 +233,9 @@ The shim calls no function of Slang other than `getSingleton` and the methods of
 
 ## 6. The Exported Function and Its Installation
 
-SGL-11. The loader shim MUST export exactly one function, `extern "C" ISlangSharedLibraryLoader* slang_glslang_sys_loader(void)`, which returns the static loader of SGL-10 and does nothing else. The crate MUST declare it in Rust as `pub safe fn slang_glslang_sys_loader() -> *mut slang_compiler_sys::ISlangSharedLibraryLoader` in an `unsafe extern "C"` block, and MUST NOT declare any other foreign item.
+SGL-11. The loader shim MUST export exactly one function, `extern "C" ISlangSharedLibraryLoader* slang_glslang_sys_loader(void)`, which returns the static loader of SGL-10 and does nothing else. The crate MUST declare it in Rust as `pub safe fn loader() -> *mut slang_compiler_sys::ISlangSharedLibraryLoader`, with `#[link_name = "slang_glslang_sys_loader"]` and `#[must_use]`, in an `unsafe extern "C"` block, and MUST NOT declare any other foreign item.
+
+The C++ symbol carries the name of the crate, because every symbol of a program shares one namespace. The Rust name does not repeat it, because a caller already writes `slang_glslang_sys::loader()`.
 
 One function that returns an object and calls nothing keeps the shim out of every call into Slang. The installation then is an ordinary call of a generated thunk, which the frozen abort guard of `slang-compiler` and its checker already cover, so neither changes.
 
@@ -248,7 +250,7 @@ A user of `slang-compiler-sys` alone, with its feature `vendored`, gets SPIR-V t
 This illustration shows the installation by a direct user of the raw bindings:
 
 ```rust
-let loader = slang_glslang_sys::slang_glslang_sys_loader();
+let loader = slang_glslang_sys::loader();
 // SAFETY: `global_session` is a live global session of the vendored Slang
 // that this program links, only this thread uses it, and the loader is a
 // static object.
@@ -429,7 +431,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SGL-8 | 5 | The shim answers names that start with `slang-glslang` with the ten linked functions and passes every other name to the default loader. |
 | SGL-9 | 5 | The shim reaches the default loader through Slang's internal singleton, compiled against the same tree. |
 | SGL-10 | 5 | The loader and library are static, stateless objects whose reference counting frees nothing and whose queries answer only their own interfaces. |
-| SGL-11 | 6 | One exported `extern "C"` function returns the loader, declared in Rust with the generated interface type. |
+| SGL-11 | 6 | One exported `extern "C"` function returns the loader, declared in Rust as `loader` with the generated interface type. |
 | SGL-12 | 6 | `slang-compiler` with `vendored` installs the loader on every global session through the guarded thunk before returning it. |
 | SGL-13 | 7 | The crate-level `unsafe_code` expectation covers the one `unsafe extern "C"` block, whose one function is a `safe fn` that states its condition on the pointer in its body. |
 | SGL-14 | 10 | The crate documentation states the build, the requirements, the linked libraries, the installation, the safety contract, and the risk of another glslang. |

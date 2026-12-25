@@ -133,8 +133,8 @@ trait Host {
 struct Generated {
     bindings: String,
     symbols: String,
-    abi_probe: Option<String>,
-    wrappers: Option<String>,
+    abi_probe: String,
+    wrappers: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,16 +323,6 @@ fn configure(host: &impl Host, directives: &mut Vec<String>) -> Result<(), Build
     };
     run_configure_step(host, &build, &source, &native)?;
     let generated = generate(host, &source, &layout.config_dir, &target)?;
-    let Some(probe) = &generated.abi_probe else {
-        return Err(BuildError(format!(
-            "the binding generator returned no ABI probe for the target {target}, so the build cannot check the layout of the bindings against the compiler that builds slang-rhi"
-        )));
-    };
-    let Some(wrappers) = &generated.wrappers else {
-        return Err(BuildError(format!(
-            "the binding generator returned no wrapper functions for the target {target}, so the build cannot make the methods that take or return an aggregate by value callable"
-        )));
-    };
     let config = host
         .read(&layout.config_header)
         .map_err(|error| file_error("read", &layout.config_header, &error))?;
@@ -344,8 +334,8 @@ fn configure(host: &impl Host, directives: &mut Vec<String>) -> Result<(), Build
             platform: &platform,
             compiler: &toolchain.identity,
             cmake_version: &cmake_version,
-            probe,
-            wrappers,
+            probe: &generated.abi_probe,
+            wrappers: &generated.wrappers,
             config: &config,
         },
     );
@@ -361,7 +351,7 @@ fn configure(host: &impl Host, directives: &mut Vec<String>) -> Result<(), Build
     ));
     let state = entry_state(host, &entry, &inputs, &platform)?;
     if state != EntryState::Complete {
-        build_libraries(host, &build, probe, wrappers)?;
+        build_libraries(host, &build, &generated.abi_probe, &generated.wrappers)?;
         store_entry(
             host,
             &entries,

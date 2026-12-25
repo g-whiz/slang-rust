@@ -1,5 +1,7 @@
 use std::error::Error as StdError;
 
+use slang_compiler::Diagnostics;
+
 use super::{
     HitGroup, Limits, Lists, MAX_RAYS, check_lists, check_rays, ray_generation_index, select,
     usable,
@@ -265,7 +267,7 @@ fn the_selection_refuses_a_name_that_is_no_entry_point_of_its_stage() {
         let mut given = lists();
         change(&mut given);
         assert_eq!(
-            refused(select(&records, &given), ErrorKind::InvalidArgument),
+            refused(select(&records, &given), ErrorKind::NotFound),
             format!("cannot create a ray tracing pipeline: {problem}")
         );
     }
@@ -289,24 +291,23 @@ fn the_selection_refuses_a_hit_group_with_the_name_of_an_entry_point_of_the_pipe
 }
 
 #[test]
-fn a_rejected_entry_point_fails_with_its_kind_detail_and_source() {
+fn a_rejected_entry_point_fails_with_its_kind_detail_and_messages() {
     let mut rejected = record("bad", RayTracingStage::RayGeneration);
     rejected.usable = Err(Rejection {
         kind: ErrorKind::Compile,
         detail: "Slang failed on the ray generation entry point `bad`".to_owned(),
-        source: Some("error 30019: an expression".to_owned()),
+        diagnostics: Diagnostics::new("error 30019: an expression".to_owned()),
     });
     let good = record("rayGen", RayTracingStage::RayGeneration);
     let error = usable(&[&good, &rejected]).expect_err("the rejected entry point fails");
     assert_eq!(error.kind(), ErrorKind::Compile);
     assert_eq!(
         error.to_string(),
-        "cannot create a ray tracing pipeline: Slang failed on the ray generation entry point `bad`"
+        "cannot create a ray tracing pipeline: Slang failed on the ray generation entry point `bad`:
+error 30019: an expression"
     );
-    assert_eq!(
-        StdError::source(&error).map(ToString::to_string),
-        Some("error 30019: an expression".to_owned())
-    );
+    assert_eq!(error.diagnostics().as_str(), "error 30019: an expression");
+    assert!(StdError::source(&error).is_none());
     assert_eq!(
         usable(&[&good]).expect("the entry point is usable").len(),
         1
@@ -376,10 +377,7 @@ fn a_trace_names_a_ray_generation_entry_point_of_the_pipeline_by_its_position() 
         1
     );
     assert_eq!(
-        refused(
-            ray_generation_index("miss", &pipeline),
-            ErrorKind::InvalidArgument
-        ),
+        refused(ray_generation_index("miss", &pipeline), ErrorKind::NotFound),
         "cannot trace rays with a ray tracing pipeline: the pipeline has no ray generation entry point named `miss`"
     );
 }

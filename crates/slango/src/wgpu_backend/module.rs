@@ -2,14 +2,20 @@ use std::cell::OnceCell;
 use std::path::{self, Path, PathBuf};
 use std::rc::Rc;
 
-use slang_compiler::{CompilerOptions, GlobalSession, LinkedProgram, Target, TargetFormat, Toggle};
+use slang_compiler::{
+    CompileTarget, CompilerOptions, Diagnostics, GlobalSession, LinkedProgram, Target, Toggle,
+};
 
 use super::device::Device;
 use super::kernel::{Kernel, LOAD};
+use crate::call;
 use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FIND, FunctionModule, Generated, Mode, get_or_try_init};
-use crate::layout::{self, Compiled, CompiledKernel, KernelLayout, Rejection, Source, UsageSource};
+use crate::layout::{
+    self, Binding, Compiled, CompiledKernel, KernelLayout, Messages, Rejection, Resource, Source,
+    Usage, UsageSource,
+};
 use crate::module::{Loaded, Origin, RejectedKernel};
 
 /// A module that generated code embeds for the backend wgpu: its layout
@@ -55,11 +61,11 @@ struct OwnedSource {
     name: String,
     path: String,
     text: String,
-    search_path: Option<PathBuf>,
+    search_paths: Vec<PathBuf>,
 }
 
 impl OwnedSource {
-    /// Copies `source` with its paths made absolute. It keeps both paths as
+    /// Copies `source` with its paths made absolute. It keeps the paths as
     /// they are when the system cannot name the working directory or its name
     /// is not text, which Slang needs.
     fn new(source: &Source<'_>) -> Self {
@@ -67,7 +73,7 @@ impl OwnedSource {
             name,
             path,
             text,
-            search_path,
+            search_paths,
         } = *source;
         let absolute = |path: &Path| {
             path::absolute(path)
@@ -76,19 +82,19 @@ impl OwnedSource {
                 .into_string()
                 .ok()
         };
-        let paths = match search_path {
-            None => absolute(Path::new(path)).map(|path| (path, None)),
-            Some(search_path) => absolute(Path::new(path))
-                .zip(absolute(search_path))
-                .map(|(path, search_path)| (path, Some(search_path.into()))),
-        };
-        let (path, search_path) =
-            paths.unwrap_or_else(|| (path.to_owned(), search_path.map(Path::to_path_buf)));
+        let paths = absolute(Path::new(path)).zip(
+            search_paths
+                .iter()
+                .map(|path| absolute(path).map(PathBuf::from))
+                .collect(),
+        );
+        let (path, search_paths) =
+            paths.unwrap_or_else(|| (path.to_owned(), search_paths.to_vec()));
         Self {
             name: name.to_owned(),
             path,
             text: text.to_owned(),
-            search_path,
+            search_paths,
         }
     }
 
@@ -97,8 +103,21 @@ impl OwnedSource {
             name: &self.name,
             path: &self.path,
             text: &self.text,
-            search_path: self.search_path.as_deref(),
+            search_paths: &self.search_paths,
         }
+    }
+
+    /// Compiles the source for SPIR-V in a session of its own from `global`
+    /// with `options` for the target. It drops the warnings of Slang, which
+    /// the load of the module has given already.
+    fn compile(
+        &self,
+        global: &GlobalSession,
+        options: CompilerOptions,
+    ) -> Result<slang_compiler::Module> {
+        let target = Target::new(CompileTarget::Spirv).options(options);
+        layout::load_module(global, &self.source(), target, None, &Messages::default())
+            .map_err(|error| error.in_module(&self.name))
     }
 }
 
@@ -106,11 +125,13 @@ impl Module {
     /// Compiles the module of `source` to SPIR-V and creates every kernel of
     /// it on the device.
     pub(crate) fn load(device: &Device, source: &Source<'_>, _origin: Origin) -> Result<Loaded> {
-        Self::load_compiled(
-            device,
-            layout::compile(source, None)?.compiled,
-            Some(OwnedSource::new(source)),
-        )
+        let messages = Messages::default();
+        let compiled = layout::compile(source, None, &messages)?.compiled;
+        let source = OwnedSource::new(source);
+        Ok(Loaded {
+            diagnostics: messages.into_diagnostics(),
+            ..Self::load_compiled(device, compiled, Some(source))?
+        })
     }
 
     /// Decodes the encoded snapshot of an embedded module and creates every
@@ -123,8 +144,9 @@ impl Module {
     /// with no call into Slang, except each kernel that uses an acceleration
     /// structure, which wgpu runs only behind an experimental feature, a
     /// pointer, which naga does not read, or cooperative vectors, which wgpu
-    /// lacks. The module keeps such a kernel as a rejection. The module keeps
-    /// `source` for its functions.
+    /// lacks, or more storage buffers than the device binds. The module keeps
+    /// such a kernel as a rejection. The module keeps `source` for its
+    /// functions.
     fn load_compiled(
         device: &Device,
         compiled: Compiled,
@@ -132,13 +154,14 @@ impl Module {
     ) -> Result<Loaded> {
         let mut kernels = Vec::new();
         let mut rejected = Vec::new();
+        let max_storage_buffers = device.max_storage_buffers();
         for CompiledKernel {
             layout,
             spirv,
             cooperative_vectors,
         } in compiled.kernels
         {
-            if let Some(rejection) = rejection(&layout, cooperative_vectors) {
+            if let Some(rejection) = rejection(&layout, cooperative_vectors, max_storage_buffers) {
                 rejected.push(RejectedKernel {
                     name: layout.name,
                     rejection,
@@ -161,6 +184,7 @@ impl Module {
             rejected,
             render: compiled.render,
             ray_tracing: Vec::new(),
+            diagnostics: Diagnostics::default(),
         })
     }
 
@@ -178,8 +202,7 @@ impl Module {
         };
         let module = get_or_try_init(module, || {
             let global = GlobalSession::new().map_err(Error::compile)?;
-            let target = Target::new(TargetFormat::Spirv);
-            layout::load_module(&global, &source.source(), target, None)
+            source.compile(&global, CompilerOptions::default())
         })?;
         Ok(FunctionModule {
             name: &source.name,
@@ -200,11 +223,8 @@ impl Module {
         } = &*self.functions;
         let source = source.as_ref().ok_or_else(no_source)?;
         get_or_try_init(derivatives, || {
-            let mut options = CompilerOptions::default();
-            options.emit_spirv_directly(Toggle::Off);
-            let target = Target::new(TargetFormat::Spirv).options(options);
-            let global = module.session().global_session();
-            layout::load_module(global, &source.source(), target, None)
+            let options = CompilerOptions::new().emit_spirv_directly(Toggle::Off);
+            source.compile(module.session().global_session(), options)
         })
     }
 
@@ -226,7 +246,7 @@ impl Module {
         let generated = Generated::new(module, name, text)?;
         let (layout, _, code, _) = generated.walk(UsageSource::Metadata)?;
         let vectors = code.is_some_and(|code| code.cooperative_vectors);
-        if let Some(rejection) = rejection(&layout, vectors) {
+        if let Some(rejection) = rejection(&layout, vectors, device.max_storage_buffers()) {
             return Err(rejection.error(LOAD));
         }
         let spirv = layout::spirv(&generated.program, 0, generated.target, &layout.name)?;
@@ -237,10 +257,15 @@ impl Module {
 
 /// Returns the rejection of a kernel of `layout` that uses an acceleration
 /// structure, a pointer, or cooperative vectors, which `cooperative_vectors`
-/// tells of its code, or `None` for a kernel that wgpu can run.
-fn rejection(layout: &KernelLayout, cooperative_vectors: bool) -> Option<Rejection> {
+/// tells of its code, or more than `max_storage_buffers` storage buffers, or
+/// `None` for a kernel that wgpu can run on the device with that limit.
+fn rejection(
+    layout: &KernelLayout,
+    cooperative_vectors: bool,
+    max_storage_buffers: u32,
+) -> Option<Rejection> {
     let name = &layout.name;
-    let detail = if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
+    let unsupported = if let Some(path) = layout::used_acceleration_structure(&layout.bindings) {
         format!(
             "the kernel `{name}` uses the acceleration structure `{path}`, and ray tracing needs the feature `rhi` of slango"
         )
@@ -248,17 +273,40 @@ fn rejection(layout: &KernelLayout, cooperative_vectors: bool) -> Option<Rejecti
         format!(
             "the kernel `{name}` uses the pointer `{path}`, and the address of a buffer needs the feature `rhi` of slango"
         )
-    } else {
-        let uses = layout::cooperative_use(&layout.bindings, cooperative_vectors)?;
+    } else if let Some(uses) = layout::cooperative_use(&layout.bindings, cooperative_vectors) {
         format!(
             "the kernel `{name}` {uses}, and cooperative vectors need the feature `rhi` of slango"
         )
+    } else {
+        let excess = call::excess_storage_buffers(
+            format_args!("the kernel `{name}` uses"),
+            used_storage_buffers(&layout.bindings),
+            "",
+            max_storage_buffers,
+        )?;
+        return Some(Rejection {
+            kind: ErrorKind::InvalidArgument,
+            detail: excess,
+            diagnostics: Diagnostics::default(),
+        });
     };
     Some(Rejection {
         kind: ErrorKind::Unsupported,
-        detail,
-        source: None,
+        detail: unsupported,
+        diagnostics: Diagnostics::default(),
     })
+}
+
+/// Returns the number of `bindings` that their entry point uses and that are
+/// storage buffers.
+fn used_storage_buffers(bindings: &[Binding]) -> usize {
+    bindings
+        .iter()
+        .filter(|binding| {
+            binding.usage == Usage::Used
+                && matches!(binding.resource, Resource::StorageBuffer { .. })
+        })
+        .count()
 }
 
 /// Returns the error of a function of a module that holds no source.

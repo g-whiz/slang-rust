@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use crate::GeneratedSlangRhi;
 use crate::check::{Selection, Validator, WithoutDefault, unfixed_prim};
 use crate::error::{Error, ErrorKind, Location, Result};
 use crate::model::{
@@ -25,9 +26,9 @@ const SUFFIXED_KEYWORDS: &[&str] = &["crate", "self", "Self", "super", "_"];
 pub(crate) struct Emitted {
     pub(crate) bindings: String,
     pub(crate) symbols: String,
-    pub(crate) abi_probe: Option<String>,
-    pub(crate) wrappers: Option<String>,
     pub(crate) types: TypeNames,
+    slots: Vec<Slot>,
+    wrappers: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,20 +59,7 @@ pub(crate) fn emit(selection: &Selection, rules: &RuleSet, target: &str) -> Resu
         rules.library
     );
     bindings.push_str(&emitter.out);
-    let mut symbols = symbols(rules.own_crate, &emitter.functions);
-    let abi_probe = if rules.abi_probe {
-        symbols.push_str(&slot_list(rules.own_crate, &emitter.slots));
-        Some(crate::probe::probe(
-            selection,
-            rules,
-            Some(emitter.slots.as_slice()),
-        )?)
-    } else {
-        None
-    };
-    let wrappers = rules
-        .abi_probe
-        .then(|| format!("#include \"{}\"\n\n{}", rules.main_header, emitter.wrappers));
+    let symbols = symbols(rules.own_crate, &emitter.functions);
     let opaque = emitter.opaque_names;
     let included = emitter
         .types
@@ -81,9 +69,30 @@ pub(crate) fn emit(selection: &Selection, rules: &RuleSet, target: &str) -> Resu
     Ok(Emitted {
         bindings,
         symbols,
-        abi_probe,
-        wrappers,
         types: TypeNames { included, opaque },
+        slots: emitter.slots,
+        wrappers: emitter.wrappers,
+    })
+}
+
+pub(crate) fn with_native_units(
+    emitted: Emitted,
+    selection: &Selection,
+    rules: &RuleSet,
+) -> Result<GeneratedSlangRhi> {
+    let Emitted {
+        bindings,
+        mut symbols,
+        types: _,
+        slots,
+        wrappers,
+    } = emitted;
+    symbols.push_str(&slot_list(rules.own_crate, &slots));
+    Ok(GeneratedSlangRhi {
+        bindings,
+        symbols,
+        abi_probe: crate::probe::probe(selection, rules, Some(&slots))?,
+        wrappers: format!("#include \"{}\"\n\n{wrappers}", rules.main_header),
     })
 }
 
@@ -209,7 +218,7 @@ impl<'a> Emitter<'a> {
         };
         if let Some(other) = names.get(rust) {
             return Err(Error::at(
-                ErrorKind::NameCollision,
+                ErrorKind::NameConflict,
                 location,
                 format!(
                     "{cxx} and {} ({}) would both have the Rust name {rust}",
@@ -546,16 +555,14 @@ impl<'a> Emitter<'a> {
         if interface.com {
             self.interface_uuid_impl(item, interface, &name)?;
         }
-        if self.rules.abi_probe {
-            for method in &interface.methods {
-                self.slots.push(Slot {
-                    interface_cxx: item.name.cxx.clone(),
-                    interface_rust: name.clone(),
-                    method: method.name.clone(),
-                    field: ident(method.rust_name()),
-                    canonical: method.canonical.clone(),
-                });
-            }
+        for method in &interface.methods {
+            self.slots.push(Slot {
+                interface_cxx: item.name.cxx.clone(),
+                interface_rust: name.clone(),
+                method: method.name.clone(),
+                field: ident(method.rust_name()),
+                canonical: method.canonical.clone(),
+            });
         }
         for method in &interface.methods {
             self.wrapper(item, &name, method)?;

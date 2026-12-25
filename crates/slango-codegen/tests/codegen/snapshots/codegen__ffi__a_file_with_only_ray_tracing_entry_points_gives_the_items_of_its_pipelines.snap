@@ -5,35 +5,39 @@ expression: "bindings(\"ray_tracing.slang\")"
 const _: &str = ::core::include_str!("<shaders>/ray_tracing.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 3,
+        ::slango::__private::ENCODING_VERSION == 4,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
-    /// The module of the bindings for slango with the feature `wgpu`:
-    /// its layout snapshot with its SPIR-V, encoded when the crate
-    /// was built.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        encoded: b"<encoded snapshot>",
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+        /// the crate was built.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            encoded: b"<encoded snapshot>",
+        };
+    }
 }
 ::slango::__private::rhi_only! {
-    /// The module of the bindings for slango with the feature `rhi`:
-    /// the Slang source of the module and of each module that it
-    /// imports, each after the modules that it imports, which a load
-    /// compiles for the device.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        sources: &[
-            ::slango::__private::EmbeddedSource {
-                name: "ray_tracing",
-                path: "<shaders>/ray_tracing.slang",
-                text: ::core::include_str!("<shaders>/ray_tracing.slang"),
-            },
-        ],
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `rhi`: the Slang source of the module and of each module
+        /// that it imports, each after the modules that it imports,
+        /// which a load compiles for the device.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            sources: &[
+                ::slango::__private::EmbeddedSource {
+                    name: "ray_tracing",
+                    path: "<shaders>/ray_tracing.slang",
+                    text: ::core::include_str!("<shaders>/ray_tracing.slang"),
+                },
+            ],
+        };
+    }
 }
 ::slango::__private::wgpu_only! {
     /// The Slang structure `Ray`, with the std430 layout that Slang gives it in a structured buffer for slango with the feature `wgpu`, a buffer in GPU memory that holds an array of elements of one type.
     ///
-    /// Each public field holds the field of the same name at the offset that Slang gives it, and private fields hold the padding, so a value is created with [`Self::new`]. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
+    /// Each public field holds the field of the same name at the offset that Slang gives it, and private fields hold the padding, so a value is created with [`Self::new`] or [`Default`](::core::default::Default). A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Ray {
@@ -129,7 +133,7 @@ const _: &str = ::core::include_str!("<shaders>/ray_tracing.slang");
 ::slango::__private::rhi_only! {
     /// The Slang structure `Ray`, with the packed layout that Slang gives it in a structured buffer for slango with the feature `rhi`, a buffer in GPU memory that holds an array of elements of one type.
     ///
-    /// Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`], as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
+    /// Each public field holds the field of the same name at the offset that Slang gives it. The layout has no padding, and a private field of zero size rules out a struct expression, so a value is created with [`Self::new`] or [`Default`](::core::default::Default), as in a layout with padding. A [`slango::Buffer`] of the struct binds to a structured buffer of the structure.
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Ray {
@@ -221,10 +225,23 @@ const _: &str = ::core::include_str!("<shaders>/ray_tracing.slang");
         }
     }
 }
+impl ::core::default::Default for Ray {
+    /// Returns the structure with zero in every number and
+    /// `false` in every `bool`.
+    fn default() -> Self {
+        Self::new([0.0; 3], 0, [0.0; 3])
+    }
+}
 /// The Slang structure `Fade`, which a trace takes as a plain value.
 ///
 /// A dispatch sets each field of the value by its path, so the
 /// struct has no padding.
+///
+/// Create a value with [`Self::new`], or change the fields of the
+/// value of [`Default`](::core::default::Default). A struct
+/// expression stops compiling when a structured buffer of the
+/// shader takes the structure as its element, because the struct
+/// then has private fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fade {
     /// The field `near` of the Slang structure.
@@ -237,6 +254,13 @@ impl Fade {
     #[must_use]
     pub const fn new(near: f32, colour: [f32; 3]) -> Self {
         Self { near, colour }
+    }
+}
+impl ::core::default::Default for Fade {
+    /// Returns the structure with zero in every number and
+    /// `false` in every `bool`.
+    fn default() -> Self {
+        Self::new(0.0, [0.0; 3])
     }
 }
 ::slango::__private::rhi_only! {
@@ -273,6 +297,16 @@ impl Fade {
             }
         }
     }
+    /// The closest-hit entry points of the module, which has none, so no value exists.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum ClosestHit {}
+    impl ClosestHit {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {}
+        }
+    }
     /// The any-hit entry points of the module.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub enum AnyHit {
@@ -288,6 +322,26 @@ impl Fade {
             }
         }
     }
+    /// The intersection entry points of the module, which has none, so no value exists.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Intersection {}
+    impl Intersection {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {}
+        }
+    }
+    /// The callable entry points of the module, which has none, so no value exists.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Callable {}
+    impl Callable {
+        /// Returns the name of the entry point in the Slang module.
+        #[must_use]
+        pub const fn name(self) -> &'static str {
+            match self {}
+        }
+    }
     /// A hit group of a ray tracing pipeline.
     ///
     /// A group names at least one entry point. A group for triangles
@@ -295,24 +349,68 @@ impl Fade {
     /// both, and a group for axis-aligned boxes also names an
     /// intersection entry point.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub struct HitGroup<'a> {
+    pub struct ShaderHitGroup<'a> {
         /// The name of the group, which differs from the name of
         /// every other group and of every entry point of the
         /// pipeline.
         pub name: &'a str,
+        /// The entry point that runs for the closest hit of a ray.
+        pub closest_hit: ::core::option::Option<ClosestHit>,
         /// The entry point that runs for each possible hit of a ray
         /// and can reject it.
         pub any_hit: ::core::option::Option<AnyHit>,
+        /// The entry point that finds the hits of a ray with a box.
+        pub intersection: ::core::option::Option<Intersection>,
+    }
+    impl<'a> ShaderHitGroup<'a> {
+        /// Returns a hit group named `name` that names no entry point
+        /// yet.
+        #[must_use]
+        pub const fn new(name: &'a str) -> Self {
+            Self {
+                name,
+                closest_hit: ::core::option::Option::None,
+                any_hit: ::core::option::Option::None,
+                intersection: ::core::option::Option::None,
+            }
+        }
+        /// Sets the entry point that runs for the closest hit of a ray.
+        #[must_use]
+        pub const fn with_closest_hit(mut self, entry_point: ClosestHit) -> Self {
+            self.closest_hit = ::core::option::Option::Some(entry_point);
+            self
+        }
+        /// Sets the entry point that runs for each possible hit of a ray
+        /// and can reject it.
+        #[must_use]
+        pub const fn with_any_hit(mut self, entry_point: AnyHit) -> Self {
+            self.any_hit = ::core::option::Option::Some(entry_point);
+            self
+        }
+        /// Sets the entry point that finds the hits of a ray with a box.
+        #[must_use]
+        pub const fn with_intersection(mut self, entry_point: Intersection) -> Self {
+            self.intersection = ::core::option::Option::Some(entry_point);
+            self
+        }
     }
     /// The entry points, hit groups, and limits of a ray tracing
     /// pipeline.
-    #[derive(Clone, Copy, Debug)]
-    pub struct RayTracingDesc<'a> {
+    ///
+    /// Both sizes are required and have no default. The creation of a
+    /// pipeline fails without
+    /// [`with_max_payload_size`](Self::with_max_payload_size) or
+    /// [`with_max_attribute_size`](Self::with_max_attribute_size).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct RayTracingPipelineOptions<'a> {
         /// The ray generation entry points, at least one.
         pub ray_generation: &'a [RayGeneration],
         /// The miss entry points. The position of an entry point, from
         /// 0, is the index that `TraceRay` takes as `MissShaderIndex`.
         pub miss: &'a [Miss],
+        /// The callable entry points. The position of an entry point,
+        /// from 0, is the index that `CallShader` takes.
+        pub callable: &'a [Callable],
         /// The hit groups, in the order of the shader table.
         ///
         /// The position of a group, from 0, is the index of its record
@@ -323,28 +421,90 @@ impl Fade {
         /// `MultiplierForGeometryContributionToHitGroupIndex`. An order
         /// that does not match the offsets of the instances is not
         /// detected and gives a wrong image.
-        pub hit_groups: &'a [HitGroup<'a>],
+        pub hit_groups: &'a [ShaderHitGroup<'a>],
         /// The size in bytes of the largest ray payload, at least 4 and
-        /// a multiple of 4.
+        /// a multiple of 4, which is required.
         ///
         /// Slang reports no size that could check it, and a value that
         /// is too small is not valid use of the graphics API and can
         /// pass without an error. On Direct3D 12, a payload structure
         /// carries `[raypayload]` and an access qualifier on each field.
-        pub max_payload_size: u32,
+        pub max_payload_size: ::core::option::Option<u32>,
         /// The size in bytes of the largest hit attributes, from 4 to 32
-        /// and a multiple of 4.
+        /// and a multiple of 4, which is required.
         ///
         /// The barycentric coordinates of a triangle take 8 bytes. A
         /// value that is too small is not detected.
-        pub max_attribute_size: u32,
-        /// The depth of `TraceRay` calls.
+        pub max_attribute_size: ::core::option::Option<u32>,
+        /// The depth of `TraceRay` calls, 1 by default.
         ///
         /// With 1, only the ray generation entry point traces rays, and
         /// with 2, an entry point that such a ray runs can trace one
         /// more. The value is not checked against the device. Every
         /// Vulkan device allows at least 1, and Direct3D 12 allows 31.
         pub max_recursion: u32,
+    }
+    impl<'a> RayTracingPipelineOptions<'a> {
+        /// Returns the options of a pipeline with the given ray
+        /// generation entry points, at least one, no other entry point,
+        /// and a recursion of 1. The pipeline also needs both sizes.
+        #[must_use]
+        pub const fn new(ray_generation: &'a [RayGeneration]) -> Self {
+            Self {
+                ray_generation,
+                miss: &[],
+                callable: &[],
+                hit_groups: &[],
+                max_payload_size: ::core::option::Option::None,
+                max_attribute_size: ::core::option::Option::None,
+                max_recursion: 1,
+            }
+        }
+        /// Sets the miss entry points, in the order of
+        /// [`miss`](Self::miss).
+        #[must_use]
+        pub const fn with_miss(mut self, entry_points: &'a [Miss]) -> Self {
+            self.miss = entry_points;
+            self
+        }
+        /// Sets the callable entry points, in the order of
+        /// [`callable`](Self::callable).
+        #[must_use]
+        pub const fn with_callable(mut self, entry_points: &'a [Callable]) -> Self {
+            self.callable = entry_points;
+            self
+        }
+        /// Sets the hit groups, in the order of
+        /// [`hit_groups`](Self::hit_groups).
+        #[must_use]
+        pub const fn with_hit_groups(
+            mut self,
+            hit_groups: &'a [ShaderHitGroup<'a>],
+        ) -> Self {
+            self.hit_groups = hit_groups;
+            self
+        }
+        /// Sets the size in bytes of the largest ray payload, which
+        /// [`max_payload_size`](Self::max_payload_size) describes.
+        #[must_use]
+        pub const fn with_max_payload_size(mut self, bytes: u32) -> Self {
+            self.max_payload_size = ::core::option::Option::Some(bytes);
+            self
+        }
+        /// Sets the size in bytes of the largest hit attributes, which
+        /// [`max_attribute_size`](Self::max_attribute_size) describes.
+        #[must_use]
+        pub const fn with_max_attribute_size(mut self, bytes: u32) -> Self {
+            self.max_attribute_size = ::core::option::Option::Some(bytes);
+            self
+        }
+        /// Sets the depth of `TraceRay` calls, which
+        /// [`max_recursion`](Self::max_recursion) describes.
+        #[must_use]
+        pub const fn with_max_recursion(mut self, depth: u32) -> Self {
+            self.max_recursion = depth;
+            self
+        }
     }
     /// The arguments of a trace, one field for each global parameter of
     /// the module.
@@ -368,10 +528,10 @@ impl Fade {
     /// A ray tracing pipeline of the module, created by
     /// [`Shader::ray_tracing_pipeline`].
     #[derive(Clone, Debug)]
-    pub struct RayTracingPipeline {
+    pub struct ShaderRayTracingPipeline {
         pipeline: ::slango::RayTracingPipeline,
     }
-    impl RayTracingPipeline {
+    impl ShaderRayTracingPipeline {
         /// Traces `size[0]` by `size[1]` by `size[2]` rays from a ray
         /// generation entry point of the pipeline, without waiting for
         /// the device to finish. An extent of 0 along any axis runs
@@ -423,32 +583,38 @@ impl Fade {
         /// Returns the errors of
         /// [`RayTracingPipelineBuilder::build`](::slango::RayTracingPipelineBuilder::build),
         /// such as one of the kind
+        /// [`InvalidArgument`](::slango::ErrorKind::InvalidArgument) when
+        /// the options lack a size, or one of the kind
         /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
         /// device offers no ray tracing pipelines.
         pub fn ray_tracing_pipeline(
             &self,
-            desc: &RayTracingDesc<'_>,
-        ) -> ::slango::Result<RayTracingPipeline> {
-            let mut builder = self.module.ray_tracing_pipeline();
-            for entry in desc.ray_generation {
+            options: &RayTracingPipelineOptions<'_>,
+        ) -> ::slango::Result<ShaderRayTracingPipeline> {
+            let mut builder = ::slango::RayTracingPipeline::builder(&self.module);
+            for entry in options.ray_generation {
                 builder = builder.ray_generation(entry.name());
             }
-            for entry in desc.miss {
+            for entry in options.miss {
                 builder = builder.miss(entry.name());
             }
-            for group in desc.hit_groups {
+            for group in options.hit_groups {
                 let mut hit_group = ::slango::HitGroup::new(group.name);
                 if let ::core::option::Option::Some(entry) = group.any_hit {
                     hit_group = hit_group.with_any_hit(entry.name());
                 }
                 builder = builder.hit_group(hit_group);
             }
-            let pipeline = builder
-                .max_payload_size(desc.max_payload_size)
-                .max_attribute_size(desc.max_attribute_size)
-                .max_recursion(desc.max_recursion)
-                .build()?;
-            ::core::result::Result::Ok(RayTracingPipeline { pipeline })
+            if let ::core::option::Option::Some(bytes) = options.max_payload_size {
+                builder = builder.max_payload_size(bytes);
+            }
+            if let ::core::option::Option::Some(bytes) = options.max_attribute_size {
+                builder = builder.max_attribute_size(bytes);
+            }
+            let pipeline = builder.max_recursion(options.max_recursion).build()?;
+            ::core::result::Result::Ok(ShaderRayTracingPipeline {
+                pipeline,
+            })
         }
     }
 }
@@ -457,18 +623,18 @@ impl Fade {
 ///
 /// A kernel is a function of the module that runs on many threads of
 /// the GPU at once. [`Shader::load`] creates the module on a device,
-/// and each kernel of the module runs with typed arguments.
+/// a method returns each kernel, and a kernel runs with typed
+/// arguments.
 ///
 /// The items for its ray tracing pipelines, such as
-/// `ray_tracing_pipeline` and `RayTracingDesc`, exist only when
+/// `ray_tracing_pipeline` and `RayTracingPipelineOptions`, exist only when
 /// `slango` is built with its feature `rhi`.
 #[derive(Clone, Debug)]
 pub struct Shader {
     module: ::slango::Module,
 }
 impl Shader {
-    /// Loads the module on `device` and looks up each kernel that is a
-    /// field of `Shader`.
+    /// Loads the module on `device`.
     ///
     /// With the feature `wgpu` of `slango`, the load creates the code
     /// that was compiled when the crate was built, with no call into
@@ -483,7 +649,7 @@ impl Shader {
     /// [`slango::Device::load_module`] gives, or when the version of
     /// `slango` differs from the one that generated the bindings.
     pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
-        let module = ::slango::__private::load_embedded(device, &EMBEDDED)?;
+        let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;
         ::core::result::Result::Ok(Self { module })
     }
     /// Returns the module, for what the typed kernels do not offer,

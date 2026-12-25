@@ -1,6 +1,8 @@
 //! The Slint window of the example `shader-playground`.
 
 slint::slint! {
+    #[edition = "1.19"]
+
     import { Slider, VerticalBox, HorizontalBox } from "std-widgets.slint";
 
     export component Playground inherits Window {

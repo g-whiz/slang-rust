@@ -18,9 +18,10 @@
 //!
 //! Before each frame, the example also compares the modification time of
 //! the Slang file with the one it loaded. When the time changed, it loads
-//! the file, creates the pipeline and a new view, and sets the view's image.
+//! the file, creates the pipeline, and gives it to the view, which keeps its
+//! texture, so the image that the window shows stays the same one.
 //! When the load fails, it prints the error and each error that caused it on
-//! standard error and keeps drawing with the old view, so a shader can be
+//! standard error and keeps drawing with the old pipeline, so a shader can be
 //! edited while the window shows the result of each save.
 //!
 //! Run it from the root of the workspace on the sample shader, on a desktop
@@ -205,20 +206,12 @@ impl State {
         let Some(scene) = self.scene.as_mut() else {
             return Ok(());
         };
-        let mut replaced = match scene.reload_if_changed() {
-            Ok(reloaded) => {
-                if reloaded {
-                    eprintln!("reloaded the shader");
-                }
-                reloaded
-            }
-            Err(error) => {
-                report(&*error);
-                false
-            }
-        };
-        replaced |= scene.resize(physical_size(app))?;
-        if replaced {
+        match scene.reload_if_changed() {
+            Ok(true) => eprintln!("reloaded the shader"),
+            Ok(false) => {}
+            Err(error) => report(&*error),
+        }
+        if scene.resize(physical_size(app))? {
             app.set_view(scene.view().to_image()?);
         }
         scene.draw(Uniforms {

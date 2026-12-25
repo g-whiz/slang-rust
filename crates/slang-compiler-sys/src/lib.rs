@@ -71,7 +71,7 @@
 //!
 //! ```
 //! use slang_compiler_sys::{
-//!     BUILD_INFO, Linkage, SlangCompileTarget, SlangGlobalSessionDesc, SlangResult,
+//!     BUILD_INFO, Linkage, SlangCompileTarget, SlangGlobalSessionDesc, SlangResult, TargetSupport,
 //! };
 //!
 //! let desc = SlangGlobalSessionDesc::default();
@@ -84,14 +84,13 @@
 //! assert!(SlangResult::SLANG_OK.0 >= 0);
 //!
 //! assert_ne!(BUILD_INFO.slang_build_tag, "");
-//! if BUILD_INFO.linkage == Linkage::Static {
-//!     assert!(BUILD_INFO.slang_commit.is_some());
-//!     assert!(BUILD_INFO.version.ends_with(".vendored"));
-//! } else {
-//!     assert_eq!(BUILD_INFO.slang_commit, None);
-//!     assert!(BUILD_INFO.version.ends_with(".dynamic"));
+//! assert!(BUILD_INFO.version.contains("+slang."));
+//! if let Linkage::Static { commit, .. } = BUILD_INFO.linkage {
+//!     assert_eq!(commit.len(), 40);
 //! }
-//! println!("{} on a tested target: {}", BUILD_INFO.version, BUILD_INFO.tested_target);
+//! if BUILD_INFO.target_support != TargetSupport::Tested {
+//!     println!("{} is not tested on this target", BUILD_INFO.version);
+//! }
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -158,20 +157,21 @@
 //!
 //! # Platform support
 //!
-//! The bindings support 64-bit targets only. These four targets are tested:
+//! The bindings support 64-bit targets only. These three targets are tested:
 //!
 //! - Linux on x86-64, `x86_64-unknown-linux-gnu`.
 //! - Windows on x86-64 with the Microsoft toolchain, `x86_64-pc-windows-msvc`.
-//! - macOS on Apple silicon, `aarch64-apple-darwin`, and on x86-64,
-//!   `x86_64-apple-darwin`.
+//! - macOS on Apple silicon, `aarch64-apple-darwin`.
+//!
+//! The Slang of the Vulkan SDK is linked and its tests run on each of them. On
+//! macOS on x86-64, `x86_64-apple-darwin`, the bindings are only type-checked,
+//! and they are never linked or run.
 //!
 //! Every build generates the bindings for its own target, and compile-time
 //! assertions check the size, the alignment, and the offset of every field of
 //! every struct against the layout that the binding generator read for that
-//! target. The tested targets are `x86_64` Linux, `x86_64` Windows, and
-//! aarch64 macOS, and the Slang of the Vulkan SDK is linked and its tests run
-//! on each. On `x86_64` macOS, the bindings are only type-checked, and they are
-//! never linked or run.
+//! target. [`BuildInfo::target_support`] records which of these cases the
+//! target of the build is.
 //!
 //! The static Slang of the feature `vendored` is built and tested on the same
 //! three platforms as the Slang of the Vulkan SDK. On Windows, it is tested
@@ -182,10 +182,10 @@
 //!
 //! Every other 64-bit target is allowed, untested, and unsupported. The build
 //! script then emits a warning that names the target, which Cargo shows when
-//! the build fails, and [`BuildInfo::tested_target`] is `false`, but the
-//! build goes on. The build stops with an error on a target whose pointers
-//! are not 64 bits wide, because Slang uses another calling convention and
-//! other struct layouts there.
+//! the build fails, and [`BuildInfo::target_support`] is
+//! [`TargetSupport::Untested`], but the build goes on. The build stops with an
+//! error on a target whose pointers are not 64 bits wide, because Slang uses
+//! another calling convention and other struct layouts there.
 //!
 //! With the feature `vendored`, the build also stops when the target differs
 //! from the host, because Slang's build runs programs that it builds for the
@@ -322,8 +322,8 @@
 //! that the build produced the six static libraries and that its
 //! `slang-tag-version.h` names the build tag of the source tree,
 //! and it generates the bindings from the headers that the build produced.
-//! [`BUILD_INFO`] records that build tag, the full commit of the source tree,
-//! and [`Linkage::Static`].
+//! [`BUILD_INFO`] records that build tag and [`Linkage::Static`] with the full
+//! commit of the source tree.
 //!
 //! The build links the six static libraries `slang-compiler`,
 //! `compiler-core`, `core`, `cmark-gfm`, `miniz`, and `lz4`, and the C++
@@ -490,6 +490,22 @@
 //! is undefined behaviour. This crate implements it for every interface of
 //! the bindings.
 //!
+//! # Stability
+//!
+//! The generated bindings are not stable. The build generates them from the
+//! headers of the Slang that it links, so they change with that Slang, and a
+//! minor release of this crate can move to another Slang.
+//!
+//! [`BUILD_INFO`] and the types [`BuildInfo`], [`Linkage`], and
+//! [`TargetSupport`] are written by hand. They and the names and meanings of
+//! the Cargo features follow [Semantic Versioning](https://semver.org/). A
+//! minor release can raise the minimum supported Rust version, and a patch
+//! release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! The crate is tested with Slang 2026.23.1, which a build with the feature
@@ -501,6 +517,16 @@
 //! - An implementation of `ISlangFileSystemExt::calcCombinedPath` must return
 //!   the path in its simplified form, with `.` and `x/..` segments collapsed
 //!   and `/` as the separator. The form of an empty path is `.`.
+//!
+//! The build information changed as well:
+//!
+//! - [`Linkage::Static`] holds the Slang commit in its field `commit`, which
+//!   replaces the field `slang_commit` of [`BuildInfo`].
+//! - [`BuildInfo::target_support`] replaces the field `tested_target`. On
+//!   `x86_64-apple-darwin`, where `tested_target` was `true`, it is
+//!   [`TargetSupport::TypeChecked`].
+//! - [`BuildInfo::version`] no longer ends in `.dynamic` or `.vendored`. Read
+//!   [`BuildInfo::linkage`] instead.
 
 #![expect(
     unsafe_code,
@@ -548,8 +574,8 @@ use slang_src as _;
 /// use slang_compiler_sys::BUILD_INFO;
 ///
 /// println!(
-///     "{} uses Slang {} on a tested target: {}",
-///     BUILD_INFO.version, BUILD_INFO.slang_build_tag, BUILD_INFO.tested_target
+///     "{} links Slang {} with {} linkage",
+///     BUILD_INFO.version, BUILD_INFO.slang_build_tag, BUILD_INFO.linkage
 /// );
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -567,28 +593,22 @@ pub struct BuildInfo {
     /// with the feature `vendored` built. The Slang library returns the same string from
     /// [`spGetBuildTagString`], so a program can compare the two at run time.
     pub slang_build_tag: &'static str,
-    /// The full hash of the Slang commit of the build, when the build knows
+    /// How the build links Slang, with the Slang commit when the build knows
     /// it.
-    ///
-    /// It is the commit of the source tree for a build with the feature
-    /// `vendored`, and `None` for a build that links the Slang of a Vulkan
-    /// SDK, because the SDK records no full commit.
-    pub slang_commit: Option<&'static str>,
-    /// How the build links Slang.
     pub linkage: Linkage,
-    /// Whether the target of the build is one of the tested targets that
-    /// [Platform support](crate#platform-support) lists.
-    pub tested_target: bool,
-    /// The full version of the build, which names the Slang and the way the
-    /// build obtained it, such as `0.3.0-alpha.1+slang.2026.23.1.0.dynamic`.
+    /// How far the target of the build is tested, as
+    /// [Platform support](crate#platform-support) describes.
+    pub target_support: TargetSupport,
+    /// The full version of the build, which names the version of this crate
+    /// and the Slang, such as `1.0.0+slang.2026.23.1.0`.
     ///
     /// It is the version of this crate, a plus sign, and build metadata made
     /// of `slang`, the numbers of the build tag with a missing patch or
-    /// commit count written as `0`, `g` followed by the abbreviated commit
-    /// hash when the build tag has one, and `dynamic` for a build that links the Slang
-    /// of a Vulkan SDK or `vendored` for a build with the feature `vendored`. A build tag of another form appears with every
-    /// character other than an ASCII letter, a digit, or a hyphen replaced by
-    /// a hyphen.
+    /// commit count written as `0`, and `g` followed by the abbreviated
+    /// commit hash when the build tag has one. A build tag of another form
+    /// appears with every character other than an ASCII letter, a digit, or a
+    /// hyphen replaced by a hyphen. How the build links that Slang is in
+    /// [`linkage`](Self::linkage) only.
     pub version: &'static str,
 }
 
@@ -615,19 +635,70 @@ pub struct BuildInfo {
 #[non_exhaustive]
 pub enum Linkage {
     /// The build links the Slang shared library of a Vulkan SDK, which the
-    /// dynamic loader finds when the program starts.
+    /// dynamic loader finds when the program starts. The SDK records no full
+    /// commit, so the build knows only the build tag.
     Dynamic,
     /// Slang is linked statically into the program, which then needs no
     /// Slang library at run time. A build with the feature `vendored` builds
-    /// Slang from source and links it in this way.
-    Static,
+    /// Slang from source and links it in this way. The variant is
+    /// non-exhaustive, so a later version can add fields, and a pattern for
+    /// it ends in `..`.
+    #[non_exhaustive]
+    Static {
+        /// The full hash of the Slang commit that the build built, 40
+        /// lowercase hexadecimal digits.
+        commit: &'static str,
+    },
 }
 
 impl std::fmt::Display for Linkage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Dynamic => "dynamic",
-            Self::Static => "static",
+            Self::Static { .. } => "static",
+        })
+    }
+}
+
+/// How far this crate is tested on the target of a build.
+///
+/// Use it to tell the user of a program that its target is not tested.
+/// [`BuildInfo::target_support`] holds the value of the current build, and
+/// [Platform support](crate#platform-support) lists the targets of each
+/// variant. Its text, which [`Display`](std::fmt::Display) writes, is
+/// `tested`, `type-checked`, or `untested`.
+///
+/// # Examples
+///
+/// This example warns when the crate is not tested on the target:
+///
+/// ```
+/// use slang_compiler_sys::{BUILD_INFO, TargetSupport};
+///
+/// if BUILD_INFO.target_support != TargetSupport::Tested {
+///     println!("the Slang bindings are {} on this target", BUILD_INFO.target_support);
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TargetSupport {
+    /// The tests of this crate link Slang and run on the target.
+    Tested,
+    /// The bindings are generated and type-checked for the target, and never
+    /// linked or run on it.
+    TypeChecked,
+    /// The crate is neither tested nor type-checked for the target, which is
+    /// unsupported.
+    Untested,
+}
+
+impl std::fmt::Display for TargetSupport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Tested => "tested",
+            Self::TypeChecked => "type-checked",
+            Self::Untested => "untested",
         })
     }
 }
@@ -639,3 +710,14 @@ impl std::fmt::Display for Linkage {
 /// to compare it with the build tag that the loaded library reports.
 /// [`BuildInfo`] describes each field and has an example.
 pub const BUILD_INFO: BuildInfo = include!(concat!(env!("OUT_DIR"), "/build_info.rs"));
+
+#[cfg(test)]
+mod tests {
+    use super::Linkage;
+
+    #[test]
+    fn linkage_displays_the_value_of_the_linkage_metadata() {
+        assert_eq!(Linkage::Dynamic.to_string(), "dynamic");
+        assert_eq!(Linkage::Static { commit: "" }.to_string(), "static");
+    }
+}

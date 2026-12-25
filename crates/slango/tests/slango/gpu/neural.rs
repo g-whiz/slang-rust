@@ -176,7 +176,7 @@ pub(super) fn assert_an_optimizer_trains_a_network(device: &Device) -> Result<()
     let targets = Buffer::from_slice(device, &[1.0_f32, -1.0, -1.0, 1.0])?;
     let losses = Buffer::<f32>::zeroed(device, 4)?;
     let options = AdamOptions::default().with_rate(0.1);
-    let mut adam = Adam::new(device, &[&weights], options)?;
+    let mut adam = Adam::new(device, &[&weights], &options)?;
     let mut totals = Vec::new();
     for _ in 0..100 {
         train

@@ -1,17 +1,19 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use slang_rhi::{
-    HitGroupDesc, RayTracingPipelineDesc, ShaderProgram, ShaderTable, ShaderTableDesc,
+    HitGroupDesc, RayTracingPipelineDesc, RayTracingSizes, ShaderProgram, ShaderTable,
+    ShaderTableDesc,
 };
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use super::kernel::{Scope, mismatch, split, submit_work, unaddressable, write};
+use super::kernel::{Failure, Scope, mismatch, submit_work, unaddressable, write};
 use super::module::{Module, RayTracingEntryPoint};
 use super::render::BindingKey;
 use crate::call::{CallArgument, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, Binding, RayTracingLayout, RayTracingStage};
+use crate::layout::{self, Binding, Messages, RayTracingLayout, RayTracingStage};
 use crate::ray_tracing::{CREATE, HitGroup, RayTracingSnapshot};
 
 /// The shader program, ray tracing pipeline, and shader table of slang-rhi
@@ -61,6 +63,7 @@ impl RayTracingPipeline {
             session.session(),
             &[module.slang_module()],
             entries.iter().map(|(entry, _)| &entry.entry_point),
+            &Messages::default(),
         )?;
         let failed = |error| {
             from_rhi(CREATE, Call::Other, error)
@@ -85,9 +88,14 @@ impl RayTracingPipeline {
             })
             .collect();
         let limits = snapshot.limits;
-        let desc =
-            RayTracingPipelineDesc::new(&hit_groups, limits.payload_size, limits.attribute_size)
-                .with_max_recursion(limits.recursion);
+        let desc = RayTracingPipelineDesc::new(
+            &hit_groups,
+            RayTracingSizes {
+                max_payload_size: limits.payload_size,
+                max_attribute_size: limits.attribute_size,
+            },
+        )
+        .with_max_recursion(limits.recursion);
         let rhi = device.rhi_device();
         let pipeline = rhi
             .create_ray_tracing_pipeline(&program, &desc)
@@ -118,15 +126,20 @@ impl RayTracingPipeline {
     /// Returns the largest extent of a dispatch of rays along each axis that
     /// slang-rhi allows on `device`: the largest number of thread groups of a
     /// compute dispatch times the largest size of a thread group along the
-    /// same axis.
+    /// same axis, or the largest numbers when the device does not report both.
     #[expect(
         clippy::unused_self,
         reason = "the pipeline of the backend wgpu cannot exist, and both backends offer the same method"
     )]
     pub(crate) fn max_ray_extents(&self, device: &Device) -> [u64; 3] {
         let info = device.info();
-        let groups = info.max_compute_dispatch_thread_groups().map(u64::from);
-        let sizes = info.max_compute_thread_group_size().map(u64::from);
+        let (Some(groups), Some(sizes)) = (
+            info.max_compute_dispatch_thread_groups(),
+            info.max_compute_thread_group_size(),
+        ) else {
+            return [u64::MAX; 3];
+        };
+        let (groups, sizes) = (groups.map(u64::from), sizes.map(u64::from));
         [
             groups[0] * sizes[0],
             groups[1] * sizes[1],
@@ -149,7 +162,7 @@ impl RayTracingPipeline {
         subject: Subject<'_>,
         bindings: &[Binding],
         plan: &Plan,
-        arguments: &[(&str, CallArgument<'_>)],
+        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
         ray_generation: usize,
         size: [u32; 3],
     ) -> Result<()> {
@@ -163,21 +176,10 @@ impl RayTracingPipeline {
         })?;
         submit_work(device, subject, |encoder| {
             encoder.ray_tracing_pass(|pass| {
-                let mut root = pass.bind_pipeline(&self.objects.pipeline, &self.objects.table)?;
-                let written = write(
-                    &mut root,
-                    bindings,
-                    &self.objects.scopes,
-                    plan,
-                    arguments,
-                    None,
-                );
-                if let Some(failure) = split(written)? {
-                    return Ok(Some(failure));
-                }
-                drop(root);
-                pass.dispatch_rays(index, size)?;
-                Ok(None)
+                pass.bind_pipeline(&self.objects.pipeline, &self.objects.table, |root| {
+                    write(root, bindings, &self.objects.scopes, plan, arguments, None)
+                })?;
+                pass.dispatch_rays(index, size).map_err(Failure::from)
             })
         })
     }

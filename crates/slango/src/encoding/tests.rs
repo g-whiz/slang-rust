@@ -1,3 +1,5 @@
+use slang_compiler::Diagnostics;
+
 use super::{MAGIC, MAX_DEPTH, MAX_SET, Reader, decode, encode};
 use crate::__private::ENCODING_VERSION;
 use crate::error::{Error, ErrorKind};
@@ -9,15 +11,17 @@ use crate::layout::{
 
 const SCALARS: [Scalar; 4] = [Scalar::Bool, Scalar::Int32, Scalar::Uint32, Scalar::Float32];
 
-const KINDS: [ErrorKind; 8] = [
+const KINDS: [ErrorKind; 10] = [
     ErrorKind::Compile,
+    ErrorKind::Io,
+    ErrorKind::NotFound,
     ErrorKind::NoAdapter,
     ErrorKind::DeviceRequest,
     ErrorKind::UnsupportedShader,
     ErrorKind::UnsupportedParameter,
-    ErrorKind::MissingFeature,
     ErrorKind::InvalidArgument,
     ErrorKind::Backend,
+    ErrorKind::Unsupported,
 ];
 
 fn array(length: u64, stride: u64, element: Shape) -> Shape {
@@ -280,8 +284,11 @@ fn rejected(name: &str, kind: ErrorKind) -> CompiledRender {
         usable: Err(Rejection {
             kind,
             detail: format!("the parameter `p` of `{name}` is rejected"),
-            source: (kind == ErrorKind::Compile)
-                .then(|| format!("Slang reports error 30019 for `{name}`")),
+            diagnostics: Diagnostics::new(if kind == ErrorKind::Compile {
+                format!("Slang reports error 30019 for `{name}`")
+            } else {
+                String::new()
+            }),
         }),
     }
 }
@@ -446,7 +453,12 @@ fn each_binding_and_each_render_record_on_its_own_decodes_to_itself() {
 
 fn matrix(usage: Usage) -> Binding {
     let access = Access::ReadOnly;
-    binding("weights", 0, usage, Resource::CooperativeMatrix { access })
+    binding(
+        "weights",
+        0,
+        usage,
+        Resource::CooperativeVectorMatrix { access },
+    )
 }
 
 #[test]
@@ -457,7 +469,7 @@ fn a_kernel_with_cooperative_vectors_does_not_encode() {
     let cases = [
         (
             uses_matrix,
-            "uses the byte-address buffer `weights`, which only a cooperative matrix binds",
+            "uses the byte-address buffer `weights`, which only a cooperative vector matrix binds",
         ),
         (holds_vector, "uses cooperative vectors"),
     ];
@@ -478,7 +490,7 @@ fn a_kernel_with_cooperative_vectors_does_not_encode() {
 }
 
 #[test]
-fn the_encoding_leaves_out_an_unused_cooperative_matrix() {
+fn the_encoding_leaves_out_an_unused_cooperative_vector_matrix() {
     let with = |bindings| Compiled {
         kernels: vec![kernel("scale", bindings, None)],
         render: Vec::new(),
@@ -510,7 +522,7 @@ fn the_encoding_starts_with_the_magic_bytes_and_the_little_endian_version() {
 
 /// The encoding of [`small`] in hexadecimal, 32 bytes to a line.
 const SMALL_ENCODING: [&str; 12] = [
-    "736c616e676f00530300000001000000010000006b4000000001000000ffffff",
+    "736c616e676f00530400000001000000010000006b4000000001000000ffffff",
     "ff02000000090000007061727469636c65730000000000000000000001100000",
     "0000000000020100000050100000000000000001000000010000007000000000",
     "0000000000030302000000000000000800000000000000010200000000000000",
@@ -521,7 +533,7 @@ const SMALL_ENCODING: [&str; 12] = [
     "706172616d7306000000506172616d730c000000706172616d732e696e6e6572",
     "05000000496e6e657204000000030223070006010000000000ffffffff010000",
     "0001000000720101042400000074686520706172616d6574657220607060206f",
-    "66206072602069732072656a656374656400",
+    "66206072602069732072656a656374656400000000",
 ];
 
 #[test]

@@ -2,8 +2,8 @@
 
 slang-src provides the [Slang](https://shader-slang.org) source tree at a recorded commit to the build scripts of slang-compiler-sys and slang-glslang-sys, which build Slang from source. A program never depends on slang-src directly, and uses [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md) or another crate of the project instead.
 
-> [!WARNING]
-> This crate is an alpha release, and what it provides can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> The files that this crate keeps in the shared folder are internal to the crates of the slang-rust project and can change in any release. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise of Semantic Versioning covers.
 
 ## Installation
 

@@ -6,15 +6,29 @@ It also [trains small neural networks](https://g-whiz.github.io/slang-rust/slang
 
 The crate builds on [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md), which a program uses instead to compile or reflect shaders without a GPU, and [slango-macros](https://github.com/g-whiz/slang-rust/blob/main/crates/slango-macros/README.md) generates typed bindings to its kernels and ray tracing pipelines while a crate builds.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> This crate follows Semantic Versioning for its documented public API. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise leaves out.
 
 ## Installation
 
 ```toml
 [dependencies]
-slango = "0.3.0-alpha.1"
+slango = "1.0"
 ```
+
+A library that depends on slango leaves the choice of the backend to the program, so it turns the default features off and forwards them:
+
+```toml
+[features]
+default = ["wgpu"]
+rhi = ["slango/rhi"]
+wgpu = ["slango/wgpu"]
+
+[dependencies]
+slango = { version = "1.0", default-features = false }
+```
+
+[Choosing a backend](https://g-whiz.github.io/slang-rust/slango/#choosing-a-backend) in the API documentation says why.
 
 ## Example
 

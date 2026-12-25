@@ -14,7 +14,7 @@ use crate::render::{
     BindingKeys, Blend, CullMode, Names, PipelineSnapshot, RenderPipelineOptions, SlotKey, Stages,
     StepMode, VertexInput, stage_word,
 };
-use crate::texture::TextureFormat;
+use crate::texture::DepthFormat;
 
 /// The wgpu bind group layouts and render pipeline of a
 /// [`crate::RenderPipeline`].
@@ -366,7 +366,7 @@ fn render_pipeline_error_kind(error: &::wgpu::Error) -> ErrorKind {
 
 fn colour_target(options: &RenderPipelineOptions) -> ::wgpu::ColorTargetState {
     ::wgpu::ColorTargetState {
-        format: to_wgpu(options.colour_format),
+        format: to_wgpu(options.colour_format.into()),
         blend: blend_state(options.blend),
         write_mask: ::wgpu::ColorWrites::ALL,
     }
@@ -395,9 +395,9 @@ fn cull_face(cull_mode: CullMode) -> Option<::wgpu::Face> {
     }
 }
 
-fn depth_stencil(depth_format: Option<TextureFormat>) -> Option<::wgpu::DepthStencilState> {
+fn depth_stencil(depth_format: Option<DepthFormat>) -> Option<::wgpu::DepthStencilState> {
     depth_format.map(|format| ::wgpu::DepthStencilState {
-        format: to_wgpu(format),
+        format: to_wgpu(format.into()),
         depth_write_enabled: Some(true),
         depth_compare: Some(::wgpu::CompareFunction::Less),
         stencil: ::wgpu::StencilState::default(),

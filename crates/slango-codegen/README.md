@@ -2,14 +2,14 @@
 
 slango-codegen is the generator of [slango-macros](https://github.com/g-whiz/slang-rust/blob/main/crates/slango-macros/README.md), which turns the compute kernels and ray tracing pipelines of a [Slang](https://shader-slang.org) file into typed Rust bindings for [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md). A program uses the macro `shader!` of slango-macros instead, and calls this crate directly only to work with the generated code outside a macro call, such as to print it.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> This crate follows Semantic Versioning for its documented public API. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise leaves out.
 
 ## Installation
 
 ```toml
 [dependencies]
-slango-codegen = "0.3.0-alpha.1"
+slango-codegen = "1.0"
 ```
 
 ## Example

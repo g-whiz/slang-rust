@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use super::device::{Device, scoped};
 use crate::buffer::byte_count;
 use crate::error::{Error, ErrorKind, Result};
-use crate::marshal::{VertexElement, bytes_of};
+use crate::marshal::{BufferElement, bytes_of};
 
 const CREATE: &str = "create a buffer";
 const READ: &str = "read a buffer";
@@ -17,7 +17,7 @@ pub(crate) struct Buffer {
 impl Buffer {
     /// Creates a buffer of `size` bytes that holds the bytes of `elements`,
     /// which are not empty.
-    pub(crate) fn from_elements<T: VertexElement>(
+    pub(crate) fn from_elements<T: BufferElement>(
         device: &Device,
         elements: &[T],
         size: u64,
@@ -178,7 +178,7 @@ const UPLOAD_CHUNK: usize = 64 * 1024;
 /// Writes the bytes of `elements` to the start of `out`, a chunk of
 /// [`UPLOAD_CHUNK`] bytes at a time, so that an upload holds no second copy
 /// of all its elements on the host.
-fn write_elements<T: VertexElement>(elements: &[T], mut out: ::wgpu::WriteOnly<'_, [u8]>) {
+fn write_elements<T: BufferElement>(elements: &[T], mut out: ::wgpu::WriteOnly<'_, [u8]>) {
     let mut offset = 0;
     for group in elements.chunks((UPLOAD_CHUNK / T::STRIDE).max(1)) {
         let chunk = bytes_of(group);

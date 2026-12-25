@@ -45,7 +45,7 @@
 //!     let result = slango::Buffer::<f32>::zeroed(device, 4)?;
 //!     let shader = saxpy::Shader::load(device)?;
 //!     let args = saxpy::SaxpyArgs { a: 2.0, count: 4, x: &x, y: &y, result: &result };
-//!     shader.saxpy.dispatch(&args, [4, 1, 1])?;
+//!     shader.saxpy()?.dispatch(&args, [4, 1, 1])?;
 //!     result.read()
 //! }
 //! ```
@@ -58,11 +58,10 @@
 //! A ray tracing pipeline starts rays in a ray generation entry point, a
 //! function marked `[shader("raygeneration")]`, and runs other entry points
 //! where a ray hits or misses the geometry. For a file with a ray generation
-//! entry point, the macro generates an enumeration for each stage that the
-//! file has an entry point of, the structs that describe a pipeline, and the
-//! struct `RayTracingArgs` with the global parameters of the file. An entry
-//! point or a parameter that the Rust code names wrongly is then a compile
-//! error.
+//! entry point, the macro generates an enumeration for each ray tracing
+//! stage, the structs that describe a pipeline, and the struct
+//! `RayTracingArgs` with the global parameters of the file. An entry point or
+//! a parameter that the Rust code names wrongly is then a compile error.
 //!
 //! These items exist only when the `slango` of the calling crate has the
 //! feature `rhi`, for which
@@ -79,10 +78,10 @@
 //!    describes.
 //! 2. It loads the file with `Shader::load`.
 //! 3. It creates a pipeline with `Shader::ray_tracing_pipeline` from a
-//!    `RayTracingDesc`, which names the entry points and the hit groups, the
-//!    sets of entry points that run where a ray hits a geometry, and states
-//!    the limits of the pipeline.
-//! 4. It traces rays with `RayTracingPipeline::trace`, which takes a ray
+//!    `RayTracingPipelineOptions`, which names the entry points and the hit
+//!    groups, the sets of entry points that run where a ray hits a geometry,
+//!    and states the limits of the pipeline.
+//! 4. It traces rays with `ShaderRayTracingPipeline::trace`, which takes a ray
 //!    generation entry point, a `RayTracingArgs`, and the number of rays
 //!    along each axis. It can trace with one pipeline many times.
 //!
@@ -101,32 +100,25 @@
 //! }
 //!
 //! use path_tracer::{
-//!     Callable, ClosestHit, HitGroup, Intersection, Miss, RayGeneration, RayTracingArgs,
-//!     RayTracingDesc, Shader,
+//!     Callable, ClosestHit, Intersection, Miss, RayGeneration, RayTracingArgs,
+//!     RayTracingPipelineOptions, Shader, ShaderHitGroup,
 //! };
 //!
 //! fn render(device: &slango::Device, scene: &slango::Tlas) -> slango::Result<Vec<[f32; 4]>> {
 //!     let shader = Shader::load(device)?;
-//!     let pipeline = shader.ray_tracing_pipeline(&RayTracingDesc {
-//!         ray_generation: &[RayGeneration::TracePaths],
-//!         miss: &[Miss::MissBlack],
-//!         callable: &[Callable::ShadeSurface],
-//!         hit_groups: &[
-//!             HitGroup {
-//!                 name: "room",
-//!                 closest_hit: Some(ClosestHit::RoomHit),
-//!                 intersection: None,
-//!             },
-//!             HitGroup {
-//!                 name: "sphere",
-//!                 closest_hit: Some(ClosestHit::SphereClosestHit),
-//!                 intersection: Some(Intersection::SphereIntersect),
-//!             },
-//!         ],
-//!         max_payload_size: 36,
-//!         max_attribute_size: 12,
-//!         max_recursion: 1,
-//!     })?;
+//!     let pipeline = shader.ray_tracing_pipeline(
+//!         &RayTracingPipelineOptions::new(&[RayGeneration::TracePaths])
+//!             .with_miss(&[Miss::MissBlack])
+//!             .with_callable(&[Callable::ShadeSurface])
+//!             .with_hit_groups(&[
+//!                 ShaderHitGroup::new("room").with_closest_hit(ClosestHit::RoomHit),
+//!                 ShaderHitGroup::new("sphere")
+//!                     .with_closest_hit(ClosestHit::SphereClosestHit)
+//!                     .with_intersection(Intersection::SphereIntersect),
+//!             ])
+//!             .with_max_payload_size(36)
+//!             .with_max_attribute_size(12),
+//!     )?;
 //!     let accumulation = slango::Buffer::<[f32; 4]>::zeroed(device, 256 * 256)?;
 //!     let args = RayTracingArgs {
 //!         scene,
@@ -141,11 +133,9 @@
 //! }
 //! ```
 //!
-//! A kernel can trace rays as well, with ray queries. A kernel with a
-//! parameter of an acceleration structure is a method of `Shader` that
-//! returns a [`slango::Result`](../slango/type.Result.html), in place of a
-//! field. The kernel `traceQueries` of the same file is
-//! `shader.trace_queries()?`, whose `dispatch` takes a `TraceQueriesArgs`.
+//! A kernel can trace rays as well, with ray queries. The kernel
+//! `traceQueries` of the same file is `shader.trace_queries()?`, whose
+//! `dispatch` takes a `TraceQueriesArgs`.
 //!
 //! The method of a kernel that uses the structure needs the feature `rhi`
 //! too. Where the device rejects the kernel, such as a device without ray
@@ -176,30 +166,44 @@
 //! builds against encodes compiled modules as the generator did. A mismatch
 //! fails to compile at that check, or fails when `Shader::load` runs.
 //!
+//! The generated code is part of what this crate promises: a later minor
+//! version keeps the names, the signatures, and the fields that the macro
+//! generates for a Slang file. It can add these:
+//!
+//! - Methods and trait implementations of the generated types, and new items.
+//!   Reach the items through the module that holds them or import them by
+//!   name, because a glob import can then meet a name of yours. Implement no
+//!   trait of the standard library or of `slango` for a generated type,
+//!   because a later version can implement it.
+//! - Fields of `ShaderHitGroup` and `RayTracingPipelineOptions`. Create both
+//!   with `new` and the `with_*` methods and not with a struct expression.
+//!
+//! An added item could take the name of a kernel or a structure of your Slang
+//! file. The macro therefore refuses the names that a later version is likely
+//! to use: a kernel whose method would be `device`, `new`, or
+//! `render_pipeline`, and a kernel or a structure whose type would be
+//! `RenderPipelineOptions` or `ShaderRenderPipeline`.
+//!
+//! The private items of the generated code, and whatever it names in the
+//! hidden module of `slango`, can change in every version.
+//!
 //! # Lints
 //!
-//! The generated `Shader` keeps its module in a private field beside the
-//! public field of each kernel. A generated struct of the element of a
-//! structured buffer keeps its padding, or a field of zero size where its
-//! layout has no padding, in private fields. A crate that enables the Clippy
-//! lint `clippy::partial_pub_fields` therefore puts an `#[expect]` of that
-//! lint, with a reason, on the module that calls the macro.
-//!
-//! In a file with no kernel, or whose kernels all have a parameter of an
-//! acceleration structure, the geometry that rays are traced through,
-//! `Shader` has no public field. When such a file also has no structured
-//! buffer of a structure, leave the `#[expect]` out, because the compiler
+//! A generated struct of the element of a structured buffer keeps its
+//! padding, or a field of zero size where its layout has no padding, in
+//! private fields beside its public ones. For a file with a structured buffer
+//! of a structure, a crate that enables the Clippy lint
+//! `clippy::partial_pub_fields` therefore puts an `#[expect]` of that lint,
+//! with a reason, on the module that holds the generated items. The form
+//! `shader!(#[expect(...)] mod blur = "blur.slang")` takes it with the
+//! module. Leave the `#[expect]` out for any other file, because the compiler
 //! reports it as unfulfilled.
 //!
 //! The generated structs and the enumerations of ray tracing entry points are
 //! exhaustive, so a crate that enables `clippy::exhaustive_structs` or
-//! `clippy::exhaustive_enums` gets these lints where the module that calls
-//! the macro is public. A new entry point then adds a variant to a public
-//! enumeration, which can break a crate that matches on it. The first entry
-//! point of a stage other than ray generation also adds a public field to
-//! `RayTracingDesc`, to `HitGroup`, or to both, and the removal of the last
-//! one removes that field. Either change breaks the struct expressions of that
-//! struct, also in the crates that depend on the calling crate.
+//! `clippy::exhaustive_enums` gets these lints where the module that holds
+//! them is public. A new entry point in the Slang file then adds a variant to
+//! a public enumeration, which can break a crate that matches on it.
 //!
 //! A generated `new` with more than seven arguments carries an `#[expect]`
 //! of `clippy::too_many_arguments`. A crate that raises the Clippy setting
@@ -220,6 +224,13 @@
 //! - A new file that would change how an `import` resolves does not make
 //!   Cargo build the crate again.
 //! - Each call runs Slang again on every compilation of the calling crate.
+//! - Two Slang files cannot share a structure. Each call generates its own
+//!   struct for a structure, also for one that both files import, so a
+//!   [`slango::Buffer`](../slango/struct.Buffer.html) of the struct of one
+//!   call does not fit the arguments of the other, and the mismatch is the
+//!   compile error `E0308`. Keep the kernels that share a buffer of a
+//!   structure in one Slang file, or import the modules that hold their code
+//!   into one.
 //! - A release build compiles `slango` and its dependencies twice, once for
 //!   the program and once for the macro, which runs inside the compiler.
 //! - The program loads the Slang library when it starts, through `slango`,
@@ -236,20 +247,19 @@
 //! - With the feature `rhi` of `slango`, the program holds the text of the
 //!   Slang file and of every module that it imports, with their absolute
 //!   paths on the machine that built the crate.
-//! - With the feature `rhi` of `slango`, a file that the Slang file or a
-//!   module that it imports includes with `#include`, or a part of a module
-//!   that it adds with `__include`, is not embedded. `Shader::load` reads it
-//!   from its path on the machine that built the crate, as it is when the
-//!   program runs, and fails with the error kind `Compile` of `slango` where
-//!   that file does not exist. A module that `import` names is embedded and
-//!   has no such limit.
+//! - With the feature `rhi` of `slango`, a Slang file or a module that it
+//!   imports cannot include a file with `#include` or `__include`, because the
+//!   program embeds modules only. The macro reports each included file as a
+//!   compile error. Make the included file a module and `import` it, or use
+//!   the feature `wgpu`, with which such a file works. The macro does not
+//!   report a file that is both included and imported.
 //! - The method, the kernel struct, and the arguments struct of a kernel that
 //!   uses an acceleration structure, and every item for ray tracing
 //!   pipelines, exist only with the feature `rhi` of `slango`. With the
 //!   feature `wgpu`, a program that names one of them fails to compile with an
 //!   error such as `E0432` or `E0599`, whose text does not name the feature.
-//! - Three limits that a `RayTracingDesc` states are not checked against the
-//!   Slang file. They are the size of the
+//! - Three limits that a `RayTracingPipelineOptions` states are not checked
+//!   against the Slang file. They are the size of the
 //!   [ray payload](../slango/struct.RayTracingPipelineBuilder.html#method.max_payload_size),
 //!   the data that a ray carries between entry points, the size of the
 //!   [hit attributes](../slango/struct.RayTracingPipelineBuilder.html#method.max_attribute_size),
@@ -305,8 +315,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "0.3.0-alpha.1", features = ["vendored"] }
-//! slango-macros = { version = "0.3.0-alpha.1", features = ["vendored"] }
+//! slango = { version = "1.0", features = ["vendored"] }
+//! slango-macros = { version = "1.0", features = ["vendored"] }
 //! ```
 //!
 //! Both copies of Slang are built once from one source tree, because the
@@ -344,8 +354,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "0.3.0-alpha.1", default-features = false, features = ["rhi"] }
-//! slango-macros = { version = "0.3.0-alpha.1", features = ["vendored"] }
+//! slango = { version = "1.0", default-features = false, features = ["rhi"] }
+//! slango-macros = { version = "1.0", features = ["vendored"] }
 //! ```
 //!
 //! The macro's copy of `slango` keeps the backend `wgpu`, because it only
@@ -368,6 +378,28 @@
 //! rpath alone may not suffice there. On Windows, a library has no rpath, so
 //! `$VULKAN_SDK\Bin`, which holds `slang-compiler.dll`, has to be on `PATH`
 //! when the compiler runs.
+//!
+//! # Stability
+//!
+//! This crate follows [Semantic Versioning](https://semver.org/) for its
+//! documented public API, safe and unsafe functions alike, and for the names
+//! and meanings of its Cargo features. An incompatible change of these comes
+//! only with a new major version. Cargo features whose name starts with
+//! `unstable-` are the exception and can change in a minor release. A minor
+//! release can also raise the minimum supported Rust version, and a patch
+//! release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
+//! The promise of Semantic Versioning covers the input that [`shader!`]
+//! accepts and the generated items that its documentation describes, with
+//! their names, fields, and signatures. The rest of the generated code can
+//! change in a minor release.
+//!
+//! The generated items follow the Slang file. A change of the file can change
+//! them, whatever the version of this crate.
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
@@ -394,8 +426,9 @@
 //! - A global parameter has a type for which the macro has no Rust type, such
 //!   as a structured buffer of `float3`, even when no kernel uses it.
 //! - A kernel or a structure has the Rust name of one of these items, such as
-//!   a kernel `miss` beside a miss entry point, which both give `Miss`, or two
-//!   entry points of one stage give one Rust name. Rename one of the two.
+//!   a kernel `miss`, which gives `Miss`, the enumeration of the miss entry
+//!   points that every such file has, or two entry points of one stage give
+//!   one Rust name. Rename one of the two.
 //! - In a file without a kernel, the names of the global parameters and of
 //!   their structures give no usable Rust names. Two global parameters, or
 //!   two fields of one structure, give one name, such as `frameIndex` and
@@ -416,30 +449,76 @@
 //! says so, where it was about a Rust name before. `load_module` accepted such
 //! a file and now refuses it too. Declare a structure instead.
 //!
+//! Names of generated items changed where the published release did not split
+//! an acronym or a name in capitals. A kernel `CSMain`, whose struct was
+//! `CSMain` and whose field was `csmain`, is now `CsMain` and `cs_main`, and a
+//! parameter `gHDRScale` is now the field `g_hdr_scale`. The struct of a
+//! structure had the Slang name and now has it in upper camel case, such as
+//! `GridCell` for `grid_cell`. The documentation of [`shader!`] gives the
+//! rules. A file in which two names now give one Rust name fails to compile
+//! with an error that names both, so rename one of them.
+//!
+//! With the feature `rhi` of `slango`, a Slang file that includes a file with
+//! `#include` or `__include` fails to compile, where the published release
+//! read the included file on the machine that ran the program. Make the
+//! included file a module and `import` it.
+//!
 //! The macro now accepts two kinds of file that the published release
 //! refused: a file with a kernel that has a parameter of an acceleration
 //! structure, and a file with a global `ByteAddressBuffer` or
-//! `RWByteAddressBuffer` that no kernel uses. Each kernel with such a
-//! parameter is a method of `Shader`, as the documentation of [`shader!`]
-//! describes, and every other kernel stays a field.
+//! `RWByteAddressBuffer` that no kernel uses.
+//!
+//! These changes affect the Rust code that uses the generated items:
+//!
+//! - Every kernel is a method of `Shader` that returns a
+//!   [`slango::Result`](../slango/type.Result.html), where it was a field.
+//!   Write `shader.saxpy()?.dispatch(..)` for `shader.saxpy.dispatch(..)`.
+//! - A constant buffer or a parameter block whose element is a structure with
+//!   a name, and with plain values only, is one field of the arguments. For
+//!   `ConstantBuffer<Settings> block;`, write `block: Settings::new(..)`,
+//!   where each field of the structure was a field such as `block_scale`. The
+//!   struct of the structure is new, so its name must differ from that of
+//!   every kernel.
+//! - The struct of a structure implements `Default`, and `Eq` and `Hash` when
+//!   it holds no `f32`. Remove an implementation of your own.
+//! - The macro refuses the names that [Versions](#versions) lists. Rename the
+//!   kernel or the structure.
 //!
 //! The generated items for ray tracing pipelines are new, as
 //! [Ray tracing](#ray-tracing) describes.
 
 use proc_macro::TokenStream;
-use syn::LitStr;
+use quote::quote;
+use syn::parse::{Parse, ParseStream};
+use syn::{Attribute, Ident, LitStr, Token, Visibility};
 
-const EXPECTED: &str = "shader! takes one string literal, the path of a Slang file";
+const EXPECTED: &str = "shader! takes the path of a Slang file as a string literal, alone or after a module, such as `pub mod blur = \"blur.slang\"`";
+
+const EXPECTED_PATH: &str =
+    "expected the path of a Slang file, as a string literal with no suffix, after the module";
 
 /// Compiles the Slang file at a path and generates typed bindings to its
 /// compute kernels and ray tracing pipelines where the macro is called.
 ///
-/// Call the macro once in a module of its own, with one string literal, the
-/// path of the `.slang` file, relative to the directory of the Rust file
-/// that calls the macro, as for [`include_str!`]. A compute entry point, or
-/// kernel, is a function of the file marked `[shader("compute")]`, which
-/// runs as a general computation on the graphics processing unit (GPU). The
-/// macro generates these items in the module:
+/// The macro takes the path of the `.slang` file as a string literal,
+/// relative to the directory of the Rust file that calls the macro, as for
+/// [`include_str!`]. It has two forms:
+///
+/// - `shader!("blur.slang")` generates the items where the macro is called.
+///   Call it once in a module of its own, because every Slang file gives an
+///   item `Shader`.
+/// - `shader!(pub mod blur = "blur.slang")` generates a module of that name,
+///   which holds the items. Attributes, documentation comments among them, and
+///   a visibility can precede `mod`, and both apply to the module.
+///
+/// The items are `pub` in both forms, so the visibility of the module that
+/// holds them decides who can use them. With `pub(crate) mod blur`, that is
+/// the calling crate, and with no visibility, the module that calls the macro
+/// and the modules inside it.
+///
+/// A compute entry point, or kernel, is a function of the file marked
+/// `[shader("compute")]`, which runs as a general computation on the graphics
+/// processing unit (GPU). The macro generates these items:
 ///
 /// - `Shader`, with `Shader::load`, which loads the module on a
 ///   [`slango::Device`](../slango/struct.Device.html) from what the crate
@@ -447,29 +526,27 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///   [`slango::Module`](../slango/struct.Module.html).
 /// - For each compute entry point, a kernel struct whose name is the name of
 ///   the entry point in upper camel case, such as `Saxpy` for `saxpy`, and
-///   a public field of `Shader` for it whose name is the name in snake case.
-///   The kernel struct has `THREAD_GROUP_SIZE`, `dispatch`, which runs the
+///   a method of `Shader` that returns it, whose name is the name in snake
+///   case. The kernel struct has `THREAD_GROUP_SIZE`, `dispatch`, which runs the
 ///   kernel on a number of threads, `dispatch_groups`, which runs it on a
 ///   number of thread groups, and `kernel`, which returns the
 ///   [`slango::Kernel`](../slango/struct.Kernel.html). A thread group is a
 ///   set of threads that run together on the GPU, whose size the attribute
 ///   `[numthreads]` of the entry point sets.
-/// - For a kernel with a parameter of an acceleration structure, the geometry
-///   that rays are traced through, a method of `Shader` in place of the
-///   field. The method has the name that the field would have, looks the
-///   kernel up, and returns a [`slango::Result`](../slango/type.Result.html)
-///   of the kernel struct, because a device can reject such a kernel while it
-///   runs the rest of the file. A global acceleration structure is a
-///   parameter of every kernel of the file. The method, the kernel struct,
-///   and the arguments struct of a kernel that uses the structure exist only
-///   with the feature `rhi` of `slango`. A program that calls the kernel
-///   often keeps the returned struct.
-/// - For a kernel with a `ByteAddressBuffer` or an `RWByteAddressBuffer` that
-///   it does not use, a method of `Shader` in place of the field as well. The
-///   method exists with both backend features, and it fails with the error
-///   kind `Unsupported` of `slango` on a CUDA or CPU device, which rejects
-///   every kernel of a file with such a global buffer. The macro refuses a
-///   file with a kernel that uses such a buffer.
+///
+///   The method returns a [`slango::Result`](../slango/type.Result.html),
+///   because a device can reject one kernel while it runs the rest of the
+///   file. A device without ray queries rejects a kernel with a parameter of
+///   an acceleration structure, the geometry that rays are traced through,
+///   and a CUDA or CPU device every kernel of a file with a global
+///   `ByteAddressBuffer` or `RWByteAddressBuffer`, both with the error kind
+///   `Unsupported` of `slango`. The method only looks up what `Shader::load`
+///   created, and a program can keep the kernel struct, which holds no
+///   reference to the `Shader`.
+///
+///   The method, the kernel struct, and the arguments struct of a kernel that
+///   uses an acceleration structure exist only with the feature `rhi` of
+///   `slango`.
 /// - For each kernel, an arguments struct, such as `SaxpyArgs`, with one
 ///   public field for each parameter, named after its path in snake case. A
 ///   plain value is a `bool`, `i32`, `u32`, or `f32`, or an array of them for
@@ -485,31 +562,50 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///   or a byte-address buffer that the kernel does not use has no field. A
 ///   structure among the values or the elements of a structured buffer has
 ///   the generated struct of that structure as its type.
+///
+///   A constant buffer or a parameter block whose element is a structure with
+///   a name in the file, such as `ConstantBuffer<Settings> block;`, is one
+///   field of the struct of that structure, such as `block: Settings`, when
+///   the structure and those inside it hold plain values only. In every other
+///   case, such as a `cbuffer` or a parameter block that also holds a
+///   texture, each member is a field of its own, such as `block_scale`.
 /// - For a file with a ray generation entry point, a function marked
 ///   `[shader("raygeneration")]` that starts the tracing of rays, the items for
 ///   its ray tracing pipelines, which exist only with the feature `rhi` of
 ///   `slango`:
-///   - An enumeration for each stage that the file has an entry point of,
-///     which are `RayGeneration`, `Miss`, `ClosestHit`, `AnyHit`,
-///     `Intersection`, and `Callable`. It has one variant for each entry point,
-///     such as `Miss::MissSky` for `missSky`, and `name` returns the Slang
-///     name.
-///   - `HitGroup`, which names the entry points that run where a ray hits a
-///     geometry, when the file has one that a hit group can name.
-///   - `RayTracingDesc`, the entry points, hit groups, and limits of a
-///     pipeline, which `Shader::ray_tracing_pipeline` takes. `HitGroup` and
-///     `RayTracingDesc` have a field for a stage only when the file has an
-///     entry point of the stage, and no field has a default.
-///   - `RayTracingPipeline`, whose method `trace` traces rays from a ray
+///   - The enumerations `RayGeneration`, `Miss`, `ClosestHit`, `AnyHit`,
+///     `Intersection`, and `Callable`, one for each stage. Each has one
+///     variant for each entry point of the stage, such as `Miss::MissSky` for
+///     `missSky`, and `name` returns the Slang name. The enumeration of a
+///     stage that the file has no entry point of has no variant.
+///   - `ShaderHitGroup`, which names the entry points that run where a ray
+///     hits a geometry, with `new` and a `with_*` method for each stage.
+///   - `RayTracingPipelineOptions`, the entry points, hit groups, and limits
+///     of a pipeline, which `Shader::ray_tracing_pipeline` takes, with `new`
+///     and `with_*` methods. The two sizes, set with `with_max_payload_size`
+///     and `with_max_attribute_size`, have no default, and the creation of a
+///     pipeline without one of them fails.
+///   - `ShaderRayTracingPipeline`, whose method `trace` traces rays from a ray
 ///     generation entry point, and whose method `pipeline` returns the
 ///     [`slango::RayTracingPipeline`](../slango/struct.RayTracingPipeline.html).
 ///   - `RayTracingArgs`, the arguments of a trace, with one public field for
 ///     each global parameter of the file, by the rules of the arguments of a
 ///     kernel. A parameter that no entry point uses has a field too.
-/// - For each Slang structure that a kernel or a trace takes, a struct of the
-///   same name with one public field for each field of the structure and a
-///   `const fn new` that takes them all. Each structure is generated once,
-///   however many kernels and traces take it.
+/// - For each Slang structure that a kernel or a trace takes, a struct whose
+///   name is the name of the structure in upper camel case, with one public
+///   field for each field of the structure and a `const fn new` that takes
+///   them all. It implements `Default` with zero in every number and `false`
+///   in every `bool`, and `Eq` and `Hash` when neither it nor a structure
+///   inside it holds an `f32`. Each structure is generated once, however many
+///   kernels and traces take it.
+///
+/// Every generated name splits the Slang name into words at `_` and `.`,
+/// between a lowercase letter or a digit and an uppercase letter, and before
+/// the last capital of an acronym that a lowercase letter follows. A type has
+/// the words in upper camel case, and a field or a method has them in snake
+/// case. The kernel `CSMain` therefore gives the struct `CsMain` and the
+/// method `cs_main`, and the parameter `gHDRScale` the field `g_hdr_scale`. A name
+/// that is a Rust keyword becomes a raw identifier, such as `r#type`.
 ///
 /// A structure that is the element of a structured buffer gets the layout
 /// that Slang gives it there, the size of the structure and the offset in
@@ -519,17 +615,21 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// struct holds instead one private field of zero size, which changes
 /// neither its size nor its layout. It binds as the element of a
 /// [`slango::Buffer`](../slango/struct.Buffer.html), and code creates it with
-/// `new`, because the private field rules out a struct literal, so the same
-/// code compiles with either layout.
+/// `new` or `default`, because the private field rules out a struct literal,
+/// so the same code compiles with either layout.
 ///
 /// For a structure `Wide` of eight 4-byte fields, which has no gap in either
-/// layout, `new` creates a value:
+/// layout, `new` creates a value, and a change of the fields of the default
+/// value names each field that it sets:
 ///
 /// ```no_run
 /// # mod layouts {
 /// #     slango_macros::shader!("../tests/macros/shaders/layouts.slang");
 /// # }
-/// let wide = layouts::Wide::new(0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0);
+/// let wide = layouts::Wide::new(1.0, 0.0, 0.0, 0.0, 0, 0, 0, 0);
+/// let mut same = layouts::Wide::default();
+/// same.a = 1.0;
+/// assert_eq!(wide, same);
 /// ```
 ///
 /// A struct expression does not compile, because of the private field. The
@@ -544,7 +644,10 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///
 /// A structure that is only a value has no padding, because a dispatch sets
 /// each of its fields by its path through the runtime API of `slango`, so
-/// every check of `slango` still runs.
+/// every check of `slango` still runs. All its fields are public, so a struct
+/// expression compiles, but it stops compiling when a structured buffer of
+/// the file takes the structure as its element. `new` and `default` are the
+/// stable ways to create a value of every generated struct of a structure.
 ///
 /// The generated code follows the backend of the `slango` of the calling
 /// crate, which a build has exactly one of:
@@ -570,7 +673,7 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 /// as an `int3` where the struct holds a `float3`, fails even at the same
 /// offset.
 ///
-/// `Shader`, the kernel structs, `RayTracingPipeline`, and the arguments
+/// `Shader`, the kernel structs, `ShaderRayTracingPipeline`, and the arguments
 /// structs that refer to a buffer or another resource hold objects of `slango`
 /// that stay on the thread of their device, so none of them is [`Send`] or
 /// [`Sync`].
@@ -580,8 +683,11 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///
 /// The macro reports each of these failures as a compile error at the call:
 ///
-/// - Input other than one string literal.
+/// - Input of neither form.
 /// - A Slang file that cannot be read or compiled.
+/// - With the feature `rhi` of `slango`, a file that the Slang file or a
+///   module that it imports includes with `#include` or `__include`. Such a
+///   file works with the feature `wgpu`.
 /// - A parameter for which the macro has no Rust type, such as a structured
 ///   buffer of `float3` or a 64-bit scalar.
 /// - A kernel that uses a pointer, a `ByteAddressBuffer`, an
@@ -600,35 +706,146 @@ const EXPECTED: &str = "shader! takes one string literal, the path of a Slang fi
 ///   lay out as Slang does, such as a `bool`, a matrix, or a `float3[2]`.
 /// - Two Slang names that give the same Rust name, such as two different
 ///   structures of one name, a Slang name that gives the name of another
-///   generated item, such as a kernel `miss` beside a miss entry point, or a
-///   Slang name that gives no usable Rust name, such as `self`.
+///   generated item, such as a kernel `miss` in a file with a ray generation
+///   entry point, a name reserved for a later version, as the section
+///   Versions of the [crate] lists them, or a Slang name that gives no usable
+///   Rust name, such as `self`.
 ///
 /// # Examples
 ///
-/// See the example of the [crate].
+/// See the example of the [crate] for a kernel that runs. The second form
+/// documents the module and restricts it to the calling crate here:
+///
+/// ```no_run
+/// slango_macros::shader!(
+///     /// The kernels that scale a buffer.
+///     pub(crate) mod saxpy = "../tests/macros/shaders/saxpy.slang"
+/// );
+///
+/// fn load(device: &slango::Device) -> slango::Result<saxpy::Shader> {
+///     saxpy::Shader::load(device)
+/// }
+/// ```
+///
+/// With no visibility, the module is private, so code outside the module that
+/// calls the macro cannot name its items:
+///
+/// ```compile_fail,E0603
+/// mod kernels {
+///     slango_macros::shader!(mod saxpy = "../tests/macros/shaders/saxpy.slang");
+/// }
+///
+/// use kernels::saxpy::Shader;
+/// ```
 #[proc_macro]
 pub fn shader(input: TokenStream) -> TokenStream {
-    match parse(input).and_then(|literal| expand(&literal)) {
+    match syn::parse::<Input>(input).and_then(Input::expand) {
         Ok(tokens) => tokens,
         Err(error) => error.to_compile_error().into(),
     }
 }
 
-fn parse(input: TokenStream) -> syn::Result<LitStr> {
-    let literal =
-        syn::parse::<LitStr>(input).map_err(|error| syn::Error::new(error.span(), EXPECTED))?;
-    if literal.suffix().is_empty() {
-        Ok(literal)
-    } else {
-        Err(syn::Error::new(literal.span(), EXPECTED))
+/// The input of [`shader!`].
+struct Input {
+    /// The module that holds the generated items, or `None` when they go
+    /// where the macro is called.
+    module: Option<Module>,
+    path: LitStr,
+}
+
+struct Module {
+    attributes: Vec<Attribute>,
+    visibility: Visibility,
+    name: Ident,
+}
+
+impl Parse for Input {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let parsed = if input.fork().parse::<LitStr>().is_ok() {
+            Self {
+                module: None,
+                path: path(input, EXPECTED)?,
+            }
+        } else {
+            let module = input.parse()?;
+            expect::<Token![=]>(
+                input,
+                "expected `=` and the path of a Slang file after the name of the module",
+            )?;
+            Self {
+                module: Some(module),
+                path: path(input, EXPECTED_PATH)?,
+            }
+        };
+        if input.is_empty() {
+            Ok(parsed)
+        } else {
+            Err(input.error("expected nothing after the path of the Slang file"))
+        }
     }
 }
 
-fn expand(literal: &LitStr) -> syn::Result<TokenStream> {
-    let path = resolve(literal)?;
-    slango_codegen::generate(&path)
-        .map(Into::into)
-        .map_err(|error| syn::Error::new(literal.span(), error.report()))
+impl Parse for Module {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let attributes = Attribute::parse_outer(input)?;
+        let visibility = input.parse()?;
+        let bare = attributes.is_empty() && matches!(visibility, Visibility::Inherited);
+        expect::<Token![mod]>(
+            input,
+            if bare {
+                EXPECTED
+            } else {
+                "expected `mod` and the name of the module that the attributes and the visibility apply to"
+            },
+        )?;
+        let name = expect(input, "expected the name of the module after `mod`")?;
+        Ok(Self {
+            attributes,
+            visibility,
+            name,
+        })
+    }
+}
+
+impl Input {
+    fn expand(self) -> syn::Result<TokenStream> {
+        let Self { module, path } = self;
+        let items = slango_codegen::generate(&resolve(&path)?)
+            .map_err(|error| syn::Error::new(path.span(), error.report()))?;
+        Ok(match module {
+            None => items.into(),
+            Some(Module {
+                attributes,
+                visibility,
+                name,
+            }) => quote! {
+                #(#attributes)*
+                #visibility mod #name {
+                    #items
+                }
+            }
+            .into(),
+        })
+    }
+}
+
+/// Parses a `T`, and reports `expected` where the input holds something else.
+fn expect<T: Parse>(input: ParseStream<'_>, expected: &str) -> syn::Result<T> {
+    let span = input.span();
+    input
+        .parse()
+        .map_err(|_error| syn::Error::new(span, expected))
+}
+
+/// Parses a string literal with no suffix, and reports `expected` where the
+/// input holds something else.
+fn path(input: ParseStream<'_>, expected: &str) -> syn::Result<LitStr> {
+    let literal: LitStr = expect(input, expected)?;
+    if literal.suffix().is_empty() {
+        Ok(literal)
+    } else {
+        Err(syn::Error::new(literal.span(), expected))
+    }
 }
 
 /// Returns the absolute path that a path literal names, relative to the
@@ -644,4 +861,65 @@ fn resolve(literal: &LitStr) -> syn::Result<std::path::PathBuf> {
             "cannot resolve the path of the Slang file against the working directory of the compiler\n  caused by: {cause}"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+
+    use super::{EXPECTED, EXPECTED_PATH, Input, Module};
+
+    #[test]
+    fn input_that_ends_too_early_names_what_is_missing() {
+        for (input, expected) in [
+            ("", EXPECTED),
+            (
+                "pub(crate)",
+                "expected `mod` and the name of the module that the attributes and the visibility apply to",
+            ),
+            ("mod", "expected the name of the module after `mod`"),
+            (
+                "pub mod blur",
+                "expected `=` and the path of a Slang file after the name of the module",
+            ),
+            ("mod blur =", EXPECTED_PATH),
+        ] {
+            let error = syn::parse_str::<Input>(input).err();
+            assert_eq!(
+                error.map(|error| error.to_string()).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_module_takes_every_visibility_and_a_raw_name() {
+        for (input, visibility, name) in [
+            ("mod blur = \"blur.slang\"", "", "blur"),
+            ("pub mod r#type = r\"blur.slang\"", "pub", "r#type"),
+            (
+                "/// Blurs an image.\n#[cfg(test)] pub(in crate::effects) mod blur = \"blur.slang\"",
+                "pub (in crate :: effects)",
+                "blur",
+            ),
+        ] {
+            let parsed = syn::parse_str::<Input>(input).expect("the input parses");
+            assert_eq!(parsed.path.value(), "blur.slang", "{input}");
+            let Module {
+                visibility: parsed,
+                name: ident,
+                ..
+            } = parsed.module.expect("the input names a module");
+            assert_eq!(quote!(#parsed).to_string(), visibility, "{input}");
+            assert_eq!(ident, name, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_path_alone_names_no_module() {
+        let parsed = syn::parse_str::<Input>("\"blur.slang\"").expect("the input parses");
+        assert_eq!(parsed.path.value(), "blur.slang");
+        assert!(parsed.module.is_none());
+    }
 }

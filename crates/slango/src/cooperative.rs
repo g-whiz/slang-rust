@@ -7,29 +7,29 @@ use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::tensor::{Strided, Tensor};
 
-pub(crate) const CREATE: &str = "create a cooperative matrix";
-pub(crate) const LOAD: &str = "load a cooperative matrix";
-pub(crate) const STORE: &str = "store a cooperative matrix";
+pub(crate) const CREATE: &str = "create a cooperative vector matrix";
+pub(crate) const LOAD: &str = "load a cooperative vector matrix";
+pub(crate) const STORE: &str = "store a cooperative vector matrix";
 
 /// The largest count of rows or columns of a matrix.
 const MAX_COUNT: u32 = 128;
 
 /// The multiple, in elements of `f32`, at which the elements of a tensor
 /// start in their buffer when a device converts them. It is 64 bytes.
-const OFFSET_MULTIPLE: u32 = 16;
+const OFFSET_MULTIPLE: usize = 16;
 
-/// How the elements of a [`CooperativeMatrix`] lie in memory, which decides
-/// what a kernel can do with the matrix.
+/// How the elements of a [`CooperativeVectorMatrix`] lie in memory, which
+/// decides what a kernel can do with the matrix.
 ///
 /// The enumeration is non-exhaustive, so a later version can add layouts, and
 /// a `match` on it needs a wildcard arm.
 ///
 /// # Examples
 ///
-/// See the example of [`CooperativeMatrix`].
+/// See the example of [`CooperativeVectorMatrix`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum CooperativeLayout {
+pub enum CooperativeVectorMatrixLayout {
     /// The layout in which a kernel multiplies fastest. A shader names it
     /// `CoopVecMatrixLayout.InferencingOptimal`.
     Inferencing,
@@ -47,7 +47,7 @@ pub enum CooperativeLayout {
 ///
 /// # Examples
 ///
-/// See the example of [`CooperativeMatrix`].
+/// See the example of [`CooperativeVectorMatrix`].
 ///
 /// # Platform support
 ///
@@ -69,25 +69,26 @@ impl CooperativeVectorSupport {
         }
     }
 
-    /// Returns whether a kernel can multiply a [`CooperativeMatrix`] with a
-    /// cooperative vector.
+    /// Returns whether a kernel can multiply a [`CooperativeVectorMatrix`]
+    /// with a cooperative vector.
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix`].
+    /// See the example of [`CooperativeVectorMatrix`].
     #[must_use]
     pub fn inferencing(self) -> bool {
         self.inferencing
     }
 
     /// Returns whether a kernel can also accumulate into a
-    /// [`CooperativeMatrix`] of the layout [`CooperativeLayout::Training`].
+    /// [`CooperativeVectorMatrix`] of the layout
+    /// [`CooperativeVectorMatrixLayout::Training`].
     ///
     /// This is true only when [`CooperativeVectorSupport::inferencing`] is.
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix`].
+    /// See the example of [`CooperativeVectorMatrix`].
     #[must_use]
     pub fn training(self) -> bool {
         self.training
@@ -99,20 +100,21 @@ impl CooperativeVectorSupport {
 ///
 /// A cooperative vector, `CoopVec` in Slang, is a vector that the GPU
 /// multiplies with a whole matrix in one operation, on hardware made for
-/// neural networks. The matrix lies in a layout that only the driver knows,
-/// so a program fills it from a [`Tensor`] with [`CooperativeMatrix::load`]
-/// and copies it back with [`CooperativeMatrix::store`]. A kernel takes it
-/// through [`Call::cooperative_matrix`](crate::Call::cooperative_matrix),
-/// whose documentation states what the shader must hold to. It is not the
-/// type `CoopMat` of Slang, a matrix that the threads of a group hold and
-/// compute with together.
+/// neural networks. The matrix lies in a layout that only the driver knows, so
+/// a program fills it from a [`Tensor`] with [`CooperativeVectorMatrix::load`]
+/// and copies it back with [`CooperativeVectorMatrix::store`]. A kernel takes
+/// it through
+/// [`Call::cooperative_vector_matrix`](crate::Call::cooperative_vector_matrix),
+/// whose documentation states what the shader must hold to. It is not the type
+/// `CoopMat` of Slang, a matrix that the threads of a group hold and compute
+/// with together.
 ///
 /// To train, keep the weights in a `Tensor<f32>` with a gradient under
 /// [`Adam`](crate::Adam), because small steps vanish in the rounding of 16-bit
 /// numbers. Each step then does this in order:
 ///
 /// 1. Load the weights into a matrix of the layout
-///    [`CooperativeLayout::Training`].
+///    [`CooperativeVectorMatrixLayout::Training`].
 /// 2. Clear a second matrix of that layout, for the gradient.
 /// 3. Run the kernel, whose derivative accumulates into the second matrix.
 /// 4. Store the second matrix into the gradient of the tensor.
@@ -124,15 +126,15 @@ impl CooperativeVectorSupport {
 ///
 /// ```compile_fail,E0277
 /// fn assert_send<T: Send>() {}
-/// assert_send::<slango::CooperativeMatrix>();
+/// assert_send::<slango::CooperativeVectorMatrix>();
 /// ```
 ///
-/// This program does not compile either, because a cooperative matrix is not
-/// `Sync`:
+/// This program does not compile either, because a cooperative vector matrix
+/// is not `Sync`:
 ///
 /// ```compile_fail,E0277
 /// fn assert_sync<T: Sync>() {}
-/// assert_sync::<slango::CooperativeMatrix>();
+/// assert_sync::<slango::CooperativeVectorMatrix>();
 /// ```
 ///
 /// # Examples
@@ -142,7 +144,8 @@ impl CooperativeVectorSupport {
 ///
 /// ```no_run
 /// use slango::{
-///     Buffer, CooperativeLayout, CooperativeMatrix, Device, DeviceOptions, Tensor,
+///     Buffer, CooperativeVectorMatrix, CooperativeVectorMatrixLayout, Device, DeviceOptions,
+///     Tensor,
 /// };
 ///
 /// let device = Device::new(&DeviceOptions::default())?;
@@ -151,7 +154,8 @@ impl CooperativeVectorSupport {
 ///     return Ok(());
 /// }
 /// let weights = Tensor::from_slice(&device, &[2, 3], &[1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0])?;
-/// let matrix = CooperativeMatrix::zeroed(&device, 2, 3, CooperativeLayout::Inferencing)?;
+/// let layout = CooperativeVectorMatrixLayout::Inferencing;
+/// let matrix = CooperativeVectorMatrix::zeroed(&device, [2, 3], layout)?;
 /// matrix.load(&weights)?;
 ///
 /// let module = device.load_module_from_source(
@@ -181,7 +185,7 @@ impl CooperativeVectorSupport {
 /// module
 ///     .kernel("product")?
 ///     .call()
-///     .cooperative_matrix("weights", &matrix)
+///     .cooperative_vector_matrix("weights", &matrix)
 ///     .bind("result", &result)
 ///     .dispatch([1, 1, 1])?;
 /// assert_eq!(result.read()?, [6.0, 15.0]);
@@ -193,45 +197,50 @@ impl CooperativeVectorSupport {
 /// A matrix exists only on a Vulkan device with the extension
 /// `VK_NV_cooperative_vector`, with the feature `rhi`. With the feature
 /// `wgpu`, and on a CUDA, CPU, or Direct3D 12 device,
-/// [`CooperativeMatrix::zeroed`] fails with [`ErrorKind::Unsupported`].
+/// [`CooperativeVectorMatrix::zeroed`] fails with [`ErrorKind::Unsupported`].
 #[derive(Clone)]
-pub struct CooperativeMatrix {
+pub struct CooperativeVectorMatrix {
     device: Device,
-    inner: Rc<backend::CooperativeMatrix>,
-    rows: u32,
-    columns: u32,
-    layout: CooperativeLayout,
+    inner: Rc<backend::CooperativeVectorMatrix>,
+    rows: usize,
+    columns: usize,
+    layout: CooperativeVectorMatrixLayout,
     thread_bound: PhantomData<*const ()>,
 }
 
-impl CooperativeMatrix {
-    /// Creates a matrix of `rows` rows and `columns` columns, with every
-    /// element 0, in the layout `layout`.
+impl CooperativeVectorMatrix {
+    /// Creates a matrix of the shape `[rows, columns]`, with every element 0,
+    /// in the layout `layout`.
+    ///
+    /// The shape has the order of [`Tensor::shape`] of the tensors that
+    /// [`CooperativeVectorMatrix::load`] and
+    /// [`CooperativeVectorMatrix::store`] take, and of Slang, whose
+    /// `coopVecMatMul<half, 2, 3>` multiplies a matrix of the shape `[2, 3]`.
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix`].
+    /// See the example of [`CooperativeVectorMatrix`].
     ///
     /// # Errors
     ///
     /// Returns an [`Error`] of one of these kinds:
     ///
-    /// - [`ErrorKind::InvalidArgument`] when `rows` or `columns` is outside 1
-    ///   to 128.
+    /// - [`ErrorKind::InvalidArgument`] when the number of rows or of
+    ///   columns is outside 1 to 128.
     /// - [`ErrorKind::Unsupported`] with the feature `wgpu`, on a device
     ///   whose [`CooperativeVectorSupport::inferencing`] is false, and for
-    ///   [`CooperativeLayout::Training`] on a device whose
+    ///   [`CooperativeVectorMatrixLayout::Training`] on a device whose
     ///   [`CooperativeVectorSupport::training`] is false.
     /// - [`ErrorKind::Backend`] when the backend reports another error, such
     ///   as a lack of memory.
     pub fn zeroed(
         device: &Device,
-        rows: u32,
-        columns: u32,
-        layout: CooperativeLayout,
+        shape: [usize; 2],
+        layout: CooperativeVectorMatrixLayout,
     ) -> Result<Self> {
-        check_counts(rows, columns)?;
-        let inner = backend::CooperativeMatrix::zeroed(device.backend(), rows, columns, layout)?;
+        let [rows, columns] = shape;
+        let size = check_counts(rows, columns)?;
+        let inner = backend::CooperativeVectorMatrix::zeroed(device.backend(), size, layout)?;
         Ok(Self {
             device: device.clone(),
             inner: Rc::new(inner),
@@ -247,9 +256,9 @@ impl CooperativeMatrix {
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix::store`].
+    /// See the example of [`CooperativeVectorMatrix::store`].
     #[must_use]
-    pub fn rows(&self) -> u32 {
+    pub fn rows(&self) -> usize {
         self.rows
     }
 
@@ -258,9 +267,9 @@ impl CooperativeMatrix {
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix::store`].
+    /// See the example of [`CooperativeVectorMatrix::store`].
     #[must_use]
-    pub fn columns(&self) -> u32 {
+    pub fn columns(&self) -> usize {
         self.columns
     }
 
@@ -268,10 +277,20 @@ impl CooperativeMatrix {
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix::store`].
+    /// See the example of [`CooperativeVectorMatrix::store`].
     #[must_use]
-    pub fn layout(&self) -> CooperativeLayout {
+    pub fn layout(&self) -> CooperativeVectorMatrixLayout {
         self.layout
+    }
+
+    /// Returns the device of the matrix.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.device
     }
 
     /// Sets every element of the matrix to 0.
@@ -281,7 +300,7 @@ impl CooperativeMatrix {
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix::store`].
+    /// See the example of [`CooperativeVectorMatrix::store`].
     ///
     /// # Errors
     ///
@@ -302,7 +321,7 @@ impl CooperativeMatrix {
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix`].
+    /// See the example of [`CooperativeVectorMatrix`].
     ///
     /// # Errors
     ///
@@ -337,12 +356,13 @@ impl CooperativeMatrix {
     /// run:
     ///
     /// ```no_run
-    /// use slango::{CooperativeLayout, CooperativeMatrix, Device, DeviceOptions, Tensor};
+    /// use slango::{CooperativeVectorMatrixLayout, CooperativeVectorMatrix, Device, DeviceOptions, Tensor};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
-    /// let matrix = CooperativeMatrix::zeroed(&device, 1, 2, CooperativeLayout::Training)?;
+    /// let layout = CooperativeVectorMatrixLayout::Training;
+    /// let matrix = CooperativeVectorMatrix::zeroed(&device, [1, 2], layout)?;
     /// assert_eq!((matrix.rows(), matrix.columns()), (1, 2));
-    /// assert_eq!(matrix.layout(), CooperativeLayout::Training);
+    /// assert_eq!(matrix.layout(), CooperativeVectorMatrixLayout::Training);
     ///
     /// let tensor = Tensor::from_slice(&device, &[1, 2], &[0.5_f32, 2049.0])?;
     /// matrix.load(&tensor)?;
@@ -357,7 +377,7 @@ impl CooperativeMatrix {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] of the kinds that [`CooperativeMatrix::load`]
+    /// Returns an [`Error`] of the kinds that [`CooperativeVectorMatrix::load`]
     /// returns, for `target` in place of `source`.
     pub fn store(&self, target: &Tensor<f32>) -> Result<()> {
         self.check_tensor(STORE, target)?;
@@ -366,7 +386,7 @@ impl CooperativeMatrix {
 
     /// Returns whether the matrix was created on `device` or a clone of it.
     pub(crate) fn is_on(&self, device: &Device) -> bool {
-        self.device.is_same(device)
+        self.device == *device
     }
 
     /// Returns a number that the clones of the matrix share and that no
@@ -375,7 +395,7 @@ impl CooperativeMatrix {
         Rc::as_ptr(&self.inner).addr()
     }
 
-    pub(crate) fn backend(&self) -> &backend::CooperativeMatrix {
+    pub(crate) fn backend(&self) -> &backend::CooperativeVectorMatrix {
         &self.inner
     }
 
@@ -390,9 +410,9 @@ impl CooperativeMatrix {
     }
 }
 
-impl fmt::Debug for CooperativeMatrix {
+impl fmt::Debug for CooperativeVectorMatrix {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CooperativeMatrix")
+        f.debug_struct("CooperativeVectorMatrix")
             .field("rows", &self.rows)
             .field("columns", &self.columns)
             .field("layout", &self.layout)
@@ -405,19 +425,24 @@ impl Device {
     ///
     /// # Examples
     ///
-    /// See the example of [`CooperativeMatrix`].
+    /// See the example of [`CooperativeVectorMatrix`].
     #[must_use]
     pub fn cooperative_vector_support(&self) -> CooperativeVectorSupport {
         self.backend().cooperative_vector_support()
     }
 }
 
-/// Fails with [`ErrorKind::InvalidArgument`] when no device takes a matrix of
-/// `rows` rows and `columns` columns.
-fn check_counts(rows: u32, columns: u32) -> Result<()> {
-    let counts = 1..=MAX_COUNT;
-    if counts.contains(&rows) && counts.contains(&columns) {
-        return Ok(());
+/// Returns `rows` and `columns` as the numbers that a device takes, or fails
+/// with [`ErrorKind::InvalidArgument`] when no device takes a matrix of `rows`
+/// rows and `columns` columns.
+fn check_counts(rows: usize, columns: usize) -> Result<[u32; 2]> {
+    let device_count = |count: usize| {
+        u32::try_from(count)
+            .ok()
+            .filter(|count| (1..=MAX_COUNT).contains(count))
+    };
+    if let (Some(rows), Some(columns)) = (device_count(rows), device_count(columns)) {
+        return Ok([rows, columns]);
     }
     Err(invalid(
         CREATE,
@@ -432,14 +457,12 @@ fn check_counts(rows: u32, columns: u32) -> Result<()> {
 /// elements lie at `strided`.
 fn check_strided(
     operation: &'static str,
-    rows: u32,
-    columns: u32,
+    rows: usize,
+    columns: usize,
     strided: &Strided,
 ) -> Result<()> {
-    let matches = |size: &usize, count: u32| u32::try_from(*size) == Ok(count);
     let shape = &*strided.shape;
-    let same = matches!(shape, [height, width] if matches(height, rows) && matches(width, columns));
-    let problem = if !same {
+    let problem = if *shape != [rows, columns] {
         format!("the tensor has the shape {shape:?}, and the matrix [{rows}, {columns}]")
     } else if !strided.is_contiguous() {
         "the elements of the tensor do not follow one another in row-major order".to_owned()

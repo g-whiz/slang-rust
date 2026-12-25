@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::ops::{Bound, Range};
 use std::rc::Rc;
 
 use crate::error::{Error, ErrorKind, Result};
@@ -10,16 +10,33 @@ pub(super) const VIEW: &str = "create a view of a tensor";
 /// What an error of a write to a tensor says that the crate could not do.
 pub(super) const WRITE: &str = "write a tensor";
 
+/// Returns the indexes that `bounds` name in a dimension of the size `size`,
+/// which can lie outside the dimension.
+pub(super) fn range_within(size: usize, bounds: (Bound<usize>, Bound<usize>)) -> Range<usize> {
+    let start = match bounds.0 {
+        Bound::Included(start) => start,
+        Bound::Excluded(before) => before.saturating_add(1),
+        Bound::Unbounded => 0,
+    };
+    let end = match bounds.1 {
+        Bound::Included(last) => last.saturating_add(1),
+        Bound::Excluded(end) => end,
+        Bound::Unbounded => size,
+    };
+    start..end
+}
+
 /// Where the elements of a tensor lie in its buffer, counted in elements.
 ///
 /// Every element lies in the buffer, and two indexes give one element only
-/// through a dimension of stride 0. Each constructor and each view keeps both
-/// properties, so a kernel needs no check of its indexes.
+/// through a dimension of stride 0. The offset and each stride fit in the
+/// 32-bit `uint` with which a kernel counts. Each constructor and each view
+/// keeps these properties, so a kernel needs no check of its indexes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Strided {
     pub(crate) shape: Rc<[usize]>,
-    pub(crate) strides: Rc<[u32]>,
-    pub(crate) offset: u32,
+    pub(crate) strides: Rc<[usize]>,
+    pub(crate) offset: usize,
 }
 
 impl Strided {
@@ -66,10 +83,11 @@ impl Strided {
                 "has the size {size} in the dimension {dim}, and the range {range:?} is empty or ends past it"
             )));
         }
-        let offset = u32::try_from(range.start)
-            .ok()
-            .and_then(|start| start.checked_mul(stride))
+        let offset = range
+            .start
+            .checked_mul(stride)
             .and_then(|skipped| self.offset.checked_add(skipped))
+            .filter(|&offset| fits(offset))
             .ok_or_else(|| {
                 self.invalid(&format!(
                     "starts the range {range:?} past the element {} of its buffer",
@@ -187,12 +205,11 @@ impl Strided {
 
     /// Returns the part of the buffer from the first to the last element.
     pub(crate) fn span(&self) -> Range<usize> {
-        let start = position(self.offset);
         let last: usize = self
             .dimensions()
-            .map(|(size, stride)| (size - 1) * position(stride))
+            .map(|(size, stride)| (size - 1) * stride)
             .sum();
-        start..start + last + 1
+        self.offset..self.offset + last + 1
     }
 
     /// Returns the runs of the elements in row-major order of the shape.
@@ -203,7 +220,7 @@ impl Strided {
     /// Returns the runs that hold every element once, in no particular order
     /// of the indexes.
     pub(super) fn distinct_runs(&self) -> Runs {
-        let mut dimensions: Vec<(usize, u32)> = self
+        let mut dimensions: Vec<(usize, usize)> = self
             .dimensions()
             .filter(|&(_, stride)| stride > 0)
             .collect();
@@ -213,7 +230,7 @@ impl Strided {
 
     /// Returns the size and the stride of each dimension that has more than
     /// one index.
-    fn dimensions(&self) -> impl Iterator<Item = (usize, u32)> {
+    fn dimensions(&self) -> impl Iterator<Item = (usize, usize)> {
         self.shape
             .iter()
             .copied()
@@ -238,22 +255,20 @@ pub(super) struct Runs {
     pub(super) len: usize,
     offset: usize,
     /// The size and the stride of each dimension between the runs.
-    outer: Vec<(usize, u32)>,
+    outer: Vec<(usize, usize)>,
 }
 
 impl Runs {
     /// Returns the runs of `dimensions`, each a size and a stride, from the
     /// outermost to the innermost.
-    fn of(mut dimensions: Vec<(usize, u32)>, offset: u32) -> Self {
+    fn of(mut dimensions: Vec<(usize, usize)>, offset: usize) -> Self {
         let mut len = 1;
-        while let Some((size, _)) =
-            dimensions.pop_if(|&mut (_, stride)| usize::try_from(stride) == Ok(len))
-        {
+        while let Some((size, _)) = dimensions.pop_if(|&mut (_, stride)| stride == len) {
             len *= size;
         }
         Self {
             len,
-            offset: position(offset),
+            offset,
             outer: dimensions,
         }
     }
@@ -263,12 +278,13 @@ impl Runs {
     pub(super) fn starts(&self) -> impl Iterator<Item = usize> {
         let count: usize = self.outer.iter().map(|&(size, _)| size).product();
         (0..count).map(|run| {
-            let (start, _) = self.outer.iter().rev().fold(
-                (self.offset, run),
-                |(start, rest), &(size, stride)| {
-                    (start + rest % size * position(stride), rest / size)
-                },
-            );
+            let (start, _) = self
+                .outer
+                .iter()
+                .rev()
+                .fold((self.offset, run), |(start, rest), &(size, stride)| {
+                    (start + rest % size * stride, rest / size)
+                });
             start
         })
     }
@@ -285,14 +301,19 @@ impl Runs {
     }
 }
 
-/// Returns `count` elements as an index on the host.
+/// Returns whether a kernel can count to `count` with a 32-bit `uint`.
+fn fits(count: usize) -> bool {
+    u32::try_from(count).is_ok()
+}
+
+/// Returns `place`, the offset or a stride of a [`Strided`], as the `uint`
+/// that a kernel takes.
 #[expect(
     clippy::expect_used,
-    reason = "slango builds for 64-bit targets only, where every u32 fits in a usize"
+    reason = "every constructor and every view refuses a place past the largest u32"
 )]
-fn position(count: u32) -> usize {
-    usize::try_from(count)
-        .expect("internal error: a u32 fits in a usize on the 64-bit targets of slango")
+pub(crate) fn kernel_uint(place: usize) -> u32 {
+    u32::try_from(place).expect("internal error: a place in a tensor fits in a u32")
 }
 
 fn invalid(operation: &'static str, detail: String) -> Error {
@@ -303,7 +324,7 @@ fn invalid(operation: &'static str, detail: String) -> Error {
 /// 1 for the empty shape, and the strides of one whose elements lie in
 /// row-major order without gaps. A kernel counts the elements with a 32-bit
 /// `uint`, so there are at most as many as it holds.
-fn row_major(operation: &'static str, shape: &[usize]) -> Result<(usize, Vec<u32>)> {
+fn row_major(operation: &'static str, shape: &[usize]) -> Result<(usize, Vec<usize>)> {
     if shape.contains(&0) {
         return Err(invalid(
             operation,
@@ -311,12 +332,12 @@ fn row_major(operation: &'static str, shape: &[usize]) -> Result<(usize, Vec<u32
         ));
     }
     let mut strides = vec![1; shape.len()];
-    let mut count = 1_u32;
+    let mut count = 1_usize;
     for (stride, &size) in strides.iter_mut().zip(shape).rev() {
         *stride = count;
-        count = u32::try_from(size)
-            .ok()
-            .and_then(|size| count.checked_mul(size))
+        count = count
+            .checked_mul(size)
+            .filter(|&count| fits(count))
             .ok_or_else(|| {
                 invalid(
                     operation,
@@ -324,7 +345,7 @@ fn row_major(operation: &'static str, shape: &[usize]) -> Result<(usize, Vec<u32
                 )
             })?;
     }
-    Ok((position(count), strides))
+    Ok((count, strides))
 }
 
 #[cfg(test)]

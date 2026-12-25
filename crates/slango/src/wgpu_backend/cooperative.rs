@@ -1,20 +1,19 @@
 use super::device::Device;
-use crate::cooperative::{CREATE, CooperativeLayout, CooperativeVectorSupport};
+use crate::cooperative::{CREATE, CooperativeVectorMatrixLayout, CooperativeVectorSupport};
 use crate::error::{Error, ErrorKind, Result};
 use crate::tensor::Tensor;
 
-/// The matrix of a [`crate::CooperativeMatrix`], which the backend wgpu never
-/// creates, because wgpu has no cooperative vectors.
+/// The matrix of a [`crate::CooperativeVectorMatrix`], which the backend wgpu
+/// never creates, because wgpu has no cooperative vectors.
 #[derive(Debug)]
-pub(crate) enum CooperativeMatrix {}
+pub(crate) enum CooperativeVectorMatrix {}
 
-impl CooperativeMatrix {
+impl CooperativeVectorMatrix {
     /// Fails, because the backend has no cooperative vectors.
     pub(crate) fn zeroed(
         _device: &Device,
-        _rows: u32,
-        _columns: u32,
-        _layout: CooperativeLayout,
+        _size: [u32; 2],
+        _layout: CooperativeVectorMatrixLayout,
     ) -> Result<Self> {
         Err(Error::new(ErrorKind::Unsupported, CREATE).with_detail(
             "cooperative vectors need the feature `rhi` of slango, and this build has the feature `wgpu`"

@@ -17,7 +17,7 @@ mod vendored;
 use std::thread;
 
 use slang_compiler::{
-    ErrorKind, GlobalSession, LanguageVersion, Operation, Session, Target, TargetFormat, Toggle,
+    CompileTarget, ErrorKind, GlobalSession, LanguageVersion, Operation, Session, Target, Toggle,
 };
 use slang_compiler_sys::BUILD_INFO;
 
@@ -41,7 +41,7 @@ fn global_session_builder_creates_a_global_session_with_its_settings() {
 fn check_target_support_accepts_spirv() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     global
-        .check_target_support(TargetFormat::Spirv)
+        .check_target_support(CompileTarget::Spirv)
         .expect("the Vulkan SDK ships what SPIR-V needs");
 }
 
@@ -49,17 +49,17 @@ fn check_target_support_accepts_spirv() {
 fn check_target_support_reports_each_format_as_supported_or_unsupported() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     for format in [
-        TargetFormat::Spirv,
-        TargetFormat::SpirvAssembly,
-        TargetFormat::Glsl,
-        TargetFormat::Hlsl,
-        TargetFormat::Wgsl,
-        TargetFormat::Metal,
-        TargetFormat::CppSource,
-        TargetFormat::CudaSource,
-        TargetFormat::Dxil,
-        TargetFormat::Ptx,
-        TargetFormat::HostCallable,
+        CompileTarget::Spirv,
+        CompileTarget::SpirvAssembly,
+        CompileTarget::Glsl,
+        CompileTarget::Hlsl,
+        CompileTarget::Wgsl,
+        CompileTarget::Metal,
+        CompileTarget::CppSource,
+        CompileTarget::CudaSource,
+        CompileTarget::Dxil,
+        CompileTarget::Ptx,
+        CompileTarget::ShaderHostCallable,
     ] {
         match global.check_target_support(format) {
             Ok(()) => println!("{format:?}: supported"),
@@ -79,7 +79,7 @@ fn two_global_sessions_on_one_thread_create_sessions_and_drop_in_either_order() 
         let second = GlobalSession::new().expect("Slang creates a second global session");
         let sessions = [&first, &second].map(|global| {
             Session::builder(global)
-                .target(Target::new(TargetFormat::Spirv))
+                .target(Target::new(CompileTarget::Spirv))
                 .build()
                 .expect("Slang creates a session of each global session")
         });
@@ -100,7 +100,7 @@ fn a_global_session_on_another_thread_succeeds_while_one_is_alive() {
     let other = thread::spawn(|| {
         let global = GlobalSession::new().expect("Slang creates a global session");
         global
-            .check_target_support(TargetFormat::Spirv)
+            .check_target_support(CompileTarget::Spirv)
             .map(|()| global.build_tag().to_owned())
     })
     .join()
@@ -110,7 +110,7 @@ fn a_global_session_on_another_thread_succeeds_while_one_is_alive() {
         BUILD_INFO.slang_build_tag
     );
     global
-        .check_target_support(TargetFormat::Spirv)
+        .check_target_support(CompileTarget::Spirv)
         .expect("the first global session still works");
 }
 
@@ -124,6 +124,6 @@ fn into_raw_and_from_raw_hand_the_global_session_over() {
     let global = unsafe { GlobalSession::from_raw(raw) };
     assert_eq!(global.as_raw(), raw);
     global
-        .check_target_support(TargetFormat::Spirv)
+        .check_target_support(CompileTarget::Spirv)
         .expect("the adopted global session works");
 }

@@ -15,8 +15,9 @@ use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
+use crate::parameters::Parameters;
 use crate::program::ComputePipeline;
-use crate::shader_object::{Pass, ShaderObject};
+use crate::shader_object::{self, Pass, ShaderObject};
 
 /// The queue of a device, which runs the command buffers that it receives.
 ///
@@ -37,7 +38,7 @@ use crate::shader_object::{Pass, ShaderObject};
 ///
 /// ```compile_fail,E0277
 /// fn assert_send<T: Send>() {}
-/// assert_send::<slang_rhi::Queue>();
+/// assert_send::<slang_rhi::CommandQueue>();
 /// ```
 ///
 /// It cannot be shared between threads either, so this example does not
@@ -45,10 +46,10 @@ use crate::shader_object::{Pass, ShaderObject};
 ///
 /// ```compile_fail,E0277
 /// fn assert_sync<T: Sync>() {}
-/// assert_sync::<slang_rhi::Queue>();
+/// assert_sync::<slang_rhi::CommandQueue>();
 /// ```
 #[derive(Clone, Debug)]
-pub struct Queue {
+pub struct CommandQueue {
     raw: Owned<ICommandQueue>,
     device: Device,
 }
@@ -56,12 +57,12 @@ pub struct Queue {
 /// A command encoder, which records commands, such as compute passes and
 /// render passes, into a command buffer.
 ///
-/// Get one from [`Queue::encoder`], record with
+/// Get one from [`CommandQueue::create_command_encoder`], record with
 /// [`CommandEncoder::compute_pass`], [`CommandEncoder::render_pass`],
 /// [`CommandEncoder::upload_buffer`], and
-/// [`CommandEncoder::convert_cooperative_vector_matrices`], and end the recording with
-/// [`CommandEncoder::finish`]. An encoder holds its [`Device`], so the device
-/// lives at least as long as the encoder.
+/// [`CommandEncoder::convert_cooperative_vector_matrices`], and end the
+/// recording with [`CommandEncoder::finish`]. An encoder holds its [`Device`],
+/// so the device lives at least as long as the encoder.
 ///
 /// An encoder is neither [`Send`] nor [`Sync`], because slang-rhi documents
 /// no rule for the use of its objects from several threads.
@@ -94,10 +95,10 @@ pub struct CommandEncoder {
 
 /// A command buffer, a recorded list of commands that a queue runs.
 ///
-/// [`CommandEncoder::finish`] returns one, and [`Queue::submit`] takes it and
-/// runs it once, because slang-rhi reuses the native command buffer after it
-/// has run. A command buffer holds its [`Device`], so the device lives at
-/// least as long as the command buffer.
+/// [`CommandEncoder::finish`] returns one, and [`CommandQueue::submit`] takes
+/// it and runs it once, because slang-rhi reuses the native command buffer
+/// after it has run. A command buffer holds its [`Device`], so the device
+/// lives at least as long as the command buffer.
 ///
 /// A command buffer is neither [`Send`] nor [`Sync`], because slang-rhi
 /// documents no rule for the use of its objects from several threads.
@@ -143,19 +144,54 @@ pub struct CommandBuffer {
 /// See the example of the [crate documentation](crate).
 ///
 /// A pass cannot leave its closure, so this example, which tries to keep the
-/// root shader object of a pass after the closure, does not compile:
+/// pass after the closure, does not compile:
 ///
 /// ```compile_fail,E0521
-/// use slang_rhi::{CommandEncoder, ComputePipeline};
+/// use slang_rhi::CommandEncoder;
 ///
-/// fn escape(encoder: &mut CommandEncoder, pipeline: &ComputePipeline) -> slang_rhi::Result<()> {
+/// fn escape(encoder: &mut CommandEncoder) -> slang_rhi::Result<()> {
 ///     let mut kept = None;
 ///     encoder.compute_pass(|pass| {
-///         kept = Some(pass.bind_pipeline(pipeline)?);
-///         Ok(())
+///         kept = Some(pass);
+///         slang_rhi::Result::Ok(())
 ///     })?;
 ///     drop(kept);
 ///     Ok(())
+/// }
+/// ```
+///
+/// The root shader object cannot leave the closure of
+/// [`ComputePassEncoder::bind_pipeline`] either, so this example does not
+/// compile:
+///
+/// ```compile_fail,E0521
+/// use slang_rhi::{ComputePassEncoder, ComputePipeline};
+///
+/// fn escape(
+///     pass: &mut ComputePassEncoder<'_>,
+///     pipeline: &ComputePipeline,
+/// ) -> slang_rhi::Result<()> {
+///     let mut kept = None;
+///     pass.bind_pipeline(pipeline, |root| {
+///         kept = Some(root);
+///         slang_rhi::Result::Ok(())
+///     })?;
+///     drop(kept);
+///     Ok(())
+/// }
+/// ```
+///
+/// The pass cannot dispatch while the root shader object is in use, so this
+/// example does not compile:
+///
+/// ```compile_fail,E0500
+/// use slang_rhi::{ComputePassEncoder, ComputePipeline};
+///
+/// fn dispatch(
+///     pass: &mut ComputePassEncoder<'_>,
+///     pipeline: &ComputePipeline,
+/// ) -> slang_rhi::Result<()> {
+///     pass.bind_pipeline(pipeline, |_root| pass.dispatch([1, 1, 1]))
 /// }
 /// ```
 ///
@@ -163,7 +199,7 @@ pub struct CommandBuffer {
 ///
 /// ```compile_fail,E0277
 /// fn assert_send<T: Send>() {}
-/// assert_send::<slang_rhi::ComputePass<'static>>();
+/// assert_send::<slang_rhi::ComputePassEncoder<'static>>();
 /// ```
 ///
 /// It cannot be shared between threads either, so this example does not
@@ -171,10 +207,10 @@ pub struct CommandBuffer {
 ///
 /// ```compile_fail,E0277
 /// fn assert_sync<T: Sync>() {}
-/// assert_sync::<slang_rhi::ComputePass<'static>>();
+/// assert_sync::<slang_rhi::ComputePassEncoder<'static>>();
 /// ```
 #[derive(Debug)]
-pub struct ComputePass<'e> {
+pub struct ComputePassEncoder<'e> {
     raw: NonNull<IComputePassEncoder>,
     device: NonNull<IDevice>,
     max_thread_groups: [u32; 3],
@@ -194,7 +230,7 @@ impl Device {
     /// # Errors
     ///
     /// Returns the error that slang-rhi reports for the lookup.
-    pub fn queue(&self) -> Result<Queue> {
+    pub fn queue(&self) -> Result<CommandQueue> {
         let device = self.as_ptr();
         let mut out: *mut ICommandQueue = ptr::null_mut();
         let result = guard::call("IDevice::getQueue", || {
@@ -206,14 +242,14 @@ impl Device {
         // SAFETY: the call succeeded, and slang-rhi returns the queue with one
         // reference added for the caller.
         let raw = unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(Operation::GetQueue))?;
-        Ok(Queue {
+        Ok(CommandQueue {
             raw,
             device: self.clone(),
         })
     }
 }
 
-impl Queue {
+impl CommandQueue {
     /// Creates a command encoder that records commands for this queue.
     ///
     /// # Examples
@@ -223,7 +259,7 @@ impl Queue {
     /// # Errors
     ///
     /// Returns the error that slang-rhi reports for the creation.
-    pub fn encoder(&self) -> Result<CommandEncoder> {
+    pub fn create_command_encoder(&self) -> Result<CommandEncoder> {
         let queue = self.raw.as_ptr();
         let desc = slang_rhi_sys::CommandEncoderDesc::default();
         let mut out: *mut ICommandEncoder = ptr::null_mut();
@@ -249,9 +285,10 @@ impl Queue {
     /// takes them.
     ///
     /// The call returns once the queue has received them, not once they have
-    /// run. Wait for them with [`Queue::wait_on_host`]. Each command buffer
-    /// runs once, because slang-rhi reuses the native command buffer after it
-    /// has run, so the call takes the command buffers, even when it fails.
+    /// run. Wait for them with [`CommandQueue::wait_on_host`]. Each command
+    /// buffer runs once, because slang-rhi reuses the native command buffer
+    /// after it has run, so the call takes the command buffers, even when it
+    /// fails.
     ///
     /// Once the queue has received them, each acceleration structure that a
     /// build or a copy of a command buffer writes counts as built, in the
@@ -282,9 +319,9 @@ impl Queue {
     /// compile:
     ///
     /// ```compile_fail,E0382
-    /// use slang_rhi::{CommandBuffer, Queue};
+    /// use slang_rhi::{CommandBuffer, CommandQueue};
     ///
-    /// fn twice(queue: &Queue, commands: CommandBuffer) -> slang_rhi::Result<()> {
+    /// fn twice(queue: &CommandQueue, commands: CommandBuffer) -> slang_rhi::Result<()> {
     ///     queue.submit([commands])?;
     ///     queue.submit([commands])
     /// }
@@ -365,19 +402,46 @@ impl CommandEncoder {
     /// returns a value or an error or panics. A panic of `f` continues after
     /// the pass has ended.
     ///
+    /// `f` returns an error of any type that an [`Error`] of this crate
+    /// converts into, as the section
+    /// [Errors in the closure of a pass](crate#errors-in-the-closure-of-a-pass)
+    /// states.
+    ///
     /// # Examples
     ///
-    /// See the example of the [crate documentation](crate).
+    /// The [crate documentation](crate) has an example of a whole dispatch.
+    /// This example reads the parameter of a kernel inside the pass and
+    /// returns either error:
+    ///
+    /// ```
+    /// use slang_rhi::{CommandEncoder, ComputePipeline};
+    ///
+    /// fn record(
+    ///     encoder: &mut CommandEncoder,
+    ///     pipeline: &ComputePipeline,
+    ///     factor: &str,
+    /// ) -> Result<(), Box<dyn std::error::Error>> {
+    ///     encoder.compute_pass(|pass| {
+    ///         let factor: f32 = factor.parse()?;
+    ///         pass.bind_pipeline(pipeline, |root| {
+    ///             root.set_data(root.offset_of("factor")?, &factor.to_le_bytes())
+    ///         })?;
+    ///         pass.dispatch([1, 1, 1])?;
+    ///         Ok(())
+    ///     })
+    /// }
+    /// # let _ = record;
+    /// ```
     ///
     /// # Errors
     ///
     /// Returns the error that `f` returns, and an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
-    pub fn compute_pass<R>(
+    pub fn compute_pass<R, E: From<Error>>(
         &mut self,
-        f: impl FnOnce(&mut ComputePass<'_>) -> Result<R>,
-    ) -> Result<R> {
+        f: impl FnOnce(&mut ComputePassEncoder<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
         let encoder = self.raw.as_ptr();
         let pass = guard::call("ICommandEncoder::beginComputePass", || {
             // SAFETY: `encoder` is live while `self` lives, and no other pass
@@ -421,15 +485,15 @@ impl CommandEncoder {
     /// driver at run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
-    /// use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceOptions};
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceDesc};
     ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// let desc = BufferDesc::new(16, BufferUsage::COPY_DESTINATION | BufferUsage::COPY_SOURCE);
     /// let buffer = device.create_buffer(&desc, Some(&[0; 16]))?;
     ///
     /// let queue = device.queue()?;
-    /// let mut encoder = queue.encoder()?;
+    /// let mut encoder = queue.create_command_encoder()?;
     /// encoder.upload_buffer(&buffer, 8, &[1; 8])?;
     /// queue.submit([encoder.finish()?])?;
     /// queue.wait_on_host()?;
@@ -538,8 +602,7 @@ impl CommandEncoder {
 /// slang-rhi.
 ///
 /// Direct3D 12 allows no copy into `Upload` memory, and slang-rhi records no
-/// barrier for a buffer in `Upload` or `ReadBack` memory, so a later command
-/// would race with the copy.
+/// barrier for a buffer in it, so a later command would race with the copy.
 fn check_upload(
     region: &Region,
     device: NonNull<IDevice>,
@@ -695,14 +758,14 @@ unsafe fn submit_recorded(
 /// a dispatch that it allows. `recording` is the recording of the encoder,
 /// with whether the device offers ray queries. Breaking any of these is
 /// undefined behaviour.
-unsafe fn run_pass<R>(
+unsafe fn run_pass<R, E>(
     raw: NonNull<IComputePassEncoder>,
     device: NonNull<IDevice>,
     max_thread_groups: [u32; 3],
     (recording, ray_queries): (&RefCell<Recording>, bool),
-    f: impl FnOnce(&mut ComputePass<'_>) -> Result<R>,
-) -> Result<R> {
-    let pass = ComputePass {
+    f: impl FnOnce(&mut ComputePassEncoder<'_>) -> std::result::Result<R, E>,
+) -> std::result::Result<R, E> {
+    let pass = ComputePassEncoder {
         raw,
         device,
         max_thread_groups,
@@ -727,11 +790,11 @@ unsafe fn run_pass<R>(
 ///
 /// The native pass ends before the value of the pass drops, so that every
 /// object that the value keeps alive stays alive until the pass has ended.
-pub(crate) fn run_then_end<P, R>(
+pub(crate) fn run_then_end<P, R, E>(
     mut pass: P,
-    f: impl FnOnce(&mut P) -> Result<R>,
+    f: impl FnOnce(&mut P) -> std::result::Result<R, E>,
     end: impl FnOnce(),
-) -> Result<R> {
+) -> std::result::Result<R, E> {
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| f(&mut pass)));
     end();
     drop(pass);
@@ -741,14 +804,22 @@ pub(crate) fn run_then_end<P, R>(
     }
 }
 
-impl ComputePass<'_> {
-    /// Binds `pipeline` for the dispatches that follow, and returns the root
-    /// shader object of its program, which holds the global parameters of the
-    /// program.
+impl ComputePassEncoder<'_> {
+    /// Binds `pipeline` for the dispatches that follow, runs `f`, which sets
+    /// the parameters of the program on its root shader object, and returns
+    /// the value of `f`.
     ///
-    /// The root shader object borrows the pass, so the pass can dispatch or
-    /// bind another pipeline only after the root object is dropped. After a
-    /// failed bind, the pass refuses to dispatch until a bind succeeds.
+    /// The root shader object holds the global parameters of the program and
+    /// exists only inside `f`. `f` returns an error of any type that an
+    /// [`Error`] of this crate converts into, as the section
+    /// [Errors in the closure of a pass](crate#errors-in-the-closure-of-a-pass)
+    /// states.
+    ///
+    /// The pipeline is bound once `f` returns a value. When the bind fails,
+    /// or `f` returns an error or panics, no pipeline is bound, not even an
+    /// earlier one, and the pass refuses to dispatch until a later bind
+    /// succeeds, so no dispatch runs with parameters that `f` did not finish
+    /// setting.
     ///
     /// # Examples
     ///
@@ -756,25 +827,42 @@ impl ComputePass<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an error of kind
+    /// Returns the error that `f` returns. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the pipeline belongs to another
     /// device, and an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
-    /// no root shader object.
-    pub fn bind_pipeline(&mut self, pipeline: &ComputePipeline) -> Result<ShaderObject<'_>> {
+    /// no root shader object. `f` does not run in either case. Returns an
+    /// error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
+    /// that names the parameter when `f` returns a value and leaves a
+    /// parameter unset that the program needs, as the section
+    /// [Unset parameters](crate#unset-parameters) states.
+    pub fn bind_pipeline<R, E: From<Error>>(
+        &mut self,
+        pipeline: &ComputePipeline,
+        f: impl FnOnce(&mut ShaderObject<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
+        self.bound = false;
         if pipeline.device_ptr() != self.device {
             return Err(Error::invalid(
                 Operation::BindComputePipeline,
                 "the pipeline belongs to another device",
-            ));
+            )
+            .into());
         }
-        self.bind(pipeline.as_ptr())
+        self.bind(pipeline.as_ptr(), pipeline.parameters(), f)
     }
 
     /// Binds the pipeline `pipeline` of the device of the pass, which the
-    /// caller keeps alive through the call.
-    fn bind(&mut self, pipeline: *mut IComputePipeline) -> Result<ShaderObject<'_>> {
+    /// caller keeps alive through the call, runs `f` with its root object, and
+    /// marks the pass as bound only when `f` returns a value.
+    fn bind<R, E: From<Error>>(
+        &mut self,
+        pipeline: *mut IComputePipeline,
+        parameters: &Parameters,
+        f: impl FnOnce(&mut ShaderObject<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
         self.bound = false;
         let pass = self.raw.as_ptr();
         let root = guard::call("IComputePassEncoder::bindPipeline", || {
@@ -783,21 +871,25 @@ impl ComputePass<'_> {
             // keeps its own reference to the pipeline.
             unsafe { IComputePassEncoder::bindPipeline(pass, pipeline) }
         });
-        let root = NonNull::new(root).ok_or_else(|| Error::null(Operation::BindComputePipeline))?;
-        self.bound = true;
         // SAFETY: the pass holds the root object until its next
-        // `bindPipeline` or until the encoder is freed, and the returned value
-        // borrows `self` mutably, so neither happens while it lives.
-        Ok(unsafe {
-            ShaderObject::borrowed(
+        // `bindPipeline` or until the encoder is freed. `self` stays borrowed
+        // mutably until this method returns, so neither happens before the
+        // call returns.
+        let value = unsafe {
+            shader_object::set_parameters(
                 root,
                 self.device,
                 Pass::Compute {
                     recording: self.recording,
                     ray_queries: self.ray_queries,
                 },
+                parameters,
+                Operation::BindComputePipeline,
+                f,
             )
-        })
+        }?;
+        self.bound = true;
+        Ok(value)
     }
 
     /// Dispatches the bound pipeline with `thread_groups` groups of threads
@@ -806,14 +898,6 @@ impl ComputePass<'_> {
     /// The kernel runs once for each thread, and each group has the number of
     /// threads that its `[numthreads(x, y, z)]` attribute declares. A count of
     /// 0 along any axis runs nothing, after the checks of the arguments.
-    ///
-    /// Bind a buffer to every buffer parameter that the kernel uses before the
-    /// dispatch. A parameter left without a buffer works on Direct3D 12, where
-    /// slang-rhi binds a null descriptor, and on Vulkan only on a device whose
-    /// driver offers the feature `nullDescriptor`, which this crate does not
-    /// check. On the CPU device, such a kernel crashes the process, and on a
-    /// CUDA device, it makes the device unusable, as
-    /// [`ShaderObject::set_buffer`] describes.
     ///
     /// # Examples
     ///
@@ -889,6 +973,7 @@ mod tests {
         FakeQueue, Log,
     };
     use crate::owned::Owned;
+    use crate::parameters::Parameters;
 
     const LIMITS: [u32; 3] = [65535, 65535, 64];
 
@@ -904,7 +989,7 @@ mod tests {
         // nothing else uses it during the call.
         let value = unsafe {
             run_pass(pass, device(), LIMITS, (&RefCell::default(), true), |_| {
-                Ok(5)
+                crate::Result::Ok(5)
             })
         }
         .expect("the closure succeeds");
@@ -928,14 +1013,14 @@ mod tests {
         let events = RefCell::new(Vec::new());
         let value = run_then_end(
             DropRecorder(&events),
-            |_| Ok(5),
+            |_| crate::Result::Ok(5),
             || {
                 events.borrow_mut().push("end");
             },
         )
         .expect("the closure succeeds");
         assert_eq!(value, 5);
-        let error = run_then_end::<_, ()>(
+        let error = run_then_end::<_, (), Error>(
             DropRecorder(&events),
             |_| {
                 Err(Error::invalid(
@@ -955,7 +1040,7 @@ mod tests {
     fn run_then_end_ends_then_drops_the_pass_before_a_panic_of_the_closure_continues() {
         let events = RefCell::new(Vec::new());
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            run_then_end::<_, ()>(
+            run_then_end::<_, (), Error>(
                 DropRecorder(&events),
                 |_| std::panic::resume_unwind(Box::new("a panic of the closure")),
                 || events.borrow_mut().push("end"),
@@ -992,7 +1077,7 @@ mod tests {
     }
 
     #[test]
-    fn bind_returns_the_root_object_of_the_pass_and_enables_dispatch() {
+    fn bind_lends_the_root_object_of_the_pass_returns_the_value_and_enables_dispatch() {
         let log = Log::new();
         let pass = FakePass::create(&log, "pass");
         let pipeline = std::ptr::without_provenance_mut(64);
@@ -1005,11 +1090,13 @@ mod tests {
                 LIMITS,
                 (&RefCell::default(), true),
                 |pass| {
-                    let mut root = pass.bind(pipeline)?;
-                    root.entry_point(0)
-                        .map(drop)
-                        .expect_err("the fake root has no entry point");
-                    drop(root);
+                    let value = pass.bind(pipeline, &Parameters::default(), |root| {
+                        root.entry_point(0)
+                            .map(drop)
+                            .expect_err("the fake root has no entry point");
+                        crate::Result::Ok(5)
+                    })?;
+                    assert_eq!(value, 5);
                     pass.dispatch([2, 3, 4])
                 },
             )
@@ -1041,11 +1128,14 @@ mod tests {
                 (&RefCell::default(), true),
                 |pass| {
                     let bind = pass
-                        .bind(std::ptr::without_provenance_mut(64))
-                        .map(drop)
+                        .bind(
+                            std::ptr::without_provenance_mut(64),
+                            &Parameters::default(),
+                            |_root| crate::Result::Ok(()),
+                        )
                         .expect_err("the fake returns no root object");
                     let dispatch = pass.dispatch([1, 1, 1]).expect_err("nothing is bound");
-                    Ok((bind.kind(), dispatch.kind()))
+                    crate::Result::Ok((bind.kind(), dispatch.kind()))
                 },
             )
         }
@@ -1054,6 +1144,137 @@ mod tests {
         assert_eq!(
             log.events(),
             [Event::bind_pipeline("pass", 64), Event::call("pass", "end")]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakePass::release_raw(pass) };
+    }
+
+    #[test]
+    fn a_bind_that_leaves_a_parameter_unset_fails_and_each_bind_starts_anew() {
+        let log = Log::new();
+        let pass = FakePass::create(&log, "pass");
+        let pipeline = std::ptr::without_provenance_mut(64);
+        let parameters = Parameters::fake(true, &[(0, 8, "`values`")], 64);
+        // SAFETY: as in the tests above.
+        unsafe {
+            run_pass(
+                pass,
+                device(),
+                LIMITS,
+                (&RefCell::default(), true),
+                |pass| {
+                    pass.bind(pipeline, &Parameters::default(), |_root| {
+                        crate::Result::Ok(())
+                    })?;
+                    pass.dispatch([1, 1, 1])?;
+                    for _ in 0..2 {
+                        let error = pass
+                            .bind(pipeline, &parameters, |_root| crate::Result::Ok(()))
+                            .expect_err("a parameter is missing");
+                        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+                        assert_eq!(error.operation(), Operation::BindComputePipeline);
+                        assert!(
+                            error.to_string().contains("the parameter `values`"),
+                            "{error}"
+                        );
+                        pass.dispatch([1, 1, 1]).expect_err("nothing is bound");
+                    }
+                    crate::Result::Ok(())
+                },
+            )
+        }
+        .expect("the closure returns a value");
+        assert_eq!(
+            log.events(),
+            [
+                Event::bind_pipeline("pass", 64),
+                Event::dispatch("pass", [1, 1, 1]),
+                Event::bind_pipeline("pass", 64),
+                Event::bind_pipeline("pass", 64),
+                Event::call("pass", "end"),
+            ]
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakePass::release_raw(pass) };
+    }
+
+    /// An error type of a caller of the crate.
+    #[derive(Debug)]
+    enum CallerError {
+        Rhi(Error),
+        Own(&'static str),
+    }
+
+    impl From<Error> for CallerError {
+        fn from(error: Error) -> Self {
+            Self::Rhi(error)
+        }
+    }
+
+    #[test]
+    fn a_closure_that_fails_or_panics_in_a_bind_leaves_dispatch_refused_until_the_next_bind() {
+        let log = Log::new();
+        let pass = FakePass::create(&log, "pass");
+        let pipeline = std::ptr::without_provenance_mut(64);
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline pointer.
+        let outcome: Result<(), CallerError> = unsafe {
+            run_pass(
+                pass,
+                device(),
+                LIMITS,
+                (&RefCell::default(), true),
+                |pass| {
+                    pass.bind(pipeline, &Parameters::default(), |_root| {
+                        Ok::<_, CallerError>(())
+                    })?;
+                    let own = pass
+                        .bind(pipeline, &Parameters::default(), |_root| {
+                            Err::<(), _>(CallerError::Own("no such parameter"))
+                        })
+                        .expect_err("the closure fails");
+                    assert!(matches!(own, CallerError::Own("no such parameter")));
+                    let refused = pass.dispatch([1, 1, 1]).expect_err("the bind failed");
+                    assert_eq!(refused.kind(), ErrorKind::InvalidArgument);
+                    pass.bind(pipeline, &Parameters::default(), |_root| {
+                        Ok::<_, CallerError>(())
+                    })?;
+                    pass.dispatch([1, 1, 1])?;
+                    let payload = catch_unwind(AssertUnwindSafe(|| {
+                        pass.bind(
+                            pipeline,
+                            &Parameters::default(),
+                            |_root| -> crate::Result<()> {
+                                std::panic::resume_unwind(Box::new("a panic of the closure"))
+                            },
+                        )
+                    }))
+                    .expect_err("the panic continues");
+                    assert_eq!(
+                        payload.downcast_ref::<&str>(),
+                        Some(&"a panic of the closure")
+                    );
+                    pass.dispatch([2, 1, 1])?;
+                    Ok(())
+                },
+            )
+        };
+        let error = outcome.expect_err("the last bind panicked");
+        assert!(
+            matches!(&error, CallerError::Rhi(error) if error.kind() == ErrorKind::InvalidArgument
+                && error.operation() == Operation::Dispatch),
+            "{error:?}"
+        );
+        assert_eq!(
+            log.events(),
+            [
+                Event::bind_pipeline("pass", 64),
+                Event::bind_pipeline("pass", 64),
+                Event::bind_pipeline("pass", 64),
+                Event::dispatch("pass", [1, 1, 1]),
+                Event::bind_pipeline("pass", 64),
+                Event::call("pass", "end"),
+            ]
         );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakePass::release_raw(pass) };
@@ -1092,7 +1313,11 @@ mod tests {
                 LIMITS,
                 (&RefCell::default(), true),
                 |pass| {
-                    drop(pass.bind(std::ptr::without_provenance_mut(64))?);
+                    pass.bind(
+                        std::ptr::without_provenance_mut(64),
+                        &Parameters::default(),
+                        |_root| crate::Result::Ok(()),
+                    )?;
                     pass.dispatch([1, 1, 65])
                 },
             )
@@ -1121,12 +1346,16 @@ mod tests {
                 (&RefCell::default(), true),
                 |pass| {
                     let unbound = pass.dispatch([0, 1, 1]).expect_err("nothing is bound");
-                    drop(pass.bind(std::ptr::without_provenance_mut(64))?);
+                    pass.bind(
+                        std::ptr::without_provenance_mut(64),
+                        &Parameters::default(),
+                        |_root| crate::Result::Ok(()),
+                    )?;
                     for groups in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
                         pass.dispatch(groups)?;
                     }
                     let excess = pass.dispatch([0, 1, 65]).expect_err("past the limit");
-                    Ok([unbound.kind(), excess.kind()])
+                    crate::Result::Ok([unbound.kind(), excess.kind()])
                 },
             )
         }
@@ -1153,11 +1382,18 @@ mod tests {
                 LIMITS,
                 (&RefCell::default(), true),
                 |pass| {
-                    drop(pass.bind(std::ptr::without_provenance_mut(64))?);
+                    pass.bind(
+                        std::ptr::without_provenance_mut(64),
+                        &Parameters::default(),
+                        |_root| crate::Result::Ok(()),
+                    )?;
                     FakePass::answer_binds_with_null(pass.raw);
-                    pass.bind(std::ptr::without_provenance_mut(128))
-                        .map(drop)
-                        .expect_err("the fake returns no root object");
+                    pass.bind(
+                        std::ptr::without_provenance_mut(128),
+                        &Parameters::default(),
+                        |_root| crate::Result::Ok(()),
+                    )
+                    .expect_err("the fake returns no root object");
                     pass.dispatch([1, 1, 1])
                 },
             )
@@ -1262,15 +1498,6 @@ mod tests {
                 0,
                 4,
                 "the buffer is in Upload memory, and an upload needs DeviceLocal memory",
-            ),
-            (
-                Region {
-                    memory: MemoryType::ReadBack,
-                    ..valid
-                },
-                0,
-                4,
-                "the buffer is in ReadBack memory, and an upload needs DeviceLocal memory",
             ),
             (valid, 0, 0, "the data is empty"),
             (

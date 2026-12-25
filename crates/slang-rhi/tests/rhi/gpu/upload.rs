@@ -4,10 +4,9 @@
 //! the functions of this module that hold on every device. No kernel names
 //! its entry point `main`, which slang-rhi does not find on those devices.
 
-use slang_compiler::Toggle;
 use slang_rhi::{
-    Buffer, BufferDesc, BufferUsage, CommandEncoder, ComputePipeline, DebugMessageSource,
-    DebugMessageType, Device, ErrorKind, MemoryType, Operation, Queue,
+    Buffer, BufferDesc, BufferUsage, CommandEncoder, CommandQueue, ComputePipeline,
+    DebugMessageSource, DebugMessageType, Device, ErrorKind, MemoryType, Operation,
 };
 
 use crate::common::{
@@ -46,7 +45,7 @@ fn target(device: &Device, values: &[f32]) -> Buffer {
 }
 
 /// Returns the queue of `device`.
-fn queue(device: &Device) -> Queue {
+fn queue(device: &Device) -> CommandQueue {
     device.queue().expect("the device has a queue")
 }
 
@@ -62,9 +61,7 @@ fn upload(encoder: &mut CommandEncoder, buffer: &Buffer, offset: u64, values: &[
 fn double(encoder: &mut CommandEncoder, pipeline: &ComputePipeline, values: &Buffer) {
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(pipeline)?;
-            set_buffer(&mut root, "values", values)?;
-            drop(root);
+            pass.bind_pipeline(pipeline, |root| set_buffer(root, "values", values))?;
             pass.dispatch([1, 1, 1])
         })
         .expect("the pass records");
@@ -117,10 +114,10 @@ fn check_upload_into_a_dropped_buffer(device: &Device) {
         upload(encoder, &source, 0, &[1.0, 2.0, 3.0, 4.0]);
         encoder
             .compute_pass(|pass| {
-                let mut root = pass.bind_pipeline(&pipeline)?;
-                set_buffer(&mut root, "source", &source)?;
-                set_buffer(&mut root, "values", &values)?;
-                drop(root);
+                pass.bind_pipeline(&pipeline, |root| {
+                    set_buffer(root, "source", &source)?;
+                    set_buffer(root, "values", &values)
+                })?;
                 pass.dispatch([1, 1, 1])
             })
             .expect("the pass records");
@@ -131,28 +128,28 @@ fn check_upload_into_a_dropped_buffer(device: &Device) {
 
 #[test]
 fn an_upload_at_an_offset_copies_its_data_and_leaves_the_other_bytes_unchanged() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     check_upload_at_an_offset(&open(&options));
     assert_eq!(messages.errors(), []);
 }
 
 #[test]
 fn two_uploads_and_the_dispatches_around_them_apply_in_the_order_of_one_encoder() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     check_uploads_around_a_dispatch(&open(&options));
     assert_eq!(messages.errors(), []);
 }
 
 #[test]
 fn an_upload_reaches_a_later_dispatch_after_its_buffer_is_dropped() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     check_upload_into_a_dropped_buffer(&open(&options));
     assert_eq!(messages.errors(), []);
 }
 
 #[test]
 fn an_empty_upload_is_refused_and_the_encoder_keeps_working() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let values = target(&device, &[1.0, 2.0]);
     submit(&queue(&device), |encoder| {
@@ -176,7 +173,7 @@ fn an_empty_upload_is_refused_and_the_encoder_keeps_working() {
 
 #[test]
 fn an_upload_into_a_buffer_of_another_device_or_without_the_use_or_memory_is_refused() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let other = open(&options);
     let foreign = target(&other, &[1.0]);
@@ -186,10 +183,11 @@ fn an_upload_into_a_buffer_of_another_device_or_without_the_use_or_memory_is_ref
             .expect("slang-rhi creates the buffer")
     };
     let no_use = create(BufferDesc::new(4, BufferUsage::COPY_SOURCE));
-    let read_back =
-        create(BufferDesc::new(4, BufferUsage::COPY_DESTINATION).with_memory(MemoryType::ReadBack));
+    let upload = create(
+        BufferDesc::new(4, BufferUsage::COPY_DESTINATION).with_memory_type(MemoryType::Upload),
+    );
     submit(&queue(&device), |encoder| {
-        for buffer in [&foreign, &no_use, &read_back] {
+        for buffer in [&foreign, &no_use, &upload] {
             let error = encoder
                 .upload_buffer(buffer, 0, &[0; 4])
                 .expect_err("the buffer is refused");

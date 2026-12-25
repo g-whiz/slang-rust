@@ -72,11 +72,13 @@ fn an_unknown_parameter_path_is_rejected() -> slango::Result<()> {
     let fixture = fixture()?;
     let mut call = fixture.call_without("");
     call.set("biass", 1.0_f32);
-    fixture.assert_rejected(
-        &call,
-        ErrorKind::InvalidArgument,
+    crate::common::assert_lists_parameters(
+        &call.dispatch([4, 1, 1]).expect_err("the path is unknown"),
         "cannot call a kernel: the kernel `offset` has no parameter at the path `biass`",
-    )
+        &["bias", "count", "input", "output"],
+    );
+    assert_eq!(fixture.output.read()?, SENTINEL);
+    Ok(())
 }
 
 #[test]
@@ -183,16 +185,18 @@ fn an_empty_buffer_is_rejected() -> slango::Result<()> {
     )
 }
 
+#[cfg(any(feature = "rhi", feature = "unstable-wgpu-30"))]
 #[test]
 fn workgroup_counts_over_the_limit_of_the_device_are_rejected() -> slango::Result<()> {
     let fixture = fixture()?;
-    #[cfg(feature = "wgpu")]
-    let limits = [slango::wgpu::device(&fixture.device)
-        .expect("the wgpu device of a device")
+    #[cfg(feature = "unstable-wgpu-30")]
+    let limits = [slango::wgpu_30::device(&fixture.device)
         .limits()
         .max_compute_workgroups_per_dimension; 3];
     #[cfg(feature = "rhi")]
-    let limits = crate::common::rhi_device_info().max_compute_dispatch_thread_groups();
+    let limits = crate::common::rhi_device_info()
+        .max_compute_dispatch_thread_groups()
+        .expect("the device reports its thread groups");
     let limit = limits[1];
     let call = fixture.call_without("");
     let error = call
@@ -272,5 +276,80 @@ void writeBoth()
         .bind("second", &shared)
         .dispatch([1, 1, 1])?;
     assert_eq!(shared.read()?, [1, 2]);
+    Ok(())
+}
+
+#[cfg(feature = "unstable-wgpu-30")]
+#[test]
+fn a_kernel_over_the_storage_buffers_of_the_device_is_refused_alone() -> slango::Result<()> {
+    let device = crate::common::device_without_immediates();
+    let names = ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"];
+    let buffers = names
+        .map(|name| format!("RWStructuredBuffer<uint> {name};"))
+        .join("\n");
+    let stores = names.map(|name| format!("{name}[0] = 1;")).join(" ");
+    let module = crate::common::load(
+        &device,
+        &format!(
+            r#"
+{buffers}
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void many() {{ {stores} }}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void one() {{ b8[0] = 7; }}
+"#
+        ),
+    );
+    let error = module
+        .kernel("many")
+        .expect_err("the device binds 8 storage buffers");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(
+        error.to_string(),
+        "cannot find a kernel: the kernel `many` uses 9 storage buffers, and the device allows 8"
+    );
+    let data = Buffer::<u32>::zeroed(&device, 1)?;
+    module
+        .kernel("one")?
+        .call()
+        .bind("b8", &data)
+        .dispatch([1, 1, 1])?;
+    assert_eq!(data.read()?, [7]);
+    Ok(())
+}
+
+#[cfg(feature = "unstable-wgpu-30")]
+#[test]
+fn a_dispatch_with_a_buffer_larger_than_the_device_can_bind_is_refused() -> slango::Result<()> {
+    let device = crate::common::device_without_immediates();
+    let limit = wgpu::Limits::default().max_storage_buffer_binding_size;
+    let len = usize::try_from(limit / 4 + 1).expect("the length fits");
+    let table = Buffer::<u32>::zeroed(&device, len)?;
+    let module = crate::common::load(
+        &device,
+        r#"
+RWStructuredBuffer<uint> table;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void store() { table[0] = 1; }
+"#,
+    );
+    let error = module
+        .kernel("store")?
+        .call()
+        .bind("table", &table)
+        .dispatch([1, 1, 1])
+        .expect_err("the buffer is one element too large");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("the device can bind at most {limit} bytes")),
+        "{error}"
+    );
     Ok(())
 }

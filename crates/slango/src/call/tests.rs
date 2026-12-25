@@ -3,22 +3,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
     Address, Argument, Arguments, Bound, BoundMatrix, BoundSampler, BoundTexture, BoundTlas, Entry,
-    Plan, Source, Subject, check_workgroups, insert, workgroup_counts,
+    Plan, Source, Subject, check_storage_sizes, check_workgroups, insert, workgroup_counts,
 };
 use crate::__private::{StructElement, StructField, StructFieldType};
 use crate::acceleration::{ReadUpdates, Updates};
-use crate::cooperative::CooperativeLayout;
+use crate::cooperative::CooperativeVectorMatrixLayout;
 use crate::error::{ErrorKind, Result};
 use crate::layout::{
     Access, Binding, ElementType, Field, FieldType, KernelLayout, PlainValue, Pointer, Resource,
     Scalar, Shape, Structure, UniformBlock, Usage,
 };
-use crate::marshal::{Element, Value, marshal};
+use crate::marshal::{BufferElementType, Element, Value, marshal};
 use crate::texture::TextureFormat;
 
-fn plan<B, V, S, A, M>(
+fn plan<N: AsRef<str>, B, V, S, A, M>(
     layout: &KernelLayout,
-    arguments: &Arguments<'_, B, V, S, A, M>,
+    arguments: &Arguments<N, B, V, S, A, M>,
 ) -> Result<Plan> {
     super::plan(Subject::Kernel(&layout.name), layout, arguments)
 }
@@ -149,7 +149,7 @@ fn bound<T: Element>(len: usize, identity: usize) -> Bound<()> {
     Bound {
         handle: (),
         stride: T::STRIDE,
-        element: T::value_type(),
+        element: T::element_type(),
         len,
         size: u64::try_from(T::STRIDE * len).expect("the size fits"),
         on_device: true,
@@ -260,10 +260,42 @@ fn an_unknown_path_is_an_invalid_argument() {
         rejected(&arguments),
         (
             ErrorKind::InvalidArgument,
-            "cannot call a kernel: the kernel `scale` has no parameter at the path `fator`"
+            "cannot call a kernel: the kernel `scale` has no parameter at the path `fator`, and its parameters are `factor`, `count`, `data`, `spare`, `extra.points`, `offset`"
                 .to_owned()
         )
     );
+}
+
+#[test]
+fn the_path_of_a_structure_or_an_array_names_a_part_that_can_be_set() {
+    let layout = KernelLayout {
+        immediates: Some(UniformBlock {
+            size: 32,
+            values: vec![
+                plain("offset", 12, 4, Scalar::Int32, Shape::Scalar),
+                plain("light.colour", 0, 4, Scalar::Float32, Shape::Scalar),
+                plain("spots[0].colour", 16, 4, Scalar::Float32, Shape::Scalar),
+            ],
+            pointers: Vec::new(),
+        }),
+        ..layout()
+    };
+    for (path, text) in [
+        (
+            "light",
+            "`light` of the kernel `scale` is a structure, so set its fields, such as `light.colour`",
+        ),
+        (
+            "spots",
+            "`spots` of the kernel `scale` is an array, so set its elements, such as `spots[0].colour`",
+        ),
+    ] {
+        let mut arguments = complete();
+        arguments.push((path, value(1.0_f32)));
+        let error = plan(&layout, &arguments).expect_err("the path names no parameter");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.to_string(), format!("cannot call a kernel: {text}"));
+    }
 }
 
 #[test]
@@ -571,7 +603,7 @@ fn a_buffer_of_another_device_is_an_invalid_argument() {
     let other = Argument::Buffer(Bound {
         handle: (),
         stride: 4,
-        element: marshal(&0.0_f32).ty,
+        element: BufferElementType::Plain(marshal(&0.0_f32).ty),
         len: 4,
         size: 16,
         on_device: false,
@@ -595,6 +627,22 @@ fn the_first_argument_in_order_that_fails_is_reported() {
 }
 
 #[test]
+fn a_bound_buffer_over_the_storage_size_of_the_device_is_refused() {
+    let layout = layout();
+    let subject = Subject::Kernel(&layout.name);
+    let arguments = replaced("data", &buffer::<f32>(100));
+    let plan = plan(&layout, &arguments).expect("the arguments fit");
+    check_storage_sizes(subject, &plan, &arguments, 400).expect("the device binds 400 bytes");
+    let error = check_storage_sizes(subject, &plan, &arguments, 399)
+        .expect_err("the buffer is one byte too large");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(
+        error.to_string(),
+        "cannot call a kernel: the buffer for the parameter `data` of the kernel `scale` has 400 bytes, and the device can bind at most 399 bytes"
+    );
+}
+
+#[test]
 fn a_kernel_without_parameters_has_no_groups_and_no_immediates() {
     let layout = KernelLayout {
         name: "empty".to_owned(),
@@ -604,7 +652,7 @@ fn a_kernel_without_parameters_has_no_groups_and_no_immediates() {
         structures: Vec::new(),
     };
     assert_eq!(
-        plan::<(), (), (), (), ()>(&layout, &[]).expect("nothing to give"),
+        plan::<&str, (), (), (), (), ()>(&layout, &[]).expect("nothing to give"),
         Plan {
             entries: Vec::new(),
             immediates: Vec::new(),
@@ -1217,7 +1265,7 @@ fn an_acceleration_structure_and_another_argument_do_not_take_each_others_parame
     }
 }
 
-/// The layout of a kernel `train` that reads the cooperative matrix
+/// The layout of a kernel `train` that reads the cooperative vector matrix
 /// `weights`, accumulates into `gradients`, and writes the buffer `loss`.
 fn cooperative() -> KernelLayout {
     let matrix = |path: &str, index, access| {
@@ -1225,7 +1273,7 @@ fn cooperative() -> KernelLayout {
             path,
             index,
             Usage::Used,
-            Resource::CooperativeMatrix { access },
+            Resource::CooperativeVectorMatrix { access },
         )
     };
     KernelLayout {
@@ -1248,8 +1296,8 @@ fn cooperative() -> KernelLayout {
     }
 }
 
-fn matrix(layout: CooperativeLayout, on_device: bool, identity: usize) -> Arg {
-    Argument::CooperativeMatrix(BoundMatrix {
+fn matrix(layout: CooperativeVectorMatrixLayout, on_device: bool, identity: usize) -> Arg {
+    Argument::CooperativeVectorMatrix(BoundMatrix {
         handle: (),
         layout,
         on_device,
@@ -1263,11 +1311,19 @@ fn cooperative_with(path: &'static str, argument: Arg) -> Vec<(&'static str, Arg
     let mut arguments = vec![
         (
             "weights",
-            matrix(CooperativeLayout::Inferencing, true, fresh_identity()),
+            matrix(
+                CooperativeVectorMatrixLayout::Inferencing,
+                true,
+                fresh_identity(),
+            ),
         ),
         (
             "gradients",
-            matrix(CooperativeLayout::Training, true, fresh_identity()),
+            matrix(
+                CooperativeVectorMatrixLayout::Training,
+                true,
+                fresh_identity(),
+            ),
         ),
         ("loss", buffer::<f32>(1)),
     ];
@@ -1276,8 +1332,11 @@ fn cooperative_with(path: &'static str, argument: Arg) -> Vec<(&'static str, Arg
 }
 
 #[test]
-fn a_cooperative_matrix_of_either_layout_is_read_and_one_for_training_accumulates() {
-    for layout in [CooperativeLayout::Inferencing, CooperativeLayout::Training] {
+fn a_cooperative_vector_matrix_of_either_layout_is_read_and_one_for_training_accumulates() {
+    for layout in [
+        CooperativeVectorMatrixLayout::Inferencing,
+        CooperativeVectorMatrixLayout::Training,
+    ] {
         let arguments = cooperative_with("weights", matrix(layout, true, fresh_identity()));
         let plan = plan(&cooperative(), &arguments).expect("the arguments match");
         let sources: Vec<&Source> = plan.entries.iter().map(|entry| &entry.source).collect();
@@ -1293,29 +1352,29 @@ fn a_cooperative_matrix_of_either_layout_is_read_and_one_for_training_accumulate
 }
 
 #[test]
-fn a_wrong_argument_for_a_cooperative_matrix_is_an_invalid_argument() {
-    let inferencing = CooperativeLayout::Inferencing;
-    let training = CooperativeLayout::Training;
+fn a_wrong_argument_for_a_cooperative_vector_matrix_is_an_invalid_argument() {
+    let inferencing = CooperativeVectorMatrixLayout::Inferencing;
+    let training = CooperativeVectorMatrixLayout::Training;
     let cases = [
         (
             "weights",
             buffer::<f32>(1),
-            "the parameter `weights` of the kernel `train` is a cooperative matrix, and the call binds a buffer to it",
+            "the parameter `weights` of the kernel `train` is a cooperative vector matrix, and the call binds a buffer to it",
         ),
         (
             "loss",
             matrix(training, true, 1),
-            "the parameter `loss` of the kernel `train` is a buffer, and the call binds a cooperative matrix to it",
+            "the parameter `loss` of the kernel `train` is a buffer, and the call binds a cooperative vector matrix to it",
         ),
         (
             "weights",
             matrix(inferencing, false, 1),
-            "the cooperative matrix bound to the parameter `weights` of the kernel `train` belongs to another device",
+            "the cooperative vector matrix bound to the parameter `weights` of the kernel `train` belongs to another device",
         ),
         (
             "gradients",
             matrix(inferencing, true, 1),
-            "the cooperative matrix bound to the parameter `gradients` of the kernel `train` has the layout Inferencing, and a kernel accumulates into the layout Training only",
+            "the cooperative vector matrix bound to the parameter `gradients` of the kernel `train` has the layout Inferencing, and a kernel accumulates into the layout Training only",
         ),
     ];
     for (path, argument, text) in cases {
@@ -1327,31 +1386,31 @@ fn a_wrong_argument_for_a_cooperative_matrix_is_an_invalid_argument() {
 }
 
 #[test]
-fn a_missing_cooperative_matrix_is_an_invalid_argument() {
+fn a_missing_cooperative_vector_matrix_is_an_invalid_argument() {
     let error = plan(&cooperative(), &[("loss", buffer::<f32>(1))]).expect_err("the check fails");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(
         error.to_string(),
-        "cannot call a kernel: no cooperative matrix is bound to the parameter `weights` of the kernel `train`"
+        "cannot call a kernel: no cooperative vector matrix is bound to the parameter `weights` of the kernel `train`"
     );
 }
 
 #[test]
-fn one_cooperative_matrix_to_read_and_to_accumulate_is_an_invalid_argument() {
+fn one_cooperative_vector_matrix_to_read_and_to_accumulate_is_an_invalid_argument() {
     let mut arguments = cooperative_with(
         "weights",
-        matrix(CooperativeLayout::Training, true, usize::MAX),
+        matrix(CooperativeVectorMatrixLayout::Training, true, usize::MAX),
     );
     insert(
         &mut arguments,
         "gradients",
-        matrix(CooperativeLayout::Training, true, usize::MAX),
+        matrix(CooperativeVectorMatrixLayout::Training, true, usize::MAX),
     );
     let error = plan(&cooperative(), &arguments).expect_err("the check fails");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(
         error.to_string(),
-        "cannot call a kernel: one cooperative matrix is bound to the read-only parameter `weights` and to the read-write parameter `gradients` of the kernel `train`, and a cooperative matrix cannot be both read only and written in one call, so bind separate matrices"
+        "cannot call a kernel: one cooperative vector matrix is bound to the read-only parameter `weights` and to the read-write parameter `gradients` of the kernel `train`, and a cooperative vector matrix cannot be both read only and written in one call, so bind separate matrices"
     );
 }
 

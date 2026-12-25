@@ -1,4 +1,6 @@
-use slango::{AdapterSelection, Buffer, RenderPipelineOptions, Texture, TextureFormat};
+use slango::{
+    AdapterSelection, Buffer, RenderPipeline, RenderPipelineOptions, Texture, TextureFormat,
+};
 
 use crate::common::{device_on, load, pixel_at};
 
@@ -67,16 +69,21 @@ const TRANSLATION: [[f32; 4]; 4] = [
 )]
 fn uniforms_used_by_one_or_both_stages_are_set_by_name_and_unused_ones_may_be_omitted() {
     let device = device_on(AdapterSelection::Default);
-    let pipeline = load(&device, UNIFORMS)
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the pipeline");
+    let pipeline = RenderPipeline::new(
+        &load(&device, UNIFORMS),
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the pipeline");
     let corners = Buffer::from_slice(&device, &SQUARE).expect("the corners");
-    let unused_image = Texture::new(&device, [1, 1], TextureFormat::Rgba8Unorm).expect("a texture");
+    let unused_image =
+        Texture::zeroed(&device, [1, 1], TextureFormat::Rgba8Unorm).expect("a texture");
     let fill = [255, 128, 64, 255];
     let background = [0, 0, 0, 255];
     for give_unused in [false, true] {
         let target =
-            Texture::new(&device, [SIZE, SIZE], TextureFormat::Rgba8Unorm).expect("a target");
+            Texture::zeroed(&device, [SIZE, SIZE], TextureFormat::Rgba8Unorm).expect("a target");
         let mut draw = pipeline.draw();
         draw.set("transform", TRANSLATION)
             .set("brightness", 128.0_f32 / 255.0)
@@ -92,7 +99,7 @@ fn uniforms_used_by_one_or_both_stages_are_set_by_name_and_unused_ones_may_be_om
             draw.set("unusedBlock.nothing", [1.0_f32; 4])
                 .texture("unusedImage", &unused_image);
         }
-        draw.submit(6, 1).expect("the draw");
+        draw.submit(6).expect("the draw");
         let pixels = target.read().expect("the pixels");
         for (x, y) in [(20, 12), (17, 9), (23, 15), (17, 15), (23, 9)] {
             assert_eq!(pixel_at(&pixels, SIZE, x, y), fill, "inside at ({x}, {y})");

@@ -3,12 +3,12 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-24 |
+| Date | 2026-12-25 |
 | Applies to | `crates/slang-slint` and the Slint example |
 
 ## Abstract
 
-This document specifies milestone M5: the crate `slang-slint`, which shows what a `slango` render pipeline draws inside a Slint user interface, and the Slint example. It starts from the facts about Slint 1.18 with wgpu 30 that the design relies on, such as how Slint and `slango` share one device. On those facts it defines a minimal view that hands a texture to Slint as an image, and two functions through which Slint creates a device that `slango` can use.
+This document specifies milestone M5: the crate `slang-slint`, which shows what a `slango` render pipeline draws inside a Slint user interface, and the Slint example. It starts from the facts about Slint 1.18 and 1.19 with wgpu 30 that the design relies on, such as how Slint and `slango` share one device. On those facts it defines a minimal view that hands a texture to Slint as an image, and two functions through which Slint creates a device that `slango` can use.
 
 ## 1. Introduction
 
@@ -45,7 +45,7 @@ M5 covers the minimal view only. These are not part of M5:
 
 The example reloads its shader as example 3 does, with the existing load (Section 10).
 
-M10 adds the backend `rhi` to `slango` and changes this crate only as Sections 8 and 10 state. The crate stays on wgpu only (ARCH-20 of the architecture design, decision 4 of Section 4.6 of `docs/design/slango.md`), gets no feature `rhi`, and names the feature `wgpu` of `slango` as before (SLS-1).
+M10 adds the backend `rhi` to `slango` and changes this crate only as Sections 8 and 10 state. The crate stays on wgpu only (ARCH-20 of the architecture design, decision 4 of Section 4.6 of `docs/design/slango.md`), gets no feature `rhi`, and names a feature of `slango` that selects the backend `wgpu` (SLS-1).
 
 The features `wgpu` and `rhi` of `slango` exclude each other (decision 5 of that section). A program that uses the backend `rhi` therefore cannot build this crate, and no `slango::Device` of that backend can reach it.
 
@@ -83,21 +83,25 @@ Each fact carries one of these marks:
 - (read): Read in the source of the named crate of Slint 1.18.1, or in the named source.
 - (inferred): Concluded from other facts and not verified. Section 11 lists the assumptions on which a requirement depends.
 
+`Cargo.lock` holds Slint 1.19.1. A fact that names version 1.19.1 was checked there. The tests of the crate pass with both versions, and so do those of the examples and a run of `shader-playground` when its `slint!` names no edition (run, on lavapipe). The edition that it names needs Slint 1.19 (Section 10).
+
 ### 3.2. Building
 
-Slint 1.18.1 depends on wgpu 30 with its default features off and re-exports it as `slint::wgpu_30::wgpu` (read, `slint` and `i-slint-core`). With the features of Slint that SLS-1 names, the build graph holds one wgpu 30, and a device and a queue from Slint go into `slango::wgpu::from_device_and_queue` with no conversion (run). Slint names the features of its wgpu API `unstable-wgpu-29` and `unstable-wgpu-30` (read).
+Slint 1.18.1 depends on wgpu 30 with its default features off and re-exports it as `slint::wgpu_30::wgpu` (read, `slint` and `i-slint-core`). With the features of Slint that SLS-1 names, the build graph holds one wgpu 30, and a device and a queue from Slint go into `slango::wgpu_30::from_device_and_queue` with no conversion (run). Slint names the features of its wgpu API `unstable-wgpu-29` and `unstable-wgpu-30`, and version 1.19.1 offers no other version of wgpu (read).
 
 Slint's default renderer is FemtoVG on OpenGL. With the defaults plus `unstable-wgpu-30`, `run()` fails with `WGPU 30.x rendering is not supported with an OpenGL renderer` (run). The winit backend picks Skia for wgpu when Skia is compiled in, and otherwise FemtoVG on wgpu (read, `i-slint-backend-winit`).
 
-A library that enables no windowing backend and no renderer needs the features `compat-1-18`, `std`, and `unstable-wgpu-30`, and reaches `slint::wgpu_30`, `GraphicsAPI::WGPU30`, and `BackendSelector::require_wgpu_30` with them (run). Every build of `slint` 1.18.1 stops with a `compile_error!` that demands `compat-1-18`, an empty feature (read, `slint`). `i-slint-core` 1.18.1 stops with one that demands `std` or `unsafe-single-threaded` (read, `i-slint-core`).
+A library that enables no windowing backend and no renderer needs the features `compat-1-18`, `std`, and `unstable-wgpu-30`, and reaches `slint::wgpu_30`, `GraphicsAPI::WGPU30`, and `BackendSelector::require_wgpu_30` with them (run). Without `compat-1-18`, an empty feature, every build of `slint` 1.18.1 and 1.19.1 stops with a `compile_error!` that demands it (read, `slint`). `i-slint-core` 1.18.1 stops with one that demands `std` or `unsafe-single-threaded` when neither is on (read, `i-slint-core`).
 
 `compat-1-2` adds only features of the linuxkms backend to `compat-1-18` (read). `unsafe-single-threaded` gives up thread safety, as its name says, which a library cannot impose on an application (inferred).
 
-A Linux build links `libfontconfig` through `yeslogic-fontconfig-sys` 6.0.2 of `fontique` 0.11.1 of `i-slint-common`, found through pkg-config, so it needs the development files of fontconfig (run). This holds for the library alone, without a renderer, and the hosted Linux runner of CI lacks them (run). The build script of `yeslogic-fontconfig-sys` also runs in a documentation build, so a documentation build without fontconfig fails (run).
+A Linux build links `libfontconfig` through `yeslogic-fontconfig-sys` 6.0.2 of `fontique` of `i-slint-common`, found through pkg-config, so it needs the development files of fontconfig (run). This holds for the library alone, without a renderer, and the hosted Linux runner of CI lacks them (run). The build script of `yeslogic-fontconfig-sys` also runs in a documentation build, so a documentation build without fontconfig fails (run).
 
 The build environment of docs.rs, the repository `rust-lang/crates-build-env`, lists `libfontconfig1`, `libfontconfig1-dev`, and `pkg-config` in `linux/packages.txt` on its default branch (read). docs.rs is not supported, and CI builds and hosts the documentation instead (Section 13 of `docs/design/architecture.md`), so whether docs.rs could build `slang-slint` no longer matters.
 
-A user interface declared with the macro `slint::slint!` needs no build script (run). Slint 1.18.1 declares `rust-version = "1.92"` (read).
+A user interface declared with the macro `slint::slint!` needs no build script (run). Slint 1.18.1 declares `rust-version = "1.92"`, and Slint 1.19.1 declares `rust-version = "1.95"` (read).
+
+Slint 1.19 warns when a `slint!` names no edition, and `#[edition = "1.19"]` in the macro names it. The macro of Slint 1.18 does not know that attribute (run).
 
 In a debug build, the Vulkan validation layer reports `VUID-vkCmdDraw-None-07839` from draws of Slint's FemtoVG renderer on wgpu, also when `slango` draws only once (run). That it comes from Slint and not from `slango` is inferred from that and from `slango`'s stencil state.
 
@@ -107,8 +111,8 @@ An application requires wgpu 30 with `slint::BackendSelector::require_wgpu_30`, 
 
 The defaults of `WGPUSettings` are `Features::empty()` and `Limits::downlevel_webgl2_defaults()`, and Slint raises only the limits of texture size to the adapter's (read). A device that Slint creates with these defaults has no features, a `max_immediate_size` of 0, and a `max_storage_buffers_per_shader_stage` of 0 (run). These are the consequences on such a device (run):
 
-- A `slango` kernel with a `uniform` parameter of its entry point fails to load with `MissingFeature`.
-- A kernel with a storage buffer fails with `Backend` and the text `Too many bindings of type StorageBuffers in Stage ShaderStages(COMPUTE), limit is 0, count was 1`.
+- A `slango` kernel with a `uniform` parameter of its entry point makes the load of its module fail with `Unsupported`.
+- `Module::kernel` fails with `InvalidArgument` for a kernel with a storage buffer, because its count of 1 exceeds the limit of 0.
 - Render pipelines with a texture, a sampler, and a uniform buffer draw.
 
 With `Automatic`, `Features::IMMEDIATES`, and `Limits { max_immediate_size: 128, ..Limits::default() }`, the kernel with the `uniform` parameter runs and returns correct values (run). With `Manual` and a device created as `slango`'s `Device::new` creates one, Slint renders with that device and the kernel runs (run).
@@ -140,17 +144,17 @@ Slint renders only when something requests a frame (run). Either of two ways dri
 - Drawing in `BeforeRendering` and calling `Window::request_redraw` in `AfterRendering`.
 - A repeated `slint::Timer` of 16 ms on the UI thread that draws and requests a redraw.
 
-`slint::Image` is neither `Send` nor `Sync`, and `wgpu::Texture` is `Send` (run, a compile check). `slango::Device` and `slango::Texture` were `Send` in that check, before version 0.2 of `slango`, and are neither `Send` nor `Sync` from it (SLO-17 of `docs/design/slango.md`). Without a D-Bus session, Slint prints one line that starts `Error watching for xdg desktop settings` on standard error (run).
+`slint::Image` is neither `Send` nor `Sync`, and `wgpu::Texture` is `Send` (run, a compile check). `slango::Device` and `slango::Texture` are neither `Send` nor `Sync` (SLO-17 of `docs/design/slango.md`). Without a D-Bus session, Slint prints one line that starts `Error watching for xdg desktop settings` on standard error (run).
 
 ### 3.6. Dependencies
 
 The licence expression of Slint's crates is `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` (run). Section 4.2 states the option this design takes.
 
-The library alone, with the features of SLS-1, brings seven of the crates of Slint, no crate under a BSD or BSL licence, some duplicate versions, and the advisory RUSTSEC-2026-0441 for the unmaintained `pin-utils` (run). It also brings the advisory RUSTSEC-2026-0543 for `chrono`, which is unmaintained in every version. `chrono` 0.4.46 enters through `i-slint-core` 1.18.1, which `slint` 1.18.1 requires (run). Cargo resolves the lock file with every feature of every package, so the lock file also holds optional dependencies of Slint that are not built.
+The library alone, with the features of SLS-1, brings seven of the crates of Slint, no crate under a BSD or BSL licence, some duplicate versions, and the advisory RUSTSEC-2026-0441 for the unmaintained `pin-utils` (run). It also brings the advisory RUSTSEC-2026-0543 for `chrono`, which is unmaintained in every version. `chrono` 0.4.46 enters through `i-slint-core`, which `slint` requires, in version 1.19.1 as well (run). Cargo resolves the lock file with every feature of every package, so the lock file also holds optional dependencies of Slint that are not built.
 
 The windowing backend on winit and the FemtoVG renderer on wgpu, which the examples package enables for example 4, bring the rest (run). They bring crates under `BSD-2-Clause`, `BSD-3-Clause`, and `BSL-1.0` and more duplicate versions. They also bring four advisories, each for an unmaintained crate with no upgrade available and no vulnerability reported:
 
-- RUSTSEC-2026-0370, RUSTSEC-2026-0371, and RUSTSEC-2026-0372, for `zvariant`, `zbus_names`, and `zvariant_derive`. They enter through `zbus` 5.19, which `i-slint-backend-winit` 1.18.1 requires unconditionally on every target that is neither Windows, Apple, Android, nor WebAssembly (read). So no feature set avoids them on Linux.
+- RUSTSEC-2026-0370, RUSTSEC-2026-0371, and RUSTSEC-2026-0372, for `zvariant`, `zbus_names`, and `zvariant_derive`. They enter through `zbus` 5.19, which `i-slint-backend-winit` requires, in version 1.19.1 as well, unconditionally on every target that is neither Windows, Apple, Android, nor WebAssembly (read). So no feature set avoids them on Linux.
 - RUSTSEC-2026-0192, for `ttf-parser` 0.25. It enters through `owned_ttf_parser` and `ab_glyph` of `sctk-adwaita` 0.10, which draws the window decorations of winit 0.30 on Wayland. The feature `wayland` of `i-slint-backend-winit` turns on winit's feature `wayland-csd-adwaita`, which brings `sctk-adwaita` (read).
 
 Cargo unifies features, so the example `windowed-renderer` is also built with it.
@@ -161,21 +165,25 @@ None of these crates enters through `slang-slint`, which enables no backend and 
 
 ### 4.1. Package and Dependencies
 
-SLS-1. `slang-slint` MUST depend on `slango` with its feature `wgpu` named in the dependency (SLO-30 of `docs/design/slango.md`), and on `slint` with the version requirement `~1.18`, default features off, and the features `compat-1-18`, `std`, and `unstable-wgpu-30`, and on no other crate. Slint marks this API unstable (Section 3.2), so a wider range lets a minor release of Slint break the builds of users (ARCH-20).
+SLS-1. `slang-slint` MUST depend on `slango` with its feature `unstable-wgpu-30` named in the dependency, which implies the feature `wgpu` (SLO-30 of `docs/design/slango.md`), and on `slint` with the version requirement `>=1.18, <1.20`, default features off, and the features `compat-1-18`, `std`, and `unstable-wgpu-30`, and on no other crate. Slint marks its wgpu API unstable (Section 3.2), so the range holds only the minor versions with which the tests passed. A wider one lets a minor release of Slint break the builds of users (ARCH-20).
 
-Slint 1.18 does not compile without the first two features (Section 3.2), and this answers Q-25 of the architecture design. The crate reaches wgpu's types through `slint::wgpu_30::wgpu`, which is the wgpu 30 that `slango` uses (Section 3.2), so it needs no direct dependency on wgpu. `slint` is in `[workspace.dependencies]` with its default features off, and each member adds the features it needs (DEP-2).
+The crate needs `slango::wgpu_30` for `device` and `View::to_image` (Sections 5.2 and 6.1). Two minor versions in the range let a program use the latest Slint or stay one version behind it.
+
+Neither version of Slint compiles without the first two features (Section 3.2), and this answers Q-25 of the architecture design. The crate reaches wgpu's types through `slint::wgpu_30::wgpu`, which is the wgpu 30 that `slango` uses (Section 3.2), so it needs no direct dependency on wgpu. `slint` is in `[workspace.dependencies]` with its default features off, and each member adds the features it needs (DEP-2).
 
 SLS-2. An agent that admits a newer minor version of Slint MUST run every test of `slang-slint` and of example 4. It MUST also check ARCH-19 for the wgpu version of `slango`.
 
 The unstable API and the wgpu versions that Slint supports can change in that release.
 
-The public API of the crate names Slint's types `WGPUConfiguration`, `GraphicsAPI`, and `Image`, so `slint` is a public dependency (DEP-3 of the coding standard). A program whose own requirement on `slint` selects a later minor version gets two copies of Slint and type errors that do not name the version. The section "The version of Slint" of the crate-level documentation therefore states three things:
+The public API of the crate names Slint's types `WGPUConfiguration`, `GraphicsAPI`, and `Image`, so `slint` is a public dependency (DEP-3 of the coding standard). Cargo holds one 1.x version of a crate at most, so it selects one Slint for the program and for `slang-slint`. The section "The version of Slint" of the crate-level documentation states three things:
 
-- The requirement `~1.18` of SLS-1.
-- That a program depends on `slint` with a requirement that selects a 1.18 release, such as `slint = "~1.18"`.
-- That the wgpu items come from `unstable-wgpu-30`, outside Slint's promise of compatibility, so a move to another minor version of Slint is a breaking change of this crate.
+- The versions of Slint that SLS-1 admits.
+- That a program depends on `slint` with a requirement that allows one of them, such as `slint = "1"`. With a requirement that excludes them, such as `slint = "~1.17"`, Cargo stops with "failed to select a version for `slint`".
+- That the wgpu items come from `unstable-wgpu-30`, outside Slint's promise of compatibility.
 
-The section `Installation` of the crate README states the requirement of the program in one sentence. Whether the crate re-exports `slango` and `slint` instead is SLSQ-1.
+The section `Installation` of the crate README states the requirement of the program in one sentence. ARCH-41 of the architecture design states which items of the crate the promise of Semantic Versioning covers.
+
+The crate MUST re-export `slango`, whose types `Device`, `RenderPipeline`, `Draw`, and `Texture` its API names, so that a program reaches the matching version as `slang_slint::slango`. It does not re-export `slint`, because the code that `slint::slint!` generates needs a dependency of the program's own on `slint`.
 
 SLS-3. `slang-slint` SHOULD NOT enable a windowing backend or a renderer of Slint. Cargo features are additive, so an application could not remove a backend or renderer that the library enables.
 
@@ -207,21 +215,23 @@ It admits `BSD-2-Clause`, `BSD-3-Clause`, and `BSL-1.0` only for the backend and
 
 ### 5.1. Configuration for Slint
 
-Slint creates the device, and the application tells Slint what `slango` needs. A device that Slint creates with its defaults has no immediates and no storage buffers, so no `slango` kernel with a buffer loads on it (Section 3.3).
+Slint creates the device, and the application tells Slint what `slango` needs. A device that Slint creates with its defaults has no immediates and no storage buffers, so no `slango` kernel with a buffer runs on it (Section 3.3).
 
 SLS-6. `slang-slint` MUST provide a function `wgpu_configuration` that returns `WGPUConfiguration::Automatic` with `Features::IMMEDIATES`, a `max_immediate_size` of 128 bytes, and `Limits::default()` for every other limit. The application passes it to `BackendSelector::require_wgpu_30` before Slint chooses an adapter, so the device that Slint creates suits `slango` (Section 3.3).
 
 The function cannot ask the adapter for its maximum immediate size, as `slango`'s `Device::new` does (SLO-18), because Slint chooses the adapter after it receives the configuration. Every adapter tested offers at least 128 bytes (Section 3.8 of `docs/design/slango.md`). Every other field of `WGPUSettings` keeps Slint's default.
 
+The other limits stay at the defaults of wgpu, with 8 storage buffers for each shader stage and 128 MiB for one binding, although `Device::new` takes those limits from the adapter. An adapter that does not offer a higher limit would refuse the device. A program that needs more passes a `WGPUConfiguration` of its own, and the documentation of `wgpu_configuration` lists what fails at the default limits.
+
 On an adapter without immediates, Slint's device request fails (SLSA-3), and the application then passes a configuration of its own.
 
-An application can also create the wgpu device itself, pass it to Slint with `WGPUConfiguration::Manual`, and wrap it with `slango::wgpu::from_device_and_queue`, which needs nothing from `slang-slint`. This design recommends `wgpu_configuration`, because the application then needs no device code. Section 3.3 records one observation of the other path.
+An application can also create the wgpu device itself, pass it to Slint with `WGPUConfiguration::Manual`, and wrap it with `slango::wgpu_30::from_device_and_queue`, which needs nothing from `slang-slint`. This design recommends `wgpu_configuration`, because the application then needs no device code. Section 3.3 records one observation of the other path.
 
 ### 5.2. The Device From Slint
 
 SLS-7. `slang-slint` MUST provide a function `device` that takes a `&slint::GraphicsAPI` and returns a `slango::Device` of the device and the queue of its variant `WGPU30`. It MUST return `ErrorKind::UnsupportedGraphicsApi` for every other variant, because only wgpu 30 objects can be shared with `slango`.
 
-The application calls it in `RenderingSetup`. It clones the device and the queue, which wgpu counts by reference (Section 3.2 of `docs/design/slango.md`).
+The application calls it in `RenderingSetup`. It clones the device and the queue, which wgpu counts by reference (Section 3.2 of `docs/design/slango.md`). The device has no search paths, because `device` takes no options, and the documentation of `device` states this.
 
 SLS-8. `slang-slint` MUST NOT install a rendering notifier, because a window has one notifier (Section 3.3), so a notifier that the library installed would take it from the application.
 
@@ -241,19 +251,21 @@ Before each draw, the application reads the element's size in physical pixels fr
 
 SLS-9. `View::new` MUST take a `slango::Device`, a `slango::RenderPipeline`, and a size `[u32; 2]` in physical pixels, and create a texture of `TextureFormat::Rgba8Unorm` of that size. Slint imports that format and shows it byte for byte as a CPU image (Section 3.4), so the colours that a shader writes appear unchanged.
 
-`View::new` takes both values by value, because it stores them (OWN-1). A width or a height of zero gives `ErrorKind::InvalidSize` before anything is created. A size over the device's limit reaches `slango::Texture::new`, whose error the view returns as `ErrorKind::Slango` (Section 7).
+`View::new` takes both values by value, because it stores them (OWN-1). It MUST return `ErrorKind::InvalidPipeline` for a pipeline of another device or with a colour format other than `Rgba8Unorm`, because every draw of such a view would fail. `RenderPipeline::device` and `RenderPipeline::colour_format` of `slango` give what the check compares.
+
+A width or a height of zero gives `ErrorKind::InvalidSize` before anything is created. A size over the device's limit reaches `slango::Texture::zeroed`, whose error the view returns as `ErrorKind::Slango` (Section 7).
 
 `View::size` returns the size, and `View::texture` returns the texture, such as for a read back.
 
 SLS-10. `View::draw` MUST return the `slango::Draw` of the view's pipeline with the view's texture set as its colour target, and MUST set nothing else. The application then sets values, buffers, textures, samplers, vertex buffers, and a clear colour by name as with `RenderPipeline::draw`, so the view imposes no scene.
 
-`slango`'s draw checks the target against the pipeline. So a pipeline whose colour format is not `Rgba8Unorm`, or that belongs to another device, fails at the draw with `slango::ErrorKind::InvalidArgument` (SLO-26), and `View::new` does not check it.
+SLS-18. `View::set_pipeline` MUST replace the pipeline of the view and keep its texture, so that a program can reload a shader while the image that Slint holds stays valid. It MUST make the checks of the pipeline that `View::new` makes, and MUST keep the current pipeline when it returns an error.
 
 The view offers no depth target. An application with a pipeline that has a depth format passes a `Depth32Float` texture of the view's size to `Draw::depth`, and replaces it whenever `View::resize` returns `true`. This works with no code of the view.
 
-SLS-11. `View::to_image` MUST return a `slint::Image` that shares the view's current texture, from a clone of the wgpu texture that `slango::wgpu::texture` returns, because an image of a copy would not show later draws (Section 3.4).
+SLS-11. `View::to_image` MUST return a `slint::Image` that shares the view's current texture, from a clone of the wgpu texture that `slango::wgpu_30::texture` returns, because an image of a copy would not show later draws (Section 3.4).
 
-A `TextureImportError` gives `ErrorKind::TextureImport` with Slint's error as the source. When `slango::wgpu::texture` returns `None`, because the texture has no wgpu texture (SLO-31 of `docs/design/slango.md`), `to_image` gives `ErrorKind::TextureImport` without a source error and with the detail "the texture has no wgpu texture", so the error reads "cannot make an image of a view: the texture has no wgpu texture". The detail is a choice of the design, because the kind alone names Slint's rejection as well. That case cannot occur, because this crate builds `slango` with the feature `wgpu`, in which every texture has a wgpu texture (SLO-36 of `docs/design/slango.md`), so a unit test checks the mapping on the private function that `to_image` calls (Section 9).
+A `TextureImportError` gives `ErrorKind::TextureImport` with Slint's error as the source. Slint accepts every texture of a view (Section 3.4), so this error is a defect of the crate, and its documentation says so.
 
 The application sets the image on its `Image` element after `View::new` and after each resize that returns `true`. Every later draw into the same texture shows on the next frame that Slint renders.
 
@@ -271,7 +283,7 @@ This illustration shows the form of the API and has not been compiled. It unwrap
 use std::{cell::RefCell, rc::Rc};
 
 use slang_slint::View;
-use slango::RenderPipelineOptions;
+use slang_slint::slango::{RenderPipeline, RenderPipelineOptions};
 use slint::{ComponentHandle, RenderingState};
 
 slint::slint! {
@@ -302,7 +314,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let device = slang_slint::device(api).unwrap();
                 let module = device.load_module("gradient.slang").unwrap();
                 let options = RenderPipelineOptions::default();
-                let pipeline = module.render_pipeline("vsMain", "fsMain", &options).unwrap();
+                let pipeline =
+                    RenderPipeline::new(&module, "vsMain", "fsMain", &options).unwrap();
                 let new = View::new(device, pipeline, physical_size(&app)).unwrap();
                 app.set_view(new.to_image().unwrap());
                 *view.borrow_mut() = Some(new);
@@ -312,7 +325,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if view.resize(physical_size(&app)).unwrap() {
                         app.set_view(view.to_image().unwrap());
                     }
-                    view.draw().set("tint", app.get_tint()).submit(3, 1).unwrap();
+                    view.draw().set("tint", app.get_tint()).submit(3).unwrap();
                 }
             }
             RenderingState::AfterRendering => app.window().request_redraw(),
@@ -331,17 +344,20 @@ SLS-13. `slang-slint` MUST have one public error type `Error` and the alias `Res
 | Kind | Meaning |
 | --- | --- |
 | `UnsupportedGraphicsApi` | The `GraphicsAPI` that `device` received is not wgpu 30, such as when the application chose a renderer on OpenGL |
-| `TextureImport` | Slint rejected the texture of `View::to_image`, and the source error is Slint's `TextureImportError`, or the texture has no wgpu texture, with no source error (SLS-11) |
+| `TextureImport` | Slint rejected the texture of `View::to_image`, and the source error is Slint's `TextureImportError` (SLS-11) |
+| `InvalidPipeline` | A pipeline given to `View::new` or `View::set_pipeline` belongs to another device than the view or has another colour format than its texture (SLS-9, SLS-18) |
 | `InvalidSize` | A size given to `View::new` or `View::resize` has a width or a height of zero |
 | `Slango` | `slango` failed, such as when it created a texture. The source error is the error of `slango` |
 
 The error of a dependency is returned only through `source()`, never as a public type of a field or a variant (ERR-2). The `Display` text names the failed operation and does not repeat the source's text (ERR-4). An error of a draw comes from `slango` directly, because `View::draw` returns `slango`'s builder.
 
+`Error` has no method for the diagnostics of Slang, which `slango::Error` has, because this crate compiles no shader. Its only error of `slango` comes from the creation of a texture and holds no diagnostics.
+
 ## 8. Threading
 
-SLS-14. `View` MUST be neither `Send` nor `Sync`, and `Error` and `ErrorKind` MUST be `Send` and `Sync`, each asserted in a test or a `compile_fail` case (CONC-1), and the crate MUST implement neither trait by hand and add no marker. The view holds `slango` types, which are neither from version 0.2 (SLO-17 of `docs/design/slango.md`), so the compiler derives the absence of both, and the errors hold only the error of `slango`, which stays both.
+SLS-14. `View` MUST be neither `Send` nor `Sync`, and `Error` and `ErrorKind` MUST be `Send` and `Sync`, each asserted in a test or a `compile_fail` case (CONC-1), and the crate MUST implement neither trait by hand and add no marker. The view holds `slango` types, which are neither (SLO-17 of `docs/design/slango.md`), so the compiler derives the absence of both, and the errors hold only the error of `slango`, which stays both.
 
-The application already keeps the view on the UI thread, where it draws (Section 5.3), so the loss of both traits changes no use that Section 5.3 recommends. The `slint::Image` that `View::to_image` returns is neither `Send` nor `Sync` (Section 3.5), so the application creates and sets it on the UI thread. `slang-slint` starts no thread (CONC-4).
+The application already keeps the view on the UI thread, where it draws (Section 5.3), so the absence of both traits limits no use that Section 5.3 recommends. The `slint::Image` that `View::to_image` returns is neither `Send` nor `Sync` (Section 3.5), so the application creates and sets it on the UI thread. `slang-slint` starts no thread (CONC-4).
 
 ## 9. Tests
 
@@ -351,7 +367,6 @@ The application already keeps the view on the UI thread, where it draws (Section
 - The module `device` checks the error path of `device`.
 - Two `compile_fail` doctests on `View` in `src/view.rs` assert SLS-14 for `View`, one for `Send` and one for `Sync`. The integration-test binary has no module `view`.
 - The unit tests in `src/error.rs` check the `Display` text of each error kind, `source`, and the assertions of SLS-14 for `Error` and `ErrorKind`. They sit in the crate, because only the crate can construct an error of each kind, as in `slango`.
-- The unit test in `src/view.rs` checks the mapping of SLS-11 for a texture without a wgpu texture: the private function `wgpu_texture`, which `View::to_image` calls with what `slango::wgpu::texture` returns, turns `None` into the kind `TextureImport` with the full text of the error and no source error. It sits in the crate, because no test can make `slango::wgpu::texture` return `None` (SLO-31 of `docs/design/slango.md`), so it calls the private function with `None` directly.
 
 The tests of the module `gpu`, with their helpers in the module `common`, create the device with `slango::Device::new`, so they need no Slint window, no event loop, and no `SLINT_WGPU_CPU`. Their shader draws one triangle that covers the texture, with no vertex buffer. They check:
 
@@ -360,7 +375,8 @@ The tests of the module `gpu`, with their helpers in the module `common`, create
 - A resize that draws into a new texture of the new size, and a resize to the current size that keeps the texture and its pixels (SLS-12).
 - `InvalidSize` for a zero size, for `View::new` and `View::resize`, with the texture and its pixels kept on the error (TEST-6).
 - `Slango` with `slango`'s `InvalidArgument` as the source for a size over the device's limit, for `View::new` and `View::resize`, with the texture and its pixels kept on the error.
-- A pipeline of another colour format that fails at the draw.
+- `InvalidPipeline` for a pipeline of another device and for one of another colour format, for `View::new` and `View::set_pipeline`, with the pipeline of the view kept on the error (SLS-18).
+- A new pipeline that draws into the texture that the image of the view shows (SLS-18).
 - An image of `View::to_image` that has the view's size and shares its texture, before and after a resize (SLS-11).
 
 SLS-15. A test of `slang-slint` or of example 4 MUST NOT open a window or need a display, because the Linux CI runner has none, so such a test fails in CI (ARCH-21).
@@ -386,11 +402,11 @@ The example selects the backend with `slang_slint::wgpu_configuration`. In `Rend
 
 It computes the element's size in physical pixels with at least one pixel on each side, so a view always exists and `InvalidSize` does not arise. This replaces skipping draws while the element has no area (Section 6.2).
 
-The examples package enables the Slint features of SLS-1 together with `backend-winit` and `renderer-femtovg-wgpu`.
+The examples package enables the Slint features of SLS-1 together with `backend-winit` and `renderer-femtovg-wgpu`. The `slint!` of `ui.rs` names the edition 1.19, because Slint 1.19 warns without one and the checks deny warnings, so the example needs Slint 1.19 (Section 3.2). The examples in the documentation of the crate leave the edition out, so that they compile with both versions of SLS-1.
 
-The example reloads its shader as example 3 does (Section 13.5 of `docs/design/slango.md`). Before each frame, it compares the modification time of the file with that of the last load. When the time changed, it loads the module, creates the pipeline, creates a new view of the current size, sets its image, and prints `reloaded the shader` on standard error.
+The example reloads its shader as example 3 does (Section 13.5 of `docs/design/slango.md`). Before each frame, it compares the modification time of the file with that of the last load. When the time changed, it loads the module, creates the pipeline, passes it to `View::set_pipeline`, and prints `reloaded the shader` on standard error. The view keeps its texture, so the example sets no new image on the element, which shows the next draw.
 
-When the load fails, the example prints the error and its causes on standard error and keeps drawing with the old view. It does not load the file again until its time changes once more.
+When the load fails, the example prints the error and its causes on standard error and keeps drawing with the old pipeline. It does not load the file again until its time changes once more.
 
 SLS-16. Example 4 SHOULD take the option `--frames N`, which closes the window after `N` drawn frames and exits. It SHOULD then fail when it draws no frame for 10 seconds, because otherwise a run needs a person or can wait forever.
 
@@ -399,12 +415,12 @@ With `--frames N`, the example prints `drew N frames` on standard output when it
 The `gpu` tests in the module `gpu::shader_playground` of the examples' test binary draw the scene offscreen into a small view on a device that `slango` creates, with the example's own shader. They read the pixels back through `View::texture` and check:
 
 - Every pixel against the shader's formula, for two values of each slider and for a later time.
-- That a failed reload keeps the view, its wgpu texture, and its pixels, and is not tried again until the file changes.
-- That a successful reload after a resize gives a new wgpu texture of the resized size with the new shader's pixels.
+- That a failed reload keeps the wgpu texture of the view and its pixels, and is not tried again until the file changes.
+- That a successful reload after a resize draws the new shader's pixels into the same wgpu texture, which keeps the resized size.
 
 These `gpu` tests run on the build's backend of the examples package, through the helper of SLO-43 of `docs/design/slango.md`, so `test-rhi` runs the scene on the backend `rhi` on lavapipe and on WARP (TOOL-53 of `docs/design/tooling.md`).
 
-This crate cannot be built with the backend `rhi`. In that build, the scene holds its own render pipeline and a `slango::Texture` of `Rgba8Unorm` instead of a `View`, replaces the texture on a resize to another size and together with the pipeline on a reload, and the tests check the pixels and the reloads through that texture, through the helper `scene_texture`, and compare no wgpu texture (Section 13.7 of `docs/design/slango.md`). In the build with `wgpu`, the scene keeps its `View` and the tests stay as they are. The window of the example stays on wgpu, through `wgpu_configuration` and `device`.
+This crate cannot be built with the backend `rhi`. In that build, the scene holds its own render pipeline and a `slango::Texture` of `Rgba8Unorm` instead of a `View`, replaces the texture on a resize to another size and the pipeline alone on a reload, and the tests check the pixels and the reloads through that texture, through the helper `scene_texture`, and compare no wgpu texture (Section 13.7 of `docs/design/slango.md`). In the build with `wgpu`, the scene holds a `View`. The window of the example stays on wgpu, through `wgpu_configuration` and `device`.
 
 The tests in the module `ffi::shader_playground` start the binary to check `--help` and the argument errors, which need no window.
 
@@ -423,19 +439,12 @@ The change that confirms or corrects it states the result in Section 3 and in th
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
 | SLSA-3 | With the configuration of SLS-6, Slint's device request fails on an adapter without immediates or with a smaller immediate size | Section 5.1 | Deferred until such an adapter is used. Every adapter tested offers 128 bytes or more |
+
 Section 3.3 confirms A-14 of the architecture design in part: external GPU content enters Slint through its rendering notifier and its import of wgpu textures, and Slint names the features of that API unstable. Whether Slint has a public Vulkan hook, and whether the API changes in a minor release, is not established. SLS-1 depends on neither.
 
 ## 12. Open Questions
 
-Each row is a question that this document leaves open. The owner in the third column answers it before or during the milestone in the last column, and the change that answers it removes the row. An identifier is never reused.
-
-SLSQ-1 and SLSQ-2 come from the review of the public API before the second release (Section 9.10.1 of `docs/design/tooling.md`). Each is a finding of a broken rule that waits for the decision of the owner of the project. By the owner's decision 4 of that section, they do not block the second release, an alpha, and each is decided before the first release that is not an alpha (TOOL-37 of `docs/design/tooling.md`).
-
-| Identifier | Question | Owner | Milestone |
-| --- | --- | --- | --- |
-| SLSQ-1 | The public API names types of `slango`, in `View::new(slango::Device, slango::RenderPipeline, ..)`, `View::draw`, which returns a `slango::Draw`, `View::texture`, which returns a `&slango::Texture`, and `device`, which returns a `slango::Device`, and types of `slint` (Section 4.1), and the crate re-exports neither crate. Every user therefore also depends on `slango` and `slint` with requirements that unify with the exact requirement and the requirement `~1.18` of this crate, against DEP-3. The options are to re-export both crates, to re-export `slango` only, or to keep the dependencies with their documentation (Section 4.1) | The owner of the project, by a decision | Before the first release that is not an alpha |
-| SLSQ-2 | `View::new` takes the device apart from a pipeline that already belongs to a device (SLS-9), so a pipeline of another device is accepted and fails only at the first draw, which the documentation of `View` states, against TYPE-1 and TYPE-3. A view also cannot change its pipeline, so a reload of the shader creates a new view and texture, as the example `shader-playground` does, which then sets a new image on its element. The options are to check the device in `View::new`, which needs a public comparison of devices in `slango`, as SOQ-8 of `docs/design/slango.md` raises, to take the device from the pipeline, to add `View::set_pipeline(&mut self, RenderPipeline)` that keeps the texture, or to keep the shape | The owner of the project, by a decision | Before the first release that is not an alpha |
-| SLSQ-3 | `wgpu_configuration` asks for the default limits of wgpu, with 8 storage buffers for each shader stage and 128 MiB for one binding, while `slango::Device::new` takes the limits of the adapter for storage buffers. Should it ask for higher limits? An adapter that does not offer them would then refuse the device. The proposal is to keep the defaults, because a program that needs more passes a `WGPUConfiguration` of its own. This finding comes from the review of the public API before the third release (Section 9.11 of `docs/design/tooling.md`) | The owner of the project, by a decision | Before the first release that is not an alpha |
+This document leaves no question open. The identifiers SLSQ-1 to SLSQ-3 belong to answered questions, so a new question starts at SLSQ-4, because an identifier is never reused.
 
 ## 13. Security Considerations
 
@@ -469,11 +478,12 @@ The `rust-version` of Slint (Section 3.2) is below the workspace's minimum suppo
 | --- | --- | --- |
 | The application chose no renderer on wgpu | `run()` of Slint fails with the text of Section 3.2, or `device` returns `UnsupportedGraphicsApi` | Enable a renderer on wgpu, such as `renderer-femtovg-wgpu` |
 | Only a CPU adapter exists and `SLINT_WGPU_CPU` is unset | Slint's `select()` fails with an error that names the variable | Set `SLINT_WGPU_CPU=1` |
-| A kernel fails to load on a device that Slint created with its defaults | `slango`'s `MissingFeature` or `Backend` (Section 3.3) | Pass `wgpu_configuration()` to the backend selector |
+| A kernel does not run on a device that Slint created with its defaults | `slango`'s `Unsupported` from the load, or `InvalidArgument` from `Module::kernel` (Section 3.3) | Pass `wgpu_configuration()` to the backend selector |
 | A size has a width or a height of zero | `InvalidSize` | Skip resizing and drawing until the element has an area |
 | A texture larger than the device allows | `Slango`, with `slango`'s `InvalidArgument` as the source | Use a smaller element or another adapter |
-| The pipeline's colour format is not `Rgba8Unorm` | `slango`'s `InvalidArgument` at the draw | Create the pipeline with the default options |
-| Slint rejects the texture, or the texture has no wgpu texture (SLS-11) | `TextureImport`, with Slint's error as the source when Slint rejected it | Report it as a defect of `slang-slint` |
+| The pipeline's colour format is not `Rgba8Unorm`, or the pipeline belongs to another device | `InvalidPipeline` | Create the pipeline on the view's device with the default options |
+| The program's requirement on `slint` excludes the versions of SLS-1 | Cargo stops with "failed to select a version for `slint`" | Allow one of these versions, as `slint = "1"` does |
+| Slint rejects the texture (SLS-11) | `TextureImport`, with Slint's error as the source | Report it as a defect of `slang-slint` |
 | A build on Linux without the development files of fontconfig | The build script of `yeslogic-fontconfig-sys` fails | Install them, such as `libfontconfig-dev` |
 
 ### 14.4. Logs
@@ -497,7 +507,7 @@ This table lists every labelled requirement of this document with a one-line sum
 
 | Label | Section | Summary |
 | --- | --- | --- |
-| SLS-1 | 4.1 | Depend on `slango` with the feature `wgpu` named, and on `slint` `~1.18` with `compat-1-18`, `std`, and `unstable-wgpu-30` and default features off, and on nothing else. |
+| SLS-1 | 4.1 | Depend on `slango` with the feature `unstable-wgpu-30` named, and on `slint` `>=1.18, <1.20` with `compat-1-18`, `std`, and `unstable-wgpu-30` and default features off, and on nothing else. |
 | SLS-2 | 4.1 | A new minor version of Slint is admitted only after all tests run again and ARCH-19 is checked. |
 | SLS-3 | 4.1 | The library enables no windowing backend or renderer of Slint. |
 | SLS-4 | 4.1 | No unsafe code and no logs. |
@@ -505,12 +515,13 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLS-6 | 5.1 | `wgpu_configuration` returns `Automatic` with immediates of 128 bytes and wgpu's default limits. |
 | SLS-7 | 5.2 | `device` wraps the wgpu 30 device and queue of a `GraphicsAPI`, and rejects every other variant. |
 | SLS-8 | 5.2 | The library installs no rendering notifier. |
-| SLS-9 | 6.1 | `View::new` takes a device, a pipeline, and a size, and creates an `Rgba8Unorm` texture. |
+| SLS-9 | 6.1 | `View::new` takes a device, a pipeline, and a size, refuses a pipeline of another device or colour format, and creates an `Rgba8Unorm` texture. |
 | SLS-10 | 6.1 | `View::draw` returns `slango`'s draw with the view's texture as its colour target and nothing else set. |
-| SLS-11 | 6.1 | `View::to_image` returns a `slint::Image` that shares the current texture, and `TextureImport` when the texture has no wgpu texture. |
+| SLS-11 | 6.1 | `View::to_image` returns a `slint::Image` that shares the current texture, and `TextureImport` when Slint rejects it. |
 | SLS-12 | 6.2 | `View::resize` replaces the texture only on a new size, reports it, and keeps the texture on an error. |
-| SLS-13 | 7 | One `Error` type with the four kinds of Section 7. |
+| SLS-13 | 7 | One `Error` type with the five kinds of Section 7. |
 | SLS-14 | 8 | `View` is neither `Send` nor `Sync`, `Error` and `ErrorKind` are both, without a manual implementation, each asserted. |
 | SLS-15 | 9 | No test opens a window or needs a display. |
 | SLS-16 | 10 | Example 4 offers `--frames N` and fails after 10 seconds without a frame. |
 | SLS-17 | 4.1 | One Cargo feature, `vendored`, off by default, which only forwards to `slango`. |
+| SLS-18 | 6.1 | `View::set_pipeline` replaces the pipeline under the checks of `View::new`, keeps the texture, and keeps the old pipeline on an error. |

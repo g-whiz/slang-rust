@@ -9,7 +9,7 @@ use crate::error::ErrorKind;
 use crate::layout::{Attribute, Scalar, Usage};
 use crate::marshal::VertexElement;
 use crate::render::{Blend, CullMode, Names, RenderPipelineOptions, StepMode, VertexInput};
-use crate::texture::TextureFormat;
+use crate::texture::{ColourFormat, DepthFormat};
 
 fn attribute(
     path: &str,
@@ -176,7 +176,7 @@ fn blend_and_cull_mode_map_to_their_wgpu_states() {
 #[test]
 fn the_colour_target_has_the_colour_format_and_writes_every_channel() {
     let options = RenderPipelineOptions {
-        colour_format: TextureFormat::Bgra8UnormSrgb,
+        colour_format: ColourFormat::Bgra8UnormSrgb,
         blend: Blend::Alpha,
         ..RenderPipelineOptions::default()
     };
@@ -214,7 +214,7 @@ fn the_primitive_state_is_a_triangle_list_with_counter_clockwise_front_faces() {
 fn a_depth_format_tests_less_and_writes_depth() {
     assert_eq!(depth_stencil(None), None);
     assert_eq!(
-        depth_stencil(Some(TextureFormat::Depth32Float)),
+        depth_stencil(Some(DepthFormat::Depth32Float)),
         Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(true),
@@ -255,7 +255,7 @@ fn a_validation_or_internal_error_of_the_render_pipeline_is_an_unsupported_shade
 }
 
 fn format_of<T: VertexElement>() -> Option<VertexFormat> {
-    let (scalar, components) = element_type::<T>()?;
+    let (scalar, components) = element_type::<T>();
     vertex_format(scalar, components)
 }
 

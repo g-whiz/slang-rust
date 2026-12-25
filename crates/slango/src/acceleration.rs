@@ -35,7 +35,7 @@ const IDENTITY: [[f32; 4]; 3] = [
 ///
 /// # Examples
 ///
-/// See the example of [`Device::build_tlas`].
+/// See the example of [`Tlas::new`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct RayTracingSupport {
@@ -54,11 +54,11 @@ impl RayTracingSupport {
     }
 
     /// Returns whether the device builds acceleration structures, which
-    /// [`Device::build_blas`] and [`Device::build_tlas`] need.
+    /// [`Blas::new`] and [`Tlas::new`] need.
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn acceleration_structures(self) -> bool {
         self.acceleration_structures
@@ -68,7 +68,7 @@ impl RayTracingSupport {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn pipelines(self) -> bool {
         self.pipelines
@@ -79,7 +79,7 @@ impl RayTracingSupport {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn ray_queries(self) -> bool {
         self.ray_queries
@@ -122,7 +122,7 @@ impl Aabb {
 }
 
 /// One geometry of a bottom-level acceleration structure, from data on the
-/// host, which [`Device::build_blas`] copies to the device.
+/// host, which [`Blas::new`] copies to the device.
 ///
 /// A geometry holds triangles, from [`BlasGeometry::triangles`], or
 /// axis-aligned boxes, from [`BlasGeometry::aabbs`], and all the geometries
@@ -131,7 +131,7 @@ impl Aabb {
 ///
 /// # Examples
 ///
-/// See the example of [`Device::build_tlas`].
+/// See the example of [`Tlas::new`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlasGeometry<'a> {
     data: GeometryData<'a>,
@@ -153,7 +153,7 @@ impl<'a> BlasGeometry<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn triangles(vertices: &'a [[f32; 3]]) -> Self {
         Self {
@@ -173,11 +173,11 @@ impl<'a> BlasGeometry<'a> {
     /// compiled but not run:
     ///
     /// ```no_run
-    /// use slango::{Aabb, BlasGeometry, BlasOptions, Device, DeviceOptions};
+    /// use slango::{Aabb, Blas, BlasGeometry, BlasOptions, Device, DeviceOptions};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let boxes = [Aabb::new([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])];
-    /// let blas = device.build_blas(&[BlasGeometry::aabbs(&boxes)], &BlasOptions::default())?;
+    /// let blas = Blas::new(&device, &[BlasGeometry::aabbs(&boxes)], &BlasOptions::default())?;
     /// # drop(blas);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -198,7 +198,7 @@ impl<'a> BlasGeometry<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn with_indices(self, indices: &'a [u32]) -> Self {
         Self {
@@ -213,7 +213,7 @@ impl<'a> BlasGeometry<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn with_opaque(self, opaque: bool) -> Self {
         Self { opaque, ..self }
@@ -250,11 +250,14 @@ pub(crate) struct BuildOptions {
     pub(crate) preference: BuildPreference,
 }
 
-/// The options with which [`Device::build_blas`] builds a bottom-level
+/// The options with which [`Blas::new`] builds a bottom-level
 /// acceleration structure.
 ///
-/// [`BlasOptions::default`] allows neither an update nor a compaction and
-/// favours the speed of a trace.
+/// Start from [`BlasOptions::default`], which allows neither an update nor a
+/// compaction and favours the speed of a trace, and change the options that
+/// matter with the methods whose names start with `with_`, or through the
+/// fields. The struct is non-exhaustive, so a later version can add options,
+/// and a program cannot write it as a struct literal.
 ///
 /// # Examples
 ///
@@ -262,7 +265,14 @@ pub(crate) struct BuildOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct BlasOptions {
-    options: BuildOptions,
+    /// Whether [`Blas::update`] may refit the structure, `false` by default.
+    pub allow_update: bool,
+    /// Whether [`Blas::compact`] may compact the structure, `false` by
+    /// default.
+    pub allow_compaction: bool,
+    /// Whether the build favours the speed of a trace, the default, or its
+    /// own.
+    pub preference: BuildPreference,
 }
 
 impl BlasOptions {
@@ -274,7 +284,7 @@ impl BlasOptions {
     /// See the example of [`Blas::update`].
     #[must_use]
     pub fn with_allow_update(mut self, allow: bool) -> Self {
-        self.options.allow_update = allow;
+        self.allow_update = allow;
         self
     }
 
@@ -286,7 +296,7 @@ impl BlasOptions {
     /// See the example of [`Blas::update`].
     #[must_use]
     pub fn with_allow_compaction(mut self, allow: bool) -> Self {
-        self.options.allow_compaction = allow;
+        self.allow_compaction = allow;
         self
     }
 
@@ -297,16 +307,19 @@ impl BlasOptions {
     /// See the example of [`Blas::update`].
     #[must_use]
     pub fn with_preference(mut self, preference: BuildPreference) -> Self {
-        self.options.preference = preference;
+        self.preference = preference;
         self
     }
 }
 
-/// The options with which [`Device::build_tlas`] builds a top-level
+/// The options with which [`Tlas::new`] builds a top-level
 /// acceleration structure.
 ///
-/// [`TlasOptions::default`] allows neither an update nor a compaction and
-/// favours the speed of a trace.
+/// Start from [`TlasOptions::default`], which allows neither an update nor a
+/// compaction and favours the speed of a trace, and change the options that
+/// matter with the methods whose names start with `with_`, or through the
+/// fields. The struct is non-exhaustive, so a later version can add options,
+/// and a program cannot write it as a struct literal.
 ///
 /// # Examples
 ///
@@ -314,7 +327,14 @@ impl BlasOptions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct TlasOptions {
-    options: BuildOptions,
+    /// Whether [`Tlas::update`] may refit the structure, `false` by default.
+    pub allow_update: bool,
+    /// Whether [`Tlas::compact`] may compact the structure, `false` by
+    /// default.
+    pub allow_compaction: bool,
+    /// Whether the build favours the speed of a trace, the default, or its
+    /// own.
+    pub preference: BuildPreference,
 }
 
 impl TlasOptions {
@@ -326,7 +346,7 @@ impl TlasOptions {
     /// See the example of [`Tlas::update`].
     #[must_use]
     pub fn with_allow_update(mut self, allow: bool) -> Self {
-        self.options.allow_update = allow;
+        self.allow_update = allow;
         self
     }
 
@@ -338,7 +358,7 @@ impl TlasOptions {
     /// See the example of [`Tlas::update`].
     #[must_use]
     pub fn with_allow_compaction(mut self, allow: bool) -> Self {
-        self.options.allow_compaction = allow;
+        self.allow_compaction = allow;
         self
     }
 
@@ -349,8 +369,28 @@ impl TlasOptions {
     /// See the example of [`Tlas::update`].
     #[must_use]
     pub fn with_preference(mut self, preference: BuildPreference) -> Self {
-        self.options.preference = preference;
+        self.preference = preference;
         self
+    }
+}
+
+impl From<&BlasOptions> for BuildOptions {
+    fn from(options: &BlasOptions) -> Self {
+        Self {
+            allow_update: options.allow_update,
+            allow_compaction: options.allow_compaction,
+            preference: options.preference,
+        }
+    }
+}
+
+impl From<&TlasOptions> for BuildOptions {
+    fn from(options: &TlasOptions) -> Self {
+        Self {
+            allow_update: options.allow_update,
+            allow_compaction: options.allow_compaction,
+            preference: options.preference,
+        }
     }
 }
 
@@ -361,7 +401,7 @@ bitflags::bitflags! {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct InstanceFlags: u32 {
         /// The triangles of the instance are not culled by their facing.
@@ -380,7 +420,7 @@ bitflags::bitflags! {
 /// places the bottom-level structure in the scene.
 ///
 /// [`Instance::new`] places the structure where it is, with the identifier
-/// of its position in the list of [`Device::build_tlas`], the mask `0xFF`,
+/// of its position in the list of [`Tlas::new`], the mask `0xFF`,
 /// so that every ray with a mask of `0xFF` sees it, the offset of the hit
 /// group 0, and no flags.
 ///
@@ -393,7 +433,7 @@ bitflags::bitflags! {
 ///
 /// # Examples
 ///
-/// See the example of [`Device::build_tlas`].
+/// See the example of [`Tlas::new`].
 #[derive(Clone, Copy, Debug)]
 pub struct Instance<'a> {
     blas: &'a Blas,
@@ -409,7 +449,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn new(blas: &'a Blas) -> Self {
         Self {
@@ -428,7 +468,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn with_transform(self, transform: [[f32; 4]; 3]) -> Self {
         Self { transform, ..self }
@@ -439,7 +479,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn with_id(self, id: u32) -> Self {
         Self {
@@ -453,7 +493,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn with_mask(self, mask: u8) -> Self {
         Self { mask, ..self }
@@ -464,7 +504,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn with_hit_group_offset(self, offset: u32) -> Self {
         Self {
@@ -477,7 +517,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn with_flags(self, flags: InstanceFlags) -> Self {
         Self { flags, ..self }
@@ -487,7 +527,7 @@ impl<'a> Instance<'a> {
 /// A bottom-level acceleration structure of a [`Device`], which holds the
 /// triangles or the axis-aligned boxes of its geometries.
 ///
-/// Build one with [`Device::build_blas`], and place it in a scene with an
+/// Build one with [`Blas::new`], and place it in a scene with an
 /// [`Instance`] of a [`Tlas`]. The structure keeps the shape and the options
 /// of its build: the kind and the counts of its geometries, the indices of
 /// each, and whether each is opaque, which an update keeps.
@@ -515,7 +555,7 @@ impl<'a> Instance<'a> {
 ///
 /// # Examples
 ///
-/// See the example of [`Device::build_tlas`].
+/// See the example of [`Tlas::new`].
 #[derive(Clone)]
 pub struct Blas {
     device: Device,
@@ -585,6 +625,58 @@ impl ReadUpdates {
 }
 
 impl Blas {
+    /// Builds a bottom-level acceleration structure of `geometries` with the
+    /// options `options`.
+    ///
+    /// The build copies the data of the geometries to the device, builds the
+    /// structure, and submits the build, and a later call of the device can
+    /// use the structure at once, because every call of the device runs on
+    /// one queue after it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Tlas::new`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], before
+    /// any work reaches the device, when one of these does not hold, with a
+    /// message that names the geometry:
+    ///
+    /// - The list is not empty, and its geometries are all triangles or all
+    ///   boxes.
+    /// - Each geometry of triangles has at least one vertex. With indices, its
+    ///   index count is above 0 and a multiple of 3, and each index is below
+    ///   its vertex count. Without indices, its vertex count is a multiple of
+    ///   3.
+    /// - Each geometry of boxes has at least one box and no indices, and no
+    ///   box has a `min` above its `max` on an axis.
+    /// - Each count fits a `u32`.
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::Unsupported`] with the
+    /// feature `wgpu`, which has no ray tracing, and with the feature `rhi`
+    /// when the device offers no acceleration structures, as
+    /// [`RayTracingSupport::acceleration_structures`] reports. Returns an
+    /// [`Error`] of kind [`ErrorKind::Backend`] when the backend reports an
+    /// error while it builds the structure.
+    pub fn new(
+        device: &Device,
+        geometries: &[BlasGeometry<'_>],
+        options: &BlasOptions,
+    ) -> Result<Self> {
+        let checked = check_geometries(geometries, BUILD_BLAS, None)?;
+        let build = BuildOptions::from(options);
+        let inner = backend::Blas::build_blas(device.backend(), &checked, build)?;
+        Ok(Self {
+            device: device.clone(),
+            inner,
+            shape: options.allow_update.then(|| checked.shape().into()),
+            options: build,
+            updates: Updates::default(),
+            thread_bound: PhantomData,
+        })
+    }
+
     /// Refits the structure in place to the moved data of `geometries`,
     /// which have the shape of the build of the structure.
     ///
@@ -608,7 +700,7 @@ impl Blas {
     ///
     /// ```no_run
     /// use slango::{
-    ///     BlasGeometry, BlasOptions, BuildPreference, Device, DeviceOptions, Instance,
+    ///     Blas, BlasGeometry, BlasOptions, BuildPreference, Device, DeviceOptions, Instance, Tlas,
     ///     TlasOptions,
     /// };
     ///
@@ -618,9 +710,9 @@ impl Blas {
     ///     .with_allow_compaction(false)
     ///     .with_preference(BuildPreference::FastBuild);
     /// let triangle = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
-    /// let blas = device.build_blas(&[BlasGeometry::triangles(&triangle)], &options)?;
+    /// let blas = Blas::new(&device, &[BlasGeometry::triangles(&triangle)], &options)?;
     /// let options = TlasOptions::default().with_allow_update(true);
-    /// let tlas = device.build_tlas(&[Instance::new(&blas)], &options)?;
+    /// let tlas = Tlas::new(&device, &[Instance::new(&blas)], &options)?;
     ///
     /// let moved = [[1.0, 0.0, 1.0], [2.0, 0.0, 1.0], [1.0, 1.0, 1.0]];
     /// blas.update(&[BlasGeometry::triangles(&moved)])?;
@@ -632,11 +724,11 @@ impl Blas {
     ///
     /// Returns an [`Error`] of kind
     /// [`ErrorKind::InvalidArgument`] when the geometries break a rule of
-    /// [`Device::build_blas`], when the options of the build did not allow
+    /// [`Blas::new`], when the options of the build did not allow
     /// an update, or when the geometries do not have the shape of the build:
     /// the same number and kind of geometries, the same counts, the same
     /// indices, and the same opacity. Returns the errors of
-    /// [`Device::build_blas`] for the device and the backend.
+    /// [`Blas::new`] for the device and the backend.
     pub fn update(&self, geometries: &[BlasGeometry<'_>]) -> Result<()> {
         let Some(shape) = &self.shape else {
             return Err(invalid(
@@ -676,12 +768,12 @@ impl Blas {
     /// not run:
     ///
     /// ```no_run
-    /// use slango::{BlasGeometry, BlasOptions, Device, DeviceOptions};
+    /// use slango::{Blas, BlasGeometry, BlasOptions, Device, DeviceOptions};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let options = BlasOptions::default().with_allow_compaction(true);
     /// let triangle = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
-    /// let blas = device.build_blas(&[BlasGeometry::triangles(&triangle)], &options)?;
+    /// let blas = Blas::new(&device, &[BlasGeometry::triangles(&triangle)], &options)?;
     /// let compact = blas.compact()?;
     /// # drop(compact);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -691,7 +783,7 @@ impl Blas {
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// options of the build did not allow a compaction, and the errors of
-    /// [`Device::build_blas`] for the device and the backend.
+    /// [`Blas::new`] for the device and the backend.
     pub fn compact(&self) -> Result<Self> {
         if !self.options.allow_compaction {
             return Err(invalid(
@@ -709,6 +801,16 @@ impl Blas {
             updates: Updates::default(),
             thread_bound: PhantomData,
         })
+    }
+
+    /// Returns the device of the structure.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.device
     }
 }
 
@@ -728,7 +830,7 @@ impl fmt::Debug for Blas {
 /// [`RayTracingPipeline`](crate::RayTracingPipeline), through
 /// [`Trace::tlas`](crate::Trace::tlas).
 ///
-/// Build one with [`Device::build_tlas`]. The structure keeps a clone of
+/// Build one with [`Tlas::new`]. The structure keeps a clone of
 /// every [`Blas`] that its instances name, so a bottom-level structure lives
 /// while a top-level structure that names it does, and a program may drop
 /// its own handles of them.
@@ -763,7 +865,7 @@ impl fmt::Debug for Blas {
 ///
 /// # Examples
 ///
-/// See the example of [`Device::build_tlas`].
+/// See the example of [`Tlas::new`].
 #[derive(Clone)]
 pub struct Tlas {
     device: Device,
@@ -778,6 +880,110 @@ pub struct Tlas {
 }
 
 impl Tlas {
+    /// Builds a top-level acceleration structure of `instances` with the
+    /// options `options`.
+    ///
+    /// The build writes the record of each instance to the device, builds the
+    /// structure, and submits the build, and a later call of the device can
+    /// use the structure at once. The structure keeps a clone of every
+    /// [`Blas`] that `instances` name.
+    ///
+    /// # Examples
+    ///
+    /// This example builds a bottom-level structure of one triangle, given by
+    /// three indices, a top-level structure of two instances of it, and runs
+    /// a kernel that traces one ray query against the scene and writes the
+    /// distance of the hit. It needs a GPU driver with ray tracing at run
+    /// time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{
+    ///     Blas, BlasGeometry, BlasOptions, Buffer, Device, DeviceOptions, Instance, InstanceFlags,
+    ///     Tlas, TlasOptions,
+    /// };
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let support = device.ray_tracing_support();
+    /// assert!(support.acceleration_structures() && support.ray_queries());
+    /// println!("ray tracing pipelines: {}", support.pipelines());
+    ///
+    /// let vertices = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+    /// let geometry = BlasGeometry::triangles(&vertices)
+    ///     .with_indices(&[0, 1, 2])
+    ///     .with_opaque(true);
+    /// let blas = Blas::new(&device, &[geometry], &BlasOptions::default())?;
+    /// let far = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 4.0]];
+    /// let tlas = Tlas::new(
+    ///     &device,
+    ///     &[
+    ///         Instance::new(&blas).with_id(1),
+    ///         Instance::new(&blas)
+    ///             .with_transform(far)
+    ///             .with_id(2)
+    ///             .with_mask(0x01)
+    ///             .with_hit_group_offset(0)
+    ///             .with_flags(InstanceFlags::FORCE_OPAQUE),
+    ///     ],
+    ///     &TlasOptions::default(),
+    /// )?;
+    ///
+    /// let module = device.load_module_from_source(
+    ///     "query",
+    ///     r#"
+    ///         RaytracingAccelerationStructure scene;
+    ///         RWStructuredBuffer<float> hits;
+    ///
+    ///         [shader("compute")]
+    ///         [numthreads(1, 1, 1)]
+    ///         void query()
+    ///         {
+    ///             RayDesc ray = { float3(0.25, 0.25, 0.0), 0.0, float3(0.0, 0.0, 1.0), 100.0 };
+    ///             RayQuery<RAY_FLAG_NONE> q;
+    ///             q.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+    ///             q.Proceed();
+    ///             hits[0] = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : -1.0;
+    ///         }
+    ///     "#,
+    /// )?;
+    /// let hits = Buffer::<f32>::zeroed(&device, 1)?;
+    /// module.kernel("query")?.call().tlas("scene", &tlas).bind("hits", &hits).dispatch([1, 1, 1])?;
+    /// assert_eq!(hits.read()?, [1.0]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], before any
+    /// work reaches the device, when the list is empty or holds more than
+    /// `u32::MAX` instances, or when an instance names a [`Blas`] of another
+    /// device, has an identifier or an offset of the hit group of 2^24 or
+    /// more, a transform with a value that is not finite or whose first three
+    /// columns have the determinant 0 in double precision, or flags with a bit
+    /// that [`InstanceFlags`] does not define or with both
+    /// [`InstanceFlags::FORCE_OPAQUE`] and [`InstanceFlags::NO_OPAQUE`], with
+    /// a message that names the instance. Returns the errors of
+    /// [`Blas::new`] for the device and the backend.
+    pub fn new(device: &Device, instances: &[Instance<'_>], options: &TlasOptions) -> Result<Self> {
+        let checked = check_instances(device, instances, BUILD_TLAS)?;
+        let build = BuildOptions::from(options);
+        let inner = backend::Tlas::build_tlas(device.backend(), &checked, build)?;
+        let bottom_levels = instances
+            .iter()
+            .map(|instance| instance.blas.clone())
+            .collect();
+        let updates = ReadUpdates::default();
+        updates.read(updates_of(instances));
+        Ok(Self {
+            device: device.clone(),
+            inner,
+            count: instances.len(),
+            options: build,
+            bottom_levels: Rc::new(RefCell::new(bottom_levels)),
+            updates,
+            thread_bound: PhantomData,
+        })
+    }
+
     /// Refits the structure in place to `instances`, as many as its build
     /// had, such as with moved transforms or other bottom-level structures.
     ///
@@ -785,7 +991,7 @@ impl Tlas {
     /// same [`Blas`], or a clone of it, as the instance at its position in the
     /// last build or update, because OptiX cannot change it in an update. A
     /// copy that [`Blas::compact`] returns is another [`Blas`]. Build the
-    /// structure again with [`Device::build_tlas`] to name another one there.
+    /// structure again with [`Tlas::new`] to name another one there.
     ///
     /// The structure then keeps clones of the [`Blas`] values of
     /// `instances` in place of those of its build. An update runs after
@@ -800,18 +1006,18 @@ impl Tlas {
     ///
     /// ```no_run
     /// use slango::{
-    ///     BlasGeometry, BlasOptions, BuildPreference, Device, DeviceOptions, Instance,
+    ///     Blas, BlasGeometry, BlasOptions, BuildPreference, Device, DeviceOptions, Instance, Tlas,
     ///     TlasOptions,
     /// };
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let triangle = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
-    /// let blas = device.build_blas(&[BlasGeometry::triangles(&triangle)], &BlasOptions::default())?;
+    /// let blas = Blas::new(&device, &[BlasGeometry::triangles(&triangle)], &BlasOptions::default())?;
     /// let options = TlasOptions::default()
     ///     .with_allow_update(true)
     ///     .with_allow_compaction(false)
     ///     .with_preference(BuildPreference::FastBuild);
-    /// let tlas = device.build_tlas(&[Instance::new(&blas)], &options)?;
+    /// let tlas = Tlas::new(&device, &[Instance::new(&blas)], &options)?;
     /// let moved = [[1.0, 0.0, 0.0, 2.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
     /// tlas.update(&[Instance::new(&blas).with_transform(moved)])?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -820,12 +1026,12 @@ impl Tlas {
     /// # Errors
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
-    /// instances break a rule of [`Device::build_tlas`], when the options of
+    /// instances break a rule of [`Tlas::new`], when the options of
     /// the build did not allow an update, or when the number of instances
     /// differs from that of the build. Returns an [`Error`] of kind
     /// [`ErrorKind::Unsupported`] on a device of the type `DeviceType::Cuda`
     /// when an instance names another [`Blas`] than before. Returns the errors
-    /// of [`Device::build_tlas`] for the device and the backend.
+    /// of [`Tlas::new`] for the device and the backend.
     pub fn update(&self, instances: &[Instance<'_>]) -> Result<()> {
         if !self.options.allow_update {
             return Err(invalid(
@@ -879,7 +1085,7 @@ impl Tlas {
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// options of the build did not allow a compaction, and the errors of
-    /// [`Device::build_tlas`] for the device and the backend.
+    /// [`Tlas::new`] for the device and the backend.
     pub fn compact(&self) -> Result<Self> {
         if !self.options.allow_compaction {
             return Err(invalid(
@@ -909,11 +1115,21 @@ impl Tlas {
 
     /// Returns whether the structure was built on `device` or a clone of it.
     pub(crate) fn is_on(&self, device: &Device) -> bool {
-        self.device.is_same(device)
+        self.device == *device
     }
 
     pub(crate) fn backend(&self) -> &backend::Tlas {
         &self.inner
+    }
+
+    /// Returns the device of the structure.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.device
     }
 }
 
@@ -931,163 +1147,10 @@ impl Device {
     ///
     /// # Examples
     ///
-    /// See the example of [`Device::build_tlas`].
+    /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn ray_tracing_support(&self) -> RayTracingSupport {
         self.backend().ray_tracing_support()
-    }
-
-    /// Builds a bottom-level acceleration structure of `geometries` with the
-    /// options `options`.
-    ///
-    /// The build copies the data of the geometries to the device, builds the
-    /// structure, and submits the build, and a later call of the device can
-    /// use the structure at once, because every call of the device runs on
-    /// one queue after it.
-    ///
-    /// # Examples
-    ///
-    /// See the example of [`Device::build_tlas`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], before
-    /// any work reaches the device, when one of these does not hold, with a
-    /// message that names the geometry:
-    ///
-    /// - The list is not empty, and its geometries are all triangles or all
-    ///   boxes.
-    /// - Each geometry of triangles has at least one vertex. With indices, its
-    ///   index count is above 0 and a multiple of 3, and each index is below
-    ///   its vertex count. Without indices, its vertex count is a multiple of
-    ///   3.
-    /// - Each geometry of boxes has at least one box and no indices, and no
-    ///   box has a `min` above its `max` on an axis.
-    /// - Each count fits a `u32`.
-    ///
-    /// Returns an [`Error`] of kind [`ErrorKind::Unsupported`] with the
-    /// feature `wgpu`, which has no ray tracing, and with the feature `rhi`
-    /// when the device offers no acceleration structures, as
-    /// [`RayTracingSupport::acceleration_structures`] reports. Returns an
-    /// [`Error`] of kind [`ErrorKind::Backend`] when the backend reports an
-    /// error while it builds the structure.
-    pub fn build_blas(
-        &self,
-        geometries: &[BlasGeometry<'_>],
-        options: &BlasOptions,
-    ) -> Result<Blas> {
-        let checked = check_geometries(geometries, BUILD_BLAS, None)?;
-        let inner = backend::Blas::build_blas(self.backend(), &checked, options.options)?;
-        Ok(Blas {
-            device: self.clone(),
-            inner,
-            shape: options.options.allow_update.then(|| checked.shape().into()),
-            options: options.options,
-            updates: Updates::default(),
-            thread_bound: PhantomData,
-        })
-    }
-
-    /// Builds a top-level acceleration structure of `instances` with the
-    /// options `options`.
-    ///
-    /// The build writes the record of each instance to the device, builds the
-    /// structure, and submits the build, and a later call of the device can
-    /// use the structure at once. The structure keeps a clone of every
-    /// [`Blas`] that `instances` name.
-    ///
-    /// # Examples
-    ///
-    /// This example builds a bottom-level structure of one triangle, given by
-    /// three indices, a top-level structure of two instances of it, and runs
-    /// a kernel that traces one ray query against the scene and writes the
-    /// distance of the hit. It needs a GPU driver with ray tracing at run
-    /// time, so it is compiled but not run:
-    ///
-    /// ```no_run
-    /// use slango::{
-    ///     BlasGeometry, BlasOptions, Buffer, Device, DeviceOptions, Instance, InstanceFlags,
-    ///     TlasOptions,
-    /// };
-    ///
-    /// let device = Device::new(&DeviceOptions::default())?;
-    /// let support = device.ray_tracing_support();
-    /// assert!(support.acceleration_structures() && support.ray_queries());
-    /// println!("ray tracing pipelines: {}", support.pipelines());
-    ///
-    /// let vertices = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
-    /// let geometry = BlasGeometry::triangles(&vertices)
-    ///     .with_indices(&[0, 1, 2])
-    ///     .with_opaque(true);
-    /// let blas = device.build_blas(&[geometry], &BlasOptions::default())?;
-    /// let far = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 4.0]];
-    /// let tlas = device.build_tlas(
-    ///     &[
-    ///         Instance::new(&blas).with_id(1),
-    ///         Instance::new(&blas)
-    ///             .with_transform(far)
-    ///             .with_id(2)
-    ///             .with_mask(0x01)
-    ///             .with_hit_group_offset(0)
-    ///             .with_flags(InstanceFlags::FORCE_OPAQUE),
-    ///     ],
-    ///     &TlasOptions::default(),
-    /// )?;
-    ///
-    /// let module = device.load_module_from_source(
-    ///     "query",
-    ///     r#"
-    ///         RaytracingAccelerationStructure scene;
-    ///         RWStructuredBuffer<float> hits;
-    ///
-    ///         [shader("compute")]
-    ///         [numthreads(1, 1, 1)]
-    ///         void query()
-    ///         {
-    ///             RayDesc ray = { float3(0.25, 0.25, 0.0), 0.0, float3(0.0, 0.0, 1.0), 100.0 };
-    ///             RayQuery<RAY_FLAG_NONE> q;
-    ///             q.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
-    ///             q.Proceed();
-    ///             hits[0] = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : -1.0;
-    ///         }
-    ///     "#,
-    /// )?;
-    /// let hits = Buffer::<f32>::zeroed(&device, 1)?;
-    /// module.kernel("query")?.call().tlas("scene", &tlas).bind("hits", &hits).dispatch([1, 1, 1])?;
-    /// assert_eq!(hits.read()?, [1.0]);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`], before any
-    /// work reaches the device, when the list is empty or holds more than
-    /// `u32::MAX` instances, or when an instance names a [`Blas`] of another
-    /// device, has an identifier or an offset of the hit group of 2^24 or
-    /// more, a transform with a value that is not finite or whose first three
-    /// columns have the determinant 0 in double precision, or flags with a bit
-    /// that [`InstanceFlags`] does not define or with both
-    /// [`InstanceFlags::FORCE_OPAQUE`] and [`InstanceFlags::NO_OPAQUE`], with
-    /// a message that names the instance. Returns the errors of
-    /// [`Device::build_blas`] for the device and the backend.
-    pub fn build_tlas(&self, instances: &[Instance<'_>], options: &TlasOptions) -> Result<Tlas> {
-        let checked = check_instances(self, instances, BUILD_TLAS)?;
-        let inner = backend::Tlas::build_tlas(self.backend(), &checked, options.options)?;
-        let bottom_levels = instances
-            .iter()
-            .map(|instance| instance.blas.clone())
-            .collect();
-        let updates = ReadUpdates::default();
-        updates.read(updates_of(instances));
-        Ok(Tlas {
-            device: self.clone(),
-            inner,
-            count: instances.len(),
-            options: options.options,
-            bottom_levels: Rc::new(RefCell::new(bottom_levels)),
-            updates,
-            thread_bound: PhantomData,
-        })
     }
 }
 
@@ -1452,7 +1515,7 @@ pub(crate) fn check_instances<'a>(
     }
     let mut checked = Vec::with_capacity(instances.len());
     for (position, instance) in (0_u32..).zip(instances) {
-        if !instance.blas.device.is_same(device) {
+        if instance.blas.device != *device {
             return Err(invalid(
                 operation,
                 format!(

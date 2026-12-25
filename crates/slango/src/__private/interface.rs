@@ -190,8 +190,8 @@ pub enum ParameterKind {
         used: bool,
     },
     /// A `ByteAddressBuffer` or `RWByteAddressBuffer`, which
-    /// [`Call::cooperative_matrix`](crate::Call::cooperative_matrix) binds
-    /// and the compiled code of the kernel does not use, because
+    /// [`Call::cooperative_vector_matrix`](crate::Call::cooperative_vector_matrix)
+    /// binds and the compiled code of the kernel does not use, because
     /// [`precompile_file`](super::precompile_file) refuses a kernel that uses
     /// one.
     UnusedCooperativeMatrix,
@@ -393,9 +393,12 @@ pub enum FieldType {
 /// entry points, such as the type of `uniform Params params;`, whose fields
 /// are the parameters under its path.
 ///
-/// The element of a constant buffer is not such a structure: its fields are
-/// parameters themselves, with the name of the buffer as the first
-/// part of their paths.
+/// The element of a constant buffer or a parameter block, such as `Params` of
+/// `ConstantBuffer<Params> params;`, is such a structure when it has a name in
+/// the source and holds plain values only, also in the structures inside it.
+/// The fields of any other element, such as those of a `cbuffer`, are
+/// parameters of no structure, with the name of the buffer as the first part
+/// of their paths.
 #[expect(
     clippy::exhaustive_structs,
     reason = "the module has no stability promise, and the tests of the generator build it with a literal"
@@ -550,7 +553,9 @@ fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
         Resource::UniformBuffer(block) => values(block),
         Resource::SampledTexture => parameter(ParameterKind::Texture),
         Resource::Sampler => parameter(ParameterKind::Sampler),
-        Resource::CooperativeMatrix { .. } => parameter(ParameterKind::UnusedCooperativeMatrix),
+        Resource::CooperativeVectorMatrix { .. } => {
+            parameter(ParameterKind::UnusedCooperativeMatrix)
+        }
         Resource::AccelerationStructure => parameter(ParameterKind::AccelerationStructure {
             used: match binding.usage {
                 Usage::Used => true,

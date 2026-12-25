@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 use slang_compiler::{
-    CompilerOptions, GlobalSession, LinkedProgram, MatrixLayout, OptionName, Session, Target,
-    TargetFormat, Toggle,
+    CompileTarget, CompilerOptions, GlobalSession, LinkedProgram, MatrixLayoutMode, OptionName,
+    Session, Target, Toggle,
 };
 use slang_compiler_sys::{CompilerOptionName, IGlobalSession, SlangCapabilityID};
 use slang_rhi_sys::{Capability, Feature, IDevice, IRHI};
@@ -18,8 +18,7 @@ use crate::program::ShaderProgram;
 /// A Slang session of `slang-compiler` with the target and the settings of
 /// the session of a device, whose programs the device takes.
 ///
-/// Create one with [`Device::create_slang_session`] or
-/// [`Device::create_slang_session_with`], load and link programs
+/// Create one with [`Device::create_slang_session`], load and link programs
 /// through [`CompileSession::session`], and create their shader programs with
 /// [`CompileSession::create_shader_program`]. A program that loads each
 /// shader in a session of its own, such as to load a changed file again,
@@ -96,13 +95,12 @@ impl CompileSession {
                 "the program belongs to another session than the session of the compile session",
             ));
         }
-        self.device
-            .shader_program(program, &self.session, Some(self.session.clone()))
+        self.device.shader_program(program)
     }
 }
 
 /// The description of a [`CompileSession`], for
-/// [`Device::create_slang_session_with`].
+/// [`Device::create_slang_session`].
 ///
 /// # Examples
 ///
@@ -112,10 +110,9 @@ impl CompileSession {
 /// let desc = CompileSessionDesc::new()
 ///     .with_search_paths(["shaders"])
 ///     .with_experimental_features(true);
-/// # drop(desc);
+/// # let _ = desc;
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-#[must_use]
 pub struct CompileSessionDesc {
     search_paths: Vec<PathBuf>,
     experimental_features: bool,
@@ -128,6 +125,7 @@ impl CompileSessionDesc {
     /// # Examples
     ///
     /// See the example of [`CompileSessionDesc`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -135,12 +133,13 @@ impl CompileSessionDesc {
     /// Returns a copy with the search paths `search_paths` in place of the
     /// earlier ones, for the modules that a program loads by name or imports.
     ///
-    /// `search_paths` is any sequence of paths, as in
-    /// [`Device::create_slang_session`].
+    /// `search_paths` is any sequence of paths, such as an array of `&str` or
+    /// a `Vec<PathBuf>`.
     ///
     /// # Examples
     ///
     /// See the example of [`CompileSessionDesc`].
+    #[must_use]
     pub fn with_search_paths(
         self,
         search_paths: impl IntoIterator<Item = impl AsRef<Path>>,
@@ -165,6 +164,7 @@ impl CompileSessionDesc {
     /// # Examples
     ///
     /// See the example of [`CompileSessionDesc`].
+    #[must_use]
     pub fn with_experimental_features(self, experimental_features: bool) -> Self {
         Self {
             experimental_features,
@@ -178,7 +178,7 @@ impl CompileSessionDesc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SessionTarget {
     /// The format of the code that the device runs.
-    format: TargetFormat,
+    format: CompileTarget,
     /// The name of the profile, or `None` for the profile that Slang chooses.
     profile: Option<&'static str>,
     /// The macro that slang-rhi defines as `1` for the backend.
@@ -218,7 +218,7 @@ fn session_target(
 ) -> Result<SessionTarget> {
     match device_type {
         DeviceType::Vulkan => Ok(SessionTarget {
-            format: TargetFormat::Spirv,
+            format: CompileTarget::Spirv,
             profile: None,
             define: "__VULKAN__",
         }),
@@ -227,7 +227,7 @@ fn session_target(
             .rev()
             .find(|(feature, _)| has_feature(*feature))
             .map(|(_, profile)| SessionTarget {
-                format: TargetFormat::Dxil,
+                format: CompileTarget::Dxil,
                 profile: Some(profile),
                 define: "__D3D12__",
             })
@@ -238,18 +238,18 @@ fn session_target(
                 )
             }),
         DeviceType::Cuda => Ok(SessionTarget {
-            format: TargetFormat::Ptx,
+            format: CompileTarget::Ptx,
             profile: None,
             define: "__CUDA__",
         }),
         DeviceType::Cpu => Ok(SessionTarget {
-            format: TargetFormat::HostCallable,
+            format: CompileTarget::ShaderHostCallable,
             profile: None,
             define: "__CPU__",
         }),
-        DeviceType::Default | DeviceType::D3d11 | DeviceType::Metal | DeviceType::Wgpu => Err(Error::unsupported(
+        DeviceType::Default => Err(Error::unsupported(
             Operation::CreateSlangSession,
-            format!("the crate creates no Slang session for a device of the type {device_type:?}"),
+            "the crate creates no Slang session for a device of the type Default",
         )),
     }
 }
@@ -340,20 +340,15 @@ fn capability_ids(global: &GlobalSession, names: &[CString]) -> Vec<SlangCapabil
 
 impl Device {
     /// Creates a new Slang session with the target and the settings of the
-    /// session of this device, and with the search paths `search_paths`, for
-    /// the modules that a program loads by name or imports.
-    ///
-    /// `search_paths` is any sequence of paths, such as an array of `&str` or
-    /// a `Vec<PathBuf>`. A program without search paths passes an empty
-    /// sequence whose type names a path type, such as
-    /// `std::iter::empty::<&Path>()`.
+    /// session of this device, with the search paths of `desc`, and with the
+    /// experimental features of Slang when `desc` turns them on.
     ///
     /// The session gets the format, the profile, and the capabilities that
     /// the device reports, and the settings with which slang-rhi creates the
     /// session of the device: the row-major matrix layout, the scalar layout
     /// of buffers, the macro `__VULKAN__`, `__D3D12__`, `__CUDA__`, or
     /// `__CPU__` defined as `1`, the directory of the OptiX headers of the
-    /// options of a CUDA device, and the defaults of Slang for everything
+    /// description of a CUDA device, and the defaults of Slang for everything
     /// else. A program of the session therefore gets the same layouts and
     /// code as in
     /// [`Device::slang_session`], apart from the code of a CPU device, which
@@ -371,24 +366,40 @@ impl Device {
     /// adapter on Windows at run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use std::path::Path;
+    /// use slang_rhi::slang_compiler::{Component, GlobalSession};
+    /// use slang_rhi::{CompileSessionDesc, Device, DeviceDesc};
     ///
-    /// use slang_compiler::{Component, GlobalSession};
-    /// use slang_rhi::{Device, DeviceOptions};
-    ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
-    /// let compile = device.create_slang_session([Path::new("shaders")])?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
+    /// let desc = CompileSessionDesc::new().with_search_paths(["shaders"]);
+    /// let compile = device.create_slang_session(&desc)?;
     /// let session = compile.session();
     /// let module = session.load_module("double")?.into_value();
     /// let entry_point = module.entry_point("main")?;
     /// let linked = session
-    ///     .compose(&[Component::Module(&module), Component::EntryPoint(&entry_point)])?
+    ///     .compose(&[
+    ///         Component::Module(&module),
+    ///         Component::EntryPoint(&entry_point),
+    ///     ])?
     ///     .into_value()
     ///     .link()?
     ///     .into_value();
     /// let program = compile.create_shader_program(&linked)?;
     /// let pipeline = device.create_compute_pipeline(&program)?;
     /// # drop(pipeline);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// This example creates a session that can import modules that Slang marks
+    /// as experimental, and it is compiled but not run for the same reason:
+    ///
+    /// ```no_run
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{CompileSessionDesc, Device, DeviceDesc};
+    ///
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
+    /// let desc = CompileSessionDesc::new().with_experimental_features(true);
+    /// let compile = device.create_slang_session(&desc)?;
+    /// # drop(compile);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -408,42 +419,7 @@ impl Device {
     /// Panics when it is called from the debug callback of a device while a
     /// call of this crate into slang-rhi is in progress on the same thread.
     /// The panic aborts the process at the boundary of the callback.
-    pub fn create_slang_session(
-        &self,
-        search_paths: impl IntoIterator<Item = impl AsRef<Path>>,
-    ) -> Result<CompileSession> {
-        self.create_slang_session_with(&CompileSessionDesc::new().with_search_paths(search_paths))
-    }
-
-    /// Creates a new Slang session as [`Device::create_slang_session`] does,
-    /// with the search paths of `desc` and, when `desc` turns them on, the
-    /// experimental features of Slang.
-    ///
-    /// # Examples
-    ///
-    /// This example creates a session that can import modules that Slang marks
-    /// as experimental. It needs a GPU driver at run time, so it is compiled
-    /// but not run:
-    ///
-    /// ```no_run
-    /// use slang_compiler::GlobalSession;
-    /// use slang_rhi::{CompileSessionDesc, Device, DeviceOptions};
-    ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
-    /// let desc = CompileSessionDesc::new().with_experimental_features(true);
-    /// let compile = device.create_slang_session_with(&desc)?;
-    /// # drop(compile);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Device::create_slang_session`].
-    ///
-    /// # Panics
-    ///
-    /// Panics as [`Device::create_slang_session`] does.
-    pub fn create_slang_session_with(&self, desc: &CompileSessionDesc) -> Result<CompileSession> {
+    pub fn create_slang_session(&self, desc: &CompileSessionDesc) -> Result<CompileSession> {
         let slang = |error| Error::slang(Operation::CreateSlangSession, error);
         let device = self.as_non_null();
         let target = session_target(self.info().device_type(), |feature| {
@@ -451,27 +427,26 @@ impl Device {
         })?;
         let names = capability_names(&capabilities(device)?)?;
         let ids = capability_ids(self.global_session(), &names);
-        let capability = OptionName::new(CompilerOptionName::Capability.0).map_err(slang)?;
-        let mut options = CompilerOptions::default();
+        let capability = OptionName::new(CompilerOptionName::Capability).map_err(slang)?;
+        let mut options = CompilerOptions::new();
         #[cfg(feature = "optix")]
         if let Some(optix) = self.optix_argument() {
-            optix.add_to(&mut options);
+            options = optix.add_to(options);
         }
         for id in ids {
             // SAFETY: Slang reads the option `Capability` as an integer, the
             // identifier of a capability, and `id` is one that Slang returned
             // for a name that it knows.
-            unsafe { options.set_int(capability, id.0, 0) };
+            options = unsafe { options.set_int(capability, id.0, 0) };
         }
         if desc.experimental_features {
             let experimental =
-                OptionName::new(CompilerOptionName::ExperimentalFeature.0).map_err(slang)?;
+                OptionName::new(CompilerOptionName::ExperimentalFeature).map_err(slang)?;
             // SAFETY: Slang reads the option `ExperimentalFeature` as an
             // integer, where 1 turns it on.
-            unsafe { options.set_int(experimental, 1, 0) };
+            options = unsafe { options.set_int(experimental, 1, 0) };
         }
-        let mut target_options = CompilerOptions::default();
-        target_options.glsl_force_scalar_layout(Toggle::On);
+        let target_options = CompilerOptions::new().glsl_force_scalar_layout(Toggle::On);
         let mut slang_target = Target::new(target.format).options(target_options);
         if let Some(profile) = target.profile {
             slang_target = slang_target.profile(profile);
@@ -479,7 +454,7 @@ impl Device {
         let mut builder = Session::builder(self.global_session())
             .target(slang_target)
             .define(target.define, "1")
-            .matrix_layout(MatrixLayout::RowMajor)
+            .matrix_layout_mode(MatrixLayoutMode::RowMajor)
             .options(options);
         for path in &desc.search_paths {
             builder = builder.search_path(path);
@@ -494,7 +469,7 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use slang_compiler::TargetFormat;
+    use slang_compiler::CompileTarget;
     use slang_rhi_sys::Feature;
 
     use super::{SHADER_MODELS, SessionTarget, session_target};
@@ -508,7 +483,7 @@ mod tests {
         assert_eq!(
             target,
             SessionTarget {
-                format: TargetFormat::Spirv,
+                format: CompileTarget::Spirv,
                 profile: None,
                 define: "__VULKAN__",
             }
@@ -528,7 +503,7 @@ mod tests {
             assert_eq!(
                 target,
                 SessionTarget {
-                    format: TargetFormat::Dxil,
+                    format: CompileTarget::Dxil,
                     profile: Some(profile),
                     define: "__D3D12__",
                 }
@@ -541,7 +516,7 @@ mod tests {
         assert_eq!(
             session_target(DeviceType::Cuda, |_| true).expect("CUDA"),
             SessionTarget {
-                format: TargetFormat::Ptx,
+                format: CompileTarget::Ptx,
                 profile: None,
                 define: "__CUDA__",
             }
@@ -549,7 +524,7 @@ mod tests {
         assert_eq!(
             session_target(DeviceType::Cpu, |_| true).expect("CPU"),
             SessionTarget {
-                format: TargetFormat::HostCallable,
+                format: CompileTarget::ShaderHostCallable,
                 profile: None,
                 define: "__CPU__",
             }
@@ -557,19 +532,12 @@ mod tests {
     }
 
     #[test]
-    fn a_direct3d_12_device_below_shader_model_6_and_other_types_are_unsupported() {
+    fn a_direct3d_12_device_below_shader_model_6_and_the_default_type_are_unsupported() {
         let dxbc = session_target(DeviceType::D3d12, |feature| feature == Feature::SM_5_1)
             .expect_err("DXBC");
         assert_eq!(dxbc.kind(), ErrorKind::Unsupported);
         assert_eq!(dxbc.operation(), Operation::CreateSlangSession);
-        for device_type in [
-            DeviceType::Default,
-            DeviceType::D3d11,
-            DeviceType::Metal,
-            DeviceType::Wgpu,
-        ] {
-            let error = session_target(device_type, |_| true).expect_err("unsupported");
-            assert_eq!(error.kind(), ErrorKind::Unsupported, "{device_type:?}");
-        }
+        let default = session_target(DeviceType::Default, |_| true).expect_err("unsupported");
+        assert_eq!(default.kind(), ErrorKind::Unsupported);
     }
 }

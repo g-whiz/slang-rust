@@ -2,17 +2,17 @@
 
 slang-slint shows what a [Slang](https://shader-slang.org) render pipeline of [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md) draws inside a [Slint](https://slint.dev) user interface, by sharing one wgpu device between Slint and slango. A program without a Slint user interface uses slango alone. The crate uses the default backend of slango, wgpu, so a program that uses the feature `rhi` of slango cannot use this crate.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> This crate follows Semantic Versioning for its documented public API. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise leaves out.
 
 ## Installation
 
 ```toml
 [dependencies]
-slang-slint = "0.3.0-alpha.1"
+slang-slint = "1.0"
 ```
 
-The program depends on slint with a requirement that selects a 1.18 release, such as `slint = "~1.18"`, because the API of this crate names Slint's types, and a later minor version of Slint gives type errors that do not name the version.
+The API of this crate names Slint's types, so the program and this crate share one version of slint, 1.18 or 1.19. A requirement such as `slint = "1"` works. With a requirement that excludes these versions, such as `slint = "~1.17"`, Cargo fails with ``failed to select a version for `slint` ``.
 
 ## Example
 

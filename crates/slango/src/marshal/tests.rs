@@ -1,6 +1,6 @@
-use super::sealed::{SealedValue, SealedVertexElement};
+use super::sealed::{SealedBufferElement, SealedValue};
 use super::{
-    Element, Marshalled, Value, ValueType, VertexElement, check, element_mismatch, marshal, write,
+    BufferElement, Element, Marshalled, PlainType, Value, check, element_mismatch, marshal, write,
 };
 use crate::error::ErrorKind;
 use crate::layout::{ElementType, PlainValue, Scalar, Shape};
@@ -38,8 +38,8 @@ fn plain(path: &str, offset: u64, size: u64, scalar: Scalar, shape: Shape) -> Pl
     }
 }
 
-fn value_type(scalar: Scalar, dims: &[usize]) -> ValueType {
-    ValueType::Plain {
+fn value_type(scalar: Scalar, dims: &[usize]) -> PlainType {
+    PlainType {
         scalar,
         dims: dims.to_vec(),
     }
@@ -110,7 +110,7 @@ fn scalars_are_little_endian() {
     assert_eq!(marshal(&0x0102_0304_u32).scalars, [[4, 3, 2, 1]]);
 }
 
-fn round_trip<T: VertexElement + PartialEq + std::fmt::Debug>(element: T, stride: usize) {
+fn round_trip<T: BufferElement + PartialEq + std::fmt::Debug>(element: T, stride: usize) {
     assert_eq!(T::STRIDE, stride);
     let mut bytes = Vec::new();
     element.write_bytes(&mut bytes);
@@ -173,7 +173,7 @@ fn check_accepts_each_structure_that_an_array_stands_for() {
     }
 }
 
-fn mismatch(ty: &ValueType, scalar: Scalar, shape: Shape) -> String {
+fn mismatch(ty: &PlainType, scalar: Scalar, shape: Shape) -> String {
     let plain = plain("params.v", 0, 256, scalar, shape);
     let error = check("params.v", ty, &plain).expect_err("the value does not match");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
@@ -638,7 +638,7 @@ fn element(scalar: Scalar, components: u32) -> ElementType {
 }
 
 fn bound_to<T: Element>(element: &ElementType) -> Option<String> {
-    element_mismatch(&T::value_type(), element)
+    element_mismatch(&T::element_type(), element)
 }
 
 #[test]

@@ -5,7 +5,7 @@ use super::{LIBCLANG, PRELUDE, TARGET, assert_contains, compact};
 use crate::error::{Error, ErrorKind};
 use crate::model::Prim;
 use crate::rules::{Action, DeclRule, MacroAction, MacroRule, NameRule, OverloadRule, RuleSet};
-use crate::{Generated, generate_with_external};
+use crate::{GeneratedSlangRhi, SlangRhiHeaders, generate_with_external};
 
 const SLANG_EXTRA: &str = r"
 struct Hidden
@@ -118,7 +118,6 @@ const fn rhi_rules(extra: Extra) -> RuleSet {
         called_callbacks: extra.called_callbacks,
         wrapped: extra.wrapped,
         without_default: extra.without_default,
-        abi_probe: true,
         initializers_in_place: true,
     }
 }
@@ -172,22 +171,27 @@ impl Drop for Dirs {
     }
 }
 
-fn run(test: &str, header: &str, rules: &RuleSet, target: &str) -> crate::Result<Generated> {
+fn run(
+    test: &str,
+    header: &str,
+    rules: &RuleSet,
+    target: &str,
+) -> crate::Result<GeneratedSlangRhi> {
     let _guard = LIBCLANG.lock().unwrap_or_else(PoisonError::into_inner);
     let dirs = Dirs::new(test, header);
     generate_with_external(
         &TEST_SLANG,
         rules,
-        [
-            &dirs.root.join("rhi"),
-            &dirs.root.join("config"),
-            &dirs.root.join("slang"),
-        ],
+        &SlangRhiHeaders {
+            rhi: &dirs.root.join("rhi"),
+            config: &dirs.root.join("config"),
+            slang: &dirs.root.join("slang"),
+        },
         target,
     )
 }
 
-fn generate(test: &str, header: &str, rules: &RuleSet) -> Generated {
+fn generate(test: &str, header: &str, rules: &RuleSet) -> GeneratedSlangRhi {
     run(test, header, rules, TARGET).unwrap_or_else(|error| panic!("generation failed: {error}"))
 }
 
@@ -345,7 +349,7 @@ fn generate_slang_rhi_emits_a_class_without_uuid_that_a_rule_names_as_an_interfa
 }",
     );
     assert!(!generated.bindings.contains("Interface for ICallback"));
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert_contains(
         &probe,
         "slang_rhi_sys_slot(static_cast<int (rhi::ICallback::*)() const>(&rhi::ICallback::count)),",
@@ -452,7 +456,7 @@ fn generate_slang_rhi_names_overloads_by_rule_in_declaration_order() {
         unsafe { ((*(*this).vtable).read_root)(this, index, out) }
     }",
     );
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert_contains(
         &probe,
         "slang_rhi_sys_slot(static_cast<int (rhi::IReader::*)(int, void *)>(&rhi::IReader::read)),
@@ -513,7 +517,7 @@ fn generate_slang_rhi_reverses_a_run_of_overloads_for_a_target_of_the_microsoft_
     pub read: unsafe extern \"system-unwind\" fn(this: *mut IReader, index: i32, out: *mut ::core::ffi::c_void) -> ::slang_compiler_sys::SlangResult,
 }",
     );
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert_contains(
         &probe,
         "slang_rhi_sys_slot(static_cast<void (rhi::IReader::*)()>(&rhi::IReader::other)),
@@ -685,7 +689,7 @@ fn generate_slang_rhi_writes_the_slot_function_for_a_target_of_the_microsoft_abi
         "x86_64-pc-windows-msvc",
     )
     .unwrap_or_else(|error| panic!("generation failed: {error}"));
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert_contains(
         &probe,
         "static_assert(sizeof(rhi::Holder) == 24, \"the size of rhi::Holder\");",
@@ -751,7 +755,7 @@ fn generate_slang_rhi_keeps_the_itanium_abi_for_a_windows_target_of_the_gnu_envi
     )
     .unwrap_or_else(|error| panic!("generation failed: {error}"));
     assert_contains(&generated.bindings, "pub read_root: unsafe extern");
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert_contains(&probe, "slang_rhi_sys_abi_probe_slots");
     assert_contains(&generated.symbols, "VTABLE_SLOTS");
 }
@@ -786,7 +790,7 @@ fn generate_slang_rhi_declares_a_callback_parameter_that_rust_calls_with_the_unw
         &generated.bindings,
         "pub run: Option<unsafe extern \"C\" fn(*mut ::core::ffi::c_void)>,",
     );
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert_contains(
         &probe,
         "slang_rhi_sys_slot(static_cast<void *(rhi::ITasks::*)(void (*)(void *), void *, void (*)(void *), int)>(&rhi::ITasks::submit)),",
@@ -871,7 +875,7 @@ fn generate_slang_rhi_ignores_named_members_and_maps_a_named_template_to_a_point
     }
 }",
     );
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     for line in [
         "static_assert(sizeof(rhi::Binding) == 24, \"the size of rhi::Binding\");",
         "static_assert(offsetof(rhi::Binding, resource) == 8, \"the offset of rhi::Binding::resource\");",
@@ -944,7 +948,7 @@ fn generate_slang_rhi_keeps_a_named_method_with_an_aggregate_by_value_as_a_place
     assert!(!generated.bindings.contains("fn clear("));
     assert!(!generated.bindings.contains("fn current("));
     assert_contains(
-        &generated.abi_probe.unwrap_or_default(),
+        &generated.abi_probe,
         "slang_rhi_sys_slot(static_cast<void (rhi::IEncoder::*)(rhi::Range, float[4])>(&rhi::IEncoder::clear)),",
     );
 }
@@ -1058,8 +1062,7 @@ fn generate_slang_rhi_writes_a_wrapper_function_with_a_thunk_for_each_wrapped_pl
     (\"slang_rhi_sys_IEncoder_handle\", slang_rhi_sys::slang_rhi_sys_IEncoder_handle as *const ()),",
     );
     assert_eq!(
-        generated.wrappers.as_deref(),
-        Some(
+        generated.wrappers,
             "#include \"rhi.h\"
 
 extern \"C\" void slang_rhi_sys_IEncoder_build(rhi::IEncoder* self, const rhi::Range & desc, const rhi::Range* scratch, unsigned int count) noexcept
@@ -1073,14 +1076,10 @@ extern \"C\" void slang_rhi_sys_IEncoder_handle(const rhi::IEncoder* self, rhi::
 }
 
 "
-        )
     );
     let unwrapped = generate("unwrapped", WRAPPED_HEADER, &UNWRAPPED);
     assert_eq!(generated.abi_probe, unwrapped.abi_probe);
-    assert_eq!(
-        unwrapped.wrappers.as_deref(),
-        Some("#include \"rhi.h\"\n\n")
-    );
+    assert_eq!(unwrapped.wrappers, "#include \"rhi.h\"\n\n");
 }
 
 #[test]
@@ -1156,7 +1155,7 @@ struct Desc
     }
 }",
     );
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert_contains(
         &probe,
         "static_assert(sizeof(rhi::Kind) == 4, \"the size of the enumeration rhi::Kind\");",
@@ -1269,7 +1268,7 @@ pub struct Clear {
         text,
         "impl Default for Unrelated { fn default() -> Self { Self { value: 5, } } }",
     );
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert_contains(
         &probe,
         "static_assert(offsetof(rhi::Clear, stream) == 8, \"the offset of rhi::Clear::stream\");",
@@ -1514,7 +1513,7 @@ pub(super) const VTABLE_SLOTS: &[(&str, usize)] = &[
 ];"
         )
     );
-    let probe = generated.abi_probe.unwrap_or_default();
+    let probe = generated.abi_probe;
     assert!(probe.starts_with("#include \"rhi.h\"\n"), "{probe}");
     assert_contains(
         &probe,
@@ -1569,23 +1568,34 @@ fn generate_slang_rhi_fails_without_the_config_or_the_slang_headers() {
     let _guard = LIBCLANG.lock().unwrap_or_else(PoisonError::into_inner);
     let dirs = Dirs::new("missing_dirs", "");
     let missing = dirs.root.join("missing");
-    for (index, what) in [
-        (1, "the directory of the configured header"),
-        (2, "the header directory"),
+    let (rhi, config, slang) = (
+        dirs.root.join("rhi"),
+        dirs.root.join("config"),
+        dirs.root.join("slang"),
+    );
+    let headers = SlangRhiHeaders {
+        rhi: &rhi,
+        config: &config,
+        slang: &slang,
+    };
+    for (headers, what) in [
+        (
+            SlangRhiHeaders {
+                config: &missing,
+                ..headers
+            },
+            "the directory of the configured header",
+        ),
+        (
+            SlangRhiHeaders {
+                slang: &missing,
+                ..headers
+            },
+            "the header directory",
+        ),
     ] {
-        let mut paths = [
-            dirs.root.join("rhi"),
-            dirs.root.join("config"),
-            dirs.root.join("slang"),
-        ];
-        paths[index] = missing.clone();
-        let error = generate_with_external(
-            &TEST_SLANG,
-            &rhi_rules(NO_EXTRA),
-            [&paths[0], &paths[1], &paths[2]],
-            TARGET,
-        )
-        .expect_err("generation fails");
+        let error = generate_with_external(&TEST_SLANG, &rhi_rules(NO_EXTRA), &headers, TARGET)
+            .expect_err("generation fails");
         assert_eq!(error.kind(), ErrorKind::Io, "{error}");
         assert!(error.message().contains(what), "{error}");
     }

@@ -5,12 +5,11 @@ use std::ptr::{self, NonNull};
 use std::rc::{Rc, Weak};
 
 use slang_rhi_sys::{
-    AccelerationStructureBuildDesc, AccelerationStructureBuildInput,
-    AccelerationStructureBuildInput_anon0, AccelerationStructureBuildInputInstances,
-    AccelerationStructureBuildInputProceduralPrimitives, AccelerationStructureBuildInputTriangles,
-    AccelerationStructureBuildInputType, AccelerationStructureHandle,
-    AccelerationStructureInstanceDescOptix, AccelerationStructureQueryDesc, BufferOffsetPair,
-    IAccelerationStructure, IBuffer, ICommandEncoder, IDevice, IQueryPool, QueryResultState,
+    AccelerationStructureBuildInput, AccelerationStructureBuildInput_anon0,
+    AccelerationStructureBuildInputInstances, AccelerationStructureBuildInputType,
+    AccelerationStructureHandle, AccelerationStructureInstanceDescOptix,
+    AccelerationStructureQueryDesc, BufferOffsetPair, IAccelerationStructure, IBuffer,
+    ICommandEncoder, IDevice, IQueryPool, QueryResultState,
 };
 
 use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region, check_region};
@@ -68,21 +67,24 @@ bitflags::bitflags! {
     /// combines with `|`.
     ///
     /// A structure that a later build updates needs
-    /// [`BuildFlags::ALLOW_UPDATE`] in its build, and one that a copy
-    /// compacts needs [`BuildFlags::ALLOW_COMPACTION`].
-    /// [`BuildFlags::PREFER_FAST_TRACE`] and [`BuildFlags::PREFER_FAST_BUILD`]
-    /// exclude each other, because Vulkan forbids the pair.
+    /// [`AccelerationStructureBuildFlags::ALLOW_UPDATE`] in its build, and one
+    /// that a copy compacts needs
+    /// [`AccelerationStructureBuildFlags::ALLOW_COMPACTION`].
+    /// [`AccelerationStructureBuildFlags::PREFER_FAST_TRACE`] and
+    /// [`AccelerationStructureBuildFlags::PREFER_FAST_BUILD`] exclude each
+    /// other, because Vulkan forbids the pair.
     ///
     /// # Examples
     ///
     /// ```
-    /// use slang_rhi::BuildFlags;
+    /// use slang_rhi::AccelerationStructureBuildFlags;
     ///
-    /// let flags = BuildFlags::ALLOW_UPDATE | BuildFlags::PREFER_FAST_TRACE;
-    /// assert!(flags.contains(BuildFlags::ALLOW_UPDATE));
+    /// let flags = AccelerationStructureBuildFlags::ALLOW_UPDATE
+    ///     | AccelerationStructureBuildFlags::PREFER_FAST_TRACE;
+    /// assert!(flags.contains(AccelerationStructureBuildFlags::ALLOW_UPDATE));
     /// ```
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub struct BuildFlags: u32 {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct AccelerationStructureBuildFlags: u32 {
         /// A later build may update the structure.
         const ALLOW_UPDATE = 1;
         /// A later copy may compact the structure.
@@ -97,7 +99,7 @@ bitflags::bitflags! {
     }
 }
 
-impl BuildFlags {
+impl AccelerationStructureBuildFlags {
     fn to_raw(self) -> slang_rhi_sys::AccelerationStructureBuildFlags {
         slang_rhi_sys::AccelerationStructureBuildFlags(self.bits().cast_signed())
     }
@@ -111,8 +113,8 @@ bitflags::bitflags! {
     ///
     /// See the example of
     /// [`CommandEncoder::build_acceleration_structure`].
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub struct GeometryFlags: u32 {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct AccelerationStructureGeometryFlags: u32 {
         /// The geometry is opaque, so no any-hit shader runs for it.
         const OPAQUE = 1;
         /// An any-hit shader runs at most once for each primitive of the
@@ -121,7 +123,7 @@ bitflags::bitflags! {
     }
 }
 
-impl GeometryFlags {
+impl AccelerationStructureGeometryFlags {
     fn to_raw(self) -> slang_rhi_sys::AccelerationStructureGeometryFlags {
         slang_rhi_sys::AccelerationStructureGeometryFlags(self.bits().cast_signed())
     }
@@ -133,15 +135,15 @@ bitflags::bitflags! {
     ///
     /// # Examples
     ///
-    /// See the example of [`Instance`].
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub struct InstanceFlags: u32 {
+    /// See the example of [`AccelerationStructureInstanceDesc`].
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct AccelerationStructureInstanceFlags: u32 {
         /// The triangles of the instance are not culled by their facing.
         const TRIANGLE_FACING_CULL_DISABLE = 1;
         /// Counter-clockwise triangles of the instance face the front.
         const TRIANGLE_FRONT_COUNTER_CLOCKWISE = 1 << 1;
         /// Every geometry of the instance counts as opaque. It does not go
-        /// together with [`InstanceFlags::NO_OPAQUE`].
+        /// together with [`AccelerationStructureInstanceFlags::NO_OPAQUE`].
         const FORCE_OPAQUE = 1 << 2;
         /// No geometry of the instance counts as opaque.
         const NO_OPAQUE = 1 << 3;
@@ -158,21 +160,21 @@ bitflags::bitflags! {
 /// See the example of [`CompactedSizeQuery`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum CopyMode {
+pub enum AccelerationStructureCopyMode {
     /// The copy holds the same contents in a structure at least as large as
     /// the source.
     ///
     /// On CUDA, slang-rhi makes this copy with the call of OptiX that
-    /// compacts, so build the source with [`BuildFlags::ALLOW_COMPACTION`]
-    /// there. Without the flag, every ray misses the copy, and the crate does
-    /// not refuse it.
+    /// compacts, so build the source with
+    /// [`AccelerationStructureBuildFlags::ALLOW_COMPACTION`] there. Without
+    /// the flag, every ray misses the copy, and the crate does not refuse it.
     Clone,
     /// The copy holds the contents of the source in the compacted size that a
     /// [`CompactedSizeQuery`] reported for it.
     Compact,
 }
 
-impl CopyMode {
+impl AccelerationStructureCopyMode {
     fn to_raw(self) -> slang_rhi_sys::AccelerationStructureCopyMode {
         match self {
             Self::Clone => slang_rhi_sys::AccelerationStructureCopyMode::Clone,
@@ -204,7 +206,7 @@ impl AccelerationStructureSizes {
     /// See the example of
     /// [`CommandEncoder::build_acceleration_structure`].
     #[must_use]
-    pub fn structure_size(&self) -> u64 {
+    pub fn acceleration_structure_size(&self) -> u64 {
         self.structure
     }
 
@@ -215,7 +217,7 @@ impl AccelerationStructureSizes {
     /// See the example of
     /// [`CommandEncoder::build_acceleration_structure`].
     #[must_use]
-    pub fn build_scratch_size(&self) -> u64 {
+    pub fn scratch_size(&self) -> u64 {
         self.build_scratch
     }
 
@@ -236,14 +238,14 @@ impl AccelerationStructureSizes {
 struct TriangleShape {
     vertex_count: u32,
     index_count: Option<u32>,
-    flags: GeometryFlags,
+    flags: AccelerationStructureGeometryFlags,
 }
 
 /// The shape of one geometry of boxes, which an update must keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AabbShape {
     count: u32,
-    flags: GeometryFlags,
+    flags: AccelerationStructureGeometryFlags,
 }
 
 /// The shape of the inputs of a build, which an update must keep.
@@ -268,7 +270,7 @@ impl Shape {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Built {
     shape: Shape,
-    flags: BuildFlags,
+    flags: AccelerationStructureBuildFlags,
     handles: InstanceHandles,
 }
 
@@ -485,7 +487,7 @@ impl StateProbe {
                 state: Rc::clone(&self.0),
                 built: Built {
                     shape: Shape::Instances(1),
-                    flags: BuildFlags::empty(),
+                    flags: AccelerationStructureBuildFlags::empty(),
                     handles: None,
                 },
                 bottom_levels: BottomLevels::Read(Vec::new()),
@@ -726,15 +728,15 @@ struct StructureFacts {
 ///
 /// A top-level structure also holds the bounds that these bottom-level
 /// structures had when its last build or update ran. It is stale once one of
-/// them is built, updated, or copied into after that, and so is a copy of
-/// it. [`Queue::submit`](crate::Queue::submit) refuses a command buffer that
-/// traces a stale structure, so update or build the top-level structure after
-/// each change of a structure that it names.
+/// them is built, updated, or copied into after that, and so is a copy of it.
+/// [`CommandQueue::submit`](crate::CommandQueue::submit) refuses a command
+/// buffer that traces a stale structure, so update or build the top-level
+/// structure after each change of a structure that it names.
 ///
 /// An update and a copy are recorded for the contents that their source has
-/// then, so [`Queue::submit`](crate::Queue::submit) refuses a command buffer
-/// with an update or a copy whose source was built, updated, or copied into
-/// since the recording. Record the commands again in that case.
+/// then, so [`CommandQueue::submit`](crate::CommandQueue::submit) refuses a
+/// command buffer with an update or a copy whose source was built, updated, or
+/// copied into since the recording. Record the commands again in that case.
 ///
 /// [`Clone`] returns another handle to the same structure, which adds a
 /// reference to it in slang-rhi and shares its state.
@@ -768,7 +770,7 @@ pub struct AccelerationStructure {
     device: Device,
     kind: AccelerationStructureKind,
     size: u64,
-    flags: BuildFlags,
+    flags: AccelerationStructureBuildFlags,
     state: SharedState,
 }
 
@@ -797,16 +799,17 @@ impl AccelerationStructure {
 
     /// Returns the build flags that the structure was created with.
     ///
-    /// A build can have other flags, which [`Build::with_flags`] sets. The
-    /// flags of the last build, and not these, decide whether the structure
-    /// can be updated or compacted.
+    /// A build can have other flags, which
+    /// [`AccelerationStructureBuildDesc::with_flags`] sets. The flags of the
+    /// last build, and not these, decide whether the structure can be updated
+    /// or compacted.
     ///
     /// # Examples
     ///
     /// See the example of
     /// [`CommandEncoder::build_acceleration_structure`].
     #[must_use]
-    pub fn flags(&self) -> BuildFlags {
+    pub fn flags(&self) -> AccelerationStructureBuildFlags {
         self.flags
     }
 
@@ -878,16 +881,16 @@ impl AccelerationStructure {
 /// See the example of
 /// [`CommandEncoder::build_acceleration_structure`].
 #[derive(Clone, Copy, Debug)]
-pub struct TriangleGeometry<'a> {
+pub struct AccelerationStructureBuildInputTriangles<'a> {
     vertices: &'a Buffer,
     vertex_count: u32,
     stride: u32,
     offset: u64,
     indices: Option<(&'a Buffer, u32)>,
-    flags: GeometryFlags,
+    flags: AccelerationStructureGeometryFlags,
 }
 
-impl<'a> TriangleGeometry<'a> {
+impl<'a> AccelerationStructureBuildInputTriangles<'a> {
     /// Creates a geometry of `vertex_count` vertices at the start of
     /// `vertices`, 12 bytes apart, without indices and without flags.
     ///
@@ -905,7 +908,7 @@ impl<'a> TriangleGeometry<'a> {
             stride: VERTEX_SIZE,
             offset: 0,
             indices: None,
-            flags: GeometryFlags::empty(),
+            flags: AccelerationStructureGeometryFlags::empty(),
         }
     }
 
@@ -955,7 +958,7 @@ impl<'a> TriangleGeometry<'a> {
     /// See the example of
     /// [`CommandEncoder::build_acceleration_structure`].
     #[must_use]
-    pub fn with_flags(self, flags: GeometryFlags) -> Self {
+    pub fn with_flags(self, flags: AccelerationStructureGeometryFlags) -> Self {
         Self { flags, ..self }
     }
 }
@@ -975,15 +978,15 @@ impl<'a> TriangleGeometry<'a> {
 /// See the example of
 /// [`CommandEncoder::build_acceleration_structure`].
 #[derive(Clone, Copy, Debug)]
-pub struct AabbGeometry<'a> {
+pub struct AccelerationStructureBuildInputProceduralPrimitives<'a> {
     boxes: &'a Buffer,
     count: u32,
     stride: u32,
     offset: u64,
-    flags: GeometryFlags,
+    flags: AccelerationStructureGeometryFlags,
 }
 
-impl<'a> AabbGeometry<'a> {
+impl<'a> AccelerationStructureBuildInputProceduralPrimitives<'a> {
     /// Creates a geometry of `count` boxes at the start of `aabbs`, 24 bytes
     /// apart, without flags.
     ///
@@ -998,7 +1001,7 @@ impl<'a> AabbGeometry<'a> {
             count,
             stride: AABB_SIZE,
             offset: 0,
-            flags: GeometryFlags::empty(),
+            flags: AccelerationStructureGeometryFlags::empty(),
         }
     }
 
@@ -1033,7 +1036,7 @@ impl<'a> AabbGeometry<'a> {
     /// See the example of
     /// [`CommandEncoder::build_acceleration_structure`].
     #[must_use]
-    pub fn with_flags(self, flags: GeometryFlags) -> Self {
+    pub fn with_flags(self, flags: AccelerationStructureGeometryFlags) -> Self {
         Self { flags, ..self }
     }
 }
@@ -1050,11 +1053,11 @@ impl<'a> AabbGeometry<'a> {
 /// [`CommandEncoder::build_acceleration_structure`].
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
-pub enum BuildInputs<'a> {
+pub enum AccelerationStructureBuildInputs<'a> {
     /// Geometries of triangles, for a bottom-level structure.
-    Triangles(&'a [TriangleGeometry<'a>]),
+    Triangles(&'a [AccelerationStructureBuildInputTriangles<'a>]),
     /// Geometries of axis-aligned boxes, for a bottom-level structure.
-    Aabbs(&'a [AabbGeometry<'a>]),
+    ProceduralPrimitives(&'a [AccelerationStructureBuildInputProceduralPrimitives<'a>]),
     /// The first `count` instances of an instance buffer, for a top-level
     /// structure.
     Instances {
@@ -1072,16 +1075,16 @@ pub enum BuildInputs<'a> {
 ///
 /// # Examples
 ///
-/// See the example of [`Build::with_mode`].
+/// See the example of [`AccelerationStructureBuildDesc::with_mode`].
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
-pub enum BuildMode<'a> {
+pub enum AccelerationStructureBuildMode<'a> {
     /// The build creates the contents from its inputs.
     Build,
     /// The build updates the contents of `source`, a built structure whose
-    /// build had [`BuildFlags::ALLOW_UPDATE`], with inputs of the same shape
-    /// and the same flags, into the destination, which is `source` or a
-    /// structure of the same kind.
+    /// build had [`AccelerationStructureBuildFlags::ALLOW_UPDATE`], with
+    /// inputs of the same shape and the same flags, into the destination,
+    /// which is `source` or a structure of the same kind.
     ///
     /// On Vulkan and Direct3D 12, an update may change every field of an
     /// instance, the bottom-level structure that it names included. On CUDA,
@@ -1089,8 +1092,8 @@ pub enum BuildMode<'a> {
     /// in `source`, and that structure was not built or copied into since the
     /// build of `source`, because OptiX lets an update change no handle. An
     /// update in place of that structure keeps its handle. Build the top-level
-    /// structure again with [`BuildMode::Build`] when an instance gets another
-    /// bottom-level structure there.
+    /// structure again with [`AccelerationStructureBuildMode::Build`] when an
+    /// instance gets another bottom-level structure there.
     ///
     /// The destination has at least the size of `source`, or the size that
     /// [`Device::acceleration_structure_sizes`] reports for the inputs when
@@ -1101,11 +1104,12 @@ pub enum BuildMode<'a> {
     /// updates what the destination holds, so update in place there.
     ///
     /// On WARP, the software adapter of Windows, rays can miss geometry after
-    /// an update of a compacted or cloned copy, or after an update into another
-    /// structure, without an error. There, update in place a structure that is
-    /// no copy, or build again with [`BuildMode::Build`] in a structure of the
-    /// full build size. Hardware adapters are not known to be affected, but
-    /// none was tested on Direct3D 12.
+    /// an update of a compacted or cloned copy, or after an update into
+    /// another structure, without an error. There, update in place a structure
+    /// that is no copy, or build again with
+    /// [`AccelerationStructureBuildMode::Build`] in a structure of the full
+    /// build size. Hardware adapters are not known to be affected, but none
+    /// was tested on Direct3D 12.
     Update {
         /// The structure whose contents the build updates.
         source: &'a AccelerationStructure,
@@ -1120,18 +1124,19 @@ pub enum BuildMode<'a> {
 /// See the example of
 /// [`CommandEncoder::build_acceleration_structure`].
 #[derive(Clone, Copy, Debug)]
-pub struct Build<'a> {
+pub struct AccelerationStructureBuildDesc<'a> {
     destination: &'a AccelerationStructure,
-    inputs: BuildInputs<'a>,
+    inputs: AccelerationStructureBuildInputs<'a>,
     scratch: &'a Buffer,
-    flags: BuildFlags,
-    mode: BuildMode<'a>,
+    flags: AccelerationStructureBuildFlags,
+    mode: AccelerationStructureBuildMode<'a>,
     query: Option<&'a CompactedSizeQuery>,
 }
 
-impl<'a> Build<'a> {
+impl<'a> AccelerationStructureBuildDesc<'a> {
     /// Creates a build of `inputs` into `destination`, with `scratch` as its
-    /// scratch buffer, no flags, the mode [`BuildMode::Build`], and no query.
+    /// scratch buffer, no flags, the mode
+    /// [`AccelerationStructureBuildMode::Build`], and no query.
     ///
     /// The scratch buffer is in [`MemoryType::DeviceLocal`] memory, has the
     /// use [`BufferUsage::UNORDERED_ACCESS`], is at least as large as the
@@ -1148,15 +1153,15 @@ impl<'a> Build<'a> {
     #[must_use]
     pub fn new(
         destination: &'a AccelerationStructure,
-        inputs: BuildInputs<'a>,
+        inputs: AccelerationStructureBuildInputs<'a>,
         scratch: &'a Buffer,
     ) -> Self {
         Self {
             destination,
             inputs,
             scratch,
-            flags: BuildFlags::empty(),
-            mode: BuildMode::Build,
+            flags: AccelerationStructureBuildFlags::empty(),
+            mode: AccelerationStructureBuildMode::Build,
             query: None,
         }
     }
@@ -1165,16 +1170,16 @@ impl<'a> Build<'a> {
     ///
     /// These flags, and not those with which the structure was created, decide
     /// what can follow the build. A later update needs
-    /// [`BuildFlags::ALLOW_UPDATE`] in this build and has the same flags as
-    /// this build. A later compaction needs [`BuildFlags::ALLOW_COMPACTION`]
-    /// in this build.
+    /// [`AccelerationStructureBuildFlags::ALLOW_UPDATE`] in this build and has
+    /// the same flags as this build. A later compaction needs
+    /// [`AccelerationStructureBuildFlags::ALLOW_COMPACTION`] in this build.
     ///
     /// # Examples
     ///
     /// See the example of
     /// [`CommandEncoder::build_acceleration_structure`].
     #[must_use]
-    pub fn with_flags(self, flags: BuildFlags) -> Self {
+    pub fn with_flags(self, flags: AccelerationStructureBuildFlags) -> Self {
         Self { flags, ..self }
     }
 
@@ -1187,8 +1192,9 @@ impl<'a> Build<'a> {
     ///
     /// ```
     /// use slang_rhi::{
-    ///     AccelerationStructure, Build, BuildFlags, BuildInputs, BuildMode, Buffer,
-    ///     CommandEncoder, TriangleGeometry,
+    ///     AccelerationStructure, AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
+    ///     AccelerationStructureBuildInputTriangles, AccelerationStructureBuildInputs,
+    ///     AccelerationStructureBuildMode, Buffer, CommandEncoder,
     /// };
     ///
     /// fn refit(
@@ -1197,21 +1203,26 @@ impl<'a> Build<'a> {
     ///     moved: &Buffer,
     ///     scratch: &Buffer,
     /// ) -> slang_rhi::Result<()> {
-    ///     let geometry = [TriangleGeometry::new(moved, 3)];
-    ///     let build = Build::new(structure, BuildInputs::Triangles(&geometry), scratch)
-    ///         .with_flags(BuildFlags::ALLOW_UPDATE)
-    ///         .with_mode(BuildMode::Update { source: structure });
+    ///     let geometry = [AccelerationStructureBuildInputTriangles::new(moved, 3)];
+    ///     let build = AccelerationStructureBuildDesc::new(
+    ///         structure,
+    ///         AccelerationStructureBuildInputs::Triangles(&geometry),
+    ///         scratch,
+    ///     )
+    ///     .with_flags(AccelerationStructureBuildFlags::ALLOW_UPDATE)
+    ///     .with_mode(AccelerationStructureBuildMode::Update { source: structure });
     ///     encoder.build_acceleration_structure(&build)
     /// }
     /// # let _ = refit;
     /// ```
     #[must_use]
-    pub fn with_mode(self, mode: BuildMode<'a>) -> Self {
+    pub fn with_mode(self, mode: AccelerationStructureBuildMode<'a>) -> Self {
         Self { mode, ..self }
     }
 
     /// Returns a copy that writes the compacted size of the built structure
-    /// into `query`, which needs [`BuildFlags::ALLOW_COMPACTION`].
+    /// into `query`, which needs
+    /// [`AccelerationStructureBuildFlags::ALLOW_COMPACTION`].
     ///
     /// # Examples
     ///
@@ -1244,35 +1255,42 @@ impl<'a> Build<'a> {
 /// This example places a structure at x = 2 with the identifier 7:
 ///
 /// ```
-/// use slang_rhi::{AccelerationStructure, Instance, InstanceFlags};
+/// use slang_rhi::{
+///     AccelerationStructure, AccelerationStructureInstanceDesc,
+///     AccelerationStructureInstanceFlags,
+/// };
 ///
-/// fn moved(structure: &AccelerationStructure) -> Instance<'_> {
-///     let transform = [[1.0, 0.0, 0.0, 2.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-///     Instance::new(structure, transform)
+/// fn moved(structure: &AccelerationStructure) -> AccelerationStructureInstanceDesc<'_> {
+///     let transform = [
+///         [1.0, 0.0, 0.0, 2.0],
+///         [0.0, 1.0, 0.0, 0.0],
+///         [0.0, 0.0, 1.0, 0.0],
+///     ];
+///     AccelerationStructureInstanceDesc::new(structure, transform)
 ///         .with_id(7)
 ///         .with_mask(0x01)
-///         .with_flags(InstanceFlags::FORCE_OPAQUE)
+///         .with_flags(AccelerationStructureInstanceFlags::FORCE_OPAQUE)
 /// }
 /// # let _ = moved;
 /// ```
 #[derive(Clone, Copy, Debug)]
-pub struct Instance<'a> {
+pub struct AccelerationStructureInstanceDesc<'a> {
     structure: &'a AccelerationStructure,
     transform: [[f32; 4]; 3],
     id: u32,
     mask: u8,
     hit_group_offset: u32,
-    flags: InstanceFlags,
+    flags: AccelerationStructureInstanceFlags,
 }
 
-impl<'a> Instance<'a> {
+impl<'a> AccelerationStructureInstanceDesc<'a> {
     /// Creates an instance of `structure` with the transform `transform`, the
     /// identifier 0, the mask `0xFF`, the offset of the hit group 0, and no
     /// flags.
     ///
     /// # Examples
     ///
-    /// See the example of [`Instance`].
+    /// See the example of [`AccelerationStructureInstanceDesc`].
     #[must_use]
     pub fn new(structure: &'a AccelerationStructure, transform: [[f32; 4]; 3]) -> Self {
         Self {
@@ -1281,7 +1299,7 @@ impl<'a> Instance<'a> {
             id: 0,
             mask: 0xFF,
             hit_group_offset: 0,
-            flags: InstanceFlags::empty(),
+            flags: AccelerationStructureInstanceFlags::empty(),
         }
     }
 
@@ -1290,7 +1308,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Instance`].
+    /// See the example of [`AccelerationStructureInstanceDesc`].
     #[must_use]
     pub fn with_id(self, id: u32) -> Self {
         Self { id, ..self }
@@ -1300,7 +1318,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Instance`].
+    /// See the example of [`AccelerationStructureInstanceDesc`].
     #[must_use]
     pub fn with_mask(self, mask: u8) -> Self {
         Self { mask, ..self }
@@ -1311,7 +1329,7 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Instance`].
+    /// See the example of [`AccelerationStructureInstanceDesc`].
     #[must_use]
     pub fn with_hit_group_offset(self, offset: u32) -> Self {
         Self {
@@ -1324,9 +1342,9 @@ impl<'a> Instance<'a> {
     ///
     /// # Examples
     ///
-    /// See the example of [`Instance`].
+    /// See the example of [`AccelerationStructureInstanceDesc`].
     #[must_use]
-    pub fn with_flags(self, flags: InstanceFlags) -> Self {
+    pub fn with_flags(self, flags: AccelerationStructureInstanceFlags) -> Self {
         Self { flags, ..self }
     }
 }
@@ -1353,7 +1371,7 @@ impl InstanceRecord {
         id: u32,
         mask: u8,
         hit_group_offset: u32,
-        flags: InstanceFlags,
+        flags: AccelerationStructureInstanceFlags,
         handle: u64,
     ) -> Self {
         Self {
@@ -1382,14 +1400,14 @@ impl InstanceRecord {
 /// group, the mask, and the flags as four `u32` values, then the traversable
 /// handle of the structure and two `u32` values of padding.
 ///
-/// The bits of [`InstanceFlags`] are those of the flags of OptiX with the
-/// same effects, so the record holds them unchanged.
+/// The bits of [`AccelerationStructureInstanceFlags`] are those of the flags
+/// of OptiX with the same effects, so the record holds them unchanged.
 fn optix_record(
     transform: [[f32; 4]; 3],
     id: u32,
     mask: u8,
     hit_group_offset: u32,
-    flags: InstanceFlags,
+    flags: AccelerationStructureInstanceFlags,
     handle: u64,
 ) -> AccelerationStructureInstanceDescOptix {
     AccelerationStructureInstanceDescOptix {
@@ -1506,7 +1524,12 @@ impl RecordLayout {
 
     /// Appends the record of `instance`, whose structure has the handle
     /// `handle`, in this layout.
-    fn write(self, instance: &Instance<'_>, handle: u64, out: &mut Vec<u8>) {
+    fn write(
+        self,
+        instance: &AccelerationStructureInstanceDesc<'_>,
+        handle: u64,
+        out: &mut Vec<u8>,
+    ) {
         match self {
             Self::Standard => InstanceRecord::new(
                 instance.transform,
@@ -1557,9 +1580,9 @@ fn check_handle(handle: u64, operation: Operation) -> Result<u64> {
 /// stays the same, so an instance buffer may serve builds after a change of
 /// that structure. On CUDA, a record holds the handle of OptiX, which a build
 /// of the structure or a copy into it may change, and an update in place does
-/// not. [`Queue::submit`](crate::Queue::submit) therefore refuses a build on
-/// CUDA from an instance buffer that is older than such a build or copy, so
-/// create the instance buffer again after it.
+/// not. [`CommandQueue::submit`](crate::CommandQueue::submit) therefore
+/// refuses a build on CUDA from an instance buffer that is older than such a
+/// build or copy, so create the instance buffer again after it.
 ///
 /// [`Clone`] returns another handle to the same buffer.
 ///
@@ -1629,10 +1652,11 @@ impl InstanceBuffer {
 /// writes and [`CompactedSizeQuery::read`] reads.
 ///
 /// Create one with [`Device::create_compacted_size_query`], and pass it to
-/// [`Build::with_compacted_size_query`]. The query measures the structure of
-/// the last submitted build that names it, and its result becomes available
-/// once the device has run that build. The size that it reads is what a
-/// copy with [`CopyMode::Compact`] needs.
+/// [`AccelerationStructureBuildDesc::with_compacted_size_query`]. The query
+/// measures the structure of the last submitted build that names it, and its
+/// result becomes available once the device has run that build. The size that
+/// it reads is what a copy with [`AccelerationStructureCopyMode::Compact`]
+/// needs.
 ///
 /// [`Clone`] returns another handle to the same query, which adds a reference
 /// to it in slang-rhi, so a build that names either handle writes both.
@@ -1647,23 +1671,28 @@ impl InstanceBuffer {
 ///
 /// ```no_run
 /// use slang_rhi::{
-///     AccelerationStructure, Build, BuildFlags, BuildInputs, Buffer, CopyMode, Device, Queue,
-///     TriangleGeometry,
+///     AccelerationStructure, AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
+///     AccelerationStructureBuildInputTriangles, AccelerationStructureBuildInputs,
+///     AccelerationStructureCopyMode, Buffer, CommandQueue, Device,
 /// };
 ///
 /// fn compacted(
 ///     device: &Device,
-///     queue: &Queue,
+///     queue: &CommandQueue,
 ///     structure: &AccelerationStructure,
 ///     vertices: &Buffer,
 ///     scratch: &Buffer,
 /// ) -> slang_rhi::Result<AccelerationStructure> {
 ///     let query = device.create_compacted_size_query()?;
-///     let geometry = [TriangleGeometry::new(vertices, 3)];
-///     let build = Build::new(structure, BuildInputs::Triangles(&geometry), scratch)
-///         .with_flags(BuildFlags::ALLOW_COMPACTION)
-///         .with_compacted_size_query(&query);
-///     let mut encoder = queue.encoder()?;
+///     let geometry = [AccelerationStructureBuildInputTriangles::new(vertices, 3)];
+///     let build = AccelerationStructureBuildDesc::new(
+///         structure,
+///         AccelerationStructureBuildInputs::Triangles(&geometry),
+///         scratch,
+///     )
+///     .with_flags(AccelerationStructureBuildFlags::ALLOW_COMPACTION)
+///     .with_compacted_size_query(&query);
+///     let mut encoder = queue.create_command_encoder()?;
 ///     encoder.build_acceleration_structure(&build)?;
 ///     queue.submit([encoder.finish()?])?;
 ///     queue.wait_on_host()?;
@@ -1671,10 +1700,14 @@ impl InstanceBuffer {
 ///     let compact = device.create_acceleration_structure(
 ///         structure.kind(),
 ///         size,
-///         BuildFlags::ALLOW_COMPACTION,
+///         AccelerationStructureBuildFlags::ALLOW_COMPACTION,
 ///     )?;
-///     let mut encoder = queue.encoder()?;
-///     encoder.copy_acceleration_structure(&compact, structure, CopyMode::Compact)?;
+///     let mut encoder = queue.create_command_encoder()?;
+///     encoder.copy_acceleration_structure(
+///         &compact,
+///         structure,
+///         AccelerationStructureCopyMode::Compact,
+///     )?;
 ///     queue.submit([encoder.finish()?])?;
 ///     Ok(compact)
 /// }
@@ -1708,10 +1741,10 @@ impl CompactedSizeQuery {
     /// build names it or the device has not run that build yet.
     ///
     /// The call does not wait for the device, so wait for the queue first,
-    /// with [`Queue::wait_on_host`](crate::Queue::wait_on_host), to be sure of
-    /// a size. The size becomes the compacted size of that structure, which a
-    /// copy with [`CopyMode::Compact`] reads, unless a later build or copy has
-    /// changed the structure since.
+    /// with [`CommandQueue::wait_on_host`](crate::CommandQueue::wait_on_host),
+    /// to be sure of a size. The size becomes the compacted size of that
+    /// structure, which a copy with [`AccelerationStructureCopyMode::Compact`]
+    /// reads, unless a later build or copy has changed the structure since.
     ///
     /// # Examples
     ///
@@ -1768,7 +1801,7 @@ struct TriangleFacts {
     stride: u32,
     count: u32,
     indices: Option<(Region, u32)>,
-    flags: GeometryFlags,
+    flags: AccelerationStructureGeometryFlags,
 }
 
 /// What the checks read of a geometry of boxes.
@@ -1778,7 +1811,7 @@ struct AabbFacts {
     offset: u64,
     stride: u32,
     count: u32,
-    flags: GeometryFlags,
+    flags: AccelerationStructureGeometryFlags,
 }
 
 /// What the checks read of the inputs of a build.
@@ -1795,7 +1828,7 @@ enum InputFacts {
     },
 }
 
-impl BuildInputs<'_> {
+impl AccelerationStructureBuildInputs<'_> {
     /// Returns the vertex, index, and box buffers that a build of the inputs
     /// reads. The buffer of an [`InstanceBuffer`] is missing, because no
     /// caller can name it as another buffer of a build.
@@ -1809,7 +1842,7 @@ impl BuildInputs<'_> {
                 })
                 .map(Buffer::as_non_null)
                 .collect(),
-            Self::Aabbs(geometries) => geometries
+            Self::ProceduralPrimitives(geometries) => geometries
                 .iter()
                 .map(|geometry| geometry.boxes.as_non_null())
                 .collect(),
@@ -1819,9 +1852,9 @@ impl BuildInputs<'_> {
 }
 
 impl InputFacts {
-    fn of(inputs: &BuildInputs<'_>) -> Self {
+    fn of(inputs: &AccelerationStructureBuildInputs<'_>) -> Self {
         match *inputs {
-            BuildInputs::Triangles(geometries) => Self::Triangles(
+            AccelerationStructureBuildInputs::Triangles(geometries) => Self::Triangles(
                 geometries
                     .iter()
                     .map(|geometry| TriangleFacts {
@@ -1836,7 +1869,7 @@ impl InputFacts {
                     })
                     .collect(),
             ),
-            BuildInputs::Aabbs(geometries) => Self::Aabbs(
+            AccelerationStructureBuildInputs::ProceduralPrimitives(geometries) => Self::Aabbs(
                 geometries
                     .iter()
                     .map(|geometry| AabbFacts {
@@ -1848,7 +1881,7 @@ impl InputFacts {
                     })
                     .collect(),
             ),
-            BuildInputs::Instances { buffer, count } => Self::Instances {
+            AccelerationStructureBuildInputs::Instances { buffer, count } => Self::Instances {
                 device: buffer.buffer.device_ptr(),
                 available: buffer.count,
                 count,
@@ -1863,15 +1896,18 @@ impl InputFacts {
 }
 
 /// Checks that `flags` holds only defined flags, and not both preferences.
-fn check_flags(flags: BuildFlags, operation: Operation) -> Result<()> {
-    let unknown = flags.bits() & !BuildFlags::all().bits();
+fn check_flags(flags: AccelerationStructureBuildFlags, operation: Operation) -> Result<()> {
+    let unknown = flags.bits() & !AccelerationStructureBuildFlags::all().bits();
     if unknown != 0 {
         return Err(Error::invalid(
             operation,
             format!("the build flags hold the unknown bits {unknown:#x}"),
         ));
     }
-    if flags.contains(BuildFlags::PREFER_FAST_TRACE | BuildFlags::PREFER_FAST_BUILD) {
+    if flags.contains(
+        AccelerationStructureBuildFlags::PREFER_FAST_TRACE
+            | AccelerationStructureBuildFlags::PREFER_FAST_BUILD,
+    ) {
         return Err(Error::invalid(
             operation,
             "the build flags hold both PREFER_FAST_TRACE and PREFER_FAST_BUILD, which Vulkan forbids together",
@@ -1881,8 +1917,11 @@ fn check_flags(flags: BuildFlags, operation: Operation) -> Result<()> {
 }
 
 /// Checks that geometry flags hold only defined flags.
-fn check_geometry_flags(flags: GeometryFlags, operation: Operation) -> Result<()> {
-    let unknown = flags.bits() & !GeometryFlags::all().bits();
+fn check_geometry_flags(
+    flags: AccelerationStructureGeometryFlags,
+    operation: Operation,
+) -> Result<()> {
+    let unknown = flags.bits() & !AccelerationStructureGeometryFlags::all().bits();
     if unknown == 0 {
         Ok(())
     } else {
@@ -2200,7 +2239,7 @@ struct BuildFacts {
     scratch: Region,
     scratch_buffer: NonNull<IBuffer>,
     input_buffers: Vec<NonNull<IBuffer>>,
-    flags: BuildFlags,
+    flags: AccelerationStructureBuildFlags,
     source: Option<StructureFacts>,
     query: Option<NonNull<IDevice>>,
     inputs: InputFacts,
@@ -2259,7 +2298,11 @@ fn check_build(
     if let Some(source) = &facts.source {
         check_update(source, facts, &shape, device, recording)?;
     }
-    if facts.query.is_some() && !facts.flags.contains(BuildFlags::ALLOW_COMPACTION) {
+    if facts.query.is_some()
+        && !facts
+            .flags
+            .contains(AccelerationStructureBuildFlags::ALLOW_COMPACTION)
+    {
         return Err(Error::invalid(
             operation,
             "a query of the compacted size needs the build flag ALLOW_COMPACTION",
@@ -2290,7 +2333,10 @@ fn check_update(
     let operation = Operation::BuildAccelerationStructure;
     check_device(source.device, device, "the source", operation)?;
     let built = check_built(source, "the source", operation)?;
-    if !built.flags.contains(BuildFlags::ALLOW_UPDATE) {
+    if !built
+        .flags
+        .contains(AccelerationStructureBuildFlags::ALLOW_UPDATE)
+    {
         return Err(Error::invalid(
             operation,
             "the build of the source did not have ALLOW_UPDATE",
@@ -2348,7 +2394,7 @@ fn check_kept_handles(built: &Built, inputs: &InputFacts) -> Result<()> {
         return Err(Error::invalid(
             Operation::BuildAccelerationStructure,
             format!(
-                "the instance {position} of the update {change}, and an update on CUDA cannot change the handle of an instance, so build the top-level structure with BuildMode::Build"
+                "the instance {position} of the update {change}, and an update on CUDA cannot change the handle of an instance, so build the top-level structure with AccelerationStructureBuildMode::Build"
             ),
         ));
     }
@@ -2396,7 +2442,7 @@ fn check_sizes(
 fn check_copy(
     destination: &StructureFacts,
     source: &StructureFacts,
-    mode: CopyMode,
+    mode: AccelerationStructureCopyMode,
     device: NonNull<IDevice>,
     recording: &Recording,
 ) -> Result<()> {
@@ -2421,9 +2467,12 @@ fn check_copy(
     let built = check_built(source, "the source", operation)?;
     check_not_written(recording, source.raw, "the source", operation)?;
     let needed = match mode {
-        CopyMode::Clone => source.size,
-        CopyMode::Compact => {
-            if !built.flags.contains(BuildFlags::ALLOW_COMPACTION) {
+        AccelerationStructureCopyMode::Clone => source.size,
+        AccelerationStructureCopyMode::Compact => {
+            if !built
+                .flags
+                .contains(AccelerationStructureBuildFlags::ALLOW_COMPACTION)
+            {
                 return Err(Error::invalid(
                     operation,
                     "the build of the source did not have ALLOW_COMPACTION",
@@ -2464,7 +2513,7 @@ fn determinant(transform: &[[f32; 4]; 3]) -> f64 {
 fn check_instance(
     facts: &StructureFacts,
     device: NonNull<IDevice>,
-    instance: (&[[f32; 4]; 3], u32, u32, InstanceFlags),
+    instance: (&[[f32; 4]; 3], u32, u32, AccelerationStructureInstanceFlags),
 ) -> Result<()> {
     let operation = Operation::CreateInstanceBuffer;
     let (transform, id, hit_group_offset, flags) = instance;
@@ -2489,14 +2538,17 @@ fn check_instance(
             ),
         ));
     }
-    let unknown = flags.bits() & !InstanceFlags::all().bits();
+    let unknown = flags.bits() & !AccelerationStructureInstanceFlags::all().bits();
     if unknown != 0 {
         return Err(Error::invalid(
             operation,
             format!("the instance flags hold the unknown bits {unknown:#x}"),
         ));
     }
-    if flags.contains(InstanceFlags::FORCE_OPAQUE | InstanceFlags::NO_OPAQUE) {
+    if flags.contains(
+        AccelerationStructureInstanceFlags::FORCE_OPAQUE
+            | AccelerationStructureInstanceFlags::NO_OPAQUE,
+    ) {
         return Err(Error::invalid(
             operation,
             "the instance flags hold both FORCE_OPAQUE and NO_OPAQUE, which Vulkan forbids together",
@@ -2525,7 +2577,7 @@ struct RawInputs {
 
 impl RawInputs {
     /// Converts checked inputs to the raw inputs of slang-rhi.
-    fn new(inputs: &BuildInputs<'_>, operation: Operation) -> Result<Self> {
+    fn new(inputs: &AccelerationStructureBuildInputs<'_>, operation: Operation) -> Result<Self> {
         let offset = |offset: u64| {
             usize::try_from(offset).map_err(|_overflow| {
                 Error::invalid(
@@ -2541,16 +2593,16 @@ impl RawInputs {
             })
         };
         let inputs = match *inputs {
-            BuildInputs::Triangles(geometries) => geometries
+            AccelerationStructureBuildInputs::Triangles(geometries) => geometries
                 .iter()
                 .map(|geometry| {
-                    let mut triangles = AccelerationStructureBuildInputTriangles {
+                    let mut triangles = slang_rhi_sys::AccelerationStructureBuildInputTriangles {
                         vertexBufferCount: 1,
                         vertexFormat: slang_rhi_sys::Format::RGB32Float,
                         vertexCount: geometry.vertex_count,
                         vertexStride: geometry.stride,
                         flags: geometry.flags.to_raw(),
-                        ..AccelerationStructureBuildInputTriangles::default()
+                        ..slang_rhi_sys::AccelerationStructureBuildInputTriangles::default()
                     };
                     triangles.vertexBuffers[0] = pair(geometry.vertices, geometry.offset)?;
                     if let Some((indices, count)) = geometry.indices {
@@ -2564,15 +2616,15 @@ impl RawInputs {
                     })
                 })
                 .collect::<Result<_>>()?,
-            BuildInputs::Aabbs(geometries) => geometries
+            AccelerationStructureBuildInputs::ProceduralPrimitives(geometries) => geometries
                 .iter()
                 .map(|geometry| {
-                    let mut procedural = AccelerationStructureBuildInputProceduralPrimitives {
+                    let mut procedural = slang_rhi_sys::AccelerationStructureBuildInputProceduralPrimitives {
                         aabbBufferCount: 1,
                         aabbStride: geometry.stride,
                         primitiveCount: geometry.count,
                         flags: geometry.flags.to_raw(),
-                        ..AccelerationStructureBuildInputProceduralPrimitives::default()
+                        ..slang_rhi_sys::AccelerationStructureBuildInputProceduralPrimitives::default()
                     };
                     procedural.aabbBuffers[0] = pair(geometry.boxes, geometry.offset)?;
                     Ok(AccelerationStructureBuildInput {
@@ -2583,28 +2635,34 @@ impl RawInputs {
                     })
                 })
                 .collect::<Result<_>>()?,
-            BuildInputs::Instances { buffer, count } => vec![AccelerationStructureBuildInput {
-                r#type: AccelerationStructureBuildInputType::Instances,
-                anon0: AccelerationStructureBuildInput_anon0 {
-                    instances: buffer
-                        .layout
-                        .instances_input(pair(&buffer.buffer, 0)?, count),
-                },
-            }],
+            AccelerationStructureBuildInputs::Instances { buffer, count } => {
+                vec![AccelerationStructureBuildInput {
+                    r#type: AccelerationStructureBuildInputType::Instances,
+                    anon0: AccelerationStructureBuildInput_anon0 {
+                        instances: buffer
+                            .layout
+                            .instances_input(pair(&buffer.buffer, 0)?, count),
+                    },
+                }]
+            }
         };
         Ok(Self { inputs })
     }
 
     /// Returns the descriptor of a build or an update of these inputs with
     /// `flags`, which points into `self`.
-    fn desc(&self, flags: BuildFlags, update: bool) -> Result<AccelerationStructureBuildDesc> {
+    fn desc(
+        &self,
+        flags: AccelerationStructureBuildFlags,
+        update: bool,
+    ) -> Result<slang_rhi_sys::AccelerationStructureBuildDesc> {
         let count = u32::try_from(self.inputs.len()).map_err(|_overflow| {
             Error::invalid(
                 Operation::BuildAccelerationStructure,
                 "the build has too many geometries",
             )
         })?;
-        Ok(AccelerationStructureBuildDesc {
+        Ok(slang_rhi_sys::AccelerationStructureBuildDesc {
             inputs: self.inputs.as_ptr(),
             inputCount: count,
             mode: if update {
@@ -2613,7 +2671,7 @@ impl RawInputs {
                 slang_rhi_sys::AccelerationStructureBuildMode::Build
             },
             flags: flags.to_raw(),
-            ..AccelerationStructureBuildDesc::default()
+            ..slang_rhi_sys::AccelerationStructureBuildDesc::default()
         })
     }
 }
@@ -2641,8 +2699,8 @@ impl Device {
     /// inputs alone. Returns the error that slang-rhi reports for the query.
     pub fn acceleration_structure_sizes(
         &self,
-        inputs: &BuildInputs<'_>,
-        flags: BuildFlags,
+        inputs: &AccelerationStructureBuildInputs<'_>,
+        flags: AccelerationStructureBuildFlags,
     ) -> Result<AccelerationStructureSizes> {
         let operation = Operation::GetAccelerationStructureSizes;
         check_feature(
@@ -2660,7 +2718,7 @@ impl Device {
     fn sizes(
         &self,
         raw: &RawInputs,
-        flags: BuildFlags,
+        flags: AccelerationStructureBuildFlags,
         update: bool,
         operation: Operation,
     ) -> Result<AccelerationStructureSizes> {
@@ -2690,7 +2748,7 @@ impl Device {
     /// Take the size from [`Device::acceleration_structure_sizes`] for a
     /// build, or from a [`CompactedSizeQuery`] for a compacted copy. The
     /// destination of an update may have the size of its source, as
-    /// [`BuildMode::Update`] describes.
+    /// [`AccelerationStructureBuildMode::Update`] describes.
     ///
     /// # Examples
     ///
@@ -2711,7 +2769,7 @@ impl Device {
         &self,
         kind: AccelerationStructureKind,
         size: u64,
-        flags: BuildFlags,
+        flags: AccelerationStructureBuildFlags,
     ) -> Result<AccelerationStructure> {
         let operation = Operation::CreateAccelerationStructure;
         check_feature(
@@ -2786,16 +2844,20 @@ impl Device {
     /// `u32::MAX` instances, or when an instance names a structure of another
     /// device, a top-level structure, or a structure that is not built, has an
     /// identifier or an offset of the hit group of 2^24 or more, flags with an
-    /// unknown bit or with both [`InstanceFlags::FORCE_OPAQUE`] and
-    /// [`InstanceFlags::NO_OPAQUE`], or a transform with a value that is not
-    /// finite or whose first three columns have the determinant 0 in double
-    /// precision. On CUDA, returns the error of the queue or of its wait,
-    /// whose operation is [`Operation::GetQueue`] or
+    /// unknown bit or with both
+    /// [`AccelerationStructureInstanceFlags::FORCE_OPAQUE`] and
+    /// [`AccelerationStructureInstanceFlags::NO_OPAQUE`], or a transform with
+    /// a value that is not finite or whose first three columns have the
+    /// determinant 0 in double precision. On CUDA, returns the error of the
+    /// queue or of its wait, whose operation is [`Operation::GetQueue`] or
     /// [`Operation::WaitOnHost`]. Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi gives a
     /// structure the handle 0, and the error of the creation of the buffer,
     /// whose operation is [`Operation::CreateBuffer`].
-    pub fn create_instance_buffer(&self, instances: &[Instance<'_>]) -> Result<InstanceBuffer> {
+    pub fn create_instance_buffer(
+        &self,
+        instances: &[AccelerationStructureInstanceDesc<'_>],
+    ) -> Result<InstanceBuffer> {
         let operation = Operation::CreateInstanceBuffer;
         check_feature(
             self.info().acceleration_structures(),
@@ -2908,24 +2970,25 @@ impl CommandEncoder {
     /// Records the build or update `build` of an acceleration structure.
     ///
     /// The destination counts as built, with the shape and the flags of the
-    /// build, once [`Queue::submit`](crate::Queue::submit) has received the
-    /// command buffer, so a later command buffer may read it, and a later
-    /// command of the same encoder may not. A structure that a build or a
-    /// copy of the same encoder writes cannot be the source of an update or a
-    /// bottom-level structure of an instance of the build, because slang-rhi
-    /// orders no read of it after that write within one command buffer.
-    /// [`Queue::submit`](crate::Queue::submit) refuses an update whose source
-    /// was built, updated, or copied into after the update was recorded, so
-    /// submit each update of a structure before recording the next.
+    /// build, once [`CommandQueue::submit`](crate::CommandQueue::submit) has
+    /// received the command buffer, so a later command buffer may read it, and
+    /// a later command of the same encoder may not. A structure that a build
+    /// or a copy of the same encoder writes cannot be the source of an update
+    /// or a bottom-level structure of an instance of the build, because
+    /// slang-rhi orders no read of it after that write within one command
+    /// buffer. [`CommandQueue::submit`](crate::CommandQueue::submit) refuses
+    /// an update whose source was built, updated, or copied into after the
+    /// update was recorded, so submit each update of a structure before
+    /// recording the next.
     ///
     /// The crate asks slang-rhi for the sizes of the build, and checks that
     /// the destination and the scratch buffer hold them. For an update, the
     /// size of the source is enough for the destination, as
-    /// [`BuildMode::Update`] describes. A build of instances passes the clones
-    /// of the bottom-level structures of its [`InstanceBuffer`] to the
-    /// destination at the submission, where they replace those of an earlier
-    /// build, so the instance buffer and every handle of those structures may
-    /// be dropped afterwards.
+    /// [`AccelerationStructureBuildMode::Update`] describes. A build of
+    /// instances passes the clones of the bottom-level structures of its
+    /// [`InstanceBuffer`] to the destination at the submission, where they
+    /// replace those of an earlier build, so the instance buffer and every
+    /// handle of those structures may be dropped afterwards.
     ///
     /// On Vulkan, slang-rhi leaves out three orders between commands, and the
     /// crate refuses none of these uses:
@@ -2933,7 +2996,7 @@ impl CommandEncoder {
     /// - It orders no two builds that share a scratch buffer, in one command
     ///   buffer or across submissions. Use a scratch buffer for a second
     ///   build only once the device has finished the first, such as after
-    ///   [`Queue::wait_on_host`](crate::Queue::wait_on_host).
+    ///   [`CommandQueue::wait_on_host`](crate::CommandQueue::wait_on_host).
     /// - It orders no read after an update in place, neither a trace nor the
     ///   build of a top-level structure that names the updated one. Record
     ///   [`CommandEncoder::global_barrier`] after the update.
@@ -2950,10 +3013,13 @@ impl CommandEncoder {
     /// not run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
+    /// use slang_rhi::slang_compiler::GlobalSession;
     /// use slang_rhi::{
-    ///     AccelerationStructureKind, Build, BuildFlags, BuildInputs, BufferDesc, BufferUsage,
-    ///     ComputePipeline, Device, DeviceOptions, GeometryFlags, Instance, TriangleGeometry,
+    ///     AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
+    ///     AccelerationStructureBuildInputTriangles, AccelerationStructureBuildInputs,
+    ///     AccelerationStructureGeometryFlags, AccelerationStructureInstanceDesc,
+    ///     AccelerationStructureKind, BufferDesc, BufferUsage, ComputePipeline, Device,
+    ///     DeviceDesc,
     /// };
     ///
     /// fn trace(device: &Device, pipeline: &ComputePipeline) -> slang_rhi::Result<()> {
@@ -2966,53 +3032,75 @@ impl CommandEncoder {
     ///         &BufferDesc::new(36, BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT),
     ///         Some(&vertices),
     ///     )?;
-    ///     let geometry = [TriangleGeometry::new(&vertices, 3).with_flags(GeometryFlags::OPAQUE)];
-    ///     let inputs = BuildInputs::Triangles(&geometry);
-    ///     let sizes = device.acceleration_structure_sizes(&inputs, BuildFlags::empty())?;
+    ///     let geometry = [AccelerationStructureBuildInputTriangles::new(&vertices, 3)
+    ///         .with_flags(AccelerationStructureGeometryFlags::OPAQUE)];
+    ///     let inputs = AccelerationStructureBuildInputs::Triangles(&geometry);
+    ///     let sizes = device
+    ///         .acceleration_structure_sizes(&inputs, AccelerationStructureBuildFlags::empty())?;
     ///     let bottom = device.create_acceleration_structure(
     ///         AccelerationStructureKind::BottomLevel,
-    ///         sizes.structure_size(),
-    ///         BuildFlags::empty(),
+    ///         sizes.acceleration_structure_size(),
+    ///         AccelerationStructureBuildFlags::empty(),
     ///     )?;
     ///     let scratch = device.create_buffer(
-    ///         &BufferDesc::new(sizes.build_scratch_size(), BufferUsage::UNORDERED_ACCESS),
+    ///         &BufferDesc::new(sizes.scratch_size(), BufferUsage::UNORDERED_ACCESS),
     ///         None,
     ///     )?;
-    ///     let mut encoder = queue.encoder()?;
-    ///     encoder.build_acceleration_structure(&Build::new(&bottom, inputs, &scratch))?;
+    ///     let mut encoder = queue.create_command_encoder()?;
+    ///     encoder.build_acceleration_structure(&AccelerationStructureBuildDesc::new(
+    ///         &bottom, inputs, &scratch,
+    ///     ))?;
     ///     queue.submit([encoder.finish()?])?;
     ///
-    ///     let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-    ///     let instances = device.create_instance_buffer(&[Instance::new(&bottom, identity)])?;
-    ///     let inputs = BuildInputs::Instances { buffer: &instances, count: instances.count() };
-    ///     let sizes = device.acceleration_structure_sizes(&inputs, BuildFlags::empty())?;
+    ///     let identity = [
+    ///         [1.0, 0.0, 0.0, 0.0],
+    ///         [0.0, 1.0, 0.0, 0.0],
+    ///         [0.0, 0.0, 1.0, 0.0],
+    ///     ];
+    ///     let instances =
+    ///         device.create_instance_buffer(&[AccelerationStructureInstanceDesc::new(
+    ///             &bottom, identity,
+    ///         )])?;
+    ///     let inputs = AccelerationStructureBuildInputs::Instances {
+    ///         buffer: &instances,
+    ///         count: instances.count(),
+    ///     };
+    ///     let sizes = device
+    ///         .acceleration_structure_sizes(&inputs, AccelerationStructureBuildFlags::empty())?;
     ///     let top = device.create_acceleration_structure(
     ///         AccelerationStructureKind::TopLevel,
-    ///         sizes.structure_size(),
-    ///         BuildFlags::empty(),
+    ///         sizes.acceleration_structure_size(),
+    ///         AccelerationStructureBuildFlags::empty(),
     ///     )?;
     ///     let scratch = device.create_buffer(
-    ///         &BufferDesc::new(sizes.build_scratch_size(), BufferUsage::UNORDERED_ACCESS),
+    ///         &BufferDesc::new(sizes.scratch_size(), BufferUsage::UNORDERED_ACCESS),
     ///         None,
     ///     )?;
-    ///     let mut encoder = queue.encoder()?;
-    ///     encoder.build_acceleration_structure(&Build::new(&top, inputs, &scratch))?;
+    ///     let mut encoder = queue.create_command_encoder()?;
+    ///     encoder.build_acceleration_structure(&AccelerationStructureBuildDesc::new(
+    ///         &top, inputs, &scratch,
+    ///     ))?;
     ///     queue.submit([encoder.finish()?])?;
-    ///     assert_eq!((top.kind(), top.size() > 0, top.flags()), (AccelerationStructureKind::TopLevel, true, BuildFlags::empty()));
+    ///     assert_eq!(
+    ///         (top.kind(), top.size() > 0, top.flags()),
+    ///         (
+    ///             AccelerationStructureKind::TopLevel,
+    ///             true,
+    ///             AccelerationStructureBuildFlags::empty()
+    ///         )
+    ///     );
     ///
-    ///     let mut encoder = queue.encoder()?;
+    ///     let mut encoder = queue.create_command_encoder()?;
     ///     encoder.compute_pass(|pass| {
-    ///         let mut root = pass.bind_pipeline(pipeline)?;
-    ///         if let Some(scene) = root.offset_of("scene")? {
-    ///             root.set_acceleration_structure(scene, &top)?;
-    ///         }
-    ///         drop(root);
+    ///         pass.bind_pipeline(pipeline, |root| {
+    ///             root.set_acceleration_structure(root.offset_of("scene")?, &top)
+    ///         })?;
     ///         pass.dispatch([1, 1, 1])
     ///     })?;
     ///     queue.submit([encoder.finish()?])?;
     ///     queue.wait_on_host()
     /// }
-    /// # let _ = (trace, Device::new(&DeviceOptions::new(GlobalSession::new()?)));
+    /// # let _ = (trace, Device::new(&DeviceDesc::new(GlobalSession::new()?)));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -3046,17 +3134,21 @@ impl CommandEncoder {
     ///   slang-rhi reports for the build. The destination of an update may
     ///   also have the size of the source.
     /// - For an update, the source is built, its build had
-    ///   [`BuildFlags::ALLOW_UPDATE`] and the same flags, the inputs have the
-    ///   shape of that build, and the destination is the source or a
-    ///   structure of the same kind. On CUDA, each instance has the handle
-    ///   that [`BuildMode::Update`] asks for.
-    /// - A query comes with [`BuildFlags::ALLOW_COMPACTION`].
+    ///   [`AccelerationStructureBuildFlags::ALLOW_UPDATE`] and the same flags,
+    ///   the inputs have the shape of that build, and the destination is the
+    ///   source or a structure of the same kind. On CUDA, each instance has
+    ///   the handle that [`AccelerationStructureBuildMode::Update`] asks for.
+    /// - A query comes with
+    ///   [`AccelerationStructureBuildFlags::ALLOW_COMPACTION`].
     /// - No build or copy of the encoder writes the source or a structure of
     ///   an instance.
     ///
     /// Returns the error that slang-rhi reports for the sizes, under the
     /// operation of the build.
-    pub fn build_acceleration_structure(&mut self, build: &Build<'_>) -> Result<()> {
+    pub fn build_acceleration_structure(
+        &mut self,
+        build: &AccelerationStructureBuildDesc<'_>,
+    ) -> Result<()> {
         let operation = Operation::BuildAccelerationStructure;
         let device = self.device();
         check_feature(
@@ -3065,8 +3157,8 @@ impl CommandEncoder {
             operation,
         )?;
         let source = match build.mode {
-            BuildMode::Build => None,
-            BuildMode::Update { source } => Some(source),
+            AccelerationStructureBuildMode::Build => None,
+            AccelerationStructureBuildMode::Update { source } => Some(source),
         };
         let facts = BuildFacts {
             destination: build.destination.facts(),
@@ -3128,11 +3220,12 @@ impl CommandEncoder {
             }
         });
         let (bottom_levels, handles) = match build.inputs {
-            BuildInputs::Instances { buffer, count } => (
+            AccelerationStructureBuildInputs::Instances { buffer, count } => (
                 buffer.structures_of(count).cloned().collect(),
                 buffer.handles.clone(),
             ),
-            BuildInputs::Triangles(_) | BuildInputs::Aabbs(_) => (Vec::new(), None),
+            AccelerationStructureBuildInputs::Triangles(_)
+            | AccelerationStructureBuildInputs::ProceduralPrimitives(_) => (Vec::new(), None),
         };
         let bottom_levels = BottomLevels::Read(bottom_levels);
         self.recording().borrow_mut().record(
@@ -3155,16 +3248,18 @@ impl CommandEncoder {
     /// Records a copy of the acceleration structure `source` into
     /// `destination` in the mode `mode`.
     ///
-    /// The source is built by a submitted command buffer and not written by
-    /// a build or a copy of this encoder. A copy with [`CopyMode::Clone`]
-    /// needs a destination at least as large as the source, and one with
-    /// [`CopyMode::Compact`] needs a source whose build had
-    /// [`BuildFlags::ALLOW_COMPACTION`] and whose compacted size a
-    /// [`CompactedSizeQuery`] reported, and a destination of at least that
-    /// size. Once [`Queue::submit`](crate::Queue::submit) has received the
-    /// command buffer, the destination counts as built, with the shape and
-    /// the flags of the source, and a top-level destination keeps the clones
-    /// of the bottom-level structures that the source kept when the copy was
+    /// The source is built by a submitted command buffer and not written by a
+    /// build or a copy of this encoder. A copy with
+    /// [`AccelerationStructureCopyMode::Clone`] needs a destination at least
+    /// as large as the source, and one with
+    /// [`AccelerationStructureCopyMode::Compact`] needs a source whose build
+    /// had [`AccelerationStructureBuildFlags::ALLOW_COMPACTION`] and whose
+    /// compacted size a [`CompactedSizeQuery`] reported, and a destination of
+    /// at least that size. Once
+    /// [`CommandQueue::submit`](crate::CommandQueue::submit) has received the
+    /// command buffer, the destination counts as built, with the shape and the
+    /// flags of the source, and a top-level destination keeps the clones of
+    /// the bottom-level structures that the source kept when the copy was
     /// recorded. A copy of a stale top-level structure is stale as well, as
     /// [`AccelerationStructure`] describes. The submission is refused when the
     /// source was built, updated, or copied into after the copy was recorded.
@@ -3188,7 +3283,7 @@ impl CommandEncoder {
         &mut self,
         destination: &AccelerationStructure,
         source: &AccelerationStructure,
-        mode: CopyMode,
+        mode: AccelerationStructureCopyMode,
     ) -> Result<()> {
         let operation = Operation::CopyAccelerationStructure;
         let device = self.device();
@@ -3254,10 +3349,11 @@ mod tests {
     };
 
     use super::{
-        AabbFacts, AabbShape, AccelerationStructureKind, AccelerationStructureSizes, BottomLevel,
-        BottomLevels, BuildFacts, BuildFlags, Built, CopyMode, GeometryFlags, InputFacts,
-        InstanceFlags, InstanceHandles, InstanceRecord, QueryTarget, RecordLayout, Recording,
-        Region, Retained, Shape, SharedState, SharedTarget, SourceRead, StateUpdate,
+        AabbFacts, AabbShape, AccelerationStructureBuildFlags, AccelerationStructureCopyMode,
+        AccelerationStructureGeometryFlags, AccelerationStructureInstanceFlags,
+        AccelerationStructureKind, AccelerationStructureSizes, BottomLevel, BottomLevels,
+        BuildFacts, Built, InputFacts, InstanceHandles, InstanceRecord, QueryTarget, RecordLayout,
+        Recording, Region, Retained, Shape, SharedState, SharedTarget, SourceRead, StateUpdate,
         StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build, check_copy,
         check_flags, check_handle, check_instance, check_reads, check_sizes, check_span, named_by,
         optix_record, record_compacted_size, write_optix_record,
@@ -3274,10 +3370,10 @@ mod tests {
     #[test]
     fn the_value_types_of_acceleration_structures_are_send_and_sync() {
         assert_send_sync::<AccelerationStructureKind>();
-        assert_send_sync::<BuildFlags>();
-        assert_send_sync::<GeometryFlags>();
-        assert_send_sync::<InstanceFlags>();
-        assert_send_sync::<CopyMode>();
+        assert_send_sync::<AccelerationStructureBuildFlags>();
+        assert_send_sync::<AccelerationStructureGeometryFlags>();
+        assert_send_sync::<AccelerationStructureInstanceFlags>();
+        assert_send_sync::<AccelerationStructureCopyMode>();
         assert_send_sync::<AccelerationStructureSizes>();
     }
 
@@ -3297,7 +3393,7 @@ mod tests {
         Shape::Triangles(vec![TriangleShape {
             vertex_count: 3,
             index_count: None,
-            flags: GeometryFlags::OPAQUE,
+            flags: AccelerationStructureGeometryFlags::OPAQUE,
         }])
     }
 
@@ -3317,7 +3413,7 @@ mod tests {
         }
     }
 
-    fn built(shape: Shape, flags: BuildFlags) -> Built {
+    fn built(shape: Shape, flags: AccelerationStructureBuildFlags) -> Built {
         Built {
             shape,
             flags,
@@ -3341,7 +3437,7 @@ mod tests {
             stride,
             count,
             indices: None,
-            flags: GeometryFlags::OPAQUE,
+            flags: AccelerationStructureGeometryFlags::OPAQUE,
         }
     }
 
@@ -3356,7 +3452,7 @@ mod tests {
             },
             scratch_buffer: buffer(64),
             input_buffers: vec![buffer(80), buffer(96)],
-            flags: BuildFlags::empty(),
+            flags: AccelerationStructureBuildFlags::empty(),
             source: None,
             query: None,
             inputs,
@@ -3376,14 +3472,17 @@ mod tests {
     #[test]
     fn check_flags_refuses_both_preferences_and_unknown_bits() {
         check_flags(
-            BuildFlags::ALLOW_UPDATE | BuildFlags::ALLOW_COMPACTION | BuildFlags::PREFER_FAST_TRACE,
+            AccelerationStructureBuildFlags::ALLOW_UPDATE
+                | AccelerationStructureBuildFlags::ALLOW_COMPACTION
+                | AccelerationStructureBuildFlags::PREFER_FAST_TRACE,
             Operation::CreateAccelerationStructure,
         )
         .expect("defined flags");
         for flags in [
-            BuildFlags::PREFER_FAST_TRACE | BuildFlags::PREFER_FAST_BUILD,
-            BuildFlags::from_bits_retain(1 << 5),
-            BuildFlags::from_bits_retain(u32::MAX),
+            AccelerationStructureBuildFlags::PREFER_FAST_TRACE
+                | AccelerationStructureBuildFlags::PREFER_FAST_BUILD,
+            AccelerationStructureBuildFlags::from_bits_retain(1 << 5),
+            AccelerationStructureBuildFlags::from_bits_retain(u32::MAX),
         ] {
             assert_invalid(
                 check_flags(flags, Operation::CreateAccelerationStructure),
@@ -3395,7 +3494,7 @@ mod tests {
     #[test]
     fn each_flag_and_kind_has_the_value_of_the_header() {
         assert_eq!(
-            BuildFlags::all().to_raw().0,
+            AccelerationStructureBuildFlags::all().to_raw().0,
             slang_rhi_sys::AccelerationStructureBuildFlags::AllowUpdate.0
                 | slang_rhi_sys::AccelerationStructureBuildFlags::AllowCompaction.0
                 | slang_rhi_sys::AccelerationStructureBuildFlags::PreferFastTrace.0
@@ -3403,23 +3502,23 @@ mod tests {
                 | slang_rhi_sys::AccelerationStructureBuildFlags::MinimizeMemory.0
         );
         assert_eq!(
-            BuildFlags::MINIMIZE_MEMORY.to_raw(),
+            AccelerationStructureBuildFlags::MINIMIZE_MEMORY.to_raw(),
             slang_rhi_sys::AccelerationStructureBuildFlags::MinimizeMemory
         );
         assert_eq!(
-            GeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION.to_raw(),
+            AccelerationStructureGeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION.to_raw(),
             slang_rhi_sys::AccelerationStructureGeometryFlags::NoDuplicateAnyHitInvocation
         );
         assert_eq!(
-            GeometryFlags::OPAQUE.to_raw(),
+            AccelerationStructureGeometryFlags::OPAQUE.to_raw(),
             slang_rhi_sys::AccelerationStructureGeometryFlags::Opaque
         );
         assert_eq!(
-            InstanceFlags::NO_OPAQUE.bits(),
+            AccelerationStructureInstanceFlags::NO_OPAQUE.bits(),
             slang_rhi_sys::AccelerationStructureInstanceFlags::NoOpaque.0
         );
         assert_eq!(
-            InstanceFlags::TRIANGLE_FACING_CULL_DISABLE.bits(),
+            AccelerationStructureInstanceFlags::TRIANGLE_FACING_CULL_DISABLE.bits(),
             slang_rhi_sys::AccelerationStructureInstanceFlags::TriangleFacingCullDisable.0
         );
         assert_eq!(
@@ -3427,7 +3526,7 @@ mod tests {
             slang_rhi_sys::AccelerationStructureKind::TopLevel
         );
         assert_eq!(
-            CopyMode::Compact.to_raw(),
+            AccelerationStructureCopyMode::Compact.to_raw(),
             slang_rhi_sys::AccelerationStructureCopyMode::Compact
         );
     }
@@ -3501,7 +3600,7 @@ mod tests {
             Shape::Triangles(vec![TriangleShape {
                 vertex_count: 3,
                 index_count: Some(6),
-                flags: GeometryFlags::OPAQUE,
+                flags: AccelerationStructureGeometryFlags::OPAQUE,
             }])
         );
         let boxes = AabbFacts {
@@ -3509,7 +3608,7 @@ mod tests {
             offset: 0,
             stride: 24,
             count: 2,
-            flags: GeometryFlags::empty(),
+            flags: AccelerationStructureGeometryFlags::empty(),
         };
         let shape = check_build(
             &build_of(InputFacts::Aabbs(vec![boxes]), bottom()),
@@ -3521,7 +3620,7 @@ mod tests {
             shape,
             Shape::Aabbs(vec![AabbShape {
                 count: 2,
-                flags: GeometryFlags::empty(),
+                flags: AccelerationStructureGeometryFlags::empty(),
             }])
         );
         let instances = InputFacts::Instances {
@@ -3557,7 +3656,7 @@ mod tests {
                 offset,
                 stride,
                 count,
-                flags: GeometryFlags::empty(),
+                flags: AccelerationStructureGeometryFlags::empty(),
             }])
         };
         let cases = [
@@ -3599,7 +3698,9 @@ mod tests {
                 "the vertex buffer belongs to another device",
             ),
             (
-                with(|facts| facts.flags = GeometryFlags::from_bits_retain(1 << 4)),
+                with(|facts| {
+                    facts.flags = AccelerationStructureGeometryFlags::from_bits_retain(1 << 4);
+                }),
                 "the geometry flags hold the unknown bits",
             ),
             (
@@ -3690,14 +3791,17 @@ mod tests {
         let mut scratch = build_of(one(), bottom());
         scratch.scratch.device = device(24);
         let mut query = build_of(one(), bottom());
-        query.flags = BuildFlags::ALLOW_COMPACTION;
+        query.flags = AccelerationStructureBuildFlags::ALLOW_COMPACTION;
         query.query = Some(device(24));
         let mut source = build_of(one(), bottom());
-        source.flags = BuildFlags::ALLOW_UPDATE;
+        source.flags = AccelerationStructureBuildFlags::ALLOW_UPDATE;
         let mut other = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::ALLOW_UPDATE)),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::ALLOW_UPDATE,
+            )),
         );
         other.device = device(24);
         source.source = Some(other);
@@ -3718,12 +3822,15 @@ mod tests {
             InputFacts::Triangles(vec![triangles(36, 0, 12, 3)]),
             bottom(),
         );
-        update.flags = BuildFlags::ALLOW_UPDATE;
+        update.flags = AccelerationStructureBuildFlags::ALLOW_UPDATE;
         update.destination.raw = structure(48);
         update.source = Some(facts(
             16,
             AccelerationStructureKind::TopLevel,
-            Some(built(triangle_shape(), BuildFlags::ALLOW_UPDATE)),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::ALLOW_UPDATE,
+            )),
         ));
         let error =
             check_build(&update, device(8), &Recording::default()).expect_err("the kinds differ");
@@ -3739,7 +3846,10 @@ mod tests {
         let source = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::empty())),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::empty(),
+            )),
         );
         let destination = facts(32, AccelerationStructureKind::BottomLevel, None);
         let mut foreign_destination = destination.clone();
@@ -3761,7 +3871,7 @@ mod tests {
             let error = check_copy(
                 destination,
                 source,
-                CopyMode::Clone,
+                AccelerationStructureCopyMode::Clone,
                 device(8),
                 &Recording::default(),
             )
@@ -3819,7 +3929,7 @@ mod tests {
         let mut facts_of = build_of(one(), bottom());
         facts_of.query = Some(device(8));
         assert_invalid(check_build(&facts_of, device(8), &recording), operation);
-        facts_of.flags = BuildFlags::ALLOW_COMPACTION;
+        facts_of.flags = AccelerationStructureBuildFlags::ALLOW_COMPACTION;
         check_build(&facts_of, device(8), &recording).expect("the query has its flag");
         facts_of.query = Some(device(24));
         assert_invalid(check_build(&facts_of, device(8), &recording), operation);
@@ -3834,7 +3944,7 @@ mod tests {
         let recording = Recording::default();
         let operation = Operation::BuildAccelerationStructure;
         let one = || InputFacts::Triangles(vec![triangles(36, 0, 12, 3)]);
-        let update_of = |source: StructureFacts, flags: BuildFlags| {
+        let update_of = |source: StructureFacts, flags: AccelerationStructureBuildFlags| {
             let mut facts_of = build_of(one(), bottom());
             facts_of.flags = flags;
             facts_of.source = Some(source);
@@ -3843,22 +3953,34 @@ mod tests {
         let source = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::ALLOW_UPDATE)),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::ALLOW_UPDATE,
+            )),
         );
         check_build(
-            &update_of(source.clone(), BuildFlags::ALLOW_UPDATE),
+            &update_of(
+                source.clone(),
+                AccelerationStructureBuildFlags::ALLOW_UPDATE,
+            ),
             device(8),
             &recording,
         )
         .expect("an update in place");
-        let mut elsewhere = update_of(source.clone(), BuildFlags::ALLOW_UPDATE);
+        let mut elsewhere = update_of(
+            source.clone(),
+            AccelerationStructureBuildFlags::ALLOW_UPDATE,
+        );
         elsewhere.destination.raw = structure(48);
         check_build(&elsewhere, device(8), &recording).expect("an update into another structure");
         let unbuilt = facts(16, AccelerationStructureKind::BottomLevel, None);
         let without_update = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::empty())),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::empty(),
+            )),
         );
         let other_shape = facts(
             16,
@@ -3867,19 +3989,23 @@ mod tests {
                 Shape::Triangles(vec![TriangleShape {
                     vertex_count: 6,
                     index_count: None,
-                    flags: GeometryFlags::OPAQUE,
+                    flags: AccelerationStructureGeometryFlags::OPAQUE,
                 }]),
-                BuildFlags::ALLOW_UPDATE,
+                AccelerationStructureBuildFlags::ALLOW_UPDATE,
             )),
         );
         for (source, flags) in [
-            (unbuilt, BuildFlags::ALLOW_UPDATE),
-            (without_update.clone(), BuildFlags::empty()),
+            (unbuilt, AccelerationStructureBuildFlags::ALLOW_UPDATE),
+            (
+                without_update.clone(),
+                AccelerationStructureBuildFlags::empty(),
+            ),
             (
                 source.clone(),
-                BuildFlags::ALLOW_UPDATE | BuildFlags::PREFER_FAST_TRACE,
+                AccelerationStructureBuildFlags::ALLOW_UPDATE
+                    | AccelerationStructureBuildFlags::PREFER_FAST_TRACE,
             ),
-            (other_shape, BuildFlags::ALLOW_UPDATE),
+            (other_shape, AccelerationStructureBuildFlags::ALLOW_UPDATE),
         ] {
             assert_invalid(
                 check_build(&update_of(source, flags), device(8), &recording),
@@ -3890,7 +4016,7 @@ mod tests {
         written.written.push(structure(16));
         assert_invalid(
             check_build(
-                &update_of(source, BuildFlags::ALLOW_UPDATE),
+                &update_of(source, AccelerationStructureBuildFlags::ALLOW_UPDATE),
                 device(8),
                 &written,
             ),
@@ -3905,7 +4031,7 @@ mod tests {
         handles: &InstanceHandles,
         count: u32,
     ) -> crate::Result<Shape> {
-        let flags = BuildFlags::ALLOW_UPDATE;
+        let flags = AccelerationStructureBuildFlags::ALLOW_UPDATE;
         let contents = Built {
             handles: kept.clone(),
             ..built(Shape::Instances(count), flags)
@@ -4016,13 +4142,16 @@ mod tests {
         let mut source = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::ALLOW_COMPACTION)),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::ALLOW_COMPACTION,
+            )),
         );
         let destination = facts(32, AccelerationStructureKind::BottomLevel, None);
         check_copy(
             &destination,
             &source,
-            CopyMode::Clone,
+            AccelerationStructureCopyMode::Clone,
             device(8),
             &recording,
         )
@@ -4031,7 +4160,7 @@ mod tests {
             check_copy(
                 &destination,
                 &source,
-                CopyMode::Compact,
+                AccelerationStructureCopyMode::Compact,
                 device(8),
                 &recording,
             ),
@@ -4041,7 +4170,7 @@ mod tests {
         check_copy(
             &destination,
             &source,
-            CopyMode::Compact,
+            AccelerationStructureCopyMode::Compact,
             device(8),
             &recording,
         )
@@ -4051,7 +4180,7 @@ mod tests {
             check_copy(
                 &destination,
                 &source,
-                CopyMode::Compact,
+                AccelerationStructureCopyMode::Compact,
                 device(8),
                 &recording,
             ),
@@ -4060,7 +4189,13 @@ mod tests {
         let mut small = destination.clone();
         small.size = 1023;
         assert_invalid(
-            check_copy(&small, &source, CopyMode::Clone, device(8), &recording),
+            check_copy(
+                &small,
+                &source,
+                AccelerationStructureCopyMode::Clone,
+                device(8),
+                &recording,
+            ),
             operation,
         );
     }
@@ -4073,16 +4208,31 @@ mod tests {
         let source = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::ALLOW_COMPACTION)),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::ALLOW_COMPACTION,
+            )),
         );
         let destination = facts(32, AccelerationStructureKind::BottomLevel, None);
         let top = facts(32, AccelerationStructureKind::TopLevel, None);
         assert_invalid(
-            check_copy(&top, &source, CopyMode::Clone, device(8), &recording),
+            check_copy(
+                &top,
+                &source,
+                AccelerationStructureCopyMode::Clone,
+                device(8),
+                &recording,
+            ),
             operation,
         );
         assert_invalid(
-            check_copy(&source, &source, CopyMode::Clone, device(8), &recording),
+            check_copy(
+                &source,
+                &source,
+                AccelerationStructureCopyMode::Clone,
+                device(8),
+                &recording,
+            ),
             operation,
         );
         let unbuilt = facts(16, AccelerationStructureKind::BottomLevel, None);
@@ -4090,7 +4240,7 @@ mod tests {
             check_copy(
                 &destination,
                 &unbuilt,
-                CopyMode::Clone,
+                AccelerationStructureCopyMode::Clone,
                 device(8),
                 &recording,
             ),
@@ -4099,7 +4249,10 @@ mod tests {
         let uncompactable = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::empty())),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::empty(),
+            )),
         );
         let mut uncompactable = uncompactable;
         uncompactable.compacted_size = Some(16);
@@ -4107,7 +4260,7 @@ mod tests {
             check_copy(
                 &destination,
                 &uncompactable,
-                CopyMode::Compact,
+                AccelerationStructureCopyMode::Compact,
                 device(8),
                 &recording,
             ),
@@ -4116,14 +4269,20 @@ mod tests {
         let mut written = Recording::default();
         written.written.push(structure(16));
         assert_invalid(
-            check_copy(&destination, &source, CopyMode::Clone, device(8), &written),
+            check_copy(
+                &destination,
+                &source,
+                AccelerationStructureCopyMode::Clone,
+                device(8),
+                &written,
+            ),
             operation,
         );
         assert_invalid(
             check_copy(
                 &destination,
                 &source,
-                CopyMode::Clone,
+                AccelerationStructureCopyMode::Clone,
                 device(24),
                 &recording,
             ),
@@ -4138,7 +4297,10 @@ mod tests {
         let mut top = facts(
             16,
             AccelerationStructureKind::TopLevel,
-            Some(built(Shape::Instances(1), BuildFlags::empty())),
+            Some(built(
+                Shape::Instances(1),
+                AccelerationStructureBuildFlags::empty(),
+            )),
         );
         top.bottom_levels.push(structure(32));
         check_bindable(&top, device(8), &recording).expect("a built top-level structure");
@@ -4148,7 +4310,10 @@ mod tests {
         let bottom_level = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::empty())),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::empty(),
+            )),
         );
         assert_invalid(
             check_bindable(&bottom_level, device(8), &recording),
@@ -4182,7 +4347,10 @@ mod tests {
         let bottom_level = facts(
             16,
             AccelerationStructureKind::BottomLevel,
-            Some(built(triangle_shape(), BuildFlags::empty())),
+            Some(built(
+                triangle_shape(),
+                AccelerationStructureBuildFlags::empty(),
+            )),
         );
         check_instance(
             &bottom_level,
@@ -4191,7 +4359,8 @@ mod tests {
                 &identity,
                 (1 << 24) - 1,
                 (1 << 24) - 1,
-                InstanceFlags::all() - InstanceFlags::NO_OPAQUE,
+                AccelerationStructureInstanceFlags::all()
+                    - AccelerationStructureInstanceFlags::NO_OPAQUE,
             ),
         )
         .expect("the largest values fit");
@@ -4200,7 +4369,7 @@ mod tests {
             check_instance(
                 &bottom_level,
                 device(8),
-                (&scaled, 0, 0, InstanceFlags::empty()),
+                (&scaled, 0, 0, AccelerationStructureInstanceFlags::empty()),
             )
             .expect("a scale has an inverse");
         }
@@ -4216,26 +4385,42 @@ mod tests {
         let mut infinite = identity;
         infinite[2][0] = f32::INFINITY;
         for (transform, id, offset, flags) in [
-            (identity, 1 << 24, 0, InstanceFlags::empty()),
-            (identity, 0, 1 << 24, InstanceFlags::empty()),
-            (identity, 0, 0, InstanceFlags::from_bits_retain(1 << 4)),
+            (
+                identity,
+                1 << 24,
+                0,
+                AccelerationStructureInstanceFlags::empty(),
+            ),
+            (
+                identity,
+                0,
+                1 << 24,
+                AccelerationStructureInstanceFlags::empty(),
+            ),
             (
                 identity,
                 0,
                 0,
-                InstanceFlags::FORCE_OPAQUE | InstanceFlags::NO_OPAQUE,
+                AccelerationStructureInstanceFlags::from_bits_retain(1 << 4),
             ),
-            (flat, 0, 0, InstanceFlags::empty()),
-            (dependent, 0, 0, InstanceFlags::empty()),
-            (nan, 0, 0, InstanceFlags::empty()),
-            (infinite, 0, 0, InstanceFlags::empty()),
+            (
+                identity,
+                0,
+                0,
+                AccelerationStructureInstanceFlags::FORCE_OPAQUE
+                    | AccelerationStructureInstanceFlags::NO_OPAQUE,
+            ),
+            (flat, 0, 0, AccelerationStructureInstanceFlags::empty()),
+            (dependent, 0, 0, AccelerationStructureInstanceFlags::empty()),
+            (nan, 0, 0, AccelerationStructureInstanceFlags::empty()),
+            (infinite, 0, 0, AccelerationStructureInstanceFlags::empty()),
         ] {
             assert_invalid(
                 check_instance(&bottom_level, device(8), (&transform, id, offset, flags)),
                 operation,
             );
         }
-        let instance = (&identity, 0, 0, InstanceFlags::empty());
+        let instance = (&identity, 0, 0, AccelerationStructureInstanceFlags::empty());
         assert_invalid(
             check_instance(&bottom_level, device(24), instance),
             operation,
@@ -4245,7 +4430,10 @@ mod tests {
         let top = facts(
             16,
             AccelerationStructureKind::TopLevel,
-            Some(built(Shape::Instances(1), BuildFlags::empty())),
+            Some(built(
+                Shape::Instances(1),
+                AccelerationStructureBuildFlags::empty(),
+            )),
         );
         assert_invalid(check_instance(&top, device(8), instance), operation);
     }
@@ -4272,7 +4460,8 @@ mod tests {
             0x00AB_CDEF,
             0x5A,
             0x0012_3456,
-            InstanceFlags::FORCE_OPAQUE | InstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
+            AccelerationStructureInstanceFlags::FORCE_OPAQUE
+                | AccelerationStructureInstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
             0x0102_0304_0506_0708,
         );
         assert_eq!(record.id_and_mask, 0x5AAB_CDEF);
@@ -4332,7 +4521,8 @@ mod tests {
             0x00AB_CDEF,
             0x5A,
             0x0012_3456,
-            InstanceFlags::FORCE_OPAQUE | InstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
+            AccelerationStructureInstanceFlags::FORCE_OPAQUE
+                | AccelerationStructureInstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
             0x0102_0304_0506_0708,
         );
         let mut bytes = Vec::new();
@@ -4354,17 +4544,25 @@ mod tests {
     fn each_instance_flag_has_the_bit_of_the_optix_flag_with_its_effect() {
         let optix = [
             (
-                InstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
+                AccelerationStructureInstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
                 1,
                 "DISABLE_TRIANGLE_FACE_CULLING",
             ),
             (
-                InstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE,
+                AccelerationStructureInstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE,
                 2,
                 "FLIP_TRIANGLE_FACING",
             ),
-            (InstanceFlags::FORCE_OPAQUE, 4, "DISABLE_ANYHIT"),
-            (InstanceFlags::NO_OPAQUE, 8, "ENFORCE_ANYHIT"),
+            (
+                AccelerationStructureInstanceFlags::FORCE_OPAQUE,
+                4,
+                "DISABLE_ANYHIT",
+            ),
+            (
+                AccelerationStructureInstanceFlags::NO_OPAQUE,
+                8,
+                "ENFORCE_ANYHIT",
+            ),
         ];
         for (flag, bit, name) in optix {
             let record = optix_record([[0.0; 4]; 3], 0, 0, 0, flag, 1);
@@ -4382,12 +4580,9 @@ mod tests {
         assert_eq!(RecordLayout::Standard.size(), 64);
         for device_type in [
             DeviceType::Default,
-            DeviceType::D3d11,
             DeviceType::D3d12,
             DeviceType::Vulkan,
-            DeviceType::Metal,
             DeviceType::Cpu,
-            DeviceType::Wgpu,
         ] {
             assert_eq!(
                 RecordLayout::of(device_type),
@@ -4473,7 +4668,7 @@ mod tests {
             state: Rc::clone(state),
             built: Built {
                 shape: Shape::Instances(1),
-                flags: BuildFlags::ALLOW_COMPACTION,
+                flags: AccelerationStructureBuildFlags::ALLOW_COMPACTION,
                 handles: None,
             },
             bottom_levels: read_by(RecordLayout::Standard, bottom_levels),
@@ -4762,7 +4957,7 @@ mod tests {
             current.built,
             Some(Built {
                 shape: Shape::Instances(1),
-                flags: BuildFlags::ALLOW_COMPACTION,
+                flags: AccelerationStructureBuildFlags::ALLOW_COMPACTION,
                 handles: None,
             })
         );

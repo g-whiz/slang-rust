@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-24 |
+| Date | 2026-12-25 |
 | Applies to | The repository's configuration, recipes, hooks, and continuous integration |
 
 ## Abstract
@@ -186,7 +186,7 @@ Cargo refuses to package a crate whose dependency, optional or not, names a crat
 
 `doc-site` passes `cargo doc` the feature `vendored` of each selected package that declares one, which it reads from `cargo metadata`. Cargo refuses a feature of a package that the command does not select, so a fixed list of features fails whenever `release_packages` leaves out a package that the list names (Section 9.4).
 
-`check-semver` passes `--workspace` with `--default-features` (TOOL-38), so it never enables `rhi`. Section 9.10.5 states how the check covers the crates of the second release.
+`check-semver` passes `--workspace` with `--default-features` (TOOL-38), so it never enables `rhi`. The recipe `check-semver-rhi` covers `slang-rhi` and the backend `rhi` of `slango` (TOOL-64).
 
 `check-msrv` keeps the default features of every package, so it builds no slang-rhi. `check-deny` and `check-unused-deps` need no change:
 
@@ -308,7 +308,8 @@ This table lists every recipe, what it runs, and whether `check` runs it. The co
 | `check-miri-rhi` | `checks` | `env -u VULKAN_SDK -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH CARGO_TARGET_DIR=target/miri-rhi cargo +nightly miri nextest run -p slang-rhi --features optix,cpu --no-tests=fail`, on Linux only (TOOL-52, TOOL-60). Under Miri, nextest selects the profile `default-miri`. The build scripts run natively, so its first run in `target/miri-rhi` clones Slang into `target/miri-rhi/miri/slang-src` and builds Slang, slang-glslang, and slang-rhi from source, and it needs the tools of a vendored build and the nightly toolchain | No, because it builds Slang and slang-rhi from source. CI does not run it (RHQ-9 of `docs/design/slang-rhi.md`) |
 | `check-features` | `checks` | The two cargo hack commands of Section 4.8 for the feature powerset, which includes each single feature and leaves out `vendored` (TOOL-32, TOOL-48). The first checks every package except `slango` and the examples package, and the second checks those with `--exclude-features vendored,rhi,cuda,optix,cpu,neural` and `--exclude-no-default-features`, which leaves out their combination without `wgpu` (TOOL-48) | No, the CI job `ci-only` runs it |
 | `check-msrv` | `checks` | The MSRV command of Section 4.8, which checks the workspace with `cargo hack check` and the toolchain that `rust-version` names | No, the CI job `ci-only` runs it, and its first local run downloads that toolchain (Section 14.3) |
-| `check-semver` | `checks` | cargo semver-checks with `--workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features`, against the last release of each crate on crates.io (TOOL-38). It skips the members with `publish = false` by itself, so it checks `slang-bindgen`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, `slango-macros`, and `slang-slint` (Section 9.10.5), and while the releases are alphas it runs none of the tool's checks of the API (Section 9.3) | No, because it fetches each baseline from crates.io and builds every crate twice. The CI job `semver` runs it |
+| `check-semver` | `checks` | cargo semver-checks with `--workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features`, against the last release of each crate on crates.io (TOOL-38). It skips the members with `publish = false` by itself, so it checks `slang-bindgen`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, `slango-macros`, and `slang-slint` (Section 9.3) | No, because it fetches each baseline from crates.io and builds every crate twice. The CI job `semver` runs it |
+| `check-semver-rhi` | `checks` | The two cargo semver-checks commands of TOOL-64, for `slang-rhi` and for `slango` with `rhi,optix,cpu,neural`, with the value of `vendored_environment` before each. Available on Linux only | No, the release procedure runs it, because it builds Slang and slang-rhi from source for each crate and each baseline |
 | `check-package` | `checks` | `scripts/check-package` with `documentation_site` and the crates of `release_packages`, which compares `release_packages` with the members without `publish = false`, checks the `documentation` field of each crate, prints `cargo package --list` and runs `cargo package --no-verify` for each crate of `release_packages`, and checks each `.crate` file (TOOL-45). Available on Linux and macOS only, and only on a committed tree (Section 9.6) | No, the release procedure runs it |
 | `check-release` | `checks` | `scripts/check-release` with `documentation_site` and the crates of `release_packages`, which reads each crate from crates.io and checks its version, its `documentation` field, and that the address answers (Section 9.6) | No, it checks a release after the publish |
 | `doc-site` | `release` | The documentation command of Section 4.8 on the vendored route for the crates of `release_packages`, with the feature `vendored` of each of them that declares one, which it reads from `cargo metadata`, and then `scripts/check-doc-site`, which checks that each crate has its index page, writes the index page of the site, and checks the site (TOOL-41). Its first run in `target/vendored` clones Slang and builds Slang and slang-glslang | No, the release procedure and the documentation workflow run it |
@@ -530,7 +531,7 @@ Claude Code asks before it runs any other recipe, such as `fmt`, `merge`, `check
 
 TOOL-47. The allow list MUST NOT hold a recipe that publishes, tags, deploys, or yanks, which are `publish`, `tag-release`, and `yank`, or any command that runs one of them, such as `cargo publish` or `gh release`. Each of them acts in public and needs the owner's go-ahead (Section 9.6), and an entry in the allow list would let an agent run it without asking.
 
-The other recipes of the release procedure stay off the allow list as well, by a choice of the design: `check-semver`, `check-package`, `check-release`, `doc-site`, and `publish-dry-run`. Each of them reaches the network or builds Slang from source, as `check-vendored` does, and none of them is part of `check`.
+The other recipes of the release procedure stay off the allow list as well, by a choice of the design: `check-semver`, `check-semver-rhi`, `check-package`, `check-release`, `doc-site`, and `publish-dry-run`. Each of them reaches the network or builds Slang from source, as `check-vendored` does, and none of them is part of `check`.
 
 ## 6. Custom Checkers
 
@@ -1310,7 +1311,7 @@ These dependencies shape the lists:
 - `clang`, for `slang-bindgen`, which every build of `slang-compiler-sys` compiles on the user's machine (SCS-61 of `docs/design/slang-compiler-sys.md`).
 - wgpu 30 and `pollster`, for `slango` and the examples package.
 - winit 0.30.13, for the examples package only, with its default features off and the features `rwh_06`, `x11`, `wayland`, and `wayland-dlopen` on.
-- `slint` with the version requirement `~1.18` and its default features off. `slang-slint` enables the features that Section 4.1 of `docs/design/slang-slint.md` lists and no windowing backend or renderer of Slint. The examples package enables Slint's windowing backend on winit and its FemtoVG renderer on wgpu (Section 10 of that design).
+- `slint` with the version requirement `>=1.18, <1.20` and its default features off. `slang-slint` enables the features that Section 4.1 of `docs/design/slang-slint.md` lists and no windowing backend or renderer of Slint. The examples package enables Slint's windowing backend on winit and its FemtoVG renderer on wgpu (Section 10 of that design).
 
 Slint's winit backend turns on winit's feature `wayland-csd-adwaita` for every example, including `windowed-renderer`, as Section 3.6 of `docs/design/slang-slint.md` records. `sctk-adwaita` and the crates under BSD licences below are therefore in the graph.
 
@@ -1320,9 +1321,9 @@ The licence allow-list holds `Apache-2.0 WITH LLVM-exception`, the licence of `s
 | --- | --- | --- |
 | `Apache-2.0` | `clang` and `clang-sys`, and `glob`, `libc`, `cfg-if`, and `windows-link`, whose licence `MIT OR Apache-2.0` it satisfies | `slang-bindgen` |
 | `BSD-2-Clause` | `arrayref` 0.3.9 | `tiny-skia` 0.11 and 0.12, and `tiny-skia-path` 0.11 |
-| `BSD-3-Clause` | `tiny-skia` and `tiny-skia-path` 0.11.4 and 0.12.0, and `bindgen` 0.72.1 | `tiny-skia` 0.11 through `sctk-adwaita` 0.10, `tiny-skia` 0.12 through `resvg` of `i-slint-common`, and `bindgen` as a build dependency of `skia-bindings` of Slint's Skia renderer, which `i-slint-backend-winit` uses only on Apple targets other than macOS |
+| `BSD-3-Clause` | `tiny-skia` and `tiny-skia-path` 0.11.4 and 0.12.0, and `bindgen` 0.73.2 | `tiny-skia` 0.11 through `sctk-adwaita` 0.10, `tiny-skia` 0.12 through `resvg` of `i-slint-common`, and `bindgen` as a build dependency of `skia-bindings` of Slint's Skia renderer, which `i-slint-backend-winit` uses only on Apple targets other than macOS |
 | `BSL-1.0` | `clipboard-win` 5.5.0 and `error-code` 3.4.0 | `arboard` of `i-slint-backend-winit`, on Windows |
-| `GPL-3.0-only` | The seven crates of Slint 1.18.1 in the graph, `slint`, `slint-macros`, `i-slint-backend-selector`, `i-slint-common`, `i-slint-compiler`, `i-slint-core`, and `i-slint-core-macros`, each under `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | `slint`, which only `slang-slint` and the examples package depend on (TOOL-34), on all four tested targets |
+| `GPL-3.0-only` | The seven crates of Slint 1.19.1 in the graph, `slint`, `slint-macros`, `i-slint-backend-selector`, `i-slint-common`, `i-slint-compiler`, `i-slint-core`, and `i-slint-core-macros`, each under `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` | `slint`, which only `slang-slint` and the examples package depend on (TOOL-34), on all four tested targets |
 | `ISC` | `libloading` | `slang-bindgen` |
 | `MIT` | The crates under MIT alone, which are `block2`, `cfg_aliases`, `crunchy`, `dlib`, `libm`, `objc2`, `objc2-encode`, `objc2-foundation`, `ordered-float`, `redox_syscall`, `slab`, `tokio`, which only the WebAssembly target reaches, `wayland-sys`, and `xml-rs`. It also satisfies `termcolor` and `winapi-util`, under `Unlicense OR MIT` | wgpu and winit |
 | `Unicode-3.0` | `unicode-ident`, under `(MIT OR Apache-2.0) AND Unicode-3.0` | wgpu |
@@ -1353,33 +1354,33 @@ No exception covers a subtree such as that of winit. Such an exception would sto
 | --- | --- | --- |
 | `bitflags@1.3.2` | `core-graphics` 0.23 in the macOS backend and `redox_syscall` 0.4 in the Redox backend of winit | 2, of wgpu 30 and winit |
 | `block2@0.5.1` | `objc2-foundation` 0.2 and the macOS backend of winit | 0.6, of `wgpu-hal` 30 |
+| `calloop@0.13.0` | winit 0.30 and its `smithay-client-toolkit` 0.19 | 0.14, of `smithay-client-toolkit` 0.20 of `smithay-clipboard` of `i-slint-backend-winit` 1.19 |
+| `calloop-wayland-source@0.3.0` | `smithay-client-toolkit` 0.19 of winit | 0.4, of `smithay-client-toolkit` 0.20 of `smithay-clipboard` of `i-slint-backend-winit` 1.19 |
 | `foldhash@0.1.5` | `hashbrown` 0.15.5 of `petgraph` 0.8, which naga 30 requires | 0.2.0, of `hashbrown` 0.16.1 |
-| `glow@0.17.0` | `wgpu-hal` 30 | 0.18, of `femtovg` 0.27 and `i-slint-renderer-femtovg` 1.18 |
-| `hashbrown@0.14.5` | `rowan` 0.17 of `i-slint-compiler` 1.18 of `slint-macros` | 0.15.5 and 0.16.1, which have their own entries, and 0.17.2, of `fontique` and `indexmap` 2 |
+| `glow@0.17.0` | `wgpu-hal` 30 | 0.18, of `femtovg` 0.28 and `i-slint-renderer-femtovg` 1.19 |
+| `hashbrown@0.14.5` | `rowan` 0.17 of `i-slint-compiler` 1.19 of `slint-macros` | 0.15.5 and 0.16.1, which have their own entries, and 0.17.2, of `fontique` and `indexmap` 2 |
 | `hashbrown@0.15.5` | `petgraph` 0.8 of naga 30 | 0.16.1 and 0.17.2 |
 | `hashbrown@0.16.1` | `gpu-allocator` 0.28 of `wgpu-hal` 30 | 0.17.2, of `indexmap` 2 of naga |
-| `itertools@0.13.0` | `bindgen` 0.72, a build dependency of `skia-bindings` on Apple targets other than macOS | 0.15, of `femtovg` 0.27 and `i-slint-compiler` 1.18 |
 | `jni-sys@0.3.1` | `ndk-sys` 0.6 of `wgpu-hal` and `ndk` 0.9 of winit, as a shim over 0.4 | 0.4, of `jni` 0.22 of `android-activity` in the Android backend of winit |
 | `linux-raw-sys@0.4.15` | `rustix` 0.38 of winit and its Wayland backend | 0.12, of `rustix` 1 |
 | `miniz_oxide@0.8.9` | `png` 0.18 of `image` 0.25 of `i-slint-core`, directly | 0.9.1, of the compression crate of the same `png` |
-| `nom@7.1.3` | `cexpr` 0.6 of `bindgen` 0.72 | 8, of `tree_magic_mini` 3.2 of `wl-clipboard-rs` of `arboard` |
 | `objc2@0.5.3` | The macOS backend of winit, with `objc2-app-kit` and `objc2-foundation` 0.2 | 0.6, of `wgpu-hal` 30 |
 | `objc2-app-kit@0.2.2` | The macOS backend of winit 0.30 of the examples package | 0.3.2, of `i-slint-core` on macOS |
 | `objc2-foundation@0.2.2` | The macOS backend of winit | 0.3, of `objc2-metal` 0.3 of `wgpu-hal` 30 |
-| `objc2-ui-kit@0.2.2` | The iOS backend of winit 0.30 | 0.3, of `i-slint-backend-winit` 1.18 |
-| `read-fonts@0.41.0` | `fontique` 0.11, `harfrust` 0.12, `i-slint-renderer-skia` 1.18, and `skrifa` 0.44 in the tree of Slint | 0.47, of `skrifa` 0.50 of `swash` 0.2 of `femtovg` 0.27 |
+| `objc2-ui-kit@0.2.2` | The iOS backend of winit 0.30 | 0.3, of `i-slint-backend-winit` 1.19 |
+| `read-fonts@0.41.0` | `fontique` 0.12, `harfrust` 0.12, `i-slint-renderer-skia` 1.19, and `skrifa` 0.44 in the tree of Slint | 0.47, of `skrifa` 0.50 of `swash` 0.2 of `femtovg` 0.28 |
 | `redox_syscall@0.4.1` | The Redox backend of winit | 0.5, of `parking_lot_core` of wgpu, and 0.9, of `libredox` of `orbclient` |
 | `redox_syscall@0.5.18` | `parking_lot_core` 0.9 of wgpu 30 | 0.9, of `libredox` 0.1 of `orbclient` in the Redox backend of winit |
-| `rustc-hash@1.1.0` | naga 30, `naga-types` 30, and `wgpu-core` 30, and `rowan` 0.17 of `i-slint-compiler` | 2, of `bindgen` 0.72 |
+| `rustc-hash@1.1.0` | naga 30, `naga-types` 30, and `wgpu-core` 30, and `rowan` 0.17 of `i-slint-compiler` | 2, of `bindgen` 0.73, a build dependency of `skia-bindings` on Apple targets other than macOS |
 | `rustix@0.38.44` | winit, `calloop` 0.13, and `smithay-client-toolkit` 0.19 | 1, of `wayland-backend`, `x11rb`, and `polling` |
-| `shlex@1.3.0` | `bindgen` 0.72 | 2, of `cc` |
-| `skrifa@0.44.0` | `i-slint-common` 1.18, `i-slint-core` 1.18, `parley` 0.11, and `usvg` 0.48 | 0.50, of `swash` 0.2 of `femtovg` 0.27 |
+| `skrifa@0.44.0` | `i-slint-common` 1.19, `i-slint-core` 1.19, `parley_engine` 0.12, and `usvg` 0.49 | 0.50, of `swash` 0.2 of `femtovg` 0.28 |
+| `smithay-client-toolkit@0.19.2` | winit 0.30 and its `sctk-adwaita` 0.10 | 0.20, of `smithay-clipboard` 0.7 of `i-slint-backend-winit` 1.19 |
 | `smol_str@0.2.2` | winit 0.30 of the examples package | 0.3.7, of `i-slint-compiler` |
 | `syn@2.0.119` | `jni-sys-macros`, `windows-implement`, `windows-interface`, and `zerocopy-derive`, and `slango-codegen`, `slango-macros`, and `prettyplease` 0.2 (SLM-3 of `docs/design/slango-macros.md`) | 3.0.10, of `bytemuck_derive`, `thiserror-impl`, and `wasm-bindgen-macro-support` |
 | `thiserror@1.0.69` | `calloop` 0.13, `ndk` 0.9, and `smithay-client-toolkit` 0.19 of winit | 2, of wgpu 30 |
 | `thiserror-impl@1.0.69` | `thiserror` 1 | 2, of `thiserror` 2 |
-| `tiny-skia@0.11.4` | `sctk-adwaita` 0.10 | 0.12, of `resvg` 0.48 of `i-slint-common` |
-| `tiny-skia-path@0.11.4` | `tiny-skia` 0.11 | 0.12, of `tiny-skia` 0.12 and `usvg` 0.48 |
+| `tiny-skia@0.11.4` | `sctk-adwaita` 0.10 | 0.12, of `resvg` 0.49 of `i-slint-common` |
+| `tiny-skia-path@0.11.4` | `tiny-skia` 0.11 | 0.12, of `tiny-skia` 0.12 and `usvg` 0.49 |
 | `windows-link@0.2.1` | `libloading` 0.8 and `windows-result` 0.4 in the tree of wgpu 30, and `windows-sys` 0.61 | 0.100.0, which has its own entry, and 0.101, of `windows-sys` 0.101 |
 | `windows-link@0.100.0` | `jni` 0.22 of `android-activity` in the Android backend of winit and of `webbrowser` 1.2 of Slint | 0.2.1, which has its own entry, and 0.101, of `windows-sys` 0.101 |
 | `windows-sys@0.52.0` | The Windows backend of winit | 0.59.0 and 0.61.2, which have their own entries, and 0.101, of `rustix` 1 and `polling` |
@@ -1390,12 +1391,12 @@ The `ignore` list of the `[advisories]` table holds six advisories by the owner'
 
 | Advisory | Crate | How it enters | Removed when |
 | --- | --- | --- | --- |
-| RUSTSEC-2026-0441 | `pin-utils` 0.1.1, whose repository is archived | `spin_on` 0.1.1, which `slint-macros` 1.18.1 requires unconditionally, so no feature set of Slint avoids it. It runs only at build time, inside a procedural macro | A release of Slint no longer depends on `pin-utils` |
+| RUSTSEC-2026-0441 | `pin-utils` 0.1.1, whose repository is archived | `spin_on` 0.1.1, which `slint-macros` 1.19.1 requires unconditionally, so no feature set of Slint avoids it. It runs only at build time, inside a procedural macro | A release of Slint no longer depends on `pin-utils` |
 | RUSTSEC-2026-0370 | `zvariant` 5.15 | Slint's winit backend, in the unpublished examples package only (Section 3.6 of `docs/design/slang-slint.md`) | `Cargo.lock` no longer holds `zvariant` 5.15, such as after a release of Slint's winit backend that requires another `zbus` |
 | RUSTSEC-2026-0371 | `zbus_names` 4.3 | As for RUSTSEC-2026-0370 | `Cargo.lock` no longer holds `zbus_names` 4.3, as for RUSTSEC-2026-0370 |
 | RUSTSEC-2026-0372 | `zvariant_derive` 5.15 | As for RUSTSEC-2026-0370 | `Cargo.lock` no longer holds `zvariant_derive` 5.15, as for RUSTSEC-2026-0370 |
 | RUSTSEC-2026-0192 | `ttf-parser` 0.25 | Slint's winit backend, through `sctk-adwaita` 0.10, in the unpublished examples package only | `Cargo.lock` no longer holds `ttf-parser` 0.25, such as after a release of winit or Slint without `sctk-adwaita` 0.10 |
-| RUSTSEC-2026-0543 | `chrono` 0.4.46. The advisory affects every version of `chrono` | `i-slint-core` 1.18.1, which `slint` 1.18.1 requires in `slang-slint` and the unpublished examples package. No published crate depends on it | A release of Slint no longer depends on `chrono` |
+| RUSTSEC-2026-0543 | `chrono` 0.4.46. The advisory affects every version of `chrono` | `i-slint-core` 1.19.1, which `slint` 1.19.1 requires in `slang-slint` and the unpublished examples package. No published crate depends on it | A release of Slint no longer depends on `chrono` |
 
 The `[advisories]` table sets `unmaintained = "all"`, so cargo-deny reports every unmaintained crate in the graph, transitive dependencies included. The scope is explicit because its default differs between versions. CI installs the latest cargo-deny, which was 0.20.2 in run 46203225513 on 2026-11-28, and the development container has 0.22.0, whose default `workspace` reports only the direct dependencies of a workspace crate. All six crates above are transitive, so under that default none of the six entries matched an advisory, and TOOL-31 turned each into an error. With the explicit scope, both versions report the same advisories, and the check stays as strict as under 0.20.2.
 
@@ -1413,7 +1414,7 @@ No member inherits a `readme` field. Each library crate sets `readme = "README.m
 
 The one exception is the `license` field of a member that ARCH-36 assigns another licence. `slang-compiler-sys` and every later `-sys` or `-src` crate MUST set it to `Apache-2.0 WITH LLVM-exception`, and `slang-slint` MUST set it to `GPL-3.0-or-later`.
 
-TOOL-5. An agent MUST NOT change `rust-version` except in a change whose stated purpose is to raise it, and that change updates Section 14.3 and the section `Requirements` of the root `README.md`, which is the home of the MSRV for users (Section 4.1 of `docs/writing-readmes.md`). The MSRV is a promise to users (DEP-4 of the coding standard), and a raise hidden in another change breaks their builds without notice.
+TOOL-5. An agent MUST NOT change `rust-version` except in a change whose stated purpose is to raise it, and that change updates Section 14.3 and the section `Requirements` of the root `README.md`, which is the home of the MSRV for users (Section 4.1 of `docs/writing-readmes.md`). The MSRV is a promise to users (DEP-4 of the coding standard), and a raise hidden in another change breaks their builds without notice. A minor release MAY raise the MSRV, and a patch release MUST NOT (TOOL-37).
 
 TOOL-27. Every published crate MUST carry the metadata fields that the row of `clippy::cargo_common_metadata` in Section 4.5 of the coding standard lists, inheriting those that TOOL-4 places in `[workspace.package]` and setting `description`, `keywords`, `categories`, and the `documentation` field of TOOL-40 itself. Every member that the next release does not publish MUST set `publish = false`, as TOOL-35 states. Clippy reports a missing field on every member that does not set `publish = false`, so the check fails until the metadata is complete.
 
@@ -1444,19 +1445,17 @@ The repository has no `NOTICE` file.
 
 TOOL-35. The `justfile` MUST hold the packages of the next release once, in the variable `release_packages`, in the order in which they depend on each other, and every recipe of the release procedure MUST read them from there. Every other member MUST set `publish = false` in its manifest. A second list can diverge from the first. Cargo refuses to publish a member with `publish = false` even when a command names it, so the manifest, not care, keeps a member out of a release.
 
-For the first release, `release_packages` holds `slang-bindgen slang-src slang-compiler-sys slang-glslang-sys slang-compiler slango slango-codegen slango-macros`, the crates that Section 13 of the architecture design assigns to it. These members set `publish = false`:
-
-- The examples package, which is never published.
-- `slang-slint`, which belongs to the second release. The change that prepares the second release removes the field and adds the crate to `release_packages`.
-- `slang-rhi-sys` and `slang-rhi`, which M9 adds and which belong to the second release in the same way (Section 13 of the architecture design).
-
-For the second release, `release_packages` holds every member except the examples package, in the order of Section 9.10.2, and the examples package is the only member that sets `publish = false`.
+`release_packages` holds the eleven library crates, in the order of Section 9.10.2. The examples package, which is never published, is the only member that sets `publish = false`.
 
 `check-package` fails when the members without `publish = false` differ from `release_packages` (Section 9.6).
 
 TOOL-36. Every release MUST publish every crate of `release_packages` at a version that crates.io does not hold yet. The crates other than `slang-src` MUST share the version of `[workspace.package]`, and every requirement between members MUST name the version of the same release. `slang-src` MUST take the version that SRC-13 of `docs/design/slang-src.md` derives from the version of the release and the recorded Slang.
 
-The reason is the exact requirements of the workspace. Every requirement between members is exact while the releases are alphas (TOOL-37), and these four are exact for reasons of their own, which hold for any release:
+Every requirement of one member on another MUST be exact, written with `=`, such as `"=1.0.0"`. The crates share formats and items that the promise of ARCH-41 does not cover, such as the hidden interface between `slango` and the code of `shader!`, the raw bindings, and the shared folder. Two crates of different releases could disagree on them without an error from Cargo.
+
+A program that names two of the crates therefore updates both at once. The re-exports of the lower crates, such as `slang_rhi::slang_compiler`, spare most programs a second entry in their manifest.
+
+These requirements would have to be exact even without that reason:
 
 | Crate | Requires exactly | Where the requirement is declared |
 | --- | --- | --- |
@@ -1467,36 +1466,31 @@ The reason is the exact requirements of the workspace. Every requirement between
 
 A crate that requires another exactly cannot move to a new version of it without a release of its own. Publishing every crate in every release, at one shared version, is the simplest rule that keeps every exact requirement satisfiable, and the tag of a release then names the version of every crate except `slang-src`. The cost, a new version of a crate that did not change, is a choice of the design.
 
-Every crate stays below version 1.0 (Section 13 of the architecture design). Below 1.0, Cargo treats a change of the minor number as breaking and a change of the patch number as compatible [CARGO-SEMVER].
+TOOL-37. Every release MUST have a shared version `<major>.<minor>.<patch>` without a pre-release. The step from the last release MUST be the largest that any crate needs under the promise of ARCH-41 of the architecture design:
 
-TOOL-37. Every release MUST be an alpha release, with the version `0.<M>.0-alpha.<N>`, until the owner decides otherwise. A release whose public API breaks a dependent of the previous release, in any of its crates, MUST raise `<M>` by one and set `<N>` to 1. Any other release MUST keep `<M>` and raise `<N>` by one. The public API of an alpha is unstable and may change in any release, as the section `Status` of the root `README.md` tells users, and the minor number tells a dependent which releases break its build.
+| Step | A release takes it when |
+| --- | --- |
+| Major | It breaks something that the promise covers, such as a public item of a safe crate, or it moves Slint to an incompatible version, because covered items of `slang-slint` name types of Slint |
+| Minor | It adds to the public API, raises the minimum supported Rust version, moves the recorded Slang, or makes an incompatible change only to what the promise excludes, such as a move of wgpu to an incompatible version |
+| Patch | It does none of these |
 
-The owner decided this rule on 2026-11-19, for the second release (decision 2 of Section 9.10.1). The first release was `0.1.0-alpha.1`, and the second is `0.2.0-alpha.1`, because M10 breaks the public API of `slango` (Section 17.6 of `docs/design/slango.md`).
+A break in one crate therefore raises the major number of all eleven, a cost that the design accepts for the reason that TOOL-36 gives.
 
-A caret requirement on a pre-release matches only later pre-releases of the same major, minor, and patch numbers (Section 3.1 of `docs/design/slang-src.md`). A dependent that requires `"0.1.0-alpha.1"` therefore never receives `0.2.0-alpha.1` from `cargo update`, while it would have received a breaking `0.1.0-alpha.2`.
+Between two releases, `main` carries a provisional version, which is never published:
 
-This confirmed the former assumption TA-29 with the resolver of Cargo 1.99.1. In a scratch project with a path dependency and a `version` requirement, `cargo generate-lockfile --offline` gave these results:
+- The change that follows the release `<major>.<minor>.<patch>` MUST set the next patch version with the pre-release `dev`, such as `1.0.1-dev` after `1.0.0`. crates.io already holds the released version, and `check-package` fails for a package that differs from a published file of the same version (TOOL-45).
+- A change that needs a larger step MUST raise the provisional version in the same change, such as to `1.1.0-dev` or `2.0.0-dev`. Otherwise, the CI job `semver` fails for each break that `check-semver` sees (Section 9.3).
+- The change that prepares a release MUST remove the pre-release and check that the step fits the changes that no tool sees, which Section 9.3 lists. The agent states the step and its reasons in its report to the owner, and the release notes list the breaking changes and the incompatible changes of excluded parts.
 
-| Version of the dependency | Requirement | Result |
-| --- | --- | --- |
-| `0.2.0-alpha.1` | `"0.1.0-alpha.1"` | No match: "failed to select a version for the requirement `dep = "^0.1.0-alpha.1"`", with exit status 101 |
-| `0.1.0-alpha.2` | `"0.1.0-alpha.1"` | Match |
-| `0.2.0-alpha.1` | `"0.2.0-alpha.1"` | Match |
-| `0.2.0-alpha.1` | `"0.1"` | No match |
+A change of the version alters these places:
 
-The patch number stays 0 while every release is an alpha, by a choice of the design, because the pre-release identifier already orders the releases of one minor number, and a third number would add a choice without a use.
+- The version of `[workspace.package]`, every requirement between members, and `Cargo.lock`.
+- The version of `slang-src`, whose Slang identifiers come last (SRC-13 of `docs/design/slang-src.md`). The release `1.0.0` gives `1.0.0-slang.2026.23.1.0.g2cce5d213`, and `1.0.1-dev` gives `1.0.1-dev.slang.2026.23.1.0.g2cce5d213`.
+- Each version in the API documentation or a README that RDM-33 of `docs/writing-readmes.md` then requires to change.
 
-These rules carry out the policy:
+The version of `slang-src` has the form of a pre-release in every release, so a requirement such as `"1.0"` does not match it. This has no effect, because every dependent requires it exactly (SRC-14 of `docs/design/slang-src.md`).
 
-- The change that follows a release MUST raise `<N>` by one in the version of `[workspace.package]`, in every requirement between members, and in the version of `slang-src`, whose release identifiers come first and whose Slang identifiers stay last (SRC-13 of `docs/design/slang-src.md`). It also raises each version that the API documentation and each crate README name, as step 1 of Section 9.6 requires. The root README is raised by the change that follows a publication (RDM-33 of `docs/writing-readmes.md`). This version is provisional, because the change that follows a release cannot know whether the next release breaks.
-- The change that prepares a release MUST decide whether the release breaks the public API of a crate against the previous release, and MUST raise `<M>` and set `<N>` to 1 in the same places when it does. cargo-semver-checks runs no check between two alphas (Section 9.3), so the decision is a judgement of the agent, which reads the migration sections of the design documents and MAY run cargo-semver-checks with `--release-type minor` by hand, as TQ-17 describes, as evidence. The agent states the decision and its reasons in its report to the owner, and the release notes of step 2 of Section 9.6 list the breaking changes.
-- A provisional version that a raise of `<M>` replaces is skipped. It is never published, and no later release uses it. The second release skips `0.1.0-alpha.2`, which the change that followed the first release set.
-- Every requirement of one member on another MUST be exact, written with `=`, such as `"=0.1.0-alpha.1"`. An alpha makes no promise of compatibility, and a caret requirement on a pre-release also accepts every later pre-release of the same version (Section 3.1 of `docs/design/slang-src.md`), which could pair a crate with an incompatible alpha of another.
-- A release that fails or turns out wrong is followed by the next alpha. No version is published twice, as Sections 9.7 and 9.8 apply.
-
-The open questions that the review of Section 9.5 defers MUST be decided before the first release that is not an alpha, because that release promises compatibility for its API.
-
-`check-semver` compares each crate with the baseline that Section 9.3 defines. While every release is an alpha, crates.io holds only pre-releases of these crates, so the baseline of each crate is its newest version, which is the previous alpha. Section 9.3 states what the check reports between two alphas.
+A release that fails or turns out wrong is followed by the next patch release. No version is published twice, as Sections 9.7 and 9.8 apply.
 
 ### 9.3. The Check for Breaking Changes
 
@@ -1508,7 +1502,7 @@ The recipe runs this command, which Section 4.8 of the coding standard, the owne
 cargo semver-checks --workspace --exclude slang-src --exclude slang-glslang-sys --exclude slang-rhi-sys --exclude slang-rhi --default-features
 ```
 
-The recipe MUST also exclude each crate of `release_packages` of which crates.io holds no version, with one `--exclude` for each, from the change that adds the crate to `release_packages` until the change that follows its first publication. The tool fails such a crate with "not found in registry" and exit status 101 and has no option to skip it (TOOL-39), so without the exclusion the CI job `semver` fails on every commit between the two changes, and Hard Rule 11 of `AGENTS.md` then blocks the merge. In the second release, this applied to `slang-slint` (Section 9.10.5), and crates.io now holds a version of every crate of `release_packages`, so the command holds no such `--exclude`.
+The recipe MUST also exclude each crate of `release_packages` of which crates.io holds no version, with one `--exclude` for each, from the change that adds the crate to `release_packages` until the change that follows its first publication. The tool fails such a crate with "not found in registry" and exit status 101 and has no option to skip it (TOOL-39), so without the exclusion the CI job `semver` fails on every commit between the two changes, and Hard Rule 11 of `AGENTS.md` then blocks the merge. crates.io holds a version of every crate of `release_packages`, so the command holds no such `--exclude`.
 
 The command selects the crates in this way:
 
@@ -1520,29 +1514,55 @@ The help text of `cargo semver-checks check-release` of version 0.51.0 lists `--
 
 The exit status is 0 when the tool finds no breaking change, 100 when it finds one, and 101 when the check cannot complete [CSC-README].
 
-While every release is an alpha, the check reports no change of the API. cargo-semver-checks 0.51.0 judges the step from `0.1.0-alpha.1` to `0.1.0-alpha.2` to be a major change, then runs none of its checks and exits with status 0. A method of `slang-bindgen` renamed in a scratch copy of the workspace gave "0 checks: 0 pass, 260 skip" and "no semver update required", as did every crate in the run of the recipe on the unchanged API.
+The tool derives the step from the two versions and runs its checks only on a step that it takes to be minor or patch. With a full release as the baseline, it therefore compares the API of a provisional version such as `1.0.1-dev` with that of `1.0.0`. A change that breaks the API fails the job until the same change raises the provisional version (TOOL-37).
 
-So while the releases are alphas, the recipe fails only in these cases, each with exit status 101:
+Version 0.52.0 of the tool behaves in this way on scratch copies of `slang-bindgen` with a local baseline at `1.0.0`. It takes `1.0.1-dev` to be a patch change and `1.1.0-dev` to be a minor change, and a removed function fails both with exit status 100. It takes `2.0.0-dev` to be a major change and runs none of its checks. An added function passes in all three.
+
+The baseline of the release `1.0.0` itself is `0.2.0-alpha.1`, because crates.io holds only pre-releases of the crates before it. The tool takes that step to be major, runs none of its checks, and exits with status 0. The recipe does not pass the option `--release-type`, which sets the kind of step by hand, because the version already states the step.
+
+The recipe fails with exit status 101 in these cases:
 
 - A current crate or a baseline does not build with the environment of the recipe, such as without `VULKAN_SDK` or libclang.
 - crates.io does not hold a crate that the command selects.
 - The machine has no network access.
 
-The tool runs its checks only on a step that it takes to be minor or patch. Its option `--release-type` sets the kind of step instead of deriving it from the versions. With `--release-type minor`, between the same two alphas, it ran its checks, failed the renamed method with the finding `inherent_method_missing` and exit status 100, and passed an added method with exit status 0. The recipe does not pass the option, and whether it should while the releases are alphas is TQ-17.
+TOOL-64. The recipe `check-semver-rhi` MUST run cargo-semver-checks on `slang-rhi` with its features `optix` and `cpu`, and on `slango` without its default features and with `rhi`, `optix`, `cpu`, and `neural`, against their last releases on crates.io. The release procedure MUST run it before every release after `1.0.0` (Section 9.6). `check-semver` sees neither, so a break in the backend `rhi` would reach a release unseen.
 
-`slang-src` and `slang-glslang-sys` are left out, because the check cannot help with them. They build only on the vendored route, so checking them would clone and build Slang and slang-glslang for the current crates and again for the baselines in every run. Their Rust API is empty or one foreign function, and their real interface is their `links` metadata and their build behaviour, which the tool cannot see. ARCH-32 of the architecture design and SRC-13 of `docs/design/slang-src.md` govern their versions.
+The recipe runs these commands, with the value of `vendored_environment` before each:
 
-The check also cannot detect a change of the generated bindings that a new recorded Slang causes. The current `slang-compiler-sys` and its baseline both generate their bindings from the headers of the same installed Slang, so both sides show the same bindings. Whether a move of the recorded Slang is breaking stays with ARCH-32 and the change that moves it (Section 8.2 of `docs/design/slang-compiler-sys.md`).
+```sh
+cargo semver-checks -p slang-rhi --only-explicit-features --features optix,cpu
+cargo semver-checks -p slango --only-explicit-features --features rhi,optix,cpu,neural
+```
 
-Version 0.52.0 of the tool also checks `slango-macros`, a procedural macro crate, which version 0.51.0 skipped. No check sees the grammar of the input of `shader!` or the shape of the generated code, because neither is an item of the crate's API.
+The feature `optix` implies `cuda`, so the commands cover every feature of both crates except `wgpu`, `unstable-wgpu-30`, and `vendored`. The check of `check-semver` covers `wgpu`, the promise excludes `unstable-wgpu-30`, and `vendored` adds no public item. The published `0.2.0-alpha.1` lacks the features of the device types and `neural`, so `1.0.0` is the first useful baseline.
+
+The tool accepts `--only-explicit-features` with a list of features separated by commas, and only warns about a feature that the baseline lacks. The current crates build with these features on the vendored route. The baselines at `0.2.0-alpha.1` need the header `X11/Xlib.h`, without which the recipe exits with status 101 and compares nothing. The current `slang-rhi-sys` does not need that header, so the baselines at `1.0.0` should build without it (TA-39).
+
+The recipe is a step of the release procedure and not of CI, because each command builds Slang and slang-rhi from source for the crate and again for its baseline. A break in these builds that its own change did not declare is therefore found only at the release, and the change that prepares the release then raises the version.
+
+No tool sees these changes, so the change that makes one of them decides its step, and the preparation of a release checks the decision (Section 9.6):
+
+- A changed `insta` snapshot of `slango-codegen`. A change of an item that the documentation of `shader!` describes is breaking, and any other change of the generated text is not (ARCH-41 of the architecture design).
+- A change of the grammar of the input of `shader!`, or a Slang file that the macro accepted and now refuses.
+- A change of behaviour behind an unchanged signature, such as a new refusal of an argument.
+- A change of the types of Slint or wgpu that `slang-slint` exposes, which comes from its requirements.
+
+`slang-src` and `slang-glslang-sys` are left out, because the check cannot help with them. They build only on the vendored route, so checking them would clone and build Slang and slang-glslang for the current crates and again for the baselines in every run. Their Rust API is empty or one foreign function, and their real interface is their `links` metadata and their build behaviour, which the tool cannot see. `slang-rhi-sys` is left out as well, because the promise excludes its generated bindings, and it has no other Rust API. TOOL-37 governs the versions of all three.
+
+The check also cannot detect a change of the generated bindings that a new recorded Slang causes. The current `slang-compiler-sys` and its baseline both generate their bindings from the headers of the same installed Slang, so both sides show the same bindings. The promise excludes the bindings, so such a change alone makes no release breaking (ARCH-32).
+
+The tool does report a removed `as_raw`, `from_raw`, or `into_raw` of a safe crate, although the promise excludes these methods. How the check then passes in a minor release is TQ-22.
+
+Version 0.52.0 of the tool also checks `slango-macros`, a procedural macro crate, which version 0.51.0 skipped.
 
 The generated code calls the hidden module `__private` of `slango`, which is exempt from semantic versioning (SLM-6 of `docs/design/slango-macros.md`), and the exact requirements of TOOL-36 tie the three crates together. `slango-codegen` is a library, and the tool checks it like any other.
 
 The tool treats an item with `#[doc(hidden)]` as outside the public API, which confirms TA-12. In a scratch copy, with `--release-type minor` so that the tool ran its checks, a renamed function of `slango::__private` passed with exit status 0, while a renamed `Sampler::new` of the same crate failed with exit status 100.
 
-TOOL-39. The CI job `semver` MUST run `just check-semver` in every run of the workflow, so that a breaking change reaches no release unseen.
+TOOL-39. The CI job `semver` MUST run `just check-semver` in every run of the workflow, so that a breaking change in the builds that the recipe covers reaches no release unseen.
 
-The recipe and the job could not exist before the first release, because no crate had a version to compare with. cargo-semver-checks fails each such crate with "not found in registry" [CSC-SRC] and has no option to skip such a crate. Its option `--baseline-rev` compares with a git revision instead, but it fails on a second run when the target directory is inside the workspace, and a comparison with `main` reports every change to the API, which tells a reviewer nothing.
+The baseline is a release and not a git revision. The option `--baseline-rev` compares with a git revision, but it fails on a second run when the target directory is inside the workspace, and a comparison with `main` reports every change to the API, which tells a reviewer nothing.
 
 `check-semver` stays outside `check`, as `check-features` and `check-msrv` do. It fetches each baseline from crates.io, so it needs network access, and it builds every crate twice, once for the current version and once for the baseline. CI runs it in every run of the workflow.
 
@@ -1665,7 +1685,7 @@ These tools already cover API hygiene, so the review does not repeat them:
 | The rustdoc lints | Broken intra-doc links and other faults of the documentation |
 | `clippy::cargo_common_metadata` | The metadata of each manifest (C-METADATA) |
 | `check-doc-headings`, `check-feature-docs`, `check-doctest-attributes`, `check-prose` | The headings of item documentation, the `# Features` section, `ignore` in doctests, and the prose of API documentation |
-| `check-semver` | Breaking changes against the last release, in the crates that TOOL-38 names. While the releases are alphas, it runs none of its checks (Section 9.3) |
+| `check-semver`, `check-semver-rhi` | Breaking changes against the last release, in the crates and features that TOOL-38 and TOOL-64 name |
 
 The agent runs the review once for each crate. The `review` skill reviews the diff of a branch, so it does not fit a review of a whole surface. The agent therefore gives each reviewer the crate's documentation as `doc-site` writes it, the sources of the crate's public items, and the list of rules above, and the reviewer cites the rule identifier or checklist item of each finding, as in a review of a diff.
 
@@ -1689,17 +1709,16 @@ The steps are these, and the third column says who performs each:
 | 8 | Run `just publish` with a token (Section 9.7) | The owner |
 | 9 | Run `just tag-release <notes>`, which tags the commit, creates the GitHub release, and so deploys the documentation (Section 7.5) | The owner, or an agent after the owner's go-ahead |
 | 10 | Run `just check-release` after the documentation workflow of the tag concluded `success` | An agent |
-| 11 | Make the change that follows the release: the raise of TOOL-37 and the update of Project Status in `AGENTS.md` | An agent, on a feature branch, as Section 14.7 describes |
+| 11 | Make the change that follows the release: the provisional version of TOOL-37 and the update of Project Status in `AGENTS.md` | An agent, on a feature branch, as Section 14.7 describes |
 
 The preconditions of step 1 are these:
 
-- `main` holds the change that prepares the release: the versions of TOOL-36, the `documentation` fields of TOOL-40, `release_packages`, and `publish = false` on every other member (TOOL-35).
-- The API documentation of the crates names the version of the release in each example that names a version of the crates, such as a dependency or the version in `BUILD_INFO`, and each README names the version that RDM-33 of `docs/writing-readmes.md` requires. No tool checks this, which TQ-18 asks about.
+- `main` holds the change that prepares the release: the versions of TOOL-36 without the pre-release `dev`, the `documentation` fields of TOOL-40, `release_packages`, and `publish = false` on every other member (TOOL-35).
+- The step from the last release fits TOOL-37. `just check-semver` and, after `1.0.0`, `just check-semver-rhi` pass, and the agent has read the changes since the last tag that Section 9.3 lists as unseen by the tool, among them each changed snapshot of `slango-codegen`.
+- Each README and each example of the API documentation that names a version of the crates names the one that RDM-33 of `docs/writing-readmes.md` requires. No tool checks this, which TQ-18 asks about.
 - The review of the public API of Section 9.5 is complete, and every finding that blocks the release is fixed.
 - The CI run of the last commit of `main` concluded `success` with every job, as the commands of Section 14.7 show.
 - The release steps run in the main checkout at that commit, with no uncommitted change, on Linux or macOS (TOOL-33). The development container meets this.
-
-The raise of TOOL-37 already sets a provisional version for the next release, which the change that prepares the release replaces with the next minor number when the release breaks a public API (TOOL-37).
 
 Cargo refuses to package a crate whose packaged files hold an uncommitted change, and no recipe passes `--allow-dirty` (TOOL-45). `check-package` and `publish-dry-run` therefore run only on a committed tree, and fail on a branch before the commit of a change to a manifest or another packaged file. A change that prepares a release, or a fix of path 2 of Section 9.7, is committed before an agent runs them on it, and steps 3 to 5 run on the commit of `main` that the owner publishes.
 
@@ -1714,7 +1733,7 @@ These recipes carry out the release. The recipes `check-package`, `publish-dry-r
 | `check-package` | It reads the members from `cargo metadata --no-deps --format-version 1` and fails when those without `publish = false` differ from `release_packages`, compared as sets. It fails when the `documentation` field of a crate differs from its address under `documentation_site` (TOOL-40, Section 9.4), and stops before packaging on either failure. It prints `cargo package --list` for each crate, runs one `cargo package --no-verify` with `-p` for each crate, and checks each `.crate` file under the `package` directory of the target directory as TOOL-45 requires. It reports every failed condition and then exits with status 1, and exits with status 2 on a usage error or a missing tool |
 | `publish-dry-run` | `cargo publish --dry-run` with `-p` for each package that it is given, by default every crate of `release_packages`, which packages and compiles every given crate in the order of their dependencies, as if the others were published [RUST-1.90]. A dependency outside the given list resolves to its version on crates.io (TA-17). It needs the Vulkan SDK and libclang for the dynamic route, and network access and the vendored tools for `slang-src` and `slang-glslang-sys`, which the development container provides. It first removes any earlier record. On success, it writes the record `target/publish-dry-run.commit` with two lines, `commit=<full hash of HEAD>` and `packages=<the given packages, separated by spaces, in the given order>` |
 | `publish` | It refuses to run, with exit status 1, in this order: when `GITHUB_ACTIONS` is set, even to an empty value, when `CARGO_REGISTRY_TOKEN` is unset or empty, when `git status --porcelain --untracked-files=normal` fails or reports an uncommitted change or an untracked file, when `git fetch origin main` fails, when `HEAD` differs from `origin/main`, when the record is missing, when the recorded commit differs from `HEAD`, and when the recorded list differs from the packages that it is given, by default every crate of `release_packages`. The lists are compared as exact strings, so the same crates in another order also refuse. It then reads the version of each package from `cargo metadata`, asks crates.io which versions it holds, and publishes the others one at a time, as TOOL-51 of Section 9.7 specifies |
-| `tag-release` | It takes the path of the notes file, relative to the directory where `just` runs. It refuses to run, with exit status 1, when the notes file is not a readable, non-empty regular file, before any call of git, so that a missing file cannot stop `gh` after the tag is pushed. It then runs `git fetch origin main` and refuses when the fetch fails or `HEAD` differs from `origin/main`. It reads from `cargo metadata` the one version that every crate of `release_packages` except `slang-src` shares, and refuses when they differ or when a crate is not a member. It creates the annotated tag `v<version>` on `HEAD` with the message `v<version>`, pushes `refs/tags/v<version>` to `origin`, and runs `gh release create v<version> --verify-tag --title v<version> --notes-file <notes>`. When the version holds a hyphen, which marks a SemVer pre-release such as `0.1.0-alpha.1`, it adds `--prerelease`, so that GitHub marks the release as a pre-release |
+| `tag-release` | It takes the path of the notes file, relative to the directory where `just` runs. It refuses to run, with exit status 1, when the notes file is not a readable, non-empty regular file, before any call of git, so that a missing file cannot stop `gh` after the tag is pushed. It then runs `git fetch origin main` and refuses when the fetch fails or `HEAD` differs from `origin/main`. It reads from `cargo metadata` the one version that every crate of `release_packages` except `slang-src` shares, and refuses when they differ or when a crate is not a member. It creates the annotated tag `v<version>` on `HEAD` with the message `v<version>`, pushes `refs/tags/v<version>` to `origin`, and runs `gh release create v<version> --verify-tag --title v<version> --notes-file <notes>`. When the version holds a hyphen, which marks a SemVer pre-release, it adds `--prerelease`, so that GitHub marks the release as a pre-release. The shared version of a release under TOOL-37 has no hyphen |
 | `check-release` | For each crate of `release_packages`, it reads the version of the manifest from `cargo metadata` and asks `https://crates.io/api/v1/crates/<crate>/<version>`, then prints `<crate> <version>: on crates.io` or `<crate> <version>: not on crates.io`, so that its output also lists the crates that a failed publish left out (Section 9.7). For a crate that crates.io holds, it reads the `documentation` field from `https://crates.io/api/v1/crates/<crate>` and requests that address. It fails when crates.io lacks the version, when the field differs from the address under `documentation_site` (Section 9.4), or when the address does not answer with HTTP status 200, and it checks every crate before it exits |
 | `yank` | It takes exactly two arguments and runs `cargo yank --version <version> <package>`, with the checks of `publish` on `GITHUB_ACTIONS` and `CARGO_REGISTRY_TOKEN` (Section 9.8) |
 
@@ -1841,18 +1860,21 @@ These are the exit statuses of `publish`:
 
 `publish` needs `cargo`, `git`, `curl`, `python3`, `sleep`, `date`, `tee`, `grep`, and `awk` on `PATH`, and exits with status 2 and "`<tool>` not found on PATH" when one is missing.
 
-This illustration, the output of the script against the stub programs of Section 9.9, shows a rerun of the first release after crates.io accepted its first five crates:
+This illustration shows the lines of the script for a rerun of a release after crates.io accepted its first eight crates:
 
 ```text
-publish: slang-bindgen 0.1.0-alpha.1 is already on crates.io and is skipped
-publish: slang-src 0.1.0-alpha.1.slang.2026.17.0.25.gc7954ebd1 is already on crates.io and is skipped
-publish: slang-compiler-sys 0.1.0-alpha.1 is already on crates.io and is skipped
-publish: slang-glslang-sys 0.1.0-alpha.1 is already on crates.io and is skipped
-publish: slang-compiler 0.1.0-alpha.1 is already on crates.io and is skipped
-publish: slango 0.1.0-alpha.1 is a new crate on crates.io
-publish: slango-codegen 0.1.0-alpha.1 is a new crate on crates.io
-publish: slango-macros 0.1.0-alpha.1 is a new crate on crates.io
-publish: crates.io holds every given package: 3 published in this run, 5 already there
+publish: slang-bindgen 1.0.0 is already on crates.io and is skipped
+publish: slang-src 1.0.0-slang.2026.23.1.0.g2cce5d213 is already on crates.io and is skipped
+publish: slang-compiler-sys 1.0.0 is already on crates.io and is skipped
+publish: slang-glslang-sys 1.0.0 is already on crates.io and is skipped
+publish: slang-compiler 1.0.0 is already on crates.io and is skipped
+publish: slang-rhi-sys 1.0.0 is already on crates.io and is skipped
+publish: slang-rhi 1.0.0 is already on crates.io and is skipped
+publish: slango 1.0.0 is already on crates.io and is skipped
+publish: slango-codegen 1.0.0 is a new version of a crate on crates.io
+publish: slango-macros 1.0.0 is a new version of a crate on crates.io
+publish: slang-slint 1.0.0 is a new version of a crate on crates.io
+publish: crates.io holds every given package: 3 published in this run, 8 already there
 ```
 
 The check runs for every package before the first publish, by a choice of the design, because only then can the script refuse before anything is published when crates.io cannot answer. A publish without the check could reach a version that crates.io holds, which Cargo refuses part way through, while a rerun repeats the check at no cost.
@@ -1869,16 +1891,16 @@ The recovery starts the same way in every case. An agent runs `just check-releas
 
 1. A transient failure needs no change. Such failures include a lost connection, a timeout while Cargo waits for the index, an interrupt, and a refusal for the rate limit on which `publish` stopped. On the same commit, an agent runs `just publish-dry-run`, and the owner runs `just publish` with the same list, after the time that crates.io named when it refused for the rate limit. When `main` has moved since the failed publish, such as for a change to the release scripts that changes no packaged file, the recovery runs on the new commit of `main` as path 2 does.
 2. A failure that a change to a remaining crate fixes, such as metadata that crates.io rejects, needs a new commit. An agent fixes it on a feature branch, which merges as Section 14.7 describes, and the fix MUST leave the packaged content of every published crate unchanged, including what a package takes from the root `Cargo.toml`, `Cargo.lock`, and the root licence texts. `check-package` shows it, as TOOL-45 states, and a fix that cannot avoid such a change takes path 3. Steps 3 and 4, step 5, step 7, and step 8 then run on the new commit, at the versions of the release, with steps 5 and 8 given the same list. The tag of step 9 names the new commit.
-3. A failure that needs a change to a published crate cannot reuse that version, so the release starts again from step 1 with the next alpha for every crate, as TOOL-37 requires. The versions already published stay, and the owner yanks one of them only under Section 9.8.
+3. A failure that needs a change to a published crate cannot reuse that version, so the release starts again from step 1 with the next patch version for every crate, as TOOL-37 requires. The versions already published stay, and the owner yanks one of them only under Section 9.8.
 
-Path 2 keeps the versions of the release, because every requirement of a remaining crate on a published one names the published version. For example, when `slang-glslang-sys`, the fourth crate of the first release, fails:
+Path 2 keeps the versions of the release, because every requirement of a remaining crate on a published one names the published version. For example, when `slang-glslang-sys`, the fourth crate of the release `1.0.0`, fails:
 
-- `slang-bindgen`, `slang-src`, and `slang-compiler-sys` are on crates.io at `0.1.0-alpha.1` and the version of `slang-src`, published from the first commit.
-- The remaining crates are `slang-glslang-sys`, `slang-compiler`, `slango`, `slango-codegen`, and `slango-macros`.
-- `slang-glslang-sys` requires `slang-src` and `slang-compiler-sys` exactly, and `slang-compiler` requires `slang-compiler-sys` at `=0.1.0-alpha.1`. The dry run of the remaining crates resolves these requirements to the published versions on crates.io, so it shows that the remaining crates build against them.
+- `slang-bindgen`, `slang-src`, and `slang-compiler-sys` are on crates.io at `1.0.0` and the version of `slang-src`, published from the first commit.
+- The remaining crates are `slang-glslang-sys` and the seven crates after it in `release_packages`.
+- `slang-glslang-sys` requires `slang-src` and `slang-compiler-sys` exactly, and `slang-compiler` requires `slang-compiler-sys` at `=1.0.0`. The dry run of the remaining crates resolves these requirements to the published versions on crates.io, so it shows that the remaining crates build against them.
 - The fix changes no file of the three published crates, so the new commit holds their published contents, and the tag on the new commit still describes every crate of the release.
 
-Path 3 applies instead when the cause lies in one of the three published crates. That crate cannot get a second `0.1.0-alpha.1`, and the exact requirements of TOOL-37 tie the crates together, so every crate moves to `0.1.0-alpha.2`, and `slang-src` to `0.1.0-alpha.2.slang.2026.17.0.25.gc7954ebd1` when its recorded commit is unchanged. `slang-bindgen` `0.1.0-alpha.1` and the other published versions stay on crates.io, and stay usable unless Section 9.8 applies.
+Path 3 applies instead when the cause lies in one of the three published crates. That crate cannot get a second `1.0.0`, and the exact requirements of TOOL-36 tie the crates together, so every crate moves to `1.0.1`, and `slang-src` to `1.0.1-slang.2026.23.1.0.g2cce5d213` when its recorded commit is unchanged. `slang-bindgen` `1.0.0` and the other published versions stay on crates.io, and stay usable unless Section 9.8 applies.
 
 crates.io can delete a whole crate within 72 hours of its publication [CRATES-DELETE], under further conditions that the sources state differently. This design does not rely on it.
 
@@ -1886,7 +1908,7 @@ crates.io can delete a whole crate within 72 hours of its publication [CRATES-DE
 
 The owner yanks a version with `just yank <package> <version>` only when the version is unsound, fails to build for every user, or was published with wrong contents. When one defect affects several crates of a release, the owner yanks each of them. A yank needs the owner's go-ahead and a token that may yank, under TOOL-46.
 
-A yank only stops new lock files from selecting the version. Existing lock files keep it, and nothing is deleted [CARGO-YANK]. A yank does not remove a secret that a package holds [CARGO-PUBLISHING], so such a secret is revoked where it was issued. A yank is followed by the next alpha release under TOOL-37.
+A yank only stops new lock files from selecting the version. Existing lock files keep it, and nothing is deleted [CARGO-YANK]. A yank does not remove a secret that a package holds [CARGO-PUBLISHING], so such a secret is revoked where it was issued. A yank is followed by the next patch release under TOOL-37.
 
 ### 9.9. Self-Test of the Release Scripts
 
@@ -1938,22 +1960,13 @@ Milestone M11 publishes the second release (Section 15.14 of the architecture de
 The owner decided these points for the second release, and this section is their one record:
 
 1. On 2026-11-19, in the owner's words: "all 11. but also bump version number to reflect breaking changes. determine which number should be bumped, according to semver semantics". The second release publishes eleven crates: the eight of the first release and the new `slang-rhi-sys`, `slang-rhi`, and `slang-slint`.
-2. The second part of decision 1 sets the version. Below version 1.0, Cargo applies Semantic Versioning with a breaking change in the minor number, so it treats `0.1` and `0.2` as incompatible [CARGO-SEMVER]. M10 breaks the public API of `slango` (Section 17.6 of `docs/design/slango.md`), so the release is `0.2.0-alpha.1`, not `0.1.0-alpha.2`. It stays an alpha, by the owner's standing decision of 2026-11-17 that every published release is an alpha until the owner decides otherwise. TOOL-37 states the rule that follows.
+2. The second part of decision 1 sets the version. Below version 1.0, Cargo applies Semantic Versioning with a breaking change in the minor number, so it treats `0.1` and `0.2` as incompatible [CARGO-SEMVER]. M10 breaks the public API of `slango` (Section 17.6 of `docs/design/slango.md`), so the release is `0.2.0-alpha.1`, not `0.1.0-alpha.2`. It stays an alpha, by the owner's decision of 2026-11-17, which the release `1.0.0` ends (Section 9.11).
 3. On 2026-11-19, the owner decided that the crate documentation of `slang-rhi-sys` states the third-party code that it compiles into a program, which is the Vulkan Memory Allocator on Linux, the D3D12 Memory Allocator on Windows, and the runtime of CMakeRC, with the licence of each and what a distributor of a binary must carry. No licence text of that code is added to the package. The licence of CMakeRC is verified first (RSA-8 of `docs/design/slang-rhi-sys.md`), as a precondition of the release (Section 9.10.7). This answers the former question RSQ-4 of that design, and RSYS-16 of that design states the requirement.
-4. On 2026-11-19, the owner decided that the review of the public API of Section 9.5 runs before this release on `slang-rhi-sys`, `slang-rhi`, and `slang-slint`, and on the changes of M10 to `slango`, `slango-codegen`, and `slango-macros`. The agent fixes the findings that need no decision of the owner, and records each other finding as an open question in the design document of its crate, which waits for the first release that is not an alpha (TOOL-37).
+4. On 2026-11-19, the owner decided that the review of the public API of Section 9.5 runs before this release on `slang-rhi-sys`, `slang-rhi`, and `slang-slint`, and on the changes of M10 to `slango`, `slango-codegen`, and `slango-macros`. The agent fixes the findings that need no decision of the owner, and records each other finding as an open question in the design document of its crate. The release `1.0.0` settles these questions (Section 9.11).
 
-Decision 4 names neither `slang-compiler` nor `slang-bindgen`, and this design extends the review to their additions of M9, which no review has covered. These are the additive reflection, `Metadata::cooperative_types`, and `with_slang_call_guard` of `slang-compiler`, and `generate_slang_rhi` and `Generated::abi_probe` of `slang-bindgen`. TOOL-43 requires a review of each crate of `release_packages` before every release, and both crates are in this release. This answers the former question TQ-20.
+Decision 4 names neither `slang-compiler` nor `slang-bindgen`, and this design extends the review to their additions of M9, which no review has covered. These are the additive reflection, `Metadata::cooperative_types`, and `with_slang_call_guard` of `slang-compiler`, and `generate_slang_rhi` with the ABI probe that it returns, of `slang-bindgen`. TOOL-43 requires a review of each crate of `release_packages` before every release, and both crates are in this release. This answers the former question TQ-20.
 
-The review of decision 4 with these additions has 27 findings. Eleven need no decision of the owner: step 1 of Section 9.10.7 fixes ten of them, and the eleventh, the release metadata of the six crates that set `publish = false` until step 2, is part of that step (Section 9.10.2). The 16 others are open questions in the design document of each crate, each decided before the first release that is not an alpha:
-
-| Crate | Open questions |
-| --- | --- |
-| `slang-rhi` | RHQ-13 to RHQ-20 of `docs/design/slang-rhi.md` |
-| `slang-rhi-sys` | RSQ-6 and RSQ-7 of `docs/design/slang-rhi-sys.md` |
-| `slang-slint` | SLSQ-1 and SLSQ-2 of `docs/design/slang-slint.md` |
-| `slango-macros` | SLMQ-6 of `docs/design/slango-macros.md` |
-| `slang-compiler` | CQ-15 of `docs/design/slang-compiler.md` |
-| `slang-bindgen` | SQ-8 and SQ-9 of `docs/design/slang-compiler-sys.md` |
+The review of decision 4 with these additions has 27 findings. Eleven need no decision of the owner: step 1 of Section 9.10.7 fixes ten of them, and the eleventh, the release metadata of the six crates that set `publish = false` until step 2, is part of that step (Section 9.10.2). The 16 others need a decision of the owner, and the release `1.0.0` settles them (Section 9.11).
 
 The reading of decision 2 that this design takes, which the owner was told on 2026-11-19 and did not object to, is that the workspace keeps one version for every member (TOOL-36). All eleven crates are therefore published at `0.2.0-alpha.1`, including those whose own API did not break, such as `slang-bindgen`. `slang-src` takes `0.2.0-alpha.1.slang.2026.17.0.25.gc7954ebd1`, the form of SRC-13 of `docs/design/slang-src.md`, while its recorded commit stays that of the build tag `2026.17-25-gc7954ebd1`.
 
@@ -1983,20 +1996,18 @@ crates.io holds no version `0.2.0-alpha.1` before the release, so `check-package
 
 #### 9.10.3. Versions, Publishing, and Rate Limits
 
-The preparation step sets `0.2.0-alpha.1` in these places, and `0.1.0-alpha.2`, which the change that followed the first release set, is skipped and never published (TOOL-37):
+The preparation step sets `0.2.0-alpha.1` in these places, and `0.1.0-alpha.2`, which the change that followed the first release set, is skipped and never published:
 
 - The version of `[workspace.package]`, which ten crates inherit, and the version of `slang-src`, `0.2.0-alpha.1.slang.2026.17.0.25.gc7954ebd1`.
 - Every requirement between members, each exact with `=`, in `[workspace.dependencies]` and in the manifest of `slango-codegen`, which declares its requirement on `slango` itself (SLM-2 of `docs/design/slango-macros.md`).
 - `Cargo.lock`, whose entries of the members Cargo rewrites on the next build, and which the step commits.
 - Each example of the API documentation that names a version of the crates, such as the dependencies in the crate-level documentation of `slango` and `slango-macros`, the version of `slang-src` in its crate documentation, and the version in the documentation of `BUILD_INFO` of `slang-compiler-sys`.
-- Each crate README, which names the version of its package (RDM-33 of `docs/writing-readmes.md`). The READMEs of the six crates that set `publish = false` also lose the statement that the crate is not published and their dependencies from git, and take the form of a published crate (RDM-12 of that guide).
+- Each crate README, which names the version of its package in this release. The READMEs of the six crates that set `publish = false` also lose the statement that the crate is not published and their dependencies from git, and take the form of a published crate (RDM-12 of that guide).
 - Each illustration in a design document that names `0.1.0-alpha.2` as the version of the crates, such as those of `docs/design/slang-src.md`, `docs/design/slang-compiler-sys.md`, and `docs/design/slango-macros.md`.
 
-The root `README.md` names the latest published version, so it keeps `0.1.0-alpha.1` until the change that follows the publication raises it to `0.2.0-alpha.1` (RDM-33). Until then, its table of crates keeps linking the three new crates to their source directories, because their hosted pages exist only after the tag, although their manifests no longer set `publish = false`. The change that follows the publication raised the version that the root `README.md` names. It also linked the three crates to their hosted pages, which the documentation workflow of the tag `v0.2.0-alpha.1` deployed.
+In this release, the root `README.md` names the latest published version, so it keeps `0.1.0-alpha.1` until the change that follows the publication raises it to `0.2.0-alpha.1`. Until then, its table of crates keeps linking the three new crates to their source directories, because their hosted pages exist only after the tag, although their manifests no longer set `publish = false`. The change that follows the publication raised the version that the root `README.md` names. It also linked the three crates to their hosted pages, which the documentation workflow of the tag `v0.2.0-alpha.1` deployed.
 
 The section "Changes from 0.1.0-alpha.1" of the crate-level documentation of `slango` keeps its name and content, because it compares with the published release (Section 4.7 of `docs/design/slango.md`). The tag of the release is `v0.2.0-alpha.1`, and `tag-release` marks its GitHub release as a pre-release.
-
-The change that follows the publication sets the provisional version `0.2.0-alpha.2` in the same places, and the change that prepares the third release raises it to `0.3.0-alpha.1` when that release breaks a public API (TOOL-37).
 
 The release publishes three new crates and eight new versions of existing crates. Both counts stay within the bursts of TOOL-51, five new crates and 30 new versions, so `publish` is expected to wait only when crates.io refuses for the rate limit on its own count, which `publish` handles.
 
@@ -2006,9 +2017,9 @@ The owner publishes with an API token, as TOOL-46 requires. The token has to all
 
 The site of the second release holds the eleven crates of `release_packages`, which `doc-site` documents in one command (Section 9.4). It replaces the site of the first release, so the `documentation` links of the published `0.1.0-alpha.1` versions then show the documentation of `0.2.0-alpha.1`, which TQ-12 leaves open.
 
-The site documents `slango` with its default features, so it shows the backend `wgpu` and the module `slango::wgpu`, by a choice of the design. The crate-level documentation of `slango` describes the backend `rhi` in prose, in its section on the choice of a backend (Section 4.7 of `docs/design/slango.md`), and the pages of `slang-rhi` and `slang-rhi-sys` document the crates below that backend.
+The site documents `slango` with its default features and with `unstable-wgpu-30`, which `slang-slint` enables in the same command. It therefore shows the backend `wgpu` and the module `slango::wgpu_30`, by a choice of the design. The crate-level documentation of `slango` describes the backend `rhi` in prose, in its section on the choice of a backend (Section 4.7 of `docs/design/slango.md`), and the pages of `slang-rhi` and `slang-rhi-sys` document the crates below that backend.
 
-One site cannot show both backends of `slango` on the pages of one crate. The features `wgpu` and `rhi` exclude each other (SLO-29 of `docs/design/slango.md`), and rustdoc writes one build of a crate into one directory. A build with `rhi` has the public items of a build with `wgpu` without the module `slango::wgpu` (Section 6.3 of that design), so a second build in a directory of its own would show no item that the site lacks, and it would add a second command and a second index page to `doc-site`.
+One site cannot show both backends of `slango` on the pages of one crate. The features `wgpu` and `rhi` exclude each other (SLO-29 of `docs/design/slango.md`), and rustdoc writes one build of a crate into one directory. A build with `rhi` has the public items of a build with `wgpu` without the module `slango::wgpu_30` (Section 6.3 of that design), so a second build in a directory of its own would show no item that the site lacks, and it would add a second command and a second index page to `doc-site`.
 
 Section 7.5 states the change of the documentation workflow for this release (TOOL-56). The verification that TOOL-56 requires runs on the branch `feature/m11-documentation-test`, created from the last commit of the preparation step. Its `ci.yml` is replaced by one job with the steps of the job `build` of `.github/workflows/documentation.yml` up to `just doc-site`, without the upload, with the same runner and timeout. The branch never reaches `main`, as the branch of the test of Windows and macOS of M9 did not.
 
@@ -2020,9 +2031,9 @@ Run 44961161884, for the commit `b510a42` of that branch, concluded `success` an
 
 `check-semver` selects the crates of `release_packages` that TOOL-32 does not exclude, which are `slang-bindgen`, `slang-compiler-sys`, `slang-compiler`, `slango`, `slango-codegen`, `slango-macros`, and `slang-slint`. crates.io held no version of `slang-slint` until the release, so the recipe passed `--exclude slang-slint` from the preparation step until the change that follows the publication (TOOL-38). Section 4.8 of the coding standard records the command, with or without the option, in the same change, as TOOL-7 requires.
 
-`slang-rhi-sys` and `slang-rhi` stay excluded under TOOL-32, by a choice of the design. Checking them would build Slang and slang-rhi on the vendored route for each crate and for each baseline, in a job that has none of the tools of a vendored build, while their API is checked by no rule that the alpha releases enforce (Section 9.3). Among the new crates, the check for breaking changes therefore covers `slang-slint` alone, since the change that follows the publication removed its exclusion. It covers no build of `slango` with `rhi`, because the recipe passes the default features (TOOL-38).
+`slang-rhi-sys` and `slang-rhi` stay excluded under TOOL-32, by a choice of the design. Checking them would build Slang and slang-rhi on the vendored route for each crate and for each baseline, in a job that has none of the tools of a vendored build. TOOL-64 covers `slang-rhi` in the release procedure instead. Among the new crates, the check for breaking changes therefore covers `slang-slint` alone, since the change that follows the publication removed its exclusion. It covers no build of `slango` with `rhi`, because the recipe passes the default features (TOOL-38).
 
-Between `0.1.0-alpha.1` and `0.2.0-alpha.1`, cargo-semver-checks takes the raise of the minor number of a version below 1.0 as a major change, runs none of its checks, and exits with status 0 for each crate, as it did between two alphas of one minor number. This confirmed the former assumption TA-27 in the development container: `check-semver` exited with status 0 after 114 s, and printed for each of `slang-bindgen`, `slang-compiler`, `slang-compiler-sys`, `slango`, and `slango-codegen` "Checking <crate> v0.1.0-alpha.1 -> v0.2.0-alpha.1 (major change)", "0 checks: 0 pass, 260 skip", and "no semver update required". A report of a breaking change, with exit status 100, would stop a release, and the agent brings the result to the owner, because TQ-17, whether such a report fails the job, is undecided.
+Between `0.1.0-alpha.1` and `0.2.0-alpha.1`, cargo-semver-checks takes the raise of the minor number of a version below 1.0 as a major change, runs none of its checks, and exits with status 0 for each crate, as it did between two alphas of one minor number. This confirmed the former assumption TA-27 in the development container: `check-semver` exited with status 0 after 114 s, and printed for each of `slang-bindgen`, `slang-compiler`, `slang-compiler-sys`, `slango`, and `slango-codegen` "Checking <crate> v0.1.0-alpha.1 -> v0.2.0-alpha.1 (major change)", "0 checks: 0 pass, 260 skip", and "no semver update required".
 
 The change that follows the publication removed `--exclude slang-slint`, so `check-semver` compares `slang-slint` with `0.2.0-alpha.1`. That change also made the CI job `semver` install fontconfig, because the build of `slang-slint` builds Slint, which links fontconfig on Linux (Section 7.1).
 
@@ -2032,7 +2043,7 @@ In the development container, on that change at `0.2.0-alpha.2`, `check-semver` 
 
 `slang-slint` is published under `GPL-3.0-or-later`, which its manifest sets in place of the licence of the workspace (TOOL-4, ARCH-36 of the architecture design), with the symbolic link `LICENSE` to `LICENSE-GPL` (TOOL-33). Its crate README states in its section `Licence` that a program that combines it with Slint is under version 3 of the GNU General Public License only, and its crate documentation and the root README point there (SLS-5 of `docs/design/slang-slint.md`). The preparation step keeps that section and changes only the published form of the README.
 
-`deny.toml` keeps its exception for `slang-slint` unchanged (TOOL-34), and no crate under a permissive licence depends on `slang-slint` or Slint, which a reviewer checks. The dependency on Slint with `~1.18` and the feature `unstable-wgpu-30` is published as it is (SLS-1 of `docs/design/slang-slint.md`).
+`deny.toml` keeps its exception for `slang-slint` unchanged (TOOL-34), and no crate under a permissive licence depends on `slang-slint` or Slint, which a reviewer checks. The dependency on Slint with the feature `unstable-wgpu-30` is published with the version requirement of the workspace (SLS-1 of `docs/design/slang-slint.md`).
 
 `slang-rhi-sys` is published under `Apache-2.0 WITH LLVM-exception`, and its package holds no code of slang-rhi or of its third-party files (Section 4.2 of `docs/design/slang-rhi-sys.md`). By decision 3, its crate documentation states the third-party code that a program built with it contains, with each licence and the notices that a distributor of a binary carries (RSYS-16 of that design), and the package gains no licence text.
 
@@ -2056,24 +2067,17 @@ M11 has four code steps, in this order, each on its own branch with its own CI r
 
 An agent never runs `publish` or `yank` (TOOL-46), and runs `tag-release` only with the owner's explicit go-ahead in the current session (TOOL-44).
 
-### 9.11. The Third Release
+### 9.11. The Release 1.0.0
 
-The third release publishes the same eleven crates as the second, in the order of Section 9.10.2, and adds no crate. Its procedure is that of Sections 9.2 to 9.9.
+The third release is `1.0.0`, the first that is not an alpha and the first to which the promise of ARCH-41 of the architecture design applies. It publishes the same eleven crates as the second, in the order of Section 9.10.2, and adds no crate. Its procedure is that of Sections 9.2 to 9.9.
 
-Its version is `0.3.0-alpha.1`. The release breaks the public behaviour of `slango`, `slango-macros`, and `slang-rhi` and the raw bindings of `slang-rhi-sys` and `slang-compiler-sys`, so TOOL-37 raises the minor number. The section "Changes from 0.2.0-alpha.1" in the crate documentation of each of these crates tells a user what to change.
+`slang-src` has the version `1.0.0-slang.2026.23.1.0.g2cce5d213`. The provisional versions `0.2.0-alpha.2` and `0.3.0-alpha.1` are skipped and never published. All eleven crates exist on crates.io, so the release has eleven new versions and stays within the burst of TOOL-51.
 
-`slang-src` has the version `0.3.0-alpha.1.slang.2026.23.1.0.g2cce5d213`. The provisional version `0.2.0-alpha.2` is skipped and never published. The versions change in the places that Section 9.10.3 lists, and the root `README.md` keeps naming `0.2.0-alpha.1` until the change that follows the publication.
+The release breaks the API of `0.2.0-alpha.1`. The section "Changes from 0.2.0-alpha.1" in the crate documentation of each crate whose API breaks tells a user what to change.
 
-The review of the public API that TOOL-43 requires covered the changes of every crate since `v0.2.0-alpha.1`. One finding was unsound: a command buffer that reads an acceleration structure could be submitted after the structure was rebuilt, which RHI-35 and RHI-37 of `docs/design/slang-rhi.md` rule out. No other finding blocks the release. As in decision 4 of Section 9.10.1, the findings that need the owner are open questions in the design document of each crate and wait for the first release that is not an alpha:
+The review of TOOL-43 covers the whole public API of all eleven crates for this release, not only the changes since `v0.2.0-alpha.1`, because the promise fixes every name and signature that it covers.
 
-| Crate | Open questions |
-| --- | --- |
-| `slango` | SOQ-20 to SOQ-26 of `docs/design/slango.md` |
-| `slango-macros` | SLMQ-7 of `docs/design/slango-macros.md` |
-| `slang-slint` | SLSQ-3 of `docs/design/slang-slint.md` |
-| `slang-rhi` | RHQ-26 of `docs/design/slang-rhi.md` |
-| `slang-compiler` | CQ-16 of `docs/design/slang-compiler.md` |
-| `slang-bindgen` | SQ-9 of `docs/design/slang-compiler-sys.md`, extended by `Generated::wrappers` |
+The release leaves open no finding of this review and no question that an earlier review deferred. The design document of each crate states each result where it describes the item.
 
 ## 10. Container Image Requirements
 
@@ -2112,13 +2116,13 @@ The gap does not affect the recipes, because each recipe that runs compiled code
 
 Each row is a fact that this document relies on and that has not been checked. A section that relies on one of them cites its identifier. The change that confirms or corrects an assumption states the result in the section that relies on it and removes the row.
 
-An identifier is never reused, so the next assumption takes TA-38.
+An identifier is never reused, so the next assumption takes TA-40.
 
 TA-24, that Cargo accepts `--features slango/rhi` for `slango-macros`, whose dependency on `slango` is a development dependency, is confirmed by a check of a scratch workspace with Cargo 1.99.1, in which `cargo tree -e features` showed the feature enabled. TOOL-53 no longer uses it, because such a build gives one copy of `slango` both backend features.
 
 TA-26, that cargo-semver-checks with `--workspace` skips a member with `publish = false`, is confirmed: on 2026-11-18, `check-semver` checked only `slang-bindgen`, `slang-compiler`, and `slang-compiler-sys` while `slango`, `slango-codegen`, and `slango-macros` set `publish = false`, and Section 9.3 states the behaviour.
 
-TA-27, that cargo-semver-checks takes the step from `0.1.0-alpha.1` to `0.2.0-alpha.1` as a major change, is confirmed in Section 9.10.5. TA-28, that the job `build` of the documentation workflow documents the eleven crates within its timeout, is confirmed in Section 9.10.4. TA-29, that a caret requirement on a pre-release does not match a pre-release of another minor number, is confirmed in Section 9.2. TA-30, that `publish-dry-run` packages and verifies the eleven crates, is confirmed in Section 9.10.2.
+TA-27, that cargo-semver-checks takes the step from `0.1.0-alpha.1` to `0.2.0-alpha.1` as a major change, is confirmed in Section 9.10.5. TA-28, that the job `build` of the documentation workflow documents the eleven crates within its timeout, is confirmed in Section 9.10.4. TA-29, that a caret requirement on a pre-release does not match a pre-release of another minor number, is confirmed with Cargo 1.99.1, and nothing relies on it any longer. TA-30, that `publish-dry-run` packages and verifies the eleven crates, is confirmed in Section 9.10.2.
 
 TA-25, that the CI job `vendored` on Windows finishes within its timeout of 90 minutes with the scenes of the examples on the backend `rhi`, is confirmed: in CI run 44474920321 of 2026-11-19, it took 16 min 38 s in all (Section 7.4).
 
@@ -2154,6 +2158,7 @@ TA-33, that D3D12 loads `d3d10warp.dll` from the directory of the executable bef
 | TA-21 | The deployment branch and tag rules of the environment `github-pages` refuse a deployment from a run that a tag started, unless a rule allows tags that match `v*` | Sections 7.5 and 9.6 | A run that a tag starts while the environment has no rule for `v*`, which no step of the release procedure makes, because step 6 adds the rule before the first tag |
 | TA-22 | Cargo prints a refusal of the crates.io API for its rate limit as "the remote server responded with an error (status 429 Too Many Requests):" followed by the detail text of Section 9.7, which holds "try again after `<date>`", so that the pattern `responded with an error \(status 429` of `publish` matches it and the script reads the time. A reviewer read that form in the source of Cargo on its main branch, and read the detail text in the sources of crates.io. The source of the installed Cargo 1.99.1 was not read, and no real refusal was observed through Cargo | TOOL-51 | The first real refusal for the rate limit. If Cargo prints it otherwise, `publish` stops with Cargo's status instead of waiting, and the owner runs it again later |
 | TA-23 | On macOS, `date -u -j -f '%a, %d %b %Y %T GMT'` reads the named time, and `publish` runs on the bash that `/usr/bin/env bash` finds there, which can be bash 3.2. Neither was run, because the development container has only GNU `date` and bash 5.2. When the time cannot be read, `publish` waits the interval of the kind, which is slower but within the limits | TOOL-51 | The first run of `publish` on macOS |
+| TA-39 | cargo-semver-checks builds the baselines of `slang-rhi` and of `slango` with `rhi` at `1.0.0` on the vendored route | TOOL-64 | The first run of `check-semver-rhi` after the release `1.0.0` |
 
 ## 12. Open Questions
 
@@ -2165,12 +2170,12 @@ Each row is a question that this document leaves open. The design document in th
 | TQ-12 | Does the hosted site keep the documentation of each released version in a directory of its own, so that the link of an older version shows that version? The deployment replaces the whole site, so it would need to rebuild or keep every earlier version, and no official guidance on such directories was found (Section 9.4). The second release keeps the site of the latest release only (Section 9.10.4) | This document | Not assigned |
 | TQ-13 | Is there a stable way to keep the absolute build path out of the hosted site, such as an option of rustdoc or Cargo, a short path for the generated bindings, or a pass over the site in `doc-site` (Section 9.4)? A stable option of a later toolchain answers it when a `doc-site` run with it leaves no file of the site naming the build directory, and the source pages and "Source" links of the hand-written crates stay. The second release accepts the path, as TOOL-49 does | This document | Not assigned |
 | TQ-14 | Should `publish-dry-run` build with `CARGO_TARGET_DIR=target/vendored`, without the rest of `vendored_environment`, so that it always finds a tagged target directory and reuses the clone and, when the compiler, the variables of CMake, and the commit match, the native builds of the vendored recipes (Section 9.6)? The cost: `target/vendored` would also hold builds on the dynamic route and the packages under `target/vendored/package`, so `check-package` would have to read the same directory, and TOOL-7 and Section 9.6 would gain a departure with its reason. The reuse of the native builds is not measured. The second release keeps the dry run in `target/` | This document | Not assigned |
-| TQ-17 | While every release is an alpha (TOOL-37), should `check-semver` pass `--release-type minor`, so that cargo-semver-checks runs its checks between two alphas, together with a rule that a reported breaking change, exit status 100, does not fail the job? Without the option, the check reports no change of the API until the first release that is not an alpha. An alpha may break its API, so a report that failed the job would block an intended change (Section 9.3) | This document, by a decision of the owner of the project | Not assigned |
 | TQ-18 | Should `check-package` check that each example of a README and of the API documentation that names a version of the crates names the version that step 1 of Section 9.6 and RDM-33 of `docs/writing-readmes.md` require, which no tool checks? | This document | Not assigned |
+| TQ-22 | How does `check-semver` pass when a minor release removes an item that the promise of ARCH-41 excludes, such as an `as_raw` method (Section 9.3)? A setting of the tool that turns off a lint for a whole crate would also hide a break of a covered item | This document, with the first change that needs it | Not assigned |
 
-TQ-4, how a release is carried out, is answered by Sections 9.2 to 9.9. TQ-15, whether the owner keeps the `authors` field of `[workspace.package]`, is answered in Section 9.6. TQ-16, whether cargo-semver-checks fails a breaking change between two alphas, is answered in Section 9.3, and it does not. TQ-19, how a release before M11 keeps the hosted pages of `slango`, `slango-codegen`, and `slango-macros`, is answered by the design of M11: no release came before M11, and the second release documents every crate of `release_packages` in one site (Section 9.10.4). TQ-20, whether the review of the public API before the second release also covers the additions of M9 to `slang-compiler` and `slang-bindgen`, is answered in Section 9.10.1, and it does. TQ-21, whether the NVIDIA SDK licence of the OptiX headers permits the build with `optix` in CI and in the hosted documentation, is answered by the owner's decision 4 of 2026-12-08 (Section 15.18 of the architecture design, Section 7.7): CI builds the feature, and the hosted documentation does not.
+TQ-4, how a release is carried out, is answered by Sections 9.2 to 9.9. TQ-15, whether the owner keeps the `authors` field of `[workspace.package]`, is answered in Section 9.6. TQ-16, whether cargo-semver-checks fails a breaking change between two alphas, is answered, and it does not. TQ-17, whether `check-semver` passes `--release-type minor` between two alphas, no longer applies, because no later release is an alpha (TOOL-37). TQ-19, how a release before M11 keeps the hosted pages of `slango`, `slango-codegen`, and `slango-macros`, is answered by the design of M11: no release came before M11, and the second release documents every crate of `release_packages` in one site (Section 9.10.4). TQ-20, whether the review of the public API before the second release also covers the additions of M9 to `slang-compiler` and `slang-bindgen`, is answered in Section 9.10.1, and it does. TQ-21, whether the NVIDIA SDK licence of the OptiX headers permits the build with `optix` in CI and in the hosted documentation, is answered by the owner's decision 4 of 2026-12-08 (Section 15.18 of the architecture design, Section 7.7): CI builds the feature, and the hosted documentation does not.
 
-An identifier is never reused, so the next question takes TQ-22.
+An identifier is never reused, so the next question takes TQ-23.
 
 ## 13. Security Considerations
 
@@ -2313,7 +2318,7 @@ This table says what a failure of each check means and what the developer does.
 | `install-vulkan-sdk` | Exit status 1: the checksum of the download differs from the expected one, and the message "install-vulkan-sdk: SHA-256 mismatch" gives both values, or the macOS archive does not hold exactly one installer application. Exit status 2: a malformed argument, an unset or empty `RUNNER_TEMP`, `GITHUB_ENV`, or `GITHUB_PATH`, or an unsupported platform. A missing or extra argument fails in `just` before the script runs. A failed download, unpacking, or installation stops the script with the non-zero status of the command that failed | For a mismatch, compares the checksum in the workflow with the one that LunarG publishes for the file (Section 7.3) before changing anything, because a mismatch can mean a tampered download. For a failed download, runs the job again |
 | `check-vulkan-sdk` | Exit status 1: `VULKAN_SDK` names a path that is not a directory, with the message "check-vulkan-sdk: VULKAN_SDK names <path>, which is not a directory", or the SDK at `VULKAN_SDK` lacks `slang.h`, `slang-tag-version.h`, or the Slang library of the platform, defines another build tag, or has a `slangc` that fails or prints another tag, as each message after "check-vulkan-sdk:" says. Exit status 2: an argument was given, `VULKAN_SDK` is unset or empty, or `just recorded-slang` failed or printed no `RECORDED_BUILD_TAG` | Installs the SDK version that the workflow records and points `VULKAN_SDK` at it. In CI, a differing tag means that the workflow and `slang-src` record different Slangs, which the change that moves the recorded Slang fixes (ARCH-30 of the architecture design). Fixes `recorded.rs` when `just recorded-slang` fails |
 | `check-features`, `check-msrv` | A feature combination does not compile, or the code needs a newer toolchain than `rust-version` | Fixes the code, or raises `rust-version` under TOOL-5 |
-| `check-semver` | Exit status 100: a crate has a breaking change against its last release, which the tool names. It does not occur while the releases are alphas, because the tool then runs none of its checks (Section 9.3). Exit status 101: the check could not complete, such as for a failed build of a crate or its baseline, a missing `VULKAN_SDK` or libclang, a crate that crates.io does not hold, or no network access | For status 100, changes the code so that it stays compatible. For status 101, fixes what the message names, as for a recipe that compiles the workspace |
+| `check-semver`, `check-semver-rhi` | Exit status 100: a crate has a breaking change against its last release, which the tool names. Exit status 101: the check could not complete, such as for a failed build of a crate or its baseline, a missing `VULKAN_SDK` or libclang, a crate that crates.io does not hold, or no network access | For status 100, changes the code so that it stays compatible, or, when the break is intended, raises the provisional version in the same change (TOOL-37). For status 101, fixes what the message names, as for a recipe that compiles the workspace |
 | `check-package` | The members without `publish = false` differ from `release_packages`, a `documentation` field differs from TOOL-40, `cargo package` failed, such as for uncommitted changes, or a `.crate` file breaks TOOL-45, as the message says | Fixes `release_packages`, the manifest, or the package directory. For a symbolic link or a licence file that differs, packages from a checkout on Linux or macOS with symbolic links (TOOL-33) |
 | `publish-dry-run` | A package does not compile from its own contents, a version requirement does not resolve, or Cargo refused a packaged file with an uncommitted change, with "contain changes that were not yet committed into git". It writes no record then | Fixes the manifest or the files that the package lacks, and runs `check-package` again. For an uncommitted change, commits it and runs the recipe again (Section 9.6) |
 | `tag-release` | Exit status 1: the notes file is not a readable, non-empty file, the fetch failed, `HEAD` differs from `origin/main`, or the crates other than `slang-src` do not share one version, as the message after "tag-release:" says. Otherwise git or `gh` failed with its own message | Fixes the notes file or the versions, or runs it in the main checkout at `origin/main`. When the push or `gh` failed after the tag was created, the owner decides how to continue, because the tag is public once pushed |
@@ -2355,7 +2360,7 @@ Outside `check`, the first run of `check-msrv` on a machine downloads a toolchai
 
 `install-vulkan-sdk` downloads the SDK from `sdk.lunarg.com`. On macOS and Windows the installer also contacts LunarG's remote repository (Section 7.3).
 
-The recipes of the release reach the network as well. `check-semver` fetches each baseline from crates.io. `publish-dry-run` reads the index of crates.io and clones Slang for the verification of `slang-src` and `slang-glslang-sys` in `target/`, once or twice depending on the tag of `target/` (Section 9.6). `check-package` downloads from `static.crates.io` the published `.crate` file of each crate, if one exists. `doc-site` clones Slang on its first run in `target/vendored`, as the vendored recipes do. `publish`, `yank`, and `check-release` reach crates.io, `check-release` also reaches the hosted site, and `tag-release` reaches GitHub.
+The recipes of the release reach the network as well. `check-semver` and `check-semver-rhi` fetch each baseline from crates.io, and `check-semver-rhi` also clones Slang. `publish-dry-run` reads the index of crates.io and clones Slang for the verification of `slang-src` and `slang-glslang-sys` in `target/`, once or twice depending on the tag of `target/` (Section 9.6). `check-package` downloads from `static.crates.io` the published `.crate` file of each crate, if one exists. `doc-site` clones Slang on its first run in `target/vendored`, as the vendored recipes do. `publish`, `yank`, and `check-release` reach crates.io, `check-release` also reaches the hosted site, and `tag-release` reaches GitHub.
 
 ### 14.7. Verifying and Merging a Branch
 
@@ -2421,7 +2426,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | --- | --- | --- |
 | TOOL-3 | 9.1 | The examples are one member, `slang-rust-examples`, with one binary target per example. |
 | TOOL-4 | 9.1 | Licence `MIT OR Apache-2.0`, `rust-version` 1.99, and repository are workspace fields that every member inherits, except the `license` field of the `-sys` and `-src` crates and `slang-slint`. |
-| TOOL-5 | 9.1 | `rust-version` changes only in a change whose purpose is to raise it. |
+| TOOL-5 | 9.1 | `rust-version` changes only in a change whose purpose is to raise it, and no patch release raises it. |
 | TOOL-6 | 3.1 | Recipes have the name, group, and `check` membership of Section 3.2. |
 | TOOL-7 | 3.1 | Recipes run the commands of Section 4.8 of the coding standard as written there, including the file list of the formatting command, adding only a nextest profile, the arguments that Section 4.8 names for `coverage`, or, when they run code that loads Slang, the library path assignment of SCS-32, except that `test-vendored`, with the nextest and doctest commands, and `check-vendored`, with the Clippy and documentation commands, select the packages of `vendored_packages` with `-p`, enable the feature of `vendored_features`, remove `VULKAN_SDK` and the loader path variables, and set `CARGO_TARGET_DIR=target/vendored`, and `test-vendored` passes `--no-tests=fail`. `doc-site` departs in the same way for the crates of `release_packages` (TOOL-41). |
 | TOOL-8 | 3.1 | `check` passes in the container without a hardware GPU or a display. |
@@ -2452,8 +2457,8 @@ This table lists every labelled requirement of this document with a one-line sum
 | TOOL-33 | 9.1 | The root holds each licence text once, each package links its own licence under the conventional name, and a release is packaged on Linux or macOS. |
 | TOOL-34 | 8 | A GPL licence is accepted only for `slang-slint`, the examples package, and the Slint crates that they use. cargo-deny enforces `GPL-3.0-or-later` for `slang-slint` alone, and a reviewer checks that no permissive crate depends on a `GPL-3.0-only` crate. |
 | TOOL-35 | 9.2 | The `justfile` holds the crates of the next release once, in `release_packages`, and every other member sets `publish = false`. |
-| TOOL-36 | 9.2 | Every release publishes every crate of `release_packages`, all but `slang-src` at the shared workspace version, and `slang-src` at the version that SRC-13 derives from it. |
-| TOOL-37 | 9.2 | Every release is `0.<M>.0-alpha.<N>` until the owner decides otherwise, a release that breaks a public API raises `<M>` and restarts `<N>` at 1, any other raises `<N>`, members require each other exactly, a replaced provisional version is never published, and a failed or wrong release is followed by the next alpha. |
+| TOOL-36 | 9.2 | Every release publishes every crate of `release_packages`, all but `slang-src` at the shared workspace version, and `slang-src` at the version that SRC-13 derives from it, and members require each other exactly. |
+| TOOL-37 | 9.2 | A release has a version without a pre-release, whose step is the largest that any crate needs under ARCH-41. Between releases, `main` carries the next version with the pre-release `dev`, which is never published. A failed or wrong release is followed by the next patch release. |
 | TOOL-38 | 9.3 | `check-semver` checks the crates of the release, except `slang-src`, `slang-glslang-sys`, `slang-rhi-sys`, and `slang-rhi`, against crates.io, with the default features only, and excludes a crate that crates.io does not hold yet. |
 | TOOL-39 | 9.3 | The CI job `semver` runs `check-semver` in every run of the workflow, outside `check`. |
 | TOOL-40 | 9.4 | The `documentation` field of each released crate is its address on the hosted site. |
@@ -2479,3 +2484,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | TOOL-61 | 7.7 | No job and no recipe sets `SLANG_RUST_REQUIRE_CUDA`, and the log of CI keeps the line of each skipped CUDA test. |
 | TOOL-62 | 7.8 | No job and no recipe sets `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, and two overrides keep the output of the cooperative vector tests of `slang-rhi` and of the tests of example 9. |
 | TOOL-63 | 7.8 | `check-rhi` and `test-rhi` build `slango` with `neural` beside `optix` and `cpu`, and `check-features` leaves it out. |
+| TOOL-64 | 9.3 | `check-semver-rhi` checks `slang-rhi`, and `slango` with `rhi`, `optix`, `cpu`, and `neural`, against crates.io, and the release procedure runs it before every release after `1.0.0`. |

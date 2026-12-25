@@ -41,8 +41,8 @@ use std::process::ExitCode;
 
 use slang_compiler::reflection::{LayoutSize, VariableLayout};
 use slang_compiler::{
-    BindingSpace, Compiled, Component, GlobalSession, ParameterCategory, Session, Target,
-    TargetFormat,
+    BindingSpace, CompileTarget, Compiled, Component, GlobalSession, ParameterCategory, Session,
+    Target,
 };
 
 use crate::report::report;
@@ -62,21 +62,21 @@ Options:
   -h, --help           Print this help
 ";
 
-const TARGETS: [(&str, TargetFormat); 9] = [
-    ("spirv", TargetFormat::Spirv),
-    ("spirv-asm", TargetFormat::SpirvAssembly),
-    ("glsl", TargetFormat::Glsl),
-    ("hlsl", TargetFormat::Hlsl),
-    ("wgsl", TargetFormat::Wgsl),
-    ("metal", TargetFormat::Metal),
-    ("cpp", TargetFormat::CppSource),
-    ("cuda", TargetFormat::CudaSource),
-    ("dxil", TargetFormat::Dxil),
+const TARGETS: [(&str, CompileTarget); 9] = [
+    ("spirv", CompileTarget::Spirv),
+    ("spirv-asm", CompileTarget::SpirvAssembly),
+    ("glsl", CompileTarget::Glsl),
+    ("hlsl", CompileTarget::Hlsl),
+    ("wgsl", CompileTarget::Wgsl),
+    ("metal", CompileTarget::Metal),
+    ("cpp", CompileTarget::CppSource),
+    ("cuda", CompileTarget::CudaSource),
+    ("dxil", CompileTarget::Dxil),
 ];
 
 struct Options {
     file: PathBuf,
-    target: (&'static str, TargetFormat),
+    target: (&'static str, CompileTarget),
     entry: Option<String>,
     search_paths: Vec<PathBuf>,
 }
@@ -182,7 +182,7 @@ fn compile_and_reflect(options: &Options) -> Result<(), Box<dyn Error>> {
             entry.name()?.unwrap_or("<unnamed>")
         );
         match code.as_spirv_words() {
-            Some(words) if options.target.1 == TargetFormat::Spirv => {
+            Some(words) if options.target.1 == CompileTarget::Spirv => {
                 println!(
                     "  code: {} bytes, {} words",
                     code.as_bytes().len(),

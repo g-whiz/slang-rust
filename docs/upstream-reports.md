@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-24 |
+| Date | 2026-12-25 |
 | Applies to | Every defect of an upstream project that this repository records and that should be reported to that project, and every request to an upstream project that the owner decided to make |
 
 ## 1. Introduction
@@ -57,13 +57,13 @@ Each identifier is a record that Section 2 names for the entry's upstream projec
 | NKB-1 | wgpu, `gfx-rs/wgpu` | A compute shader from Slang's SPIR-V with a `continue` in a `for` loop passes naga and never finishes | Draft not written. The SPIR-V has to be reduced before a report. The fault appears to lie in naga, but its cause was not traced in the source of naga |
 | NKB-2 | wgpu, `gfx-rs/wgpu` | naga rejects Slang's SPIR-V of a backward derivative with a loop with "Expression can't be introduced - it's already in scope" | Owner to decide. The fault may lie in naga or in the SPIR-V of Slang, so the SPIR-V has to be checked with `spirv-val` and reduced before a report. Draft not written |
 | NKB-3 | wgpu, `gfx-rs/wgpu` | naga ignores the stride of an array in a uniform buffer when it writes Metal code, so a shader reads wrong values | Draft not written. The smallest input of the record has to be run on Metal before a report, because the defect was observed in a larger kernel and its cause was read in the source |
-| NKB-4 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, fails on a loop whose `continuing` block uses the result of an atomic operation of the body | Fix written, not sent (Section 9.3). Its cause is that of NKB-6, and the same fix covers both. The draft of a separate report is in Section 7, not posted |
+| NKB-4 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, fails on a loop whose `continuing` block uses the result of an atomic operation of the body | Fix proposed in the draft pull request <https://github.com/gfx-rs/wgpu/pull/11561> (Section 9.3). Its cause is that of NKB-6, and the same fix covers both. The draft of a separate report is in Section 7, not posted |
 | NKB-5 | wgpu, `gfx-rs/wgpu` | naga writes the strong compare-exchange of SPIR-V as `atomic_compare_exchange_weak_explicit` in Metal code, which can fail spuriously | Draft written in Section 8, not posted. The defect was read in the source and not observed |
-| NKB-6 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, computes a wrong value for a loop whose `continuing` block stores a value that depends on something else that the loop changes | Fix written, not sent. The owner submits it as a pull request (Section 9.3). The draft of a comment is in Section 9.2, not posted. It belongs to issue <https://github.com/gfx-rs/wgpu/issues/4558>, which describes the fault and which pull request 10459 fixed for MSL only |
+| NKB-6 | wgpu, `gfx-rs/wgpu` | The HLSL writer of naga, and before naga 31 its MSL writer, computes a wrong value for a loop whose `continuing` block stores a value that depends on something else that the loop changes | Fix proposed in the draft pull request <https://github.com/gfx-rs/wgpu/pull/11561> (Section 9.3). The draft of a comment is in Section 9.2, not posted. It belongs to issue <https://github.com/gfx-rs/wgpu/issues/4558>, which describes the fault and which pull request 10459 fixed for MSL only |
 | RKB-1 | slang-rhi, `shader-slang/slang-rhi` | The range check of `readBuffer` can overflow, so a range past the end of a buffer passes it | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-2 | slang-rhi, `shader-slang/slang-rhi` | `createComputePipeline` and `createRenderPipeline` fail on D3D12 with `SLANG_FAIL` and no diagnostics for a program with a `ConstantBuffer` and a global uniform | Draft not written. Before a draft, the failing `HRESULT` of the creation of the D3D12 pipeline and the message of the D3D12 debug layer have to be captured on Windows, because the row records neither. One report covers both kinds of pipeline, which share the root signature of the program |
 | RKB-3 | slang-rhi, `shader-slang/slang-rhi` | An exhausted GPU descriptor heap on D3D12 leaves an empty chunk in the arena of a command buffer, whose reset then aborts the process in an assertion | Draft not written. The defect was read in the source and is not reproduced yet |
-| RKB-4 | slang-rhi, `shader-slang/slang-rhi` | `readBuffer` on D3D12 ignores `offset` for a buffer in `ReadBack` memory | Owner to decide. The defect was read in the source and is not reproduced, and `slang-rhi` cannot reach it, so the owner decides whether it is worth an issue |
+| RKB-4 | slang-rhi, `shader-slang/slang-rhi` | `readBuffer` on D3D12 ignores `offset` for a buffer in `ReadBack` memory | Owner to decide. The defect was read in the source and is not reproduced, and the crate `slang-rhi` cannot reach it, because its `MemoryType` has no counterpart of the native `ReadBack`, so the owner decides whether it is worth an issue |
 | RKB-5 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, an array of `ConstantBuffer` parameters is bound as if it had one element | Draft not written. The defect is reproduced on Vulkan, and the row records the message of the Khronos validation layer |
 | RKB-7 | slang-rhi, `shader-slang/slang-rhi` | `getFormatSupport` on D3D12 reports the support of the shader resource format, so `D32Float` lacks `DepthStencil` | Draft not written. The defect was read in the source and is not reproduced yet |
 | RKB-8 | slang-rhi, `shader-slang/slang-rhi` | `getFormatSupport` on Vulkan takes `CopySource` and `CopyDestination` from the features of linear tiling, while textures use optimal tiling | Draft not written. The defect was read in the source and is not reproduced yet |
@@ -82,6 +82,7 @@ Each identifier is a record that Section 2 names for the entry's upstream projec
 | RKB-23 | slang-rhi, `shader-slang/slang-rhi` | On OptiX, `copyAccelerationStructure` with the mode `Clone` falls through to a compaction | Draft not written. The defect is reproduced on OptiX, and its cause was read in the source |
 | RKB-24 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, no barrier follows an update of an acceleration structure in place, so a later read is not ordered with it | Draft not written. The defect is reproduced on Vulkan, and the row records the message of the Khronos validation layer |
 | RKB-25 | slang-rhi, `shader-slang/slang-rhi` | On Vulkan, two builds of one command encoder into the same acceleration structure are not ordered | Draft not written. The defect is reproduced on Vulkan, and the row records the message of the Khronos validation layer. It has the same cause as RKB-20, so one issue may cover both |
+| RKB-26 | slang-rhi, `shader-slang/slang-rhi` | Binding a pipeline whose program has an array of resources without a length or with a link-time length aborts the process in an assertion | Draft not written. The defect is reproduced on Vulkan and on the CPU, and its cause was read in the source |
 | WKB-1 | WARP, Microsoft | WARP crashes when one thread releases a compute pipeline state while another thread's first dispatch of a pipeline is compiled | Owner to decide, with low priority, because the crates need no fix and the defect was observed on one version of WARP only. Draft written in Section 6, not posted. The source of the reproduction is the local file `.code-review/warp-crash/two-device-d3d12.cpp` of the main checkout, which git ignores |
 | WKB-2 | WARP, Microsoft | On WARP, rays miss some or all of the geometry of an acceleration structure after an update into another structure or an update of a copy | Draft not written. The defect is reproduced through slang-rhi only, so a plain D3D12 program that shows it would strengthen a report. The report can also cover the error that the D3D12 debug layer prints for an update into a structure of the compacted size, which contradicts the DXR specification |
 | REQ-1 | Slang, `shader-slang/slang` | Update the submodule `external/metal-cpp` to the metal-cpp for macOS 15.2 that slang-rhi pins, so that slang-rhi builds its Metal backend from the Slang tree | Draft not written. Its record is Section 7.4 of `docs/design/slang-rhi-sys.md` |
@@ -92,7 +93,7 @@ The status of an entry is one of these values:
 
 - Draft not written: The defect should be reported or the request made, and no draft exists yet.
 - Draft written: The draft is in a section of this document and is not posted.
-- Fix written: A change to the upstream project exists as local commits and is not sent.
+- Fix proposed: A pull request that fixes the defect is open in the upstream project, and the status gives its address.
 - Owner to decide: The agent that added the entry could not tell whether the defect should be reported.
 - Reported: The issue is posted, and the status gives its address.
 
@@ -264,7 +265,7 @@ Before posting, the owner or an agent with the owner's go-ahead does the followi
 
 1. Check that Section 7.4 reproduces the HLSL of Section 7.6 with the current naga. On 2026-12-23, naga 31.0.1 wrote the same faulty assignment for this kernel, and its MSL assigned the result of the atomic operation, which was read and not run.
 2. Attach the SPIR-V that step 1 of Section 7.4 writes, so that a reader needs no Slang.
-3. Decide whether a separate report is still needed, because the fix of Section 9.3 covers this defect as well. If the pull request is sent, its description can name this input instead.
+3. Decide whether a separate report is still needed, because the pull request of Section 9.3 covers this defect as well. The owner can name this input in its description instead.
 
 ### 7.2. Title
 
@@ -395,13 +396,13 @@ The SPIR-V reader gives `OpAtomicCompareExchange` the result type `AtomicCompare
 
 This draft is a comment on issue 4558 of `gfx-rs/wgpu`, "Mistranslation of `loop` with `continuing` block", which dates from 2023. Pull request 10459, merged on 2026-10-27, says that it fixes the issue partially. It changed the MSL writer, and a comment of that day by its author says that the issue still tracks the HLSL and GLSL writers.
 
-Section 9.1 lists what the owner checks before posting, and is not part of the comment. Section 9.2 is the text of the comment. Section 9.3 states the fix, which the owner submits.
+Section 9.1 lists what the owner checks before posting, and is not part of the comment. Section 9.2 is the text of the comment. Section 9.3 describes the fix, which is open as a draft pull request.
 
 ### 9.1. Checks Before Posting
 
 The record of NKB-6 holds the kernel, the outcomes, and the source locations. On 2026-12-23, the steps in Section 9.2 gave the stated HLSL and MSL with naga 30.0.1. With naga 31.0.1, the HLSL was the same, and the MSL was right. The record also states how the 113 loops of the last paragraph were tested.
 
-Before posting, the owner or an agent with the owner's go-ahead does the following:
+The owner first decides whether the comment is still needed beside the pull request of Section 9.3. Before posting, the owner or an agent with the owner's go-ahead does the following:
 
 1. Read the issue and pull request 10459 again, and check that the issue is still open, that no later change fixes the HLSL writer, and that no comment already reports the same input.
 2. Check that the steps in Section 9.2 reproduce the outcome with the current naga.
@@ -444,6 +445,6 @@ We saw the wrong values at run time through wgpu 30.0.1 on D3D12 with WARP, in a
 
 ### 9.3. The Fix
 
-On 2026-12-23, the owner decided to fix NKB-6 in naga (Section 4.12 of `docs/design/slango.md`). A fix exists as local commits and is not sent. It covers the HLSL and GLSL writers, which pull request 10459 left open, and it also fixes NKB-4, which has the same cause.
+On 2026-12-23, the owner decided to fix NKB-6 in naga (Section 4.12 of `docs/design/slango.md`). The fix is open as the draft pull request <https://github.com/gfx-rs/wgpu/pull/11561>, which holds three commits. It covers the HLSL and GLSL writers, the part of issue 4558 that pull request 10459 left open, and it also fixes NKB-4, which has the same cause. Another contributor described an equivalent change in a comment on that issue.
 
-The rules of wgpu ask that the person who submits a change understands it, writes the description by hand, and states the use of AI. The owner therefore submits the pull request, and no agent does. Sections 7 and 9.2 hold facts for the description, not its text.
+The rules of wgpu ask that the person who submits a change understands it, writes the description by hand, and states the use of AI. The owner therefore edits the description and marks the pull request ready for review. No agent does either or comments on the pull request. Sections 7 and 9.2 hold facts for the description, not its text.

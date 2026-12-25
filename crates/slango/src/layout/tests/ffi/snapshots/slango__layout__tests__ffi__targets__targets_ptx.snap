@@ -31,3 +31,4 @@ kernel `run` thread group [8, 1, 1]
     size 28
     +0 4 bytes `bias`: Float32 scalar
     +4 24 bytes `shear`: Float32 matrix 2x3 with rows 12 bytes apart
+  structure `params`: Params

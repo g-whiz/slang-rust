@@ -25,6 +25,7 @@ kernel `run` thread group [1, 1, 1]
     +16 8 bytes `run.inner.size`: Uint32 vector 2
   structure `params`: Params
   structure `params.inner`: Inner
+  structure `settings`: Params
   structure `settings.inner`: Inner
   structure `run`: Run
   structure `run.inner`: Inner

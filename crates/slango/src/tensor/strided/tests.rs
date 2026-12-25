@@ -1,7 +1,9 @@
-use super::{Runs, Strided};
+use std::ops::{Bound, Range, RangeBounds};
+
+use super::{Runs, Strided, range_within};
 use crate::error::{Error, ErrorKind, Result};
 
-fn strided(shape: &[usize], strides: &[u32], offset: u32) -> Strided {
+fn strided(shape: &[usize], strides: &[usize], offset: usize) -> Strided {
     Strided {
         shape: shape.into(),
         strides: strides.into(),
@@ -100,6 +102,24 @@ fn each_view_gives_the_shape_the_strides_and_the_offset_of_its_elements() -> Res
 }
 
 #[test]
+fn every_form_of_a_range_names_the_indexes_that_rust_gives_it() {
+    fn within(size: usize, range: impl RangeBounds<usize>) -> Range<usize> {
+        range_within(
+            size,
+            (range.start_bound().cloned(), range.end_bound().cloned()),
+        )
+    }
+    assert_eq!(within(5, 1..3), 1..3);
+    assert_eq!(within(5, 1..=3), 1..4);
+    assert_eq!(within(5, 2..), 2..5);
+    assert_eq!(within(5, ..2), 0..2);
+    assert_eq!(within(5, ..=2), 0..3);
+    assert_eq!(within(5, ..), 0..5);
+    assert_eq!(within(5, (Bound::Excluded(1), Bound::Unbounded)), 2..5);
+    assert_eq!(within(5, 0..=usize::MAX), 0..usize::MAX);
+}
+
+#[test]
 fn a_view_that_does_not_fit_the_tensor_is_an_invalid_argument() {
     let matrix = whole(&[2, 3]);
     let refused = |outcome, text: &str| {
@@ -170,8 +190,9 @@ fn a_view_with_gaps_or_another_order_takes_no_other_shape() -> Result<()> {
 
 #[test]
 fn an_offset_past_a_32_bit_number_is_an_invalid_argument() {
+    let largest = usize::try_from(u32::MAX).expect("the target has 64 bits");
     for (view, range) in [
-        (strided(&[4], &[1], u32::MAX - 1), 2..3),
+        (strided(&[4], &[1], largest - 1), 2..3),
         (strided(&[4], &[1 << 31], 0), 2..3),
     ] {
         assert_refused(

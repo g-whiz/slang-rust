@@ -8,15 +8,15 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use slang_compiler::{GlobalSession, Session, Target, TargetFormat, Toggle};
+use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
 use slang_rhi::{
-    BufferDesc, BufferUsage, DebugMessageSource, Device, DeviceOptions, DeviceType, ErrorKind,
-    MemoryType, Operation,
+    BufferDesc, BufferUsage, CompileSessionDesc, DebugMessageSource, Device, DeviceDesc,
+    DeviceType, ErrorKind, MemoryType, Operation,
 };
 
 use crate::common::{
     API, DEVICE_TYPE, DOUBLE, Message, assert_empty_dispatches_run_nothing, bytes, double,
-    double_with, float_buffer, link, open, options, pipeline, read,
+    double_with, float_buffer, link, open, options, options_for, pipeline, read,
 };
 
 #[cfg(test)]
@@ -40,26 +40,28 @@ mod ray_tracing;
 #[cfg(test)]
 mod render;
 #[cfg(test)]
+mod required;
+#[cfg(test)]
 mod upload;
 
 #[test]
 fn adapters_lists_an_adapter_and_a_device_opens_on_each() {
     let adapters = slang_rhi::adapters(DEVICE_TYPE).expect("slang-rhi lists the adapters");
     assert!(!adapters.is_empty(), "slang-rhi finds no {API} adapter");
-    let (mut options, messages) = options(Toggle::Off);
     for adapter in &adapters {
         assert_eq!(adapter.device_type(), DEVICE_TYPE);
-        let device = Device::new(options.adapter(adapter)).expect("a device opens on the adapter");
+        let (options, messages) = options_for(DeviceType::Default, false);
+        let device = Device::new(&options.with_adapter(adapter))
+            .expect("a device of the type of the adapter opens on it");
         assert_eq!(device.info().device_type(), DEVICE_TYPE);
         assert_eq!(device.info().adapter_name(), adapter.name());
+        assert_eq!(messages.errors(), []);
     }
-    assert_eq!(messages.errors(), []);
 }
 
 #[test]
 fn a_device_of_the_default_type_opens_on_the_api_of_the_platform() {
-    let (mut options, messages) = options(Toggle::Off);
-    options.device_type(DeviceType::Default);
+    let (options, messages) = options_for(DeviceType::Default, false);
     let device = open(&options);
     assert_eq!(device.info().device_type(), DEVICE_TYPE);
     assert_eq!(device.info().api_name(), API);
@@ -68,34 +70,39 @@ fn a_device_of_the_default_type_opens_on_the_api_of_the_platform() {
 
 #[test]
 fn the_information_of_a_device_holds_limits_within_the_minimums_of_both_apis() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let info = device.info();
+    let groups = info
+        .max_compute_dispatch_thread_groups()
+        .expect("the device reports its thread groups");
+    assert!(groups.iter().all(|count| *count >= 65_535), "{info:?}");
+    let [x, y, z] = info
+        .max_compute_thread_group_size()
+        .expect("the device reports its thread group size");
+    assert!(x >= 1024 && y >= 1024 && z >= 64, "{info:?}");
     assert!(
-        info.max_compute_dispatch_thread_groups()
-            .iter()
-            .all(|count| *count >= 65_535),
+        info.max_compute_threads_per_group() >= Some(1024),
         "{info:?}"
     );
-    let [x, y, z] = info.max_compute_thread_group_size();
-    assert!(x >= 1024 && y >= 1024 && z >= 64, "{info:?}");
-    assert!(info.max_compute_threads_per_group() >= 1024, "{info:?}");
-    assert!(info.max_buffer_size() > 0, "{info:?}");
-    assert!(info.max_texture_dimension_2d() >= 4096, "{info:?}");
-    assert!(info.max_vertex_streams() >= 16, "{info:?}");
-    assert!(info.max_vertex_input_elements() >= 16, "{info:?}");
+    assert!(info.max_buffer_size() > Some(0), "{info:?}");
+    assert!(info.max_texture_dimension_2d() >= Some(4096), "{info:?}");
+    assert!(info.max_vertex_streams() >= Some(16), "{info:?}");
+    assert!(info.max_vertex_input_elements() >= Some(16), "{info:?}");
     assert_eq!(messages.errors(), []);
 }
 
 #[test]
-fn an_adapter_of_another_device_type_than_the_options_is_refused() {
+fn a_device_type_other_than_that_of_the_adapter_is_refused() {
     let adapter = slang_rhi::adapters(DEVICE_TYPE)
         .expect("slang-rhi lists the adapters")
         .into_iter()
         .next()
         .expect("slang-rhi finds an adapter");
-    let (mut options, _) = options(Toggle::Off);
-    options.device_type(DeviceType::Default).adapter(&adapter);
+    let (options, _) = options(false);
+    let options = options
+        .with_adapter(&adapter)
+        .with_device_type(DeviceType::Default);
     let error = Device::new(&options).expect_err("the device types differ");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(error.operation(), Operation::CreateDevice);
@@ -103,7 +110,7 @@ fn an_adapter_of_another_device_type_than_the_options_is_refused() {
 
 #[test]
 fn the_compute_path_doubles_a_buffer_with_optimized_code_and_no_message() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     assert_eq!(device.info().api_name(), API);
     assert_eq!(double(&device), [2.0, 4.0, 6.0, 8.0]);
@@ -132,47 +139,52 @@ void main(uint3 thread : SV_DispatchThreadID, uniform float extra)
     second[0] = second[0] + extra;
 }
 "#;
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let pipeline = pipeline(&device, "mixed", MIXED);
     let first = float_buffer(&device, &[1.0, 2.0, 3.0]);
     let second = float_buffer(&device, &[10.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let scale = root.offset_of("scale")?.expect("scale");
-            let index = root.offset_of("index")?.expect("index");
-            let bias = root.offset_of("bias")?.expect("bias");
-            assert_ne!(scale.uniform_offset(), bias.uniform_offset());
-            root.set_data(scale, &3.0_f32.to_le_bytes())?;
-            root.set_data(index, &2_u32.to_le_bytes())?;
-            root.set_data(bias, &0.5_f32.to_le_bytes())?;
-            let first_offset = root.offset_of("first")?.expect("first");
-            let second_offset = root.offset_of("second")?.expect("second");
-            assert_ne!(
-                first_offset.binding_range_index(),
-                second_offset.binding_range_index()
-            );
-            root.set_buffer(first_offset, &first)?;
-            root.set_buffer(second_offset, &second)?;
-            assert_eq!(root.offset_of("missing")?, None);
-            assert_eq!(root.offset_of("extra")?, None);
-            let mut entry = root.entry_point(0)?;
-            let extra = entry
-                .offset_of("extra")?
-                .expect("the entry point declares extra");
-            entry.set_data(extra, &5.0_f32.to_le_bytes())?;
-            drop(entry);
-            assert_eq!(
-                root.entry_point(1)
-                    .map(drop)
-                    .expect_err("one entry point")
-                    .kind(),
-                ErrorKind::InvalidArgument
-            );
-            drop(root);
+            pass.bind_pipeline(&pipeline, |root| {
+                let scale = root.offset_of("scale")?;
+                let index = root.offset_of("index")?;
+                let bias = root.offset_of("bias")?;
+                assert_ne!(scale.uniform_offset(), bias.uniform_offset());
+                root.set_data(scale, &3.0_f32.to_le_bytes())?;
+                root.set_data(index, &2_u32.to_le_bytes())?;
+                root.set_data(bias, &0.5_f32.to_le_bytes())?;
+                let first_offset = root.offset_of("first")?;
+                let second_offset = root.offset_of("second")?;
+                assert_ne!(
+                    first_offset.binding_range_index(),
+                    second_offset.binding_range_index()
+                );
+                root.set_buffer(first_offset, &first)?;
+                root.set_buffer(second_offset, &second)?;
+                assert_eq!(root.find_offset("missing")?, None);
+                let missing = root.offset_of("missing").expect_err("no such parameter");
+                assert_eq!(missing.kind(), ErrorKind::InvalidArgument);
+                assert_eq!(missing.operation(), Operation::FindOffset);
+                assert!(missing.to_string().contains("`missing`"), "{missing}");
+                assert_eq!(root.find_offset("extra")?, None);
+                let mut entry = root.entry_point(0)?;
+                let extra = entry.offset_of("extra")?;
+                entry.set_data(extra, &5.0_f32.to_le_bytes())?;
+                drop(entry);
+                assert_eq!(
+                    root.entry_point(1)
+                        .map(drop)
+                        .expect_err("one entry point")
+                        .kind(),
+                    ErrorKind::InvalidArgument
+                );
+                slang_rhi::Result::Ok(())
+            })?;
             pass.dispatch([1, 1, 1])
         })
         .expect("the pass records");
@@ -188,12 +200,12 @@ void main(uint3 thread : SV_DispatchThreadID, uniform float extra)
 
 #[test]
 fn checks_refuse_a_program_of_another_session_and_parameters_out_of_bounds() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
 
     let global = GlobalSession::new().expect("Slang creates a global session");
     let other = Session::builder(&global)
-        .target(Target::new(TargetFormat::Spirv))
+        .target(Target::new(CompileTarget::Spirv))
         .build()
         .expect("Slang creates a session");
     let foreign = link(&other, "foreign", DOUBLE);
@@ -230,56 +242,60 @@ fn checks_refuse_a_program_of_another_session_and_parameters_out_of_bounds() {
 
     let pipeline = pipeline(&device, "double", DOUBLE);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     let kinds = encoder
         .compute_pass(|pass| {
             let dispatch = pass
                 .dispatch([1, 1, 1])
                 .expect_err("nothing is bound")
                 .kind();
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let factor = root.offset_of("factor")?.expect("factor");
-            let past_data = root
-                .set_data(factor, &[0; 8])
-                .expect_err("the data ends past the uniform data of the parameter")
-                .kind();
-            let target = root.offset_of("values")?.expect("values");
-            let no_uniform = root
-                .set_data(target, &[0; 4])
-                .expect_err("a buffer has no uniform data")
-                .kind();
-            let no_range = root
-                .set_buffer(factor, &values)
-                .expect_err("a float has no binding range")
-                .kind();
-            let other_device_buffer = root
-                .set_buffer(target, &foreign_buffer)
-                .expect_err("the buffer belongs to another device")
-                .kind();
-            let past_element = root
-                .set_buffer(target.with_binding_array_index(1), &values)
-                .expect_err("the range has one binding")
-                .kind();
-            let mut entry = root.entry_point(0)?;
-            let far_data = entry
-                .set_data(factor, &[0; 4])
-                .expect_err("the entry point has no uniform data")
-                .kind();
-            let past_range = entry
-                .set_buffer(target, &values)
-                .expect_err("the entry point has no binding range")
-                .kind();
-            drop(entry);
-            Ok([
-                dispatch,
-                past_data,
-                no_uniform,
-                no_range,
-                other_device_buffer,
-                past_element,
-                far_data,
-                past_range,
-            ])
+            pass.bind_pipeline(&pipeline, |root| {
+                let factor = root.offset_of("factor")?;
+                let past_data = root
+                    .set_data(factor, &[0; 8])
+                    .expect_err("the data ends past the uniform data of the parameter")
+                    .kind();
+                let target = root.offset_of("values")?;
+                let no_uniform = root
+                    .set_data(target, &[0; 4])
+                    .expect_err("a buffer has no uniform data")
+                    .kind();
+                let no_range = root
+                    .set_buffer(factor, &values)
+                    .expect_err("a float has no binding range")
+                    .kind();
+                let other_device_buffer = root
+                    .set_buffer(target, &foreign_buffer)
+                    .expect_err("the buffer belongs to another device")
+                    .kind();
+                let past_element = root
+                    .set_buffer(target.with_binding_array_index(1), &values)
+                    .expect_err("the range has one binding")
+                    .kind();
+                let mut entry = root.entry_point(0)?;
+                let far_data = entry
+                    .set_data(factor, &[0; 4])
+                    .expect_err("the entry point has no uniform data")
+                    .kind();
+                let past_range = entry
+                    .set_buffer(target, &values)
+                    .expect_err("the entry point has no binding range")
+                    .kind();
+                drop(entry);
+                root.set_buffer(target, &values)?;
+                slang_rhi::Result::Ok([
+                    dispatch,
+                    past_data,
+                    no_uniform,
+                    no_range,
+                    other_device_buffer,
+                    past_element,
+                    far_data,
+                    past_range,
+                ])
+            })
         })
         .expect("the closure returns the kinds");
     assert_eq!(kinds, [ErrorKind::InvalidArgument; 8]);
@@ -308,7 +324,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     values[thread.x] = countDown(values[thread.x]);
 }
 "#;
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let linked = link(device.slang_session(), "recursive", RECURSIVE);
     let program = device
@@ -318,8 +334,8 @@ void main(uint3 thread : SV_DispatchThreadID)
         .create_compute_pipeline(&program)
         .expect_err("Slang cannot generate code for the kernel");
     assert_eq!(error.kind(), ErrorKind::Compile);
-    let diagnostics = error.diagnostics().expect("Slang reported why");
-    assert!(diagnostics.contains("recursion"), "{diagnostics}");
+    let diagnostics = error.diagnostics();
+    assert!(diagnostics.as_str().contains("recursion"), "{diagnostics}");
     drop((program, linked, device));
     let slang_errors: Vec<Message> = messages
         .errors()
@@ -331,7 +347,10 @@ void main(uint3 thread : SV_DispatchThreadID)
         1,
         "the debug callback, which outlives the device, received the error: {slang_errors:?}"
     );
-    assert!(diagnostics.contains(&slang_errors[0].2), "{diagnostics}");
+    assert!(
+        diagnostics.as_str().contains(&slang_errors[0].2),
+        "{diagnostics}"
+    );
 }
 
 #[test]
@@ -355,9 +374,8 @@ void main(uint3 thread : SV_DispatchThreadID)
     values[thread.x] = countDown(values[thread.x]);
 }
 "#;
-    let mut options =
-        DeviceOptions::new(GlobalSession::new().expect("Slang creates a global session"));
-    options.device_type(DEVICE_TYPE);
+    let options = DeviceDesc::new(GlobalSession::new().expect("Slang creates a global session"))
+        .with_device_type(DEVICE_TYPE);
     let device = open(&options);
     let linked = link(device.slang_session(), "broken", BROKEN);
     let program = device
@@ -368,9 +386,7 @@ void main(uint3 thread : SV_DispatchThreadID)
         .expect_err("Slang cannot generate code for the kernel");
     assert_eq!(error.kind(), ErrorKind::Compile);
     assert!(
-        error
-            .diagnostics()
-            .is_some_and(|text| text.contains("recursion")),
+        error.diagnostics().as_str().contains("recursion"),
         "{error}"
     );
     assert_eq!(double(&device), [2.0, 4.0, 6.0, 8.0]);
@@ -378,7 +394,7 @@ void main(uint3 thread : SV_DispatchThreadID)
 
 #[test]
 fn a_program_without_a_compute_entry_point_is_refused_before_slang_rhi_compiles_it() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let module = device
         .slang_session()
@@ -399,7 +415,7 @@ fn a_program_without_a_compute_entry_point_is_refused_before_slang_rhi_compiles_
 #[test]
 fn devices_on_two_threads_run_the_compute_path_at_once() {
     let work = |finished: Sender<()>, other_finished: Receiver<()>| {
-        let (options, messages) = options(Toggle::Off);
+        let (options, messages) = options(false);
         let device = open(&options);
         let pipeline_kept_until_both_finish = pipeline(&device, "double", DOUBLE);
         let results: Vec<Vec<f32>> = (0..8)
@@ -432,27 +448,30 @@ fn devices_on_two_threads_run_the_compute_path_at_once() {
 
 #[test]
 fn a_panic_in_a_compute_pass_ends_the_pass_and_the_encoder_still_finishes() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let pipeline = pipeline(&device, "double", DOUBLE);
     let values = float_buffer(&device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        encoder.compute_pass(|pass| -> slang_rhi::Result<()> {
-            let _root = pass.bind_pipeline(&pipeline)?;
-            panic!("a panic inside the pass");
+        encoder.compute_pass(|pass| {
+            pass.bind_pipeline(&pipeline, |_root| -> slang_rhi::Result<()> {
+                panic!("a panic inside the pass");
+            })
         })
     }));
     assert!(outcome.is_err());
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let factor = root.offset_of("factor")?.expect("factor");
-            root.set_data(factor, &2.0_f32.to_le_bytes())?;
-            let target = root.offset_of("values")?.expect("values");
-            root.set_buffer(target, &values)?;
-            drop(root);
+            pass.bind_pipeline(&pipeline, |root| {
+                let factor = root.offset_of("factor")?;
+                root.set_data(factor, &2.0_f32.to_le_bytes())?;
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values)
+            })?;
             pass.dispatch([1, 1, 1])
         })
         .expect("a second pass records after the panic");
@@ -467,21 +486,23 @@ fn a_panic_in_a_compute_pass_ends_the_pass_and_the_encoder_still_finishes() {
 
 #[test]
 fn the_objects_of_a_device_keep_it_alive_after_every_device_handle_is_dropped() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let pipeline = pipeline(&device, "double", DOUBLE);
     let values = float_buffer(&device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     drop(device);
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let factor = root.offset_of("factor")?.expect("factor");
-            root.set_data(factor, &2.0_f32.to_le_bytes())?;
-            let target = root.offset_of("values")?.expect("values");
-            root.set_buffer(target, &values)?;
-            drop(root);
+            pass.bind_pipeline(&pipeline, |root| {
+                let factor = root.offset_of("factor")?;
+                root.set_data(factor, &2.0_f32.to_le_bytes())?;
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values)
+            })?;
             pass.dispatch([1, 1, 1])
         })
         .expect("the pass records without a device handle");
@@ -496,10 +517,10 @@ fn the_objects_of_a_device_keep_it_alive_after_every_device_handle_is_dropped() 
 
 #[test]
 fn clones_of_the_handles_of_the_compute_path_run_it_after_the_originals_are_dropped() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let compile = device
-        .create_slang_session([std::env::temp_dir()])
+        .create_slang_session(&CompileSessionDesc::new().with_search_paths([std::env::temp_dir()]))
         .expect("slang-rhi creates a compile session");
     let compile_clone = compile.clone();
     drop(compile);
@@ -522,15 +543,17 @@ fn clones_of_the_handles_of_the_compute_path_run_it_after_the_originals_are_drop
     let queue = device.queue().expect("the device has a queue");
     let queue_clone = queue.clone();
     drop(queue);
-    let mut encoder = queue_clone.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue_clone
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline_clone)?;
-            let factor = root.offset_of("factor")?.expect("factor");
-            root.set_data(factor, &2.0_f32.to_le_bytes())?;
-            let target = root.offset_of("values")?.expect("values");
-            root.set_buffer(target, &values_clone)?;
-            drop(root);
+            pass.bind_pipeline(&pipeline_clone, |root| {
+                let factor = root.offset_of("factor")?;
+                root.set_data(factor, &2.0_f32.to_le_bytes())?;
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values_clone)
+            })?;
             pass.dispatch([1, 1, 1])
         })
         .expect("the pass records with the clones");
@@ -546,20 +569,22 @@ fn clones_of_the_handles_of_the_compute_path_run_it_after_the_originals_are_drop
 
 #[test]
 fn a_submitted_dispatch_runs_exactly_once() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let pipeline = pipeline(&device, "double", DOUBLE);
     let values = float_buffer(&device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let factor = root.offset_of("factor")?.expect("factor");
-            root.set_data(factor, &2.0_f32.to_le_bytes())?;
-            let target = root.offset_of("values")?.expect("values");
-            root.set_buffer(target, &values)?;
-            drop(root);
+            pass.bind_pipeline(&pipeline, |root| {
+                let factor = root.offset_of("factor")?;
+                root.set_data(factor, &2.0_f32.to_le_bytes())?;
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values)
+            })?;
             pass.dispatch([1, 1, 1])
         })
         .expect("the pass records");
@@ -568,7 +593,9 @@ fn a_submitted_dispatch_runs_exactly_once() {
         .submit([commands])
         .expect("the queue receives the work");
     queue.wait_on_host().expect("the queue finishes the work");
-    let next = queue.encoder().expect("slang-rhi creates an encoder");
+    let next = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     queue
         .submit([next.finish().expect("the empty encoder finishes")])
         .expect("the queue receives the empty work");
@@ -582,7 +609,7 @@ fn a_submitted_dispatch_runs_exactly_once() {
 
 #[test]
 fn buffer_descriptions_without_a_size_or_a_use_or_with_an_unknown_use_are_refused() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     for desc in [
         BufferDesc::new(0, BufferUsage::UNORDERED_ACCESS),
@@ -599,30 +626,21 @@ fn buffer_descriptions_without_a_size_or_a_use_or_with_an_unknown_use_are_refuse
         .create_buffer(&BufferDesc::new(0, BufferUsage::COPY_SOURCE), Some(&[]))
         .expect_err("the size is 0");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-    for memory in [MemoryType::Upload, MemoryType::ReadBack] {
-        let desc = BufferDesc::new(16, BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE)
-            .with_memory(memory);
-        let error = device
-            .create_buffer(&desc, None)
-            .expect_err("memory that the program maps allows no unordered access");
-        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{memory:?}");
-        assert_eq!(error.operation(), Operation::CreateBuffer);
-    }
-    let read_back =
-        BufferDesc::new(16, BufferUsage::COPY_DESTINATION).with_memory(MemoryType::ReadBack);
     let error = device
-        .create_buffer(&read_back, Some(&bytes(&[1.0, 2.0, 3.0, 4.0])))
-        .expect_err("read-back memory takes no initial data");
+        .create_buffer(
+            &BufferDesc::new(16, BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE)
+                .with_memory_type(MemoryType::Upload),
+            None,
+        )
+        .expect_err("memory that the program maps allows no unordered access");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(error.operation(), Operation::CreateBuffer);
-    device
-        .create_buffer(&read_back, None)
-        .expect("slang-rhi creates a buffer in read-back memory");
     let upload = BufferDesc::new(16, BufferUsage::SHADER_RESOURCE | BufferUsage::COPY_SOURCE)
-        .with_memory(MemoryType::Upload);
+        .with_memory_type(MemoryType::Upload);
     let buffer = device
         .create_buffer(&upload, Some(&bytes(&[1.0, 2.0, 3.0, 4.0])))
         .expect("slang-rhi creates a buffer in upload memory");
+    assert_eq!(buffer.memory_type(), MemoryType::Upload);
     assert_eq!(read(&device, &buffer), [1.0, 2.0, 3.0, 4.0]);
     assert_eq!(messages.errors(), []);
 }
@@ -640,7 +658,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     output[thread.x] = input[thread.x] * 3.0;
 }
 "#;
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let pipeline = pipeline(&device, "copy", COPY);
     let input = device
@@ -659,25 +677,28 @@ void main(uint3 thread : SV_DispatchThreadID)
         .expect("slang-rhi creates a buffer that is only copied");
     let output = float_buffer(&device, &[0.0; 4]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     let kinds = encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let input_offset = root.offset_of("input")?.expect("input");
-            let output_offset = root.offset_of("output")?.expect("output");
-            let read_only_output = root
-                .set_buffer(output_offset, &input)
-                .expect_err("the kernel writes output")
-                .kind();
-            let copy_only_input = root
-                .set_buffer(input_offset, &copy_only)
-                .expect_err("the kernel reads input")
-                .kind();
-            root.set_buffer(input_offset, &input)?;
-            root.set_buffer(output_offset, &output)?;
-            drop(root);
+            let kinds = pass.bind_pipeline(&pipeline, |root| {
+                let input_offset = root.offset_of("input")?;
+                let output_offset = root.offset_of("output")?;
+                let read_only_output = root
+                    .set_buffer(output_offset, &input)
+                    .expect_err("the kernel writes output")
+                    .kind();
+                let copy_only_input = root
+                    .set_buffer(input_offset, &copy_only)
+                    .expect_err("the kernel reads input")
+                    .kind();
+                root.set_buffer(input_offset, &input)?;
+                root.set_buffer(output_offset, &output)?;
+                slang_rhi::Result::Ok([read_only_output, copy_only_input])
+            })?;
             pass.dispatch([1, 1, 1])?;
-            Ok([read_only_output, copy_only_input])
+            slang_rhi::Result::Ok(kinds)
         })
         .expect("the pass records");
     assert_eq!(kinds, [ErrorKind::InvalidArgument; 2]);
@@ -701,17 +722,20 @@ void main(uint3 thread : SV_DispatchThreadID)
     values[thread.x] = 7.0;
 }
 "#;
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let pipeline = pipeline(&device, "typed", TYPED);
     let values = float_buffer(&device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     let error = encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let target = root.offset_of("values")?.expect("values");
-            root.set_buffer(target, &values)
+            pass.bind_pipeline(&pipeline, |root| {
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values)
+            })
         })
         .expect_err("a typed buffer is refused");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
@@ -724,22 +748,26 @@ void main(uint3 thread : SV_DispatchThreadID)
 
 #[test]
 fn a_dispatch_past_the_limit_of_the_device_is_refused() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     let device = open(&options);
     let pipeline = pipeline(&device, "double", DOUBLE);
     let values = float_buffer(&device, &[1.0, 2.0, 3.0, 4.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     let kinds = encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            let factor = root.offset_of("factor")?.expect("factor");
-            root.set_data(factor, &2.0_f32.to_le_bytes())?;
-            let target = root.offset_of("values")?.expect("values");
-            root.set_buffer(target, &values)?;
-            drop(root);
-            Ok([[u32::MAX, 1, 1], [1, u32::MAX, 1], [1, 1, u32::MAX]]
-                .map(|groups| pass.dispatch(groups).map_err(|error| error.kind())))
+            pass.bind_pipeline(&pipeline, |root| {
+                let factor = root.offset_of("factor")?;
+                root.set_data(factor, &2.0_f32.to_le_bytes())?;
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values)
+            })?;
+            slang_rhi::Result::Ok(
+                [[u32::MAX, 1, 1], [1, u32::MAX, 1], [1, 1, u32::MAX]]
+                    .map(|groups| pass.dispatch(groups).map_err(|error| error.kind())),
+            )
         })
         .expect("the pass records");
     assert_eq!(kinds, [Err(ErrorKind::InvalidArgument); 3]);
@@ -752,8 +780,44 @@ fn a_dispatch_past_the_limit_of_the_device_is_refused() {
 }
 
 #[test]
+fn a_pipeline_of_another_device_is_refused_and_unbinds_the_earlier_one() {
+    let (options, messages) = options(true);
+    let device = open(&options);
+    let own = pipeline(&device, "double", DOUBLE);
+    let foreign = pipeline(&open(&options), "double", DOUBLE);
+    let values = float_buffer(&device, &[1.0, 2.0, 3.0, 4.0]);
+    let queue = device.queue().expect("the device has a queue");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
+    let (bind, dispatch) = encoder
+        .compute_pass(|pass| {
+            pass.bind_pipeline(&own, |root| {
+                let factor = root.offset_of("factor")?;
+                root.set_data(factor, &2.0_f32.to_le_bytes())?;
+                let target = root.offset_of("values")?;
+                root.set_buffer(target, &values)
+            })?;
+            let bind = pass
+                .bind_pipeline(&foreign, |_| -> slang_rhi::Result<()> {
+                    panic!("the closure does not run")
+                })
+                .expect_err("the pipeline belongs to another device");
+            let dispatch = pass.dispatch([1, 1, 1]).expect_err("nothing is bound");
+            slang_rhi::Result::Ok((bind, dispatch))
+        })
+        .expect("the pass records");
+    assert_eq!(bind.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(bind.operation(), Operation::BindComputePipeline);
+    assert_eq!(dispatch.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(dispatch.operation(), Operation::Dispatch);
+    drop(encoder);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
 fn an_empty_dispatch_runs_nothing_and_the_next_one_runs() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     assert_empty_dispatches_run_nothing(&open(&options));
     assert_eq!(messages.errors(), []);
 }
@@ -781,7 +845,7 @@ void main<T : IValue>(uint3 thread : SV_DispatchThreadID)
     values[0] = value.get();
 }
 "#;
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let linked = link(device.slang_session(), "generic", GENERIC);
     let error = device
@@ -795,10 +859,15 @@ void main<T : IValue>(uint3 thread : SV_DispatchThreadID)
 
 #[test]
 fn a_kernel_whose_thread_group_exceeds_the_device_is_refused_and_the_device_keeps_working() {
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let info = device.info();
-    let [max_x, _, max_z] = info.max_compute_thread_group_size();
+    let [max_x, _, max_z] = info
+        .max_compute_thread_group_size()
+        .expect("the device reports its thread group size");
+    let max_threads = info
+        .max_compute_threads_per_group()
+        .expect("the device reports its threads");
     let shapes = [
         (
             format!("[numthreads({}, 1, 1)]", max_x + 1),
@@ -815,14 +884,8 @@ fn a_kernel_whose_thread_group_exceeds_the_device_is_refused_and_the_device_keep
             ),
         ),
         (
-            format!(
-                "[numthreads({}, 2, 1)]",
-                info.max_compute_threads_per_group().min(max_x)
-            ),
-            format!(
-                "more than the {} threads of one group",
-                info.max_compute_threads_per_group()
-            ),
+            format!("[numthreads({}, 2, 1)]", max_threads.min(max_x)),
+            format!("more than the {max_threads} threads of one group"),
         ),
     ];
     for (position, (attribute, expected)) in shapes.into_iter().enumerate() {

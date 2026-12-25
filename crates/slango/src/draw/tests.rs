@@ -7,11 +7,11 @@ use crate::layout::{
     Access, Attribute, Binding, ElementType, PlainValue, Resource, Scalar, Shape, UniformBlock,
     Usage,
 };
-use crate::marshal::{Value, marshal};
+use crate::marshal::{BufferElementType, Value, marshal};
 use crate::render::{
     PipelineBinding, PipelineSnapshot, RenderPipelineOptions, Stages, StepMode, VertexInput,
 };
-use crate::texture::TextureFormat;
+use crate::texture::{DepthFormat, TextureFormat};
 
 type Arg = Argument<(), (), (), (), ()>;
 
@@ -62,7 +62,7 @@ fn input(
 /// with a texture and a sampler of the fragment stage, a storage buffer
 /// that neither stage uses, two attributes per vertex, one per instance, and
 /// one that the vertex entry point does not use.
-fn snapshot(depth_format: Option<TextureFormat>) -> PipelineSnapshot {
+fn snapshot(depth_format: Option<DepthFormat>) -> PipelineSnapshot {
     let options = RenderPipelineOptions {
         depth_format,
         instance_attributes: vec!["input.offset".to_owned()],
@@ -195,7 +195,7 @@ fn fresh_identity() -> usize {
 fn vertex(scalar: Scalar, components: u32, len: usize) -> BoundVertex<()> {
     BoundVertex {
         handle: (),
-        element: Some((scalar, components)),
+        element: (scalar, components),
         len,
         on_device: true,
         identity: fresh_identity(),
@@ -257,7 +257,7 @@ impl Case {
 
     fn with_depth() -> Self {
         Self {
-            snapshot: snapshot(Some(TextureFormat::Depth32Float)),
+            snapshot: snapshot(Some(DepthFormat::Depth32Float)),
             depth: Some(depth()),
             ..Self::new()
         }
@@ -350,7 +350,7 @@ fn a_parameter_that_neither_stage_uses_may_be_omitted_and_a_given_one_is_checked
         Argument::Buffer(Bound {
             handle: (),
             stride: 4,
-            element: marshal(&0.0_f32).ty,
+            element: BufferElementType::Plain(marshal(&0.0_f32).ty),
             len: 1,
             size: 4,
             on_device: true,
@@ -364,7 +364,7 @@ fn a_parameter_that_neither_stage_uses_may_be_omitted_and_a_given_one_is_checked
         Argument::Buffer(Bound {
             handle: (),
             stride: 16,
-            element: marshal(&[0.0_f32; 4]).ty,
+            element: BufferElementType::Plain(marshal(&[0.0_f32; 4]).ty),
             len: 1,
             size: 16,
             on_device: true,
@@ -387,7 +387,7 @@ fn a_buffer_of_another_scalar_type_is_rejected_as_a_call_rejects_it() {
         Argument::Buffer(Bound {
             handle: (),
             stride: 4,
-            element: marshal(&0_u32).ty,
+            element: BufferElementType::Plain(marshal(&0_u32).ty),
             len: 1,
             size: 4,
             on_device: true,
@@ -408,7 +408,9 @@ fn the_checks_of_a_parameter_are_those_of_a_call_and_name_both_entry_points() {
     case.arguments.push(("tnit", value(1.0_f32)));
     assert_eq!(
         case.rejected(),
-        invalid("the render pipeline of `vsMain` and `fsMain` has no parameter at the path `tnit`")
+        invalid(
+            "the render pipeline of `vsMain` and `fsMain` has no parameter at the path `tnit`, and its parameters are `transform`, `tint`, `image`, `imageSampler`, `unused`"
+        )
     );
     let mut case = Case::new();
     case.arguments.retain(|(path, _)| *path != "tint");
@@ -506,20 +508,6 @@ fn a_vertex_buffer_of_another_type_is_an_invalid_argument() {
             ))
         );
     }
-}
-
-#[test]
-fn a_vertex_buffer_of_a_generated_struct_is_an_invalid_argument() {
-    let bound = BoundVertex {
-        element: None,
-        ..vertex(Scalar::Float32, 2, 3)
-    };
-    assert_eq!(
-        Case::new().vertex("input.position", bound).rejected(),
-        invalid(
-            "the vertex attribute `input.position` of the render pipeline of `vsMain` and `fsMain` has the type float2, and its vertex buffer has elements of a structure, which no vertex attribute holds"
-        )
-    );
 }
 
 #[test]
@@ -908,7 +896,7 @@ fn one_buffer_bound_read_only_and_read_write_is_rejected_as_for_a_call() {
         Argument::Buffer(Bound {
             handle: (),
             stride: 4,
-            element: marshal(&0.0_f32).ty,
+            element: BufferElementType::Plain(marshal(&0.0_f32).ty),
             len: 1,
             size: 4,
             on_device: true,
@@ -957,7 +945,7 @@ fn storage_buffer(identity: usize) -> Arg {
     Argument::Buffer(Bound {
         handle: (),
         stride: 4,
-        element: marshal(&0.0_f32).ty,
+        element: BufferElementType::Plain(marshal(&0.0_f32).ty),
         len: 1,
         size: 4,
         on_device: true,

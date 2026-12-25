@@ -8,20 +8,18 @@ use slang_compiler_sys::{
     spReflection_FindTypeByName, spReflection_GetParameterByIndex, spReflection_GetParameterCount,
     spReflection_GetTypeLayout, spReflection_ToJson, spReflection_findEntryPointByName,
     spReflection_getEntryPointByIndex, spReflection_getEntryPointCount,
-    spReflection_getGlobalConstantBufferBinding, spReflection_getGlobalConstantBufferSize,
-    spReflection_getGlobalParamsVarLayout, spReflectionEntryPoint_getComputeThreadGroupSize,
-    spReflectionEntryPoint_getFunction, spReflectionEntryPoint_getName,
-    spReflectionEntryPoint_getNameOverride, spReflectionEntryPoint_getParameterByIndex,
-    spReflectionEntryPoint_getParameterCount, spReflectionEntryPoint_getResultVarLayout,
-    spReflectionEntryPoint_getStage, spReflectionEntryPoint_getVarLayout,
-    spReflectionEntryPoint_hasDefaultConstantBuffer,
+    spReflection_getGlobalConstantBufferSize, spReflection_getGlobalParamsVarLayout,
+    spReflectionEntryPoint_getComputeThreadGroupSize, spReflectionEntryPoint_getFunction,
+    spReflectionEntryPoint_getName, spReflectionEntryPoint_getNameOverride,
+    spReflectionEntryPoint_getParameterByIndex, spReflectionEntryPoint_getParameterCount,
+    spReflectionEntryPoint_getResultVarLayout, spReflectionEntryPoint_getStage,
+    spReflectionEntryPoint_getVarLayout, spReflectionEntryPoint_hasDefaultConstantBuffer,
 };
 
 use super::{
-    Function, LayoutSize, LayoutUnits, Positions, Type, TypeLayout, VariableLayout, binding_number,
-    count, index,
+    Function, LayoutSize, LayoutUnits, Positions, Type, TypeLayout, VariableLayout, count, index,
 };
-use crate::blob::{self, BindingIndex};
+use crate::blob;
 use crate::component::other_session;
 use crate::enums::{ParameterCategory, Stage};
 use crate::error::{Diagnostics, Operation, Result};
@@ -649,79 +647,21 @@ impl<'a> ProgramLayout<'a> {
         })
     }
 
-    /// Returns the number that Slang reports as the binding of the constant
-    /// buffer, a buffer of uniform data, that it creates for the global
-    /// uniform data of the program, or `None` when Slang reports that it does
-    /// not know the number.
-    ///
-    /// Uniform data is the parameters of ordinary types, such as numbers and
-    /// structures of them, which a target places in buffer memory. A binding
-    /// is the numbered slot through which a shader reaches a resource.
-    ///
-    /// For SPIR-V, this method was observed to return `Some(0)` for a program
-    /// with two buffers at bindings 0 and 1 and a global uniform, although the
-    /// generated SPIR-V places the global constant buffer at binding 2. It
-    /// also returned `Some(0)` for a program with no global constant buffer,
-    /// so `Some(0)` does not tell a buffer at binding 0 from no buffer. These
-    /// observations were made on `x86_64` Linux with the Slang of a Vulkan SDK.
-    ///
-    /// In the first program, the one public call that returned 2 was
-    /// [`VariableLayout::offset`] for
-    /// [`ParameterCategory::DescriptorTableSlot`] on the layout that
-    /// [`ProgramLayout::global_params_var_layout`] returns. That offset is 0
-    /// too without a global constant buffer. What shows that the buffer
-    /// exists is that [`TypeLayout::kind`] of the type layout of that layout
-    /// returns [`TypeKind::ConstantBuffer`](super::TypeKind::ConstantBuffer).
-    ///
-    /// # Examples
-    ///
-    /// This example reads the binding and the size of the global constant
-    /// buffer:
-    ///
-    /// ```
-    /// use slang_compiler::BindingIndex;
-    /// use slang_compiler::reflection::{LayoutSize, ProgramLayout};
-    ///
-    /// fn global_buffer(layout: ProgramLayout<'_>) -> (Option<BindingIndex>, LayoutSize) {
-    ///     (
-    ///         layout.global_constant_buffer_binding(),
-    ///         layout.global_constant_buffer_size().amount,
-    ///     )
-    /// }
-    /// # let _ = global_buffer;
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics when it is called while another call of this crate into Slang
-    /// is in progress on the same thread, because Slang is not reentrant. Only
-    /// code that Slang calls back during such a call can do that.
-    #[must_use]
-    pub fn global_constant_buffer_binding(self) -> Option<BindingIndex> {
-        let binding: SlangUInt = guard::call(
-            "ProgramLayout::global_constant_buffer_binding",
-            || {
-                // SAFETY: as for `entry_point_layouts`.
-                unsafe {
-                    guard::abort_on_exception("spReflection_getGlobalConstantBufferBinding", || {
-                        #[expect(
-                            ffi_unwind_calls,
-                            reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
-                        )]
-                        spReflection_getGlobalConstantBufferBinding(self.raw.as_ptr())
-                    })
-                }
-            },
-        );
-        binding_number(binding).map(BindingIndex::new)
-    }
-
     /// Returns the size of the global uniform data of the program, in bytes,
     /// the units of [`ParameterCategory::Uniform`].
     ///
     /// # Examples
     ///
-    /// See the example of [`ProgramLayout::global_constant_buffer_binding`].
+    /// This example reads how many bytes the global uniform data takes:
+    ///
+    /// ```
+    /// use slang_compiler::reflection::{LayoutSize, ProgramLayout};
+    ///
+    /// fn global_bytes(layout: ProgramLayout<'_>) -> LayoutSize {
+    ///     layout.global_constant_buffer_size().amount
+    /// }
+    /// # let _ = global_bytes;
+    /// ```
     ///
     /// # Panics
     ///
@@ -760,7 +700,7 @@ impl<'a> ProgramLayout<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::ProgramLayout;
-    /// use slang_compiler_sys::spReflection_GetTypeParameterCount;
+    /// use slang_compiler::slang_compiler_sys::spReflection_GetTypeParameterCount;
     ///
     /// fn type_parameter_count(layout: ProgramLayout<'_>) -> u32 {
     ///     // SAFETY: `layout` borrows its component type, which keeps the
@@ -1310,7 +1250,7 @@ impl<'a> EntryPointLayout<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::EntryPointLayout;
-    /// use slang_compiler_sys::spReflectionEntryPoint_getComputeWaveSize;
+    /// use slang_compiler::slang_compiler_sys::spReflectionEntryPoint_getComputeWaveSize;
     ///
     /// fn wave_size(entry: EntryPointLayout<'_>) -> usize {
     ///     let mut size = 0;

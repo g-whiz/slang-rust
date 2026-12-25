@@ -58,7 +58,7 @@ impl Scene {
         #[cfg(feature = "wgpu")]
         let view = View::new(device.clone(), pipeline, size)?;
         #[cfg(feature = "rhi")]
-        let texture = Texture::new(device, size, TextureFormat::Rgba8Unorm)?;
+        let texture = Texture::zeroed(device, size, TextureFormat::Rgba8Unorm)?;
         Ok(Self {
             device: device.clone(),
             file,
@@ -73,26 +73,22 @@ impl Scene {
     }
 
     /// Loads the Slang file again when its modification time differs from
-    /// the one of the last load, and returns whether it replaced the view,
-    /// or the pipeline and the texture.
+    /// the one of the last load, and returns whether it replaced the render
+    /// pipeline.
     ///
-    /// The new view or texture has the size of the old one, and the program
-    /// sets the view's image on the `Image` element. On an error, the scene
-    /// keeps its view. `Watched::changed` says when the scene tries again.
+    /// The view, or the texture, stays, so the image that the window shows
+    /// needs no change. On an error, the scene keeps its pipeline.
+    /// `Watched::changed` says when the scene tries again.
     pub(crate) fn reload_if_changed(&mut self) -> Result<bool, Box<dyn Error>> {
         if !self.file.changed() {
             return Ok(false);
         }
         let pipeline = load(&self.device, self.file.path())?;
         #[cfg(feature = "wgpu")]
-        {
-            self.view = View::new(self.device.clone(), pipeline, self.view.size())?;
-        }
+        self.view.set_pipeline(pipeline)?;
         #[cfg(feature = "rhi")]
         {
-            let texture = Texture::new(&self.device, self.texture.size(), self.texture.format())?;
             self.pipeline = pipeline;
-            self.texture = texture;
         }
         Ok(true)
     }
@@ -111,7 +107,7 @@ impl Scene {
         if size == self.texture.size() {
             return Ok(false);
         }
-        self.texture = Texture::new(&self.device, size, self.texture.format())?;
+        self.texture = Texture::zeroed(&self.device, size, self.texture.format())?;
         Ok(true)
     }
 
@@ -128,7 +124,7 @@ impl Scene {
             .set("brightness", uniforms.brightness)
             .set("scale", uniforms.scale)
             .vertex("corner", &self.corners)
-            .submit(3, 1)
+            .submit(3)
     }
 
     /// Returns the view that the scene draws into.
@@ -145,7 +141,10 @@ impl Scene {
 }
 
 fn load(device: &Device, path: &Path) -> slango::Result<RenderPipeline> {
-    device
-        .load_module(path)?
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
+    RenderPipeline::new(
+        &device.load_module(path)?,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
 }

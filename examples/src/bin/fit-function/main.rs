@@ -18,7 +18,7 @@
 //! With `--mode cooperative`, the middle layer multiplies its 16 by 16 weights
 //! with a cooperative vector, in one operation of the GPU. Its shader is
 //! `examples/shaders/fit-function-cooperative.slang`. The program converts the
-//! weights to a `CooperativeMatrix` before each dispatch, and converts a
+//! weights to a `CooperativeVectorMatrix` before each dispatch, and converts a
 //! second one, into which the kernel accumulates the gradient, back after it.
 //!
 //! The initial parameters come from a generator with a fixed seed, so every
@@ -68,8 +68,8 @@ use std::error::Error;
 use std::process::ExitCode;
 
 use slango::{
-    Adam, AdamOptions, Buffer, Call, CooperativeLayout, CooperativeMatrix, Device, DeviceOptions,
-    Tensor,
+    Adam, AdamOptions, Buffer, Call, CooperativeVectorMatrix, CooperativeVectorMatrixLayout,
+    Device, DeviceOptions, Tensor,
 };
 
 use crate::checks::{Mode, check_fit, parse_args};
@@ -197,7 +197,7 @@ fn fit_plain(device: &Device) -> Result<Vec<f32>, Box<dyn Error>> {
     let initial = initial_parameters();
     let parameters = trained(device, &[initial.len()], &initial)?;
     let options = AdamOptions::default().with_rate(RATE);
-    let mut adam = Adam::new(device, &[&parameters], options)?;
+    let mut adam = Adam::new(device, &[&parameters], &options)?;
 
     let mut call = gradient.call();
     points.bind(&mut call);
@@ -220,11 +220,10 @@ fn fit_plain(device: &Device) -> Result<Vec<f32>, Box<dyn Error>> {
 fn fit_cooperative(device: &Device) -> Result<Vec<f32>, Box<dyn Error>> {
     let (inputs, outputs) = LAYERS[1];
     let zeroed = || {
-        CooperativeMatrix::zeroed(
+        CooperativeVectorMatrix::zeroed(
             device,
-            u32::from(outputs),
-            u32::from(inputs),
-            CooperativeLayout::Training,
+            [usize::from(outputs), usize::from(inputs)],
+            CooperativeVectorMatrixLayout::Training,
         )
     };
     let (matrix, matrix_gradient) = (zeroed()?, zeroed()?);
@@ -242,18 +241,18 @@ fn fit_cooperative(device: &Device) -> Result<Vec<f32>, Box<dyn Error>> {
         .collect();
     let weight_gradient = Tensor::zeroed(device, &[outputs, inputs].map(usize::from))?;
     let weights = Tensor::from_slice(device, weight_gradient.shape(), &middle)?
-        .with_grad(&weight_gradient)?;
+        .attach_gradient(&weight_gradient)?;
     let parameters = trained(device, &[others.len()], &others)?;
     let options = AdamOptions::default().with_rate(RATE);
-    let mut adam = Adam::new(device, &[&weights, &parameters], options)?;
+    let mut adam = Adam::new(device, &[&weights, &parameters], &options)?;
 
     let mut call = gradient.call();
     points.bind(&mut call);
     call.set("batch.scale", 1.0_f32)
         .bind("parameters", parameters.buffer())
         .gradient("gradients", &parameters)
-        .cooperative_matrix("weights", &matrix)
-        .cooperative_matrix("weight_gradients", &matrix_gradient);
+        .cooperative_vector_matrix("weights", &matrix)
+        .cooperative_vector_matrix("weight_gradients", &matrix_gradient);
     let losses = points.train(|| {
         matrix.load(&weights)?;
         matrix_gradient.clear()?;
@@ -266,7 +265,7 @@ fn fit_cooperative(device: &Device) -> Result<Vec<f32>, Box<dyn Error>> {
 
 /// Returns a tensor of `values` with a gradient of zeros.
 fn trained(device: &Device, shape: &[usize], values: &[f32]) -> slango::Result<Tensor<f32>> {
-    Tensor::from_slice(device, shape, values)?.with_grad(&Tensor::zeroed(device, shape)?)
+    Tensor::from_slice(device, shape, values)?.attach_gradient(&Tensor::zeroed(device, shape)?)
 }
 
 /// Returns the initial parameters of every layer, its weights row by row and

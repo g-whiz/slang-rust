@@ -12,8 +12,9 @@ use crate::command::{CommandEncoder, run_then_end};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
-use crate::render_pipeline::{RenderPipeline, StepMode, StreamLayout};
-use crate::shader_object::{Pass, ShaderObject, TextureRecord};
+use crate::parameters::Parameters;
+use crate::render_pipeline::{InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, StreamLayout};
+use crate::shader_object::{self, Pass, ShaderObject, TextureRecord};
 use crate::texture::{Format, Texture, TextureUsage};
 
 /// What a render pass does with the contents of its colour target when it
@@ -24,7 +25,7 @@ use crate::texture::{Format, Texture, TextureUsage};
 /// See the example of [`CommandEncoder::render_pass`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
-pub enum ColourLoad {
+pub enum ColourLoadOp {
     /// The pass keeps the contents of the target. A texture that was never
     /// written, neither by initial data nor by a pass, holds undefined
     /// contents.
@@ -42,7 +43,7 @@ pub enum ColourLoad {
 /// See the example of [`CommandEncoder::render_pass`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
-pub enum DepthLoad {
+pub enum DepthLoadOp {
     /// The pass keeps the contents of the target. A depth texture that no
     /// pass has written holds undefined contents.
     Load,
@@ -51,9 +52,11 @@ pub enum DepthLoad {
 }
 
 /// The description of a render pass that [`CommandEncoder::render_pass`]
-/// records: an optional colour target and an optional depth target, at least
-/// one of the two, each with what the pass does with its contents when it
-/// begins.
+/// records: a colour target, a depth target, or both, each with what the pass
+/// does with its contents when it begins.
+///
+/// Create one with [`RenderPassDesc::colour`] or [`RenderPassDesc::depth`],
+/// so a description always has a target.
 ///
 /// The pass stores what it draws into each target. A pass with a depth
 /// target alone draws nothing, and clears or keeps that target.
@@ -61,22 +64,56 @@ pub enum DepthLoad {
 /// # Examples
 ///
 /// See the example of [`CommandEncoder::render_pass`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct RenderPassDesc<'t> {
-    colour: Option<(&'t Texture, ColourLoad)>,
-    depth: Option<(&'t Texture, DepthLoad)>,
+    colour: Option<(&'t Texture, ColourLoadOp)>,
+    depth: Option<(&'t Texture, DepthLoadOp)>,
 }
 
 impl<'t> RenderPassDesc<'t> {
-    /// Creates the description of a pass without a target, to which a
-    /// colour target, a depth target, or both are added.
+    /// Creates the description of a pass that draws into `texture` as its
+    /// colour target, whose contents the pass loads or clears as `load` says.
+    ///
+    /// Add a depth target with [`RenderPassDesc::with_depth_target`].
     ///
     /// # Examples
     ///
     /// See the example of [`CommandEncoder::render_pass`].
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn colour(texture: &'t Texture, load: ColourLoadOp) -> Self {
+        Self {
+            colour: Some((texture, load)),
+            depth: None,
+        }
+    }
+
+    /// Creates the description of a pass with `texture` as its depth target,
+    /// whose contents the pass loads or clears as `load` says.
+    ///
+    /// A pass with a depth target alone cannot draw. Add a colour target with
+    /// [`RenderPassDesc::with_colour_target`] to draw with depth.
+    ///
+    /// # Examples
+    ///
+    /// This example clears a depth texture to the depth 1:
+    ///
+    /// ```
+    /// use slang_rhi::{CommandEncoder, DepthLoadOp, RenderPassDesc, Texture};
+    ///
+    /// fn clear(encoder: &mut CommandEncoder, depth: &Texture) -> slang_rhi::Result<()> {
+    ///     encoder.render_pass(
+    ///         &RenderPassDesc::depth(depth, DepthLoadOp::Clear(1.0)),
+    ///         |_pass| Ok(()),
+    ///     )
+    /// }
+    /// # let _ = clear;
+    /// ```
+    #[must_use]
+    pub fn depth(texture: &'t Texture, load: DepthLoadOp) -> Self {
+        Self {
+            colour: None,
+            depth: Some((texture, load)),
+        }
     }
 
     /// Returns a copy that draws into `texture` as its colour target, whose
@@ -86,7 +123,7 @@ impl<'t> RenderPassDesc<'t> {
     ///
     /// See the example of [`CommandEncoder::render_pass`].
     #[must_use]
-    pub fn with_colour_target(self, texture: &'t Texture, load: ColourLoad) -> Self {
+    pub fn with_colour_target(self, texture: &'t Texture, load: ColourLoadOp) -> Self {
         Self {
             colour: Some((texture, load)),
             ..self
@@ -100,7 +137,7 @@ impl<'t> RenderPassDesc<'t> {
     ///
     /// See the example of [`CommandEncoder::render_pass`].
     #[must_use]
-    pub fn with_depth_target(self, texture: &'t Texture, load: DepthLoad) -> Self {
+    pub fn with_depth_target(self, texture: &'t Texture, load: DepthLoadOp) -> Self {
         Self {
             depth: Some((texture, load)),
             ..self
@@ -128,21 +165,16 @@ impl Target {
     }
 }
 
-/// Checks the targets of a render pass: at least one of the two, a colour
-/// target of a colour format with the use of a render target, a depth target
-/// of [`Format::D32Float`] with the use of a depth target and, beside a
-/// colour target, its size, and a clear depth from 0 to 1.
+/// Checks the targets of a render pass: a colour target of a colour format
+/// with the use of a render target, a depth target of [`Format::D32Float`]
+/// with the use of a depth target and, beside a colour target, its size, and a
+/// clear depth from 0 to 1.
 fn check_targets(
     colour: Option<Target>,
     depth: Option<Target>,
-    depth_load: Option<DepthLoad>,
+    depth_load: Option<DepthLoadOp>,
 ) -> Result<()> {
     let invalid = |detail: String| Err(Error::invalid(Operation::BeginRenderPass, detail));
-    if colour.is_none() && depth.is_none() {
-        return invalid(String::from(
-            "the pass has neither a colour nor a depth target",
-        ));
-    }
     if let Some(colour) = colour {
         if colour.format.is_depth() {
             return invalid(format!(
@@ -177,7 +209,7 @@ fn check_targets(
             ));
         }
     }
-    if let Some(DepthLoad::Clear(value)) = depth_load
+    if let Some(DepthLoadOp::Clear(value)) = depth_load
         && !(0.0..=1.0).contains(&value)
     {
         return invalid(format!(
@@ -259,9 +291,9 @@ fn check_vertex_buffers(
                 format!("no vertex buffer is set for the vertex stream {index}"),
             ));
         };
-        let count = match stream.step {
-            StepMode::Instance => Some(instance_count),
-            StepMode::Vertex => vertex_count,
+        let count = match stream.slot_class {
+            InputSlotClass::PerInstance => Some(instance_count),
+            InputSlotClass::PerVertex => vertex_count,
         };
         if let Some(count) = count
             && !holds(*size, count, stream.stride, stream.attribute_size)
@@ -302,11 +334,11 @@ fn check_index_buffer(size: Option<u64>, count: u32) -> Result<()> {
 /// field written.
 fn colour_attachment(
     view: NonNull<ITextureView>,
-    load: ColourLoad,
+    load: ColourLoadOp,
 ) -> slang_rhi_sys::RenderPassColorAttachment {
     let (load_op, clear) = match load {
-        ColourLoad::Load => (slang_rhi_sys::LoadOp::Load, [0.0; 4]),
-        ColourLoad::Clear(colour) => (slang_rhi_sys::LoadOp::Clear, colour),
+        ColourLoadOp::Load => (slang_rhi_sys::LoadOp::Load, [0.0; 4]),
+        ColourLoadOp::Clear(colour) => (slang_rhi_sys::LoadOp::Clear, colour),
     };
     slang_rhi_sys::RenderPassColorAttachment {
         view: view.as_ptr(),
@@ -408,20 +440,37 @@ pub(crate) struct BoundPipeline {
 /// See the example of [`CommandEncoder::render_pass`].
 ///
 /// A pass cannot leave its closure, so this example, which tries to keep the
-/// root shader object of a pass after the closure, does not compile:
+/// pass after the closure, does not compile:
 ///
 /// ```compile_fail,E0521
-/// use slang_rhi::{CommandEncoder, RenderPassDesc, RenderPipeline};
+/// use slang_rhi::{CommandEncoder, RenderPassDesc};
+///
+/// fn escape(encoder: &mut CommandEncoder, desc: &RenderPassDesc<'_>) -> slang_rhi::Result<()> {
+///     let mut kept = None;
+///     encoder.render_pass(desc, |pass| {
+///         kept = Some(pass);
+///         slang_rhi::Result::Ok(())
+///     })?;
+///     drop(kept);
+///     Ok(())
+/// }
+/// ```
+///
+/// The root shader object cannot leave the closure of
+/// [`RenderPassEncoder::bind_pipeline`] either, so this example does not
+/// compile:
+///
+/// ```compile_fail,E0521
+/// use slang_rhi::{RenderPassEncoder, RenderPipeline};
 ///
 /// fn escape(
-///     encoder: &mut CommandEncoder,
-///     desc: &RenderPassDesc<'_>,
+///     pass: &mut RenderPassEncoder<'_>,
 ///     pipeline: &RenderPipeline,
 /// ) -> slang_rhi::Result<()> {
 ///     let mut kept = None;
-///     encoder.render_pass(desc, |pass| {
-///         kept = Some(pass.bind_pipeline(pipeline)?);
-///         Ok(())
+///     pass.bind_pipeline(pipeline, |root| {
+///         kept = Some(root);
+///         slang_rhi::Result::Ok(())
 ///     })?;
 ///     drop(kept);
 ///     Ok(())
@@ -432,7 +481,7 @@ pub(crate) struct BoundPipeline {
 ///
 /// ```compile_fail,E0277
 /// fn assert_send<T: Send>() {}
-/// assert_send::<slang_rhi::RenderPass<'static>>();
+/// assert_send::<slang_rhi::RenderPassEncoder<'static>>();
 /// ```
 ///
 /// It cannot be shared between threads either, so this example does not
@@ -440,10 +489,10 @@ pub(crate) struct BoundPipeline {
 ///
 /// ```compile_fail,E0277
 /// fn assert_sync<T: Sync>() {}
-/// assert_sync::<slang_rhi::RenderPass<'static>>();
+/// assert_sync::<slang_rhi::RenderPassEncoder<'static>>();
 /// ```
 #[derive(Debug)]
-pub struct RenderPass<'e> {
+pub struct RenderPassEncoder<'e> {
     raw: NonNull<IRenderPassEncoder>,
     device: NonNull<IDevice>,
     colour: Option<Target>,
@@ -466,6 +515,11 @@ impl CommandEncoder {
     /// the pass has ended. A pass whose only target is a depth target clears
     /// or keeps that target and cannot draw.
     ///
+    /// `f` returns an error of any type that an [`Error`] of this crate
+    /// converts into, as the section
+    /// [Errors in the closure of a pass](crate#errors-in-the-closure-of-a-pass)
+    /// states.
+    ///
     /// # Examples
     ///
     /// This example draws a triangle with a colour from a vertex buffer into
@@ -473,10 +527,10 @@ impl CommandEncoder {
     /// run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{Component, GlobalSession, Stage};
+    /// use slang_rhi::slang_compiler::{Component, GlobalSession, Stage};
     /// use slang_rhi::{
-    ///     BufferDesc, BufferUsage, ColourLoad, Device, DeviceOptions, Format, RenderPassDesc,
-    ///     RenderPipelineDesc, TextureDesc, TextureUsage, VertexFormat, VertexStream,
+    ///     BufferDesc, BufferUsage, ColourLoadOp, Device, DeviceDesc, Format, RenderPassDesc,
+    ///     RenderPipelineDesc, TextureDesc, TextureUsage, VertexFormat, VertexStreamDesc,
     /// };
     ///
     /// const SHADER: &str = r#"
@@ -497,12 +551,14 @@ impl CommandEncoder {
     /// }
     /// "#;
     ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// let session = device.slang_session();
     /// let module = session
     ///     .load_module_from_source("triangle", "triangle.slang", SHADER)?
     ///     .into_value();
-    /// let vertex = module.entry_point_with_stage("vertex_main", Stage::Vertex)?.into_value();
+    /// let vertex = module
+    ///     .entry_point_with_stage("vertex_main", Stage::Vertex)?
+    ///     .into_value();
     /// let fragment = module
     ///     .entry_point_with_stage("fragment_main", Stage::Fragment)?
     ///     .into_value();
@@ -517,7 +573,7 @@ impl CommandEncoder {
     ///     .into_value();
     /// let program = device.create_shader_program(&linked)?;
     /// let desc = RenderPipelineDesc::new(Format::Rgba8Unorm).with_vertex_streams([
-    ///     VertexStream::new(VertexFormat::Float32x2, 0).with_semantic("POSITION", 0),
+    ///     VertexStreamDesc::new(VertexFormat::Rg32Float, 0, "POSITION", 0),
     /// ]);
     /// let pipeline = device.create_render_pipeline(&program, &desc)?;
     ///
@@ -525,8 +581,10 @@ impl CommandEncoder {
     ///     .iter()
     ///     .flat_map(|value| value.to_le_bytes())
     ///     .collect();
-    /// let vertices =
-    ///     device.create_buffer(&BufferDesc::new(24, BufferUsage::VERTEX_BUFFER), Some(&corners))?;
+    /// let vertices = device.create_buffer(
+    ///     &BufferDesc::new(24, BufferUsage::VERTEX_BUFFER),
+    ///     Some(&corners),
+    /// )?;
     /// let target = device.create_texture(
     ///     &TextureDesc::new(
     ///         [4, 4],
@@ -537,10 +595,10 @@ impl CommandEncoder {
     /// )?;
     ///
     /// let queue = device.queue()?;
-    /// let mut encoder = queue.encoder()?;
-    /// let pass = RenderPassDesc::new().with_colour_target(&target, ColourLoad::Clear([0.0; 4]));
+    /// let mut encoder = queue.create_command_encoder()?;
+    /// let pass = RenderPassDesc::colour(&target, ColourLoadOp::Clear([0.0; 4]));
     /// encoder.render_pass(&pass, |pass| {
-    ///     drop(pass.bind_pipeline(&pipeline)?);
+    ///     pass.bind_pipeline(&pipeline, |_root| slang_rhi::Result::Ok(()))?;
     ///     pass.set_vertex_buffers(&[&vertices])?;
     ///     pass.draw(3, 1)
     /// })?;
@@ -549,7 +607,11 @@ impl CommandEncoder {
     ///
     /// let mut texels = vec![0_u8; 64];
     /// device.read_texture(&target, &mut texels)?;
-    /// assert!(texels.chunks_exact(4).all(|texel| texel == [255, 0, 0, 255]));
+    /// assert!(
+    ///     texels
+    ///         .chunks_exact(4)
+    ///         .all(|texel| texel == [255, 0, 0, 255])
+    /// );
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -562,19 +624,18 @@ impl CommandEncoder {
     /// [`DeviceType::Cpu`](crate::DeviceType::Cpu). Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when a target belongs to another
-    /// device, when the pass has neither a colour nor a depth target, when
-    /// the colour target has a depth format or lacks the use
+    /// device, when the colour target has a depth format or lacks the use
     /// [`TextureUsage::RENDER_TARGET`], when the depth target is not of
     /// [`Format::D32Float`], lacks the use [`TextureUsage::DEPTH_STENCIL`],
     /// or differs in size from the colour target, or when the clear depth is
     /// outside the range from 0 to 1. Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
-    pub fn render_pass<R>(
+    pub fn render_pass<R, E: From<Error>>(
         &mut self,
         desc: &RenderPassDesc<'_>,
-        f: impl FnOnce(&mut RenderPass<'_>) -> Result<R>,
-    ) -> Result<R> {
+        f: impl FnOnce(&mut RenderPassEncoder<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
         error::check_device_type(
             self.device().info().device_type(),
             Operation::BeginRenderPass,
@@ -588,7 +649,8 @@ impl CommandEncoder {
                 return Err(Error::invalid(
                     Operation::BeginRenderPass,
                     format!("the {kind} target belongs to another device"),
-                ));
+                )
+                .into());
             }
         }
         let colour = desc.colour.map(|(texture, _)| Target::of(texture));
@@ -599,8 +661,8 @@ impl CommandEncoder {
             .map(|(texture, load)| colour_attachment(texture.view(), load));
         let depth_attachment = desc.depth.map(|(texture, load)| {
             let (load_op, clear) = match load {
-                DepthLoad::Load => (slang_rhi_sys::LoadOp::Load, 1.0),
-                DepthLoad::Clear(depth) => (slang_rhi_sys::LoadOp::Clear, depth),
+                DepthLoadOp::Load => (slang_rhi_sys::LoadOp::Load, 1.0),
+                DepthLoadOp::Clear(depth) => (slang_rhi_sys::LoadOp::Clear, depth),
             };
             slang_rhi_sys::RenderPassDepthStencilAttachment {
                 view: texture.view().as_ptr(),
@@ -650,14 +712,14 @@ impl CommandEncoder {
 /// encoder, `colour` and `depth` describe the live targets of the pass,
 /// which stay alive until this function returns, and `recording` is the
 /// recording of the encoder. Breaking any of these is undefined behaviour.
-unsafe fn run_render_pass<R>(
+unsafe fn run_render_pass<R, E>(
     raw: NonNull<IRenderPassEncoder>,
     device: NonNull<IDevice>,
     (colour, depth): (Option<Target>, Option<Target>),
     recording: &RefCell<Recording>,
-    f: impl FnOnce(&mut RenderPass<'_>) -> Result<R>,
-) -> Result<R> {
-    let pass = RenderPass {
+    f: impl FnOnce(&mut RenderPassEncoder<'_>) -> std::result::Result<R, E>,
+) -> std::result::Result<R, E> {
+    let pass = RenderPassEncoder {
         raw,
         device,
         colour,
@@ -679,14 +741,21 @@ unsafe fn run_render_pass<R>(
     })
 }
 
-impl RenderPass<'_> {
-    /// Binds `pipeline` for the draws that follow, and returns the root
-    /// shader object of its program, which holds the global parameters of the
-    /// program.
+impl RenderPassEncoder<'_> {
+    /// Binds `pipeline` for the draws that follow, runs `f`, which sets the
+    /// parameters of the program on its root shader object, and returns the
+    /// value of `f`.
     ///
-    /// The root shader object borrows the pass, so the pass can draw or bind
-    /// another pipeline only after the root object is dropped. After a failed
-    /// bind, the pass refuses to draw until a bind succeeds.
+    /// The root shader object holds the global parameters of the program and
+    /// exists only inside `f`. `f` returns an error of any type that an
+    /// [`Error`] of this crate converts into, as the section
+    /// [Errors in the closure of a pass](crate#errors-in-the-closure-of-a-pass)
+    /// states.
+    ///
+    /// The pipeline is bound once `f` returns a value. When the bind fails,
+    /// or `f` returns an error or panics, no pipeline is bound, not even an
+    /// earlier one, and the pass refuses to draw until a later bind succeeds,
+    /// so no draw runs with parameters that `f` did not finish setting.
     ///
     /// # Examples
     ///
@@ -694,28 +763,47 @@ impl RenderPass<'_> {
     ///
     /// # Errors
     ///
-    /// Returns an error of kind
+    /// Returns the error that `f` returns. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the pipeline belongs to another
     /// device, and an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
-    /// no root shader object.
-    pub fn bind_pipeline(&mut self, pipeline: &RenderPipeline) -> Result<ShaderObject<'_>> {
+    /// no root shader object. `f` does not run in either case. Returns an
+    /// error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
+    /// that names the parameter when `f` returns a value and leaves a
+    /// parameter unset that the program needs, as the section
+    /// [Unset parameters](crate#unset-parameters) states.
+    pub fn bind_pipeline<R, E: From<Error>>(
+        &mut self,
+        pipeline: &RenderPipeline,
+        f: impl FnOnce(&mut ShaderObject<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
+        self.pipeline = None;
         if pipeline.device_ptr() != self.device {
             return Err(Error::invalid(
                 Operation::BindRenderPipeline,
                 "the pipeline belongs to another device",
-            ));
+            )
+            .into());
         }
-        self.bind(BoundPipeline {
+        let bound = BoundPipeline {
             raw: pipeline.owned(),
             formats: pipeline.formats(),
             streams: pipeline.streams().to_vec(),
-        })
+        };
+        self.bind(bound, pipeline.parameters(), f)
     }
 
-    /// Binds the pipeline of `bound`, a pipeline of the device of the pass.
-    fn bind(&mut self, bound: BoundPipeline) -> Result<ShaderObject<'_>> {
+    /// Binds the pipeline of `bound`, a pipeline of the device of the pass,
+    /// runs `f` with its root object, and keeps `bound` for the draws only
+    /// when `f` returns a value.
+    fn bind<R, E: From<Error>>(
+        &mut self,
+        bound: BoundPipeline,
+        parameters: &Parameters,
+        f: impl FnOnce(&mut ShaderObject<'_>) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
         self.pipeline = None;
         let pass = self.raw.as_ptr();
         let pipeline = bound.raw.as_ptr();
@@ -725,21 +813,25 @@ impl RenderPass<'_> {
             // keeps alive. slang-rhi keeps its own reference to the pipeline.
             unsafe { IRenderPassEncoder::bindPipeline(pass, pipeline) }
         });
-        let root = NonNull::new(root).ok_or_else(|| Error::null(Operation::BindRenderPipeline))?;
-        self.pipeline = Some(bound);
         // SAFETY: the pass holds the root object until its next
-        // `bindPipeline` or until the encoder is freed, and the returned value
-        // borrows `self` mutably, so neither happens while it lives.
-        Ok(unsafe {
-            ShaderObject::borrowed(
+        // `bindPipeline` or until the encoder is freed. `self` stays borrowed
+        // mutably until this method returns, so neither happens before the
+        // call returns.
+        let value = unsafe {
+            shader_object::set_parameters(
                 root,
                 self.device,
                 Pass::Render {
                     textures: &self.textures,
                     recording: self.recording,
                 },
+                parameters,
+                Operation::BindRenderPipeline,
+                f,
             )
-        })
+        }?;
+        self.pipeline = Some(bound);
+        Ok(value)
     }
 
     /// Sets the vertex buffers of the draws that follow, one for each vertex
@@ -760,16 +852,17 @@ impl RenderPass<'_> {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
-    /// when there are more than 16 buffers, or when a buffer belongs to
-    /// another device or lacks the use
+    /// when there are more than
+    /// [`MAX_VERTEX_STREAMS`](crate::MAX_VERTEX_STREAMS) buffers, or when a
+    /// buffer belongs to another device or lacks the use
     /// [`BufferUsage::VERTEX_BUFFER`](crate::BufferUsage::VERTEX_BUFFER).
     /// The buffers of the pass do not change then.
     pub fn set_vertex_buffers(&mut self, buffers: &[&Buffer]) -> Result<()> {
-        if buffers.len() > 16 {
+        if buffers.len() > MAX_VERTEX_STREAMS as usize {
             return Err(Error::invalid(
                 Operation::SetVertexBuffers,
                 format!(
-                    "{} vertex buffers are more than the 16 of a draw",
+                    "{} vertex buffers are more than the {MAX_VERTEX_STREAMS} of a draw",
                     buffers.len()
                 ),
             ));
@@ -808,7 +901,7 @@ impl RenderPass<'_> {
     ///
     /// # Examples
     ///
-    /// See the example of [`RenderPass::draw_indexed`].
+    /// See the example of [`RenderPassEncoder::draw_indexed`].
     ///
     /// # Errors
     ///
@@ -863,15 +956,15 @@ impl RenderPass<'_> {
     /// six indices into a pass whose pipeline and buffers the caller made:
     ///
     /// ```
-    /// use slang_rhi::{Buffer, RenderPass, RenderPipeline};
+    /// use slang_rhi::{Buffer, RenderPassEncoder, RenderPipeline};
     ///
     /// fn square(
-    ///     pass: &mut RenderPass<'_>,
+    ///     pass: &mut RenderPassEncoder<'_>,
     ///     pipeline: &RenderPipeline,
     ///     corners: &Buffer,
     ///     indices: &Buffer,
     /// ) -> slang_rhi::Result<()> {
-    ///     drop(pass.bind_pipeline(pipeline)?);
+    ///     pass.bind_pipeline(pipeline, |_root| slang_rhi::Result::Ok(()))?;
     ///     pass.set_vertex_buffers(&[corners])?;
     ///     pass.set_index_buffer(indices)?;
     ///     pass.draw_indexed(6, 1)
@@ -883,9 +976,10 @@ impl RenderPass<'_> {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
-    /// before any call into slang-rhi, in the cases of [`RenderPass::draw`],
-    /// apart from the number of vertices, which the indices decide, and when
-    /// no index buffer is set or it holds fewer than `index_count` indices.
+    /// before any call into slang-rhi, in the cases of
+    /// [`RenderPassEncoder::draw`], apart from the number of vertices, which
+    /// the indices decide, and when no index buffer is set or it holds fewer
+    /// than `index_count` indices.
     pub fn draw_indexed(&mut self, index_count: u32, instance_count: u32) -> Result<()> {
         self.record(None, instance_count, Some(index_count))
     }
@@ -974,20 +1068,22 @@ impl RenderPass<'_> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr::NonNull;
 
     use slang_rhi_sys::{IBuffer, IDevice, ITexture};
 
     use super::{
-        BoundPipeline, ColourLoad, DepthLoad, PassBuffer, RenderPass, Target, check_formats,
-        check_index_buffer, check_sampled, check_targets, check_vertex_buffers, colour_attachment,
-        holds, render_state, run_render_pass,
+        BoundPipeline, ColourLoadOp, DepthLoadOp, PassBuffer, RenderPassEncoder, Target,
+        check_formats, check_index_buffer, check_sampled, check_targets, check_vertex_buffers,
+        colour_attachment, holds, render_state, run_render_pass,
     };
     use crate::ErrorKind;
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeBuffer, FakeRenderPass, FakeRenderPipeline, Log};
     use crate::owned::Owned;
-    use crate::render_pipeline::{StepMode, StreamLayout};
+    use crate::parameters::Parameters;
+    use crate::render_pipeline::{InputSlotClass, StreamLayout};
     use crate::shader_object::{BindingRange, BoundTexture, RangeKind, ShaderOffset, TextureType};
     use crate::texture::{Format, TextureUsage};
 
@@ -1021,14 +1117,14 @@ mod tests {
 
     #[test]
     fn the_load_operations_of_render_passes_are_send_and_sync() {
-        assert_send_sync::<ColourLoad>();
-        assert_send_sync::<DepthLoad>();
+        assert_send_sync::<ColourLoadOp>();
+        assert_send_sync::<DepthLoadOp>();
     }
 
     #[test]
     fn colour_attachment_writes_every_field_and_stores_the_target() {
         let view = NonNull::new(std::ptr::without_provenance_mut(32)).expect("non-zero");
-        let cleared = colour_attachment(view, ColourLoad::Clear([0.25, 0.5, 0.75, 1.0]));
+        let cleared = colour_attachment(view, ColourLoadOp::Clear([0.25, 0.5, 0.75, 1.0]));
         assert_eq!(cleared.view, view.as_ptr());
         assert!(cleared.resolveTarget.is_null());
         assert_eq!(cleared.loadOp, slang_rhi_sys::LoadOp::Clear);
@@ -1037,7 +1133,7 @@ mod tests {
             cleared.clearValue.map(f32::to_bits),
             [0.25_f32, 0.5, 0.75, 1.0].map(f32::to_bits)
         );
-        let loaded = colour_attachment(view, ColourLoad::Load);
+        let loaded = colour_attachment(view, ColourLoadOp::Load);
         assert_eq!(loaded.loadOp, slang_rhi_sys::LoadOp::Load);
         assert_eq!(loaded.storeOp, slang_rhi_sys::StoreOp::Store);
         assert_eq!(loaded.clearValue.map(f32::to_bits), [0.0_f32.to_bits(); 4]);
@@ -1046,17 +1142,18 @@ mod tests {
     #[test]
     fn check_targets_accepts_a_colour_target_a_depth_target_or_both() {
         check_targets(Some(colour([4, 4])), None, None).expect("colour alone");
-        check_targets(None, Some(depth([4, 4])), Some(DepthLoad::Clear(0.0))).expect("depth alone");
+        check_targets(None, Some(depth([4, 4])), Some(DepthLoadOp::Clear(0.0)))
+            .expect("depth alone");
         check_targets(
             Some(colour([4, 4])),
             Some(depth([4, 4])),
-            Some(DepthLoad::Clear(1.0)),
+            Some(DepthLoadOp::Clear(1.0)),
         )
         .expect("both");
         check_targets(
             Some(colour([4, 4])),
             Some(depth([4, 4])),
-            Some(DepthLoad::Load),
+            Some(DepthLoadOp::Load),
         )
         .expect("a loaded depth");
     }
@@ -1080,15 +1177,18 @@ mod tests {
             ..depth([4, 4])
         };
         let cases = [
-            (None, None, None),
             (Some(no_use), None, None),
             (Some(depth_as_colour), None, None),
             (None, Some(colour_as_depth), None),
             (None, Some(depth_without_use), None),
             (Some(colour([4, 4])), Some(depth([4, 2])), None),
-            (None, Some(depth([4, 4])), Some(DepthLoad::Clear(1.5))),
-            (None, Some(depth([4, 4])), Some(DepthLoad::Clear(-0.5))),
-            (None, Some(depth([4, 4])), Some(DepthLoad::Clear(f32::NAN))),
+            (None, Some(depth([4, 4])), Some(DepthLoadOp::Clear(1.5))),
+            (None, Some(depth([4, 4])), Some(DepthLoadOp::Clear(-0.5))),
+            (
+                None,
+                Some(depth([4, 4])),
+                Some(DepthLoadOp::Clear(f32::NAN)),
+            ),
         ];
         for (colour, depth, load) in cases {
             let error = check_targets(colour, depth, load).expect_err("refused");
@@ -1165,12 +1265,12 @@ mod tests {
     const STREAMS: [StreamLayout; 2] = [
         StreamLayout {
             stride: 8,
-            step: StepMode::Vertex,
+            slot_class: InputSlotClass::PerVertex,
             attribute_size: 8,
         },
         StreamLayout {
             stride: 16,
-            step: StepMode::Instance,
+            slot_class: InputSlotClass::PerInstance,
             attribute_size: 16,
         },
     ];
@@ -1250,7 +1350,7 @@ mod tests {
     /// of 4 by 4 texels.
     fn with_pass<R>(
         raw: NonNull<slang_rhi_sys::IRenderPassEncoder>,
-        f: impl FnOnce(&mut RenderPass<'_>) -> crate::Result<R>,
+        f: impl FnOnce(&mut RenderPassEncoder<'_>) -> crate::Result<R>,
     ) -> crate::Result<R> {
         // SAFETY: the fake pass lives until the test releases it, nothing
         // else uses it during the call, and the targets are never
@@ -1311,7 +1411,9 @@ mod tests {
         let pass = FakeRenderPass::create(&log, "pass");
         let stream = [STREAMS[0]];
         with_pass(pass, |pass| {
-            drop(pass.bind(bound(&log, &stream))?);
+            pass.bind(bound(&log, &stream), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })?;
             pass.vertex_buffers = vec![pass_buffer(&log, "vertices", 24)];
             pass.draw(3, 2)?;
             pass.index_buffer = Some(pass_buffer(&log, "indices", 24));
@@ -1350,15 +1452,18 @@ mod tests {
         let stream = [STREAMS[0]];
         let errors = with_pass(pass, |pass| {
             let unbound = pass.draw(3, 1).expect_err("nothing is bound");
-            drop(pass.bind(bound(&log, &stream))?);
+            pass.bind(bound(&log, &stream), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })?;
             let missing = pass.draw(3, 1).expect_err("no vertex buffer");
             pass.vertex_buffers = vec![pass_buffer(&log, "vertices", 16)];
             let short = pass.draw(3, 1).expect_err("the buffer is too short");
             let no_index = pass.draw_indexed(3, 1).expect_err("no index buffer");
             FakeRenderPass::answer_binds_with_null(pass.raw);
-            pass.bind(bound(&log, &stream))
-                .map(drop)
-                .expect_err("the fake returns no root object");
+            pass.bind(bound(&log, &stream), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })
+            .expect_err("the fake returns no root object");
             let after = pass.draw(2, 1).expect_err("the last bind failed");
             Ok([unbound, missing, short, no_index, after].map(|error| error.kind()))
         })
@@ -1380,6 +1485,82 @@ mod tests {
     }
 
     #[test]
+    fn a_bind_that_leaves_a_parameter_unset_fails_and_the_pass_refuses_to_draw() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let parameters = Parameters::fake(false, &[(0, 1, "`colours`")], 64);
+        with_pass(pass, |pass| {
+            pass.bind(bound(&log, &[]), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })?;
+            let error = pass
+                .bind(bound(&log, &[]), &parameters, |_root| crate::Result::Ok(()))
+                .expect_err("a parameter is missing");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::BindRenderPipeline);
+            assert!(
+                error.to_string().contains("the parameter `colours`"),
+                "{error}"
+            );
+            pass.draw(3, 1).expect_err("nothing is bound");
+            Ok(())
+        })
+        .expect("the closure returns a value");
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRenderPass::release_raw(pass) };
+    }
+
+    #[test]
+    fn a_closure_that_fails_or_panics_in_a_bind_leaves_the_draw_refused_until_the_next_bind() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let errors = with_pass(pass, |pass| {
+            pass.bind(bound(&log, &[]), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })?;
+            let failure = pass
+                .bind(
+                    bound(&log, &[]),
+                    &Parameters::default(),
+                    |_root| -> crate::Result<()> {
+                        Err(Error::invalid(Operation::SetData, "a failure"))
+                    },
+                )
+                .expect_err("the closure fails");
+            let after_error = pass.draw(3, 1).expect_err("the bind failed");
+            pass.bind(bound(&log, &[]), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })?;
+            pass.draw(3, 1)?;
+            catch_unwind(AssertUnwindSafe(|| {
+                pass.bind(
+                    bound(&log, &[]),
+                    &Parameters::default(),
+                    |_root| -> crate::Result<()> {
+                        std::panic::resume_unwind(Box::new("a panic of the closure"))
+                    },
+                )
+            }))
+            .expect_err("the panic continues");
+            let after_panic = pass.draw(3, 1).expect_err("the bind panicked");
+            Ok([failure, after_error, after_panic].map(|error| error.operation()))
+        })
+        .expect("the closure returns the errors");
+        assert_eq!(
+            errors,
+            [Operation::SetData, Operation::Draw, Operation::Draw]
+        );
+        let draws = log
+            .events()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Draw { .. }))
+            .count();
+        assert_eq!(draws, 1);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRenderPass::release_raw(pass) };
+    }
+
+    #[test]
     fn a_texture_bound_on_a_root_object_stays_recorded_after_a_rebind_and_a_draw_refuses_it_as_the_target()
      {
         let log = Log::new();
@@ -1394,19 +1575,21 @@ mod tests {
             uniform_offset: Some(0),
         };
         let error = with_pass(pass, |pass| {
-            let mut root = pass.bind(bound(&log, &[]))?;
-            root.bind_texture(
-                ShaderOffset::new(0, 0, 0, 1),
-                Some(range),
-                BoundTexture {
-                    texture: texture(64),
-                    view: view.cast(),
-                    device: device(8),
-                    usage: TextureUsage::SHADER_RESOURCE,
-                },
-            )?;
-            drop(root);
-            drop(pass.bind(bound(&log, &[]))?);
+            pass.bind(bound(&log, &[]), &Parameters::default(), |root| {
+                root.bind_texture(
+                    ShaderOffset::new(0, 0, 0, 1),
+                    Some(range),
+                    BoundTexture {
+                        texture: texture(64),
+                        view: view.cast(),
+                        device: device(8),
+                        usage: TextureUsage::SHADER_RESOURCE,
+                    },
+                )
+            })?;
+            pass.bind(bound(&log, &[]), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })?;
             pass.draw(3, 1)
         })
         .expect_err("the target is sampled");
@@ -1448,7 +1631,9 @@ mod tests {
         let log = Log::new();
         let pass = FakeRenderPass::create(&log, "pass");
         let error = with_pass(pass, |pass| {
-            drop(pass.bind(bound(&log, &[]))?);
+            pass.bind(bound(&log, &[]), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })?;
             pass.textures.borrow_mut().push(texture(64));
             pass.draw(3, 1)
         })

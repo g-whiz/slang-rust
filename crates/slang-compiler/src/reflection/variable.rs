@@ -1,4 +1,5 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 use std::slice;
 use std::str;
@@ -22,7 +23,7 @@ use super::{
     Function, LayoutSize, LayoutUnits, ModifierId, Positions, Type, TypeLayout, binding_number,
     count, index, out_of_range,
 };
-use crate::blob::BindingSpace;
+use crate::blob::{BindingIndex, BindingSpace};
 use crate::enums::{ParameterCategory, Stage};
 use crate::error::{Diagnostics, Error, ErrorKind, Operation, Result};
 use crate::guard;
@@ -66,7 +67,7 @@ use crate::strings::{borrowed_str, c_string, invalid_utf8};
 ///         ),
 ///         Some(category) => println!(
 ///             "{name:?}: binding {:?} in set {:?}",
-///             parameter.offset(category).amount,
+///             parameter.binding_index(category),
 ///             parameter.binding_space(category)
 ///         ),
 ///         None => println!("{name:?}: uses no binding"),
@@ -220,6 +221,9 @@ impl<'a> VariableLayout<'a> {
     /// Vulkan for a texture asked about as a shader resource of Direct3D,
     /// and the offset is `Finite(0)` when it finds none.
     ///
+    /// [`VariableLayout::binding_index`] returns a binding number as a
+    /// [`BindingIndex`].
+    ///
     /// # Examples
     ///
     /// See the example of [`VariableLayout`].
@@ -244,6 +248,31 @@ impl<'a> VariableLayout<'a> {
             }
         });
         LayoutUnits::new(category, LayoutSize::from_raw(raw))
+    }
+
+    /// Returns the binding number of the variable for `category`, the number
+    /// of its slot in its binding space, or `None` when Slang does not know
+    /// it.
+    ///
+    /// It is the number that [`VariableLayout::offset`] returns, so it is
+    /// relative to the variable or scope that contains the variable, and it
+    /// is 0 when the variable uses nothing of `category` or of a category
+    /// that Slang tries instead. Ask only for a category that counts
+    /// bindings, such as [`ParameterCategory::DescriptorTableSlot`]. For
+    /// [`ParameterCategory::Uniform`], the number is an offset in bytes.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`VariableLayout`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    #[must_use]
+    pub fn binding_index(self, category: ParameterCategory) -> Option<BindingIndex> {
+        finite_index(self.offset(category).amount)
     }
 
     /// Returns the binding space of the variable for `category`, which
@@ -416,7 +445,9 @@ impl<'a> VariableLayout<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::VariableLayout;
-    /// use slang_compiler_sys::{SlangImageFormat, spReflectionVariableLayout_GetImageFormat};
+    /// use slang_compiler::slang_compiler_sys::{
+    ///     SlangImageFormat, spReflectionVariableLayout_GetImageFormat,
+    /// };
     ///
     /// fn image_format(parameter: VariableLayout<'_>) -> SlangImageFormat {
     ///     // SAFETY: `parameter` keeps the layout alive during the call, and
@@ -446,6 +477,15 @@ impl fmt::Debug for VariableLayout<'_> {
 /// [`Function::parameters`](super::Function::parameters). Slang calls it
 /// `VariableReflection`. It borrows the object that it came from, so it
 /// cannot outlive it.
+///
+/// Within one [`Session`](crate::Session), two handles are equal exactly when
+/// they stand for the same declaration with the same generic arguments, such
+/// as the same field of the same structure, whatever module, layout, or
+/// target each came from. The field of `Box<float>` differs from that of
+/// `Box<int>`.
+///
+/// Do not compare handles of two sessions. Two sessions of one global session
+/// share the declarations of the core module, such as `float`, and no others.
 ///
 /// # Examples
 ///
@@ -740,7 +780,9 @@ impl<'a> Variable<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::Variable;
-    /// use slang_compiler_sys::{SlangModifierID, spReflectionVariable_FindModifier};
+    /// use slang_compiler::slang_compiler_sys::{
+    ///     SlangModifierID, spReflectionVariable_FindModifier,
+    /// };
     ///
     /// fn has_modifier(variable: Variable<'_>, modifier: SlangModifierID) -> bool {
     ///     // SAFETY: `variable` keeps the variable alive during the call, and
@@ -753,6 +795,20 @@ impl<'a> Variable<'a> {
     #[must_use]
     pub fn as_raw(&self) -> NonNull<SlangReflectionVariable> {
         self.raw
+    }
+}
+
+impl PartialEq for Variable<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl Eq for Variable<'_> {}
+
+impl Hash for Variable<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.raw.hash(state);
     }
 }
 
@@ -1243,7 +1299,7 @@ impl<'a> Attribute<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::Attribute;
-    /// use slang_compiler_sys::SlangReflectionUserAttribute;
+    /// use slang_compiler::slang_compiler_sys::SlangReflectionUserAttribute;
     ///
     /// fn raw_pointer(attribute: Attribute<'_>) -> *mut SlangReflectionUserAttribute {
     ///     attribute.as_raw().as_ptr()
@@ -1264,12 +1320,31 @@ impl fmt::Debug for Attribute<'_> {
     }
 }
 
+/// Returns the binding number that Slang reported as an offset, or `None` for
+/// a size sentinel, which stands for no number.
+fn finite_index(offset: LayoutSize) -> Option<BindingIndex> {
+    match offset {
+        LayoutSize::Finite(index) => Some(BindingIndex::new(index)),
+        LayoutSize::Unbounded | LayoutSize::Unknown => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use slang_compiler_sys::SlangResult;
 
-    use super::Attribute;
-    use crate::{ErrorKind, Operation};
+    use super::{Attribute, LayoutSize, finite_index};
+    use crate::{BindingIndex, ErrorKind, Operation};
+
+    #[test]
+    fn a_binding_index_is_a_finite_offset_only() {
+        assert_eq!(
+            finite_index(LayoutSize::Finite(3)),
+            Some(BindingIndex::new(3))
+        );
+        assert_eq!(finite_index(LayoutSize::Unbounded), None);
+        assert_eq!(finite_index(LayoutSize::Unknown), None);
+    }
 
     #[test]
     fn value_or_none_keeps_a_value_and_reads_an_argument_of_another_kind_as_none() {

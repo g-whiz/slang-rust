@@ -1,4 +1,4 @@
-error: shader! takes one string literal, the path of a Slang file
+error: expected nothing after the path of the Slang file
  --> tests/macros/ui/not_a_literal.rs:1:38
   |
 1 | slango_macros::shader!("broken.slang", "vector3.slang");

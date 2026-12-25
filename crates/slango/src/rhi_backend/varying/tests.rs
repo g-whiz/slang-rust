@@ -1,3 +1,5 @@
+use slang_compiler::Diagnostics;
+
 use super::apply;
 use crate::error::ErrorKind;
 use crate::layout::{
@@ -87,7 +89,7 @@ fn a_rejected_vertex_record_stays_rejected() {
     let rejection = || Rejection {
         kind: ErrorKind::UnsupportedParameter,
         detail: "refused".to_owned(),
-        source: None,
+        diagnostics: Diagnostics::default(),
     };
     let mut records = [CompiledRender {
         name: "vsMain".to_owned(),

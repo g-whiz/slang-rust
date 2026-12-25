@@ -19,7 +19,7 @@ use super::{
     BindingRanges, DescriptorSets, LayoutSize, LayoutUnits, Positions, Type, TypeKind,
     VariableLayout, count, index, out_of_range, signed, signed_index,
 };
-use crate::enums::{MatrixLayout, ParameterCategory};
+use crate::enums::{MatrixLayoutMode, ParameterCategory};
 use crate::error::{Error, ErrorKind, Operation, Result};
 use crate::guard;
 use crate::session::Session;
@@ -760,11 +760,11 @@ impl<'a> TypeLayout<'a> {
     /// This example tells whether a matrix is stored row by row:
     ///
     /// ```
-    /// use slang_compiler::MatrixLayout;
+    /// use slang_compiler::MatrixLayoutMode;
     /// use slang_compiler::reflection::TypeLayout;
     ///
     /// fn is_row_major(layout: TypeLayout<'_>) -> slang_compiler::Result<bool> {
-    ///     Ok(layout.matrix_layout_mode()? == Some(MatrixLayout::RowMajor))
+    ///     Ok(layout.matrix_layout_mode()? == Some(MatrixLayoutMode::RowMajor))
     /// }
     /// # let _ = is_row_major;
     /// ```
@@ -779,7 +779,7 @@ impl<'a> TypeLayout<'a> {
     /// Panics when it is called while another call of this crate into Slang
     /// is in progress on the same thread, because Slang is not reentrant. Only
     /// code that Slang calls back during such a call can do that.
-    pub fn matrix_layout_mode(self) -> Result<Option<MatrixLayout>> {
+    pub fn matrix_layout_mode(self) -> Result<Option<MatrixLayoutMode>> {
         let raw = guard::call("TypeLayout::matrix_layout_mode", || {
             // SAFETY: as for `ty`.
             unsafe {
@@ -792,7 +792,7 @@ impl<'a> TypeLayout<'a> {
                 })
             }
         });
-        MatrixLayout::from_raw(raw)
+        MatrixLayoutMode::from_raw(raw)
     }
 
     /// Returns an iterator over the binding ranges of the type, the runs of
@@ -1041,7 +1041,9 @@ impl<'a> TypeLayout<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::TypeLayout;
-    /// use slang_compiler_sys::{SlangInt, spReflectionTypeLayout_getSubObjectRangeCount};
+    /// use slang_compiler::slang_compiler_sys::{
+    ///     SlangInt, spReflectionTypeLayout_getSubObjectRangeCount,
+    /// };
     ///
     /// fn sub_object_ranges(layout: TypeLayout<'_>) -> SlangInt {
     ///     // SAFETY: `layout` keeps the type layout alive during the call, and

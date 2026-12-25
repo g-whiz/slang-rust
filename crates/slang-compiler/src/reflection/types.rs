@@ -1,4 +1,5 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ptr::{self, NonNull};
 
 use slang_compiler_sys::{
@@ -42,6 +43,14 @@ use crate::strings::{borrowed_str, c_string};
 /// [`ProgramLayout::find_type_by_name`](super::ProgramLayout::find_type_by_name).
 /// [`ComponentType::specialize`](crate::ComponentType::specialize) and
 /// [`Session::type_conformance`](crate::Session::type_conformance) take one.
+///
+/// Within one [`Session`](crate::Session), two handles are equal exactly when
+/// they stand for the same type, whatever module, layout, or target each came
+/// from. `Box<float>` equals `Box<float>` found in another way, also through
+/// an alias, and differs from `Box<int>`.
+///
+/// Do not compare handles of two sessions. Two sessions of one global session
+/// share the declarations of the core module, such as `float`, and no others.
 /// A type borrows the object it came from, so it cannot outlive it, and it
 /// belongs to the session of that object: a method of another session
 /// rejects it.
@@ -133,7 +142,9 @@ impl<'a> Type<'a> {
     ///
     /// use slang_compiler::Session;
     /// use slang_compiler::reflection::Type;
-    /// use slang_compiler_sys::{SlangReflection, TypeReflection, spReflection_FindTypeByName};
+    /// use slang_compiler::slang_compiler_sys::{
+    ///     SlangReflection, TypeReflection, spReflection_FindTypeByName,
+    /// };
     ///
     /// /// # Safety
     /// ///
@@ -799,7 +810,9 @@ impl<'a> Type<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::Type;
-    /// use slang_compiler_sys::{SlangReflectionType, SlangTypeKind, spReflectionType_GetKind};
+    /// use slang_compiler::slang_compiler_sys::{
+    ///     SlangReflectionType, SlangTypeKind, spReflectionType_GetKind,
+    /// };
     ///
     /// fn kind(ty: Type<'_>) -> SlangTypeKind {
     ///     // SAFETY: `ty` borrows its session, which keeps the type alive during
@@ -811,6 +824,20 @@ impl<'a> Type<'a> {
     #[must_use]
     pub fn as_raw(&self) -> NonNull<TypeReflection> {
         self.raw
+    }
+}
+
+impl PartialEq for Type<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl Eq for Type<'_> {}
+
+impl Hash for Type<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.raw.hash(state);
     }
 }
 
@@ -887,7 +914,20 @@ position_iterator!(Fields<'a>, Variable<'a>);
 /// [`EntryPointLayout::function`](super::EntryPointLayout::function), or
 /// [`ProgramLayout::find_function_by_name`](super::ProgramLayout::find_function_by_name).
 /// A handle found by a name that several functions share stands for all of
-/// them, and [`Function::overloads`] lists them. Slang calls it
+/// them, and [`Function::overloads`] lists them.
+///
+/// Within one [`Session`](crate::Session), two handles that each stand for
+/// one function are equal exactly when it is the same function with the same
+/// generic arguments, whatever module or layout each came from. A generic
+/// function differs from its specializations. A handle that stands for
+/// several functions equals one that the same layout returned for the same
+/// name, and can differ from one of another layout, so compare its overloads
+/// instead.
+///
+/// Do not compare handles of two sessions. Two sessions of one global session
+/// share the declarations of the core module, such as `float`, and no others.
+///
+/// Slang calls it
 /// `FunctionReflection`. It borrows the object that it came from, so it
 /// cannot outlive it.
 ///
@@ -1503,7 +1543,7 @@ impl<'a> Function<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::Function;
-    /// use slang_compiler_sys::spReflectionFunction_GetUserAttributeCount;
+    /// use slang_compiler::slang_compiler_sys::spReflectionFunction_GetUserAttributeCount;
     ///
     /// fn attribute_count(function: Function<'_>) -> u32 {
     ///     // SAFETY: `function` keeps the function alive during the call, and
@@ -1515,6 +1555,20 @@ impl<'a> Function<'a> {
     #[must_use]
     pub fn as_raw(&self) -> NonNull<SlangReflectionFunction> {
         self.raw
+    }
+}
+
+impl PartialEq for Function<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl Eq for Function<'_> {}
+
+impl Hash for Function<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.raw.hash(state);
     }
 }
 

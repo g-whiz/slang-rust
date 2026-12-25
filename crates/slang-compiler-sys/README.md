@@ -2,14 +2,14 @@
 
 slang-compiler-sys provides the raw, unsafe Rust bindings to the [Slang](https://shader-slang.org) shader compiler and links the Slang library, with bindings that its build script generates from the Slang headers in every build. Most programs depend on [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md) instead, which wraps these bindings in a safe API, or on [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md), which runs Slang shaders on the GPU.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> The generated bindings are not stable and can change in a minor release of this crate. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise of Semantic Versioning covers.
 
 ## Installation
 
 ```toml
 [dependencies]
-slang-compiler-sys = "0.3.0-alpha.1"
+slang-compiler-sys = "1.0"
 ```
 
 ## Requirements

@@ -19,9 +19,9 @@
 //! GPU or a software implementation of one, on the adapter that
 //! [`DeviceOptions`] selects. [`Device::load_module`] compiles a Slang module
 //! and prepares each of its compute entry points as a [`Kernel`], which
-//! [`Module::kernel`] looks up by name, and [`Module::render_pipeline`]
+//! [`Module::kernel`] looks up by name, and [`RenderPipeline::new`]
 //! creates a [`RenderPipeline`] from a vertex and a fragment entry point of
-//! the module. A [`Buffer`] holds elements on the GPU, a [`Texture`] holds an
+//! a module. A [`Buffer`] holds elements on the GPU, a [`Texture`] holds an
 //! image in a [`TextureFormat`], and a [`Sampler`] states how a shader reads
 //! a texture. [`Kernel::call`] starts a [`Call`] and [`RenderPipeline::draw`]
 //! starts a [`Draw`]. Each sets the parameters of its shader by name, checks
@@ -34,21 +34,27 @@
 //! [Functions and gradients](#functions-and-gradients) describes. Every
 //! failure is an [`Error`], whose [`Error::kind`] says what went wrong.
 //!
-//! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
-//! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
-//! [`CooperativeMatrix`], a [`Blas`], a [`Tlas`], a [`RayTracingPipeline`], a
-//! [`RayTracingPipelineBuilder`], an [`Adam`], a [`Call`], a [`Draw`], a
-//! [`Trace`], and a [`FunctionCall`] hold GPU objects, so none of them is
-//! [`Send`] or [`Sync`], and each stays on the thread that created its
-//! [`Device`]. A program sends results to other threads as plain data. An
-//! [`Error`], an [`ErrorKind`], the options structs, and the enumerations are
-//! [`Send`] and [`Sync`].
+//! [`Module::diagnostics`] and [`Error::diagnostics`] return the
+//! [`Diagnostics`](slang_compiler::Diagnostics) of `slang-compiler`. This crate
+//! re-exports `slang-compiler`, so a program reaches the matching version as
+//! `slango::slang_compiler` without a dependency of its own.
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
-//! [`CooperativeMatrix`], a [`Blas`], a [`Tlas`], and a [`RayTracingPipeline`]
-//! are cheap to clone. With the feature `wgpu`, the crate loads every shader
-//! through wgpu's validated path. It contains no unsafe code.
+//! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], a
+//! [`RayTracingPipeline`], a [`RayTracingPipelineBuilder`], an [`Adam`], a
+//! [`Call`], a [`Draw`], a [`Trace`], and a [`FunctionCall`] hold GPU objects,
+//! so none of them is [`Send`] or [`Sync`], and each stays on the thread that
+//! created its [`Device`]. A program sends results to other threads as plain
+//! data. An [`Error`], an [`ErrorKind`], the options structs, and the
+//! enumerations are [`Send`] and [`Sync`].
+//!
+//! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
+//! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
+//! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], and a
+//! [`RayTracingPipeline`] are cheap to clone. With the feature `wgpu`, the
+//! crate loads every shader through wgpu's validated path. It contains no
+//! unsafe code.
 //!
 //! # Examples
 //!
@@ -128,21 +134,22 @@
 //!
 //! ```no_run
 //! use slango::{
-//!     Buffer, Device, DeviceOptions, RenderPipelineOptions, Sampler, SamplerOptions, Texture,
-//!     TextureFormat,
+//!     Buffer, ColourFormat, Device, DeviceOptions, RenderPipeline, RenderPipelineOptions,
+//!     Sampler, SamplerOptions, Texture, TextureFormat,
 //! };
 //!
 //! let device = Device::new(&DeviceOptions::default())?;
 //! let module = device.load_module("/tmp/shaders/quad.slang")?;
-//! let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+//! let options = RenderPipelineOptions::default();
+//! let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
 //! let corners = [[-1.0_f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
 //! let positions = Buffer::from_slice(&device, &corners)?;
 //! let uvs = Buffer::from_slice(&device, &[[0.0_f32, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]])?;
 //! let indices = Buffer::from_slice(&device, &[0_u32, 1, 2, 0, 2, 3])?;
 //! let red_and_blue = [[255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255], [255, 0, 0, 255]];
-//! let image = Texture::from_pixels(&device, [2, 2], &red_and_blue)?;
+//! let image = Texture::from_pixels(&device, [2, 2], ColourFormat::Rgba8Unorm, &red_and_blue)?;
 //! let sampler = Sampler::new(&device, &SamplerOptions::default())?;
-//! let target = Texture::new(&device, [64, 64], TextureFormat::Rgba8Unorm)?;
+//! let target = Texture::zeroed(&device, [64, 64], TextureFormat::Rgba8Unorm)?;
 //! let identity = [
 //!     [1.0_f32, 0.0, 0.0, 0.0],
 //!     [0.0, 1.0, 0.0, 0.0],
@@ -158,7 +165,7 @@
 //!     .vertex("input.uv", &uvs)
 //!     .target(&target)
 //!     .clear([0.0, 0.0, 0.0, 1.0])
-//!     .submit_indexed(&indices, 6, 1)?;
+//!     .submit_indexed(&indices, 6)?;
 //! let pixels: Vec<[u8; 4]> = target.read()?;
 //! assert_eq!(pixels[0], [255, 0, 0, 255]);
 //! # Ok::<(), slango::Error>(())
@@ -211,8 +218,9 @@
 //!   CUDA, or the CPU, and a shader is
 //!   [trusted with them](#pointers-in-a-shader).
 //! - `ByteAddressBuffer` and `RWByteAddressBuffer`, to which
-//!   [`Call::cooperative_matrix`] binds a [`CooperativeMatrix`] and nothing
-//!   else, on a device with [cooperative vectors](#cooperative-vectors).
+//!   [`Call::cooperative_vector_matrix`] binds a [`CooperativeVectorMatrix`]
+//!   and nothing else, on a device with [cooperative
+//!   vectors](#cooperative-vectors).
 //! - System values such as `SV_DispatchThreadID`, which the GPU provides.
 //!
 //! A `Tuple` is no such parameter, because its fields have no names. Declare
@@ -223,10 +231,10 @@
 //! parameters:
 //!
 //! - The parameters of a kernel above, except pointers, `uniform` parameters
-//!   of an entry point, and buffers for a cooperative matrix. The two entry
-//!   points share the global parameters, constant buffers, parameter blocks,
-//!   textures, and samplers of the module, and each binding is visible to the
-//!   entry points that use it.
+//!   of an entry point, and buffers for a cooperative vector matrix. The two
+//!   entry points share the global parameters, constant buffers, parameter
+//!   blocks, textures, and samplers of the module, and each binding is visible
+//!   to the entry points that use it.
 //! - Vertex attributes, the inputs of the vertex entry point of the types
 //!   `int`, `uint`, and `float` and their vectors of 2 to 4 components, as
 //!   separate parameters or as the fields of a structure, to which a draw
@@ -239,18 +247,17 @@
 //!   `SV_VulkanInstanceID` fails with [`ErrorKind::Compile`], as
 //!   [Choosing a backend](#choosing-a-backend) describes.
 //!
-//! The load of a module fails with [`ErrorKind::UnsupportedParameter`] when
-//! a kernel has any other parameter, such as a storage texture, a
-//! `Sampler2D`, a `SamplerComparisonState`, a `double`, or an array of
-//! structures. The creation of a render pipeline fails with the same kind when
-//! one of its entry points has such a parameter or `uniform` parameters of its
-//! own. With the feature `wgpu`,
-//! the load fails with [`ErrorKind::MissingFeature`] when a kernel has
-//! `uniform` parameters of its entry point and the device cannot receive
-//! them, and the load and the creation fail with
+//! The load of a module fails with [`ErrorKind::UnsupportedParameter`] when a
+//! kernel has any other parameter, such as a storage texture, a `Sampler2D`, a
+//! `SamplerComparisonState`, a `double`, or an array of structures. The
+//! creation of a render pipeline fails with the same kind when one of its
+//! entry points has such a parameter or `uniform` parameters of its own. With
+//! the feature `wgpu`, the load fails with [`ErrorKind::Unsupported`] when a
+//! kernel has `uniform` parameters of its entry point and the device cannot
+//! receive them, and the load and the creation fail with
 //! [`ErrorKind::UnsupportedShader`] when wgpu rejects the compiled form of an
-//! entry point, or the two entry points of a render pipeline together, such
-//! as when their varyings do not match. The feature `rhi` refuses a few more
+//! entry point, or the two entry points of a render pipeline together, such as
+//! when their varyings do not match. The feature `rhi` refuses a few more
 //! parameters, which [Choosing a backend](#choosing-a-backend) lists.
 //!
 //! # Functions and gradients
@@ -274,11 +281,11 @@
 //! fail with [`ErrorKind::Compile`].
 //!
 //! A program can also compute the gradient of a tensor, which holds, for each
-//! element of the tensor, the derivative of a weighted sum of the results of
-//! a call with respect to that element. The function has the attribute
-//! `[Differentiable]` in its Slang source, [`Tensor::with_grad`] attaches a
-//! tensor for the gradient to an argument, and [`FunctionCall::backward`]
-//! adds the derivatives to it.
+//! element of the tensor, the derivative of a weighted sum of the results of a
+//! call with respect to that element. The function has the attribute
+//! `[Differentiable]` in its Slang source, [`Tensor::attach_gradient`]
+//! attaches a tensor for the gradient to an argument, and
+//! [`FunctionCall::backward`] adds the derivatives to it.
 //!
 //! The weights of the sum are the cotangents. [`FunctionCall::cotangent`]
 //! gives the weight of each number that the function returns. For a function
@@ -354,7 +361,7 @@
 //! # Training a neural network
 //!
 //! Training needs gradients and an optimizer. A program attaches a gradient to
-//! each tensor of parameters with [`Tensor::with_grad`] and gives these
+//! each tensor of parameters with [`Tensor::attach_gradient`] and gives these
 //! tensors to [`Adam::new`].
 //!
 //! Each round of the training then does two things. It adds the derivative of
@@ -382,7 +389,7 @@
 //!   Vulkan device for which [`CooperativeVectorSupport::training`] returns
 //!   `true`. The matrix holds 16-bit numbers, while [`Adam`] keeps the
 //!   weights in a [`Tensor`] of `f32`, so each round converts between the
-//!   two, as [`CooperativeMatrix`] describes.
+//!   two, as [`CooperativeVectorMatrix`] describes.
 //! - [Slang's neural module](#slangs-neural-module) has ready-made layers. It
 //!   trains on Vulkan and CUDA with the feature `neural`, and Slang marks it
 //!   experimental. A layer reads its weights and adds to their gradient
@@ -400,15 +407,15 @@
 //! crate offers them on the backend `rhi` on a Vulkan device with the
 //! extension `VK_NV_cooperative_vector`, as
 //! [`Device::cooperative_vector_support`] reports. A program keeps the matrix
-//! in a [`CooperativeMatrix`], which [`CooperativeMatrix::load`] fills from a
-//! [`Tensor`] and which [`Call::cooperative_matrix`] binds. The same type
-//! collects the gradient of the matrix when a kernel trains it, and
-//! [`CooperativeMatrix`] lists the steps of the training.
+//! in a [`CooperativeVectorMatrix`], which [`CooperativeVectorMatrix::load`]
+//! fills from a [`Tensor`] and which [`Call::cooperative_vector_matrix`]
+//! binds. The same type collects the gradient of the matrix when a kernel
+//! trains it, and [`CooperativeVectorMatrix`] lists the steps of the training.
 //!
 //! On every other device and on the backend `wgpu`,
-//! [`CooperativeMatrix::zeroed`] fails with [`ErrorKind::Unsupported`], and so
-//! does [`Module::kernel`] for a kernel that uses cooperative vectors, while
-//! the other kernels of its module load. On a device that offers them,
+//! [`CooperativeVectorMatrix::zeroed`] fails with [`ErrorKind::Unsupported`],
+//! and so does [`Module::kernel`] for a kernel that uses cooperative vectors,
+//! while the other kernels of its module load. On a device that offers them,
 //! [`Module::kernel`] fails in the same way for a kernel with a product of
 //! types that the device does not list, such as one with a matrix of `float`.
 //!
@@ -480,15 +487,15 @@
 //! Ray tracing runs on the backend `rhi`, on a device that offers what
 //! [`Device::ray_tracing_support`] reports. A program builds each
 //! bottom-level acceleration structure, a [`Blas`], from triangles or from
-//! axis-aligned boxes in host memory with [`Device::build_blas`], and a
+//! axis-aligned boxes in host memory with [`Blas::new`], and a
 //! top-level one, a [`Tlas`], from [`Instance`] values of them with
-//! [`Device::build_tlas`]. It can update and compact both. After an update of
+//! [`Tlas::new`]. It can update and compact both. After an update of
 //! a [`Blas`], it updates each [`Tlas`] that names the [`Blas`], or builds it
 //! again, before the next trace. It traces a [`Tlas`] in one of two ways:
 //!
 //! - A kernel with ray queries, whose `RaytracingAccelerationStructure`
 //!   parameter [`Call::tlas`] binds.
-//! - A [`RayTracingPipeline`], which [`Module::ray_tracing_pipeline`] builds
+//! - A [`RayTracingPipeline`], which [`RayTracingPipeline::builder`] builds
 //!   from ray generation, miss, and callable entry points and [`HitGroup`]
 //!   values, and whose [`Trace`] sets the parameters by name and dispatches
 //!   rays.
@@ -506,16 +513,16 @@
 //! `path-tracer` traces one scene in both ways.
 //!
 #![cfg_attr(
-    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "unstable-wgpu-30", not(feature = "rhi")),
     doc = r"
 # Drawing into a window
 
 The crate draws into a texture and owns no window, surface, or frame
 loop. A program that draws into a window creates the window, the wgpu
 surface, and the wgpu device itself, and hands the device and its queue
-to this crate with [`wgpu::from_device_and_queue`]. In each frame, it
+to this crate with [`wgpu_30::from_device_and_queue`]. In each frame, it
 wraps the view of the surface texture as a [`Texture`] with
-[`wgpu::texture_from_view`], draws into it, and presents the frame with
+[`wgpu_30::texture_from_view`], draws into it, and presents the frame with
 wgpu. The example `windowed-renderer` does this with winit.
 "
 )]
@@ -525,8 +532,14 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! The crate needs exactly one backend, so a build with neither `wgpu` nor
 //! `rhi`, or with both, stops with a compile error that says so.
 //!
-//! - `wgpu`, on by default: runs every kernel and every draw on wgpu 30, and
-//!   provides the module `wgpu`, the boundary to wgpu code of your own.
+//! - `wgpu`, on by default: runs every kernel and every draw on wgpu.
+//! - `unstable-wgpu-30`, off by default: implies `wgpu` and adds the module
+//!   `slango::wgpu_30`, the boundary to wgpu code of your own, such as the frame loop
+//!   of a window. **The module and this feature are exempt from semantic
+//!   versioning.** wgpu publishes a new major version every few months, and a
+//!   minor release of this crate that moves to one removes both. A program
+//!   that enables the feature therefore requires this crate with `~`, such as
+//!   `~1.0`, and no other item of the crate names a type of wgpu.
 //! - `rhi`, off by default: runs every kernel and every draw on slang-rhi,
 //!   the render hardware interface of Slang, with Vulkan on Linux and
 //!   Direct3D 12 on Windows on x86-64. It excludes `wgpu`, so a program
@@ -617,7 +630,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "0.3.0-alpha.1", default-features = false, features = ["rhi"] }
+//! slango = { version = "1.0", default-features = false, features = ["rhi"] }
 //! ```
 //!
 //! **With the default feature `wgpu`, a loop in a shader can compute a wrong
@@ -675,23 +688,42 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! default features while another enables `rhi`, the build stops with a
 //! compile error.
 //!
-//! A library that works on either backend turns the default features off,
-//! enables neither, and leaves the choice to the program. The crate
-//! slang-slint always uses the backend `wgpu`, so a program on `rhi`
+//! A library that depends on this crate forwards the choice to the program
+//! with features of its own, so that it builds alone and with either backend:
+//!
+//! ```toml
+//! [features]
+//! default = ["wgpu"]
+//! rhi = ["slango/rhi"]
+//! wgpu = ["slango/wgpu"]
+//!
+//! [dependencies]
+//! slango = { version = "1.0", default-features = false }
+//! ```
+//!
+//! A program on `rhi` then turns off the default features of that library
+//! too, and enables its feature `rhi`. Without `default-features = false` in
+//! the library, no program that uses it can choose `rhi`. The author tests
+//! the library once with each feature, such as with `cargo test` and with
+//! `cargo test --no-default-features --features rhi`, and never with
+//! `--all-features`, which enables both backends and stops the build.
+//!
+//! The crate slang-slint always uses the backend `wgpu`, so a program on `rhi`
 //! cannot use it. The macro of the crate slango-macros works on both
 //! backends, and the code that it generates follows the backend of the
 //! program's copy of this crate.
 //!
 //! Every type, function, and check of the crate exists on both backends,
-//! apart from the module `wgpu`, which exists only with the feature `wgpu`.
+//! apart from the module `wgpu_30`, which exists only with the feature
+//! `unstable-wgpu-30`.
 //! A program written for one backend compiles on the other, and the same
 //! program gives the same results, and the same error kinds and texts for
 //! bad arguments, on both, apart from these differences:
 //!
-//! - The module `wgpu` and its functions, the section on drawing into a
-//!   window, and the error kinds [`ErrorKind::MissingFeature`] and
-//!   [`ErrorKind::UnsupportedShader`] concern the backend `wgpu` only. The
-//!   backend `rhi` draws into textures only and offers no window.
+//! - The module `wgpu_30` and its functions, the section on drawing into a
+//!   window, and the error kind [`ErrorKind::UnsupportedShader`] concern the
+//!   backend `wgpu` only. The backend `rhi` draws into textures only and
+//!   offers no window.
 //! - The backend `rhi` hands the code that Slang generates to the driver
 //!   without the validation of wgpu, and without the checks of memory
 //!   accesses that wgpu adds to a shader. It therefore runs some kernels that
@@ -709,13 +741,13 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - The backend `rhi` needs a semantic, such as `POSITION` or `TEXCOORD0`,
 //!   on every vertex attribute, because Direct3D 12 matches attributes by
 //!   their semantics. Without one, the module still loads, and
-//!   [`Module::render_pipeline`] fails for that vertex entry point with
+//!   [`RenderPipeline::new`] fails for that vertex entry point with
 //!   [`ErrorKind::UnsupportedParameter`].
 //! - The backend `wgpu` counts the vertex attributes that a vertex entry
 //!   point uses against its limit of vertex buffers, 8 by default. The
 //!   backend `rhi` counts every attribute that the entry point declares, used
 //!   or not, against the vertex streams of the device, at most 16, and
-//!   [`Module::render_pipeline`] fails with [`ErrorKind::InvalidArgument`]
+//!   [`RenderPipeline::new`] fails with [`ErrorKind::InvalidArgument`]
 //!   when they do not fit. On both backends, an attribute that the shader
 //!   declares and does not use needs no buffer.
 //! - The backend `rhi` refuses two shapes of parameter that the backend
@@ -735,7 +767,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - On the backend `rhi` on Direct3D 12, a kernel or a render pipeline that
 //!   uses both a `ConstantBuffer` and a global `uniform` fails, through a
 //!   defect of slang-rhi: a kernel fails to load with [`ErrorKind::Backend`],
-//!   and [`Module::render_pipeline`] fails with [`ErrorKind::Compile`]. A
+//!   and [`RenderPipeline::new`] fails with [`ErrorKind::Compile`]. A
 //!   `ParameterBlock` in place of the constant buffer, or no global `uniform`
 //!   beside it, avoids the failure.
 //! - Some Slang code runs on the backend `rhi` and hangs, is rejected, or
@@ -759,13 +791,14 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   any other module the first lookup compiles the module again, which reads
 //!   its imported and included files again. On the backend `rhi`, it finds
 //!   the functions of both and reads no file.
-//! - On the backend `wgpu`, a [`FunctionCall`] that needs more storage
-//!   buffers, or a larger one, than the device allows fails with
+//! - On the backend `wgpu`, [`Module::kernel`] for a kernel that uses more
+//!   storage buffers than the device allows, a [`Call`] that binds a larger
+//!   one, and a [`FunctionCall`] that needs more or larger ones fail with
 //!   [`ErrorKind::InvalidArgument`]. slang-rhi reports no such limit, so the
 //!   backend `rhi` does not check one.
 //! - A message about a texture that cannot be sampled, drawn into, or read
 //!   names the usages of the backend. Only a texture that the function
-//!   `wgpu::texture_from_view` makes can lack one, so only the backend
+//!   `wgpu_30::texture_from_view` makes can lack one, so only the backend
 //!   `wgpu` gives such a message.
 //!
 //! On the backend `rhi`, a load compiles the module for the graphics API of
@@ -808,6 +841,32 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! there as well when it builds without a Vulkan SDK, because the macro
 //! links its own copy of Slang, as the crate documentation of
 //! `slango-macros` explains.
+//!
+//! # Stability
+//!
+//! This crate follows [Semantic Versioning](https://semver.org/) for its
+//! documented public API, safe and unsafe functions alike, and for the names
+//! and meanings of its Cargo features. An incompatible change of these comes
+//! only with a new major version. Cargo features whose name starts with
+//! `unstable-` are the exception and can change in a minor release. A minor
+//! release can also raise the minimum supported Rust version, and a patch
+//! release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
+//! The promise of Semantic Versioning does not cover these parts, which can
+//! change incompatibly in a minor release:
+//!
+//! - The module `wgpu_30` and its Cargo feature `unstable-wgpu-30`. They
+//!   expose types of wgpu 30, and wgpu releases incompatible versions more
+//!   often than this crate does. A minor release can replace them with those
+//!   of a later wgpu.
+//! - Every item that the documentation hides. Only the code that
+//!   `slango-macros` and `slango-codegen` generate uses them.
+//! - The parts of the re-exported crate [`slang_compiler`] that its own
+//!   promise does not cover, such as its raw-pointer methods.
 //!
 //! # Changes from 0.1.0-alpha.1
 //!
@@ -856,15 +915,52 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
-//! A program written for the published release `0.2.0-alpha.1` of this crate
-//! can notice these changes, of which the first two make a load fail that
-//! succeeded before:
+//! These changes of the API stop the build of a program that was written for
+//! the published release `0.2.0-alpha.1` of this crate and uses what they
+//! name:
+//!
+//! - The module `wgpu` is `wgpu_30`, and exists only with the feature
+//!   `unstable-wgpu-30`, which is off by default. Its accessors `device`,
+//!   `queue`, and `texture` return a reference where they returned an
+//!   `Option`, and it re-exports the crate `wgpu` that its signatures name.
+//! - `Module::render_pipeline` is [`RenderPipeline::new`], which takes the
+//!   module as its first argument, because it compiles shaders in the driver
+//!   at every call and is no cheap lookup.
+//! - [`Draw::submit`] and [`Draw::submit_indexed`] take no number of instances.
+//!   A draw of more than one instance calls [`Draw::instances`] first.
+//! - [`Texture::from_pixels`] takes the [`ColourFormat`] of the pixels after
+//!   the size, where every texture had the format
+//!   [`TextureFormat::Rgba8Unorm`].
+//! - `Texture::new` is [`Texture::zeroed`], the name that [`Buffer`] uses.
+//! - [`Buffer`] takes elements of the new trait [`BufferElement`]. The
+//!   structs that `slango-macros` generates for the elements of a buffer
+//!   implement it and [`Element`], and no longer [`Value`] or
+//!   [`VertexElement`], so passing one as a plain value or as a vertex
+//!   attribute no longer compiles, where the call failed before. The bound of
+//!   a function that is generic over any [`Buffer`] is [`BufferElement`], and
+//!   the bound [`Element`] no longer implies [`VertexElement`].
+//! - [`Device::adapter_name`] returns a `&str` where it returned a `String`.
+//! - The options of a render pipeline take a [`ColourFormat`] and a
+//!   [`DepthFormat`] where they took a [`TextureFormat`], so a pipeline cannot
+//!   have a colour target of a depth format. Both convert into a
+//!   [`TextureFormat`] with `into`, and `ColourFormat::try_from` gives the
+//!   format of an existing texture, such as
+//!   `ColourFormat::try_from(texture.format())?`.
+//! - [`ErrorKind`] has no kind `MissingFeature`. A device without the
+//!   immediates feature that a kernel needs gives [`ErrorKind::Unsupported`].
+//! - A setter of a [`Call`] or a [`Draw`] takes its path as
+//!   `impl Into<Cow<str>>`, so that a program can pass a `String` that it
+//!   builds. A literal or a `&str` needs no change, and a program that passes a
+//!   `&&str`, such as from a loop over a list of names, dereferences it.
+//!
+//! Such a program can also notice these changes, of which the first two make a
+//! load fail that succeeded before:
 //!
 //! - The load of a module with a kernel that has a `Tuple` among its
 //!   parameters now fails with [`ErrorKind::UnsupportedParameter`]. Before,
 //!   it succeeded, but a call could not tell the fields apart, because they
 //!   have no names. Declare a structure instead. A module with only vertex or
-//!   ray tracing entry points still loads, but [`Module::render_pipeline`]
+//!   ray tracing entry points still loads, but [`RenderPipeline::new`]
 //!   fails with the same kind for a vertex entry point with a global `Tuple`.
 //! - The load of a module with a kernel and a global buffer of the shader
 //!   record, the data that a ray tracing pipeline keeps for each of its
@@ -901,8 +997,22 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   buffer, and on the number of storage buffers of one kernel, where it
 //!   had the default limits of wgpu. A program can therefore create buffers
 //!   that failed with [`ErrorKind::InvalidArgument`] before. A device from
-//!   `wgpu::from_device_and_queue`, or from the function `device` of the crate
+//!   `wgpu_30::from_device_and_queue`, or from the function `device` of the crate
 //!   `slang-slint`, keeps the limits with which its wgpu device was created.
+//! - With the feature `wgpu`, a kernel that uses more storage buffers than the
+//!   device allows made the load of its module fail with
+//!   [`ErrorKind::Backend`]. The load now succeeds, and [`Module::kernel`]
+//!   fails with [`ErrorKind::InvalidArgument`] for that kernel alone. A
+//!   dispatch with a buffer larger than the device allows for a storage buffer
+//!   fails with the same kind, where it failed with [`ErrorKind::Backend`].
+//! - A file that cannot be read gives [`ErrorKind::Io`], and a name that the
+//!   module does not have gives [`ErrorKind::NotFound`], where both gave
+//!   [`ErrorKind::InvalidArgument`].
+//! - The text of an error of Slang holds the messages of Slang after the
+//!   failed operation, and [`Error::diagnostics`] returns them alone. Such an
+//!   error has no `source()`, where it had one that held the messages.
+//! - The error for a path at which a kernel has no parameter lists the
+//!   parameters, and that for the path of a structure names one of its fields.
 //! - With the feature `rhi`, two errors of a dispatch have other texts: the
 //!   one for a dispatch that slang-rhi rejects and the one for a parameter
 //!   that slang-rhi does not find. Code that matches on the kind needs no
@@ -914,20 +1024,27 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! That release did not have these parts, which change nothing for a program
 //! that does not use them:
 //!
+//! - [`Device::adapter_names`], which lists the adapters of a [`DeviceType`].
+//! - The directories of [`DeviceOptions::search_paths`], in which Slang looks
+//!   for imported and included files.
+//! - The warnings of a load in [`Module::diagnostics`], the iterator
+//!   [`Module::kernels`], and [`Buffer::write`].
+//! - The method `device` of each object of a device, and
+//!   [`RenderPipeline::depth_format`].
 //! - Ray tracing, through [`Blas`], [`Tlas`], [`Call::tlas`], and
-//!   [`Module::ray_tracing_pipeline`], as [Ray tracing](#ray-tracing)
+//!   [`RayTracingPipeline::builder`], as [Ray tracing](#ray-tracing)
 //!   describes.
 //! - The features `cuda`, `optix`, and `cpu`, with [`DeviceType`] and the
 //!   field [`DeviceOptions::device_type`], whose default keeps the graphics
 //!   API of the platform.
 //! - Calls of plain functions, through [`Module::function`],
 //!   [`FunctionCall`], and [`Tensor`], and their gradients, through
-//!   [`Tensor::with_grad`] and [`FunctionCall::backward`], as
+//!   [`Tensor::attach_gradient`] and [`FunctionCall::backward`], as
 //!   [Functions and gradients](#functions-and-gradients) describes.
 //! - The optimizer [`Adam`] and the setter [`Call::gradient`], as
 //!   [Training a neural network](#training-a-neural-network) describes.
-//! - Cooperative vectors, through [`CooperativeMatrix`] and
-//!   [`Call::cooperative_matrix`], as
+//! - Cooperative vectors, through [`CooperativeVectorMatrix`] and
+//!   [`Call::cooperative_vector_matrix`], as
 //!   [Cooperative vectors](#cooperative-vectors) describes.
 //! - Pointer parameters of a kernel, through [`Call::address`], and the
 //!   feature `neural`, as [Slang's neural module](#slangs-neural-module)
@@ -1118,8 +1235,8 @@ mod tensor;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 mod texture;
-#[cfg(all(feature = "wgpu", not(feature = "rhi")))]
-pub mod wgpu;
+#[cfg(all(feature = "unstable-wgpu-30", not(feature = "rhi")))]
+pub mod wgpu_30;
 #[cfg(all(feature = "wgpu", not(feature = "rhi")))]
 mod wgpu_backend;
 
@@ -1155,7 +1272,9 @@ pub use call::Call;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use cooperative::{CooperativeLayout, CooperativeMatrix, CooperativeVectorSupport};
+pub use cooperative::{
+    CooperativeVectorMatrix, CooperativeVectorMatrixLayout, CooperativeVectorSupport,
+};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
@@ -1185,12 +1304,12 @@ pub use kernel::Kernel;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use marshal::{Element, TensorElement, Value, VertexElement};
+pub use marshal::{BufferElement, Element, TensorElement, Value, VertexElement};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use module::Module;
+pub use module::{Kernels, Module};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
@@ -1215,7 +1334,9 @@ pub use tensor::Tensor;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use texture::{Texture, TextureFormat};
+pub use texture::{ColourFormat, DepthFormat, Texture, TextureFormat};
+
+pub use slang_compiler;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

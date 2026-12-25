@@ -1,15 +1,25 @@
+use std::collections::HashSet;
 use std::mem::offset_of;
 
 use slango::__private::StructElement;
 
+use crate::assert_not_impl::assert_not_impl;
+
 use layouts::{Gap, Grid, Inner, Nested, Tail, Wide};
+
+assert_not_impl!(Gap: slango::Value);
+assert_not_impl!(Gap: slango::VertexElement);
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`, and each structure keeps its padding private"
+    reason = "each generated structure keeps its padding private"
 )]
 pub(crate) mod layouts {
     slango_macros::shader!("shaders/layouts.slang");
+}
+
+mod blocks {
+    slango_macros::shader!("shaders/blocks.slang");
 }
 
 fn nested(seed: u16) -> Nested {
@@ -40,6 +50,25 @@ fn round_trip<T: StructElement + PartialEq + std::fmt::Debug>(value: T) {
     let bytes = bytes_of(&value);
     assert_eq!(bytes.len(), T::STRIDE);
     assert_eq!(T::read_bytes(&bytes), Some(value));
+}
+
+#[test]
+fn the_default_of_a_generated_struct_is_zero_in_every_field() {
+    assert_eq!(bytes_of(&Nested::default()), vec![0; Nested::STRIDE]);
+    assert_eq!(
+        blocks::Settings::default(),
+        blocks::Settings::new(0.0, blocks::Range::new(0, 0), [0.0; 3])
+    );
+}
+
+#[test]
+fn a_generated_struct_without_floats_is_a_key_of_a_hash_set() {
+    let ranges = HashSet::from([
+        blocks::Range::new(1, 2),
+        blocks::Range::new(1, 2),
+        blocks::Range::new(2, 1),
+    ]);
+    assert_eq!(ranges.len(), 2);
 }
 
 #[test]

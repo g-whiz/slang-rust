@@ -58,9 +58,9 @@ impl Sampler {
     /// use slango::{AddressMode, Device, DeviceOptions, FilterMode, Sampler, SamplerOptions};
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
-    /// let mut options = SamplerOptions::default();
-    /// options.filter = FilterMode::Linear;
-    /// options.address_mode = AddressMode::Repeat;
+    /// let options = SamplerOptions::default()
+    ///     .with_filter(FilterMode::Linear)
+    ///     .with_address_mode(AddressMode::Repeat);
     /// let sampler = Sampler::new(&device, &options)?;
     /// # drop(sampler);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -84,11 +84,21 @@ impl Sampler {
         })
     }
 
+    /// Returns the device of the sampler.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
     /// Returns whether the sampler was created on `device` or a clone of it,
     /// and not on another [`Device`], even one built from the same wgpu
     /// device.
     pub(crate) fn is_on(&self, device: &Device) -> bool {
-        self.device.is_same(device)
+        self.device == *device
     }
 
     pub(crate) fn backend(&self) -> &backend::Sampler {
@@ -107,10 +117,10 @@ impl fmt::Debug for Sampler {
 /// The options with which [`Sampler::new`] creates a sampler.
 ///
 /// Start from [`SamplerOptions::default`], which reads the nearest pixel and
-/// clamps coordinates to the edges, and change the fields that matter. The
-/// struct is non-exhaustive, so a later version can add options, and a
-/// program sets each field on a default value instead of writing a struct
-/// literal.
+/// clamps coordinates to the edges, and change the options that matter with
+/// the methods whose names start with `with_`, or through the fields. The
+/// struct is non-exhaustive, so a later version can add options, and a program
+/// cannot write it as a struct literal.
 ///
 /// # Examples
 ///
@@ -124,6 +134,30 @@ pub struct SamplerOptions {
     /// How the sampler reads a texture at coordinates outside the range from
     /// 0.0 to 1.0, along both axes.
     pub address_mode: AddressMode,
+}
+
+impl SamplerOptions {
+    /// Returns a copy with the filter `filter`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Sampler::new`].
+    #[must_use]
+    pub fn with_filter(mut self, filter: FilterMode) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Returns a copy with the address mode `address_mode`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Sampler::new`].
+    #[must_use]
+    pub fn with_address_mode(mut self, address_mode: AddressMode) -> Self {
+        self.address_mode = address_mode;
+        self
+    }
 }
 
 /// How a [`Sampler`] reads a texture between the centres of its pixels.

@@ -9,11 +9,9 @@
 //! The submodule `optix`, which compiles with the feature `optix`, tests
 //! the OptiX headers of a device and ray tracing through OptiX.
 
-use std::path::Path;
-
 use slang_rhi::{
-    ColourLoad, DeviceType, ErrorKind, FilterMode, Format, Operation, RenderPassDesc,
-    RenderPipelineDesc, SamplerDesc, TextureDesc, TextureUsage,
+    ColourLoadOp, CompileSessionDesc, DeviceType, ErrorKind, Format, Operation, RenderPassDesc,
+    RenderPipelineDesc, SamplerDesc, TextureDesc, TextureFilteringMode, TextureUsage,
 };
 
 #[cfg(feature = "optix")]
@@ -23,7 +21,7 @@ use crate::common::{
     assert_empty_dispatches_run_nothing, compiled, cuda_device, float_buffer, link_entry,
     pipeline_entry, read, run, set_buffer, set_floats,
 };
-use crate::gpu::{address, compile_session, cooperative_vector, places, upload};
+use crate::gpu::{address, compile_session, cooperative_vector, places, required, upload};
 
 /// A kernel that scales each value by a field of a constant buffer and adds
 /// a `uniform` parameter of its entry point.
@@ -73,7 +71,7 @@ fn a_kernel_with_a_constant_buffer_and_an_entry_point_uniform_runs_on_cuda() {
     let values = float_buffer(&device, &[1.0, 2.0, 3.0, 4.0]);
     run(&device, &pipeline, [1, 1, 1], |root| {
         set_buffer(root, "values", &values)?;
-        let params = root.offset_of("params")?.expect("params");
+        let params = root.offset_of("params")?;
         set_floats(&mut root.object(params)?, "factor", &[2.0])?;
         set_floats(&mut root.entry_point(0)?, "bias", &[0.5])
     });
@@ -101,6 +99,25 @@ fn a_kernel_reads_and_writes_buffers_through_their_addresses_on_cuda() {
     };
     address::check_addresses(&device);
     address::check_refusals(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_bind_requires_every_parameter_that_the_program_declares_on_cuda() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::a_bind_requires_every_parameter_that_the_program_declares_on_cuda")
+    else {
+        return;
+    };
+    required::check_buffers(&device);
+    required::check_field(&device);
+    required::check_second_bind(&device);
+    required::check_unused(&device);
+    required::check_pointers(&device);
+    required::check_texture_and_sampler(&device);
+    required::check_inherited(&device);
+    required::check_link_time_length(&device);
+    required::check_numbers_without_a_length(&device);
     assert_eq!(messages.errors(), []);
 }
 
@@ -146,15 +163,13 @@ fn a_cuda_device_reports_its_compute_limits_and_the_crate_checks_them() {
         return;
     };
     let info = device.info();
-    let groups = info.max_compute_dispatch_thread_groups();
-    let threads = info.max_compute_threads_per_group();
-    assert!(groups.iter().all(|count| *count > 0), "{groups:?}");
-    assert!(
-        info.max_compute_thread_group_size()
-            .iter()
-            .all(|size| *size > 0)
-    );
-    assert!(threads > 0);
+    let groups = info
+        .max_compute_dispatch_thread_groups()
+        .expect("the driver reports the thread groups");
+    let threads = info
+        .max_compute_threads_per_group()
+        .expect("the driver reports the threads");
+    assert!(info.max_compute_thread_group_size().is_some(), "{info:?}");
     assert!(!info.ray_queries());
     assert_eq!(info.acceleration_structures(), cfg!(feature = "optix"));
     assert_eq!(info.ray_tracing(), cfg!(feature = "optix"));
@@ -175,13 +190,13 @@ fn a_cuda_device_reports_its_compute_limits_and_the_crate_checks_them() {
     let pipeline = pipeline_entry(&device, "backend", BACKEND, "computeMain");
     let values = float_buffer(&device, &[0.0]);
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     let refused = encoder
         .compute_pass(|pass| {
-            let mut root = pass.bind_pipeline(&pipeline)?;
-            set_buffer(&mut root, "values", &values)?;
-            drop(root);
-            Ok(pass.dispatch([1, groups[1].saturating_add(1), 1]))
+            pass.bind_pipeline(&pipeline, |root| set_buffer(root, "values", &values))?;
+            slang_rhi::Result::Ok(pass.dispatch([1, groups[1].saturating_add(1), 1]))
         })
         .expect("the pass records");
     let error = refused.expect_err("the count exceeds the device along y");
@@ -198,7 +213,7 @@ fn a_compile_session_gives_the_layouts_and_code_of_the_device_session_on_cuda() 
         return;
     };
     let compile_session = device
-        .create_slang_session(std::iter::empty::<&Path>())
+        .create_slang_session(&CompileSessionDesc::new())
         .expect("the crate creates a compile session");
     for (name, source) in [("scale", SCALE), ("backend", BACKEND)] {
         let of_device = compiled(device.slang_session(), name, source, "computeMain");
@@ -257,17 +272,17 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
     let sampler = device
         .create_sampler(
             &SamplerDesc::new()
-                .with_min_filter(FilterMode::Point)
-                .with_mag_filter(FilterMode::Point),
+                .with_min_filter(TextureFilteringMode::Point)
+                .with_mag_filter(TextureFilteringMode::Point),
         )
         .expect("slang-rhi creates the sampler");
     let pipeline = pipeline_entry(&device, "sample", SAMPLE, "computeMain");
     let values = float_buffer(&device, &[0.0, 0.0]);
     run(&device, &pipeline, [1, 1, 1], |root| {
         set_buffer(root, "values", &values)?;
-        let image = root.offset_of("image")?.expect("image");
+        let image = root.offset_of("image")?;
         root.set_texture(image, &texture)?;
-        let offset = root.offset_of("sampler")?.expect("sampler");
+        let offset = root.offset_of("sampler")?;
         root.set_sampler(offset, &sampler)
     });
     let texel = read(&device, &values);
@@ -320,11 +335,13 @@ fn a_cuda_device_refuses_render_pipelines_and_render_passes_as_unsupported() {
         )
         .expect("slang-rhi creates the texture");
     let queue = device.queue().expect("the device has a queue");
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     let error = encoder
         .render_pass(
-            &RenderPassDesc::new().with_colour_target(&target, ColourLoad::Clear([0.0; 4])),
-            |_pass| Ok(()),
+            &RenderPassDesc::colour(&target, ColourLoadOp::Clear([0.0; 4])),
+            |_pass| slang_rhi::Result::Ok(()),
         )
         .expect_err("CUDA has no render passes");
     assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");

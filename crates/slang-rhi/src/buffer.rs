@@ -15,19 +15,19 @@ bitflags::bitflags! {
     /// the crate checks each use of a buffer against them. A buffer needs at
     /// least one use. A buffer that a kernel writes, or whose address
     /// [`ShaderObject::set_buffer_address`](crate::ShaderObject::set_buffer_address)
-    /// gives a shader, needs [`BufferUsage::UNORDERED_ACCESS`], a buffer that a kernel only reads
-    /// needs [`BufferUsage::SHADER_RESOURCE`] or
+    /// gives a shader, needs [`BufferUsage::UNORDERED_ACCESS`], a buffer that
+    /// a kernel only reads needs [`BufferUsage::SHADER_RESOURCE`] or
     /// [`BufferUsage::UNORDERED_ACCESS`], and a buffer that
     /// [`Device::read_buffer`] reads needs [`BufferUsage::COPY_SOURCE`], a
     /// buffer that
     /// [`CommandEncoder::upload_buffer`](crate::CommandEncoder::upload_buffer)
-    /// writes needs [`BufferUsage::COPY_DESTINATION`], and a buffer that a build of an acceleration structure reads needs
+    /// writes needs [`BufferUsage::COPY_DESTINATION`], and a buffer that a
+    /// build of an acceleration structure reads needs
     /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`].
     /// [`CommandEncoder::convert_cooperative_vector_matrices`](crate::CommandEncoder::convert_cooperative_vector_matrices)
     /// reads a buffer with [`BufferUsage::SHADER_RESOURCE`] and writes one
-    /// with [`BufferUsage::UNORDERED_ACCESS`]. Initial data needs
-    /// no use of its own. A buffer in
-    /// [`MemoryType::Upload`] or [`MemoryType::ReadBack`] memory cannot have
+    /// with [`BufferUsage::UNORDERED_ACCESS`]. Initial data needs no use of
+    /// its own. A buffer in [`MemoryType::Upload`] memory cannot have
     /// [`BufferUsage::UNORDERED_ACCESS`].
     ///
     /// # Examples
@@ -38,22 +38,17 @@ bitflags::bitflags! {
     /// let usage = BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE;
     /// assert!(usage.contains(BufferUsage::COPY_SOURCE));
     /// ```
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct BufferUsage: u32 {
         /// The buffer holds vertices of a draw.
         const VERTEX_BUFFER = 1;
         /// The buffer holds indices of a draw.
         const INDEX_BUFFER = 1 << 1;
-        /// The buffer holds the uniform data of a constant buffer. slang-rhi
-        /// places such a buffer in memory that the program can write.
-        const CONSTANT_BUFFER = 1 << 2;
         /// A shader reads the buffer.
         const SHADER_RESOURCE = 1 << 3;
         /// A shader reads and writes the buffer, such as a
         /// `RWStructuredBuffer` of a kernel.
         const UNORDERED_ACCESS = 1 << 4;
-        /// The buffer holds the arguments of an indirect dispatch or draw.
-        const INDIRECT_ARGUMENT = 1 << 5;
         /// The buffer is the source of a copy, such as that of
         /// [`Device::read_buffer`].
         const COPY_SOURCE = 1 << 6;
@@ -86,14 +81,6 @@ pub enum MemoryType {
     /// write a buffer in this memory, because Direct3D 12 allows no unordered
     /// access to it.
     Upload,
-    /// Memory that the device writes and the program reads. A buffer in this
-    /// memory has no use through this crate. A shader cannot write it,
-    /// because Direct3D 12 allows no unordered access to this memory, it
-    /// takes no initial data, and the crate has no command that copies into
-    /// it and does not map it. On Direct3D 12, slang-rhi also creates such a
-    /// buffer only with the use [`BufferUsage::COPY_DESTINATION`] alone, so
-    /// [`Device::read_buffer`] cannot read it there.
-    ReadBack,
 }
 
 impl MemoryType {
@@ -101,7 +88,6 @@ impl MemoryType {
         match self {
             Self::DeviceLocal => slang_rhi_sys::MemoryType::DeviceLocal,
             Self::Upload => slang_rhi_sys::MemoryType::Upload,
-            Self::ReadBack => slang_rhi_sys::MemoryType::ReadBack,
         }
     }
 }
@@ -118,7 +104,7 @@ impl MemoryType {
 ///
 /// let desc = BufferDesc::new(16, BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE)
 ///     .with_element_size(4)
-///     .with_memory(MemoryType::DeviceLocal);
+///     .with_memory_type(MemoryType::DeviceLocal);
 /// # let _ = desc;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -162,14 +148,17 @@ impl BufferDesc {
         }
     }
 
-    /// Returns a copy with the memory type `memory`.
+    /// Returns a copy with the memory type `memory_type`.
     ///
     /// # Examples
     ///
     /// See the example of [`BufferDesc`].
     #[must_use]
-    pub fn with_memory(self, memory: MemoryType) -> Self {
-        Self { memory, ..self }
+    pub fn with_memory_type(self, memory_type: MemoryType) -> Self {
+        Self {
+            memory: memory_type,
+            ..self
+        }
     }
 
     fn to_raw(self) -> Result<slang_rhi_sys::BufferDesc> {
@@ -234,18 +223,6 @@ fn check_build_input(usage: BufferUsage, acceleration_structures: bool) -> Resul
         Err(Error::unsupported(
             Operation::CreateBuffer,
             "the use ACCELERATION_STRUCTURE_BUILD_INPUT needs acceleration structures, which the device does not offer",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-/// Checks that a buffer in `memory` can take initial data.
-fn check_initial_memory(memory: MemoryType) -> Result<()> {
-    if memory == MemoryType::ReadBack {
-        Err(Error::invalid(
-            Operation::CreateBuffer,
-            "a buffer in ReadBack memory takes no initial data",
         ))
     } else {
         Ok(())
@@ -350,7 +327,13 @@ impl Buffer {
         self.raw.as_non_null()
     }
 
-    pub(crate) fn memory(&self) -> MemoryType {
+    /// Returns where the memory of the buffer lives.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::create_buffer`].
+    #[must_use]
+    pub fn memory_type(&self) -> MemoryType {
         self.memory
     }
 
@@ -401,7 +384,7 @@ impl Region {
             device: buffer.device_ptr(),
             size: buffer.size(),
             usage: buffer.usage(),
-            memory: buffer.memory(),
+            memory: buffer.memory_type(),
         }
     }
 }
@@ -455,10 +438,10 @@ impl Device {
     /// run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
-    /// use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceOptions};
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{BufferDesc, BufferUsage, Device, DeviceDesc, MemoryType};
     ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// let input: Vec<u8> = [1.0_f32, 2.0, 3.0, 4.0]
     ///     .iter()
     ///     .flat_map(|value| value.to_le_bytes())
@@ -470,6 +453,7 @@ impl Device {
     /// assert_eq!(output, input);
     /// assert_eq!(buffer.size(), 16);
     /// assert!(buffer.usage().contains(BufferUsage::COPY_SOURCE));
+    /// assert_eq!(buffer.memory_type(), MemoryType::DeviceLocal);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -479,11 +463,10 @@ impl Device {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the size of the description is 0,
     /// when its uses are empty or hold a bit that [`BufferUsage`] does not
-    /// define, when its memory is [`MemoryType::Upload`] or
-    /// [`MemoryType::ReadBack`] and its uses hold
-    /// [`BufferUsage::UNORDERED_ACCESS`], or when `initial` is given and the
-    /// memory is [`MemoryType::ReadBack`] or its length differs from the size
-    /// of the description. Returns an error of kind
+    /// define, when its memory is [`MemoryType::Upload`] and its uses hold
+    /// [`BufferUsage::UNORDERED_ACCESS`], or when `initial` is given and its
+    /// length differs from the size of the description. Returns an error of
+    /// kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
     /// call into slang-rhi, when the uses hold
     /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`] and the device
@@ -493,7 +476,6 @@ impl Device {
         check_desc(desc)?;
         check_build_input(desc.usage, self.info().acceleration_structures())?;
         if let Some(initial) = initial {
-            check_initial_memory(desc.memory)?;
             check_initial(initial.len(), desc.size)?;
         }
         let raw_desc = desc.to_raw()?;
@@ -572,7 +554,7 @@ mod tests {
 
     use super::{
         BufferDesc, BufferUsage, MemoryType, Region, check_build_input, check_desc, check_initial,
-        check_initial_memory, check_offers_addresses, check_range, check_region,
+        check_offers_addresses, check_range, check_region,
     };
     use crate::device::DeviceType;
     use crate::error::Operation;
@@ -619,9 +601,7 @@ mod tests {
                 4,
                 BufferUsage::UNORDERED_ACCESS | BufferUsage::from_bits_retain(1 << 31),
             ),
-            BufferDesc::new(4, BufferUsage::UNORDERED_ACCESS).with_memory(MemoryType::Upload),
-            BufferDesc::new(4, BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE)
-                .with_memory(MemoryType::ReadBack),
+            BufferDesc::new(4, BufferUsage::UNORDERED_ACCESS).with_memory_type(MemoryType::Upload),
         ] {
             let error = check_desc(&desc).expect_err("the description is refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{desc:?}");
@@ -631,13 +611,11 @@ mod tests {
 
     #[test]
     fn check_desc_accepts_read_only_uses_of_memory_that_the_program_maps() {
-        for memory in [MemoryType::Upload, MemoryType::ReadBack] {
-            check_desc(
-                &BufferDesc::new(4, BufferUsage::SHADER_RESOURCE | BufferUsage::COPY_SOURCE)
-                    .with_memory(memory),
-            )
-            .expect("the description is valid");
-        }
+        check_desc(
+            &BufferDesc::new(4, BufferUsage::SHADER_RESOURCE | BufferUsage::COPY_SOURCE)
+                .with_memory_type(MemoryType::Upload),
+        )
+        .expect("the description is valid");
     }
 
     #[test]
@@ -655,16 +633,6 @@ mod tests {
         )
         .expect_err("the device offers no acceleration structures");
         assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert_eq!(error.operation(), Operation::CreateBuffer);
-    }
-
-    #[test]
-    fn check_initial_memory_refuses_initial_data_only_for_read_back_memory() {
-        check_initial_memory(MemoryType::DeviceLocal).expect("device memory takes data");
-        check_initial_memory(MemoryType::Upload).expect("upload memory takes data");
-        let error =
-            check_initial_memory(MemoryType::ReadBack).expect_err("read-back memory takes none");
-        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(error.operation(), Operation::CreateBuffer);
     }
 
@@ -756,13 +724,13 @@ mod tests {
     fn buffer_desc_converts_each_field_and_keeps_the_defaults_of_the_header() {
         let raw = BufferDesc::new(64, BufferUsage::UNORDERED_ACCESS | BufferUsage::COPY_SOURCE)
             .with_element_size(4)
-            .with_memory(MemoryType::ReadBack)
+            .with_memory_type(MemoryType::Upload)
             .to_raw()
             .expect("the flags fit");
         let default = slang_rhi_sys::BufferDesc::default();
         assert_eq!(raw.size, 64);
         assert_eq!(raw.elementSize, 4);
-        assert_eq!(raw.memoryType, slang_rhi_sys::MemoryType::ReadBack);
+        assert_eq!(raw.memoryType, slang_rhi_sys::MemoryType::Upload);
         assert_eq!(
             raw.usage,
             slang_rhi_sys::BufferUsage(
@@ -789,20 +757,12 @@ mod tests {
                 slang_rhi_sys::BufferUsage::IndexBuffer,
             ),
             (
-                BufferUsage::CONSTANT_BUFFER,
-                slang_rhi_sys::BufferUsage::ConstantBuffer,
-            ),
-            (
                 BufferUsage::SHADER_RESOURCE,
                 slang_rhi_sys::BufferUsage::ShaderResource,
             ),
             (
                 BufferUsage::UNORDERED_ACCESS,
                 slang_rhi_sys::BufferUsage::UnorderedAccess,
-            ),
-            (
-                BufferUsage::INDIRECT_ARGUMENT,
-                slang_rhi_sys::BufferUsage::IndirectArgument,
             ),
             (
                 BufferUsage::COPY_SOURCE,
@@ -820,6 +780,6 @@ mod tests {
         for (flag, raw) in pairs {
             assert_eq!(i32::try_from(flag.bits()).ok(), Some(raw.0), "{flag:?}");
         }
-        assert_eq!(BufferUsage::all().bits().count_ones(), 9);
+        assert_eq!(BufferUsage::all().bits().count_ones(), 7);
     }
 }

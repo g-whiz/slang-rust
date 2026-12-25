@@ -12,17 +12,13 @@ use slango::Buffer;
 
 use crate::common::device;
 
-#[expect(
-    clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`"
-)]
 mod saxpy {
     slango_macros::shader!("../../../../crates/slango-macros/tests/macros/shaders/saxpy.slang");
 }
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`, and each structure keeps its padding private"
+    reason = "each generated structure keeps its padding private"
 )]
 mod particles {
     slango_macros::shader!("../../../../crates/slango-macros/tests/macros/shaders/particles.slang");
@@ -30,7 +26,7 @@ mod particles {
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`, and each structure keeps its padding private"
+    reason = "each generated structure keeps its padding private"
 )]
 mod layouts {
     slango_macros::shader!("../../../../crates/slango-macros/tests/macros/shaders/layouts.slang");
@@ -42,17 +38,13 @@ mod byte_address {
     );
 }
 
-#[expect(
-    clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`"
-)]
 mod imports {
     slango_macros::shader!("../../../../crates/slango-macros/tests/macros/shaders/imports.slang");
 }
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`, and each structure keeps its padding, or a field of zero size, private"
+    reason = "each generated structure keeps its padding, or a field of zero size, private"
 )]
 mod float_fields {
     slango_macros::shader!(
@@ -62,7 +54,7 @@ mod float_fields {
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`, and each structure keeps its padding, or a field of zero size, private"
+    reason = "each generated structure keeps its padding, or a field of zero size, private"
 )]
 mod int_fields {
     slango_macros::shader!(
@@ -72,7 +64,7 @@ mod int_fields {
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`, and each structure keeps a private field of zero size"
+    reason = "each generated structure keeps a private field of zero size"
 )]
 mod wide_vector {
     slango_macros::shader!(
@@ -82,12 +74,16 @@ mod wide_vector {
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`, and each structure keeps its padding, or a field of zero size, private"
+    reason = "each generated structure keeps its padding, or a field of zero size, private"
 )]
 mod narrow_vector {
     slango_macros::shader!(
         "../../../../crates/slango-macros/tests/macros/shaders/narrow-vector.slang"
     );
+}
+
+mod blocks {
+    slango_macros::shader!("../../../../crates/slango-macros/tests/macros/shaders/blocks.slang");
 }
 
 /// The text of the error of a dispatch of the kernel `step` of
@@ -151,7 +147,7 @@ fn saxpy_through_the_bindings_gives_the_results_computed_on_the_cpu() -> slango:
         y: &y_buffer,
         result: &result,
     };
-    shader.saxpy.dispatch(&args, [1000, 1, 1])?;
+    shader.saxpy()?.dispatch(&args, [1000, 1, 1])?;
     assert_eq!(result.read()?, saxpy_on_the_cpu(2.5, &x, &y));
     Ok(())
 }
@@ -171,11 +167,11 @@ fn saxpy_on_thread_groups_stops_at_the_count() -> slango::Result<()> {
         y: &y_buffer,
         result: &result,
     };
-    shader.saxpy.dispatch_groups(&args, [3, 1, 1])?;
+    shader.saxpy()?.dispatch_groups(&args, [3, 1, 1])?;
     let mut expected = saxpy_on_the_cpu(-3.0, &x[..130], &y[..130]);
     expected.resize(200, -1.0);
     assert_eq!(result.read()?, expected);
-    assert_eq!(shader.saxpy.kernel().name(), "saxpy");
+    assert_eq!(shader.saxpy()?.kernel().name(), "saxpy");
     assert!(shader.module().kernel("saxpy").is_ok());
     Ok(())
 }
@@ -233,7 +229,7 @@ fn a_kernel_over_a_buffer_of_a_generated_struct_gives_the_results_computed_on_th
         boost: particles::Motion::new([1.0, 0.5], 0.5),
         count: 90,
     };
-    shader.advance.dispatch(&args, [100, 1, 1])?;
+    shader.advance()?.dispatch(&args, [100, 1, 1])?;
     let expected: Vec<particles::Particle> = initial
         .iter()
         .zip(0..)
@@ -288,7 +284,7 @@ fn a_kernel_reads_and_writes_fields_of_structures_whose_layouts_differ_between_b
         nested: &nested,
         wides: &Buffer::from_slice(&device, &wides)?,
     };
-    shader.combine.dispatch(&args, [4, 1, 1])?;
+    shader.combine()?.dispatch(&args, [4, 1, 1])?;
     let expected: Vec<layouts::Nested> = initial
         .iter()
         .zip(&tails)
@@ -314,7 +310,7 @@ fn a_shader_that_imports_a_module_that_imports_another_runs_its_kernel() -> slan
     let device = device();
     let shader = imports::Shader::load(&device)?;
     let data = Buffer::from_slice(&device, &[1.0_f32, 2.0, 3.0, 4.0])?;
-    shader.grow.dispatch(
+    shader.grow()?.dispatch(
         &imports::GrowArgs {
             data: &data,
             count: 3,
@@ -326,6 +322,28 @@ fn a_shader_that_imports_a_module_that_imports_another_runs_its_kernel() -> slan
 }
 
 #[test]
+fn the_structure_of_a_block_of_plain_values_is_one_field_and_every_other_block_one_per_member()
+-> slango::Result<()> {
+    let device = device();
+    let kernel = blocks::Shader::load(&device)?.adjust()?;
+    let data = Buffer::from_slice(&device, &[1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0])?;
+    let table = Buffer::from_slice(&device, &[0.0_f32, 0.0, 0.0, 10.0, 20.0, 30.0])?;
+    let args = blocks::AdjustArgs {
+        data: &data,
+        settings: blocks::Settings::new(2.0, blocks::Range::new(0, 2), [7.0, 8.0, 0.5]),
+        second: blocks::Settings::new(1.0, blocks::Range::new(1, 2), [100.0, 7.0, 8.0]),
+        lookup_gain: 3.0,
+        lookup_range: blocks::Range::new(3, 2),
+        lookup_table: &table,
+        limits_highest: 60.0,
+        limits_skipped: blocks::Range::new(5, 1),
+    };
+    kernel.dispatch(&args, [6, 1, 1])?;
+    assert_eq!(data.read()?, [2.5, 60.0, 60.0, 34.0, 60.0, 6.0]);
+    Ok(())
+}
+
+#[test]
 fn a_buffer_of_a_struct_binds_only_where_each_field_has_the_same_type() -> slango::Result<()> {
     let device = device();
     let floats = float_fields::Shader::load(&device)?;
@@ -333,7 +351,7 @@ fn a_buffer_of_a_struct_binds_only_where_each_field_has_the_same_type() -> slang
     let item = float_fields::Item::new([2.5, 0.0, 0.0], 0.0);
     let buffer = Buffer::from_slice(&device, &[item])?;
     let error = ints
-        .step
+        .step()?
         .kernel()
         .call()
         .bind("items", &buffer)
@@ -346,7 +364,7 @@ fn a_buffer_of_a_struct_binds_only_where_each_field_has_the_same_type() -> slang
     );
     assert_eq!(buffer.read()?, [item]);
     floats
-        .step
+        .step()?
         .dispatch(&float_fields::StepArgs { items: &buffer }, [1, 1, 1])?;
     assert_eq!(
         buffer.read()?,
@@ -362,7 +380,7 @@ fn a_buffer_of_a_struct_with_a_wider_vector_does_not_bind() -> slango::Result<()
     let wide = wide_vector::Wide::new([1.0, 2.0, 3.0, 4.0]);
     let buffer = Buffer::from_slice(&device, &[wide])?;
     let error = narrow
-        .step
+        .step()?
         .kernel()
         .call()
         .bind("items", &buffer)

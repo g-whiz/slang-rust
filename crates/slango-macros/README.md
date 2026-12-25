@@ -2,14 +2,15 @@
 
 slango-macros provides the procedural macro `shader!`, which compiles a [Slang](https://shader-slang.org) file while a crate builds and generates typed Rust bindings to its compute kernels and ray tracing pipelines for [slango](https://github.com/g-whiz/slang-rust/blob/main/crates/slango/README.md). The kernels run on whichever backend of slango the program uses, and ray tracing needs its feature `rhi`. Use the macro when the Slang file is part of the crate, and the runtime API of slango when a program chooses its shaders while it runs.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> This crate follows Semantic Versioning for its documented public API. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise leaves out.
 
 ## Installation
 
 ```toml
 [dependencies]
-slango-macros = "0.3.0-alpha.1"
+slango = "1.0"
+slango-macros = "1.0"
 ```
 
 ## Example
@@ -30,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let y = Buffer::from_slice(&device, &[1.0_f32; 4])?;
     let result = Buffer::<f32>::zeroed(&device, 4)?;
     let args = saxpy::SaxpyArgs { a: 2.0, count: 4, x: &x, y: &y, result: &result };
-    shader.saxpy.dispatch(&args, [4, 1, 1])?;
+    shader.saxpy()?.dispatch(&args, [4, 1, 1])?;
     println!("{:?}", result.read()?);
     Ok(())
 }

@@ -5,12 +5,13 @@ use std::ops::{BitOr, BitOrAssign};
 use std::sync::Arc;
 
 use crate::Device;
+use crate::Module;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
     self, Attribute, Binding, CompiledRender, RenderStage, Scalar, UsableRender, Usage,
 };
-use crate::texture::TextureFormat;
+use crate::texture::{ColourFormat, DepthFormat};
 
 const CREATE: &str = "create a render pipeline";
 
@@ -21,7 +22,7 @@ const CREATE: &str = "create a render pipeline";
 /// `[shader("vertex")]`, which computes the position of each vertex, and a
 /// fragment entry point is one marked `[shader("fragment")]`, which computes
 /// the colour of each pixel that a triangle covers. Create a pipeline with
-/// [`Module::render_pipeline`](crate::Module::render_pipeline), which
+/// [`RenderPipeline::new`], which
 /// checks that the device accepts both entry points together, so every error
 /// of the pipeline surfaces there. [`RenderPipeline::draw`] draws with it
 /// into a [`Texture`](crate::Texture).
@@ -55,7 +56,7 @@ const CREATE: &str = "create a render pipeline";
 /// # Examples
 ///
 /// See the example of
-/// [`Module::render_pipeline`](crate::Module::render_pipeline).
+/// [`RenderPipeline::new`].
 #[derive(Clone)]
 pub struct RenderPipeline {
     pub(crate) snapshot: Arc<PipelineSnapshot>,
@@ -65,25 +66,124 @@ pub struct RenderPipeline {
 }
 
 impl RenderPipeline {
-    /// Checks the entry points and the options, then creates the render
-    /// pipeline on the device.
-    pub(crate) fn create(
-        device: &Device,
-        module: &backend::Module,
-        records: &[CompiledRender],
+    /// Creates a render pipeline from the vertex entry point named `vertex`
+    /// and the fragment entry point named `fragment` of a module, with the
+    /// options.
+    ///
+    /// The pipeline binds every global parameter that either entry point
+    /// uses, and takes one vertex buffer for each vertex attribute that the
+    /// vertex entry point uses. The creation checks the entry points and the
+    /// options first, then creates everything that a draw needs on the
+    /// device, so every error of the pipeline surfaces here.
+    ///
+    /// The driver compiles the shaders of the pipeline here, which takes
+    /// milliseconds or more. Create each pipeline once, when the program
+    /// starts or loads a changed shader, and keep it for every frame.
+    ///
+    /// # Examples
+    ///
+    /// This example loads a module with a vertex and a fragment entry point
+    /// and creates a render pipeline from them that draws into a
+    /// `Bgra8Unorm` target with a depth target and discards the triangles
+    /// that face away. It needs a GPU driver or a software driver at run
+    /// time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{
+    ///     ColourFormat, CullMode, DepthFormat, Device, DeviceOptions, RenderPipeline,
+    ///     RenderPipelineOptions,
+    /// };
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let module = device.load_module_from_source(
+    ///     "triangle",
+    ///     r#"
+    ///         struct VOut { float4 position : SV_Position; float3 colour : COLOR; };
+    ///
+    ///         [shader("vertex")]
+    ///         VOut vsMain(float2 position : POSITION, float3 colour : COLOR)
+    ///         {
+    ///             VOut output;
+    ///             output.position = float4(position, 0.0, 1.0);
+    ///             output.colour = colour;
+    ///             return output;
+    ///         }
+    ///
+    ///         [shader("fragment")]
+    ///         float4 fsMain(VOut input) : SV_Target { return float4(input.colour, 1.0); }
+    ///     "#,
+    /// )?;
+    /// let options = RenderPipelineOptions::default()
+    ///     .with_colour_format(ColourFormat::Bgra8Unorm)
+    ///     .with_depth_format(DepthFormat::Depth32Float)
+    ///     .with_cull_mode(CullMode::Back);
+    /// let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
+    /// # drop(pipeline);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of these kinds:
+    ///
+    /// - [`ErrorKind::NotFound`] when the module has no vertex entry point
+    ///   named `vertex` or no fragment entry point named `fragment`.
+    /// - [`ErrorKind::InvalidArgument`] when `instance_attributes` names no
+    ///   vertex attribute of the vertex entry point.
+    /// - [`ErrorKind::UnsupportedParameter`] when either entry point has a
+    ///   parameter of a kind that this crate does not support, `uniform`
+    ///   parameters of its own, which a render pipeline does not accept, or
+    ///   uses an acceleration structure, a pointer, or cooperative vectors,
+    ///   which only a kernel takes. On Direct3D 12, a pointer that the entry
+    ///   point or its module declares is enough, and cooperative vectors that
+    ///   meet no matrix are plain vectors, which the pipeline accepts.
+    /// - [`ErrorKind::Compile`] when Slang failed on either entry point while
+    ///   the module was loaded.
+    ///   [`Error::diagnostics`](crate::Error::diagnostics) returns the messages
+    ///   of Slang, which the text of the error holds as well.
+    /// - [`ErrorKind::UnsupportedShader`], with the feature `wgpu` only, when
+    ///   wgpu rejects the compiled form of either entry point, or the two
+    ///   together, such as when the outputs of the vertex entry point do not
+    ///   match the inputs of the fragment entry point. The source error
+    ///   carries the text of wgpu.
+    /// - [`ErrorKind::Backend`] when the backend reports another error while
+    ///   it creates the pipeline.
+    ///
+    /// With the feature `rhi`, it also returns an [`Error`] of these kinds:
+    ///
+    /// - [`ErrorKind::UnsupportedParameter`] when a vertex attribute has no
+    ///   semantic, which Direct3D 12 matches attributes by, or when a used
+    ///   resource sits inside a structure that is not the element of a
+    ///   constant buffer or a parameter block, or a used constant buffer has
+    ///   an element that is not a structure.
+    /// - [`ErrorKind::InvalidArgument`] when the vertex attributes need more
+    ///   vertex streams or input elements than the device allows.
+    /// - [`ErrorKind::Compile`] when slang-rhi cannot compile the two entry
+    ///   points together or create the pipeline from them, such as on
+    ///   Direct3D 12 for entry points that use both a `ConstantBuffer` and a
+    ///   global `uniform`, which a defect of slang-rhi makes fail.
+    /// - [`ErrorKind::Unsupported`] on a device of the type `DeviceType::Cuda`
+    ///   or `DeviceType::Cpu`, which has no render pipelines.
+    pub fn new(
+        module: &Module,
         vertex: &str,
         fragment: &str,
         options: &RenderPipelineOptions,
     ) -> Result<Self> {
+        let device = &module.device;
         let names = Names { vertex, fragment };
-        let (vertex_record, fragment_record) = select(records, names)?;
+        let (vertex_record, fragment_record) = select(&module.render, names)?;
         device.backend().check_rendering(CREATE)?;
-        let keys =
-            backend::RenderPipeline::binding_keys(module, vertex_record, fragment_record, names)?;
+        let keys = backend::RenderPipeline::binding_keys(
+            &module.inner,
+            vertex_record,
+            fragment_record,
+            names,
+        )?;
         let (snapshot, keys) = snapshot(vertex_record, fragment_record, keys, names, options)?;
         let inner = backend::RenderPipeline::create(
             device.backend(),
-            module,
+            &module.inner,
             vertex_record,
             fragment_record,
             names,
@@ -96,6 +196,58 @@ impl RenderPipeline {
             inner,
             thread_bound: PhantomData,
         })
+    }
+
+    /// Returns the device that the pipeline belongs to.
+    ///
+    /// Use it to check a pipeline that another part of a program gives,
+    /// because a [`Draw`](crate::Draw) takes only textures and buffers of this
+    /// device.
+    ///
+    /// # Examples
+    ///
+    /// This example shows that a pipeline names its device and the formats of
+    /// its targets. It needs a GPU driver or a software driver at run time, so it
+    /// is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{ColourFormat, Device, DeviceOptions, RenderPipeline, RenderPipelineOptions};
+    ///
+    /// let device = Device::new(&DeviceOptions::default())?;
+    /// let module = device.load_module("gradient.slang")?;
+    /// let options = RenderPipelineOptions::default().with_colour_format(ColourFormat::Bgra8Unorm);
+    /// let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
+    /// assert_eq!(*pipeline.device(), device);
+    /// assert_eq!(pipeline.colour_format(), ColourFormat::Bgra8Unorm);
+    /// assert_eq!(pipeline.depth_format(), None);
+    /// # Ok::<(), slango::Error>(())
+    /// ```
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// Returns the format of the colour target that the pipeline draws into,
+    /// the field [`RenderPipelineOptions::colour_format`] of its options.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`RenderPipeline::device`].
+    #[must_use]
+    pub fn colour_format(&self) -> ColourFormat {
+        self.snapshot.options.colour_format
+    }
+
+    /// Returns the format of the depth target that the pipeline needs, the
+    /// field [`RenderPipelineOptions::depth_format`] of its options, or `None`
+    /// for a pipeline that draws without a depth target.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`RenderPipeline::device`].
+    #[must_use]
+    pub fn depth_format(&self) -> Option<DepthFormat> {
+        self.snapshot.options.depth_format
     }
 }
 
@@ -110,16 +262,16 @@ impl fmt::Debug for RenderPipeline {
 }
 
 /// The options with which
-/// [`Module::render_pipeline`](crate::Module::render_pipeline) creates a
+/// [`RenderPipeline::new`] creates a
 /// render pipeline.
 ///
 /// Start from [`RenderPipelineOptions::default`], which draws into an
-/// [`Rgba8Unorm`](TextureFormat::Rgba8Unorm) colour target without a depth
+/// [`Rgba8Unorm`](ColourFormat::Rgba8Unorm) colour target without a depth
 /// target, replaces the colour of each pixel, culls no triangle, and steps
-/// every vertex attribute once per vertex, and change the fields that
-/// matter. The struct is non-exhaustive, so a later version can add options,
-/// and a program sets each field on a default value instead of writing a
-/// struct literal.
+/// every vertex attribute once per vertex. Change the options that matter with
+/// the methods whose names start with `with_`, or through the fields. The
+/// struct is non-exhaustive, so a later version can add options, and a program
+/// cannot write it as a struct literal.
 ///
 /// Every pipeline draws a list of triangles, and a triangle whose vertices
 /// appear counter-clockwise on the target faces the viewer.
@@ -127,19 +279,18 @@ impl fmt::Debug for RenderPipeline {
 /// # Examples
 ///
 /// See the example of
-/// [`Module::render_pipeline`](crate::Module::render_pipeline).
+/// [`RenderPipeline::new`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct RenderPipelineOptions {
-    /// The format of the colour target, which must be a colour format and
-    /// not [`TextureFormat::Depth32Float`].
-    pub colour_format: TextureFormat,
-    /// The format of the depth target, or `None` for a pipeline without
-    /// one. The only depth format is [`TextureFormat::Depth32Float`], with
-    /// which the pipeline keeps the pixels of the nearest triangle: it draws
-    /// a pixel only when its depth is less than the depth already in the
-    /// target, and then writes the new depth.
-    pub depth_format: Option<TextureFormat>,
+    /// The format of the colour target. [`ColourFormat::try_from`] gives that
+    /// of an existing texture.
+    pub colour_format: ColourFormat,
+    /// The format of the depth target, or `None` for a pipeline without one.
+    /// With a depth target, the pipeline keeps the pixels of the nearest
+    /// triangle: it draws a pixel only when its depth is less than the depth
+    /// already in the target, and then writes the new depth.
+    pub depth_format: Option<DepthFormat>,
     /// How the colour of the fragment entry point combines with the colour
     /// already in the target.
     pub blend: Blend,
@@ -152,10 +303,82 @@ pub struct RenderPipelineOptions {
     pub instance_attributes: Vec<String>,
 }
 
+impl RenderPipelineOptions {
+    /// Returns a copy for a colour target of the format `format`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`RenderPipeline::new`].
+    #[must_use]
+    pub fn with_colour_format(mut self, format: ColourFormat) -> Self {
+        self.colour_format = format;
+        self
+    }
+
+    /// Returns a copy with a depth target of the format `format`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`RenderPipeline::new`].
+    #[must_use]
+    pub fn with_depth_format(mut self, format: DepthFormat) -> Self {
+        self.depth_format = Some(format);
+        self
+    }
+
+    /// Returns a copy that combines colours by `blend`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`RenderPipelineOptions::with_instance_attributes`].
+    #[must_use]
+    pub fn with_blend(mut self, blend: Blend) -> Self {
+        self.blend = blend;
+        self
+    }
+
+    /// Returns a copy that discards triangles by `cull_mode`.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`RenderPipeline::new`].
+    #[must_use]
+    pub fn with_cull_mode(mut self, cull_mode: CullMode) -> Self {
+        self.cull_mode = cull_mode;
+        self
+    }
+
+    /// Returns a copy whose vertex attributes at the parameter paths `paths`
+    /// step once per instance, in place of the paths given before.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use slango::{Blend, RenderPipelineOptions};
+    ///
+    /// let options = RenderPipelineOptions::default()
+    ///     .with_blend(Blend::Alpha)
+    ///     .with_instance_attributes(["input.offset", "input.colour"]);
+    /// assert_eq!(options.blend, Blend::Alpha);
+    /// assert_eq!(options.instance_attributes, ["input.offset", "input.colour"]);
+    /// ```
+    #[must_use]
+    pub fn with_instance_attributes(
+        mut self,
+        paths: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.instance_attributes = paths.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
 impl Default for RenderPipelineOptions {
     fn default() -> Self {
         Self {
-            colour_format: TextureFormat::Rgba8Unorm,
+            colour_format: ColourFormat::Rgba8Unorm,
             depth_format: None,
             blend: Blend::default(),
             cull_mode: CullMode::default(),
@@ -173,7 +396,7 @@ impl Default for RenderPipelineOptions {
 /// # Examples
 ///
 /// See the example of
-/// [`Module::render_pipeline`](crate::Module::render_pipeline).
+/// [`RenderPipeline::new`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Blend {
@@ -196,7 +419,7 @@ pub enum Blend {
 /// # Examples
 ///
 /// See the example of
-/// [`Module::render_pipeline`](crate::Module::render_pipeline).
+/// [`RenderPipeline::new`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CullMode {
@@ -355,7 +578,7 @@ fn select<'a>(
             .find(|record| record.stage == stage && record.name == name)
             .ok_or_else(|| {
                 names.error(
-                    ErrorKind::InvalidArgument,
+                    ErrorKind::NotFound,
                     &format!(
                         "the module has no {} entry point named `{name}`",
                         stage_word(stage)
@@ -367,7 +590,9 @@ fn select<'a>(
     let fragment = find(names.fragment, RenderStage::Fragment)?;
     let usable = |record: &'a CompiledRender| {
         record.usable.as_ref().map_err(|rejection| {
-            rejection.with_source(names.error(rejection.kind, &rejection.detail))
+            names
+                .error(rejection.kind, &rejection.detail)
+                .with_diagnostics(rejection.diagnostics.clone())
         })
     };
     Ok((usable(vertex)?, usable(fragment)?))
@@ -405,25 +630,6 @@ fn snapshot<K: Ord + fmt::Display>(
                 ),
             ));
         }
-    }
-    if options.colour_format.is_depth() {
-        return Err(names.error(
-            ErrorKind::InvalidArgument,
-            &format!(
-                "`colour_format` is the depth format {:?} and not a colour format",
-                options.colour_format
-            ),
-        ));
-    }
-    if let Some(depth_format) = options.depth_format
-        && !depth_format.is_depth()
-    {
-        return Err(names.error(
-            ErrorKind::InvalidArgument,
-            &format!(
-                "`depth_format` is the colour format {depth_format:?} and not the depth format Depth32Float"
-            ),
-        ));
     }
     let inputs = vertex_inputs(&vertex.layout.attributes, names, options)?;
     let (bindings, keys) = merge_bindings(

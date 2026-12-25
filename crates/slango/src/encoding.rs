@@ -1,3 +1,5 @@
+use slang_compiler::Diagnostics;
+
 use crate::__private::ENCODING_VERSION;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
@@ -190,18 +192,12 @@ impl Writer {
             Err(Rejection {
                 kind,
                 detail,
-                source,
+                diagnostics,
             }) => {
                 self.u8(1);
                 self.u8(kind_tag(*kind));
                 self.str(detail);
-                match source {
-                    None => self.u8(0),
-                    Some(text) => {
-                        self.u8(1);
-                        self.str(text);
-                    }
-                }
+                self.str(diagnostics.as_str());
             }
         }
     }
@@ -221,13 +217,13 @@ impl Writer {
         self.usage(*usage);
     }
 
-    /// Writes every binding apart from those for a cooperative matrix, which
-    /// no entry point of an encoded snapshot uses and which nothing could
-    /// fill.
+    /// Writes every binding apart from those for a cooperative vector matrix,
+    /// which no entry point of an encoded snapshot uses and which nothing
+    /// could fill.
     fn bindings(&mut self, bindings: &[Binding]) {
         let bindings: Vec<&Binding> = bindings
             .iter()
-            .filter(|binding| !matches!(binding.resource, Resource::CooperativeMatrix { .. }))
+            .filter(|binding| !matches!(binding.resource, Resource::CooperativeVectorMatrix { .. }))
             .collect();
         self.list(&bindings, |writer, binding| writer.binding(binding));
     }
@@ -268,7 +264,7 @@ impl Writer {
             Resource::SampledTexture => self.u8(2),
             Resource::Sampler => self.u8(3),
             Resource::AccelerationStructure => self.u8(4),
-            Resource::CooperativeMatrix { .. } => self.overflow = true,
+            Resource::CooperativeVectorMatrix { .. } => self.overflow = true,
         }
     }
 
@@ -424,10 +420,11 @@ fn kind_tag(kind: ErrorKind) -> u8 {
         ErrorKind::DeviceRequest => 2,
         ErrorKind::UnsupportedShader => 3,
         ErrorKind::UnsupportedParameter => 4,
-        ErrorKind::MissingFeature => 5,
+        ErrorKind::NotFound => 5,
         ErrorKind::InvalidArgument => 6,
         ErrorKind::Backend => 7,
         ErrorKind::Unsupported => 8,
+        ErrorKind::Io => 9,
     }
 }
 
@@ -544,15 +541,11 @@ impl<'a> Reader<'a> {
             1 => {
                 let kind = kind_of_tag(self.u8()?)?;
                 let detail = self.string()?;
-                let source = match self.u8()? {
-                    0 => None,
-                    1 => Some(self.string()?),
-                    _ => return None,
-                };
+                let diagnostics = Diagnostics::new(self.string()?);
                 Err(Rejection {
                     kind,
                     detail,
-                    source,
+                    diagnostics,
                 })
             }
             _ => return None,
@@ -725,10 +718,11 @@ fn kind_of_tag(tag: u8) -> Option<ErrorKind> {
         2 => ErrorKind::DeviceRequest,
         3 => ErrorKind::UnsupportedShader,
         4 => ErrorKind::UnsupportedParameter,
-        5 => ErrorKind::MissingFeature,
+        5 => ErrorKind::NotFound,
         6 => ErrorKind::InvalidArgument,
         7 => ErrorKind::Backend,
         8 => ErrorKind::Unsupported,
+        9 => ErrorKind::Io,
         _ => return None,
     })
 }

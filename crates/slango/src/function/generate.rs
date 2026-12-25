@@ -256,7 +256,7 @@ impl Parts {
         let mut dims = self.carriers();
         if dims.is_empty() {
             return Marshalled {
-                ty: marshal::ValueType::Plain {
+                ty: marshal::PlainType {
                     scalar,
                     dims: self.leaf.sizes(),
                 },
@@ -266,7 +266,7 @@ impl Parts {
         dims.push(CARRIER);
         let columns = self.leaf.sizes().last().copied().unwrap_or(1);
         Marshalled {
-            ty: marshal::ValueType::Plain { scalar, dims },
+            ty: marshal::PlainType { scalar, dims },
             scalars: value
                 .scalars
                 .chunks(columns)

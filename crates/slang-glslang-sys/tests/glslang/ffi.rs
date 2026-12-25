@@ -5,7 +5,6 @@ use slang_compiler_sys::{
     BUILD_INFO, IGlobalSession, ISlangCastable, ISlangSharedLibrary, ISlangSharedLibraryLoader,
     ISlangUnknown, Interface, SlangResult, SlangUUID,
 };
-use slang_glslang_sys::slang_glslang_sys_loader;
 
 const FUNCTIONS: [&CStr; 10] = [
     c"glslang_compile",
@@ -25,7 +24,7 @@ const FUNCTIONS: [&CStr; 10] = [
 fn load(name: &str) -> (SlangResult, *mut ISlangSharedLibrary) {
     let name = CString::new(name).unwrap_or_default();
     let mut library: *mut ISlangSharedLibrary = ptr::null_mut();
-    let loader = slang_glslang_sys_loader();
+    let loader = slang_glslang_sys::loader();
     assert!(!loader.is_null());
     // SAFETY: `loader` is the live static loader, `name` is a live string
     // terminated by a null byte, and `library` is a live out-pointer.
@@ -122,7 +121,7 @@ fn query<T>(
 
 #[test]
 fn the_loader_answers_queries_for_its_own_interfaces_only() {
-    let loader = slang_glslang_sys_loader();
+    let loader = slang_glslang_sys::loader();
     for uuid in [ISlangUnknown::UUID, ISlangSharedLibraryLoader::UUID] {
         assert_eq!(
             query(loader, &uuid, ISlangSharedLibraryLoader::queryInterface),

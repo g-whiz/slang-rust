@@ -61,6 +61,12 @@ success-output = "final"
 filter = "package(slang-rhi) & test(/^gpu::cuda::/)"
 success-output = "final"
 
+# The test of the used parameters of DXIL passes as a skip where Slang finds no
+# DXIL compiler, and this keeps the line that says so in the log.
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^parameters::tests::ffi::/)"
+success-output = "final"
+
 # A test of cooperative vectors of slang-rhi on a device without them passes as
 # a skip, and this keeps the line that says so in the log, together with the
 # adapter of a test that ran.

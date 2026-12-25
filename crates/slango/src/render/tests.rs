@@ -5,12 +5,14 @@ use super::{
     RenderPipelineOptions, SlotKey, Stages, StepMode, VertexInput, merge_bindings, select,
     snapshot, vertex_format_supported, vertex_inputs,
 };
+use slang_compiler::Diagnostics;
+
 use crate::error::{Error, ErrorKind};
 use crate::layout::{
     Access, Attribute, Binding, CompiledRender, ElementType, Rejection, RenderLayout, RenderStage,
     Resource, Scalar, UniformBlock, UsableRender, Usage,
 };
-use crate::texture::TextureFormat;
+use crate::texture::{ColourFormat, DepthFormat};
 
 const NAMES: Names<'static> = Names {
     vertex: "vsMain",
@@ -99,7 +101,7 @@ fn rejected(
     stage: RenderStage,
     kind: ErrorKind,
     detail: &str,
-    source: Option<&str>,
+    diagnostics: &str,
 ) -> CompiledRender {
     CompiledRender {
         name: name.to_owned(),
@@ -107,7 +109,7 @@ fn rejected(
         usable: Err(Rejection {
             kind,
             detail: detail.to_owned(),
-            source: source.map(str::to_owned),
+            diagnostics: Diagnostics::new(diagnostics.to_owned()),
         }),
     }
 }
@@ -143,14 +145,14 @@ fn records() -> Vec<CompiledRender> {
             RenderStage::Vertex,
             ErrorKind::UnsupportedParameter,
             "the vertex entry point `vsRejected` has the parameter `table` of an unsupported kind",
-            None,
+            "",
         ),
         rejected(
             "fsBroken",
             RenderStage::Fragment,
             ErrorKind::Compile,
             "Slang failed on the fragment entry point `fsBroken`",
-            Some("cannot generate code: no code"),
+            "error 99999: no code",
         ),
     ]
 }
@@ -174,29 +176,29 @@ fn select_returns_the_records_of_the_two_named_entry_points() {
 }
 
 #[test]
-fn an_unknown_vertex_or_fragment_name_is_an_invalid_argument() {
+fn an_unknown_vertex_or_fragment_name_is_not_found() {
     assert_error(
         &select_error("missing", "fsMain"),
-        ErrorKind::InvalidArgument,
+        ErrorKind::NotFound,
         "cannot create a render pipeline: for `missing` and `fsMain`, the module has no vertex entry point named `missing`",
     );
     assert_error(
         &select_error("vsMain", "missing"),
-        ErrorKind::InvalidArgument,
+        ErrorKind::NotFound,
         "cannot create a render pipeline: for `vsMain` and `missing`, the module has no fragment entry point named `missing`",
     );
 }
 
 #[test]
-fn a_name_of_the_other_stage_is_an_invalid_argument() {
+fn a_name_of_the_other_stage_is_not_found() {
     assert_error(
         &select_error("fsMain", "fsMain"),
-        ErrorKind::InvalidArgument,
+        ErrorKind::NotFound,
         "cannot create a render pipeline: for `fsMain` and `fsMain`, the module has no vertex entry point named `fsMain`",
     );
     assert_error(
         &select_error("vsMain", "vsOther"),
-        ErrorKind::InvalidArgument,
+        ErrorKind::NotFound,
         "cannot create a render pipeline: for `vsMain` and `vsOther`, the module has no fragment entry point named `vsOther`",
     );
 }
@@ -212,15 +214,13 @@ fn a_rejected_entry_point_returns_its_rejection() {
     assert_error(
         &broken,
         ErrorKind::Compile,
-        "cannot create a render pipeline: for `vsMain` and `fsBroken`, Slang failed on the fragment entry point `fsBroken`",
+        "cannot create a render pipeline: for `vsMain` and `fsBroken`, Slang failed on the fragment entry point `fsBroken`:
+error 99999: no code",
     );
-    assert_eq!(
-        StdError::source(&broken)
-            .map(ToString::to_string)
-            .as_deref(),
-        Some("cannot generate code: no code")
-    );
-    assert!(StdError::source(&select_error("vsRejected", "fsMain")).is_none());
+    assert_eq!(broken.diagnostics().as_str(), "error 99999: no code");
+    let rejected = select_error("vsRejected", "fsMain");
+    assert!(rejected.diagnostics().is_empty());
+    assert!(StdError::source(&rejected).is_none());
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn the_vertex_name_is_checked_before_the_fragment_name_and_names_before_rejectio
     );
     assert_eq!(
         select_error("vsRejected", "missing").kind(),
-        ErrorKind::InvalidArgument
+        ErrorKind::NotFound
     );
 }
 
@@ -309,38 +309,15 @@ fn an_acceleration_structure_that_no_entry_point_uses_is_left_out() {
 }
 
 #[test]
-fn a_depth_colour_format_or_a_colour_depth_format_is_an_invalid_argument() {
-    let plain = usable(Vec::new(), Vec::new());
-    let options = RenderPipelineOptions {
-        colour_format: TextureFormat::Depth32Float,
-        ..RenderPipelineOptions::default()
-    };
-    assert_error(
-        &snapshot_error(&plain, &plain, &options),
-        ErrorKind::InvalidArgument,
-        "cannot create a render pipeline: for `vsMain` and `fsMain`, `colour_format` is the depth format Depth32Float and not a colour format",
-    );
-    let options = RenderPipelineOptions {
-        depth_format: Some(TextureFormat::Bgra8UnormSrgb),
-        ..RenderPipelineOptions::default()
-    };
-    assert_error(
-        &snapshot_error(&plain, &plain, &options),
-        ErrorKind::InvalidArgument,
-        "cannot create a render pipeline: for `vsMain` and `fsMain`, `depth_format` is the colour format Bgra8UnormSrgb and not the depth format Depth32Float",
-    );
-}
-
-#[test]
 fn every_colour_format_with_and_without_the_depth_format_is_accepted() {
     let plain = usable(Vec::new(), Vec::new());
     for colour_format in [
-        TextureFormat::Rgba8Unorm,
-        TextureFormat::Rgba8UnormSrgb,
-        TextureFormat::Bgra8Unorm,
-        TextureFormat::Bgra8UnormSrgb,
+        ColourFormat::Rgba8Unorm,
+        ColourFormat::Rgba8UnormSrgb,
+        ColourFormat::Bgra8Unorm,
+        ColourFormat::Bgra8UnormSrgb,
     ] {
-        for depth_format in [None, Some(TextureFormat::Depth32Float)] {
+        for depth_format in [None, Some(DepthFormat::Depth32Float)] {
             let options = RenderPipelineOptions {
                 colour_format,
                 depth_format,
@@ -387,7 +364,6 @@ fn the_options_are_checked_after_the_uniform_parameters() {
         pointers: Vec::new(),
     });
     let options = RenderPipelineOptions {
-        colour_format: TextureFormat::Depth32Float,
         instance_attributes: vec!["missing".to_owned()],
         ..RenderPipelineOptions::default()
     };
@@ -554,7 +530,7 @@ fn an_attribute_without_a_vertex_format_is_an_unsupported_parameter() {
 #[test]
 fn default_options_replace_into_rgba8_without_depth_culling_or_instances() {
     let options = RenderPipelineOptions::default();
-    assert_eq!(options.colour_format, TextureFormat::Rgba8Unorm);
+    assert_eq!(options.colour_format, ColourFormat::Rgba8Unorm);
     assert_eq!(options.depth_format, None);
     assert_eq!(options.blend, Blend::Replace);
     assert_eq!(options.cull_mode, CullMode::None);

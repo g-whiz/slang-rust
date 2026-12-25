@@ -2,7 +2,7 @@
 source: crates/slang-compiler/tests/compiler/ffi/reflection.rs
 expression: print_layout(layout.value)
 ---
-global constant buffer: binding Some(0), size LayoutUnits { category: Uniform, amount: Finite(64) }
+global constant buffer: size LayoutUnits { category: Uniform, amount: Finite(64) }
 global parameters:
   <scope>:  (ConstantBuffer) [DescriptorTableSlot offset Finite(0) space Some(0) size Finite(1)]
     <scope>:  (Struct) [Uniform offset Finite(0) space Some(0) size Finite(64)]

@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-24 |
+| Date | 2026-12-25 |
 | Applies to | `crates/slang-compiler-sys` and `crates/slang-bindgen` |
 
 ## Abstract
@@ -397,7 +397,7 @@ The file `crates/slang-compiler-sys/src/lib.rs` holds these items, in this order
 2. The opt-out `#![expect(unsafe_code, reason = "...")]` (Section 5.10).
 3. The module `bindings` with its lint exceptions (Section 5.10).
 4. The re-export `pub use bindings::*;`.
-5. The hand-written types `BuildInfo` and `Linkage` and the constant `BUILD_INFO` (Section 8.1).
+5. The hand-written types `BuildInfo`, `Linkage`, and `TargetSupport` and the constant `BUILD_INFO` (Section 8.1).
 
 The check of the pointer width (Section 6) is not in `lib.rs`. The generator writes it at the top of `bindings.rs`, so it travels with the declarations whose layouts it protects.
 
@@ -462,7 +462,7 @@ SCS-9. The binding generator MUST emit each struct as a `#[repr(C)]` struct and 
 
 C++ value-initializes a field written `= {}`, which runs the default member initializers of a struct type, so a field of such a type takes its `Default`, and each element of an array of such a type takes it as well. An initializer of an enumeration type, also of a scoped enumeration (`enum class`), is evaluated through a conversion to its underlying type and emitted as the value of the generated newtype. Any other initializer that is a list in braces is refused as a failed evaluation (Section 7.8).
 
-The recorded `slang.h` writes `= {}` only on the array `uint32_t reserved[16]` and inside an inline function, so the handling of `{}` on a field of a struct type leaves the bindings of `slang-compiler-sys` unchanged. The output of the binary of SCS-60 for the headers of the recorded Slang was the same text before and after the generator gained Section 7.8, for the four tested targets and `aarch64-unknown-linux-gnu`, and for the headers of the vendored build on x86_64 Linux.
+The recorded `slang.h` writes `= {}` only on the array `uint32_t reserved[16]` and inside an inline function, so the handling of `{}` on a field of a struct type leaves the bindings of `slang-compiler-sys` unchanged. The output of the binary of SCS-60 for the headers of the recorded Slang was the same text before and after the generator gained Section 7.8, for the four targets that Section 6 names and `aarch64-unknown-linux-gnu`, and for the headers of the vendored build on x86_64 Linux.
 
 A descriptor whose size field is zero or wrong is rejected or misread by Slang (Section 3.5). A struct without default member initializers gets no `Default`.
 
@@ -585,7 +585,7 @@ The first lint exception on the module `bindings` lists exactly these nine lints
 - Their structs mirror C++ structs that Slang fills in.
 - The crate documentation states the safety contract that every generated function shares.
 
-No expectation of the list is unfulfilled on any of the four tested targets of Section 6. A check of each target with Clippy and warnings denied also proves that every layout assertion holds there. A change of the generator or of the recorded Slang sets the list again by running the checks, as SCS-13 requires.
+No expectation of the list is unfulfilled on any tested or type-checked target of Section 6. A check of each target with Clippy and warnings denied also proves that every layout assertion holds there. A change of the generator or of the recorded Slang sets the list again by running the checks, as SCS-13 requires.
 
 The second lint exception is `#[expect(ffi_unwind_calls, reason = "...")]`, because every thunk calls a vtable entry declared `"system-unwind"` (SCS-10). Its reason says that the thunks call vtable entries declared with the unwinding ABI, because Slang is C++ and some of its calls let an exception escape, which is undefined behaviour through a non-unwinding ABI. It is a separate attribute so that its reason states this cause, which differs from the reason of the nine lints.
 
@@ -600,7 +600,7 @@ Original C++ names are kept, which is why the naming lints fire. The thunks are 
 
 Section 7.9 of the writing guide and UNS-6 exempt generated raw bindings from `# Safety` sections and safety comments on two conditions, which this design meets. The crate-level documentation states one safety contract that every thunk and every C function shares (Section 13). The exemption is part of the lint exception on the module `bindings` (SCS-13).
 
-The module `symbols` of the integration-test binary (Section 5.1) needs no lint exception. It holds one constant, and no lint fires on it with the workspace lint tables and warnings denied on any of the four tested targets, so the module carries no `#[expect]`, because an expectation there would be unfulfilled and fail the check (SCS-13).
+The module `symbols` of the integration-test binary (Section 5.1) needs no lint exception. It holds one constant, and no lint fires on it with the workspace lint tables and warnings denied on any tested or type-checked target of Section 6, so the module carries no `#[expect]`, because an expectation there would be unfulfilled and fail the check (SCS-13).
 
 The Slang headers misspell three identifiers that the bindings keep, `ISlangClonable`, `ISlangClonableVtbl`, and `SLANG_LANGAUGE_VERSION_DEFAULT`, because each generated name has to match the header (Section 5.11). typos does not read the generated code, so it needs no entry for them. A file of the repository that names one of them needs the narrowest entry that works.
 
@@ -632,15 +632,15 @@ The generated code has no `use` items. It writes every name that is not in the R
 
 SCS-15. The binding generator MUST write, at the top of the generated bindings, a `compile_error!` under `#[cfg(not(target_pointer_width = "64"))]` that says that the bindings support only 64-bit targets, so that `slang-compiler-sys` stops compilation on every target whose pointer width is not 64. On a 32-bit target, one method has another calling convention and every struct that holds a pointer has another layout (Section 3.8), so the bindings would compile and then corrupt memory.
 
-The tested targets are `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, and `x86_64-apple-darwin`, which the constant `TESTED_TARGETS` of `route.rs` lists. CI links the bindings against the Slang of the SDK and runs the tests that call it on the first three (Section 12).
+The tested targets are `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and `aarch64-apple-darwin`, which the constant `TESTED_TARGETS` of `route.rs` lists. On each, CI links the bindings against the Slang of the SDK and runs the tests that call it (Section 12).
 
-x86_64 macOS is tested only by a type check. Clippy with warnings denied for `x86_64-apple-darwin` generates the bindings for that target and type-checks them and their layout assertions, but nothing links or runs them there (Section 15, SA-12).
+The target `x86_64-apple-darwin` is type-checked and not tested, and the constant `TYPE_CHECKED_TARGETS` of `route.rs` lists it. Clippy with warnings denied generates the bindings for that target and type-checks them and their layout assertions, but nothing links or runs them there (Section 15, SA-12).
 
 Every other 64-bit target is allowed, untested, and unsupported (ARCH-37 of the architecture design). The build script states this in a warning and in the build information and does not stop the build for it (SCS-65). A stop remains only where a correct build is impossible: a target whose pointer width is not 64 (SCS-66), and on the vendored route a cross-compilation or a target without a link rule for its C++ runtime library (SCS-43).
 
-SCS-65. On a target that is not one of the tested targets, the build script MUST emit one `cargo::warning` that names the target and says that it is untested and unsupported, and MUST set the field `tested_target` of the build information to `false`. It MUST NOT stop the build because the target is untested, on either route.
+SCS-65. On a target that is neither tested nor type-checked, the build script MUST emit one `cargo::warning` that names the target and says that it is untested and unsupported, and MUST set the field `target_support` of the build information to `TargetSupport::Untested`. It MUST NOT stop the build because the target is untested, on either route. On a tested or a type-checked target, it MUST set the field to `Tested` or `TypeChecked` and emit no warning.
 
-The warning reaches the user when a build on that target fails, which is when the statement matters (Section 9.2). The field lets a program report the same statement at run time, and the crate documentation lists the tested targets (Section 13).
+The warning reaches the user when a build on that target fails, which is when the statement matters (Section 9.2). The field lets a program report the same statement at run time, and the crate documentation lists the tested and the type-checked targets (Section 13).
 
 SCS-66. On both routes, the build script MUST stop the build with the message of Section 9.6 when `CARGO_CFG_TARGET_POINTER_WIDTH` is not `64`, before it generates the bindings. The stop is a matter of correctness and not of support, for the reason of SCS-15, and a stop in the build script names the cause before the generator reports a refused construct of the 32-bit parse. The `compile_error!` of SCS-15 stays as the guard of the generated code itself.
 
@@ -677,7 +677,7 @@ Only one instance of its `Clang` type may exist in a process, so the generator c
 
 SCS-67. The first call of `generate` that loads libclang MUST keep it loaded until the process exits, through a handle of `clang-sys` that the generator holds in a static, on every platform. `clang` unloads libclang when its `Clang` value is dropped, and on Windows a process that unloaded `libclang.dll` after using it crashes with an access violation when it exits, after the build script has printed every instruction. The CI job `test` on Windows shows that a build script that keeps libclang loaded exits without an error. The generator loads its handle with the safe API of `clang-sys`, so it adds no unsafe code.
 
-`generate` may be called again, from the same thread or from another one, once an earlier call has returned. A call while another call runs still fails with an error of kind `Libclang` (Section 7.7). A build script calls `generate` once.
+`generate` may be called again, from the same thread or from another one, once an earlier call has returned. A call while another call runs still fails with an error of kind `LibclangInUse` (Section 7.7). A build script calls `generate` once.
 
 The generator's binary is an application, so ERR-1 and ERR-2 do not apply to it (Section 1.1 of the coding standard). It opts out of `clippy::print_stderr` at its binary root as Section 4.4 of the coding standard describes. The library follows ERR-1 and ERR-2.
 
@@ -743,8 +743,9 @@ SCS-59. The library of `slang-bindgen` MUST return the generated texts to its ca
 The library's public API is:
 
 - The function `generate`, which takes the header directory and the target triple and returns `Result<Generated>`.
-- The function `generate_slang_rhi(rhi_header_dir, config_dir, slang_header_dir, target)` of Section 7.8, for the slang-rhi headers, which also returns the ABI probe.
-- The struct `Generated`, which is `#[non_exhaustive]` and holds the two generated texts in the public fields `bindings` and `symbols`, both from the same parse, and the field `abi_probe: Option<String>` of SCS-78, which `generate` sets to `None`.
+- The function `generate_slang_rhi` of Section 7.8, for the slang-rhi headers, which takes the struct `SlangRhiHeaders` and the target triple and returns `Result<GeneratedSlangRhi>`.
+- The struct `Generated`, which is `#[non_exhaustive]` and holds the two generated texts in the public fields `bindings` and `symbols`, both from the same parse.
+- The struct `GeneratedSlangRhi`, which is `#[non_exhaustive]` and holds the same two texts for slang-rhi, with the ABI probe of SCS-78 in `abi_probe` and the wrapper functions of SCS-83 in `wrappers`. Every field is a `String`. The result has a type of its own because `generate` has no probe and no wrappers to return.
 - The types `Error`, `ErrorKind`, and `Location` with the alias `Result` (Section 7.7).
 
 The library has these private modules:
@@ -758,6 +759,8 @@ The library has these private modules:
 - `error` defines the error type.
 
 SCS-60. The binary of `slang-bindgen` MUST take a header directory, a target triple, and an output directory, call `generate`, and write the two texts as `bindings.rs` and `symbols.rs` into the output directory, creating it when it is absent. It MUST call the same library function with the same inputs as the build script of `slang-compiler-sys`, so that a file that it writes equals the code that a build of the same headers and target compiles.
+
+With `--help` or `-h` as its one argument, the binary prints its usage on standard output and succeeds.
 
 The binary exists for the checker `check-slang-call-guard`, which reads the names of Slang's C functions and thunks from the generated bindings (Section 6.9 of the tooling design) and has no file in the repository to read them from any more. The recipe `check-slang-call-guard` runs the binary on `$VULKAN_SDK/include/slang` for the target of the host, into `target/slang-bindgen/`, and passes `target/slang-bindgen/bindings.rs` to the checker. The checker then reads the bindings of the Slang that CI and the development container install, which is the recorded Slang, and its result depends only on those headers.
 
@@ -775,7 +778,7 @@ The tests in the generator's `ffi` modules parse small synthetic headers with li
 - The mapping of types, references, callbacks, and enumerations, with the ABI strings of SCS-10, SCS-11, and Section 5.2, and the constants of unnamed enumerations.
 - The evaluation of macros and default member initializers, including floating-point values.
 - Opaque types, layout assertions, unions, and nested anonymous records.
-- The same text for each of the four tested targets, a parse for another 64-bit target, a parse that follows its target, and determinism.
+- The same text for each tested or type-checked target of Section 6, a parse for another 64-bit target, a parse that follows its target, and determinism.
 - A target that libclang refuses, a missing header directory, and a missing main header.
 - Every refusal of SCS-19, and the failures on a declaration or macro that matches no rule and on a stale rule (SCS-39).
 - The generated list of C functions of Section 5.1, and the absence of any comment or inner attribute in either text.
@@ -801,6 +804,7 @@ The integration-test binary `tests/generator/` runs the binary of SCS-60 in its 
 - An unreadable header directory, reported with its source error and with no output directory written.
 - A libclang that cannot be loaded, with `LIBCLANG_PATH` set to a missing directory, reported with the advice of Section 7.7.
 - A target triple that is not valid UTF-8, and a wrong number of arguments, each with the usage text and the exit status 2.
+- The usage text on standard output for `--help` and `-h` alone.
 - An output directory that the binary cannot create, and a `bindings.rs` that it cannot write, after which it writes no `symbols.rs`.
 
 The success case runs on the real headers, because the binary uses the strict rule set of the recorded Slang, which refuses a synthetic header with errors of kind `StaleRule` and `UnmatchedDeclaration`. The tests of the libclang failure and of the output paths need the generation to get past the headers, so in practice they need `VULKAN_SDK` as well.
@@ -833,37 +837,38 @@ The location is the file name without its directory and the line. Its method `ki
 | Kind | Failure |
 | --- | --- |
 | `Io` | A header directory, the main header `slang.h` or `slang-rhi.h` in it, the directory of the configured header of `generate_slang_rhi`, or the shim directory cannot be read |
-| `Libclang` | libclang cannot be loaded, or the process already holds a libclang instance |
+| `Libclang` | libclang cannot be loaded |
+| `LibclangInUse` | The process already holds a libclang instance |
 | `Target` | libclang loaded but refuses to parse the main header for the target |
 | `Diagnostic` | The parse reports a diagnostic of error severity or above (SCS-58) |
 | `UnmatchedDeclaration` | Declarations or macros match no rule (SCS-2) |
 | `StaleRule` | Rules decide nothing (SCS-39), including a rule of SCS-79 or SCS-81 |
 | `Unsupported` | An included declaration uses a construct of SCS-19, or a type that libclang does not report, a reference of SCS-71 names a type that `generate` does not emit in the form that it needs, overloads on a target of the Microsoft ABI are not declared next to each other or follow an earlier member of the same name (SCS-73), or a member has no rule (SCS-74) |
 | `Evaluation` | A macro, a default member initializer, or a pointer constant cannot be evaluated or does not fit its type (SCS-76, SCS-80) |
-| `NameCollision` | Two generated items would have the same Rust name (Section 5.11) |
+| `NameConflict` | Two generated items would have the same Rust name (Section 5.11) |
 
 The errors of `UnmatchedDeclaration` and `StaleRule` list every unmatched declaration and every stale rule at once, so that one run shows the whole change to the rule set.
 
-The generator passes the Rust target triple to libclang unchanged and translates no triple. libclang 19 accepts the four tested targets and `aarch64-unknown-linux-gnu` as given, and it refuses some Rust triples, such as `riscv64gc-unknown-linux-gnu`, while it accepts `riscv64-unknown-linux-gnu`. A refused target is an error of kind `Target`, whose message is "libclang cannot parse slang.h for target", the triple, and "which it does when it does not accept the target triple", with the error of libclang as its source.
+The generator passes the Rust target triple to libclang unchanged and translates no triple. libclang 19 accepts the four targets that Section 6 names and `aarch64-unknown-linux-gnu` as given, and it refuses some Rust triples, such as `riscv64gc-unknown-linux-gnu`, while it accepts `riscv64-unknown-linux-gnu`. A refused target is an error of kind `Target`, whose message is "libclang cannot parse slang.h for target", the triple, and "which it does when it does not accept the target triple", with the error of libclang as its source.
 
 libclang refuses to parse a missing main header in the same way as a refused target. The generator therefore reads `slang.h` before it starts libclang and reports a missing or unreadable main header as an error of kind `Io`, so that a missing header is never reported as a refused target.
 
-When libclang cannot start, the `Display` text of the error is a phrase that says which of two cases applies, and holds no advice, as ERR-4 requires. Each layer above it states its advice once:
+When libclang cannot start, one of two cases applies. Each has a kind of its own (ERR-1), because the user fixes the first by installing libclang and the caller fixes the second by calling the generator from one thread at a time. The `Display` text of the error holds no advice, as ERR-4 requires, and each layer above it states its advice once:
 
-- libclang cannot be loaded. The text is "cannot load libclang:" and the reason that `clang-sys` gives. The binary adds the advice to install libclang or set `LIBCLANG_PATH` to the directory that holds it, and the build script of `slang-compiler-sys` adds its own sentence (Section 9.6).
-- The process already holds a libclang instance, such as during a call of the generator on another thread. The text is "cannot use libclang, because this process already holds a libclang instance". The section `# Errors` of `generate` states that only one instance may exist at a time and that a later call works once the earlier one has returned, so a caller calls the generator from one thread at a time (SCS-67). The binary loads libclang once on one thread, so it never meets this case.
+- libclang cannot be loaded, of kind `Libclang`. The text is "cannot load libclang:" and the reason that `clang-sys` gives. The binary adds the advice to install libclang or set `LIBCLANG_PATH` to the directory that holds it, and the build script of `slang-compiler-sys` adds its own sentence (Section 9.6).
+- The process already holds a libclang instance, of kind `LibclangInUse`, such as during a call of the generator on another thread. The text is "cannot use libclang, because this process already holds a libclang instance". The section `# Errors` of `generate` states that only one instance may exist at a time and that a later call works once the earlier one has returned (SCS-67). The binary loads libclang once on one thread, so it never meets this case.
 
 The binary prints the error and each source error, one per line, to standard error and exits with a failure status. For an error of kind `Libclang`, it then prints one line of advice: "slang-bindgen generates the bindings with libclang, so install libclang or set LIBCLANG_PATH to the directory that holds it".
-
-Whether the two cases keep one kind is open (SQ-7 of Section 16).
 
 ### 7.8. The slang-rhi Headers
 
 The build script of `slang-rhi-sys` generates the raw bindings of slang-rhi with this generator in every build, as the build script of `slang-compiler-sys` does for Slang (Section 15.12 of the architecture design). The slang-rhi headers use C++ that `slang.h` does not: classes with virtual methods and no UUID, overloaded virtual methods, records with constructors and `Slang::ComPtr<T>` fields, aggregates passed by value, scoped enumerations as default values, and standard C++ headers. Section 6 of `docs/design/slang-rhi-sys.md` lists them with the decision for each declaration. This section specifies the mechanisms of the generator that those decisions use.
 
-SCS-70. `slang-bindgen` MUST serve the slang-rhi headers through a second public function, `generate_slang_rhi(rhi_header_dir: impl AsRef<Path>, config_dir: impl AsRef<Path>, slang_header_dir: impl AsRef<Path>, target: &str) -> Result<Generated>`, and a second rule set, the constant `SLANG_RHI` of `rules.rs`, and MUST leave `generate` and the rule set `SLANG` unchanged. The modules `parse`, `check`, `emit`, `model`, and `error` serve both rule sets, and each rule set names its main header, its parse arguments, and its rules.
+SCS-70. `slang-bindgen` MUST serve the slang-rhi headers through a second public function, `generate_slang_rhi(headers: &SlangRhiHeaders<'_>, target: &str) -> Result<GeneratedSlangRhi>`, and a second rule set, the constant `SLANG_RHI` of `rules.rs`. `generate` MUST use the rule set `SLANG` alone, so that no rule for slang-rhi changes the bindings of Slang. The modules `parse`, `check`, `emit`, `model`, and `error` serve both rule sets, and each rule set names its main header, its parse arguments, and its rules.
 
-A second function adds to the published API of `slang-bindgen` and changes nothing that a caller of version `0.1.0-alpha.1` uses. One generator keeps one implementation of every refusal of SCS-19 and of the layout assertions of SCS-12 for both header sets.
+`SlangRhiHeaders` holds the three directories in the fields `rhi`, for the slang-rhi headers, `config`, for the configured header, and `slang`, for the Slang headers, each a `&Path`. The caller builds it as a struct literal, so the field names keep three directories of one type apart. The struct is therefore not `#[non_exhaustive]`, which a lint exception in the source records.
+
+One generator keeps one implementation of every refusal of SCS-19 and of the layout assertions of SCS-12 for both header sets.
 
 The parse of the slang-rhi headers reads `slang-rhi.h` with the arguments `-x c++ -std=c++20 -target <target> -nostdinc -isystem <shim directory> -I<rhi header directory> -I<config directory> -I<Slang header directory> -DSLANG_USER_CONFIG="slang-user-config.h"`. slang-rhi compiles as C++20 with that definition in the public interface of its CMake target (`external/slang-rhi/CMakeLists.txt:1020-1030`), so its consumers parse its headers with both. The config directory holds the file `slang-rhi-config.h` that the configure step of slang-rhi writes, so the parse sees the macro values that the library was built with.
 
@@ -933,7 +938,7 @@ SCS-77. The shim headers MUST provide `algorithm`, `atomic`, `iterator`, `cstdde
 
 The slang-rhi headers include `slang-com-ptr.h`, which includes `<algorithm>`, `<atomic>`, and `<iterator>` (header `slang-com-helper.h:9-12`), and `slang-rhi-device.h` includes `<cstdint>` and `<cstddef>`. A parse against the standard library of the host would make the text depend on the machine that runs the generator, which SCS-58 forbids, and a shim of the whole standard library would be a large file that nobody reviews. `slang.h` includes none of these headers, so the new shims leave the bindings of `slang-compiler-sys` unchanged.
 
-SCS-78. The field `abi_probe` of `Generated` MUST be `None` for `generate` and MUST hold, for `generate_slang_rhi`, the text of a C++ translation unit that the build script of `slang-rhi-sys` compiles with the compiler that builds slang-rhi. The translation unit MUST contain a `static_assert` of the size, the alignment, and the offset of each field of every generated struct, with the values of the Rust layout assertions, and of the size of every generated enumeration whose underlying type is an integer of fixed width, with the signedness of every enumeration with a fixed underlying type. It MUST assert the fields of an anonymous member through its parent, with `offsetof` of the parent and the offset of the member added, and the fields of a named field of an anonymous type through `decltype` of that field.
+SCS-78. The field `abi_probe` of `GeneratedSlangRhi` MUST hold the text of a C++ translation unit that the build script of `slang-rhi-sys` compiles with the compiler that builds slang-rhi. The translation unit MUST contain a `static_assert` of the size, the alignment, and the offset of each field of every generated struct, with the values of the Rust layout assertions, and of the size of every generated enumeration whose underlying type is an integer of fixed width, with the signedness of every enumeration with a fixed underlying type. It MUST assert the fields of an anonymous member through its parent, with `offsetof` of the parent and the offset of the member added, and the fields of a named field of an anonymous type through `decltype` of that field.
 
 For every target, it MUST also define the function `extern "C" std::size_t slang_rhi_sys_abi_probe_slots(std::size_t* out, std::size_t capacity)`, which writes the byte offset of the vtable slot of every generated method, placeholders included, in the order of the generated vtable fields, into at most `capacity` elements of `out`, and returns the number of slots. It MUST read each slot from the representation of the pointer `static_cast<R (C::*)(P...)>(&C::m)`, with `const` where the method is `const`, so that the compiler also checks the canonical signature of the method and selects the right overload. `symbols` MUST also hold the declaration of that function and the constant `VTABLE_SLOTS`, which pairs each method with the `offset_of!` of its field in the generated vtable struct, in the same order.
 
@@ -947,7 +952,7 @@ The Microsoft ABI represents a pointer to a virtual member function by the addre
 
 In CI run 44291885863, the comparison of slots passed with the probe compiled by the Microsoft compiler of the hosted Windows runner. Which form of thunk that compiler emitted is not recorded. An adversarial review ran the decoder on all 200 thunks of an object that Clang compiled for `x86_64-pc-windows-msvc` and found every slot, and it returned the largest value on an unknown form. The layouts and the `static_assert`s of the probe hold under both the Microsoft and the Itanium layouts of Clang. The probe has not been compiled with clang-cl.
 
-`Generated` is `#[non_exhaustive]`, so the new field changes nothing for a caller of `generate`. The binary of SCS-60 and the recipe `check-slang-call-guard` stay on the Slang headers. Whether the checker also covers calls into slang-rhi is RHQ-1 of `docs/design/slang-rhi.md`.
+The binary of SCS-60 and the recipe `check-slang-call-guard` stay on the Slang headers. Whether the checker also covers calls into slang-rhi is RHQ-1 of `docs/design/slang-rhi.md`.
 
 ### 7.9. Methods With Aggregates by Value for M14
 
@@ -974,11 +979,11 @@ Option E is sound on every tested target and needs no wrapper. The design reject
 
 SCS-83. The rule set MUST be able to name, in its rules `wrapped`, a method that it also names as a placeholder (SCS-75), with its Rust name. For each such method, the generator MUST emit these parts:
 
-- In the C++ translation unit of the new field `Generated::wrappers`, one function `extern "C" <R> slang_rhi_sys_<Interface>_<method>(<Interface>* self, <parameters>) noexcept`. Each parameter that the method takes by value as an aggregate MUST become a pointer to `const` of that type, and the body MUST pass it dereferenced. A method that returns an aggregate MUST get the return type `void` and a last parameter `<T>* out`, and the body MUST write the result there. Every other parameter and return type MUST stay as the method declares it, and the body MUST call `self-><method>(...)` once with the arguments in order.
+- In the C++ translation unit of the field `GeneratedSlangRhi::wrappers`, one function `extern "C" <R> slang_rhi_sys_<Interface>_<method>(<Interface>* self, <parameters>) noexcept`. Each parameter that the method takes by value as an aggregate MUST become a pointer to `const` of that type, and the body MUST pass it dereferenced. A method that returns an aggregate MUST get the return type `void` and a last parameter `<T>* out`, and the body MUST write the result there. Every other parameter and return type MUST stay as the method declares it, and the body MUST call `self-><method>(...)` once with the arguments in order.
 - In `bindings.rs`, the declaration of each wrapper in one `unsafe extern "C-unwind"` block, with the Rust types of the parameters as the rest of the bindings write them, and a thunk on the interface struct with the Rust name of the method that calls the wrapper, with the same safety contract as every other thunk.
 - In `symbols.rs`, each wrapper among the C functions that the native-symbol test references.
 
-The vtable field of the method MUST stay the untyped placeholder of SCS-75, so every slot keeps its position and the ABI probe of SCS-78 does not change. A rule that names a method that is not a placeholder, or that names no method, MUST fail with an error of kind `StaleRule`. A wrapped method with an array parameter MUST fail with an error of kind `Unsupported`, because the clear methods of SCS-75 stay placeholders. `generate_slang_rhi` MUST return `Some` of the translation unit, and `generate` MUST return `None`.
+The vtable field of the method MUST stay the untyped placeholder of SCS-75, so every slot keeps its position and the ABI probe of SCS-78 does not change. A rule that names a method that is not a placeholder, or that names no method, MUST fail with an error of kind `StaleRule`. A wrapped method with an array parameter MUST fail with an error of kind `Unsupported`, because the clear methods of SCS-75 stay placeholders.
 
 The rule set `SLANG_RHI` names `rhi::ICommandEncoder::buildAccelerationStructure` and `rhi::IAccelerationStructure::getHandle`, so the wrappers are `slang_rhi_sys_ICommandEncoder_buildAccelerationStructure`, which takes `const BufferOffsetPair* scratchBuffer` and keeps `desc` as the C++ reference `const AccelerationStructureBuildDesc&` of the method, which has the ABI of a pointer and which the Rust declaration writes as a pointer to `const`, and `slang_rhi_sys_IAccelerationStructure_getHandle`, which writes into `AccelerationStructureHandle* out`. Every other placeholder stays without a call until a later milestone names it.
 
@@ -988,9 +993,7 @@ The wrapper is `noexcept`, so a C++ exception that escapes slang-rhi inside it c
 
 Every type in a wrapper is a pointer, an integer, or an enumeration whose size the ABI probe asserts, so its C ABI is the same on every tested target, and the generator writes the C++ and the Rust declaration from one model of the method. A type in the C++ declaration that differed from the method would fail to compile at the call. No compiler would catch a type of the Rust declaration that differed from the C++ wrapper, the same exposure as every other C function of the bindings. Tests on a device check it instead: the `gpu` test `gpu::ray_query` of `slang-rhi-sys` calls both wrappers through their thunks on Vulkan and D3D12 (Section 9 of `docs/design/slang-rhi-sys.md`), and the `gpu` tests of ray tracing of `slang-rhi` call them through the safe crate (Section 11.5.2 of `docs/design/slang-rhi.md`).
 
-`Generated` is `#[non_exhaustive]`, so the field `wrappers` is an addition that breaks no caller, and it takes the shape of `abi_probe`, an `Option<String>`. SQ-9 asks whether the result of `generate_slang_rhi` gets a type of its own, and its answer applies to both fields.
-
-SCS-84. The rule set `SLANG` MUST have no rule `wrapped`, and the output of the binary of SCS-60 for the Slang headers MUST stay byte for byte the same. The change that adds the wrappers MUST compare that output before and after, for the four tested targets of Section 6, for `aarch64-unknown-linux-gnu`, and for spellings of Windows targets that libclang normalizes to the `msvc` environment and to others, such as those that SCS-73 names, and a unit test MUST check that `generate` returns no wrappers.
+SCS-84. The rule set `SLANG` MUST have no rule `wrapped`, and the output of the binary of SCS-60 for the Slang headers MUST stay byte for byte the same. The change that adds the wrappers MUST compare that output before and after, for the four targets that Section 6 names, for `aarch64-unknown-linux-gnu`, and for spellings of Windows targets that libclang normalizes to the `msvc` environment and to others, such as those that SCS-73 names.
 
 The wrappers come only from rules, and `SLANG` has none, so the code that emits them never runs for the Slang headers. The comparison shows that no other change of the generator leaks into the bindings of `slang-compiler-sys`, which would otherwise be a breaking change of a published crate.
 
@@ -1000,32 +1003,34 @@ The wrappers come only from rules, and `SLANG` has none, so the code that emits 
 
 SCS-53. `slang-compiler-sys` MUST expose the constant `BUILD_INFO` of the type `BuildInfo`, whose values the build script writes into the file `build_info.rs` under `OUT_DIR` and the crate includes, and MUST NOT derive any of them from `cfg(feature = "vendored")` in the crate. The values describe the Slang that the build generated its bindings from and links, which only the build script knows, and the safe crate compares the Slang loaded at run time with them (Section 6.3 of `docs/design/slang-compiler.md`).
 
-`BuildInfo` is a `#[non_exhaustive]` struct with these public fields, and `Linkage` is a `#[non_exhaustive]` enumeration with the variants `Dynamic` and `Static`. Both derive `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, and `Hash`, and `Linkage` implements `Display` as `dynamic` or `static`, the values of `DEP_SLANG_COMPILER_LINKAGE` (API-7). Both are `Send`, `Sync`, and `'static`, which a test asserts (CONC-1). The shape of the fields is open (SQ-6 of Section 16).
+`BuildInfo` is a `#[non_exhaustive]` struct with the public fields of the table below. `Linkage` is a `#[non_exhaustive]` enumeration with the variants `Dynamic` and `Static { commit: &'static str }`, and `Static` is `#[non_exhaustive]` as well. `TargetSupport` is a `#[non_exhaustive]` enumeration with the variants `Tested`, `TypeChecked`, and `Untested`.
+
+The three types derive `Clone`, `Copy`, `Debug`, `PartialEq`, `Eq`, and `Hash`, and are `Send`, `Sync`, and `'static`, which a test asserts (CONC-1). `Linkage` implements `Display` as `dynamic` or `static`, the values of `DEP_SLANG_COMPILER_LINKAGE`, and `TargetSupport` as `tested`, `type-checked`, or `untested` (API-7).
+
+The commit sits in the variant `Static`, because only the vendored route knows a full commit, so no value can pair a commit with a dynamic link (TYPE-3). `TargetSupport` keeps a target that is only type-checked apart from a tested one, which a `bool` could not.
 
 | Field | Type | Value |
 | --- | --- | --- |
 | `slang_build_tag` | `&'static str` | The build tag of the Slang of the build: `SLANG_TAG_VERSION` of the SDK on the dynamic route, and the build tag of `slang-src` on the vendored route |
-| `slang_commit` | `Option<&'static str>` | The full commit of the source tree on the vendored route, and `None` on the dynamic route, where the SDK records no full commit |
-| `linkage` | `Linkage` | `Dynamic` on the dynamic route and `Static` on the vendored route |
-| `tested_target` | `bool` | `true` when the target of the build is one of the tested targets of Section 6, and `false` otherwise (SCS-65) |
+| `linkage` | `Linkage` | `Dynamic` on the dynamic route, where the SDK records no full commit, and `Static` with the full commit of the source tree on the vendored route |
+| `target_support` | `TargetSupport` | Whether the target of the build is tested, type-checked, or neither, as Section 6 lists them (SCS-65) |
 | `version` | `&'static str` | The full version of the build, in the form below |
 
-`version` is a Semantic Versioning 2.0.0 version made of the version of `slang-compiler-sys`, a plus sign, and build metadata that names the Slang and the route: `slang`, the Slang identifiers of the build tag, and `dynamic` or `vendored`. The Slang identifiers are the numbers that SRC-13 of the `slang-src` design derives from a build tag, with a missing patch or count written as `0`, followed by `g` and the hash that the build tag carries.
+`version` is a Semantic Versioning 2.0.0 version made of the version of `slang-compiler-sys`, a plus sign, and build metadata that names the Slang: `slang` and the Slang identifiers of the build tag. The Slang identifiers are the numbers that SRC-13 of the `slang-src` design derives from a build tag, with a missing patch or count written as `0`, followed by `g` and the hash that the build tag carries.
 
-A build tag without a count and a hash, such as `2026.23.1`, gives the count `0` and no hash identifier. SRC-13 takes the hash from the recorded commit in that case, but the dynamic route has no commit to take it from, and both routes derive the identifiers in the same way. On the vendored route, `slang_commit` holds the commit.
+A build tag without a count and a hash, such as `2026.23.1`, gives the count `0` and no hash identifier. SRC-13 takes the hash from the recorded commit in that case, but the dynamic route has no commit to take it from, and both routes derive the identifiers in the same way. On the vendored route, `Linkage::Static` holds the commit.
 
-These are the values for the recorded Slang on each route, with `0.3.0-alpha.1` as the crate version:
+With `1.0.0` as the crate version, the recorded Slang gives this value on both routes:
 
 ```text
-0.3.0-alpha.1+slang.2026.23.1.0.dynamic
-0.3.0-alpha.1+slang.2026.23.1.0.vendored
+1.0.0+slang.2026.23.1.0
 ```
 
-A build tag with a count and a hash, such as `2026.17-25-gc7954ebd1`, gives `0.3.0-alpha.1+slang.2026.17.0.25.gc7954ebd1.dynamic` on the dynamic route.
+A build tag with a count and a hash, such as `2026.17-25-gc7954ebd1`, gives `1.0.0+slang.2026.17.0.25.gc7954ebd1`.
 
-A build tag of an installed SDK that does not have the form of SRC-12 of the `slang-src` design, including one whose hash has fewer than nine digits, such as `2026.17-25-gc7954eb`, gives the build metadata `slang`, the build tag with every character other than an ASCII letter, a digit, or a hyphen replaced by a hyphen, and the route. The build tag itself is in `slang_build_tag` unchanged.
+A build tag of an installed SDK that does not have the form of SRC-12 of the `slang-src` design, including one whose hash has fewer than nine digits, such as `2026.17-25-gc7954eb`, gives the build metadata `slang` and the build tag with every character other than an ASCII letter, a digit, or a hyphen replaced by a hyphen. The build tag itself is in `slang_build_tag` unchanged.
 
-`version` lets a program print one string that says which Slang it uses and how, and the build metadata, which Cargo ignores, is the place in a SemVer version for that information. The word `vendored` in it names the Cargo feature that a user enables to get the route, while `Linkage` names how Slang is linked.
+`version` lets a program print one string that says which Slang it uses, and the build metadata, which Cargo ignores, is the place in a SemVer version for that information. It does not name the route, because `linkage` alone states that.
 
 The documentation of these hand-written public items follows Section 7 of the writing guide in full. They are, with the generated items, the whole public API of the crate (FFI-1).
 
@@ -1059,7 +1064,7 @@ This illustration shows a dependency of a user's crate on `slang-compiler` with 
 
 ```toml
 [dependencies]
-slang-compiler = { version = "0.3.0-alpha.1", features = ["vendored"] }
+slang-compiler = { version = "1.0.0", features = ["vendored"] }
 ```
 
 ### 9.2. Dynamic Route
@@ -1388,7 +1393,7 @@ The first nine rows belong to the dynamic route, the next three to both routes, 
 
 A variable is present when the environment contains it, whatever its value.
 
-The message of a libclang that cannot be loaded holds the advice twice, once from the generator (Section 7.7) and once from the build script, because each must make sense without the other. The build script maps the kinds of the generator to the four kinds of `GenerationError` of Section 9.7, and adds advice only for `Libclang`, `Target`, and `Headers`. The kinds `Io`, `Diagnostic`, `Evaluation`, and `NameCollision` map to `Other` and get none.
+The error of the generator holds no advice (Section 7.7), so the build script adds its own. It maps the kinds of the generator to the four kinds of `GenerationError` of Section 9.7, and adds advice only for `Libclang`, `Target`, and `Headers`. The kinds `Io`, `LibclangInUse`, `Diagnostic`, `Evaluation`, and `NameConflict` map to `Other` and get none.
 
 The error type `BuildError` of `route.rs` holds the message. Its `Debug` implementation writes the message unchanged, so the error that `main` returns prints as readable text and not as an escaped string.
 
@@ -1453,8 +1458,8 @@ The tests of the module `build_script` cover:
   - Each case of the library check for the host's operating system, and a foreign or unknown target.
   - The content of `build_info.rs`, including a build tag that does not have the form of SRC-12.
 - Both routes:
-  - On each tested target, no warning and `tested_target` set to `true`.
-  - On an untested 64-bit target, such as `aarch64-unknown-linux-gnu`, the one warning of SCS-65, `tested_target` set to `false`, and a build that does not stop.
+  - On each tested and each type-checked target, no warning and `target_support` set to `Tested` or `TypeChecked`.
+  - On an untested 64-bit target, such as `aarch64-unknown-linux-gnu`, the one warning of SCS-65, `target_support` set to `Untested`, and a build that does not stop.
   - The stop on a target whose pointer width is not 64 (SCS-66).
 - The vendored route:
   - The exact list of instructions without a read of `VULKAN_SDK`.
@@ -1549,10 +1554,10 @@ The selection by module name works like the GPU tiers (Section 4 of the tooling 
 
 The crate `slang-compiler-sys` has one integration-test binary (TEST-10), `tests/sys/`, whose root is `tests/sys/main.rs`. It declares four modules:
 
-- `build_info`: Pure tests of the build information. They assert that `slang_build_tag` is not empty, and that `version` is the crate version, `+slang.`, the identifiers of Section 8.1, and the route, where the test derives the identifiers from `slang_build_tag` on its own. The derivation assumes the form of SRC-12 of the `slang-src` design, which `check-vulkan-sdk` guarantees for the Slang of every CI job and of the development container.
-  - On the dynamic route, they assert `.dynamic`, `Linkage::Dynamic`, and no `slang_commit`. With the feature `vendored`, they assert `.vendored`, `Linkage::Static`, and a full commit of 40 lowercase hexadecimal digits that starts with the hash of the build tag instead, and fail when the build tag has no hash of at least nine digits, so the check cannot pass without comparing anything, and read the feature with `cfg!(feature = "vendored")`, which compares the build script's record with the feature that Cargo passed.
-  - They assert `tested_target` in a constant assertion, `const { assert!(..) }`, which Clippy requires for a constant, so the test binary fails to compile on an untested target.
-  - They assert that `Linkage` displays as the value of `DEP_SLANG_COMPILER_LINKAGE`, and, through a `const fn` with the bounds `Send + Sync + 'static`, that `BuildInfo` and `Linkage` have the three.
+- `build_info`: Pure tests of the build information. They assert that `slang_build_tag` is not empty, and that `version` is the crate version, `+slang.`, and the identifiers of Section 8.1, where the test derives the identifiers from `slang_build_tag` on its own. The derivation assumes the form of SRC-12 of the `slang-src` design, which `check-vulkan-sdk` guarantees for the Slang of every CI job and of the development container.
+  - They assert that `linkage` is `Linkage::Static` exactly when `cfg!(feature = "vendored")` is true, which compares the build script's record with the feature that Cargo passed. The commit of a static link has to be 40 lowercase hexadecimal digits, and when the build tag has a hash, that hash has to be at least nine digits long and start the commit.
+  - They assert that `target_support` is `TargetSupport::Tested`, so the test fails on every other target.
+  - They assert the text of each value of `TargetSupport`, that the linkage of the build displays as the value of `DEP_SLANG_COMPILER_LINKAGE`, and, through a `const fn` with the bounds `Send + Sync + 'static`, that the three types meet those bounds.
 - `build_script`: The pure tests of the logic of the build script, and its module `ffi`, which tests the real host of `system.rs` and starts processes (Section 9.7).
 - `ffi`: The smoke test and the native-symbol test, which call Slang. The module carries `#[expect(unsafe_code, reason = "...")]`, whose reason says that the tests of the module call Slang through the raw bindings, which only unsafe code can do. This is the narrowest scope that needs the exception (LINT-1), and Section 4.4 of the coding standard lists it among the expected kinds of lint exception.
 - `symbols`: The generated list of C functions of Section 5.1, included from `OUT_DIR`, without a lint exception (Section 5.10).
@@ -1624,7 +1629,7 @@ The crate-level documentation has these parts:
 
   Its lead-in says that it needs the Slang shared library at run time on the dynamic route, which the dynamic loader must find as `# Linking Slang` describes. Each `unsafe` block in it has a safety comment.
 - `# Features`: the feature `vendored`, off by default, what it changes, that every crate between a program and this crate forwards it, naming `slang-compiler`, `slango`, `slango-codegen`, `slango-macros`, and `slang-slint`, that the feature of `slang-compiler` also installs the loader of `slang-glslang-sys`, and that `--all-features` enables it.
-- `# Platform support`: the four tested targets of Section 6, that every other 64-bit target is allowed, untested, and unsupported, with the warning and the field `tested_target` of SCS-65, and the stops of SCS-66 and SCS-43 with their reasons. It also says that the dynamic route runs with its tests in CI on x86_64 Linux, x86_64 Windows, and aarch64 macOS, the vendored route on the same three, and x86_64 macOS only as a type check (Section 6).
+- `# Platform support`: the tested targets and the type-checked target of Section 6, that every other 64-bit target is allowed, untested, and unsupported, with the warning and the field `target_support` of SCS-65, and the stops of SCS-66 and SCS-43 with their reasons. It also says that the dynamic route runs with its tests in CI on x86_64 Linux, x86_64 Windows, and aarch64 macOS, the vendored route on the same three, and x86_64 macOS only as a type check (Section 6).
 - `# Linking Slang`: both routes, for a user, as the next list describes.
 - `# Safety`: the shared safety contract, the rules of Section 3.9 with reflection and component type defined, what happens when a C++ exception escapes a call, the rule of Section 5.6 for a user who implements a Slang interface in Rust, which is to define each function of the vtable `extern "system"` and store it through a conversion of the function pointer, with the reason, that no interface struct implements `Send` or `Sync`, and the promise that an implementation of the unsafe trait `Interface` makes.
 
@@ -1687,7 +1692,7 @@ The change in the last column confirms or corrects it, states the result in the 
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
 | SA-7 | On macOS with System Integrity Protection enabled, the library path that a recipe places on the command line of the program it runs reaches the test binary, although macOS is expected to remove the `DYLD_*` variables when it starts a protected system program such as the system shell | SCS-32 | A run of `just test` on a Mac with System Integrity Protection enabled and without `DYLD_LIBRARY_PATH` in the environment of `just`, by the owner or a developer with such a Mac. The hosted macOS runner cannot confirm it, because System Integrity Protection is disabled there (Section 10) |
-| SA-11 | Exactly the nine lints of Section 5.10 fire on the generated code of the recorded Slang on each of the four tested targets, as they do on x86_64 Linux | SCS-13 | The CI jobs on Windows and macOS, and a Clippy check for `x86_64-apple-darwin` |
+| SA-11 | Exactly the nine lints of Section 5.10 fire on the generated code of the recorded Slang on each tested or type-checked target of Section 6, as they do on x86_64 Linux | SCS-13 | The CI jobs on Windows and macOS, and a Clippy check for `x86_64-apple-darwin` |
 | SA-12 | The parse for `x86_64-apple-darwin` reports no diagnostic and gives the same text as the parse for `aarch64-apple-darwin` | Section 6 | A Clippy check for `x86_64-apple-darwin` from Linux and a comparison of the output of the binary of SCS-60 for both targets |
 | SA-14 | With `crt-static` among the target features, `CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` reaches every library of the vendored build, so the static runtime matches Rust's choice. The default runtime `MultiThreadedDLL` links without a mismatch (Section 9.3) | Section 9.3 | A vendored build on Windows with `-C target-feature=+crt-static` that links without a runtime mismatch |
 | SA-15 | The headers of Slang releases near the recorded one generate without a change of the rule set, so that another Slang version is best effort and not impossible | Section 4.2 | A run of the binary of SCS-60 on the headers of the newest Slang release when the recorded Slang next moves |
@@ -1703,18 +1708,7 @@ Assumption A-6 of the architecture design, that a dependency's build script cann
 
 ## 16. Open Questions
 
-Each row is a question that this document leaves open, and the change that answers it removes the row. The next question takes SQ-10.
-
-SQ-6 and SQ-7 come from the review of the public API before the first release (Section 9.5 of `docs/design/tooling.md`). Each is a finding of a broken rule that waits for the decision of the owner of the project. The owner let the first release, an alpha, ship without deciding them, and each is decided before the first release that is not an alpha (TOOL-37 of `docs/design/tooling.md`).
-
-SQ-8 and SQ-9 come from the review of the public API before the second release, which covered the additions of M9 to `slang-bindgen` (Section 9.10.1 of `docs/design/tooling.md`). They wait for the decision of the owner in the same way, and by the owner's decision 4 of that section they do not block the second release, an alpha.
-
-| Identifier | Question | Owner | Milestone |
-| --- | --- | --- | --- |
-| SQ-6 | `BuildInfo` encodes one fact, the route, in three fields: `linkage`, `slang_commit`, which is `Some` exactly for `Static`, and the suffix of `version`. `tested_target` is a `bool` that is `true` for `x86_64-apple-darwin`, which is only type-checked, so it merges two of three states (Section 8.1). Both break TYPE-3, and `tested_target` also TYPE-2, and the public field types lock in at the release. The options are to make the route one value, such as `Linkage::Static { commit }` and `Linkage::Dynamic`, drop or derive `slang_commit`, and replace `tested_target` with a `#[non_exhaustive]` enumeration such as `TargetSupport { Tested, TypeChecked, Untested }` before the release, or to keep the shape and record why | The owner of the project, by a decision | Before the first release that is not an alpha |
-| SQ-7 | `slang_bindgen::ErrorKind::Libclang` covers a missing libclang, which the user fixes by installing it, and a libclang instance that the process already holds, which the caller fixes by calling from one thread at a time (Section 7.7). Callers match on the kind, so one kind for both breaks ERR-1, and moving the second case to its own kind later changes what an existing caller sees. The options are to add a kind such as `LibclangInUse` before the release, or to keep one kind and record why | The owner of the project, by a decision | Before the first release that is not an alpha |
-| SQ-8 | `slang_bindgen::generate_slang_rhi` takes three directories of the same type as positional `impl AsRef<Path>` arguments, the slang-rhi headers, the configured header, and the Slang headers, before the target (Section 7.8). Two swapped directories compile and fail with an error of kind `Io` or `Diagnostic` that names a directory but not the mix-up, against the type safety items of the API Guidelines, such as C-CUSTOM-TYPE, and API-6. The options are a small struct such as `SlangRhiHeaders { rhi, config, slang }`, or the current arguments, because the one caller is a build script of the workspace | The owner of the project, by a decision | Before the first release that is not an alpha |
-| SQ-9 | `Generated::abi_probe` and `Generated::wrappers` are each an `Option<String>` that `generate` always leaves `None` and `generate_slang_rhi` always sets to `Some` (Sections 7.8 and 7.9), so the `Option` encodes which function ran, and every caller of `generate_slang_rhi` unwraps both, against TYPE-3. The options are a type of its own for the result of `generate_slang_rhi`, with `abi_probe: String` and `wrappers: String`, or the current fields, because `Generated` is `#[non_exhaustive]` and each field was an addition that broke nothing. The review of the public API before the third release added `wrappers` to this question (Section 9.11 of `docs/design/tooling.md`) | The owner of the project, by a decision | Before the first release that is not an alpha |
+This document leaves no question open. The next question takes SQ-10.
 
 ## 17. Security Considerations
 
@@ -1791,7 +1785,7 @@ This table lists every environment variable that the build script or the generat
 | `LIBCLANG_PATH` | `clang-sys`, when the generator runs in the build script, in the binary, or in its tests | Absent, so `clang-sys` searches the locations that its documentation lists. When libclang is not found there, the generator fails with an error of kind `Libclang` that advises to install libclang or set `LIBCLANG_PATH` (Section 7.7), and the build stops (Section 9.6). |
 | `DEP_SLANG_SRC_ROOT`, `DEP_SLANG_SRC_COMMIT`, `DEP_SLANG_SRC_BUILD_TAG`, `DEP_SLANG_SRC_SHARED_DIR` | The build script on the vendored route | Set by Cargo from the metadata of `slang-src`. Absence, or a value that SCS-55 rejects, stops the build. The last names the shared folder, in which the build script keeps its entries (SCS-56). |
 | `OUT_DIR` | The build script on both routes | Set by Cargo. The generated files are directly under it, and the vendored route keeps its copy, build tree, libraries, log, and stamp under `OUT_DIR/slang`. Absence, or a value that is not an absolute path in UTF-8 without line breaks, stops the build on both routes (Section 9.6, SCS-55). |
-| `TARGET`, `HOST` | The build script on both routes | Set by Cargo. `TARGET` names the target of the generator on both routes, and a value outside the tested targets gets the warning of SCS-65. On the dynamic route, an absent, empty, or non-UTF-8 `TARGET` stops the build (Section 9.6). On the vendored route, absence of either stops the build, and so does a `TARGET` that differs from `HOST` (SCS-43, SCS-55). |
+| `TARGET`, `HOST` | The build script on both routes | Set by Cargo. `TARGET` names the target of the generator on both routes, and a value outside the tested and type-checked targets gets the warning of SCS-65. On the dynamic route, an absent, empty, or non-UTF-8 `TARGET` stops the build (Section 9.6). On the vendored route, absence of either stops the build, and so does a `TARGET` that differs from `HOST` (SCS-43, SCS-55). |
 | `CARGO_CFG_TARGET_POINTER_WIDTH` | The build script on both routes | Set by Cargo for the target. A value other than `64` stops the build (SCS-66). |
 | `CARGO_CFG_TARGET_ENV`, `CARGO_CFG_TARGET_FEATURE` | The build script on the vendored route | Set by Cargo for the target. The link rules of the vendored route need `gnu` on Linux and `msvc` on Windows (SCS-43). With the Microsoft toolchain, `crt-static` among the target features selects the static runtime library (Section 9.3). |
 | `NUM_JOBS` | The build script on the vendored route | Set by Cargo. When it holds a whole number, the build step passes it to `cmake --build` as `--parallel`. Otherwise the build step passes no job count, and Ninja chooses one. |
@@ -1806,7 +1800,7 @@ This table lists every environment variable that the build script or the generat
 
 ### 18.3. Platforms and Minimum Supported Rust Version
 
-Section 6 lists the tested targets. Every other 64-bit target is allowed, untested, and unsupported, and gets a warning (SCS-65). The build script stops on a target whose pointer width is not 64 (SCS-66), and SCS-15 stops compilation there as well.
+Section 6 lists the tested targets and the type-checked target. Every other 64-bit target is allowed, untested, and unsupported, and gets a warning (SCS-65). The build script stops on a target whose pointer width is not 64 (SCS-66), and SCS-15 stops compilation there as well.
 
 Every build of `slang-compiler-sys` runs the generator, so every user needs libclang at build time on every platform. The tests of the generator run on Linux only (SCS-21). Both crates use the workspace's `rust-version` (TOOL-4), which `check-msrv` verifies.
 
@@ -1821,7 +1815,7 @@ This table lists the failure modes that this design defines, how each is reporte
 | libclang refuses the target triple | The error that the build script returns, with the error of kind `Target` and the tested targets (Section 9.6) | Build for a target that libclang accepts. The generator translates no triple (Section 7.7) |
 | `TARGET` or `OUT_DIR` is absent or invalid on the dynamic route | The error that the build script returns (Section 9.6) | Build the crate through Cargo, with a target directory whose path is UTF-8 |
 | The headers of the Slang that the build links hold a declaration that no rule covers, a construct of SCS-19, or no declaration that a rule names | The error that the build script returns, with every unmatched declaration, construct, or stale rule (Section 9.6) | Use the SDK that ships the recorded Slang, or enable `vendored`. An agent extends the rule set and this design for a new recorded Slang |
-| The target is not a tested target | A warning of the build script that Cargo shows when the build fails, and `tested_target` set to `false` (SCS-65) | None needed. The build goes on, and a failure on such a target is not supported |
+| The target is neither tested nor type-checked | A warning of the build script that Cargo shows when the build fails, and `target_support` set to `Untested` (SCS-65) | None needed. The build goes on, and a failure on such a target is not supported |
 | The metadata of `slang-src` is missing or invalid | The error that the build script returns (Section 9.6) | Depend on the version of `slang-src` that this crate requires, as a direct dependency through the feature `vendored` |
 | `git`, `cmake`, `ninja`, or the C++ compiler cannot start, or `git`, `cmake --version`, or the compiler probe fails | The error that the build script returns, with the command and its exit status or the reason (Section 9.6) | Install the missing program, or build without `vendored` |
 | With the Microsoft toolchain, no `cl.exe` is found | The error that the build script returns, with where it looked and the values of `VCINSTALLDIR` and `VCToolsVersion` (SCS-68) | Install Visual Studio or its Build Tools with the workload for desktop development with C++, or build without `vendored` |
@@ -1834,7 +1828,7 @@ This table lists the failure modes that this design defines, how each is reporte
 | The shared library is not found at run time | The dynamic loader, which stops the program before `main`. On Linux, it prints "error while loading shared libraries", the file name `libslang-compiler.so.0.2026.23.1`, and "cannot open shared object file: No such file or directory", and the program exits with status 127 (Section 11) | Run the program through a recipe, which supplies the path, or put the SDK's library directory on the platform's library path as the crate documentation says (Sections 10 and 13) |
 | The library at run time is not the Slang that the bindings were generated from | The smoke test (SCS-34), and the error of kind `VersionMismatch` of the safe crate | Make the loader find the library of the SDK that the build used |
 | A program linked on the vendored route has no loader of `slang-glslang-sys` installed and finds no `slang-glslang` shared library at run time, so its SPIR-V is not optimized | Slang, only in the diagnostics of the first generation of SPIR-V in each global session, which begin `error[E00100]: failed to load downstream compiler 'spirv-opt'` while the call succeeds (Section 3.10) | Use `slang-compiler` with its feature `vendored`, which installs the loader, or install it as `slang-glslang-sys` documents |
-| The process already holds a libclang instance | The generator, with an error of kind `Libclang` that says so (Section 7.7) | Call `generate` from one thread at a time. A later call works once the earlier one has returned (SCS-67) |
+| The process already holds a libclang instance | The generator, with an error of kind `LibclangInUse` (Section 7.7) | Call `generate` from one thread at a time. A later call works once the earlier one has returned (SCS-67) |
 | A C function of the bindings is not exported by the library | The linker, when it links the test binary of `slang-compiler-sys` for the native-symbol test (Section 11) | Make the build use headers and a library of the same Slang |
 | With the Microsoft toolchain, the link of a program on the vendored route reports an unresolved external symbol of the Windows API, such as `LNK2019: unresolved external symbol __imp_SHFileOperationW` | The linker of the program | The list of SCS-69 misses the import library that defines the symbol. An agent adds it to the constant of `route.rs`, or of `build_logic.rs` of `slang-glslang-sys` when an object of slang-glslang needs it, and to this design, and corrects SA-18 |
 
@@ -1902,7 +1896,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SCS-50 | 9.1 | One Cargo feature, `vendored`, off by default, selects the vendored route, and nothing else selects a route or falls back. |
 | SCS-51 | 5.1 | The build script writes `bindings.rs` and `symbols.rs` into `OUT_DIR` on every run, the crate includes them, and no generated file is in the repository or the package. |
 | SCS-52 | 9.2 | The dynamic route reads `SLANG_TAG_VERSION` of the SDK and records it without comparing it with any version. |
-| SCS-53 | 8.1 | `BUILD_INFO` records the build tag, the commit, the linkage, whether the target is tested, and the full version with build metadata, written by the build script and never derived from `cfg`. |
+| SCS-53 | 8.1 | `BUILD_INFO` records the build tag, the linkage with the commit of a static link, the support of the target, and the full version with build metadata, written by the build script and never derived from `cfg`. |
 | SCS-54 | 9.5 | `links = "slang-compiler"`, and the metadata keys `include`, `lib`, `linkage`, and `build_tag` on both routes. |
 | SCS-55 | 9.3 | The vendored route reads the tree, commit, build tag, and shared folder only from the metadata of `slang-src`, and checks them, `OUT_DIR`, `TARGET`, and `HOST`. |
 | SCS-56 | 9.3 | The vendored route keeps and reuses its libraries and headers in entries of the shared folder of `slang-src`, keyed on the compiler and the configure arguments, and uses only a complete entry. |
@@ -1914,12 +1908,12 @@ This table lists every labelled requirement of this document with a one-line sum
 | SCS-62 | 12 | One CI job per operating system runs `test-vendored` in every run, without the SDK and from an empty target directory, and the default jobs never enable `vendored`. |
 | SCS-63 | 9.3 | `test-vendored` runs the tests of the native crates and `slang-compiler` with `vendored` in `target/vendored`, without `VULKAN_SDK` and the loader path variables. |
 | SCS-64 | 9.4 | On both routes, every run generates the bindings for `TARGET` from the headers of the linked Slang before any link instruction, and a generator failure stops the build. |
-| SCS-65 | 6 | An untested target gets one warning that it is untested and unsupported and `tested_target` set to `false`, and the build does not stop for it. |
+| SCS-65 | 6 | A target that is neither tested nor type-checked gets one warning that it is untested and unsupported and `target_support` set to `Untested`, and the build does not stop for it. |
 | SCS-66 | 6 | On both routes, a target whose pointer width is not 64 stops the build before the generation. |
 | SCS-67 | 7.1 | The first call of `generate` keeps libclang loaded until the process exits, through a static handle of `clang-sys`, without unsafe code. |
 | SCS-68 | 9.3 | With the Microsoft toolchain, the vendored route finds `cl.exe` with `find-msvc-tools`, gives its environment to the `cmake` runs only, and stops when it finds none. |
 | SCS-69 | 9.3 | After the C++ standard library, the vendored route links the system libraries of its kind of target: `pthread` and `dl` on Linux, none on macOS, and CMake's ten default libraries with the Microsoft toolchain. |
-| SCS-70 | 7.8 | `generate_slang_rhi` and the rule set `SLANG_RHI` serve the slang-rhi headers, and `generate` and `SLANG` stay unchanged. |
+| SCS-70 | 7.8 | `generate_slang_rhi` and the rule set `SLANG_RHI` serve the slang-rhi headers, whose three directories `SlangRhiHeaders` names, and `generate` uses `SLANG` alone. |
 | SCS-71 | 7.8 | Declarations of the Slang headers are external, written as paths into `slang_compiler_sys`, and a reference to an item that a second run of `SLANG` does not emit in the needed form fails. |
 | SCS-72 | 7.8 | A named class with pure virtual methods and no UUID, base, data, or virtual destructor becomes an interface without `Interface`, and the interfaces with a UUID implement `::slang_compiler_sys::Interface`. |
 | SCS-73 | 7.8 | Overloaded virtual methods get distinct Rust names by rule, in declaration order on Itanium targets and in reverse order for each adjacent run on targets that libclang normalizes to the Microsoft ABI, where overloads apart or after a member of the same name fail. |
@@ -1927,10 +1921,10 @@ This table lists every labelled requirement of this document with a one-line sum
 | SCS-75 | 7.8 | A named method with an aggregate by value, also with array parameters, keeps its slot as an untyped placeholder field without a thunk. |
 | SCS-76 | 7.8 | `SLANG_RHI` evaluates default member initializers in place, refuses a value that does not fit, and fails on one it cannot evaluate unless SCS-79 names the struct. |
 | SCS-77 | 7.8 | Minimal C++ shim headers for what `slang-com-ptr.h` and `slang-com-helper.h` use, whose declarations are always excluded. |
-| SCS-78 | 7.8 | `Generated::abi_probe` holds, for slang-rhi, a C++ translation unit that asserts every struct layout and enumeration and reports every vtable slot offset on Itanium and Microsoft ABI targets, with `VTABLE_SLOTS` in `symbols`. |
+| SCS-78 | 7.8 | `GeneratedSlangRhi::abi_probe` holds a C++ translation unit that asserts every struct layout and enumeration and reports every vtable slot offset on Itanium and Microsoft ABI targets, with `VTABLE_SLOTS` in `symbols`. |
 | SCS-79 | 7.8 | A struct that a rule `without_default` names, and every record that holds it by value, gets no `Default` and documents why and each C++ initializer, and a stale such rule fails. |
 | SCS-80 | 7.8 | A pointer constant is read only from a cast of an unsigned integer of pointer size, and a pointer field that names it defaults to its path. |
 | SCS-81 | 7.8 | A function pointer parameter that a rule `called_callbacks` names, which Rust calls, is `"C-unwind"`, and every other callback stays `"C"`. |
 | SCS-82 | 9.3 | `SLANG_OPTIONS` turns DXIL off, the Microsoft toolchain replaces that argument in place with DXIL on, and a program there provides `dxcompiler.dll`. |
-| SCS-83 | 7.9 | A placeholder that a rule `wrapped` names gets a `noexcept` C++ wrapper function in `Generated::wrappers`, which takes each aggregate by pointer, and a Rust declaration and thunk that call it, while its vtable slot stays a placeholder. |
-| SCS-84 | 7.9 | `SLANG` has no rule `wrapped`, `generate` returns no wrappers, and the output for the Slang headers stays byte for byte the same, which the change compares for every target of the comparison of M9. |
+| SCS-83 | 7.9 | A placeholder that a rule `wrapped` names gets a `noexcept` C++ wrapper function in `GeneratedSlangRhi::wrappers`, which takes each aggregate by pointer, and a Rust declaration and thunk that call it, while its vtable slot stays a placeholder. |
+| SCS-84 | 7.9 | `SLANG` has no rule `wrapped`, and the output for the Slang headers stays byte for byte the same, which the change compares for every target of the comparison of M9. |

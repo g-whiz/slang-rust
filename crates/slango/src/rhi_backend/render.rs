@@ -1,22 +1,23 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
 use slang_rhi::{
-    ColourLoad, DepthLoad, RenderPassDesc, RenderPipelineDesc, ShaderProgram, VertexFormat,
-    VertexStream,
+    ColourLoadOp, DepthLoadOp, RenderPassDesc, RenderPipelineDesc, ShaderProgram, VertexFormat,
+    VertexStreamDesc,
 };
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use super::kernel::{Scope, mismatch, rejected, split, submit_work, unaddressable, write};
+use super::kernel::{Scope, mismatch, rejected, submit_work, unaddressable, write};
 use super::module::{Module, RenderEntryPoint};
 use super::texture::to_rhi;
 use crate::backend;
 use crate::call::Subject;
 use crate::draw::{BoundVertex, DrawPlan, Recording};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, Binding, Place, RenderStage, Scalar, Semantic, UsableRender};
+use crate::layout::{self, Binding, Messages, Place, RenderStage, Scalar, Semantic, UsableRender};
 use crate::render::{
     BindingKeys, Blend, CullMode, Names, PipelineSnapshot, SlotKey, StepMode, VertexInput,
     stage_word,
@@ -153,6 +154,7 @@ impl RenderPipeline {
             session.session(),
             &[module.slang_module()],
             [&vertex.entry_point, &fragment.entry_point],
+            &Messages::default(),
         )?;
         let failed = |error| {
             from_rhi(CREATE, Call::Other, error).with_detail(format!(
@@ -162,7 +164,7 @@ impl RenderPipeline {
         };
         let program = session.create_shader_program(&linked).map_err(failed)?;
         let options = &snapshot.options;
-        let mut desc = RenderPipelineDesc::new(to_rhi(options.colour_format))
+        let mut desc = RenderPipelineDesc::new(to_rhi(options.colour_format.into()))
             .with_blend(match options.blend {
                 Blend::Replace => slang_rhi::Blend::Replace,
                 Blend::Alpha => slang_rhi::Blend::Alpha,
@@ -173,7 +175,7 @@ impl RenderPipeline {
             })
             .with_vertex_streams(streams);
         if let Some(format) = options.depth_format {
-            desc = desc.with_depth_format(to_rhi(format));
+            desc = desc.with_depth_format(to_rhi(format.into()));
         }
         let pipeline = device
             .rhi_device()
@@ -216,11 +218,10 @@ impl RenderPipeline {
         let Some(target) = target else {
             return Err(mismatch("the draw has no colour target".to_owned()));
         };
-        let colour_load = clear.map_or(ColourLoad::Load, ColourLoad::Clear);
-        let mut pass =
-            RenderPassDesc::new().with_colour_target(target.handle.rhi_texture(), colour_load);
+        let colour_load = clear.map_or(ColourLoadOp::Load, ColourLoadOp::Clear);
+        let mut pass = RenderPassDesc::colour(target.handle.rhi_texture(), colour_load);
         if let Some(depth) = depth {
-            let depth_load = clear_depth.map_or(DepthLoad::Load, DepthLoad::Clear);
+            let depth_load = clear_depth.map_or(DepthLoadOp::Load, DepthLoadOp::Clear);
             pass = pass.with_depth_target(depth.handle.rhi_texture(), depth_load);
         }
         let zeros = if self.objects.streams.contains(&StreamBuffer::Zeros) {
@@ -243,19 +244,16 @@ impl RenderPipeline {
         };
         submit_work(device, subject, |encoder| {
             encoder.render_pass(&pass, |pass| {
-                let mut root = pass.bind_pipeline(&self.objects.pipeline)?;
-                let written = write(
-                    &mut root,
-                    bindings,
-                    &self.objects.scopes,
-                    &plan.plan,
-                    arguments,
-                    None,
-                );
-                if let Some(failure) = split(written)? {
-                    return Ok(Some(failure));
-                }
-                drop(root);
+                pass.bind_pipeline(&self.objects.pipeline, |root| {
+                    write(
+                        root,
+                        bindings,
+                        &self.objects.scopes,
+                        &plan.plan,
+                        arguments,
+                        None,
+                    )
+                })?;
                 if !buffers.is_empty() {
                     pass.set_vertex_buffers(&buffers)?;
                 }
@@ -266,7 +264,7 @@ impl RenderPipeline {
                     }
                     None => pass.draw(*count, *instances)?,
                 }
-                Ok(None)
+                Ok(())
             })
         })
     }
@@ -280,7 +278,7 @@ impl RenderPipeline {
     fn stream_buffers<'b>(
         &self,
         plan: &DrawPlan,
-        vertices: &'b [(&str, BoundVertex<&backend::Buffer>)],
+        vertices: &'b [(Cow<'_, str>, BoundVertex<&backend::Buffer>)],
         zeros: Option<&'b slang_rhi::Buffer>,
     ) -> std::result::Result<Vec<&'b slang_rhi::Buffer>, usize> {
         self.objects
@@ -366,7 +364,11 @@ pub(super) fn no_semantic_problem(path: &str) -> String {
 /// location of an attribute, are more than the device allows.
 fn check_limits(device: &Device, inputs: &[VertexInput], names: Names<'_>) -> Result<()> {
     let info = device.info();
-    let max_streams = info.max_vertex_streams().min(slang_rhi::MAX_VERTEX_STREAMS);
+    let max_streams = info
+        .max_vertex_streams()
+        .map_or(slang_rhi::MAX_VERTEX_STREAMS, |streams| {
+            streams.min(slang_rhi::MAX_VERTEX_STREAMS)
+        });
     let streams = inputs.len();
     if u32::try_from(streams).map_or(true, |streams| streams > max_streams) {
         return Err(names.error(
@@ -376,8 +378,8 @@ fn check_limits(device: &Device, inputs: &[VertexInput], names: Names<'_>) -> Re
             ),
         ));
     }
-    let max_elements = info.max_vertex_input_elements();
-    if let Some(highest) = inputs.iter().map(|input| input.attribute.location).max()
+    if let Some(max_elements) = info.max_vertex_input_elements()
+        && let Some(highest) = inputs.iter().map(|input| input.attribute.location).max()
         && highest >= max_elements
     {
         return Err(names.error(
@@ -446,7 +448,7 @@ fn streams(
     inputs: &[VertexInput],
     semantics: &HashMap<&str, &Semantic>,
     names: Names<'_>,
-) -> Result<(Vec<VertexStream>, Vec<StreamBuffer>)> {
+) -> Result<(Vec<VertexStreamDesc>, Vec<StreamBuffer>)> {
     let mut streams = Vec::with_capacity(inputs.len());
     let mut buffers = Vec::with_capacity(inputs.len());
     for input in inputs {
@@ -463,14 +465,13 @@ fn streams(
         let Some((semantic, index)) = semantics.get(attribute.path.as_str()) else {
             return Err(no_semantic(names, &attribute.path));
         };
-        let stream =
-            VertexStream::new(format, attribute.location).with_semantic(semantic.as_str(), *index);
+        let stream = VertexStreamDesc::new(format, attribute.location, semantic.as_str(), *index);
         if let Some(slot) = input.slot {
             let step = match input.step_mode {
-                StepMode::Vertex => slang_rhi::StepMode::Vertex,
-                StepMode::Instance => slang_rhi::StepMode::Instance,
+                StepMode::Vertex => slang_rhi::InputSlotClass::PerVertex,
+                StepMode::Instance => slang_rhi::InputSlotClass::PerInstance,
             };
-            streams.push(stream.with_step(step));
+            streams.push(stream.with_slot_class(step));
             buffers.push(StreamBuffer::Slot(slot));
         } else {
             streams.push(stream.with_stride(0));
@@ -485,9 +486,9 @@ fn streams(
 fn vertex_format(scalar: Scalar, components: u32) -> Option<VertexFormat> {
     use VertexFormat as F;
     let formats = match scalar {
-        Scalar::Float32 => [F::Float32, F::Float32x2, F::Float32x3, F::Float32x4],
-        Scalar::Int32 => [F::Sint32, F::Sint32x2, F::Sint32x3, F::Sint32x4],
-        Scalar::Uint32 => [F::Uint32, F::Uint32x2, F::Uint32x3, F::Uint32x4],
+        Scalar::Float32 => [F::R32Float, F::Rg32Float, F::Rgb32Float, F::Rgba32Float],
+        Scalar::Int32 => [F::R32Sint, F::Rg32Sint, F::Rgb32Sint, F::Rgba32Sint],
+        Scalar::Uint32 => [F::R32Uint, F::Rg32Uint, F::Rgb32Uint, F::Rgba32Uint],
         Scalar::Bool => return None,
     };
     let index = usize::try_from(components.checked_sub(1)?).ok()?;

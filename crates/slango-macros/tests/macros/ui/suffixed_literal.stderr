@@ -1,4 +1,4 @@
-error: shader! takes one string literal, the path of a Slang file
+error: shader! takes the path of a Slang file as a string literal, alone or after a module, such as `pub mod blur = "blur.slang"`
  --> tests/macros/ui/suffixed_literal.rs:1:24
   |
 1 | slango_macros::shader!("vector3.slang"suffix);

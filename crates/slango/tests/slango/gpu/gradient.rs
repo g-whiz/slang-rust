@@ -42,7 +42,7 @@ pub(super) fn with_gradient(
     data: &[f32],
 ) -> slango::Result<[Tensor<f32>; 2]> {
     let gradient = Tensor::zeroed(device, shape)?;
-    let tensor = Tensor::from_slice(device, shape, data)?.with_grad(&gradient)?;
+    let tensor = Tensor::from_slice(device, shape, data)?.attach_gradient(&gradient)?;
     Ok([tensor, gradient])
 }
 
@@ -94,12 +94,12 @@ fn assert_gradients_of_outputs_match_values_by_hand(
     let of_y = Tensor::from_slice(device, &[2], &[1.0_f32, 10.0])?;
     let s = Tensor::<f32>::zeroed(device, &[2, 2])?;
     let of_s = Tensor::from_slice(device, &[2, 2], &[7.0_f32, 100.0, 0.0, 1000.0])?;
-    let y_with_gradient = y.with_grad(&of_y)?;
+    let y_with_gradient = y.attach_gradient(&of_y)?;
     advance
         .call()
         .tensor("w", &w)
         .tensor("y", &y_with_gradient)
-        .tensor("s", &s.with_grad(&of_s)?)
+        .tensor("s", &s.attach_gradient(&of_s)?)
         .backward()?;
     assert_eq!(of_w.read()?, [7.0 * 2.0 + 100.0 + 4.0 + 1000.0 + 250.0]);
     assert_eq!(of_y.read()?, [7.0 * 3.0 + 12.0, 10.0 * 30.0]);
@@ -125,7 +125,7 @@ fn assert_gradients_of_outputs_match_values_by_hand(
         .call()
         .tensor("w", &w)
         .tensor("y", &y)
-        .tensor("s", &s.with_grad(&of_s)?)
+        .tensor("s", &s.attach_gradient(&of_s)?)
         .backward()?;
     assert_eq!(of_w.read()?, [7.0 * 2.0 + 100.0 + 1000.0]);
     assert_eq!(y.read()?, [2.0, 5.0]);
@@ -255,7 +255,7 @@ fn a_broadcast_argument_gets_the_sum_along_each_stretched_dimension() -> slango:
     scaled
         .call()
         .tensor("w", &w)
-        .tensor("x", &x.with_grad(&of_x)?)
+        .tensor("x", &x.attach_gradient(&of_x)?)
         .cotangent(&cotangent)
         .backward()?;
     let expected = [1.0, 2.0, 3.0].map(|first| {
@@ -287,7 +287,7 @@ fn a_view_of_a_tensor_writes_into_the_same_view_of_its_gradient() -> slango::Res
         .cotangent(&one)
         .backward()?;
     assert_eq!(of_w.read()?, [0.0, 0.0, 0.0, 5.0, 0.0, 7.0, 0.0, 9.0]);
-    let gradient = view.grad().expect("a view keeps the gradient");
+    let gradient = view.gradient().expect("a view keeps the gradient");
     assert_eq!(gradient.shape(), view.shape());
     assert_eq!(gradient.read()?, [5.0, 7.0, 9.0]);
     Ok(())
@@ -300,7 +300,7 @@ fn a_gradient_of_another_layout_gets_each_derivative_at_its_own_place() -> slang
     let one = Tensor::from_slice(device, &[], &[1.0_f32])?;
     let whole = Tensor::zeroed(device, &[4, 2])?;
     let transposed = whole.slice(0, 1..4)?.permute(&[1, 0])?;
-    let w = counting(device, &[2, 3])?.with_grad(&transposed)?;
+    let w = counting(device, &[2, 3])?.attach_gradient(&transposed)?;
     weighed
         .call()
         .tensor("w", &w)
@@ -327,13 +327,13 @@ fn a_reshaped_or_stretched_view_writes_into_the_gradient_of_its_tensor() -> slan
     };
 
     let whole = Tensor::zeroed(device, &[8])?;
-    let flat = counting(device, &[6])?.with_grad(&whole.slice(0, 1..7)?)?;
+    let flat = counting(device, &[6])?.attach_gradient(&whole.slice(0, 1..7)?)?;
     run(&flat.reshape(&[2, 3])?, &x.slice(0, 1..3)?)?;
     assert_eq!(whole.read()?, [0.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.0]);
 
     let whole = Tensor::zeroed(device, &[3, 2])?;
     let column = whole.permute(&[1, 0])?.slice(0, 1..2)?;
-    let row = counting(device, &[1, 3])?.with_grad(&column)?;
+    let row = counting(device, &[1, 3])?.attach_gradient(&column)?;
     run(&row.broadcast_to(&[4, 3])?, &x)?;
     assert_eq!(whole.read()?, [0.0, 22.0, 0.0, 26.0, 0.0, 30.0]);
     Ok(())
@@ -457,7 +457,7 @@ fn a_gradient_that_does_not_fit_its_tensor_is_refused() -> slango::Result<()> {
     let device = &device_on(AdapterSelection::Default);
     let x = counting(device, &[2, 3])?;
     let refused = |tensor: &Tensor<f32>, gradient: &Tensor<f32>, text| {
-        let error = tensor.with_grad(gradient).expect_err("no fit");
+        let error = tensor.attach_gradient(gradient).expect_err("no fit");
         assert_invalid(&error, text);
     };
     refused(&x, &Tensor::zeroed(device, &[3, 2])?, "the shape [3, 2]");
@@ -471,7 +471,7 @@ fn a_gradient_that_does_not_fit_its_tensor_is_refused() -> slango::Result<()> {
 
     let transposed = Tensor::zeroed(device, &[3, 2])?.permute(&[1, 0])?;
     let error = x
-        .with_grad(&transposed)?
+        .attach_gradient(&transposed)?
         .reshape(&[6])
         .expect_err("the gradient has gaps");
     assert_invalid(&error, "the view of the gradient fails");
@@ -483,13 +483,13 @@ fn a_tensor_keeps_one_gradient_that_no_write_changes() -> slango::Result<()> {
     let device = &device_on(AdapterSelection::Default);
     let [inner, _] = with_gradient(device, &[2], &[5.0, 6.0])?;
     let x = counting(device, &[2])?;
-    assert!(x.grad().is_none());
-    let x = x.with_grad(&inner)?;
+    assert!(x.gradient().is_none());
+    let x = x.attach_gradient(&inner)?;
     x.write(&[7.0, 8.0])?;
     x.fill(9.0)?;
-    let gradient = x.clone().grad().cloned().expect("a gradient");
+    let gradient = x.clone().gradient().cloned().expect("a gradient");
     assert_eq!(gradient.read()?, [5.0, 6.0]);
-    assert!(gradient.grad().is_none());
+    assert!(gradient.gradient().is_none());
     Ok(())
 }
 
@@ -533,7 +533,7 @@ fn a_derivative_that_no_call_can_compute_is_refused() -> slango::Result<()> {
         .expect_err("no derivative");
     assert_invalid(&error, "has no attribute `[Differentiable]`");
 
-    let y = one.with_grad(&gradient)?;
+    let y = one.attach_gradient(&gradient)?;
     let error = module
         .function("both")?
         .call()

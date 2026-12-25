@@ -16,9 +16,8 @@ use crate::session::Session;
 ///
 /// Get the declaration of a function from
 /// [`Function::decl`](super::Function::decl) and that of a module from
-/// [`Module::module_reflection`](crate::Module::module_reflection). Slang
-/// calls it `DeclReflection`. It borrows the object that it came from, so it
-/// cannot outlive it.
+/// [`Module::decl`](crate::Module::decl). Slang calls it `DeclReflection`.
+/// It borrows the object that it came from, so it cannot outlive it.
 ///
 /// Two handles are equal exactly when they stand for the same declaration
 /// of the source, whatever object each came from. The name of a declaration
@@ -37,7 +36,7 @@ use crate::session::Session;
 ///
 /// fn declares(module: &Module, function: Function<'_>) -> bool {
 ///     let outermost = std::iter::successors(function.decl(), |decl| decl.parent()).last();
-///     outermost.is_some() && outermost == module.module_reflection()
+///     outermost.is_some() && outermost == module.decl()
 /// }
 /// # let _ = declares;
 /// ```
@@ -49,7 +48,7 @@ use crate::session::Session;
 /// use slang_compiler::Module;
 ///
 /// fn outlive(module: Module) {
-///     let decl = module.module_reflection();
+///     let decl = module.decl();
 ///     drop(module);
 ///     let _ = decl.map(|decl| decl.kind());
 /// }
@@ -189,7 +188,7 @@ impl<'a> Decl<'a> {
     ///
     /// ```
     /// use slang_compiler::reflection::Decl;
-    /// use slang_compiler_sys::spReflectionDecl_getChildrenCount;
+    /// use slang_compiler::slang_compiler_sys::spReflectionDecl_getChildrenCount;
     ///
     /// fn child_count(decl: Decl<'_>) -> u32 {
     ///     // SAFETY: `decl` keeps the declaration alive during the call, and

@@ -31,15 +31,15 @@ fn options_outside_their_ranges_are_refused() {
     for rate in [-0.001, f32::NAN, f32::INFINITY] {
         let detail = format!("the rate is {rate}, and it must be finite and not negative");
         assert_refused(
-            options.with_rate(rate).check(),
+            options.clone().with_rate(rate).check(),
             &format!("cannot create an optimizer: {detail}"),
         );
         assert_refused(check_rate("step", rate), &format!("cannot step: {detail}"));
     }
     for beta in [-0.1, 1.0, f32::NAN, f32::INFINITY] {
         for (name, options) in [
-            ("beta1", options.with_beta1(beta)),
-            ("beta2", options.with_beta2(beta)),
+            ("beta1", options.clone().with_beta1(beta)),
+            ("beta2", options.clone().with_beta2(beta)),
         ] {
             assert_refused(
                 options.check(),
@@ -52,7 +52,7 @@ fn options_outside_their_ranges_are_refused() {
     let subnormal = f32::MIN_POSITIVE.next_down();
     for epsilon in [0.0, subnormal, -1e-8, f32::NAN, f32::INFINITY] {
         assert_refused(
-            options.with_epsilon(epsilon).check(),
+            options.clone().with_epsilon(epsilon).check(),
             &format!(
                 "cannot create an optimizer: `epsilon` is {epsilon:e}, and it must be finite and at least 1.1754944e-38, because a device can round a smaller number to 0"
             ),

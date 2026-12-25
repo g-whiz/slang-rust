@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Living document |
-| Date | 2026-12-23 |
+| Date | 2026-12-25 |
 | Applies to | The root `README.md` and the `README.md` of every library crate in this repository |
 
 ## Abstract
@@ -34,7 +34,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 - home: The one place where a fact is stated in full.
 - pointer: One sentence that names a fact and links to its home.
 - alert: A block quote that starts with a marker such as `> [!WARNING]`, which GitHub and crates.io render as a highlighted box.
-- status notice: The alert that states the release status of the project or a crate.
+- stability notice: The alert of a crate README that says what a dependent can rely on.
 - hosted API documentation: The rustdoc site at `https://g-whiz.github.io/slang-rust/`, which the documentation workflow builds from each release tag. The page of a crate is `https://g-whiz.github.io/slang-rust/<crate_name>/`, with underscores in the crate name.
 
 ## 3. Readers and Purpose
@@ -57,12 +57,13 @@ Table 1. Where each fact lives.
 
 | Fact | Home | Elsewhere |
 | --- | --- | --- |
-| Alpha status, stability of the API, and how a dependent names the full pre-release version | Section `Status` of the root README | The status notice of each crate README (Section 6.3) and the version in its `Installation` snippet, which is the version of its package. The version in `Getting Started` of the root README, which is the latest published version |
+| The promise of Semantic Versioning for the project | Section `Status` of the root README | The stability notice of each crate README (Section 6.3) |
+| What the promise excludes in one crate | Section `Stability` of the crate-level documentation of the crate | One sentence in `Status` of the root README that names the kinds of excluded parts |
 | The two ways to get Slang: an installed Vulkan SDK, or the Cargo feature `vendored` that builds Slang from source | Crate-level documentation of `slang-compiler-sys` | A pointer in `Requirements` of the root README and of each crate README whose crate links Slang |
 | What a vendored build needs and costs, and the shared folder in the Cargo target directory | Crate-level documentation of `slang-src` | A pointer from the home of the two ways to get Slang |
 | Which crate takes the feature `vendored`, including the need to enable it on both `slango-macros` and `slango` | `# Features` of the crate-level documentation of each crate | A pointer in `Requirements` of the crate README |
 | libclang, which every build needs to generate the bindings | Crate-level documentation of `slang-compiler-sys` | A pointer in `Requirements` of the root README and of each crate README whose crate links Slang |
-| Minimum supported Rust version (MSRV) | `Requirements` of the root README, matching `rust-version` in the workspace manifest | None |
+| Minimum supported Rust version (MSRV), and that a minor release can raise it while a patch release does not | `Requirements` of the root README, matching `rust-version` in the workspace manifest | The rule on raising it, without the version, in the section `Stability` of the crate-level documentation |
 | Supported operating systems and architectures | `Requirements` of the root README | `# Platform support` of a crate states only what differs for that crate |
 | Licence of one crate | `Licence` of its crate README, matching its `license` field | `Licence` of the root README states the licences by kind of crate and links to each crate README |
 | The licence consequence of `slang-slint` depending on Slint under the GPL | `Licence` of `crates/slang-slint/README.md` | A pointer in `Licence` of the root README and in the crate-level documentation of `slang-slint` |
@@ -98,7 +99,7 @@ Table 2. Sections of the root README.
 | --- | --- | --- | --- |
 | 1 | `# slang-rust` | Required | The title, optionally followed by the badge of Section 8.6 |
 | 2 | None | Required | The opening paragraph of Section 5.2 |
-| 3 | `## Status` | Required | The status notice of Section 5.3 |
+| 3 | `## Status` | Required | The statement of Section 5.3 |
 | 4 | `## Crates` | Required | The table of Section 5.4 |
 | 5 | `## Requirements` | Required | The MSRV, the supported platforms, and pointers to Slang and libclang |
 | 6 | `## Getting Started` | Required | The first step of Section 5.5 |
@@ -121,7 +122,13 @@ slang-rust is a set of Rust crates for the Slang shader language. They compile a
 
 ### 5.3. Status
 
-RDM-7. The section `Status` MUST hold one alert of type `WARNING` that states that the crates are alpha releases, that the API can change in any release, and that a dependent names the full pre-release version, such as `"0.2.0-alpha.1"`. Cargo matches a pre-release only from a requirement that names a pre-release, so a dependent who writes `"0.2"` gets a resolution error.
+RDM-7. The section `Status` MUST state these facts in a few sentences, without an alert:
+
+- The crates follow Semantic Versioning for their documented public API and their Cargo features.
+- This promise leaves out some parts, such as the raw bindings, and the section `Stability` in the documentation of each crate lists them.
+- The crates share one version and require each other exactly, so a program that names several of them keeps them at the same version.
+
+From these facts, a dependent decides how to write a requirement and which items to rely on.
 
 ### 5.4. Crates
 
@@ -131,12 +138,12 @@ The rows start with the crates that a user depends on directly, which are `slang
 
 ### 5.5. Getting Started
 
-RDM-9. The section `Getting Started` MUST show, as a command in a `sh` block, how to add the first crate with its full version, and MUST link to the crate README that holds the first example. It MAY show the command that runs one example program from a clone. Guidance on documentation asks that a new user reach a first success quickly [KAPLAN-MOSS] [WTD].
+RDM-9. The section `Getting Started` MUST show, as a command in a `sh` block, how to add the first crate, without a version, and MUST link to the crate README that holds the first example. It MAY show the command that runs one example program from a clone. Guidance on documentation asks that a new user reach a first success quickly [KAPLAN-MOSS] [WTD]. `cargo add` selects the newest full release by itself, so the command does not go stale.
 
 This illustration shows the command:
 
 ```sh
-cargo add slango@0.2.0-alpha.1
+cargo add slango
 ```
 
 Checked by: judgement, for Sections 5.1 to 5.5. A tool could check the headings and their order, but no configured tool does.
@@ -153,7 +160,7 @@ Table 3. Sections of a crate README.
 | --- | --- | --- | --- |
 | 1 | `# <crate-name>` | Required | The package name, exactly as in the manifest |
 | 2 | None | Required | The opening paragraph of Section 6.2 |
-| 3 | None | Required | The status notice of Section 6.3 |
+| 3 | None | Required | The stability notice of Section 6.3 |
 | 4 | `## Installation` | Required | The dependency snippet of Section 6.4, or for `slang-src` the sentences that RDM-13 gives instead |
 | 5 | `## Example` | Required, except for `slang-compiler-sys`, `slang-glslang-sys`, `slang-rhi-sys`, and `slang-src` | The example of Section 7 |
 | 6 | `## Requirements` | Required when the crate needs more than Cargo | Pointers to the native requirements of the crate |
@@ -164,13 +171,17 @@ Table 3. Sections of a crate README.
 
 RDM-11. The first sentence of a crate README MUST say what the crate is, with the meaning of the `description` field of its manifest, and the second sentence MUST say where the crate fits and which sibling crate a reader uses instead for a different need. A reader who reaches a support crate from a search, such as a `-sys` crate, otherwise depends on the wrong crate.
 
-### 6.3. Status Notice
+### 6.3. Stability Notice
 
-RDM-12. Directly under the opening, a crate README MUST hold one alert of type `WARNING` of at most two sentences, which says that the crate is an alpha release and links to `https://github.com/g-whiz/slang-rust#status`. While the manifest of the crate sets `publish = false`, the alert also says that the crate is not published on crates.io. A reader on crates.io does not see the root README, so without the notice the reader expects a stable API.
+RDM-12. Directly under the opening, a crate README MUST hold one alert of type `NOTE` of at most two sentences, which says that the crate follows Semantic Versioning or, for a crate whose main content the promise excludes, that this content can change in a minor release. It links to `https://github.com/g-whiz/slang-rust#status`. While the manifest of the crate sets `publish = false`, the alert also says that the crate is not published on crates.io.
+
+A reader on crates.io does not see the root README. Without the notice, a reader of `slang-compiler-sys` or `slang-rhi-sys` expects the raw bindings to be stable.
 
 ### 6.4. Installation
 
-RDM-13. The section `Installation` MUST hold a `toml` block with the dependency table that the crate is meant for and one line that names the crate with the full version of its manifest. It MAY add a second line that enables the feature `vendored`, with a pointer to its home. A requirement without the full pre-release version fails to resolve, as Section 5.3 explains.
+RDM-13. The section `Installation` MUST hold a `toml` block with the dependency table that the crate is meant for and one line that names the crate with the major and minor number of the version of its manifest, such as `"1.0"`. It MAY add a second line that enables the feature `vendored`, with a pointer to its home. Such a requirement accepts every compatible release, and the snippet stays correct in a patch release.
+
+The block names another crate of the project only when a program needs it as a direct dependency, such as `slango` beside `slango-macros`. It does not name a crate that the first one re-exports, such as `slang-compiler-sys` beside `slang-rhi-sys`, because a second entry can only get out of step with the first.
 
 The one exception is `slang-src`, whose section `Installation` holds no snippet. It says, in one or two sentences, that a program never depends on `slang-src` directly and enables the feature `vendored` of the crate that it uses instead, with a link to the home of that feature in Table 1. A snippet would invite a dependency that does nothing, because only the build scripts of other crates read what `slang-src` provides.
 
@@ -186,7 +197,7 @@ Table 4. Content of a crate README by kind of crate.
 | Source crate | `slang-src` | That the crate provides the Slang source tree to the build scripts of other crates, and that a user never depends on it directly | None, because the crate has no API | That its build script clones from the network on the first build in a target directory |
 | Build tool | `slang-bindgen` | That the crate generates the bindings from the Slang headers with libclang, and that `slang-compiler-sys` runs it in every build | One call of `generate` | libclang |
 | Safe wrapper | `slang-compiler` | That the crate compiles and reflects Slang shaders without a GPU, and that `slango` runs them | Compiling one small shader and printing a result | Slang and libclang |
-| High-level library | `slango` | That the crate runs compute kernels and draws with render pipelines on the GPU through wgpu by default or through slang-rhi with its feature `rhi`, with one API, traces rays with that feature, runs kernels on CUDA or the CPU with the features `cuda` and `cpu`, which build on it, calls plain Slang functions over tensors and computes their gradients, and trains small neural networks with the optimizer Adam, with cooperative vectors with the feature `rhi` and Slang's layers with the feature `neural` | Loading a module and running one kernel | Slang, libclang, a GPU adapter, the build from source and the platforms of the feature `rhi`, and the run-time needs of the CUDA and CPU devices |
+| High-level library | `slango` | That the crate runs compute kernels and draws with render pipelines on the GPU through wgpu by default or through slang-rhi with its feature `rhi`, with one API, traces rays with that feature, runs kernels on CUDA or the CPU with the features `cuda` and `cpu`, which build on it, calls plain Slang functions over tensors and computes their gradients, and trains small neural networks with the optimizer Adam, with cooperative vectors with the feature `rhi` and Slang's layers with the feature `neural` | Loading a module and running one kernel | That a library turns off the default features, so that its program chooses the backend, Slang, libclang, a GPU adapter, the build from source and the platforms of the feature `rhi`, and the run-time needs of the CUDA and CPU devices |
 | Procedural macro | `slango-macros` | That the macro compiles a Slang file while the crate builds and generates typed bindings to its kernels and, with the feature `rhi` of `slango`, to its ray tracing pipelines | One call of `shader!` and one call of a generated kernel | Slang at build time, the feature `vendored` on both `slango-macros` and `slango`, and the exact version that ties it to `slango` |
 | Generator | `slango-codegen` | That the crate is the generator behind `slango-macros`, and when to use it instead of the macro | One call of the generator | Slang at build time, and the exact version that ties it to `slango` |
 | Safe wrapper of slang-rhi | `slang-rhi` | That the crate runs compute kernels, draws with render pipelines, and traces rays on the GPU through slang-rhi and also runs kernels on CUDA and the CPU, and that most programs use `slango`, which runs kernels and draws through wgpu or, with its feature `rhi`, through this crate | Opening a device and printing a result, with a link to a whole compute dispatch in the crate documentation | The build of Slang and slang-rhi from source, the supported platforms, and what a program needs at run time |
@@ -263,7 +274,7 @@ RDM-26. A README MAY link to a heading of the same page with `#<anchor>` and to 
 
 ### 8.4. Alerts
 
-RDM-27. A README MUST use an alert for its status notice and MAY use one more alert, only for a fact whose omission harms the reader, such as the licence consequence in `crates/slang-slint/README.md`. GitHub and crates.io both render alerts [CRATESIO-MD], and a page with many alerts teaches the reader to skip them.
+RDM-27. A crate README MUST use an alert for its stability notice, and every README MAY use one more alert, only for a fact whose omission harms the reader, such as the licence consequence in `crates/slang-slint/README.md`. GitHub and crates.io both render alerts [CRATESIO-MD], and a page with many alerts teaches the reader to skip them.
 
 ### 8.5. HTML
 
@@ -294,7 +305,9 @@ Checked by: judgement. `check-doc-references` does not read READMEs.
 
 RDM-32. A README MUST follow Section 8 of `docs/writing-documentation.md` and `docs/avoiding-claudelish.md`, so that every page of the project uses one spelling and ASCII punctuation and none uses the listed phrases.
 
-RDM-33. A change that alters a fact MUST update its home, and every pointer that the change makes false, in the same change, as Hard Rule 1 of `AGENTS.md` requires. A crate README ships inside its package, so each example in it that names a version of the crates MUST name the version of its package, as the API documentation does, and the change that raises that version raises the example. The root README is not packaged, so each example in it MUST name the latest published version, and the change that follows a publication raises it, so that a visitor can install what the README shows.
+RDM-33. A change that alters a fact MUST update its home, and every pointer that the change makes false, in the same change, as Hard Rule 1 of `AGENTS.md` requires. Each dependency snippet in a crate README or in the API documentation MUST name the major and minor number of the version of its package. The change that raises one of these numbers, also in a provisional version such as `1.1.0-dev`, raises the snippets.
+
+An example that shows a whole version, such as that of `slang-src` or of `BUILD_INFO`, MUST name the version of the last release or of the release in preparation. The change that prepares a release updates it. The root README names no version of the crates.
 
 Checked by: `check-prose` for ASCII punctuation, semicolons, the listed spellings, and the phrase check of Section 6 of `docs/avoiding-claudelish.md` in every Markdown file, and `check-typos` for misspellings. Whether each README names the version that RDM-33 requires is a judgement rule, because no configured tool compares them.
 
@@ -346,13 +359,13 @@ The threat model is an author who writes a wrong or stale instruction. An attack
 | RDM-4 | 4.3 | No feature list, API reference, errors, environment variables, or build internals | Judgement |
 | RDM-5 | 5.1 | Root README sections, order, and headings of Table 2 | Judgement |
 | RDM-6 | 5.2 | Root opening: category in at most 120 characters, then scope | Judgement |
-| RDM-7 | 5.3 | Status alert with the full pre-release version | Judgement |
+| RDM-7 | 5.3 | Semantic Versioning, its exclusions, and the shared version, in `Status` | Judgement |
 | RDM-8 | 5.4 | Table of crates with links, in the stated order | Judgement |
 | RDM-9 | 5.5 | First step as a command, with a link to the first example | Judgement |
 | RDM-10 | 6.1 | Crate README sections, order, and headings of Table 3 | Judgement |
 | RDM-11 | 6.2 | Crate opening: what it is, then where it fits | Judgement |
-| RDM-12 | 6.3 | Status notice with a link to the root Status | Judgement |
-| RDM-13 | 6.4 | Dependency snippet with the full version, except `slang-src`, which says to enable `vendored` on another crate | Judgement |
+| RDM-12 | 6.3 | Stability notice with a link to the root Status | Judgement |
+| RDM-13 | 6.4 | Dependency snippet with the major and minor number, and no entry for a re-exported crate, except `slang-src`, which says to enable `vendored` on another crate | Judgement |
 | RDM-14 | 6.5 | The row of Table 4 for the kind of crate | Judgement |
 | RDM-15 | 6.6 | Own `readme` field, not inherited | `check-package` for a packaged `README.md`, judgement for the rest |
 | RDM-16 | 7.1 | One complete program of 5 to 30 lines, with `?` and no `unwrap` or `expect` | Judgement |
@@ -366,7 +379,7 @@ The threat model is an author who writes a wrong or stale instruction. An attack
 | RDM-24 | 8.1 | Absolute `https` URLs for links and images, except in-page anchors | Judgement |
 | RDM-25 | 8.2 | Hosted API documentation, never docs.rs | Judgement |
 | RDM-26 | 8.3 | In-page anchors only to the fixed headings | Judgement |
-| RDM-27 | 8.4 | Status alert and at most one more alert | Judgement |
+| RDM-27 | 8.4 | The stability notice of a crate README, and at most one more alert | Judgement |
 | RDM-28 | 8.5 | No raw HTML | Judgement |
 | RDM-29 | 8.6 | At most one image, in the root README | Judgement |
 | RDM-30 | 8.6 | At most one badge, the CI status, in the root README | Judgement |
@@ -383,14 +396,14 @@ This skeleton shows the form of a crate README with placeholders in angle bracke
 
 <What the crate is, in one sentence.> <Where it fits, and which sibling crate to use instead.>
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> This crate follows Semantic Versioning for its documented public API. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise leaves out.
 
 ## Installation
 
 ```toml
 [dependencies]
-<crate-name> = "<full version>"
+<crate-name> = "<major>.<minor>"
 ```
 
 ## Example

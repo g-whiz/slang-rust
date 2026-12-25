@@ -22,7 +22,6 @@ pub(crate) struct RuleSet {
     pub(crate) called_callbacks: &'static [NameRule],
     pub(crate) wrapped: &'static [NameRule],
     pub(crate) without_default: &'static [NameRule],
-    pub(crate) abi_probe: bool,
     pub(crate) initializers_in_place: bool,
 }
 
@@ -399,7 +398,6 @@ pub(crate) const SLANG: RuleSet = RuleSet {
     called_callbacks: &[],
     wrapped: &[],
     without_default: &[],
-    abi_probe: false,
     initializers_in_place: false,
 };
 
@@ -885,7 +883,6 @@ pub(crate) const SLANG_RHI: RuleSet = RuleSet {
         without_default("rhi::SamplerDesc", BRACED_INITIALIZER),
         without_default("rhi::RenderPassColorAttachment", BRACED_INITIALIZER),
     ],
-    abi_probe: true,
     initializers_in_place: true,
 };
 

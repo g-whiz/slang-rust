@@ -10,6 +10,15 @@ use crate::owned::Owned;
 
 /// The format of the texels of a texture.
 ///
+/// One type covers the formats of colours and of depths, as in the C++
+/// library, so the compiler does not tell them apart.
+/// [`RenderPipelineDesc::new`](crate::RenderPipelineDesc::new) takes a format
+/// of a colour, which is every format but [`Format::D32Float`], and
+/// [`RenderPipelineDesc::with_depth_format`](crate::RenderPipelineDesc::with_depth_format)
+/// takes [`Format::D32Float`] only. The creation of a pipeline refuses any
+/// other combination with
+/// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument).
+///
 /// Each format has four bytes for each texel. The enumeration is
 /// non-exhaustive, so a later version can add formats, and a `match` on it
 /// needs a wildcard arm.
@@ -71,7 +80,7 @@ bitflags::bitflags! {
     /// let usage = TextureUsage::RENDER_TARGET | TextureUsage::COPY_SOURCE;
     /// assert!(usage.contains(TextureUsage::COPY_SOURCE));
     /// ```
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct TextureUsage: u32 {
         /// A shader samples or reads the texture.
         const SHADER_RESOURCE = 1;
@@ -429,10 +438,10 @@ impl Device {
     /// needs a GPU driver at run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
-    /// use slang_rhi::{Device, DeviceOptions, Format, TextureDesc, TextureUsage};
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc, Format, TextureDesc, TextureUsage};
     ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// let texels: Vec<u8> = (0..16).collect();
     /// let desc = TextureDesc::new(
     ///     [2, 2],
@@ -456,19 +465,19 @@ impl Device {
     /// call into slang-rhi, on a device of the type
     /// [`DeviceType::Cpu`](crate::DeviceType::Cpu). Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
-    /// before the call that creates the texture, when its width or height is
-    /// 0 or larger than
+    /// before the call that creates the texture, when its width or height is 0
+    /// or larger than
     /// [`DeviceInfo::max_texture_dimension_2d`](crate::DeviceInfo::max_texture_dimension_2d),
     /// when its uses are empty or hold a bit that [`TextureUsage`] does not
     /// define, when a texture of a depth format has a use other than
-    /// [`TextureUsage::DEPTH_STENCIL`] or one of a colour format has that
-    /// use, when a Vulkan device does not support the depth format as a depth
+    /// [`TextureUsage::DEPTH_STENCIL`] or one of a colour format has that use,
+    /// when a Vulkan device does not support the depth format as a depth
     /// target, or when `initial` is given for a depth format or its length is
     /// not 4 bytes for each texel. Returns the error that slang-rhi reports
     /// for the creation.
     pub fn create_texture(&self, desc: &TextureDesc, initial: Option<&[u8]>) -> Result<Texture> {
         error::check_device_type(self.info().device_type(), Operation::CreateTexture)?;
-        check_desc(desc, self.info().max_texture_dimension_2d())?;
+        check_desc(desc, self.max_texture_size())?;
         if let Some(initial) = initial {
             check_initial(desc, initial.len())?;
         }

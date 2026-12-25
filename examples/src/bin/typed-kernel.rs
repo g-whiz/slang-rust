@@ -64,7 +64,7 @@ use particles::Shader;
 
 #[expect(
     clippy::partial_pub_fields,
-    reason = "the generated `Shader` keeps its module private behind `Shader::module`, and `Particle` keeps its padding private"
+    reason = "the generated `Particle` keeps its padding private"
 )]
 mod particles {
     slango_macros::shader!("../../shaders/particles.slang");
@@ -131,13 +131,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         dt: DT,
         count,
     };
-    shader.advance.dispatch(&args, [count, 1, 1])?;
+    shader.advance()?.dispatch(&args, [count, 1, 1])?;
     let advanced = particles.read()?;
     let energies = energy.read()?;
 
     println!(
         "kernel {} with gravity = {GRAVITY:?} and dt = {DT:?} over {count} particles",
-        shader.advance.kernel().name()
+        shader.advance()?.kernel().name()
     );
     for (index, (before, (after, energy))) in initial
         .iter()

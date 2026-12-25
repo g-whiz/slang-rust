@@ -1,6 +1,8 @@
 mod compute_kernel;
 mod fit_function;
 #[cfg(feature = "rhi")]
+mod included_files;
+#[cfg(feature = "rhi")]
 mod path_tracer;
 #[cfg(feature = "wgpu")]
 mod shader_playground;

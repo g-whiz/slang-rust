@@ -17,14 +17,14 @@ use crate::owned::Owned;
 /// See the example of [`SamplerDesc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum FilterMode {
+pub enum TextureFilteringMode {
     /// The value of the nearest texel.
     Point,
     /// A linear blend of the nearest texels.
     Linear,
 }
 
-impl FilterMode {
+impl TextureFilteringMode {
     fn to_raw(self) -> slang_rhi_sys::TextureFilteringMode {
         match self {
             Self::Point => slang_rhi_sys::TextureFilteringMode::Point,
@@ -43,7 +43,7 @@ impl FilterMode {
 /// See the example of [`SamplerDesc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum AddressMode {
+pub enum TextureAddressingMode {
     /// The coordinate is clamped to the texels at the edge.
     ClampToEdge,
     /// The texture repeats.
@@ -52,7 +52,7 @@ pub enum AddressMode {
     MirrorRepeat,
 }
 
-impl AddressMode {
+impl TextureAddressingMode {
     fn to_raw(self) -> slang_rhi_sys::TextureAddressingMode {
         match self {
             Self::ClampToEdge => slang_rhi_sys::TextureAddressingMode::ClampToEdge,
@@ -64,9 +64,9 @@ impl AddressMode {
 
 /// The description of a sampler that [`Device::create_sampler`] creates.
 ///
-/// Every filter is [`FilterMode::Point`] and every address mode is
-/// [`AddressMode::ClampToEdge`] unless a method of the description changes
-/// it. These defaults differ from those of slang-rhi, which are linear
+/// Every filter is [`TextureFilteringMode::Point`] and every address mode is
+/// [`TextureAddressingMode::ClampToEdge`] unless a method of the description
+/// changes it. These defaults differ from those of slang-rhi, which are linear
 /// filters and repeating textures.
 ///
 /// # Examples
@@ -75,21 +75,25 @@ impl AddressMode {
 /// texture along both axes of a two-dimensional texture:
 ///
 /// ```
-/// use slang_rhi::{AddressMode, FilterMode, SamplerDesc};
+/// use slang_rhi::{SamplerDesc, TextureAddressingMode, TextureFilteringMode};
 ///
 /// let desc = SamplerDesc::new()
-///     .with_min_filter(FilterMode::Linear)
-///     .with_mag_filter(FilterMode::Linear)
-///     .with_mip_filter(FilterMode::Point)
-///     .with_address_modes([AddressMode::Wrap, AddressMode::Wrap, AddressMode::ClampToEdge]);
+///     .with_min_filter(TextureFilteringMode::Linear)
+///     .with_mag_filter(TextureFilteringMode::Linear)
+///     .with_mip_filter(TextureFilteringMode::Point)
+///     .with_address_modes([
+///         TextureAddressingMode::Wrap,
+///         TextureAddressingMode::Wrap,
+///         TextureAddressingMode::ClampToEdge,
+///     ]);
 /// assert_ne!(desc, SamplerDesc::default());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SamplerDesc {
-    min_filter: FilterMode,
-    mag_filter: FilterMode,
-    mip_filter: FilterMode,
-    address_modes: [AddressMode; 3],
+    min_filter: TextureFilteringMode,
+    mag_filter: TextureFilteringMode,
+    mip_filter: TextureFilteringMode,
+    address_modes: [TextureAddressingMode; 3],
 }
 
 impl Default for SamplerDesc {
@@ -100,7 +104,7 @@ impl Default for SamplerDesc {
 
 impl SamplerDesc {
     /// Creates the description of a sampler with point filters and the
-    /// address mode [`AddressMode::ClampToEdge`] on every axis.
+    /// address mode [`TextureAddressingMode::ClampToEdge`] on every axis.
     ///
     /// # Examples
     ///
@@ -108,10 +112,10 @@ impl SamplerDesc {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            min_filter: FilterMode::Point,
-            mag_filter: FilterMode::Point,
-            mip_filter: FilterMode::Point,
-            address_modes: [AddressMode::ClampToEdge; 3],
+            min_filter: TextureFilteringMode::Point,
+            mag_filter: TextureFilteringMode::Point,
+            mip_filter: TextureFilteringMode::Point,
+            address_modes: [TextureAddressingMode::ClampToEdge; 3],
         }
     }
 
@@ -122,7 +126,7 @@ impl SamplerDesc {
     ///
     /// See the example of [`SamplerDesc`].
     #[must_use]
-    pub fn with_min_filter(self, filter: FilterMode) -> Self {
+    pub fn with_min_filter(self, filter: TextureFilteringMode) -> Self {
         Self {
             min_filter: filter,
             ..self
@@ -136,7 +140,7 @@ impl SamplerDesc {
     ///
     /// See the example of [`SamplerDesc`].
     #[must_use]
-    pub fn with_mag_filter(self, filter: FilterMode) -> Self {
+    pub fn with_mag_filter(self, filter: TextureFilteringMode) -> Self {
         Self {
             mag_filter: filter,
             ..self
@@ -149,7 +153,7 @@ impl SamplerDesc {
     ///
     /// See the example of [`SamplerDesc`].
     #[must_use]
-    pub fn with_mip_filter(self, filter: FilterMode) -> Self {
+    pub fn with_mip_filter(self, filter: TextureFilteringMode) -> Self {
         Self {
             mip_filter: filter,
             ..self
@@ -163,7 +167,7 @@ impl SamplerDesc {
     ///
     /// See the example of [`SamplerDesc`].
     #[must_use]
-    pub fn with_address_modes(self, address_modes: [AddressMode; 3]) -> Self {
+    pub fn with_address_modes(self, address_modes: [TextureAddressingMode; 3]) -> Self {
         Self {
             address_modes,
             ..self
@@ -175,7 +179,8 @@ impl SamplerDesc {
     /// comparison `Never`, no anisotropy, no bias, levels of detail from 0 to
     /// 1000, and a border colour of zero.
     fn to_raw(self) -> slang_rhi_sys::SamplerDesc {
-        let [address_u, address_v, address_w] = self.address_modes.map(AddressMode::to_raw);
+        let [address_u, address_v, address_w] =
+            self.address_modes.map(TextureAddressingMode::to_raw);
         slang_rhi_sys::SamplerDesc {
             structType: slang_rhi_sys::StructType::SamplerDesc,
             next: ptr::null(),
@@ -255,10 +260,10 @@ impl Device {
     /// needs a GPU driver at run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
-    /// use slang_rhi::{Device, DeviceOptions, SamplerDesc};
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc, SamplerDesc};
     ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// let sampler = device.create_sampler(&SamplerDesc::new())?;
     /// # drop(sampler);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -296,26 +301,26 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use super::{AddressMode, FilterMode, SamplerDesc};
+    use super::{SamplerDesc, TextureAddressingMode, TextureFilteringMode};
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
 
     #[test]
     fn the_value_types_of_samplers_are_send_and_sync() {
         assert_send_sync::<SamplerDesc>();
-        assert_send_sync::<FilterMode>();
-        assert_send_sync::<AddressMode>();
+        assert_send_sync::<TextureFilteringMode>();
+        assert_send_sync::<TextureAddressingMode>();
     }
 
     #[test]
     fn sampler_desc_writes_every_field_with_the_fixed_values() {
         let raw = SamplerDesc::new()
-            .with_min_filter(FilterMode::Linear)
-            .with_mip_filter(FilterMode::Linear)
+            .with_min_filter(TextureFilteringMode::Linear)
+            .with_mip_filter(TextureFilteringMode::Linear)
             .with_address_modes([
-                AddressMode::Wrap,
-                AddressMode::MirrorRepeat,
-                AddressMode::ClampToEdge,
+                TextureAddressingMode::Wrap,
+                TextureAddressingMode::MirrorRepeat,
+                TextureAddressingMode::ClampToEdge,
             ])
             .to_raw();
         assert_eq!(raw.structType, slang_rhi_sys::StructType::SamplerDesc);

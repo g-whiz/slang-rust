@@ -6,9 +6,9 @@ use std::fs;
 
 use slang_compiler::reflection::{LayoutSize, TypeLayout, VariableLayout};
 use slang_compiler::{
-    Blob, CompilerOptions, Component, DebugInfoLevel, ErrorKind, FloatingPointMode, GlobalSession,
-    LanguageVersion, LineDirectiveMode, LinkedProgram, MatrixLayout, OptimizationLevel, OptionName,
-    ParameterCategory, Session, SessionBuilder, Target, TargetFormat, Toggle,
+    Blob, CompileTarget, CompilerOptions, Component, DebugInfoLevel, ErrorKind, FloatingPointMode,
+    GlobalSession, LanguageVersion, LineDirectiveMode, LinkedProgram, MatrixLayoutMode,
+    OptimizationLevel, OptionName, ParameterCategory, Session, SessionBuilder, Target, Toggle,
 };
 use slang_compiler_sys::CompilerOptionName;
 
@@ -42,21 +42,13 @@ void main(uint3 id : SV_DispatchThreadID)
 /// about with the diagnostic 41024 before language version 2026.
 const COMMA: &str = "int pick(int a, int b) { return (a, b); }";
 
-fn options(set: impl FnOnce(&mut CompilerOptions)) -> CompilerOptions {
-    let mut options = CompilerOptions::default();
-    set(&mut options);
-    options
-}
-
 fn raw_int(name: CompilerOptionName, value: i32) -> CompilerOptions {
-    let name = OptionName::new(name.0).expect("an option that an option set holds");
-    let mut options = CompilerOptions::default();
+    let name = OptionName::new(name).expect("an option that an option set holds");
     // SAFETY: the recorded Slang reads each option that these tests set this
     // way, `MatrixLayoutRow`, `MatrixLayoutColumn`, `UseUpToDateBinaryModule`,
     // and `RestrictiveCapabilityCheck`, as a Boolean from the first integer,
     // and 0 and 1 are values that it accepts.
-    unsafe { options.set_int(name, value, 0) };
-    options
+    unsafe { CompilerOptions::new().set_int(name, value, 0) }
 }
 
 fn build(builder: SessionBuilder) -> Session {
@@ -70,7 +62,7 @@ fn spirv_with(
 ) -> Session {
     build(
         Session::builder(global)
-            .target(Target::new(TargetFormat::Spirv).options(target))
+            .target(Target::new(CompileTarget::Spirv).options(target))
             .options(session),
     )
 }
@@ -131,7 +123,7 @@ fn use_up_to_date_binary_module_compiles_changed_source_and_wins_over_a_raw_entr
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = |toggle: Option<Toggle>, raw_off: bool| {
         let mut builder = Session::builder(&global)
-            .target(Target::new(TargetFormat::Spirv))
+            .target(Target::new(CompileTarget::Spirv))
             .search_path(&dir);
         if let Some(toggle) = toggle {
             builder = builder.use_up_to_date_binary_module(toggle);
@@ -181,25 +173,25 @@ fn use_up_to_date_binary_module_compiles_changed_source_and_wins_over_a_raw_entr
 #[test]
 fn matrix_layout_applies_only_without_a_raw_matrix_layout_entry() {
     let global = GlobalSession::new().expect("Slang creates a global session");
-    let with = |layout: MatrixLayout, session_options: CompilerOptions| {
+    let with = |layout: MatrixLayoutMode, session_options: CompilerOptions| {
         let session = build(
             Session::builder(&global)
-                .target(Target::new(TargetFormat::Spirv))
-                .matrix_layout(layout)
+                .target(Target::new(CompileTarget::Spirv))
+                .matrix_layout_mode(layout)
                 .options(session_options),
         );
         compile_spirv(&session, "layout", LAYOUT, 0)
     };
-    let row = with(MatrixLayout::RowMajor, CompilerOptions::default());
-    let column = with(MatrixLayout::ColumnMajor, CompilerOptions::default());
+    let row = with(MatrixLayoutMode::RowMajor, CompilerOptions::default());
+    let column = with(MatrixLayoutMode::ColumnMajor, CompilerOptions::default());
     assert_ne!(row, column);
     let raw_row = with(
-        MatrixLayout::ColumnMajor,
+        MatrixLayoutMode::ColumnMajor,
         raw_int(CompilerOptionName::MatrixLayoutRow, 1),
     );
     assert_eq!(raw_row, row);
     let raw_column = with(
-        MatrixLayout::RowMajor,
+        MatrixLayoutMode::RowMajor,
         raw_int(CompilerOptionName::MatrixLayoutColumn, 1),
     );
     assert_eq!(raw_column, column);
@@ -208,19 +200,15 @@ fn matrix_layout_applies_only_without_a_raw_matrix_layout_entry() {
 #[test]
 fn a_line_directive_mode_of_the_session_reaches_a_target_and_the_target_wins() {
     let global = GlobalSession::new().expect("Slang creates a global session");
-    let none = options(|options| {
-        options.line_directive_mode(LineDirectiveMode::None);
-    });
-    let standard = options(|options| {
-        options.line_directive_mode(LineDirectiveMode::Standard);
-    });
+    let none = CompilerOptions::new().line_directive_mode(LineDirectiveMode::None);
+    let standard = CompilerOptions::new().line_directive_mode(LineDirectiveMode::Standard);
     let session = build(
         Session::builder(&global)
-            .target(Target::new(TargetFormat::Hlsl))
-            .target(Target::new(TargetFormat::Hlsl).options(standard))
+            .target(Target::new(CompileTarget::Hlsl))
+            .target(Target::new(CompileTarget::Hlsl).options(standard))
             .options(none),
     );
-    let default = build(Session::builder(&global).target(Target::new(TargetFormat::Hlsl)));
+    let default = build(Session::builder(&global).target(Target::new(CompileTarget::Hlsl)));
     assert!(compile_text(&default, "layout", LAYOUT, 0).contains("#line"));
     assert!(!compile_text(&session, "layout", LAYOUT, 0).contains("#line"));
     assert!(compile_text(&session, "layout", LAYOUT, 1).contains("#line"));
@@ -229,12 +217,8 @@ fn a_line_directive_mode_of_the_session_reaches_a_target_and_the_target_wins() {
 #[test]
 fn spirv_through_glslang_shows_in_the_generator_and_a_target_wins() {
     let global = GlobalSession::new().expect("Slang creates a global session");
-    let via_glsl = options(|options| {
-        options.emit_spirv_directly(Toggle::Off);
-    });
-    let direct = options(|options| {
-        options.emit_spirv_directly(Toggle::On);
-    });
+    let via_glsl = CompilerOptions::new().emit_spirv_directly(Toggle::Off);
+    let direct = CompilerOptions::new().emit_spirv_directly(Toggle::On);
     let generator = |session: &Session| compile_spirv(session, "layout", LAYOUT, 0)[2] >> 16;
     let default = spirv_with(
         &global,
@@ -251,11 +235,7 @@ fn spirv_through_glslang_shows_in_the_generator_and_a_target_wins() {
 #[test]
 fn a_floating_point_mode_of_the_session_reaches_a_target_and_the_target_wins() {
     let global = GlobalSession::new().expect("Slang creates a global session");
-    let mode = |mode| {
-        options(|options| {
-            options.floating_point_mode(mode);
-        })
-    };
+    let mode = |mode| CompilerOptions::new().floating_point_mode(mode);
     let fast = compile_spirv(
         &spirv_with(
             &global,
@@ -293,11 +273,7 @@ fn a_floating_point_mode_of_the_session_reaches_a_target_and_the_target_wins() {
 #[test]
 fn a_scalar_layout_of_the_session_reaches_a_target_and_the_target_wins() {
     let global = GlobalSession::new().expect("Slang creates a global session");
-    let scalar = |toggle| {
-        options(|options| {
-            options.glsl_force_scalar_layout(toggle);
-        })
-    };
+    let scalar = |toggle| CompilerOptions::new().glsl_force_scalar_layout(toggle);
     let default = compile_spirv(
         &spirv_with(
             &global,
@@ -342,7 +318,7 @@ fn a_search_path_finds_an_imported_module_and_a_macro_reaches_the_source() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let session = build(
         Session::builder(&global)
-            .target(Target::new(TargetFormat::Spirv))
+            .target(Target::new(CompileTarget::Spirv))
             .search_path(&dir)
             .define("SCALE", "3.0"),
     );
@@ -352,14 +328,14 @@ fn a_search_path_finds_an_imported_module_and_a_macro_reaches_the_source() {
     assert_ne!(code.as_bytes(), []);
     let without_macro = build(
         Session::builder(&global)
-            .target(Target::new(TargetFormat::Spirv))
+            .target(Target::new(CompileTarget::Spirv))
             .search_path(&dir),
     );
     let error = compile(&without_macro, "user", source, 0).expect_err("SCALE is undefined");
     assert_eq!(error.kind(), ErrorKind::Compile);
     let without_path = build(
         Session::builder(&global)
-            .target(Target::new(TargetFormat::Spirv))
+            .target(Target::new(CompileTarget::Spirv))
             .define("SCALE", "3.0"),
     );
     let error = compile(&without_path, "user", source, 0).expect_err("helper is not found");
@@ -377,22 +353,16 @@ fn the_warning_options_turn_a_warning_into_an_error_silence_it_and_report_unknow
     let plain = load(CompilerOptions::default()).expect("a warning does not fail the load");
     assert!(has_code(&plain, 41024), "{plain}");
     for value in ["41024", "comma-operator-used-in-expression"] {
-        let error = load(options(|options| {
-            options.warnings_as_errors(value);
-        }))
-        .expect_err("the warning is an error");
+        let error = load(CompilerOptions::new().warnings_as_errors(value))
+            .expect_err("the warning is an error");
         assert_eq!(error.kind(), ErrorKind::Compile);
         assert!(has_code(error.diagnostics(), 41024), "{error}");
-        let silenced = load(options(|options| {
-            options.disable_warning(value);
-        }))
-        .expect("a disabled warning does not fail the load");
+        let silenced = load(CompilerOptions::new().disable_warning(value))
+            .expect("a disabled warning does not fail the load");
         assert!(!has_code(&silenced, 41024), "{silenced}");
     }
-    let unknown = load(options(|options| {
-        options.disable_warning("no-such-diagnostic");
-    }))
-    .expect("an unknown name does not fail the load");
+    let unknown = load(CompilerOptions::new().disable_warning("no-such-diagnostic"))
+        .expect("an unknown name does not fail the load");
     assert!(has_code(&unknown, 31111), "{unknown}");
 }
 
@@ -402,9 +372,7 @@ fn language_version_changes_how_slang_checks_source() {
     let load = |version| {
         spirv_with(
             &global,
-            options(|options| {
-                options.language_version(version);
-            }),
+            CompilerOptions::new().language_version(version),
             CompilerOptions::default(),
         )
         .load_module_from_source("comma", "comma.slang", COMMA)
@@ -431,12 +399,8 @@ fn optimization_debug_info_and_entry_point_names_change_the_spirv() {
             0,
         )
     };
-    let none = spirv(options(|options| {
-        options.optimization(OptimizationLevel::None);
-    }));
-    let maximal = spirv(options(|options| {
-        options.optimization(OptimizationLevel::Maximal);
-    }));
+    let none = spirv(CompilerOptions::new().optimization(OptimizationLevel::None));
+    let maximal = spirv(CompilerOptions::new().optimization(OptimizationLevel::Maximal));
     assert_ne!(none, maximal);
     let imports = |words: &[u32]| {
         instructions(words)
@@ -445,12 +409,8 @@ fn optimization_debug_info_and_entry_point_names_change_the_spirv() {
             .map(|instruction| literal(&instruction.operands[1..]))
             .collect::<Vec<_>>()
     };
-    let debug = spirv(options(|options| {
-        options.debug_info(DebugInfoLevel::Maximal);
-    }));
-    let no_debug = spirv(options(|options| {
-        options.debug_info(DebugInfoLevel::None);
-    }));
+    let debug = spirv(CompilerOptions::new().debug_info(DebugInfoLevel::Maximal));
+    let no_debug = spirv(CompilerOptions::new().debug_info(DebugInfoLevel::None));
     assert!(
         imports(&debug)
             .iter()
@@ -464,9 +424,7 @@ fn optimization_debug_info_and_entry_point_names_change_the_spirv() {
     let source = LAYOUT.replace("void main(", "void scale(");
     let session = spirv_with(
         &global,
-        options(|options| {
-            options.vulkan_use_entry_point_name(Toggle::On);
-        }),
+        CompilerOptions::new().vulkan_use_entry_point_name(Toggle::On),
         CompilerOptions::default(),
     );
     let module = session
@@ -512,17 +470,13 @@ fn the_layout_options_and_preserve_parameters_change_the_spirv() {
     let default = spirv(CompilerOptions::default(), CompilerOptions::default());
     let offsets = |words: &[u32]| decorations(words, DECORATION_OFFSET);
     assert!(offsets(&default).contains(&16));
-    let setters: [fn(&mut CompilerOptions); 2] = [
-        |options| {
-            options.force_dx_layout(Toggle::On);
-        },
-        |options| {
-            options.force_c_layout(Toggle::On);
-        },
+    let setters: [fn(CompilerOptions) -> CompilerOptions; 2] = [
+        |options| options.force_dx_layout(Toggle::On),
+        |options| options.force_c_layout(Toggle::On),
     ];
     for set in setters {
-        let on_session = spirv(options(set), CompilerOptions::default());
-        let on_target = spirv(CompilerOptions::default(), options(set));
+        let on_session = spirv(set(CompilerOptions::new()), CompilerOptions::default());
+        let on_target = spirv(CompilerOptions::default(), set(CompilerOptions::new()));
         assert_ne!(on_session, default);
         assert_eq!(on_session, on_target);
         assert!(
@@ -531,17 +485,13 @@ fn the_layout_options_and_preserve_parameters_change_the_spirv() {
             offsets(&on_session)
         );
     }
-    let preserve = options(|options| {
-        options.preserve_parameters(Toggle::On);
-    });
+    let preserve = CompilerOptions::new().preserve_parameters(Toggle::On);
     let on_session = spirv(preserve.clone(), CompilerOptions::default());
     let on_target = spirv(CompilerOptions::default(), preserve);
     assert_ne!(on_session, default);
     assert_eq!(on_session, on_target);
     let skipped = spirv(
-        options(|options| {
-            options.skip_spirv_validation(Toggle::On);
-        }),
+        CompilerOptions::new().skip_spirv_validation(Toggle::On),
         CompilerOptions::default(),
     );
     assert_eq!(skipped, default);
@@ -564,7 +514,7 @@ fn a_capability_permits_code_that_needs_it_under_the_restrictive_check() {
         )
     };
     let error = compile(
-        &session(Target::new(TargetFormat::Spirv).profile("spirv_1_5")),
+        &session(Target::new(CompileTarget::Spirv).profile("spirv_1_5")),
         "aborting",
         source,
         0,
@@ -574,7 +524,7 @@ fn a_capability_permits_code_that_needs_it_under_the_restrictive_check() {
     assert!(has_code(error.diagnostics(), 41013), "{error}");
     let code = compile(
         &session(
-            Target::new(TargetFormat::Spirv)
+            Target::new(CompileTarget::Spirv)
                 .profile("spirv_1_5")
                 .capability("abort"),
         ),
@@ -599,16 +549,10 @@ fn link_with_options_changes_the_code_but_not_the_reflected_layout_of_the_layout
     let default_code = code(&session, &default);
     let default_offsets = reflected_offsets(&session, &default);
     assert_eq!(default_offsets, [0, 16, 32, 64].map(LayoutSize::Finite));
-    let setters: [fn(&mut CompilerOptions); 3] = [
-        |options| {
-            options.force_dx_layout(Toggle::On);
-        },
-        |options| {
-            options.force_c_layout(Toggle::On);
-        },
-        |options| {
-            options.glsl_force_scalar_layout(Toggle::On);
-        },
+    let setters: [fn(CompilerOptions) -> CompilerOptions; 3] = [
+        |options| options.force_dx_layout(Toggle::On),
+        |options| options.force_c_layout(Toggle::On),
+        |options| options.glsl_force_scalar_layout(Toggle::On),
     ];
     for set in setters {
         let fresh = spirv_with(
@@ -616,17 +560,19 @@ fn link_with_options_changes_the_code_but_not_the_reflected_layout_of_the_layout
             CompilerOptions::default(),
             CompilerOptions::default(),
         );
-        let linked = link(&fresh, LAYOUT, Some(&options(set)));
-        let on_session = spirv_with(&global, options(set), CompilerOptions::default());
+        let linked = link(&fresh, LAYOUT, Some(&set(CompilerOptions::new())));
+        let on_session = spirv_with(
+            &global,
+            set(CompilerOptions::new()),
+            CompilerOptions::default(),
+        );
         let reference = link(&on_session, LAYOUT, None);
         assert_eq!(code(&fresh, &linked), code(&on_session, &reference));
         assert_ne!(code(&fresh, &linked), default_code);
         assert_ne!(reflected_offsets(&on_session, &reference), default_offsets);
         assert_eq!(reflected_offsets(&fresh, &linked), default_offsets);
     }
-    let preserve = options(|options| {
-        options.preserve_parameters(Toggle::On);
-    });
+    let preserve = CompilerOptions::new().preserve_parameters(Toggle::On);
     let fresh = spirv_with(
         &global,
         CompilerOptions::default(),
@@ -653,9 +599,7 @@ fn link_with_options_does_not_change_entry_point_names_or_debug_information() {
         .into_value();
     let entry_point = module.entry_point("scale").expect("the entry point exists");
     let renamed = entry_point
-        .link_with_options(&options(|options| {
-            options.vulkan_use_entry_point_name(Toggle::On);
-        }))
+        .link_with_options(&CompilerOptions::new().vulkan_use_entry_point_name(Toggle::On))
         .expect("the entry point links")
         .into_value();
     assert_eq!(entry_point_names(&code(&session, &renamed)), ["main"]);
@@ -667,9 +611,7 @@ fn link_with_options_does_not_change_entry_point_names_or_debug_information() {
     let debug = link(
         &fresh,
         LAYOUT,
-        Some(&options(|options| {
-            options.debug_info(DebugInfoLevel::Maximal);
-        })),
+        Some(&CompilerOptions::new().debug_info(DebugInfoLevel::Maximal)),
     );
     let imports = instructions(&code(&fresh, &debug))
         .iter()
@@ -703,9 +645,7 @@ fn link_with_options_after_code_was_generated_from_the_same_object_has_no_effect
         .expect("the parts compose")
         .into_value();
     let before = code(&session, &composed.link().expect("it links").into_value());
-    let scalar = options(|options| {
-        options.glsl_force_scalar_layout(Toggle::On);
-    });
+    let scalar = CompilerOptions::new().glsl_force_scalar_layout(Toggle::On);
     let after = composed
         .link_with_options(&scalar)
         .expect("it links")
@@ -727,7 +667,7 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 "#;
     let global = GlobalSession::new().expect("Slang creates a global session");
-    if let Err(error) = global.check_target_support(TargetFormat::Ptx) {
+    if let Err(error) = global.check_target_support(CompileTarget::Ptx) {
         assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
         println!("skipped: Slang finds no NVRTC here, {error}");
         return;
@@ -735,10 +675,8 @@ void main(uint3 id : SV_DispatchThreadID)
     let ptx = |args: &[&str]| {
         let session = build(
             Session::builder(&global)
-                .target(Target::new(TargetFormat::Ptx))
-                .options(options(|options| {
-                    options.downstream_args("nvrtc", args);
-                })),
+                .target(Target::new(CompileTarget::Ptx))
+                .options(CompilerOptions::new().downstream_args("nvrtc", args)),
         );
         compile(&session, "kernel", KERNEL, 0)
     };

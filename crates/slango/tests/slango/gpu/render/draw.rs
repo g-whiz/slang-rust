@@ -1,6 +1,6 @@
 use slango::{
-    AdapterSelection, Blend, Buffer, Device, DeviceOptions, FilterMode, RenderPipeline,
-    RenderPipelineOptions, Sampler, SamplerOptions, Texture, TextureFormat,
+    AdapterSelection, Blend, Buffer, ColourFormat, Device, DeviceOptions, FilterMode,
+    RenderPipeline, RenderPipelineOptions, Sampler, SamplerOptions, Texture, TextureFormat,
 };
 
 use crate::common::{
@@ -13,7 +13,12 @@ use crate::common::{
 fn illustration() -> slango::Result<()> {
     let device = Device::new(&DeviceOptions::default())?;
     let module = device.load_module(shader("quad.slang"))?;
-    let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+    let pipeline = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )?;
     let corners = [[-1.0_f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
     let positions = Buffer::from_slice(&device, &corners)?;
     let uvs = Buffer::from_slice(
@@ -27,9 +32,9 @@ fn illustration() -> slango::Result<()> {
         [0, 0, 255, 255],
         [255, 0, 0, 255],
     ];
-    let image = Texture::from_pixels(&device, [2, 2], &red_and_blue)?;
+    let image = Texture::from_pixels(&device, [2, 2], ColourFormat::Rgba8Unorm, &red_and_blue)?;
     let sampler = Sampler::new(&device, &SamplerOptions::default())?;
-    let target = Texture::new(&device, [64, 64], TextureFormat::Rgba8Unorm)?;
+    let target = Texture::zeroed(&device, [64, 64], TextureFormat::Rgba8Unorm)?;
     let identity = [
         [1.0_f32, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -45,7 +50,7 @@ fn illustration() -> slango::Result<()> {
         .vertex("input.uv", &uvs)
         .target(&target)
         .clear([0.0, 0.0, 0.0, 1.0])
-        .submit_indexed(&indices, 6, 1)?;
+        .submit_indexed(&indices, 6)?;
     let pixels: Vec<[u8; 4]> = target.read()?;
     assert_eq!(pixels[0], [255, 0, 0, 255]);
     assert_eq!(
@@ -115,8 +120,36 @@ impl Quad {
             .vertex("input.position", &self.positions)
             .vertex("input.uv", &self.uvs)
             .target(target)
-            .submit_indexed(&self.indices, 6, 1)
+            .submit_indexed(&self.indices, 6)
     }
+}
+
+#[test]
+fn a_draw_keeps_the_paths_that_the_program_builds() {
+    let device = device();
+    let pipeline = quad_pipeline(&device);
+    let image = Texture::from_pixels(
+        &device,
+        [1, 1],
+        ColourFormat::Rgba8Unorm,
+        &[[255, 0, 0, 255]],
+    )
+    .expect("an image");
+    let sampler = sampler(&device, FilterMode::Nearest);
+    let target = Texture::zeroed(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
+    let quad = Quad::new(&device);
+    let mut draw = pipeline.draw();
+    for (field, buffer) in [("position", &quad.positions), ("uv", &quad.uvs)] {
+        draw.vertex(format!("input.{field}"), buffer);
+    }
+    draw.set("transform".to_owned(), IDENTITY)
+        .texture("image".to_owned(), &image)
+        .sampler(format!("image{}", "Sampler"), &sampler)
+        .target(&target)
+        .submit_indexed(&quad.indices, 6)
+        .expect("the draw");
+    let pixels = target.read().expect("the pixels");
+    assert!(pixels.iter().all(|pixel| *pixel == [255, 0, 0, 255]));
 }
 
 #[test]
@@ -124,8 +157,13 @@ fn a_texture_is_sampled_with_nearest_and_with_linear_filtering() {
     let device = device();
     let pipeline = quad_pipeline(&device);
     let quad = Quad::new(&device);
-    let image = Texture::from_pixels(&device, [2, 1], &[[0, 0, 0, 255], [255, 255, 255, 255]])
-        .expect("an image");
+    let image = Texture::from_pixels(
+        &device,
+        [2, 1],
+        ColourFormat::Rgba8Unorm,
+        &[[0, 0, 0, 255], [255, 255, 255, 255]],
+    )
+    .expect("an image");
     let grey = |value: u8| [value, value, value, 255];
     for (filter, expected, tolerance) in [
         (
@@ -139,7 +177,8 @@ fn a_texture_is_sampled_with_nearest_and_with_linear_filtering() {
             3,
         ),
     ] {
-        let target = Texture::new(&device, [16, 1], TextureFormat::Rgba8Unorm).expect("a target");
+        let target =
+            Texture::zeroed(&device, [16, 1], TextureFormat::Rgba8Unorm).expect("a target");
         quad.draw(&pipeline, &image, &sampler(&device, filter), &target)
             .expect("the draw");
         let pixels = target.read().expect("the pixels");
@@ -163,6 +202,7 @@ fn a_texture_drawn_into_by_one_draw_is_sampled_by_the_next() {
     let image = Texture::from_pixels(
         &device,
         [2, 2],
+        ColourFormat::Rgba8Unorm,
         &[
             [255, 0, 0, 255],
             [0, 0, 255, 255],
@@ -171,10 +211,11 @@ fn a_texture_drawn_into_by_one_draw_is_sampled_by_the_next() {
         ],
     )
     .expect("an image");
-    let intermediate = Texture::new(&device, [8, 8], TextureFormat::Rgba8Unorm).expect("a texture");
+    let intermediate =
+        Texture::zeroed(&device, [8, 8], TextureFormat::Rgba8Unorm).expect("a texture");
     quad.draw(&pipeline, &image, &nearest, &intermediate)
         .expect("the first draw");
-    let target = Texture::new(&device, [16, 16], TextureFormat::Rgba8Unorm).expect("a target");
+    let target = Texture::zeroed(&device, [16, 16], TextureFormat::Rgba8Unorm).expect("a target");
     quad.draw(&pipeline, &intermediate, &nearest, &target)
         .expect("the second draw");
     let pixels = target.read().expect("the pixels");
@@ -203,10 +244,9 @@ fn alpha_blending_mixes_over_the_target_and_replace_does_not() {
         (Blend::Alpha, [128, 0, 128, 255]),
         (Blend::Replace, [255, 0, 0, 128]),
     ] {
-        let mut options = RenderPipelineOptions::default();
-        options.blend = blend;
+        let options = RenderPipelineOptions::default().with_blend(blend);
         let pipeline = flat_pipeline(&device, &options);
-        let target = Texture::new(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
+        let target = Texture::zeroed(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
         half_red
             .draw(&pipeline, &target, Some(BLUE))
             .expect("the draw");
@@ -223,7 +263,7 @@ fn alpha_blending_mixes_over_the_target_and_replace_does_not() {
 fn a_draw_without_a_clear_keeps_the_pixels_of_the_previous_draw() {
     let device = device();
     let pipeline = flat_pipeline(&device, &RenderPipelineOptions::default());
-    let target = Texture::new(&device, [16, 16], TextureFormat::Rgba8Unorm).expect("a target");
+    let target = Texture::zeroed(&device, [16, 16], TextureFormat::Rgba8Unorm).expect("a target");
     Triangles::new(
         &device,
         &[([[-1.0, -1.0, 0.5], [0.0, -1.0, 0.5], [-1.0, 1.0, 0.5]], RED)],
@@ -253,14 +293,15 @@ fn a_draw_of_zero_vertices_or_instances_clears_the_target_and_draws_nothing() {
     let pipeline = flat_pipeline(&device, &RenderPipelineOptions::default());
     let triangle = Triangles::new(&device, &[(WHOLE, RED)]);
     for (vertices, instances) in [(0, 1), (3, 0)] {
-        let target = Texture::new(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
+        let target = Texture::zeroed(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
         pipeline
             .draw()
             .vertex("input.position", &triangle.positions)
             .vertex("input.colour", &triangle.colours)
             .target(&target)
             .clear(GREEN)
-            .submit(vertices, instances)
+            .instances(instances)
+            .submit(vertices)
             .expect("the draw");
         assert_eq!(target.read().expect("the pixels"), [GREEN_PIXEL; 16]);
     }
@@ -305,12 +346,11 @@ fn each_colour_format_is_a_target_and_reads_back_in_its_byte_order_and_encoding(
     let device = device();
     let module = load(&device, FLAT);
     for (format, colour, expected, tolerance) in FORMATS {
-        let mut options = RenderPipelineOptions::default();
-        options.colour_format = format;
-        let pipeline = module
-            .render_pipeline("vsMain", "fsMain", &options)
-            .expect("the pipeline");
-        let target = Texture::new(&device, [4, 4], format).expect("a target");
+        let options = RenderPipelineOptions::default()
+            .with_colour_format(ColourFormat::try_from(format).expect("a colour format"));
+        let pipeline =
+            RenderPipeline::new(&module, "vsMain", "fsMain", &options).expect("the pipeline");
+        let target = Texture::zeroed(&device, [4, 4], format).expect("a target");
         Triangles::new(&device, &[(WHOLE, colour)])
             .draw(&pipeline, &target, None)
             .expect("the draw");
@@ -320,31 +360,28 @@ fn each_colour_format_is_a_target_and_reads_back_in_its_byte_order_and_encoding(
     }
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
 fn a_texture_wrapped_from_a_wgpu_view_is_a_target() {
     let device = device();
-    let mut options = RenderPipelineOptions::default();
-    options.colour_format = TextureFormat::Bgra8Unorm;
+    let options = RenderPipelineOptions::default().with_colour_format(ColourFormat::Bgra8Unorm);
     let pipeline = flat_pipeline(&device, &options);
-    let texture = slango::wgpu::device(&device)
-        .expect("the wgpu device of a device")
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("a texture like that of a frame of a window"),
-            size: wgpu::Extent3d {
-                width: 4,
-                height: 4,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Bgra8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+    let texture = slango::wgpu_30::device(&device).create_texture(&wgpu::TextureDescriptor {
+        label: Some("a texture like that of a frame of a window"),
+        size: wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let target = slango::wgpu::texture_from_view(&device, &view).expect("the wrapped texture");
+    let target = slango::wgpu_30::texture_from_view(&device, &view).expect("the wrapped texture");
     Triangles::new(&device, &[(WHOLE, [1.0, 0.2, 0.0, 1.0])])
         .draw(&pipeline, &target, Some(BLUE))
         .expect("the draw");
@@ -358,17 +395,28 @@ fn a_later_set_or_texture_for_a_path_replaces_the_earlier_one() {
     let quad = Quad::new(&device);
     let nearest = sampler(&device, FilterMode::Nearest);
     let depth =
-        Texture::new(&device, [1, 1], TextureFormat::Depth32Float).expect("a depth texture");
-    let green = Texture::from_pixels(&device, [1, 1], &[[0, 255, 0, 255]]).expect("an image");
-    let red_and_blue = Texture::from_pixels(&device, [2, 1], &[[255, 0, 0, 255], [0, 0, 255, 255]])
-        .expect("an image");
+        Texture::zeroed(&device, [1, 1], TextureFormat::Depth32Float).expect("a depth texture");
+    let green = Texture::from_pixels(
+        &device,
+        [1, 1],
+        ColourFormat::Rgba8Unorm,
+        &[[0, 255, 0, 255]],
+    )
+    .expect("an image");
+    let red_and_blue = Texture::from_pixels(
+        &device,
+        [2, 1],
+        ColourFormat::Rgba8Unorm,
+        &[[255, 0, 0, 255], [0, 0, 255, 255]],
+    )
+    .expect("an image");
     let mirror = [
         [-1.0_f32, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    let target = Texture::new(&device, [16, 16], TextureFormat::Rgba8Unorm).expect("a target");
+    let target = Texture::zeroed(&device, [16, 16], TextureFormat::Rgba8Unorm).expect("a target");
     pipeline
         .draw()
         .set("transform", 1.0_f32)
@@ -381,7 +429,7 @@ fn a_later_set_or_texture_for_a_path_replaces_the_earlier_one() {
         .target(&target)
         .set("transform", IDENTITY)
         .texture("image", &red_and_blue)
-        .submit_indexed(&quad.indices, 6, 1)
+        .submit_indexed(&quad.indices, 6)
         .expect("the draw");
     let pixels = target.read().expect("the pixels");
     assert_eq!(
@@ -397,7 +445,7 @@ fn a_later_vertex_buffer_for_an_attribute_replaces_the_earlier_one() {
     let triangle = Triangles::new(&device, &[(WHOLE, RED)]);
     let wrong_type = buffer(&device, &[[0.0_f32, 0.0, 1.0]; 3]);
     let green = buffer(&device, &[GREEN; 3]);
-    let target = Texture::new(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
+    let target = Texture::zeroed(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
     pipeline
         .draw()
         .vertex("input.position", &triangle.positions)
@@ -405,7 +453,7 @@ fn a_later_vertex_buffer_for_an_attribute_replaces_the_earlier_one() {
         .vertex("input.colour", &triangle.colours)
         .target(&target)
         .clear(BLUE)
-        .submit(triangle.vertices, 1)
+        .submit(triangle.vertices)
         .expect("the draw with the corrected colours");
     assert_eq!(target.read().expect("the pixels"), [RED_PIXEL; 16]);
     pipeline
@@ -415,7 +463,7 @@ fn a_later_vertex_buffer_for_an_attribute_replaces_the_earlier_one() {
         .vertex("input.colour", &green)
         .target(&target)
         .clear(BLUE)
-        .submit(triangle.vertices, 1)
+        .submit(triangle.vertices)
         .expect("the draw with the later colours");
     assert_eq!(target.read().expect("the pixels"), [GREEN_PIXEL; 16]);
 }
@@ -460,16 +508,20 @@ float4 fsMain() : SV_Target { return float4(0.0, 1.0, 0.0, 1.0); }
         .bind("corners", &corners)
         .dispatch([3, 1, 1])
         .expect("the dispatch");
-    let pipeline = module
-        .render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())
-        .expect("the pipeline");
-    let target = Texture::new(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
+    let pipeline = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    )
+    .expect("the pipeline");
+    let target = Texture::zeroed(&device, [4, 4], TextureFormat::Rgba8Unorm).expect("a target");
     pipeline
         .draw()
         .vertex("position", &corners)
         .target(&target)
         .clear(BLUE)
-        .submit(3, 1)
+        .submit(3)
         .expect("the draw");
     assert_eq!(target.read().expect("the pixels"), [GREEN_PIXEL; 16]);
     let picked = Buffer::<[f32; 4]>::zeroed(&device, 1).expect("the result");

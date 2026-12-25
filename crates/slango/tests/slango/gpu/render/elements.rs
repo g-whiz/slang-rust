@@ -30,7 +30,7 @@ fn a_draw_rejects_a_buffer_of_another_scalar_type_and_draws_with_the_same_one() 
         .vertex("position", &positions)
         .target(&target)
         .clear(BLUE)
-        .submit(0, 1);
+        .submit(0);
     assert!(cleared.is_ok(), "the clear: {cleared:?}");
     let bits: Buffer<[u32; 4]> = buffer(&device, &[GREEN.map(f32::to_bits)]);
     let rejected = pipeline
@@ -38,7 +38,7 @@ fn a_draw_rejects_a_buffer_of_another_scalar_type_and_draws_with_the_same_one() 
         .bind("colours", &bits)
         .vertex("position", &positions)
         .target(&target)
-        .submit(3, 1)
+        .submit(3)
         .map_err(|error| (error.kind(), error.to_string()));
     assert_eq!(
         rejected,
@@ -55,7 +55,7 @@ fn a_draw_rejects_a_buffer_of_another_scalar_type_and_draws_with_the_same_one() 
         .bind("colours", &colours)
         .vertex("position", &positions)
         .target(&target)
-        .submit(3, 1);
+        .submit(3);
     assert!(drawn.is_ok(), "the draw: {drawn:?}");
     assert_eq!(read(&target), [GREEN_PIXEL; 4]);
 }

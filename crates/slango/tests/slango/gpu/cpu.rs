@@ -3,7 +3,8 @@
 //! samplers, render pipelines, or ray tracing.
 
 use slango::{
-    BlasGeometry, BlasOptions, Buffer, ErrorKind, Sampler, SamplerOptions, Texture, TextureFormat,
+    Blas, BlasGeometry, BlasOptions, Buffer, ColourFormat, ErrorKind, RayTracingPipeline, Sampler,
+    SamplerOptions, Texture, TextureFormat,
 };
 
 use super::adam::{
@@ -28,6 +29,7 @@ use super::gradient::{
     assert_a_loop_of_gradient_descent_matches_the_same_loop_on_the_host,
     assert_gradients_match_values_by_hand,
 };
+use super::load::assert_an_array_with_a_link_time_length_is_unsupported;
 use crate::common::{
     assert_a_kernel_needs_a_parameter_that_it_does_not_read,
     assert_a_module_with_render_entry_points_loads_its_kernels,
@@ -53,6 +55,11 @@ fn a_kernel_on_the_cpu_needs_a_parameter_that_it_does_not_read() {
 #[test]
 fn a_module_with_render_entry_points_loads_its_kernels_on_the_cpu() {
     assert_a_module_with_render_entry_points_loads_its_kernels(&cpu_device(), "CPU");
+}
+
+#[test]
+fn an_array_with_a_link_time_length_is_unsupported_on_the_cpu() {
+    assert_an_array_with_a_link_time_length_is_unsupported(&cpu_device());
 }
 
 #[test]
@@ -191,11 +198,16 @@ fn the_cpu_refuses_textures_and_samplers_before_any_call_into_slang_rhi() {
         )
     };
     assert_eq!(
-        refused(Texture::new(&device, [2, 2], TextureFormat::Rgba8Unorm)),
+        refused(Texture::zeroed(&device, [2, 2], TextureFormat::Rgba8Unorm)),
         expected("create a texture")
     );
     assert_eq!(
-        refused(Texture::from_pixels(&device, [1, 1], &[[1, 2, 3, 4]])),
+        refused(Texture::from_pixels(
+            &device,
+            [1, 1],
+            ColourFormat::Rgba8Unorm,
+            &[[1, 2, 3, 4]]
+        )),
         expected("create a texture")
     );
     assert_eq!(
@@ -203,7 +215,7 @@ fn the_cpu_refuses_textures_and_samplers_before_any_call_into_slang_rhi() {
         expected("create a sampler")
     );
     assert_eq!(
-        refused(Texture::new(&device, [0, 2], TextureFormat::Rgba8Unorm)).0,
+        refused(Texture::zeroed(&device, [0, 2], TextureFormat::Rgba8Unorm)).0,
         ErrorKind::InvalidArgument
     );
 }
@@ -211,9 +223,9 @@ fn the_cpu_refuses_textures_and_samplers_before_any_call_into_slang_rhi() {
 #[cfg(feature = "optix")]
 #[test]
 fn a_cpu_device_with_a_directory_of_the_optix_headers_is_an_invalid_argument() {
-    let mut options = slango::DeviceOptions::default();
-    options.device_type = slango::DeviceType::Cpu;
-    options.optix_include_dir = Some(std::path::PathBuf::from("/tmp/optix/include"));
+    let options = slango::DeviceOptions::default()
+        .with_device_type(slango::DeviceType::Cpu)
+        .with_optix_include_dir("/tmp/optix/include");
     let error =
         slango::Device::new(&options).expect_err("only a CUDA device takes the OptiX headers");
     assert_eq!(
@@ -273,7 +285,8 @@ fn the_cpu_offers_no_ray_tracing() {
     );
     let corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
     assert_eq!(
-        refused(device.build_blas(
+        refused(Blas::new(
+            &device,
             &[BlasGeometry::triangles(&corners)],
             &BlasOptions::default()
         ))
@@ -293,8 +306,7 @@ fn the_cpu_offers_no_ray_tracing() {
     );
     assert_eq!(
         refused(
-            module
-                .ray_tracing_pipeline()
+            RayTracingPipeline::builder(&module)
                 .ray_generation("rayGen")
                 .max_payload_size(4)
                 .max_attribute_size(8)

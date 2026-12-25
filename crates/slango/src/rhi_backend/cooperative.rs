@@ -1,18 +1,21 @@
 use slang_compiler::reflection::ScalarType;
-use slang_compiler::{CooperativeVectorCombination, Metadata};
+use slang_compiler::{CooperativeVectorCombination, Diagnostics, Metadata};
 use slang_rhi::{
     BufferDesc, BufferUsage, CooperativeVectorComponentType, CooperativeVectorConversionDesc,
-    CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout, CooperativeVectorProperties,
+    CooperativeVectorMatrixDesc, CooperativeVectorProperties,
 };
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use crate::cooperative::{CREATE, CooperativeLayout, CooperativeVectorSupport, LOAD, STORE};
+
+use crate::cooperative::{
+    CREATE, CooperativeVectorMatrixLayout, CooperativeVectorSupport, LOAD, STORE,
+};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Code, KernelLayout, Rejection};
-use crate::tensor::Tensor;
+use crate::tensor::{Tensor, kernel_uint};
 
-const CLEAR: &str = "clear a cooperative matrix";
+const CLEAR: &str = "clear a cooperative vector matrix";
 
 /// The size in bytes of an element of a `Tensor<f32>`.
 const FLOAT_SIZE: u64 = 4;
@@ -24,9 +27,9 @@ const UPLOAD_ALIGNMENT: u64 = 4;
 const VECTORS: &str = "the feature CooperativeVector of slang-rhi";
 const TRAINING: &str = "the training feature of cooperative vectors";
 
-/// The buffer of slang-rhi that holds a [`crate::CooperativeMatrix`].
+/// The buffer of slang-rhi that holds a [`crate::CooperativeVectorMatrix`].
 #[derive(Debug)]
-pub(crate) struct CooperativeMatrix {
+pub(crate) struct CooperativeVectorMatrix {
     buffer: slang_rhi::Buffer,
     /// The bytes of the matrix with every element 0, whose layout only the
     /// driver knows.
@@ -36,15 +39,14 @@ pub(crate) struct CooperativeMatrix {
     desc: CooperativeVectorMatrixDesc,
 }
 
-impl CooperativeMatrix {
+impl CooperativeVectorMatrix {
     /// Creates a matrix of `half` elements, all 0, in the layout `layout`, or
     /// fails with [`ErrorKind::Unsupported`] on a device that does not offer
     /// what the layout is for.
     pub(crate) fn zeroed(
         device: &Device,
-        rows: u32,
-        columns: u32,
-        layout: CooperativeLayout,
+        [rows, columns]: [u32; 2],
+        layout: CooperativeVectorMatrixLayout,
     ) -> Result<Self> {
         check_layout(device, layout)?;
         let half = CooperativeVectorComponentType::Float16;
@@ -53,7 +55,7 @@ impl CooperativeMatrix {
             rows,
             columns,
             half,
-            CooperativeVectorMatrixLayout::RowMajor,
+            slang_rhi::CooperativeVectorMatrixLayout::RowMajor,
         );
         let failed = |error| from_rhi(CREATE, Call::Other, error);
         let rhi = device.rhi_device();
@@ -63,8 +65,15 @@ impl CooperativeMatrix {
             .next_multiple_of(UPLOAD_ALIGNMENT);
         let mut zeros = zero_bytes(size)?;
         let source = zero_bytes(rhi.cooperative_vector_matrix_size(&plain).map_err(failed)?)?;
-        rhi.convert_cooperative_vector_matrix(&mut zeros, &desc, &source, &plain)
-            .map_err(failed)?;
+        rhi.convert_cooperative_vector_matrix(
+            &mut zeros,
+            &source,
+            &CooperativeVectorConversionDesc {
+                destination: desc,
+                source: plain,
+            },
+        )
+        .map_err(failed)?;
         let usages = BufferUsage::SHADER_RESOURCE
             | BufferUsage::UNORDERED_ACCESS
             | BufferUsage::COPY_SOURCE
@@ -158,29 +167,33 @@ fn zero_bytes(size: u64) -> Result<Vec<u8>> {
 }
 
 /// Returns the description of the elements of `tensor`, a contiguous matrix
-/// whose shape is that of a cooperative matrix.
+/// whose shape is that of a cooperative vector matrix.
 fn tensor_desc(tensor: &Tensor<f32>, rows: u32, columns: u32) -> CooperativeVectorMatrixDesc {
     CooperativeVectorMatrixDesc::new(
         rows,
         columns,
         CooperativeVectorComponentType::Float32,
-        CooperativeVectorMatrixLayout::RowMajor,
+        slang_rhi::CooperativeVectorMatrixLayout::RowMajor,
     )
-    .with_offset(u64::from(tensor.strided().offset) * FLOAT_SIZE)
+    .with_offset(u64::from(kernel_uint(tensor.offset())) * FLOAT_SIZE)
 }
 
-fn rhi_layout(layout: CooperativeLayout) -> CooperativeVectorMatrixLayout {
+fn rhi_layout(layout: CooperativeVectorMatrixLayout) -> slang_rhi::CooperativeVectorMatrixLayout {
     match layout {
-        CooperativeLayout::Inferencing => CooperativeVectorMatrixLayout::InferencingOptimal,
-        CooperativeLayout::Training => CooperativeVectorMatrixLayout::TrainingOptimal,
+        CooperativeVectorMatrixLayout::Inferencing => {
+            slang_rhi::CooperativeVectorMatrixLayout::InferencingOptimal
+        }
+        CooperativeVectorMatrixLayout::Training => {
+            slang_rhi::CooperativeVectorMatrixLayout::TrainingOptimal
+        }
     }
 }
 
 /// Fails with [`ErrorKind::Unsupported`] when `device` offers no cooperative
 /// vectors, or no training with them for a matrix that a kernel accumulates
 /// into.
-fn check_layout(device: &Device, layout: CooperativeLayout) -> Result<()> {
-    let trains = layout == CooperativeLayout::Training;
+fn check_layout(device: &Device, layout: CooperativeVectorMatrixLayout) -> Result<()> {
+    let trains = layout == CooperativeVectorMatrixLayout::Training;
     let Some(missing) = missing_feature(device.cooperative_vector_support(), trains) else {
         return Ok(());
     };
@@ -212,7 +225,7 @@ fn missing_feature(support: CooperativeVectorSupport, trains: bool) -> Option<&'
 fn unsupported_use(support: CooperativeVectorSupport, uses: &str, trains: bool) -> Option<String> {
     let feature = missing_feature(support, trains)?;
     let what = if support.inferencing() {
-        "accumulates into a cooperative matrix"
+        "accumulates into a cooperative vector matrix"
     } else {
         uses
     };
@@ -333,7 +346,7 @@ pub(super) fn rejection(
     Ok(Some(Rejection {
         kind: ErrorKind::Unsupported,
         detail: format!("the kernel `{}` {problem}", layout.name),
-        source: None,
+        diagnostics: Diagnostics::default(),
     }))
 }
 
@@ -342,7 +355,7 @@ fn trains(metadata: Option<&Metadata>) -> Result<bool> {
     let Some(types) = metadata.and_then(Metadata::cooperative_types) else {
         return Ok(false);
     };
-    let vectors = types.cooperative_vector_types().map_err(Error::compile)?;
+    let vectors = types.vector_types().map_err(Error::compile)?;
     Ok(vectors.iter().any(|ty| ty.used_for_training_op))
 }
 
@@ -352,9 +365,7 @@ fn unlisted(device: &Device, metadata: Option<&Metadata>) -> Result<Option<Strin
     let Some(types) = metadata.and_then(Metadata::cooperative_types) else {
         return Ok(None);
     };
-    let combinations = types
-        .cooperative_vector_combinations()
-        .map_err(Error::compile)?;
+    let combinations = types.vector_combinations().map_err(Error::compile)?;
     if combinations.is_empty() {
         return Ok(None);
     }

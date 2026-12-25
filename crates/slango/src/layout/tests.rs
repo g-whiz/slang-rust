@@ -1,11 +1,13 @@
 use slang_compiler::reflection::ScalarType;
 
+use slang_compiler::Diagnostics;
+
 use super::{
     Attribute, Binding, CompiledRender, KernelLayout, LOAD, Offsets, Position, Registers,
     Rejection, RenderLayout, RenderStage, Resource, Role, Scalar, Usage, attribute_type,
     declares_cooperative_vector, render_record, used_acceleration_structure, written_bool_size,
 };
-use crate::error::{Error, ErrorKind};
+use crate::error::{COMPILE, Error, ErrorKind};
 
 mod ffi;
 
@@ -144,9 +146,12 @@ fn unsupported() -> Error {
         .with_detail("the parameter `image` is a texture".to_owned())
 }
 
+/// An error in the form that `Error::compile` gives a failure of Slang.
 fn slang_failure() -> Error {
-    Error::new(ErrorKind::Compile, "compile a Slang module")
-        .with_source(std::io::Error::other("Slang reports error 30019"))
+    Error::new(ErrorKind::Compile, COMPILE).with_messages(
+        "cannot generate code:\nerror 30019",
+        Diagnostics::new("error 30019".to_owned()),
+    )
 }
 
 fn not_spirv() -> Error {
@@ -189,7 +194,7 @@ fn a_refused_parameter_of_a_render_entry_point_becomes_its_rejection() {
         &Rejection {
             kind: ErrorKind::UnsupportedParameter,
             detail: "the parameter `image` is a texture".to_owned(),
-            source: None,
+            diagnostics: Diagnostics::default(),
         }
     );
 }
@@ -206,8 +211,9 @@ fn a_failure_of_slang_in_the_walk_of_a_render_entry_point_becomes_its_rejection(
         rejection_of(&record),
         &Rejection {
             kind: ErrorKind::Compile,
-            detail: "Slang failed on the fragment entry point `fsMain`".to_owned(),
-            source: Some("Slang reports error 30019".to_owned()),
+            detail: "Slang failed on the fragment entry point `fsMain`: cannot generate code"
+                .to_owned(),
+            diagnostics: Diagnostics::new("error 30019".to_owned()),
         }
     );
 }
@@ -217,12 +223,12 @@ fn a_failure_to_generate_the_spirv_of_a_render_entry_point_becomes_its_rejection
     let cases = [
         (
             slang_failure(),
-            "Slang failed on the vertex entry point `vsMain`",
-            Some("Slang reports error 30019"),
+            "Slang failed on the vertex entry point `vsMain`: cannot generate code",
+            "error 30019",
         ),
-        (not_spirv(), "not a sequence of SPIR-V words", None),
+        (not_spirv(), "not a sequence of SPIR-V words", ""),
     ];
-    for (error, detail, source) in cases {
+    for (error, detail, diagnostics) in cases {
         let record = render_record(
             "vsMain".to_owned(),
             Role::Vertex,
@@ -234,17 +240,17 @@ fn a_failure_to_generate_the_spirv_of_a_render_entry_point_becomes_its_rejection
             &Rejection {
                 kind: ErrorKind::Compile,
                 detail: detail.to_owned(),
-                source: source.map(str::to_owned),
+                diagnostics: Diagnostics::new(diagnostics.to_owned()),
             }
         );
     }
 }
 
 #[test]
-fn a_rejection_keeps_the_text_of_the_source_apart_from_the_detail() {
+fn a_rejection_keeps_the_messages_of_slang_apart_from_the_detail() {
     let error = Error::new(ErrorKind::Compile, LOAD)
         .with_detail("Slang reports no layout for the entry point".to_owned())
-        .with_source(std::io::Error::other("Slang reports error 30019"));
+        .with_diagnostics(Diagnostics::new("error 30019".to_owned()));
     let record = render_record(
         "fsMain".to_owned(),
         Role::Fragment,
@@ -256,7 +262,7 @@ fn a_rejection_keeps_the_text_of_the_source_apart_from_the_detail() {
         &Rejection {
             kind: ErrorKind::Compile,
             detail: "Slang reports no layout for the entry point".to_owned(),
-            source: Some("Slang reports error 30019".to_owned()),
+            diagnostics: Diagnostics::new("error 30019".to_owned()),
         }
     );
 }

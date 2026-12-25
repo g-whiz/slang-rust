@@ -432,14 +432,8 @@ impl ResourceShape {
 /// ```
 /// use slang_compiler::reflection::LayoutSize;
 ///
-/// fn bytes(size: LayoutSize) -> Option<u64> {
-///     match size {
-///         LayoutSize::Finite(bytes) => Some(bytes),
-///         _ => None,
-///     }
-/// }
-/// assert_eq!(bytes(LayoutSize::Finite(16)), Some(16));
-/// assert_eq!(bytes(LayoutSize::Unbounded), None);
+/// assert_eq!(LayoutSize::Finite(16).finite(), Some(16));
+/// assert_eq!(LayoutSize::Unbounded.finite(), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -453,6 +447,20 @@ pub enum LayoutSize {
 }
 
 impl LayoutSize {
+    /// Returns the number when it is finite, or `None` when it is unbounded
+    /// or unknown.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`LayoutSize`].
+    #[must_use]
+    pub const fn finite(self) -> Option<u64> {
+        match self {
+            Self::Finite(number) => Some(number),
+            Self::Unbounded | Self::Unknown => None,
+        }
+    }
+
     /// Converts a size that Slang returned as `size_t`.
     ///
     /// Every supported platform has a `usize` of 64 bits, so every other
@@ -948,6 +956,14 @@ mod tests {
             LayoutSize::from_raw(SLANG_UNKNOWN_SIZE - 1),
             LayoutSize::Finite(18_446_744_073_709_551_613)
         );
+    }
+
+    #[test]
+    fn finite_returns_the_number_of_a_finite_size_alone() {
+        assert_eq!(LayoutSize::Finite(0).finite(), Some(0));
+        assert_eq!(LayoutSize::Finite(12).finite(), Some(12));
+        assert_eq!(LayoutSize::Unbounded.finite(), None);
+        assert_eq!(LayoutSize::Unknown.finite(), None);
     }
 
     #[test]

@@ -1,4 +1,7 @@
-use super::{Texture, TextureFormat, check_pixel_count, check_readable, check_size};
+use super::{
+    ColourFormat, DepthFormat, Texture, TextureFormat, check_pixel_count, check_readable,
+    check_size,
+};
 use crate::error::ErrorKind;
 
 #[test]
@@ -86,6 +89,35 @@ fn only_the_depth_format_is_a_depth_format() {
     }
 }
 
+#[test]
+fn each_format_converts_to_exactly_one_of_a_colour_and_a_depth_format_and_back() {
+    for format in [
+        TextureFormat::Rgba8Unorm,
+        TextureFormat::Rgba8UnormSrgb,
+        TextureFormat::Bgra8Unorm,
+        TextureFormat::Bgra8UnormSrgb,
+    ] {
+        let colour = ColourFormat::try_from(format).expect("a colour format");
+        assert_eq!(TextureFormat::from(colour), format);
+        let error = DepthFormat::try_from(format).expect_err("no depth format");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot convert a texture format: {format:?} is a colour format and no depth format"
+            )
+        );
+    }
+    let depth = DepthFormat::try_from(TextureFormat::Depth32Float).expect("a depth format");
+    assert_eq!(TextureFormat::from(depth), TextureFormat::Depth32Float);
+    let error = ColourFormat::try_from(TextureFormat::Depth32Float).expect_err("no colour format");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(
+        error.to_string(),
+        "cannot convert a texture format: Depth32Float is a depth format and no colour format"
+    );
+}
+
 fn assert_clone<T: Clone + 'static>() {}
 
 fn assert_send_sync_clone<T: Send + Sync + Clone + 'static>() {}
@@ -94,4 +126,6 @@ fn assert_send_sync_clone<T: Send + Sync + Clone + 'static>() {}
 fn textures_are_clone_and_formats_are_send_sync_and_clone() {
     assert_clone::<Texture>();
     assert_send_sync_clone::<TextureFormat>();
+    assert_send_sync_clone::<ColourFormat>();
+    assert_send_sync_clone::<DepthFormat>();
 }

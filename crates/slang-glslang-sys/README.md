@@ -2,8 +2,8 @@
 
 slang-glslang-sys builds glslang and SPIRV-Tools as static libraries for a Slang built from source, and holds the loader through which that Slang optimizes SPIR-V, the binary shader format of Vulkan. A Slang built from source with the feature `vendored` needs it to optimize SPIR-V, and most programs depend on [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md) instead, which installs this loader when its own feature `vendored` is on.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> The one function of this crate, `loader`, is not stable and can change in a minor release. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise of Semantic Versioning covers.
 
 ## Installation
 
@@ -11,7 +11,7 @@ A program that uses the raw bindings of [slang-compiler-sys](https://github.com/
 
 ```toml
 [dependencies]
-slang-glslang-sys = "0.3.0-alpha.1"
+slang-glslang-sys = "1.0"
 ```
 
 ## Requirements

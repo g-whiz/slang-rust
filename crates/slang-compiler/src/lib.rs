@@ -10,11 +10,13 @@
 //! native API, and the crate `slango` builds on it to run Slang code on a
 //! GPU. Use this crate to compile and reflect shaders, and
 //! `slang-compiler-sys` only to reach a part of Slang that this crate does not
-//! wrap.
+//! wrap. This crate re-exports it as [`slang_compiler_sys`], the version whose
+//! types appear in the signatures of this crate, so a program needs no
+//! dependency of its own on it.
 //!
 //! The crate offers the [`GlobalSession`], the root object of Slang from
 //! which every compilation starts, with its builder and the check of which
-//! [`TargetFormat`] values Slang can produce. It offers the [`Session`], the
+//! [`CompileTarget`] values Slang can produce. It offers the [`Session`], the
 //! context of a compilation with its targets, search paths, macros, and
 //! [`CompilerOptions`], which [`SessionBuilder`] checks and creates. A
 //! session loads each [`Module`], a
@@ -85,7 +87,7 @@
 //!
 //! ```no_run
 //! use slang_compiler::reflection::TypeKind;
-//! use slang_compiler::{Component, GlobalSession, Session, Target, TargetFormat};
+//! use slang_compiler::{CompileTarget, Component, GlobalSession, Session, Target};
 //!
 //! let source = r#"
 //!     RWStructuredBuffer<float> data;
@@ -96,7 +98,7 @@
 //!
 //! let global = GlobalSession::new()?;
 //! let session = Session::builder(&global)
-//!     .target(Target::new(TargetFormat::Spirv).profile("spirv_1_5"))
+//!     .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
 //!     .build()?;
 //! let spirv = session.target_index(0)?;
 //!
@@ -222,12 +224,88 @@
 //!   statically linked Slang does not need it, and with the feature
 //!   `vendored` of this crate, its SPIR-V does not depend on it.
 //!
+//! # Stability
+//!
+//! This crate follows [Semantic Versioning](https://semver.org/) for its
+//! documented public API, safe and unsafe functions alike, and for the names
+//! and meanings of its Cargo features. An incompatible change of these comes
+//! only with a new major version. Cargo features whose name starts with
+//! `unstable-` are the exception and can change in a minor release. A minor
+//! release can also raise the minimum supported Rust version, and a patch
+//! release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
+//! The promise of Semantic Versioning does not cover these parts, which can
+//! change incompatibly in a minor release:
+//!
+//! - Every `as_raw`, `from_raw`, and `into_raw`, and every other item that
+//!   takes or returns a type of the raw bindings, such as [`OptionName::new`].
+//! - The re-exported crate [`slang_compiler_sys`], apart from the items that
+//!   its own documentation names as stable.
+//!
+//! The raw bindings follow the headers of the Slang that the build links, so
+//! another Slang can change them without a new release of this crate.
+//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! The crate is tested with Slang 2026.23.1, which a build with the feature
 //! `vendored` also links. In a build with that Slang, [`OptionName`] accepts
 //! the compiler options that Slang gained after the version that the
 //! published release `0.2.0-alpha.1` was tested with.
+//!
+//! Some names changed, most of them to the names of Slang:
+//!
+//! | In `0.2.0-alpha.1` | Now |
+//! | --- | --- |
+//! | `TargetFormat` | [`CompileTarget`] |
+//! | `MatrixLayout` | [`MatrixLayoutMode`] |
+//! | `SessionBuilder::matrix_layout` | [`SessionBuilder::matrix_layout_mode`] |
+//! | `CooperativeTypes::cooperative_matrix_types` | [`CooperativeTypes::matrix_types`] |
+//! | `CooperativeTypes::cooperative_matrix_combinations` | [`CooperativeTypes::matrix_combinations`] |
+//! | `CooperativeTypes::cooperative_vector_types` | [`CooperativeTypes::vector_types`] |
+//! | `CooperativeTypes::cooperative_vector_combinations` | [`CooperativeTypes::vector_combinations`] |
+//!
+//! These changes can break a program as well:
+//!
+//! - The setters of [`CompilerOptions`] take and return the value, as those
+//!   of [`SessionBuilder`] and [`Target`] do, so a chain of them is an
+//!   expression. Write `options = options.debug_info(level)` where you wrote
+//!   `options.debug_info(level)` as a statement.
+//!   [`CompilerOptions::set_int`] and [`CompilerOptions::set_string`] changed
+//!   in the same way.
+//! - `CompilerOptions::enable_warning` is
+//!   [`CompilerOptions::enable_warnings`], because it takes a list of
+//!   warnings.
+//! - `OptionName::new` takes a
+//!   [`CompilerOptionName`](slang_compiler_sys::CompilerOptionName) instead
+//!   of a number. For a number, use `OptionName::try_from`.
+//! - [`CompilerOptions::set_string`] takes both texts as `impl Into<String>`.
+//!   Pass `"64"` where you passed `Some("64")`, and `""` where you passed
+//!   `None`.
+//! - `ProgramLayout::global_constant_buffer_binding` is gone, because the
+//!   number that Slang reports there can be wrong.
+//!
+//! [`VariableLayout::binding_index`](reflection::VariableLayout::binding_index)
+//! is new. It returns a binding number as a [`BindingIndex`], where
+//! [`VariableLayout::offset`](reflection::VariableLayout::offset) returns it
+//! as [`LayoutUnits`](reflection::LayoutUnits).
+//!
+//! These items are new as well:
+//!
+//! - The re-export [`slang_compiler_sys`].
+//! - The constructors [`CompilerOptions::new`] and [`Diagnostics::new`].
+//! - The methods [`EntryPoint::name`], [`TypeConformance::session`],
+//!   [`TargetIndex::get`], [`OptionName::as_raw`], and
+//!   [`LayoutSize::finite`](reflection::LayoutSize::finite).
+//! - [`Clone`] for [`SessionBuilder`], `AsRef<[u8]>` for [`Blob`], and
+//!   [`From`] for [`Component`] from a reference to each object that it can
+//!   borrow.
+//! - Equality and hashing of the handles [`Type`](reflection::Type),
+//!   [`Function`](reflection::Function), [`Variable`](reflection::Variable),
+//!   and [`Generic`](reflection::Generic), by identity within one session.
 
 #![expect(
     unsafe_code,
@@ -258,8 +336,8 @@ pub use cooperative::{
     CooperativeVectorCombination, CooperativeVectorTypeUsageInfo, Scope,
 };
 pub use enums::{
-    DebugInfoLevel, FloatingPointMode, LanguageVersion, LineDirectiveMode, MatrixLayout,
-    OptimizationLevel, ParameterCategory, Stage, TargetFormat, Toggle,
+    CompileTarget, DebugInfoLevel, FloatingPointMode, LanguageVersion, LineDirectiveMode,
+    MatrixLayoutMode, OptimizationLevel, ParameterCategory, Stage, Toggle,
 };
 pub use error::{Compiled, Diagnostics, Error, ErrorKind, Operation, Result};
 pub use global_session::{GlobalSession, GlobalSessionBuilder};
@@ -267,6 +345,7 @@ pub use guard::with_slang_call_guard;
 pub use module::{DependencyFilePaths, EntryPoint, EntryPoints, LoadedModules, Module};
 pub use options::{CompilerOptions, OptionName};
 pub use session::{Session, SessionBuilder, Target, TargetIndex};
+pub use slang_compiler_sys;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

@@ -26,8 +26,8 @@
 //! library file at run time, and its output does not depend on the libraries
 //! that the program's environment provides.
 //!
-//! The crate exports one function, [`slang_glslang_sys_loader`], which
-//! returns the loader. It installs nothing itself.
+//! The crate exports one function, [`loader`], which returns the
+//! loader. It installs nothing itself.
 //!
 //! # Installing the loader
 //!
@@ -69,7 +69,7 @@
 //!     return Err(format!("cannot create a global session: {result:?}").into());
 //! }
 //!
-//! let loader = slang_glslang_sys::slang_glslang_sys_loader();
+//! let loader = slang_glslang_sys::loader();
 //! // SAFETY: `global` is a live global session of the vendored Slang that
 //! // this program links, only this thread uses it, and the loader is a static
 //! // object.
@@ -154,6 +154,22 @@
 //! The glue code and the optimizer run inside the program's process, so a
 //! defect in them that a shader reaches affects the program as a defect of
 //! Slang does.
+//!
+//! # Stability
+//!
+//! The one function of this crate, [`loader`], is not stable. It returns a
+//! pointer to a type of the raw Slang bindings, which follow the headers of
+//! Slang, so both can change in a minor release. A minor release can also
+//! raise the minimum supported Rust version, and a patch release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
+//! # Changes from 0.2.0-alpha.1
+//!
+//! The function `slang_glslang_sys_loader` is [`loader`]. The symbol that the
+//! C++ shim exports keeps its name.
 
 #![expect(
     unsafe_code,
@@ -193,5 +209,7 @@ unsafe extern "C" {
     /// # Examples
     ///
     /// See the example of the [crate documentation](crate).
-    pub safe fn slang_glslang_sys_loader() -> *mut ISlangSharedLibraryLoader;
+    #[link_name = "slang_glslang_sys_loader"]
+    #[must_use]
+    pub safe fn loader() -> *mut ISlangSharedLibraryLoader;
 }

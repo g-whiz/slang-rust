@@ -10,8 +10,9 @@ use slang_compiler::reflection::{
 };
 use slang_compiler::{LinkedProgram, TargetIndex};
 
+use crate::Device;
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, Scalar, UsageSource, WalkedKernel};
+use crate::layout::{self, Messages, Scalar, UsageSource, WalkedKernel};
 use crate::module::Module;
 
 mod cache;
@@ -72,6 +73,16 @@ impl Function {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.signature.name
+    }
+
+    /// Returns the device of the module of the function.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.module.device
     }
 }
 
@@ -146,14 +157,15 @@ impl Module {
     ///
     /// Returns an [`Error`] of these kinds:
     ///
+    /// - [`ErrorKind::NotFound`] when the module itself declares no function
+    ///   of the name.
     /// - [`ErrorKind::InvalidArgument`] when the name is not one or more
-    ///   identifiers joined by `::`, when the module itself declares no
-    ///   function of the name or declares it more than once, for which a
-    ///   declaration without a body counts as well, or when the function is
-    ///   generic, an entry point, or a method without `static`. It is also
-    ///   the kind when the name of the module holds a double quote or a line
-    ///   break or ends in a backslash, with which no other Slang module can
-    ///   import it.
+    ///   identifiers joined by `::`, when the module declares the function
+    ///   more than once, for which a declaration without a body counts as
+    ///   well, or when the function is generic, an entry point, or a method
+    ///   without `static`. It is also the kind when the name of the module
+    ///   holds a double quote or a line break or ends in a backslash, with
+    ///   which no other Slang module can import it.
     /// - [`ErrorKind::UnsupportedParameter`] when a parameter or the result
     ///   has another type than those above, such as a structure, a texture,
     ///   or a buffer, when an `out` or `inout` parameter is a `bool`, or when
@@ -312,6 +324,10 @@ impl ValueType {
     }
 }
 
+fn not_found(detail: String) -> Error {
+    Error::new(ErrorKind::NotFound, FIND).with_detail(detail)
+}
+
 fn invalid(detail: String) -> Error {
     Error::new(ErrorKind::InvalidArgument, FIND).with_detail(detail)
 }
@@ -340,7 +356,12 @@ impl Generated {
         let entry_point = generated
             .entry_point(generate::ENTRY_POINT)
             .map_err(Error::compile)?;
-        let program = layout::link_program(session, &[module, &generated], [&entry_point])?;
+        let program = layout::link_program(
+            session,
+            &[module, &generated],
+            [&entry_point],
+            &Messages::default(),
+        )?;
         let target = session.target_index(0).map_err(Error::compile)?;
         Ok(Self { program, target })
     }
@@ -356,6 +377,7 @@ impl Generated {
             |_, walked| Ok(walked),
             |_, _, _| (),
             None,
+            &Messages::default(),
         )?;
         let walked = kernels.into_iter().next().ok_or_else(|| {
             Error::new(ErrorKind::Compile, READ_GENERATED).with_detail(
@@ -407,7 +429,7 @@ impl FunctionModule<'_> {
     /// Returns the only function named `name` whose outermost declaration is
     /// that of the module.
     fn find<'p>(&self, layout: ProgramLayout<'p>, name: &str) -> Result<reflection::Function<'p>> {
-        let own = self.module.module_reflection();
+        let own = self.module.decl();
         let found = layout.find_function_by_name(name).map_err(Error::compile)?;
         let candidates: Vec<reflection::Function<'_>> = match found {
             Some(function) if function.is_overloaded() => function.overloads().collect(),
@@ -419,7 +441,7 @@ impl FunctionModule<'_> {
             outermost.is_some() && outermost == own
         });
         let Some(function) = declared.next() else {
-            return Err(invalid(format!(
+            return Err(not_found(format!(
                 "the module `{}` itself declares no function named `{name}`",
                 self.name
             )));

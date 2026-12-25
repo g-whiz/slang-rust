@@ -1,30 +1,81 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::OwnedSource;
-use crate::layout::Source;
+use super::{OwnedSource, rejection};
+use crate::error::ErrorKind;
+use crate::layout::{Access, Binding, ElementType, KernelLayout, Resource, Scalar, Source, Usage};
+
+fn binding(index: u32, usage: Usage, resource: Resource) -> Binding {
+    Binding {
+        path: format!("b{index}"),
+        set: 0,
+        index,
+        usage,
+        resource,
+    }
+}
+
+#[test]
+fn a_kernel_is_rejected_for_the_storage_buffers_that_it_uses_over_the_limit() {
+    let storage = || Resource::StorageBuffer {
+        access: Access::ReadOnly,
+        stride: 4,
+        element: ElementType::Plain {
+            scalar: Scalar::Float32,
+            components: 1,
+        },
+    };
+    let mut layout = KernelLayout {
+        name: "sum".to_owned(),
+        thread_group_size: [1, 1, 1],
+        bindings: vec![
+            binding(0, Usage::Used, storage()),
+            binding(1, Usage::Used, storage()),
+            binding(2, Usage::Unused, storage()),
+            binding(3, Usage::Used, Resource::Sampler),
+        ],
+        immediates: None,
+        structures: Vec::new(),
+    };
+    assert_eq!(rejection(&layout, false, 2), None);
+    let refused = rejection(&layout, false, 1).expect("the kernel uses two buffers");
+    assert_eq!(refused.kind, ErrorKind::InvalidArgument);
+    assert_eq!(
+        refused.detail,
+        "the kernel `sum` uses 2 storage buffers, and the device allows 1"
+    );
+    layout
+        .bindings
+        .push(binding(4, Usage::Used, Resource::AccelerationStructure));
+    let refused = rejection(&layout, false, 1).expect("wgpu traces no rays");
+    assert_eq!(refused.kind, ErrorKind::Unsupported);
+}
 
 #[test]
 fn a_kept_source_names_its_files_from_the_working_directory_of_the_load() {
     let directory = std::env::current_dir().expect("the working directory");
-    for (path, search_path) in [
-        ("shaders/a.slang", Some("shaders")),
-        ("a.slang", Some(".")),
-        ("a.slang", None),
+    for (path, search_paths) in [
+        (
+            "shaders/a.slang",
+            vec![PathBuf::from("shaders"), PathBuf::from("lib")],
+        ),
+        ("a.slang", vec![PathBuf::from(".")]),
+        ("a.slang", Vec::new()),
     ] {
         let kept = OwnedSource::new(&Source {
             name: "a",
             path,
             text: "",
-            search_path: search_path.map(Path::new),
+            search_paths: &search_paths,
         });
         let source = kept.source();
         assert_eq!(Path::new(source.path), directory.join(path));
         assert!(Path::new(source.path).is_absolute());
         assert_eq!(
-            source.search_path,
-            search_path
-                .map(|search_path| directory.join(search_path))
-                .as_deref()
+            source.search_paths,
+            search_paths
+                .iter()
+                .map(|path| directory.join(path))
+                .collect::<Vec<PathBuf>>()
         );
     }
 }

@@ -6,7 +6,6 @@
 //! pipeline on Direct3D 12 through a defect of slang-rhi. The kernels with a
 //! global `uniform` use a `ParameterBlock`, which works on both APIs.
 
-use slang_compiler::Toggle;
 use slang_rhi::{ErrorKind, Operation};
 
 use crate::common::{float_buffer, open, options, pipeline, read, run, set_buffer, set_floats};
@@ -30,13 +29,13 @@ void main(uint3 thread : SV_DispatchThreadID)
     values[1] = constants.value.w;
 }
 "#;
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let pipeline = pipeline(&device, "constants", CONSTANTS);
     let values = float_buffer(&device, &[0.0, 0.0]);
     let mut refusals = Vec::new();
     run(&device, &pipeline, [1, 1, 1], |root| {
-        let constants = root.offset_of("constants")?.expect("constants");
+        let constants = root.offset_of("constants")?;
         assert_eq!(constants.uniform_size(), 0);
         refusals.push(
             root.set_data(constants, &[0; 4])
@@ -51,13 +50,13 @@ void main(uint3 thread : SV_DispatchThreadID)
                 .map(drop)
                 .map_err(|error| error.kind()),
         );
-        let target = root.offset_of("values")?.expect("values");
+        let target = root.offset_of("values")?;
         refusals.push(root.object(target).map(drop).map_err(|error| error.kind()));
         root.set_buffer(target, &values)?;
         let mut object = root.object(constants)?;
         set_floats(&mut object, "value", &[3.0, 0.0, 0.0, 5.0])?;
         set_floats(&mut object, "scale", &[2.0])?;
-        let value = object.offset_of("value")?.expect("value");
+        let value = object.offset_of("value")?;
         refusals.push(object.object(value).map(drop).map_err(|error| error.kind()));
         Ok(())
     });
@@ -83,15 +82,13 @@ void main(uint3 thread : SV_DispatchThreadID)
     values[0] = offset.y * factor;
 }
 "#;
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let pipeline = pipeline(&device, "settings", SETTINGS);
     let values = float_buffer(&device, &[0.0]);
     run(&device, &pipeline, [1, 1, 1], |root| {
         set_buffer(root, "values", &values)?;
-        let settings = root
-            .offset_of("Settings")?
-            .expect("the cbuffer is a parameter");
+        let settings = root.offset_of("Settings")?;
         let mut object = root.object(settings)?;
         set_floats(&mut object, "offset", &[0.0, 7.0, 0.0, 0.0])?;
         set_floats(&mut object, "factor", &[3.0])
@@ -118,7 +115,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     values[0] = block.value.x + scale;
 }
 "#;
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let pipeline = pipeline(&device, "block", BLOCK);
     let values = float_buffer(&device, &[0.0]);
@@ -126,7 +123,7 @@ void main(uint3 thread : SV_DispatchThreadID)
     run(&device, &pipeline, [1, 1, 1], |root| {
         set_buffer(root, "values", &values)?;
         set_floats(root, "scale", &[1.5])?;
-        let block = root.offset_of("block")?.expect("block");
+        let block = root.offset_of("block")?;
         assert_eq!(block.uniform_size(), 0);
         refused = Some(root.set_data(block, &[0; 4]).map_err(|error| error.kind()));
         let mut object = root.object(block)?;
@@ -140,7 +137,7 @@ void main(uint3 thread : SV_DispatchThreadID)
 /// Runs a kernel whose `ParameterBlock` holds a nested `ConstantBuffer`, a
 /// nested `ParameterBlock`, and a buffer, and no plain uniform field, on a
 /// device with the debug device of slang-rhi on or off.
-fn nested_objects_without_a_uniform_field(validation: Toggle) {
+fn nested_objects_without_a_uniform_field(validation: bool) {
     const NESTED: &str = r#"
 struct Inner
 {
@@ -166,18 +163,18 @@ void main(uint3 thread : SV_DispatchThreadID)
     let pipeline = pipeline(&device, "nested", NESTED);
     let results = float_buffer(&device, &[0.0]);
     run(&device, &pipeline, [1, 1, 1], |root| {
-        let offset = root.offset_of("outer")?.expect("outer");
+        let offset = root.offset_of("outer")?;
         let mut outer = root.object(offset)?;
-        let target = outer.offset_of("results")?.expect("results");
+        let target = outer.offset_of("results")?;
         let refused = outer
             .object(target)
             .map(drop)
             .expect_err("a buffer has no object");
         assert_eq!(refused.kind(), ErrorKind::InvalidArgument);
         outer.set_buffer(target, &results)?;
-        let inner = outer.offset_of("inner")?.expect("inner");
+        let inner = outer.offset_of("inner")?;
         set_floats(&mut outer.object(inner)?, "value", &[10.0, 0.0, 0.0, 0.0])?;
-        let deep = outer.offset_of("deep")?.expect("deep");
+        let deep = outer.offset_of("deep")?;
         set_floats(&mut outer.object(deep)?, "value", &[0.0, 0.5, 0.0, 0.0])
     });
     assert_eq!(read(&device, &results), [10.5]);
@@ -186,12 +183,12 @@ void main(uint3 thread : SV_DispatchThreadID)
 
 #[test]
 fn nested_objects_without_a_uniform_field_are_reached_one_object_at_a_time() {
-    nested_objects_without_a_uniform_field(Toggle::Off);
+    nested_objects_without_a_uniform_field(false);
 }
 
 #[test]
 fn nested_objects_are_reached_through_the_debug_device_of_slang_rhi() {
-    nested_objects_without_a_uniform_field(Toggle::On);
+    nested_objects_without_a_uniform_field(true);
 }
 
 #[test]
@@ -217,14 +214,14 @@ void main(uint3 thread : SV_DispatchThreadID)
     outer.results[0] = outer.factor * outer.inner.value.x + outer.deep.value.y;
 }
 "#;
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let pipeline = pipeline(&device, "nested", NESTED);
     let results = float_buffer(&device, &[0.0]);
     run(&device, &pipeline, [1, 1, 1], |root| {
-        let offset = root.offset_of("outer")?.expect("outer");
+        let offset = root.offset_of("outer")?;
         let mut outer = root.object(offset)?;
-        let factor = outer.offset_of("factor")?.expect("factor");
+        let factor = outer.offset_of("factor")?;
         let refused = outer
             .object(factor)
             .map(drop)
@@ -233,9 +230,9 @@ void main(uint3 thread : SV_DispatchThreadID)
         assert_eq!(refused.operation(), Operation::GetObject);
         outer.set_data(factor, &2.0_f32.to_le_bytes())?;
         set_buffer(&mut outer, "results", &results)?;
-        let inner = outer.offset_of("inner")?.expect("inner");
+        let inner = outer.offset_of("inner")?;
         set_floats(&mut outer.object(inner)?, "value", &[10.0, 0.0, 0.0, 0.0])?;
-        let deep = outer.offset_of("deep")?.expect("deep");
+        let deep = outer.offset_of("deep")?;
         set_floats(&mut outer.object(deep)?, "value", &[0.0, 0.5, 0.0, 0.0])
     });
     assert_eq!(read(&device, &results), [20.5]);
@@ -270,15 +267,15 @@ void main(uint3 thread : SV_DispatchThreadID)
     values[0] = 1.0;
 }
 "#;
-    let (options, messages) = options(Toggle::Off);
+    let (options, messages) = options(false);
     let device = open(&options);
     let pipeline = pipeline(&device, "structures", STRUCTURES);
     let values = float_buffer(&device, &[0.0]);
     let mut refusals = Vec::new();
     run(&device, &pipeline, [1, 1, 1], |root| {
         set_buffer(root, "values", &values)?;
-        let mixed = root.offset_of("mixed")?.expect("mixed");
-        let pair = root.offset_of("pair")?.expect("pair");
+        let mixed = root.offset_of("mixed")?;
+        let pair = root.offset_of("pair")?;
         refusals.push(root.object(mixed).map(drop));
         refusals.push(root.set_buffer(mixed, &values));
         refusals.push(root.set_buffer(pair, &values));

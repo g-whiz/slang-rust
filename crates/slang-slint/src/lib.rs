@@ -36,7 +36,7 @@
 //! Slint with
 //! [`WGPUConfiguration::Manual`](slint::wgpu_30::WGPUConfiguration::Manual)
 //! and turn it into a [`slango::Device`] with
-//! [`slango::wgpu::from_device_and_queue`], which needs nothing from this
+//! [`slango::wgpu_30::from_device_and_queue`], which needs nothing from this
 //! crate. With [`wgpu_configuration`], the program needs no code of its own
 //! to create the device.
 //!
@@ -68,7 +68,7 @@
 //! use std::rc::Rc;
 //!
 //! use slang_slint::View;
-//! use slango::RenderPipelineOptions;
+//! use slango::{RenderPipeline, RenderPipelineOptions};
 //! use slint::{ComponentHandle, RenderingState};
 //!
 //! slint::slint! {
@@ -95,7 +95,8 @@
 //! fn set_up(app: &App, api: &slint::GraphicsAPI<'_>) -> Result<View, Box<dyn Error>> {
 //!     let device = slang_slint::device(api)?;
 //!     let module = device.load_module("/tmp/shaders/gradient.slang")?;
-//!     let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+//!     let options = RenderPipelineOptions::default();
+//!     let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
 //!     let view = View::new(device, pipeline, physical_size(app))?;
 //!     app.set_view(view.to_image()?);
 //!     Ok(view)
@@ -105,7 +106,7 @@
 //!     if view.resize(physical_size(app))? {
 //!         app.set_view(view.to_image()?);
 //!     }
-//!     view.draw().submit(3, 1)?;
+//!     view.draw().submit(3)?;
 //!     Ok(())
 //! }
 //!
@@ -145,7 +146,18 @@
 //! The package `slang-rust-examples` in the repository of this crate holds
 //! the complete program `shader-playground`, which shows a shader in a Slint
 //! window with two sliders whose values it sets on the shader by name, and
-//! loads the shader again whenever its file changes.
+//! loads the shader again whenever its file changes, with
+//! [`View::set_pipeline`].
+//!
+//! # The version of slango
+//!
+//! The API of this crate also names types of `slango`, such as the
+//! [`slango::Device`] that [`device`] returns. The crate re-exports `slango`,
+//! so a program reaches the matching version as `slang_slint::slango` without
+//! a dependency of its own. A program that calls the macro `shader!` of the
+//! crate `slango-macros` still depends on `slango` itself, because the
+//! generated code names that crate, and then names the version that this
+//! crate requires.
 //!
 //! # The version of Slint
 //!
@@ -153,18 +165,24 @@
 //! returns a [`WGPUConfiguration`](slint::wgpu_30::WGPUConfiguration),
 //! [`device`] takes a [`slint::GraphicsAPI`], and [`View::to_image`] returns
 //! a [`slint::Image`]. The program therefore uses the same Slint as this
-//! crate, which requires Slint 1.18 with the requirement `~1.18`, so the
-//! program depends on `slint` with a requirement that selects a 1.18
-//! release, such as `slint = "~1.18"`. With a requirement that selects a
-//! later minor version, Cargo builds a second Slint for the program, whose
-//! types differ from those of this crate, and the build fails with type
-//! errors that do not name the version.
+//! crate, which works with Slint 1.18 and 1.19. Cargo selects one of them for
+//! both when the requirement of the program allows it, as `slint = "1"` does.
+//! With a requirement that excludes these versions, such as
+//! `slint = "~1.17"`, Cargo fails with
+//! ``failed to select a version for `slint` ``.
 //!
 //! The wgpu items of Slint that this crate uses come from its feature
 //! `unstable-wgpu-30`, which this crate enables and Slint keeps outside its
-//! promise of compatibility between minor versions. A version of this crate
-//! that moves to another minor version of Slint is therefore a breaking
-//! change.
+//! promise of compatibility between minor versions. The requirement therefore
+//! names only the minor versions with which this crate was tested.
+//!
+//! **A minor release of this crate can move to another major version of
+//! wgpu, while a move to an incompatible version of Slint is a major
+//! release,** as [Stability](#stability) states. [`wgpu_configuration`] and
+//! [`device`] change with wgpu, and the feature `unstable-wgpu-30` of
+//! `slango`, which this crate enables for a program that uses it, adds a
+//! module that `slango` keeps outside its own promise of compatibility. A
+//! version of this crate therefore requires one exact version of `slango`.
 //!
 //! # Driving frames
 //!
@@ -236,6 +254,61 @@
 //! [crate documentation of `slango`](slango) describes, including how the
 //! feature `vendored` builds Slang from source in place of the Slang of a
 //! Vulkan SDK.
+//!
+//! # Stability
+//!
+//! This crate follows [Semantic Versioning](https://semver.org/) for its
+//! documented public API, safe and unsafe functions alike, and for the names
+//! and meanings of its Cargo features. An incompatible change of these comes
+//! only with a new major version. Cargo features whose name starts with
+//! `unstable-` are the exception and can change in a minor release. A minor
+//! release can also raise the minimum supported Rust version, and a patch
+//! release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
+//! The promise of Semantic Versioning does not cover these parts, which can
+//! change incompatibly in a minor release, because wgpu releases incompatible
+//! versions more often than this crate does:
+//!
+//! - The function [`wgpu_configuration`]. It returns a type of Slint's wgpu
+//!   API, which Slint itself does not keep stable.
+//! - The version of wgpu that [`device`](device()) accepts, now wgpu 30. The
+//!   signature of `device` is covered.
+//!
+//! The other items name only stable types of Slint, so a move to an
+//! incompatible version of Slint is a major release of this crate.
+//!
+//! This crate re-exports [`slango`]. The parts that the promise of `slango`
+//! does not cover, such as its module `wgpu_30`, are not covered here either
+//! and can change in a minor release.
+//!
+//! # Changes from 0.2.0-alpha.1
+//!
+//! These changes can stop the build of a program that was written for the
+//! published release `0.2.0-alpha.1` of this crate:
+//!
+//! - The changes of the crate `slango`, which its
+//!   [crate documentation](slango#changes-from-020-alpha1) lists. Among them
+//!   is [`slango::Draw::submit`], with which a program ends the draw that
+//!   [`View::draw`] starts, and which takes no number of instances now.
+//!
+//! Such a program can also notice these changes:
+//!
+//! - [`View::new`] fails with the new kind [`ErrorKind::InvalidPipeline`] for a
+//!   render pipeline of another device or with another colour format than
+//!   [`slango::ColourFormat::Rgba8Unorm`], where each draw failed before.
+//! - The crate also works with Slint 1.19. Cargo can therefore select that
+//!   version for a program whose requirement allows it.
+//!
+//! That release did not have these parts:
+//!
+//! - [`View::set_pipeline`], which replaces the render pipeline of a view, such
+//!   as after the program has loaded a changed shader.
+//! - The re-export of [`slango`], as
+//!   [The version of slango](#the-version-of-slango) describes.
 
 mod device;
 mod error;
@@ -243,6 +316,7 @@ mod view;
 
 pub use device::{device, wgpu_configuration};
 pub use error::{Error, ErrorKind, Result};
+pub use slango;
 pub use view::View;
 
 #[cfg(doctest)]

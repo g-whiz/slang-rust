@@ -4,9 +4,47 @@
 use std::fs;
 use std::path::PathBuf;
 
-use slango::{AdapterSelection, Buffer, Device, ErrorKind, FilterMode, Tensor, Texture};
+use slango::{
+    AdapterSelection, Buffer, ColourFormat, Device, ErrorKind, FilterMode, Tensor, Texture,
+};
 
 use crate::common::{buffer, device_on, load, sampler, shader};
+
+#[test]
+fn a_call_keeps_the_names_that_a_loop_builds() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let module = load(
+        &device,
+        "float weigh(float x0, float x1, float w0, float w1) { return x0 * w0 + x1 * w1; }",
+    );
+    let function = module.function("weigh")?;
+    let inputs = [
+        Tensor::from_slice(&device, &[2], &[1.0_f32, 2.0])?,
+        Tensor::from_slice(&device, &[2], &[3.0_f32, 4.0])?,
+    ];
+    let mut call = function.call();
+    for (index, (input, weight)) in inputs.iter().zip([10.0_f32, 100.0]).enumerate() {
+        call.tensor(format!("x{index}"), input)
+            .map(format!("x{index}"), &[0])
+            .set(format!("w{index}"), weight);
+    }
+    assert_eq!(call.evaluate::<f32>()?.read()?, [310.0, 420.0]);
+    Ok(())
+}
+
+#[test]
+fn a_later_setter_of_a_parameter_replaces_an_earlier_one_of_another_kind() -> slango::Result<()> {
+    let device = device_on(AdapterSelection::Default);
+    let module = load(&device, "float twice(float x) { return x * 2.0; }");
+    let twice = module.function("twice")?;
+    let inputs = Tensor::from_slice(&device, &[2], &[1.0_f32, 2.0])?;
+    let mut call = twice.call();
+    call.tensor("x", &inputs).set("x", 5.0_f32);
+    assert_eq!(call.evaluate::<f32>()?.read()?, [10.0]);
+    call.tensor("x", &inputs);
+    assert_eq!(call.evaluate::<f32>()?.read()?, [2.0, 4.0]);
+    Ok(())
+}
 
 /// Checks that the functions of `functions.slang` that a call can serve are
 /// found on `device`, and that every other name is refused with its kind.
@@ -30,13 +68,9 @@ pub(super) fn assert_functions_are_found_or_refused(device: &Device) {
         }
     }
     for (name, kind, text) in [
-        ("missing", ErrorKind::InvalidArgument, "itself declares no"),
-        (
-            "imported_only",
-            ErrorKind::InvalidArgument,
-            "itself declares no",
-        ),
-        ("step", ErrorKind::InvalidArgument, "itself declares no"),
+        ("missing", ErrorKind::NotFound, "itself declares no"),
+        ("imported_only", ErrorKind::NotFound, "itself declares no"),
+        ("step", ErrorKind::NotFound, "itself declares no"),
         ("noise.value", ErrorKind::InvalidArgument, "joined by `::`"),
         ("twice", ErrorKind::InvalidArgument, "2 times"),
         ("same", ErrorKind::InvalidArgument, "generic"),
@@ -355,7 +389,7 @@ pub(super) fn assert_the_leading_dimensions_of_two_tensors_broadcast(
         let mut call = add.call();
         call.tensor("a", &a).tensor("b", &b);
         for (name, dims) in maps {
-            call.map(name, dims);
+            call.map(*name, dims);
         }
         let sum = call.evaluate::<f32>()?;
         Ok((sum.shape().to_vec(), sum.read()?))
@@ -645,7 +679,12 @@ fn a_function_samples_a_global_texture_and_needs_every_global_that_it_uses() -> 
         ",
     );
     let look = module.function("look")?;
-    let image = Texture::from_pixels(&device, [2, 1], &[[0, 0, 0, 255], [255, 0, 0, 255]])?;
+    let image = Texture::from_pixels(
+        &device,
+        [2, 1],
+        ColourFormat::Rgba8Unorm,
+        &[[0, 0, 0, 255], [255, 0, 0, 255]],
+    )?;
     let nearest = sampler(&device, FilterMode::Nearest);
     let mut call = look.call();
     call.set("uv", [0.75_f32, 0.5]).texture("image", &image);
@@ -676,10 +715,15 @@ fn a_function_that_no_import_reaches_fails_to_compile_at_each_call() -> slango::
             .run()
             .expect_err("the function is not public");
         assert_eq!(error.kind(), ErrorKind::Compile);
-        assert_eq!(
-            error.to_string(),
-            "cannot call a function: cannot create the kernel that calls the function `hidden`"
+        let text = error.to_string();
+        assert!(
+            text.starts_with(
+                "cannot call a function: cannot create the kernel that calls the function `hidden`:
+"
+            ) && text.ends_with(error.diagnostics().as_str()),
+            "{text}"
         );
+        assert!(error.diagnostics().as_str().contains("'hidden'"), "{text}");
     }
     let seen = module
         .function("seen")?
@@ -818,14 +862,12 @@ fn a_call_whose_results_no_tensor_can_hold_is_refused() -> slango::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
 fn a_write_to_a_lost_device_fails() -> slango::Result<()> {
     let device = device_on(AdapterSelection::Default);
     let tensor = Tensor::from_slice(&device, &[2], &[1.0_f32, 2.0])?;
-    slango::wgpu::device(&device)
-        .expect("the wgpu device of a device")
-        .destroy();
+    slango::wgpu_30::device(&device).destroy();
     for (outcome, operation) in [
         (tensor.write(&[3.0, 4.0]), "write"),
         (tensor.fill(0.0), "fill"),
@@ -887,7 +929,7 @@ fn a_function_that_wgpu_cannot_translate_is_an_unsupported_shader() -> slango::R
     Ok(())
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
 fn a_buffer_larger_than_the_device_can_bind_is_refused() -> slango::Result<()> {
     let device = crate::common::device_without_immediates();
@@ -914,7 +956,7 @@ fn a_buffer_larger_than_the_device_can_bind_is_refused() -> slango::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
 fn a_call_with_more_storage_buffers_than_the_device_allows_is_refused() -> slango::Result<()> {
     const NAMES: [&str; 9] = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];

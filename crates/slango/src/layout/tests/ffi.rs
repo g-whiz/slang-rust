@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 
 use super::super::{
     Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
-    FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource, Scalar,
-    Shape, Source, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
+    FieldType, KernelLayout, Messages, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
+    Scalar, Shape, Source, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
 };
 use crate::{ErrorKind, Result};
 
@@ -15,9 +15,10 @@ fn compile_all(name: &str, text: &str) -> Result<Compiled> {
             name,
             path: &path,
             text,
-            search_path: None,
+            search_paths: &[],
         },
         None,
+        &Messages::default(),
     )
     .map(|compilation| compilation.compiled)
 }
@@ -161,9 +162,9 @@ fn render_bindings(out: &mut String, bindings: &[Binding], immediates: Option<&U
                 "  set {set} binding {index} `{path}` {usage:?}: acceleration structure"
             )
             .expect("writing to a string"),
-            Resource::CooperativeMatrix { access } => writeln!(
+            Resource::CooperativeVectorMatrix { access } => writeln!(
                 out,
-                "  set {set} binding {index} `{path}` {usage:?}: cooperative matrix {access:?}"
+                "  set {set} binding {index} `{path}` {usage:?}: cooperative vector matrix {access:?}"
             )
             .expect("writing to a string"),
         }
@@ -232,11 +233,11 @@ fn render_entry_points(records: &[CompiledRender]) -> String {
             Err(Rejection {
                 kind,
                 detail,
-                source,
+                diagnostics,
             }) => {
                 write!(out, "  rejected {kind:?}: {detail}").expect("writing to a string");
-                if let Some(source) = source {
-                    write!(out, ": {source}").expect("writing to a string");
+                if !diagnostics.is_empty() {
+                    write!(out, ": {diagnostics}").expect("writing to a string");
                 }
                 writeln!(out).expect("writing to a string");
             }
@@ -475,12 +476,63 @@ fn each_structure_among_the_plain_values_is_recorded_with_its_path_and_slang_nam
         [
             ("params", "Params"),
             ("params.inner", "Inner"),
+            ("settings", "Params"),
             ("settings.inner", "Inner"),
             ("run", "Run"),
             ("run.inner", "Inner"),
         ]
     );
     insta::assert_snapshot!("uniform_structures", render(&[kernel]));
+}
+
+#[test]
+fn the_element_of_a_block_is_recorded_when_it_has_a_name_and_holds_plain_values_only() {
+    let kernel = kernel(
+        r#"
+struct Inner { float gain; };
+struct Plain { float scale; Inner inner; };
+struct Image { float bias; Texture2D<float4> image; };
+struct Nested { float weight; Inner inner; ConstantBuffer<Plain> plain; };
+struct Empty {};
+
+RWStructuredBuffer<float> data;
+ConstantBuffer<Plain> named;
+ParameterBlock<Plain> block;
+cbuffer Settings { float a; Inner b; };
+ConstantBuffer<Image> image;
+ParameterBlock<Nested> nested;
+ConstantBuffer<float4> tint;
+ConstantBuffer<Empty> empty;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run(uniform ConstantBuffer<Plain> own)
+{
+    data[0] = named.scale + block.scale + a + b.gain + image.bias + image.image[int2(0)].x
+        + nested.weight + nested.plain.scale + tint.x + own.scale;
+}
+"#,
+    );
+    let structures: Vec<(&str, &str)> = kernel
+        .structures
+        .iter()
+        .map(|structure| (structure.path.as_str(), structure.name.as_str()))
+        .collect();
+    assert_eq!(
+        structures,
+        [
+            ("named", "Plain"),
+            ("named.inner", "Inner"),
+            ("block", "Plain"),
+            ("block.inner", "Inner"),
+            ("Settings.b", "Inner"),
+            ("nested.inner", "Inner"),
+            ("nested.plain", "Plain"),
+            ("nested.plain.inner", "Inner"),
+            ("own", "Plain"),
+            ("own.inner", "Inner"),
+        ]
+    );
 }
 
 const GLOBALS: &str = r#"
@@ -888,7 +940,8 @@ float4 fsMain() : SV_Target
 "#;
 
 #[test]
-fn a_byte_address_buffer_is_a_cooperative_matrix_and_the_code_tells_of_cooperative_vectors() {
+fn a_byte_address_buffer_is_a_cooperative_vector_matrix_and_the_code_tells_of_cooperative_vectors()
+{
     let kernels = compile("cooperative", COOPERATIVE).expect("the module compiles");
     let facts: Vec<_> = kernels
         .iter()
@@ -896,7 +949,7 @@ fn a_byte_address_buffer_is_a_cooperative_matrix_and_the_code_tells_of_cooperati
             let weights = binding(&kernel.layout, "weights");
             assert_eq!(
                 weights.resource,
-                Resource::CooperativeMatrix {
+                Resource::CooperativeVectorMatrix {
                     access: Access::ReadOnly
                 }
             );
@@ -1027,15 +1080,42 @@ fn source_that_does_not_compile_is_a_compile_error_with_slangs_diagnostics() {
     let error = compile("broken", "void run() { undefined_name = 1; }")
         .expect_err("the source does not compile");
     assert_eq!(error.kind(), ErrorKind::Compile);
-    let source = error
-        .source()
-        .and_then(|source| source.downcast_ref::<slang_compiler::Error>())
-        .expect("the error of slang-compiler as the source");
     assert!(
-        source.diagnostics().as_str().contains("undefined_name"),
+        error.diagnostics().as_str().contains("undefined_name"),
         "{}",
-        source.diagnostics()
+        error.diagnostics()
     );
+    assert!(error.source().is_none());
+}
+
+#[test]
+fn the_warnings_of_a_successful_compile_are_kept_once() {
+    let messages = Messages::default();
+    let source = r#"
+RWStructuredBuffer<float> output;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void first() { float forgotten; output[0] = forgotten; }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void second() { output[1] = 2.0; }
+"#;
+    super::super::compile(
+        &Source {
+            name: "warned",
+            path: "warned.slang",
+            text: source,
+            search_paths: &[],
+        },
+        None,
+        &messages,
+    )
+    .expect("the source compiles");
+    let diagnostics = messages.into_diagnostics();
+    let warnings = diagnostics.as_str().matches("E41016").count();
+    assert_eq!(warnings, 1, "{diagnostics}");
 }
 
 #[test]

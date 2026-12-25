@@ -9,7 +9,7 @@ use slang_compiler_sys::{
     SlangFloatingPointMode, SlangInt, SlangLineDirectiveMode, SlangProfileID, TargetDesc,
 };
 
-use crate::enums::{MatrixLayout, TargetFormat, Toggle};
+use crate::enums::{CompileTarget, MatrixLayoutMode, Toggle};
 use crate::error::{Diagnostics, Error, ErrorKind, Operation, Result};
 use crate::global_session::GlobalSession;
 use crate::guard;
@@ -45,12 +45,12 @@ use crate::strings::{c_string, path_c_string};
 /// shared library at run time, so it is compiled but not run:
 ///
 /// ```no_run
-/// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+/// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
 ///
 /// let global = GlobalSession::new()?;
 /// let session = Session::builder(&global)
-///     .target(Target::new(TargetFormat::Spirv).profile("spirv_1_5"))
-///     .target(Target::new(TargetFormat::Wgsl))
+///     .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
+///     .target(Target::new(CompileTarget::Wgsl))
 ///     .build()?;
 /// let spirv = session.target_index(0)?;
 /// # let _ = spirv;
@@ -95,7 +95,7 @@ impl Session {
             targets: Vec::new(),
             search_paths: Vec::new(),
             macros: Vec::new(),
-            matrix_layout: None,
+            matrix_layout_mode: None,
             use_up_to_date_binary_module: None,
             options: CompilerOptions::default(),
         }
@@ -109,11 +109,11 @@ impl Session {
     /// compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .build()?;
     /// assert_eq!(session.global_session().as_raw(), global.as_raw());
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -131,12 +131,12 @@ impl Session {
     /// compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
-    ///     .target(Target::new(TargetFormat::Hlsl))
+    ///     .target(Target::new(CompileTarget::Spirv))
+    ///     .target(Target::new(CompileTarget::Hlsl))
     ///     .build()?;
     /// assert_eq!(session.target_count(), 2);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -190,11 +190,11 @@ impl Session {
     /// Slang shared library at run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .build()?;
     /// let target_count = session.target_count();
     /// let (raw, parent) = session.into_raw();
@@ -270,12 +270,12 @@ impl Session {
     /// compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
-    /// use slang_compiler_sys::ISession;
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
+    /// use slang_compiler::slang_compiler_sys::ISession;
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .build()?;
     /// // SAFETY: `session` keeps the session alive during the call, and only
     /// // this thread uses it.
@@ -350,6 +350,34 @@ pub struct TargetIndex {
     position: usize,
 }
 
+impl TargetIndex {
+    /// Returns the position of the target in the list of targets of its
+    /// session, which starts at 0 and follows the calls of
+    /// [`SessionBuilder::target`].
+    ///
+    /// # Examples
+    ///
+    /// This example prints the position of the second target of a session. It
+    /// needs the Slang shared library at run time, so it is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
+    ///
+    /// let global = GlobalSession::new()?;
+    /// let session = Session::builder(&global)
+    ///     .target(Target::new(CompileTarget::Spirv))
+    ///     .target(Target::new(CompileTarget::Wgsl))
+    ///     .build()?;
+    /// println!("target {}", session.target_index(1)?.get());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.position
+    }
+}
+
 /// One target of a session: a format of code that Slang generates, with its
 /// profile, capabilities, and compiler options.
 ///
@@ -367,18 +395,16 @@ pub struct TargetIndex {
 /// keeps the names of entry points:
 ///
 /// ```
-/// use slang_compiler::{CompilerOptions, Target, TargetFormat, Toggle};
+/// use slang_compiler::{CompileTarget, CompilerOptions, Target, Toggle};
 ///
-/// let mut options = CompilerOptions::default();
-/// options.vulkan_use_entry_point_name(Toggle::On);
-/// let target = Target::new(TargetFormat::Spirv)
+/// let target = Target::new(CompileTarget::Spirv)
 ///     .profile("spirv_1_5")
-///     .options(options);
+///     .options(CompilerOptions::new().vulkan_use_entry_point_name(Toggle::On));
 /// # let _ = target;
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
-    format: TargetFormat,
+    format: CompileTarget,
     profile: Option<String>,
     capabilities: Vec<String>,
     options: CompilerOptions,
@@ -392,7 +418,7 @@ impl Target {
     ///
     /// See the example of [`Target`].
     #[must_use]
-    pub fn new(format: TargetFormat) -> Self {
+    pub fn new(format: CompileTarget) -> Self {
         Self {
             format,
             profile: None,
@@ -432,9 +458,9 @@ impl Target {
     /// integers:
     ///
     /// ```
-    /// use slang_compiler::{Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, Target};
     ///
-    /// let target = Target::new(TargetFormat::Spirv).capability("spvInt64Atomics");
+    /// let target = Target::new(CompileTarget::Spirv).capability("spvInt64Atomics");
     /// # let _ = target;
     /// ```
     #[must_use]
@@ -478,12 +504,31 @@ impl Target {
 /// session. A setting that is never set keeps Slang's default. A session
 /// needs at least one target, which [`SessionBuilder::target`] adds.
 ///
+/// A clone holds the same settings and the same global session. A program that
+/// loads changed source needs a new session, because a session keeps every
+/// module that it loaded, so it keeps one builder and builds each session from
+/// a clone.
+///
 /// The builder holds a handle to its global session, so it is neither
 /// [`Send`] nor [`Sync`].
 ///
 /// # Examples
 ///
-/// See the example of [`Session`].
+/// This example builds a second session with the settings of the first. It
+/// needs the Slang shared library at run time, so it is compiled but not run:
+///
+/// ```no_run
+/// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
+///
+/// let global = GlobalSession::new()?;
+/// let builder = Session::builder(&global)
+///     .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
+///     .search_path("/tmp/shaders");
+/// let first = builder.clone().build()?;
+/// let reloaded = builder.build()?;
+/// # let _ = (first, reloaded);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 ///
 /// A session builder cannot move to another thread, so this example does not
 /// compile:
@@ -500,13 +545,13 @@ impl Target {
 /// fn assert_sync<T: Sync>() {}
 /// assert_sync::<slang_compiler::SessionBuilder>();
 /// ```
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SessionBuilder {
     global: GlobalSession,
     targets: Vec<Target>,
     search_paths: Vec<PathBuf>,
     macros: Vec<(String, String)>,
-    matrix_layout: Option<MatrixLayout>,
+    matrix_layout_mode: Option<MatrixLayoutMode>,
     use_up_to_date_binary_module: Option<Toggle>,
     options: CompilerOptions,
 }
@@ -542,11 +587,11 @@ impl SessionBuilder {
     /// library at run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .search_path("/tmp/shaders")
     ///     .build()?;
     /// # let _ = session;
@@ -569,11 +614,11 @@ impl SessionBuilder {
     /// run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .define("BLOCK_SIZE", "64")
     ///     .build()?;
     /// # let _ = session;
@@ -586,7 +631,7 @@ impl SessionBuilder {
 
     /// Sets the default matrix layout of the session, the order in which the
     /// elements of a matrix are stored in memory, which is
-    /// [`MatrixLayout::RowMajor`] by default.
+    /// [`MatrixLayoutMode::RowMajor`] by default.
     ///
     /// The session passes it to Slang as the field
     /// [`defaultMatrixLayoutMode`](slang_compiler_sys::SessionDesc::defaultMatrixLayoutMode)
@@ -600,19 +645,19 @@ impl SessionBuilder {
     /// compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, MatrixLayout, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, GlobalSession, MatrixLayoutMode, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
-    ///     .matrix_layout(MatrixLayout::ColumnMajor)
+    ///     .target(Target::new(CompileTarget::Spirv))
+    ///     .matrix_layout_mode(MatrixLayoutMode::ColumnMajor)
     ///     .build()?;
     /// # let _ = session;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn matrix_layout(mut self, layout: MatrixLayout) -> Self {
-        self.matrix_layout = Some(layout);
+    pub fn matrix_layout_mode(mut self, mode: MatrixLayoutMode) -> Self {
+        self.matrix_layout_mode = Some(mode);
         self
     }
 
@@ -635,11 +680,11 @@ impl SessionBuilder {
     /// run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::{GlobalSession, Session, Target, TargetFormat, Toggle};
+    /// use slang_compiler::{CompileTarget, GlobalSession, Session, Target, Toggle};
     ///
     /// let global = GlobalSession::new()?;
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
+    ///     .target(Target::new(CompileTarget::Spirv))
     ///     .use_up_to_date_binary_module(Toggle::On)
     ///     .build()?;
     /// # let _ = session;
@@ -669,14 +714,12 @@ impl SessionBuilder {
     /// run:
     ///
     /// ```no_run
-    /// use slang_compiler::{CompilerOptions, GlobalSession, Session, Target, TargetFormat};
+    /// use slang_compiler::{CompileTarget, CompilerOptions, GlobalSession, Session, Target};
     ///
     /// let global = GlobalSession::new()?;
-    /// let mut options = CompilerOptions::default();
-    /// options.warnings_as_errors("all");
     /// let session = Session::builder(&global)
-    ///     .target(Target::new(TargetFormat::Spirv))
-    ///     .options(options)
+    ///     .target(Target::new(CompileTarget::Spirv))
+    ///     .options(CompilerOptions::new().warnings_as_errors("all"))
     ///     .build()?;
     /// # let _ = session;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -815,9 +858,9 @@ impl SessionBuilder {
         let desc = SessionDesc {
             targets: array_pointer(&target_descs),
             targetCount: count(target_descs.len(), "targets")?,
-            defaultMatrixLayoutMode: self.matrix_layout.map_or(
+            defaultMatrixLayoutMode: self.matrix_layout_mode.map_or(
                 SessionDesc::default().defaultMatrixLayoutMode,
-                MatrixLayout::to_raw,
+                MatrixLayoutMode::to_raw,
             ),
             searchPaths: array_pointer(&search_path_pointers),
             searchPathCount: count(search_path_pointers.len(), "search paths")?,
@@ -864,7 +907,7 @@ impl SessionBuilder {
 /// A target with its text converted to C strings, before Slang resolves its
 /// names.
 struct PendingTarget {
-    format: TargetFormat,
+    format: CompileTarget,
     profile: Option<CString>,
     capabilities: Vec<CString>,
     options: PreparedOptions,
@@ -903,7 +946,7 @@ impl TargetFields {
 
 /// A target whose profile and capabilities Slang resolved.
 struct ResolvedTarget {
-    format: TargetFormat,
+    format: CompileTarget,
     profile: SlangProfileID,
     options: PreparedOptions,
     fields: TargetFields,
@@ -1058,9 +1101,9 @@ mod tests {
         SessionSnapshot, TargetSnapshot, panic_message,
     };
     use crate::{
-        CompilerOptions, ErrorKind, FloatingPointMode, GlobalSession, LanguageVersion,
-        LineDirectiveMode, MatrixLayout, Operation, OptimizationLevel, OptionName, TargetFormat,
-        Toggle, guard,
+        CompileTarget, CompilerOptions, ErrorKind, FloatingPointMode, GlobalSession,
+        LanguageVersion, LineDirectiveMode, MatrixLayoutMode, Operation, OptimizationLevel,
+        OptionName, Toggle, guard,
     };
 
     fn adopt(log: &Log) -> GlobalSession {
@@ -1077,7 +1120,7 @@ mod tests {
     }
 
     fn spirv() -> Target {
-        Target::new(TargetFormat::Spirv)
+        Target::new(CompileTarget::Spirv)
     }
 
     fn created(log: &Log) -> Vec<SessionSnapshot> {
@@ -1130,10 +1173,8 @@ mod tests {
     fn build_passes_every_setting_to_slang_in_the_descriptor() {
         let log = Log::new();
         let global = adopt(&log);
-        let mut session_options = CompilerOptions::default();
-        session_options.warnings_as_errors("all");
-        let mut target_options = CompilerOptions::default();
-        target_options.optimization(OptimizationLevel::High);
+        let session_options = CompilerOptions::new().warnings_as_errors("all");
+        let target_options = CompilerOptions::new().optimization(OptimizationLevel::High);
         let session = Session::builder(&global)
             .target(
                 spirv()
@@ -1141,12 +1182,12 @@ mod tests {
                     .options(target_options)
                     .capability(FAKE_CAPABILITY.0),
             )
-            .target(Target::new(TargetFormat::Wgsl))
+            .target(Target::new(CompileTarget::Wgsl))
             .search_path("/tmp/shaders")
             .search_path(PathBuf::from("relative"))
             .define("SIZE", "64")
             .define("EMPTY", "")
-            .matrix_layout(MatrixLayout::ColumnMajor)
+            .matrix_layout_mode(MatrixLayoutMode::ColumnMajor)
             .use_up_to_date_binary_module(Toggle::On)
             .options(session_options)
             .build()
@@ -1158,7 +1199,7 @@ mod tests {
                 structure_size: size_of::<slang_compiler_sys::SessionDesc>(),
                 targets: vec![
                     default_target(
-                        TargetFormat::Spirv.to_raw().0,
+                        CompileTarget::Spirv.to_raw().0,
                         FAKE_PROFILE.1,
                         vec![
                             OptionSnapshot::Int(CompilerOptionName::Optimization.0, 2, 0),
@@ -1169,10 +1210,10 @@ mod tests {
                             ),
                         ],
                     ),
-                    default_target(TargetFormat::Wgsl.to_raw().0, 0, vec![]),
+                    default_target(CompileTarget::Wgsl.to_raw().0, 0, vec![]),
                 ],
                 flags: 0,
-                matrix_layout: MatrixLayout::ColumnMajor.to_raw().0,
+                matrix_layout: MatrixLayoutMode::ColumnMajor.to_raw().0,
                 search_paths: vec!["/tmp/shaders".to_owned(), "relative".to_owned()],
                 macros: vec![
                     ("SIZE".to_owned(), "64".to_owned()),
@@ -1229,16 +1270,14 @@ mod tests {
     /// different values, and on neither. `field` reads the field from the
     /// descriptor, and the session's value is `a`, the target's `b`.
     fn assert_field_follows_the_effective_option<T: PartialEq + std::fmt::Debug>(
-        set_a: impl Fn(&mut CompilerOptions),
-        set_b: impl Fn(&mut CompilerOptions),
+        set_a: impl Fn(CompilerOptions) -> CompilerOptions,
+        set_b: impl Fn(CompilerOptions) -> CompilerOptions,
         field: impl Fn(&TargetSnapshot) -> T,
         (a, b, default): (T, T, T),
     ) {
         let none = CompilerOptions::default();
-        let mut session = CompilerOptions::default();
-        set_a(&mut session);
-        let mut target = CompilerOptions::default();
-        set_b(&mut target);
+        let session = set_a(CompilerOptions::new());
+        let target = set_b(CompilerOptions::new());
         assert_eq!(field(&target_desc(&session, &none)), a, "session only");
         assert_eq!(field(&target_desc(&none, &target)), b, "target only");
         assert_eq!(field(&target_desc(&session, &target)), b, "both");
@@ -1248,12 +1287,8 @@ mod tests {
     #[test]
     fn the_floating_point_mode_of_the_session_reaches_the_target_descriptor() {
         assert_field_follows_the_effective_option(
-            |options| {
-                options.floating_point_mode(FloatingPointMode::Fast);
-            },
-            |options| {
-                options.floating_point_mode(FloatingPointMode::Precise);
-            },
+            |options| options.floating_point_mode(FloatingPointMode::Fast),
+            |options| options.floating_point_mode(FloatingPointMode::Precise),
             |desc| desc.floating_point_mode,
             (
                 FloatingPointMode::Fast.to_raw().0,
@@ -1266,12 +1301,8 @@ mod tests {
     #[test]
     fn the_line_directive_mode_of_the_session_reaches_the_target_descriptor() {
         assert_field_follows_the_effective_option(
-            |options| {
-                options.line_directive_mode(LineDirectiveMode::None);
-            },
-            |options| {
-                options.line_directive_mode(LineDirectiveMode::Standard);
-            },
+            |options| options.line_directive_mode(LineDirectiveMode::None),
+            |options| options.line_directive_mode(LineDirectiveMode::Standard),
             |desc| desc.line_directive_mode,
             (
                 LineDirectiveMode::None.to_raw().0,
@@ -1284,12 +1315,8 @@ mod tests {
     #[test]
     fn the_scalar_layout_of_the_session_reaches_the_target_descriptor() {
         assert_field_follows_the_effective_option(
-            |options| {
-                options.glsl_force_scalar_layout(Toggle::On);
-            },
-            |options| {
-                options.glsl_force_scalar_layout(Toggle::Off);
-            },
+            |options| options.glsl_force_scalar_layout(Toggle::On),
+            |options| options.glsl_force_scalar_layout(Toggle::Off),
             |desc| desc.force_glsl_scalar_layout,
             (
                 true,
@@ -1298,12 +1325,8 @@ mod tests {
             ),
         );
         assert_field_follows_the_effective_option(
-            |options| {
-                options.glsl_force_scalar_layout(Toggle::Off);
-            },
-            |options| {
-                options.glsl_force_scalar_layout(Toggle::On);
-            },
+            |options| options.glsl_force_scalar_layout(Toggle::Off),
+            |options| options.glsl_force_scalar_layout(Toggle::On),
             |desc| desc.force_glsl_scalar_layout,
             (false, true, false),
         );
@@ -1315,22 +1338,14 @@ mod tests {
         let via_glsl = default & !SLANG_TARGET_FLAG_GENERATE_SPIRV_DIRECTLY;
         assert_ne!(default, via_glsl);
         assert_field_follows_the_effective_option(
-            |options| {
-                options.emit_spirv_directly(Toggle::Off);
-            },
-            |options| {
-                options.emit_spirv_directly(Toggle::On);
-            },
+            |options| options.emit_spirv_directly(Toggle::Off),
+            |options| options.emit_spirv_directly(Toggle::On),
             |desc| desc.flags,
             (via_glsl, default, default),
         );
         assert_field_follows_the_effective_option(
-            |options| {
-                options.emit_spirv_directly(Toggle::On);
-            },
-            |options| {
-                options.emit_spirv_directly(Toggle::Off);
-            },
+            |options| options.emit_spirv_directly(Toggle::On),
+            |options| options.emit_spirv_directly(Toggle::Off),
             |desc| desc.flags,
             (default, via_glsl, default),
         );
@@ -1339,25 +1354,23 @@ mod tests {
     #[test]
     fn the_target_fields_follow_raw_entries_as_slang_reads_them() {
         let int = |name: CompilerOptionName, value: i32| {
-            let mut options = CompilerOptions::default();
-            let name = OptionName::new(name.0).expect("a stored option");
+            let name = OptionName::new(name).expect("a stored option");
             // SAFETY: the options are only encoded and passed to the fake,
             // which reads but never interprets them.
-            unsafe { options.set_int(name, value, 0) };
-            options
+            unsafe { CompilerOptions::new().set_int(name, value, 0) }
         };
         let none = CompilerOptions::default();
         let default = TargetDesc::default();
         let via_glsl = default.flags & !SLANG_TARGET_FLAG_GENERATE_SPIRV_DIRECTLY;
-        let mut first_wins = int(CompilerOptionName::FloatingPointMode, 1);
+        let first_wins = int(CompilerOptionName::FloatingPointMode, 1);
         // SAFETY: as above.
-        unsafe {
+        let first_wins = unsafe {
             first_wins.set_int(
-                OptionName::new(CompilerOptionName::FloatingPointMode.0).expect("stored"),
+                OptionName::new(CompilerOptionName::FloatingPointMode).expect("stored"),
                 2,
                 0,
-            );
-        }
+            )
+        };
         assert_eq!(target_desc(&first_wins, &none).floating_point_mode, 1);
         let glsl = int(CompilerOptionName::EmitSpirvViaGLSL, 1);
         assert_eq!(target_desc(&glsl, &none).flags, via_glsl);
@@ -1368,15 +1381,15 @@ mod tests {
                 .cast_signed(),
         );
         assert_eq!(target_desc(&none, &method).flags, via_glsl);
-        let mut directly_then_glsl = int(CompilerOptionName::EmitSpirvDirectly, 1);
+        let directly = int(CompilerOptionName::EmitSpirvDirectly, 1);
         // SAFETY: as above.
-        unsafe {
-            directly_then_glsl.set_int(
-                OptionName::new(CompilerOptionName::EmitSpirvViaGLSL.0).expect("stored"),
+        let directly_then_glsl = unsafe {
+            directly.set_int(
+                OptionName::new(CompilerOptionName::EmitSpirvViaGLSL).expect("stored"),
                 1,
                 0,
-            );
-        }
+            )
+        };
         assert_eq!(target_desc(&directly_then_glsl, &none).flags, default.flags);
     }
 
@@ -1398,7 +1411,7 @@ mod tests {
         assert_eq!(snapshot.options, []);
         assert_eq!(
             snapshot.targets,
-            [default_target(TargetFormat::Spirv.to_raw().0, 0, vec![])]
+            [default_target(CompileTarget::Spirv.to_raw().0, 0, vec![])]
         );
         assert!(
             !log.events()
@@ -1446,13 +1459,11 @@ mod tests {
     fn build_rejects_a_nul_byte_in_every_string_without_calling_slang() {
         let log = Log::new();
         let global = adopt(&log);
-        let mut options = CompilerOptions::default();
-        options.disable_warning("a\0b");
-        let mut target_options = CompilerOptions::default();
-        let define = OptionName::new(CompilerOptionName::MacroDefine.0).expect("a stored option");
+        let options = CompilerOptions::new().disable_warning("a\0b");
+        let define = OptionName::new(CompilerOptionName::MacroDefine).expect("a stored option");
         // SAFETY: Slang reads `MacroDefine` as two strings. The NUL byte stops
         // `build` before the options reach Slang.
-        unsafe { target_options.set_string(define, "A", Some("1\0")) };
+        let target_options = unsafe { CompilerOptions::new().set_string(define, "A", "1\0") };
         let builders = [
             (
                 Session::builder(&global)
@@ -1497,27 +1508,21 @@ mod tests {
     /// Returns options with an optimization level and then `name`, set once
     /// through `typed` and once through a raw setter with the value `raw`.
     fn session_only_cases(
-        typed: impl Fn(&mut CompilerOptions),
+        typed: impl Fn(CompilerOptions) -> CompilerOptions,
         name: CompilerOptionName,
         raw: Result<i32, &str>,
     ) -> [CompilerOptions; 2] {
-        let mut typed_options = CompilerOptions::default();
-        typed_options.optimization(OptimizationLevel::High);
-        typed(&mut typed_options);
-        let mut raw_options = CompilerOptions::default();
-        raw_options.optimization(OptimizationLevel::High);
-        let name = OptionName::new(name.0).expect("a stored option");
-        match raw {
+        let typed_options = CompilerOptions::new().optimization(OptimizationLevel::High);
+        let typed_options = typed(typed_options);
+        let raw_options = CompilerOptions::new().optimization(OptimizationLevel::High);
+        let name = OptionName::new(name).expect("a stored option");
+        let raw_options = match raw {
             // SAFETY: the options reach only the fake, which reads but never
             // interprets them, and `build` rejects them on a target.
-            Ok(value) => unsafe {
-                raw_options.set_int(name, value, 0);
-            },
+            Ok(value) => unsafe { raw_options.set_int(name, value, 0) },
             // SAFETY: as above.
-            Err(text) => unsafe {
-                raw_options.set_string(name, text, None);
-            },
-        }
+            Err(text) => unsafe { raw_options.set_string(name, text, "") },
+        };
         [typed_options, raw_options]
     }
 
@@ -1529,7 +1534,7 @@ mod tests {
             let log = Log::new();
             let global = adopt(&log);
             let error = Session::builder(&global)
-                .target(Target::new(TargetFormat::Hlsl))
+                .target(Target::new(CompileTarget::Hlsl))
                 .target(spirv().profile(FAKE_PROFILE.0).options(options.clone()))
                 .build()
                 .expect_err("the target sets an option that Slang reads from the session");
@@ -1561,9 +1566,7 @@ mod tests {
     #[test]
     fn build_rejects_a_language_version_in_the_options_of_a_target() {
         let cases = session_only_cases(
-            |options| {
-                options.language_version(LanguageVersion::V2026);
-            },
+            |options| options.language_version(LanguageVersion::V2026),
             CompilerOptionName::LanguageVersion,
             Ok(2026),
         );
@@ -1573,9 +1576,7 @@ mod tests {
     #[test]
     fn build_rejects_warnings_as_errors_in_the_options_of_a_target() {
         let cases = session_only_cases(
-            |options| {
-                options.warnings_as_errors("all");
-            },
+            |options| options.warnings_as_errors("all"),
             CompilerOptionName::WarningsAsErrors,
             Err("all"),
         );
@@ -1585,9 +1586,7 @@ mod tests {
     #[test]
     fn build_rejects_an_enabled_warning_in_the_options_of_a_target() {
         let cases = session_only_cases(
-            |options| {
-                options.enable_warning("30081");
-            },
+            |options| options.enable_warnings("30081"),
             CompilerOptionName::EnableWarning,
             Err("30081"),
         );
@@ -1597,9 +1596,7 @@ mod tests {
     #[test]
     fn build_rejects_a_disabled_warning_in_the_options_of_a_target() {
         let cases = session_only_cases(
-            |options| {
-                options.disable_warning("30081");
-            },
+            |options| options.disable_warning("30081"),
             CompilerOptionName::DisableWarning,
             Err("30081"),
         );
@@ -1610,11 +1607,10 @@ mod tests {
     fn the_session_takes_every_option_that_a_target_rejects() {
         let log = Log::new();
         let global = adopt(&log);
-        let mut options = CompilerOptions::default();
-        options
+        let options = CompilerOptions::new()
             .language_version(LanguageVersion::V2026)
             .warnings_as_errors("all")
-            .enable_warning("30081")
+            .enable_warnings("30081")
             .disable_warning("30081");
         Session::builder(&global)
             .target(spirv())
@@ -1719,7 +1715,7 @@ mod tests {
         let global = adopt(&log);
         let session = Session::builder(&global)
             .target(spirv())
-            .target(Target::new(TargetFormat::Hlsl))
+            .target(Target::new(CompileTarget::Hlsl))
             .build()
             .expect("the fake creates the session");
         for position in 0..2 {
@@ -1743,33 +1739,33 @@ mod tests {
         let global = adopt(&log);
         let session = Session::builder(&global)
             .target(spirv())
-            .target(Target::new(TargetFormat::Hlsl))
+            .target(Target::new(CompileTarget::Hlsl))
             .build()
             .expect("the fake creates the session");
         let first = session.target_index(0).expect("in range");
         let second = session.target_index(1).expect("in range");
         assert!(first < second);
+        assert_eq!((first.get(), second.get()), (0, 1));
         assert_eq!(first.max(second), second);
     }
 
     #[test]
     fn targets_are_equal_when_every_setting_is_equal() {
-        let mut options = CompilerOptions::default();
-        options.optimization(OptimizationLevel::High);
-        let target = Target::new(TargetFormat::Spirv)
+        let options = CompilerOptions::new().optimization(OptimizationLevel::High);
+        let target = Target::new(CompileTarget::Spirv)
             .profile("spirv_1_5")
             .capability("spvInt64Atomics")
             .options(options.clone());
-        let same = Target::new(TargetFormat::Spirv)
+        let same = Target::new(CompileTarget::Spirv)
             .profile("spirv_1_5")
             .capability("spvInt64Atomics")
             .options(options);
         assert_eq!(target, same);
         assert_ne!(target, same.clone().profile("spirv_1_6"));
-        assert_ne!(target, Target::new(TargetFormat::Spirv));
+        assert_ne!(target, Target::new(CompileTarget::Spirv));
         assert_ne!(
-            Target::new(TargetFormat::Spirv),
-            Target::new(TargetFormat::Hlsl)
+            Target::new(CompileTarget::Spirv),
+            Target::new(CompileTarget::Hlsl)
         );
     }
 

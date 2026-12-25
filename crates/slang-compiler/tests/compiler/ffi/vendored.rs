@@ -1,6 +1,6 @@
 use std::ptr::{self, NonNull};
 
-use slang_compiler::{GlobalSession, Result, Session, Target, TargetFormat};
+use slang_compiler::{CompileTarget, GlobalSession, Result, Session, Target};
 use slang_compiler_sys::{IGlobalSession, SlangGlobalSessionDesc, SlangResult};
 
 use super::support::{compile, count, words};
@@ -30,7 +30,7 @@ void main(uint3 id : SV_DispatchThreadID)
 /// calls, and the diagnostics of the generation.
 fn functions_calls_and_diagnostics(global: &GlobalSession) -> Result<(usize, usize, String)> {
     let session = Session::builder(global)
-        .target(Target::new(TargetFormat::Spirv).profile("spirv_1_5"))
+        .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
         .build()?;
     let code = compile(&session, "inlined", INLINED, 0)?;
     let spirv = words(code.value.as_bytes());

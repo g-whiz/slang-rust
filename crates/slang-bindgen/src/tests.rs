@@ -80,7 +80,6 @@ struct IRoot
             called_callbacks: &[],
             wrapped: &[],
             without_default: &[],
-            abi_probe: false,
             initializers_in_place: false,
         }
     }
@@ -147,11 +146,18 @@ struct IRoot
     }
 
     #[test]
-    fn generate_returns_no_abi_probe_and_no_wrappers_for_the_slang_headers() {
-        let (generated, _) = run_in("no_probe", "", &DEFAULT_RULES, TARGET);
+    fn generate_lists_no_vtable_slots_in_the_symbols_of_the_slang_headers() {
+        let (generated, _) = run_in("no_slots", "", &DEFAULT_RULES, TARGET);
         let generated = generated.unwrap_or_else(|error| panic!("generation failed: {error}"));
-        assert_eq!(generated.abi_probe, None);
-        assert_eq!(generated.wrappers, None);
+        assert!(
+            generated.bindings.contains("pub struct IRootVtbl"),
+            "{}",
+            generated.bindings
+        );
+        assert_eq!(
+            generated.symbols,
+            "pub(super) const C_FUNCTIONS: &[(&str, *const ())] = &[\n];\n"
+        );
     }
 
     fn generate_rules(test: &str, header: &str, rules: &RuleSet) -> String {
@@ -1619,7 +1625,7 @@ struct Outer
         let second = line_of(header, "int32_t b") - 2;
         assert_error(
             &error,
-            ErrorKind::NameCollision,
+            ErrorKind::NameConflict,
             second,
             &["Twin and first::Twin", "would both have the Rust name Twin"],
         );
@@ -1996,7 +2002,7 @@ enum
         let error = generate_with(&DEFAULT_RULES, &headers.dir, TARGET)
             .expect_err("a second instance is refused");
         drop(clang);
-        assert_eq!(error.kind(), ErrorKind::Libclang);
+        assert_eq!(error.kind(), ErrorKind::LibclangInUse);
         assert_eq!(
             error.message(),
             "cannot use libclang, because this process already holds a libclang instance"

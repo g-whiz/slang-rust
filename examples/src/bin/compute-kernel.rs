@@ -141,9 +141,11 @@ fn call_function(device: &Device) -> Result<(), Box<dyn Error>> {
     let vectors = [[1.0_f32, 2.0, 3.0], [4.0, 5.0, 6.0]];
     let weights = [1.0_f32, 2.0, 3.0];
     let v_gradient = Tensor::zeroed(device, &[2, 3])?;
-    let v = Tensor::from_slice(device, &[2, 3], vectors.as_flattened())?.with_grad(&v_gradient)?;
+    let v = Tensor::from_slice(device, &[2, 3], vectors.as_flattened())?
+        .attach_gradient(&v_gradient)?;
     let weight_gradient = Tensor::zeroed(device, &[3, 1])?;
-    let weight = Tensor::from_slice(device, &[3, 1], &weights)?.with_grad(&weight_gradient)?;
+    let weight =
+        Tensor::from_slice(device, &[3, 1], &weights)?.attach_gradient(&weight_gradient)?;
     let one = Tensor::from_slice(device, &[], &[1.0_f32])?;
 
     let result = energy

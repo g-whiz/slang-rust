@@ -17,8 +17,8 @@
 //! device.
 
 use slango::{
-    Aabb, Blas, BlasGeometry, BlasOptions, Buffer, Device, ErrorKind, HitGroup, Instance, Module,
-    RayTracingPipeline, Sampler, SamplerOptions, Texture, Tlas, TlasOptions,
+    Aabb, Blas, BlasGeometry, BlasOptions, Buffer, ColourFormat, Device, ErrorKind, HitGroup,
+    Instance, Module, RayTracingPipeline, Sampler, SamplerOptions, Texture, Tlas, TlasOptions,
 };
 
 use super::{moved, refused, triangle};
@@ -211,35 +211,35 @@ impl Scene {
     pub(crate) fn on(device: Device) -> Self {
         let module = load(&device, PROGRAM);
         let corners = triangle(0.0, 1.0);
-        let triangle = device
-            .build_blas(
-                &[BlasGeometry::triangles(&corners).with_opaque(false)],
-                &BlasOptions::default(),
-            )
-            .expect("the structure of the triangle builds");
+        let triangle = Blas::new(
+            &device,
+            &[BlasGeometry::triangles(&corners).with_opaque(false)],
+            &BlasOptions::default(),
+        )
+        .expect("the structure of the triangle builds");
         let boxes = [Aabb::new([4.0, 0.0, 1.0], [5.0, 1.0, 2.0])];
-        let boxes = device
-            .build_blas(
-                &[BlasGeometry::aabbs(&boxes).with_opaque(false)],
-                &BlasOptions::default(),
-            )
-            .expect("the structure of the box builds");
-        let tlas = device
-            .build_tlas(
-                &[
-                    Instance::new(&triangle).with_id(3),
-                    Instance::new(&triangle)
-                        .with_transform(moved(2.0, 0.0))
-                        .with_id(5),
-                    Instance::new(&boxes).with_id(9).with_hit_group_offset(1),
-                    Instance::new(&triangle)
-                        .with_transform(moved(6.0, 0.0))
-                        .with_id(7)
-                        .with_hit_group_offset(2),
-                ],
-                &TlasOptions::default(),
-            )
-            .expect("the top-level structure builds");
+        let boxes = Blas::new(
+            &device,
+            &[BlasGeometry::aabbs(&boxes).with_opaque(false)],
+            &BlasOptions::default(),
+        )
+        .expect("the structure of the box builds");
+        let tlas = Tlas::new(
+            &device,
+            &[
+                Instance::new(&triangle).with_id(3),
+                Instance::new(&triangle)
+                    .with_transform(moved(2.0, 0.0))
+                    .with_id(5),
+                Instance::new(&boxes).with_id(9).with_hit_group_offset(1),
+                Instance::new(&triangle)
+                    .with_transform(moved(6.0, 0.0))
+                    .with_id(7)
+                    .with_hit_group_offset(2),
+            ],
+            &TlasOptions::default(),
+        )
+        .expect("the top-level structure builds");
         Self {
             device,
             module,
@@ -254,8 +254,7 @@ impl Scene {
     /// `triangles`, `boxes`, and `recursive`, in that order, with a recursion
     /// of 2.
     pub(crate) fn pipeline(&self) -> RayTracingPipeline {
-        self.module
-            .ray_tracing_pipeline()
+        RayTracingPipeline::builder(&self.module)
             .ray_generation("rayGen")
             .ray_generation("rayGenSecond")
             .miss("missPlain")
@@ -285,6 +284,7 @@ impl Scene {
 /// asserts that every record runs at its position in the shader table.
 pub(crate) fn assert_each_record_runs(scene: &Scene) {
     let pipeline = scene.pipeline();
+    assert_eq!(pipeline.device(), &scene.device);
     let origins = Buffer::from_slice(&scene.device, &RAYS).expect("the origins");
     let results = Buffer::<[f32; 4]>::zeroed(&scene.device, RAYS.len()).expect("the results");
     let mut trace = pipeline.trace("rayGen");
@@ -396,9 +396,7 @@ fn a_builder_refuses_bad_lists_and_entry_points_before_any_work_reaches_the_devi
         return;
     };
     let builder = || {
-        scene
-            .module
-            .ray_tracing_pipeline()
+        RayTracingPipeline::builder(&scene.module)
             .ray_generation("rayGen")
             .miss("missPlain")
             .max_payload_size(16)
@@ -406,9 +404,7 @@ fn a_builder_refuses_bad_lists_and_entry_points_before_any_work_reaches_the_devi
     };
     let cases = [
         (
-            scene
-                .module
-                .ray_tracing_pipeline()
+            RayTracingPipeline::builder(&scene.module)
                 .miss("missPlain")
                 .max_payload_size(16)
                 .max_attribute_size(8)
@@ -420,9 +416,7 @@ fn a_builder_refuses_bad_lists_and_entry_points_before_any_work_reaches_the_devi
             "`miss` names `missPlain` twice",
         ),
         (
-            scene
-                .module
-                .ray_tracing_pipeline()
+            RayTracingPipeline::builder(&scene.module)
                 .ray_generation("rayGen")
                 .max_attribute_size(8)
                 .build(),
@@ -432,6 +426,14 @@ fn a_builder_refuses_bad_lists_and_entry_points_before_any_work_reaches_the_devi
             builder().max_attribute_size(36).build(),
             "`max_attribute_size` is 36, which is not a multiple of 4 from 4 to 32",
         ),
+        (
+            builder()
+                .hit_group(HitGroup::new("missPlain").with_closest_hit("triangleHit"))
+                .build(),
+            "the hit group `missPlain` has the name of an entry point of the pipeline, so give it another name",
+        ),
+    ];
+    let missing = [
         (
             builder().ray_generation("missing").build(),
             "the module has no ray generation entry point named `missing`",
@@ -446,16 +448,18 @@ fn a_builder_refuses_bad_lists_and_entry_points_before_any_work_reaches_the_devi
                 .build(),
             "the module has no closest-hit entry point named `skipFive`",
         ),
-        (
-            builder()
-                .hit_group(HitGroup::new("missPlain").with_closest_hit("triangleHit"))
-                .build(),
-            "the hit group `missPlain` has the name of an entry point of the pipeline, so give it another name",
-        ),
     ];
-    for (result, problem) in cases {
+    let cases = cases
+        .into_iter()
+        .map(|(result, problem)| (result, ErrorKind::InvalidArgument, problem))
+        .chain(
+            missing
+                .into_iter()
+                .map(|(result, problem)| (result, ErrorKind::NotFound, problem)),
+        );
+    for (result, kind, problem) in cases {
         assert_eq!(
-            refused(result, ErrorKind::InvalidArgument),
+            refused(result, kind),
             format!("cannot create a ray tracing pipeline: {problem}")
         );
     }
@@ -486,8 +490,7 @@ void inStructure() { holder.values[DispatchRaysIndex().x] = 1.0; }
     );
     assert_eq!(
         refused(
-            in_structure
-                .ray_tracing_pipeline()
+            RayTracingPipeline::builder(&in_structure)
                 .ray_generation("inStructure")
                 .max_payload_size(4)
                 .max_attribute_size(8)
@@ -518,8 +521,7 @@ void shade(inout Payload payload, in BuiltInTriangleIntersectionAttributes attri
     );
     assert_eq!(
         refused(
-            overloaded
-                .ray_tracing_pipeline()
+            RayTracingPipeline::builder(&overloaded)
                 .ray_generation("rayGen")
                 .miss("shade")
                 .hit_group(HitGroup::new("triangles").with_closest_hit("shade"))
@@ -544,7 +546,7 @@ fn a_trace_refuses_bad_arguments_and_sizes_before_any_work_reaches_the_device() 
     assert_eq!(
         refused(
             pipeline.trace("missPlain").dispatch([1, 1, 1]),
-            ErrorKind::InvalidArgument
+            ErrorKind::NotFound
         ),
         format!("{prefix}: the pipeline has no ray generation entry point named `missPlain`")
     );
@@ -587,8 +589,12 @@ fn a_trace_refuses_bad_arguments_and_sizes_before_any_work_reaches_the_device() 
         )
     );
     let info = rhi_device_info();
-    let groups = info.max_compute_dispatch_thread_groups();
-    let sizes = info.max_compute_thread_group_size();
+    let groups = info
+        .max_compute_dispatch_thread_groups()
+        .expect("the device reports its thread groups");
+    let sizes = info
+        .max_compute_thread_group_size()
+        .expect("the device reports its thread group size");
     for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
         let limit = u64::from(groups[axis]) * u64::from(sizes[axis]);
         let Ok(over) = u32::try_from(limit + 1) else {
@@ -629,15 +635,19 @@ fn a_trace_samples_a_texture_and_refuses_a_texture_or_sampler_of_another_device(
     let Some(device) = ray_tracing_device(test, &[RayTracingFeature::Pipelines]) else {
         return;
     };
-    let pipeline = load(&device, SAMPLE)
-        .ray_tracing_pipeline()
+    let pipeline = RayTracingPipeline::builder(&load(&device, SAMPLE))
         .ray_generation("sampleImage")
         .max_payload_size(4)
         .max_attribute_size(8)
         .build()
         .expect("the pipeline is created");
-    let image = Texture::from_pixels(&device, [2, 1], &[[255, 0, 0, 255], [0, 0, 255, 255]])
-        .expect("the image");
+    let image = Texture::from_pixels(
+        &device,
+        [2, 1],
+        ColourFormat::Rgba8Unorm,
+        &[[255, 0, 0, 255], [0, 0, 255, 255]],
+    )
+    .expect("the image");
     let nearest = Sampler::new(&device, &SamplerOptions::default()).expect("the sampler");
     let output = Buffer::<[f32; 4]>::zeroed(&device, 2).expect("the output");
     let mut trace = pipeline.trace("sampleImage");
@@ -652,8 +662,9 @@ fn a_trace_samples_a_texture_and_refuses_a_texture_or_sampler_of_another_device(
     );
     let other = ray_tracing_device(test, &[RayTracingFeature::Pipelines])
         .expect("a second device of the same adapter");
-    let foreign_image = Texture::from_pixels(&other, [1, 1], &[[0, 0, 0, 255]])
-        .expect("the image of the other device");
+    let foreign_image =
+        Texture::from_pixels(&other, [1, 1], ColourFormat::Rgba8Unorm, &[[0, 0, 0, 255]])
+            .expect("the image of the other device");
     let foreign_sampler =
         Sampler::new(&other, &SamplerOptions::default()).expect("the sampler of the other device");
     let prefix = "cannot trace rays with a ray tracing pipeline";

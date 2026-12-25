@@ -1,6 +1,6 @@
 use std::fs;
 
-use slango::{Device, ErrorKind, Texture, TextureFormat};
+use slango::{ColourFormat, Device, ErrorKind, Texture, TextureFormat};
 
 #[path = "../../../src/bin/windowed-renderer/scene.rs"]
 mod scene;
@@ -40,7 +40,7 @@ impl Image {
 
 fn draw_sized(device: &Device, scene: &Scene, size: [u32; 2], angle: f32) -> Image {
     let target =
-        Texture::new(device, size, TextureFormat::Rgba8Unorm).expect("the target is created");
+        Texture::zeroed(device, size, TextureFormat::Rgba8Unorm).expect("the target is created");
     scene.draw(&target, angle).expect("the scene draws");
     Image {
         width: size[0],
@@ -75,7 +75,7 @@ fn is_clear(colour: [u8; 4]) -> bool {
 #[test]
 fn draws_the_rotated_textured_quad_over_the_clear_colour() {
     let device = device();
-    let scene = Scene::new(&device, &shader(SHADER), TextureFormat::Rgba8Unorm)
+    let scene = Scene::new(&device, &shader(SHADER), ColourFormat::Rgba8Unorm)
         .expect("the scene is created");
 
     let upright = draw(&device, &scene, 0.0);
@@ -114,7 +114,7 @@ fn draws_the_rotated_textured_quad_over_the_clear_colour() {
 #[test]
 fn keeps_the_quad_square_on_a_wide_target() {
     let device = device();
-    let scene = Scene::new(&device, &shader(SHADER), TextureFormat::Rgba8Unorm)
+    let scene = Scene::new(&device, &shader(SHADER), ColourFormat::Rgba8Unorm)
         .expect("the scene is created");
 
     let wide = draw_sized(&device, &scene, [128, 64], 0.0);
@@ -134,7 +134,7 @@ fn keeps_the_quad_square_on_a_wide_target() {
 #[test]
 fn keeps_the_quad_square_on_a_tall_target() {
     let device = device();
-    let scene = Scene::new(&device, &shader(SHADER), TextureFormat::Rgba8Unorm)
+    let scene = Scene::new(&device, &shader(SHADER), ColourFormat::Rgba8Unorm)
         .expect("the scene is created");
 
     let tall = draw_sized(&device, &scene, [64, 128], 0.0);
@@ -151,7 +151,7 @@ fn keeps_its_pipeline_when_a_reload_fails() {
     let device = device();
     let path = scratch_copy("windowed-renderer", SHADER, "reload-fails");
     let mut scene =
-        Scene::new(&device, &path, TextureFormat::Rgba8Unorm).expect("the scene is created");
+        Scene::new(&device, &path, ColourFormat::Rgba8Unorm).expect("the scene is created");
     assert!(!scene.reload_if_changed().expect("an unchanged file loads"));
     let before = draw(&device, &scene, 0.0);
 
@@ -173,7 +173,7 @@ fn replaces_its_pipeline_when_a_reload_succeeds() {
     let device = device();
     let path = scratch_copy("windowed-renderer", SHADER, "reload-succeeds");
     let mut scene =
-        Scene::new(&device, &path, TextureFormat::Rgba8Unorm).expect("the scene is created");
+        Scene::new(&device, &path, ColourFormat::Rgba8Unorm).expect("the scene is created");
     let source = fs::read_to_string(&path).expect("the shader is read");
     let red = source.replace(
         "return image.Sample(imageSampler, input.uv);",

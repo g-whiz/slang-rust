@@ -6,8 +6,8 @@
 //! The tests of the refusals run on every device.
 
 use slango::{
-    AdapterSelection, Buffer, CooperativeLayout, CooperativeMatrix, ErrorKind, Module,
-    RenderPipelineOptions,
+    AdapterSelection, Buffer, CooperativeVectorMatrix, CooperativeVectorMatrixLayout, ErrorKind,
+    Module, RenderPipeline, RenderPipelineOptions,
 };
 #[cfg(feature = "rhi")]
 use slango::{Device, Tensor};
@@ -103,9 +103,9 @@ const COLUMNS: usize = 8;
 
 /// Returns [`PRODUCTS`] for a matrix of the layout `layout`.
 #[cfg(feature = "rhi")]
-fn products(layout: CooperativeLayout) -> String {
+fn products(layout: CooperativeVectorMatrixLayout) -> String {
     let name = match layout {
-        CooperativeLayout::Inferencing => "InferencingOptimal",
+        CooperativeVectorMatrixLayout::Inferencing => "InferencingOptimal",
         _ => "TrainingOptimal",
     };
     PRODUCTS.replace("LAYOUT", name)
@@ -113,8 +113,8 @@ fn products(layout: CooperativeLayout) -> String {
 
 /// Returns a matrix of 4 rows and 8 columns that holds zeros.
 #[cfg(feature = "rhi")]
-fn zeroed(device: &Device, layout: CooperativeLayout) -> CooperativeMatrix {
-    CooperativeMatrix::zeroed(device, 4, 8, layout).expect("the matrix")
+fn zeroed(device: &Device, layout: CooperativeVectorMatrixLayout) -> CooperativeVectorMatrix {
+    CooperativeVectorMatrix::zeroed(device, [4, 8], layout).expect("the matrix")
 }
 
 /// Returns numbers that a 16-bit number holds exactly, one for each element
@@ -126,7 +126,7 @@ fn weights() -> Vec<f32> {
 
 /// Returns a matrix that holds [`weights`].
 #[cfg(feature = "rhi")]
-fn loaded(device: &Device, layout: CooperativeLayout) -> CooperativeMatrix {
+fn loaded(device: &Device, layout: CooperativeVectorMatrixLayout) -> CooperativeVectorMatrix {
     let tensor = Tensor::from_slice(device, &[ROWS, COLUMNS], &weights()).expect("the weights");
     let matrix = zeroed(device, layout);
     matrix.load(&tensor).expect("the matrix loads");
@@ -142,15 +142,16 @@ fn a_matrix_loads_and_stores_the_elements_rounded_to_16_bits_and_clears() -> sla
     ) else {
         return Ok(());
     };
-    let mut layouts = vec![CooperativeLayout::Inferencing];
+    let mut layouts = vec![CooperativeVectorMatrixLayout::Inferencing];
     if device.cooperative_vector_support().training() {
-        layouts.push(CooperativeLayout::Training);
+        layouts.push(CooperativeVectorMatrixLayout::Training);
     }
     let mut values = vec![7.0; 16];
     values.extend([0.5, -2.0, 2049.0, 2051.0, 0.1, 65504.0]);
     let rounded = [0.5, -2.0, 2048.0, 2052.0, 0.099_975_586, 65504.0];
     for layout in layouts {
-        let matrix = CooperativeMatrix::zeroed(&device, 2, 3, layout)?;
+        let matrix = CooperativeVectorMatrix::zeroed(&device, [2, 3], layout)?;
+        assert_eq!(matrix.device(), &device);
         let found = Tensor::from_slice(&device, &[2, 3], &[9.0; 6])?;
         matrix.store(&found)?;
         assert_eq!(found.read()?, [0.0; 6], "{layout:?}");
@@ -186,9 +187,9 @@ fn a_kernel_multiplies_a_matrix_and_the_transposed_matrix() -> slango::Result<()
             transposed[column] += element * input[row];
         }
     }
-    let mut layouts = vec![CooperativeLayout::Inferencing];
+    let mut layouts = vec![CooperativeVectorMatrixLayout::Inferencing];
     if device.cooperative_vector_support().training() {
-        layouts.push(CooperativeLayout::Training);
+        layouts.push(CooperativeVectorMatrixLayout::Training);
     }
     let input = Buffer::from_slice(&device, &input)?;
     for layout in layouts {
@@ -199,7 +200,7 @@ fn a_kernel_multiplies_a_matrix_and_the_transposed_matrix() -> slango::Result<()
             module
                 .kernel(name)?
                 .call()
-                .cooperative_matrix("weights", &matrix)
+                .cooperative_vector_matrix("weights", &matrix)
                 .bind("input", &input)
                 .bind("result", &result)
                 .dispatch([1, 1, 1])?;
@@ -219,11 +220,11 @@ fn the_threads_of_two_dispatches_accumulate_into_a_matrix() -> slango::Result<()
     ) else {
         return Ok(());
     };
-    let module = load(&device, &products(CooperativeLayout::Training));
-    let sums = zeroed(&device, CooperativeLayout::Training);
+    let module = load(&device, &products(CooperativeVectorMatrixLayout::Training));
+    let sums = zeroed(&device, CooperativeVectorMatrixLayout::Training);
     let kernel = module.kernel("accumulate")?;
     let mut call = kernel.call();
-    call.cooperative_matrix("sums", &sums);
+    call.cooperative_vector_matrix("sums", &sums);
     call.dispatch([THREADS, 1, 1])?;
     sums.clear()?;
     call.dispatch([THREADS, 1, 1])?;
@@ -252,20 +253,20 @@ fn a_call_refuses_a_matrix_that_the_kernel_cannot_take() -> slango::Result<()> {
     ) else {
         return Ok(());
     };
-    let training = CooperativeLayout::Training;
+    let training = CooperativeVectorMatrixLayout::Training;
     let module = load(&device, &products(training));
     let input = Buffer::<f32>::zeroed(&device, COLUMNS)?;
     let [weights, sums] = [zeroed(&device, training), zeroed(&device, training)];
     let elsewhere = zeroed(&device_on(AdapterSelection::Default), training);
-    let inferencing = zeroed(&device, CooperativeLayout::Inferencing);
+    let inferencing = zeroed(&device, CooperativeVectorMatrixLayout::Inferencing);
 
     let kernel = module.kernel("both")?;
     let call = |weights, sums| {
         kernel
             .call()
             .bind("input", &input)
-            .cooperative_matrix("weights", weights)
-            .cooperative_matrix("sums", sums)
+            .cooperative_vector_matrix("weights", weights)
+            .cooperative_vector_matrix("sums", sums)
             .dispatch([1, 1, 1])
     };
     call(&weights, &sums)?;
@@ -275,7 +276,7 @@ fn a_call_refuses_a_matrix_that_the_kernel_cannot_take() -> slango::Result<()> {
         (
             &weights,
             &weights,
-            "one cooperative matrix is bound to the read-only parameter",
+            "one cooperative vector matrix is bound to the read-only parameter",
         ),
     ];
     for (weights, sums, text) in cases {
@@ -289,16 +290,16 @@ fn a_call_refuses_a_matrix_that_the_kernel_cannot_take() -> slango::Result<()> {
         .expect_err("a buffer in place of a matrix");
     assert_invalid(
         &floats,
-        "is a cooperative matrix, and the call binds a buffer to it",
+        "is a cooperative vector matrix, and the call binds a buffer to it",
     );
     let matrix = kernel
         .call()
-        .cooperative_matrix("input", &weights)
+        .cooperative_vector_matrix("input", &weights)
         .dispatch([1, 1, 1])
         .expect_err("a matrix in place of a buffer");
     assert_invalid(
         &matrix,
-        "is a buffer, and the call binds a cooperative matrix to it",
+        "is a buffer, and the call binds a cooperative vector matrix to it",
     );
     Ok(())
 }
@@ -312,7 +313,7 @@ fn a_matrix_refuses_a_tensor_that_it_cannot_convert() -> slango::Result<()> {
     ) else {
         return Ok(());
     };
-    let matrix = zeroed(&device, CooperativeLayout::Inferencing);
+    let matrix = zeroed(&device, CooperativeVectorMatrixLayout::Inferencing);
     let elsewhere = Tensor::zeroed(&device_on(AdapterSelection::Default), &[ROWS, COLUMNS])?;
     let swapped = Tensor::zeroed(&device, &[COLUMNS, ROWS])?;
     let rows = Tensor::zeroed(&device, &[ROWS + 1, COLUMNS])?;
@@ -341,14 +342,17 @@ fn a_matrix_refuses_a_tensor_that_it_cannot_convert() -> slango::Result<()> {
 
 #[cfg(feature = "rhi")]
 #[test]
-fn a_function_with_a_cooperative_matrix_is_refused_at_its_call() -> slango::Result<()> {
+fn a_function_with_a_cooperative_vector_matrix_is_refused_at_its_call() -> slango::Result<()> {
     let Some(device) = cooperative_device(
-        "gpu::cooperative::a_function_with_a_cooperative_matrix_is_refused_at_its_call",
+        "gpu::cooperative::a_function_with_a_cooperative_vector_matrix_is_refused_at_its_call",
         CooperativePart::Products,
     ) else {
         return Ok(());
     };
-    let module = load(&device, &products(CooperativeLayout::Inferencing));
+    let module = load(
+        &device,
+        &products(CooperativeVectorMatrixLayout::Inferencing),
+    );
     let error = module
         .function("first")?
         .call()
@@ -364,16 +368,19 @@ fn a_matrix_of_a_wrong_size_or_on_a_device_without_cooperative_vectors_is_refuse
     let device = device_on(AdapterSelection::Default);
     let support = device.cooperative_vector_support();
     let layouts = [
-        (CooperativeLayout::Inferencing, support.inferencing()),
-        (CooperativeLayout::Training, support.training()),
+        (
+            CooperativeVectorMatrixLayout::Inferencing,
+            support.inferencing(),
+        ),
+        (CooperativeVectorMatrixLayout::Training, support.training()),
     ];
     for (layout, offered) in layouts {
         for (rows, columns) in [(0, 4), (4, 0), (129, 4), (4, 129)] {
-            let error = CooperativeMatrix::zeroed(&device, rows, columns, layout)
+            let error = CooperativeVectorMatrix::zeroed(&device, [rows, columns], layout)
                 .expect_err("the size is refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
         }
-        let result = CooperativeMatrix::zeroed(&device, 128, 1, layout);
+        let result = CooperativeVectorMatrix::zeroed(&device, [128, 1], layout);
         if offered {
             assert_eq!(result.expect("the matrix").layout(), layout);
         } else {
@@ -500,9 +507,8 @@ fn assert_the_stage_is_refused(
     refused: &str,
 ) -> slango::Result<()> {
     let options = RenderPipelineOptions::default();
-    module.render_pipeline("vsPlain", "fsPlain", &options)?;
-    let error = module
-        .render_pipeline(vertex, fragment, &options)
+    RenderPipeline::new(module, "vsPlain", "fsPlain", &options)?;
+    let error = RenderPipeline::new(module, vertex, fragment, &options)
         .expect_err("a stage uses cooperative vectors");
     assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
     assert!(error.to_string().contains(refused), "{error}");
@@ -517,7 +523,12 @@ fn a_render_pipeline_with_a_cooperative_vector_is_refused_where_the_vector_is_no
     let device = device_on(AdapterSelection::Default);
     let module = load(&device, &format!("{PLAIN_STAGES}{VECTOR_STAGE}"));
     if ON_DIRECT3D {
-        module.render_pipeline("vsVector", "fsPlain", &RenderPipelineOptions::default())?;
+        RenderPipeline::new(
+            &module,
+            "vsVector",
+            "fsPlain",
+            &RenderPipelineOptions::default(),
+        )?;
         return Ok(());
     }
     assert_the_stage_is_refused(&module, ["vsVector", "fsPlain"], "vsVector")

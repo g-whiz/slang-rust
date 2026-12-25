@@ -2,22 +2,17 @@
 
 slang-rhi-sys provides the raw, unsafe Rust bindings to [slang-rhi](https://github.com/shader-slang/slang-rhi), the render hardware interface of the [Slang](https://shader-slang.org) shader compiler. Its build script generates the bindings from the slang-rhi headers in every build, and builds slang-rhi from source and links it statically. Most programs depend on [slang-rhi](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-rhi/README.md) instead, which wraps these bindings in a safe API for compute dispatches, draws, and ray tracing.
 
-> [!WARNING]
-> This crate is an alpha release, and its API can change in any release. Read the [project status](https://github.com/g-whiz/slang-rust#status) before you depend on it.
+> [!NOTE]
+> The bindings are not stable and can change in a minor release of this crate. The [project status](https://github.com/g-whiz/slang-rust#status) says what the promise of Semantic Versioning covers.
 
 ## Installation
 
 ```toml
 [dependencies]
-slang-rhi-sys = "0.3.0-alpha.1"
+slang-rhi-sys = "1.0"
 ```
 
-A program that names an item of the Slang headers in the bindings, such as `ISlangUnknown` or a global session, also depends on slang-compiler-sys at the same version as this crate:
-
-```toml
-[dependencies]
-slang-compiler-sys = "0.3.0-alpha.1"
-```
+A program names an item of the Slang headers in the bindings, such as `ISlangUnknown` or a global session, through `slang_rhi_sys::slang_compiler_sys`, which this crate re-exports, so it needs no dependency of its own on slang-compiler-sys.
 
 ## Requirements
 

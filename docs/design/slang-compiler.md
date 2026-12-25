@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-24 |
+| Date | 2026-12-25 |
 | Applies to | `crates/slang-compiler` and the compile-and-reflect example |
 
 ## Abstract
@@ -606,7 +606,7 @@ An agent that meets a new defect adds a row with the next identifier and investi
 | KB-3 | `findTypeByName` crashes the process for some names: `(`, `()`, `(1)`, `((int))`, `Box<volatile>`, `__func_as_type`, `__getAddress::Plain`, and `__packBranch::Plain`, and names nested thousands of levels deep, such as `Box<` 4096 times around `Leaf` on a thread with 512 KiB of stack | `spReflection_FindTypeByName` | A read through a null pointer: `SIGSEGV` on x86_64 Linux, the access violation `0xC0000005` on Windows, and `SIGSEGV`, `SIGBUS`, or `SIGTRAP` on arm64 macOS. The deep names overflow the stack. The outcomes on Windows and macOS were observed in CI | `parseTermFromSourceFile` never sets `parser.currentModule` (`slang/parser/slang-parser.cpp:10694`), which the parser reads at `:9598`, `:9623`, and `:11036`. `visitFuncAsTypeExpr` dereferences null at `slang/semantic-checking/slang-check-expr.cpp:6530`. The faulting lines of `__getAddress` and `__packBranch` are unknown | Not reported |
 | KB-5 | A statically linked Slang without `slang-glslang` reports the missing library only in the diagnostics of the first successful generation of SPIR-V in each global session | `getEntryPointCode`, `getTargetCode` | A success with error wording, on x86_64 Linux (Sections 3.6 and 3.11) | `slang/slang-check.cpp:91-178` | Not reported, because it is a behaviour |
 | KB-6 | The element count of an array declared without a length is 0, while the header documents `SLANG_UNBOUNDED_SIZE` for it (`slang.h`, `TypeReflection::getElementCount`). A module with `struct U { float b; float a[]; };`, whose field `a` is reached through `findTypeByName("U")`. `float a[0]` gives the same 0, and `float a[3]` gives 3 | `spReflectionType_GetElementCount` | 0, which the crate returns as `LayoutSize::Finite(0)`, so a zero-length array and an array without a length cannot be told apart. Observed on x86_64 Linux on the dynamic route | `return isUnsized ? 0 : ...` (`slang/slang-reflection-api.cpp:653-655`) | Not reported |
-| KB-7 | On SPIR-V, the binding of the global constant buffer that Slang reports was 0 in the program below, where the buffer is at binding 2, and was also 0 when the program has none. On the target SPIR-V: `[[vk::binding(0)]] RWStructuredBuffer<float> data : register(u0); [[vk::binding(1)]] RWStructuredBuffer<float> more : register(u1); uniform float k;` with a compute entry point `main` that reads `k` | `spReflection_getGlobalConstantBufferBinding` | 0, while the generated SPIR-V has `OpDecorate %globalParams Binding 2`. The one public call observed to give 2 is `global_params_var_layout()` and then `offset(ParameterCategory::DescriptorTableSlot)`. For a program without global uniform data, the binding is also 0, that offset is 0 as well, and only the kind of the scope's type layout, which is `TypeKind::ConstantBuffer` when the buffer exists, shows whether there is one. Observed on x86_64 Linux on the dynamic route | The function looks for the resource kind `ConstantBuffer` and returns 0 when it finds none (`slang/slang-reflection-api.cpp:5544`), while the allocation for a Vulkan target records the kind `DescriptorTableSlot` (`slang/layout-and-binding/slang-parameter-binding.cpp:3271`) | Not reported |
+| KB-7 | On SPIR-V, the binding of the global constant buffer that Slang reports was 0 in the program below, where the buffer is at binding 2, and was also 0 when the program has none. On the target SPIR-V: `[[vk::binding(0)]] RWStructuredBuffer<float> data : register(u0); [[vk::binding(1)]] RWStructuredBuffer<float> more : register(u1); uniform float k;` with a compute entry point `main` that reads `k` | `spReflection_getGlobalConstantBufferBinding`, which the crate does not wrap (Section 9.2) | 0, while the generated SPIR-V has `OpDecorate %globalParams Binding 2`. The one public call observed to give 2 is `global_params_var_layout()` and then `offset(ParameterCategory::DescriptorTableSlot)`. For a program without global uniform data, the binding is also 0, that offset is 0 as well, and only the kind of the scope's type layout, which is `TypeKind::ConstantBuffer` when the buffer exists, shows whether there is one. Observed on x86_64 Linux on the dynamic route | The function looks for the resource kind `ConstantBuffer` and returns 0 when it finds none (`slang/slang-reflection-api.cpp:5544`), while the allocation for a Vulkan target records the kind `DescriptorTableSlot` (`slang/layout-and-binding/slang-parameter-binding.cpp:3271`) | Not reported |
 | KB-9 | The backward derivative of a function is wrong when a `return` or a `break` leaves a `while` loop early and a value used after the loop differs between the early exit and the normal exit. The smallest input is `[Differentiable] float f(float x) { int i = 0; [MaxIters(2)] while (i < 2) { if (i == 1) return x * x; i++; } return 0; }`, called as `var p = diffPair(3.0, 0.0); bwd_diff(f)(p, 1.0);` | `IComponentType::getEntryPointCode` of a kernel with this call, which reports no diagnostic | The gradient `p.d` is 0 instead of 6, because the backward pass takes the value of the normal exit. The function itself and `fwd_diff` are right. These forms were right in every variant tested: a `for` loop with the same `return` or `break`, a `do while` with a `break`, and a `while` loop that ends through its counter or a flag. Observed with Slang 2026.23.1 and 2026.24.2 on x86_64 Linux. A longer input with a `return` gave a wrong value on Vulkan, CUDA, and the CPU | A pass of the automatic differentiation turns the early exit into a flag that it tests in the loop condition (`slang/ir-passes/slang-ir-autodiff-cfg-norm.cpp:597-621`). The code on the exit edge of the condition then overwrites the result with that of the normal exit, which the IR of an instrumented build showed | Reported as [SLANG-15380] |
 | KB-10 | Code generation for SPIR-V fails when `bwd_diff` meets a cooperative vector product that `no_diff` marks. The smallest known input is `[Differentiable] float f(float x) { let v = CoopVec<float, 4>(1.0); let y = no_diff coopVecMatMul<float, 4, 4>(v, CoopVecComponentType.Float32, w, 0, CoopVecComponentType.Float32, CoopVecMatrixLayout.RowMajor, false, 16); return y[0] * x; }`, with a matrix buffer `w` and a kernel that calls `bwd_diff(f)` | `IComponentType::getEntryPointCode` | An error with the diagnostic E99999, an internal compiler error. PTX compiles, and the same product inside a function with a hand-written backward derivative compiles for SPIR-V. Observed on x86_64 Linux on the vendored route | Not established | Not reported |
 | KB-11 | The backward derivative of a layer of the standard module `slang.neural` does not compile to host-callable code. The input is the two-layer network of `tests/neural/basic-ilayer-ffn-backward-test.slang` with addresses of the type `PointerAddress`, which was not reduced further | Code generation of the kernel for the target `SLANG_SHADER_HOST_CALLABLE` | An error with the diagnostic E99999, "unexpected IR opcode during code emit". The forward pass compiles and gives the right values. Observed on x86_64 Linux on the vendored route | The diagnostic names `rowAddr.atomicAdd` (`standard-modules/neural/inline-vector.slang:172`) | Not reported |
@@ -739,7 +739,7 @@ The wrappers apply SLC-4 as follows:
 - `GlobalSession::into_raw` returns only the pointer, because a global session has no parent.
 - The reflection handles of Section 9.1 offer `as_raw`, so that a user can call a reflection function that the crate does not wrap. `reflection::Type` also offers an `unsafe fn from_raw`, for a type that a function the crate does not wrap returned (Section 9.1).
 
-These functions are the only way that types of `slang-compiler-sys` appear in the public API (FFI-1).
+These functions and `OptionName::new` and `OptionName::as_raw` of Section 7.3 are the only items of the crate whose signatures hold types of `slang-compiler-sys` (FFI-1). The crate root re-exports `slang-compiler-sys` as `slang_compiler::slang_compiler_sys`, so that a caller of these functions names the types of the version that this crate uses, without a dependency whose version could differ.
 
 ## 6. Public API
 
@@ -761,7 +761,7 @@ It reaches the parameters through the variable layout of the entry point and unw
 
 ```rust
 use slang_compiler::reflection::TypeKind;
-use slang_compiler::{Component, GlobalSession, Session, Target, TargetFormat};
+use slang_compiler::{CompileTarget, Component, GlobalSession, Session, Target};
 
 let source = r#"
     RWStructuredBuffer<float> data;
@@ -772,7 +772,7 @@ let source = r#"
 
 let global = GlobalSession::new()?;
 let session = Session::builder(&global)
-    .target(Target::new(TargetFormat::Spirv).profile("spirv_1_5"))
+    .target(Target::new(CompileTarget::Spirv).profile("spirv_1_5"))
     .build()?;
 let spirv = session.target_index(0)?;
 
@@ -826,7 +826,7 @@ The documentation of `glsl` states that the recorded Slang parses GLSL in a modu
 
 `build_tag(&self) -> &str` returns the build tag that creation checked (SLC-5), which is `slang_compiler_sys::BUILD_INFO.slang_build_tag`, and makes no call into Slang. A global session adopted through `from_raw` returns the same value without a call, because the caller of `from_raw` guarantees that the Slang of the build information created it (Section 11.7).
 
-`check_target_support(&self, TargetFormat)` returns `Ok(())` when Slang reports that it can produce the target. It returns an error of kind `Unsupported` for every failure that Slang reports, whatever its result code (SLC-11).
+`check_target_support(&self, CompileTarget)` returns `Ok(())` when Slang reports that it can produce the target. It returns an error of kind `Unsupported` for every failure that Slang reports, whatever its result code (SLC-11).
 
 It detects a missing glslang library (Section 3.11). It can also report support that code generation then lacks, as it does for host-callable code, so a successful check does not guarantee that code generation succeeds.
 
@@ -850,13 +850,13 @@ This is the check of ARCH-34 of the architecture design. The build script record
 
 The crate is written and tested against the recorded Slang. A build against another Slang, from another SDK or from a fork of `slang-src` that the user patches in (SRC-22 of `docs/design/slang-src.md`), passes this check when the loaded library is the one of the build, and is best effort (ARCH-31). The crate adds no check and no code for another version.
 
-SLC-34. With the feature `vendored`, creating a global session MUST install the loader of `slang-glslang-sys` on the new global session before it returns it, by passing the result of `slang_glslang_sys::slang_glslang_sys_loader()` to the generated thunk of `IGlobalSession::setSharedLibraryLoader`, inside `abort_on_exception` like every other call into Slang (SLC-32, SGL-12 of `docs/design/slang-glslang-sys.md`). Without the feature, the crate MUST NOT call `setSharedLibraryLoader`.
+SLC-34. With the feature `vendored`, creating a global session MUST install the loader of `slang-glslang-sys` on the new global session before it returns it, by passing the result of `slang_glslang_sys::loader()` to the generated thunk of `IGlobalSession::setSharedLibraryLoader`, inside `abort_on_exception` like every other call into Slang (SLC-32, SGL-12 of `docs/design/slang-glslang-sys.md`). Without the feature, the crate MUST NOT call `setSharedLibraryLoader`.
 
 `setSharedLibraryLoader` returns `void` in the recorded Slang, so the installation has no result code, cannot fail, and maps no error.
 
 A global session that generated SPIR-V before the installation has already failed to load `slang-glslang` and keeps the failure for its life (Section 3.11), so the installation comes before any other use. A global session adopted through `from_raw` gets no loader, because the caller created it.
 
-The crate-private function that creates a global session takes the loader as an `Option<*mut ISlangSharedLibraryLoader>`. `GlobalSession::new` and `GlobalSessionBuilder::build` reach it through one function that passes the loader of `slang-glslang-sys` with the feature and `None` without it. The unit test on the fake therefore passes a loader of its own and runs under Miri, while the default build never reaches the call. The call of `slang_glslang_sys_loader` is not a call into Slang, so it runs outside `abort_on_exception`, without unsafe code, because the function is a `safe fn` (SGL-13 of `docs/design/slang-glslang-sys.md`).
+The crate-private function that creates a global session takes the loader as an `Option<*mut ISlangSharedLibraryLoader>`. `GlobalSession::new` and `GlobalSessionBuilder::build` reach it through one function that passes the loader of `slang-glslang-sys` with the feature and `None` without it. The unit test on the fake therefore passes a loader of its own and runs under Miri, while the default build never reaches the call. The call of `slang_glslang_sys::loader` is not a call into Slang, so it runs outside `abort_on_exception`, without unsafe code, because the function is a `safe fn` (SGL-13 of `docs/design/slang-glslang-sys.md`).
 
 Creation runs these steps in this order, and the first step that fails ends it:
 
@@ -872,15 +872,15 @@ The crate does not call `slang_shutdown`, and it offers no function that calls i
 
 ### 6.4. Session Builder and Targets
 
-`Session::builder(&GlobalSession)` returns a `SessionBuilder` that holds a clone of the global session. Its setters take and return `self`, because the builder holds an owning interface pointer (API-6).
+`Session::builder(&GlobalSession)` returns a `SessionBuilder` that holds a clone of the global session. Its setters take and return `self`, because the builder holds an owning interface pointer (API-6). The builder is `Clone`, so a program can build several sessions from shared settings.
 
-The setters are `target(Target)`, `search_path(impl AsRef<Path>)`, `define(impl Into<String>, impl Into<String>)` for a preprocessor macro, `matrix_layout(MatrixLayout)`, `use_up_to_date_binary_module(Toggle)`, and `options(CompilerOptions)`. The builder has no setter for a custom file system (Section 8).
+The setters are `target(Target)`, `search_path(impl AsRef<Path>)`, `define(impl Into<String>, impl Into<String>)` for a preprocessor macro, `matrix_layout_mode(MatrixLayoutMode)`, `use_up_to_date_binary_module(Toggle)`, and `options(CompilerOptions)`. The builder has no setter for a custom file system (Section 8).
 
-`target`, `search_path`, and `define` each add one item at each call, in the order of the calls. `matrix_layout`, `use_up_to_date_binary_module`, and `options` replace the value that an earlier call set.
+`target`, `search_path`, and `define` each add one item at each call, in the order of the calls. `matrix_layout_mode`, `use_up_to_date_binary_module`, and `options` replace the value that an earlier call set.
 
 `build(self)` consumes the builder, checks every setting as SLC-6 requires, and creates the session. Section 7.1 states where the builder places each setting in Slang's descriptor relative to the caller's options, and SLC-31 states how it fills the fields of each target.
 
-`Target::new(TargetFormat)` describes one target. Its setters take and return `self`: `profile(impl Into<String>)`, which replaces an earlier profile, `capability(impl Into<String>)`, which adds one capability at each call, and `options(CompilerOptions)`, which replaces earlier options. `Target` is `Clone`, `Debug`, `PartialEq`, `Eq`, and `Hash`. Its equality is structural: two targets are equal when their formats, profiles, capabilities in order, and options are equal, so an unset profile differs from any set one. Whether its setters keep taking `self` is open (CQ-9 of Section 16).
+`Target::new(CompileTarget)` describes one target. Its setters take and return `self`, because `SessionBuilder::target` takes an owned `Target`, so a chain of setters can be its argument (API-6): `profile(impl Into<String>)`, which replaces an earlier profile, `capability(impl Into<String>)`, which adds one capability at each call, and `options(CompilerOptions)`, which replaces earlier options. `Target` is `Clone`, `Debug`, `PartialEq`, `Eq`, and `Hash`. Its equality is structural: two targets are equal when their formats, profiles, capabilities in order, and options are equal, so an unset profile differs from any set one.
 
 A `Target` is plain data and does not validate itself, because profile and capability names can be resolved only through a global session. So `SessionBuilder::build` is the one validating step for the session and its targets.
 
@@ -919,7 +919,7 @@ Their safety contract already makes the caller responsible for knowing how Slang
 
 The session records its target count when `build` creates it, or takes it from the caller of `from_raw` (Section 5.4), because the session interface cannot report it. `Session` is `Clone` and `Debug`, and is neither `Send` nor `Sync` (SLC-21).
 
-`TargetIndex` is a `Copy` newtype with `PartialEq`, `Eq`, `Hash`, `PartialOrd`, and `Ord`, ordered by position, which every call that selects a target takes (TYPE-8). It holds the position in a private field and has no public constructor or accessor, so only `Session::target_index` creates one.
+`TargetIndex` is a `Copy` newtype with `PartialEq`, `Eq`, `Hash`, `PartialOrd`, and `Ord`, ordered by position, which every call that selects a target takes (TYPE-8). It holds the position in a private field, which `get` returns, and has no public constructor, so only `Session::target_index` creates one.
 
 Each call that takes a `TargetIndex` checks it against the target count of its session again. So a target index from another session that is past the end of this session's targets is reported as `InvalidArgument` and never reaches Slang.
 
@@ -951,7 +951,7 @@ The documentation of each load method states both cases and the recovery, which 
 - `entry_point_with_stage(&self, name: &str, stage: Stage) -> Result<Compiled<EntryPoint>>`, which wraps `findAndCheckEntryPoint`.
 - `dependency_file_paths(&self)`, which returns the named iterator `DependencyFilePaths`.
 - `serialize(&self) -> Result<Blob>`, which serializes the module.
-- `module_reflection(&self)`, which returns the declaration of the module (SLC-44).
+- `decl(&self)`, which returns the declaration of the module (SLC-44).
 
 `findAndCheckEntryPoint` also accepts a function without a `[shader]` attribute. `entry_point_with_stage` fails with kind `Compile` and the diagnostics when Slang reports them, such as for a name that the module does not define. It fails with kind `NotFound` when Slang fails without diagnostics, and with kind `InvalidArgument` for a NUL byte in the name.
 
@@ -966,11 +966,11 @@ The iterators of a module behave as follows:
 - `DependencyFilePaths` reads the count again before each position, so a count that shrinks during the iteration cannot produce a position past the end. Its items are `Result<Option<&str>>`, as for every path that Slang returns (Section 6.11).
 - `entry_points` and `dependency_file_paths` return a `Result` of the iterator, because Slang returns both counts as signed integers (SLC-12).
 
-`EntryPoint` offers the component methods and `function(&self) -> Option<reflection::Function<'_>>`, which returns the function of the entry point, or `None` when Slang returns null (SLC-20).
+`EntryPoint` offers the component methods and `function(&self) -> Option<reflection::Function<'_>>`, which returns the function of the entry point, or `None` when Slang returns null (SLC-20). `EntryPoint::name(&self) -> Result<Option<&str>>` returns the name of that function, and `None` when there is no function.
 
 ### 6.6. Composition, Specialization, and Linking
 
-`Session::compose(&self, &[Component<'_>]) -> Result<Compiled<ComponentType>>` composes component types. `Component` is a `#[non_exhaustive]` enum of borrows with the variants `Module`, `EntryPoint`, `ComponentType`, and `TypeConformance` (API-9). An enum of borrows is used and not a trait, because it is closed by construction and mirrors no interface hierarchy (COM-12, API-8, SIMP-1).
+`Session::compose(&self, &[Component<'_>]) -> Result<Compiled<ComponentType>>` composes component types. `Component` is a `#[non_exhaustive]` enum of borrows with the variants `Module`, `EntryPoint`, `ComponentType`, and `TypeConformance` (API-9). An enum of borrows is used and not a trait, because it is closed by construction and mirrors no interface hierarchy (COM-12, API-8, SIMP-1). `Component` implements `From` for a reference to each of the four wrappers, so a caller can write `(&module).into()` in place of the variant.
 
 `Session::type_conformance(&self, ty, interface, id_override: Option<u32>) -> Result<Compiled<TypeConformance>>` records that the reflection type `ty` implements the Slang interface type `interface`. `id_override` is `None`, which passes -1, the value by which Slang means no override, or the identifier, which the crate passes unchanged and checks at no point at run time.
 
@@ -1012,15 +1012,15 @@ Reading the count from the layout of the program is rejected, because `getLayout
 
 A `Blob` reads the pointer and the size of its bytes from Slang once, when it is created, and checks them there as Section 11.4 states. A null pointer with a size other than zero therefore fails the call that returned the blob, and `as_bytes` returns a plain slice (FFI-5). This relies on what COM-6 already relies on, that the bytes of a blob do not move while the blob lives.
 
-`Blob` offers `as_bytes(&self) -> &[u8]`, borrowed from the blob (COM-6), and `to_vec(&self) -> Vec<u8>`. It also offers `to_str(&self) -> Result<&str>`, which fails with kind `InvalidUtf8`, and `as_spirv_words(&self) -> Option<&[u32]>`, which returns `None` when the length is not a multiple of four or the bytes are not aligned for `u32`.
+`Blob` offers `as_bytes(&self) -> &[u8]`, borrowed from the blob (COM-6), which its implementation of `AsRef<[u8]>` also returns, and `to_vec(&self) -> Vec<u8>`. It also offers `to_str(&self) -> Result<&str>`, which fails with kind `InvalidUtf8`, and `as_spirv_words(&self) -> Option<&[u32]>`, which returns `None` when the length is not a multiple of four or the bytes are not aligned for `u32`.
 
 `Metadata` offers `is_parameter_location_used(&self, category: ParameterCategory, space: BindingSpace, index: BindingIndex) -> Result<bool>`, whose `space` and `index` are a binding space and a binding number (SLC-12). For Vulkan, a caller passes `ParameterCategory::DescriptorTableSlot` with the descriptor set as the binding space.
 
 `BindingSpace` and `BindingIndex` are `Copy` newtypes over `u64` with `const fn new` and `const fn get`, which the crate root re-exports, so that a caller cannot swap the two numbers (TYPE-8). Of the sub-interfaces that metadata reaches through `castAs`, the crate wraps only the metadata of cooperative types, and leaves the others out (Section 12).
 
-SLC-39. `Metadata::cooperative_types(&self) -> Option<CooperativeTypes<'_>>` MUST call the generated thunk of `castAs` with the UUID of `ICooperativeTypesMetadata` from the trait `Interface` (COM-4), inside `abort_on_exception`, and return `None` for null. `CooperativeTypes<'m>` MUST borrow the `Metadata` and hold the pointer without a reference, and MUST be neither `Send` nor `Sync`. Its methods `cooperative_matrix_types`, `cooperative_matrix_combinations`, `cooperative_vector_types`, and `cooperative_vector_combinations` MUST each read the count, call the function by position for each position below it, convert each result code through the one mapping of SLC-11, and return `Result<Vec<_>>` of the records below.
+SLC-39. `Metadata::cooperative_types(&self) -> Option<CooperativeTypes<'_>>` MUST call the generated thunk of `castAs` with the UUID of `ICooperativeTypesMetadata` from the trait `Interface` (COM-4), inside `abort_on_exception`, and return `None` for null. `CooperativeTypes<'m>` MUST borrow the `Metadata` and hold the pointer without a reference, and MUST be neither `Send` nor `Sync`. Its methods `matrix_types`, `matrix_combinations`, `vector_types`, and `vector_combinations` MUST each read the count, call the function by position for each position below it, convert each result code through the one mapping of SLC-11, and return `Result<Vec<_>>` of the records below.
 
-`castAs` returns the metadata object itself and adds no reference (Section 3.9), so the borrow of the `Metadata` that owns the reference keeps the pointer valid, and a reference of its own would be a second owner that COM-2 does not need. Each record comes through an out-parameter with its own result code, so an iterator would yield a `Result` for each item, while the lists are short and a `Vec` returns them in one call.
+`castAs` returns the metadata object itself and adds no reference (Section 3.9), so the borrow of the `Metadata` that owns the reference keeps the pointer valid, and a reference of its own would be a second owner that COM-2 does not need. Each record comes through an out-parameter with its own result code, so an iterator would yield a `Result` for each item, while the lists are short and a `Vec` returns them in one call. The names of the methods leave out the word `cooperative` of Slang's names, because the name of the type already says it.
 
 A failing result code of a record fails with the operation `QueryMetadata`. A value of `SlangScope`, `SlangCooperativeMatrixUse`, or `SlangScalarType` in a record that the header does not list fails with the kind `Unrecognized` and the operation `Reflect`, because the one conversion of SLC-14 for values from Slang reports that operation.
 
@@ -1192,15 +1192,15 @@ A binding space and a binding number, such as the `space` and `index` of `Metada
 
 Slang passes them as `SlangUInt`, which is 64 bits on every target that the bindings allow, so the conversion with `try_from` cannot fail there. Each is a newtype of its own, because the two numbers are distinct units that a caller could otherwise swap without an error (TYPE-8).
 
-SLC-13. An accessor whose Slang function can return `SLANG_UNBOUNDED_SIZE` or `SLANG_UNKNOWN_SIZE`, which includes the size of a type layout and the element count of an array type, MUST return the enum `reflection::LayoutSize` with the variants `Finite(u64)`, `Unbounded`, and `Unknown`, directly or inside `LayoutUnits`. An accessor of a binding space or a binding number instead returns `None` for either sentinel, and the newtype of SLC-12 otherwise.
+SLC-13. An accessor whose Slang function can return `SLANG_UNBOUNDED_SIZE` or `SLANG_UNKNOWN_SIZE`, which includes the size of a type layout and the element count of an array type, MUST return the enum `reflection::LayoutSize` with the variants `Finite(u64)`, `Unbounded`, and `Unknown`, directly or inside `LayoutUnits`. An accessor of a binding space or a binding number instead returns `None` for either sentinel, and the newtype of SLC-12 otherwise. `LayoutSize::finite` returns the number as an `Option<u64>`, with `None` for both sentinels.
 
 A sentinel returned as a number reads as a huge size. Code that allocates or indexes by it fails or reads out of bounds.
 
 SLC-14. Every enumeration that a user passes to Slang MUST be a `#[non_exhaustive]` Rust enum converted to the raw value with an explicit `match` in a crate-private function, so that adding a variant is not a breaking change. Every value that comes back from Slang MUST be converted into a Rust enum with an explicit `match` inside a crate-private fallible function that returns an error of kind `Unrecognized` for a value that the header of the recorded Slang does not list.
 
-The crate MUST NOT offer either conversion as a public trait implementation, such as `TryFrom` from a raw type, because that would put a type of `slang-compiler-sys` into the public API. FFI-1 forbids that, and Section 5.4 limits such types to the raw escape functions. The crate MUST NOT produce a Rust enum by a cast or a transmute from a foreign integer, because such a value without a variant is undefined behaviour (TYPE-6, FFI-10, API-9).
+The crate MUST NOT offer either conversion as a public trait implementation, such as `TryFrom` from a raw type, because that would put a type of `slang-compiler-sys` into the public API. FFI-1 forbids that, and Section 5.4 names the only functions that take or return such types. The crate MUST NOT produce a Rust enum by a cast or a transmute from a foreign integer, because such a value without a variant is undefined behaviour (TYPE-6, FFI-10, API-9).
 
-The enumerations are `TargetFormat`, `MatrixLayout`, `LanguageVersion`, `Stage`, `OptimizationLevel`, `DebugInfoLevel`, `FloatingPointMode`, `LineDirectiveMode`, `ParameterCategory`, `Toggle`, `Scope`, `CooperativeMatrixUse`, and, in `reflection`, `TypeKind`, `ScalarType`, `ResourceAccess`, `ResourceBaseShape`, `BindingType`, `LayoutSize`, `ModifierId`, and `DeclKind`. `ParameterCategory`, `Stage`, and `MatrixLayout` are converted in both directions.
+The enumerations are `CompileTarget`, `MatrixLayoutMode`, `LanguageVersion`, `Stage`, `OptimizationLevel`, `DebugInfoLevel`, `FloatingPointMode`, `LineDirectiveMode`, `ParameterCategory`, `Toggle`, `Scope`, `CooperativeMatrixUse`, and, in `reflection`, `TypeKind`, `ScalarType`, `ResourceAccess`, `ResourceBaseShape`, `BindingType`, `LayoutSize`, `ModifierId`, and `DeclKind`. `ParameterCategory`, `Stage`, and `MatrixLayoutMode` are converted in both directions.
 
 These three have no variant for `SLANG_PARAMETER_CATEGORY_NONE`, `SLANG_STAGE_NONE`, or `SLANG_MATRIX_LAYOUT_MODE_UNKNOWN`. Their conversions from Slang return an `Option` instead, with `None` for the placeholder. So a user cannot pass a placeholder back into Slang, such as a stage of none to `entry_point_with_stage`.
 
@@ -1211,15 +1211,15 @@ Each enumeration that mirrors a Slang enumeration has one variant for each disti
 - A placeholder that means no value, such as `SLANG_LANGUAGE_VERSION_UNKNOWN`, gets no variant in an enumeration that only a user passes in. An enumerator `NONE` that Slang returns, such as `SLANG_TYPE_KIND_NONE` for a function without a result, keeps its variant.
 - `LanguageVersion` has the variants `Legacy`, `V2025`, `V2026`, and `V202C`, for the values 2018, 2025, 2026, and 2027. `SLANG_LANGUAGE_VERSION_202A` and `_202B` are second names of 2025 and 2026, and `DEFAULT`, `LATEST`, and `NEXT` name other versions in each Slang release. A variant named after one of them would therefore change its meaning with a later recorded Slang without a change of the crate's API (header `slang.h:5852-5873`).
 
-`TargetFormat` is the other exception. It lists the targets that need no downstream compiler that the SDK lacks, which are `Spirv`, `SpirvAssembly`, `Glsl`, `Hlsl`, `Wgsl`, `Metal`, `CppSource`, `CudaSource`, and `Dxil`, for `SLANG_SPIRV`, `SLANG_SPIRV_ASM`, `SLANG_GLSL`, `SLANG_HLSL`, `SLANG_WGSL`, `SLANG_METAL`, `SLANG_CPP_SOURCE`, `SLANG_CUDA_SOURCE`, and `SLANG_DXIL` (Section 3.11), and the two targets of the CUDA and CPU devices of slang-rhi.
+`CompileTarget` is the other exception. It lists the targets that need no downstream compiler that the SDK lacks, which are `Spirv`, `SpirvAssembly`, `Glsl`, `Hlsl`, `Wgsl`, `Metal`, `CppSource`, `CudaSource`, and `Dxil`, for `SLANG_SPIRV`, `SLANG_SPIRV_ASM`, `SLANG_GLSL`, `SLANG_HLSL`, `SLANG_WGSL`, `SLANG_METAL`, `SLANG_CPP_SOURCE`, `SLANG_CUDA_SOURCE`, and `SLANG_DXIL` (Section 3.11), and the two targets of the CUDA and CPU devices of slang-rhi.
 
-SLC-42. `TargetFormat` MUST offer `Ptx`, for `SLANG_PTX`, and `HostCallable`, for `SLANG_SHADER_HOST_CALLABLE`, because slang-rhi compiles to these targets for a CUDA and a CPU device, and `slang-rhi` reproduces the session of such a device (RHI-43 of `docs/design/slang-rhi.md`). The documentation of each variant MUST name the downstream compiler that its code generation needs: NVRTC of the CUDA toolkit for `Ptx`, and a C++ compiler of the system for `HostCallable`, because the vendored and the dynamic Slang have no slang-llvm (Section 3.11). It MUST state that a session with the target builds without that compiler and that the generation of code then fails with diagnostics.
+SLC-42. `CompileTarget` MUST offer `Ptx`, for `SLANG_PTX`, and `ShaderHostCallable`, for `SLANG_SHADER_HOST_CALLABLE`, because slang-rhi compiles to these targets for a CUDA and a CPU device, and `slang-rhi` reproduces the session of such a device (RHI-43 of `docs/design/slang-rhi.md`). The documentation of each variant MUST name the downstream compiler that its code generation needs: NVRTC of the CUDA toolkit for `Ptx`, and a C++ compiler of the system for `ShaderHostCallable`, because the vendored and the dynamic Slang have no slang-llvm (Section 3.11). It MUST state that a session with the target builds without that compiler and that the generation of code then fails with diagnostics.
 
-`TargetFormat` is `#[non_exhaustive]`, so the two variants are an additive change. A missing back end makes the call that generates code fail and not the creation of the session (Section 3.11), so a program learns of a missing NVRTC or C++ compiler from the diagnostics of that call. The code of `HostCallable` is a shared library that Slang builds and that the process loads, and it is not reproducible byte for byte between two compilations (Section 3.2 of `docs/design/slang-rhi.md`).
+`ShaderHostCallable` keeps the word `Shader` of Slang's enumerator, because Slang also has the target `SLANG_HOST_HOST_CALLABLE`. A missing back end makes the call that generates code fail and not the creation of the session (Section 3.11), so a program learns of a missing NVRTC or C++ compiler from the diagnostics of that call. The code of `ShaderHostCallable` is a shared library that Slang builds and that the process loads, and it is not reproducible byte for byte between two compilations (Section 3.2 of `docs/design/slang-rhi.md`).
 
 `LanguageVersion`, `OptimizationLevel`, and `DebugInfoLevel` also derive `PartialOrd` and `Ord`, because their values are ordered by meaning and Slang encodes them as increasing integers: `Legacy` < `V2025` < `V2026` < `V202C`, `None` < `Default` < `High` < `Maximal`, and `None` < `Minimal` < `Standard` < `Maximal` (header `slang.h:960-965`, `:989-993`, `:5852-5873`). The order of declaration is the order of the raw values, and the documentation of each type states the order and that a later variant takes its place in it (API-7).
 
-`Toggle` has the variants `On` and `Off` and replaces every `bool` parameter (TYPE-2). `ParameterCategory` keeps Slang's name (API-3). The names `MatrixLayout` and `TargetFormat` differ from Slang's names `SlangMatrixLayoutMode` and `SlangCompileTarget`, which API-3 asks the crate to keep, and the choice is open (CQ-8 of Section 16). `reflection::ResourceShape` is a newtype, not an enum, because Slang's value combines a base shape with flag bits (Section 3.9): its method `base()` converts the base shape fallibly, and one method for each flag bit of the header of the recorded Slang tests that bit.
+`Toggle` has the variants `On` and `Off` and replaces every `bool` parameter (TYPE-2). Every enumeration that mirrors one of Slang keeps Slang's name without its prefix (API-3), such as `CompileTarget` for `SlangCompileTarget` and `MatrixLayoutMode` for `SlangMatrixLayoutMode`. `reflection::ResourceShape` is a newtype, not an enum, because Slang's value combines a base shape with flag bits (Section 3.9): its method `base()` converts the base shape fallibly, and one method for each flag bit of the header of the recorded Slang tests that bit.
 
 ### 6.11. Strings
 
@@ -1233,7 +1233,7 @@ Diagnostics are the exception: they are converted lossily, with each invalid seq
 
 ### 7.1. One Options Type
 
-`CompilerOptions` is one `Clone`, `Debug`, `Default`, `PartialEq`, `Eq`, and `Hash` type that holds a list of option entries with owned strings. It serves the session, each target, and `link_with_options`, because Slang uses one encoding in all three places (Section 3.7). Its setters take `&mut self` and return `&mut Self` (API-6).
+`CompilerOptions` is one `Clone`, `Debug`, `Default`, `PartialEq`, `Eq`, and `Hash` type that holds a list of option entries with owned strings. It serves the session, each target, and `link_with_options`, because Slang uses one encoding in all three places (Section 3.7). Its setters take and return `self` and are `#[must_use]`, because `Target::options` and `SessionBuilder::options` take an owned value, so a chain that starts at `CompilerOptions::new()` can be their argument (API-6).
 
 Its equality is structural (API-7). Two option lists are equal only when they hold the same entries in the same order, because Slang applies the entries in order, and an option that is never set differs from one that is set to Slang's default value. `GlobalSessionBuilder` and `Target` derive the same three traits with the same structural meaning, and `GlobalSessionBuilder` treats each setting that is never set as different from one set to Slang's default.
 
@@ -1245,7 +1245,7 @@ Slang reads an option that holds one value from its first entry (Section 3.7), s
 - The three warning setters add an entry at each call and remove nothing, because Slang applies every entry of those options.
 - The raw setters add an entry at each call and remove nothing. For an option that holds one value, a raw entry applies only when the list holds no earlier entry of that option.
 - The entries of the session start with the entry of `SessionBuilder::use_up_to_date_binary_module`, when it was called, followed by the entries of `SessionBuilder::options` in their order, so the builder's setting wins over a raw entry of the same option.
-- `SessionBuilder::matrix_layout` sets the field `defaultMatrixLayoutMode` of the descriptor, which Slang uses only when no entry of the session sets a matrix layout (Section 3.7), so a raw entry wins over it.
+- `SessionBuilder::matrix_layout_mode` sets the field `defaultMatrixLayoutMode` of the descriptor, which Slang uses only when no entry of the session sets a matrix layout (Section 3.7), so a raw entry wins over it.
 - `SessionBuilder::search_path` and `SessionBuilder::define` set the fields `searchPaths` and `preprocessorMacros`, which Slang applies before the entries of the session (Section 3.7).
 - The entries of a target are the entries of `Target::options` in their order, followed by one entry of `Capability` for each call of `Target::capability`.
 - Slang applies the entries of a target over the options that the target inherits from the session (Section 3.7). So the target's value wins over the session's for every option that Slang reads from the target. SLC-31 extends that rule to the four settings that Slang takes from fields of `TargetDesc`.
@@ -1267,17 +1267,17 @@ This table lists every typed option. Each value type that is an enumeration foll
 | Target | `SessionBuilder::target` | `SessionDesc::targets` | `Target` |
 | Search path | `SessionBuilder::search_path` | `SessionDesc::searchPaths` | `impl AsRef<Path>` |
 | Preprocessor macro | `SessionBuilder::define` | `SessionDesc::preprocessorMacros` | Name and value |
-| Default matrix layout | `SessionBuilder::matrix_layout` | `SessionDesc::defaultMatrixLayoutMode` | `MatrixLayout` |
+| Default matrix layout | `SessionBuilder::matrix_layout_mode` | `SessionDesc::defaultMatrixLayoutMode` | `MatrixLayoutMode` |
 | Use an up-to-date binary module | `SessionBuilder::use_up_to_date_binary_module` | Option `UseUpToDateBinaryModule` (115), in `SessionDesc::compilerOptionEntries` | `Toggle` |
 | Session options | `SessionBuilder::options` | `SessionDesc::compilerOptionEntries` | `CompilerOptions` |
-| Target format | `Target::new` | `TargetDesc::format` | `TargetFormat` |
+| Target format | `Target::new` | `TargetDesc::format` | `CompileTarget` |
 | Profile | `Target::profile` | `TargetDesc::profile`, resolved with `findProfile` | Name |
 | Capability | `Target::capability` | Option `Capability` (39), with the value of `findCapability` | Name |
 | Target options | `Target::options` | `TargetDesc::compilerOptionEntries` | `CompilerOptions` |
 | Language version | `CompilerOptions::language_version` | Option `LanguageVersion` (107) | `LanguageVersion` |
 | Warnings as errors | `CompilerOptions::warnings_as_errors` | Option `WarningsAsErrors` (19) | Text |
-| Enable a warning | `CompilerOptions::enable_warning` | Option `EnableWarning` (21) | Text |
-| Disable a warning | `CompilerOptions::disable_warning` | Option `DisableWarning` (22) | Text |
+| Enable warnings | `CompilerOptions::enable_warnings` | Option `EnableWarning` (21) | Text, a list separated by commas |
+| Disable a warning | `CompilerOptions::disable_warning` | Option `DisableWarning` (22) | Text, one warning |
 | Optimization level | `CompilerOptions::optimization` | Option `Optimization` (46) | `OptimizationLevel` |
 | Debug information level | `CompilerOptions::debug_info` | Option `DebugInformation` (44) | `DebugInfoLevel` |
 | Floating-point mode | `CompilerOptions::floating_point_mode` | Option `FloatingPointMode` (43) | `FloatingPointMode` |
@@ -1291,7 +1291,7 @@ This table lists every typed option. Each value type that is an enumeration foll
 | Preserve parameters | `CompilerOptions::preserve_parameters` | Option `PreserveParameters` (38) | `Toggle` |
 | Arguments of a downstream compiler | `CompilerOptions::downstream_args` | Option `DownstreamArgs` (63) | The name of the compiler, and the arguments as text with a newline after each (SLC-43) |
 
-SLC-43. `CompilerOptions::downstream_args(&mut self, compiler: impl Into<String>, args: impl IntoIterator<Item = impl AsRef<str>>) -> &mut Self` MUST add an entry of the option `DownstreamArgs` of kind `String`, with the name of the downstream compiler as its first value and the arguments as its second, each argument followed by a newline. Slang splits that value into one argument per line (`CommandLineArgs::deserialize` in `source/compiler-core/slang-command-line-args.cpp`), and its own `CommandLineArgs::serialize` writes this form, which keeps an empty argument. The call that takes the options MUST fail with the kind `InvalidArgument` when an argument holds a newline, at the point where it reports a NUL byte (SLC-15). `slang-rhi` passes the directory of the OptiX headers to NVRTC through the setter (RHI-44 of `docs/design/slang-rhi.md`), and a typed setter keeps that call free of the unsafe `set_string` of Section 7.3.
+SLC-43. `CompilerOptions::downstream_args(self, compiler: impl Into<String>, args: impl IntoIterator<Item = impl AsRef<str>>) -> Self` MUST add an entry of the option `DownstreamArgs` of kind `String`, with the name of the downstream compiler as its first value and the arguments as its second, each argument followed by a newline. Slang splits that value into one argument per line (`CommandLineArgs::deserialize` in `source/compiler-core/slang-command-line-args.cpp`), and its own `CommandLineArgs::serialize` writes this form, which keeps an empty argument. The call that takes the options MUST fail with the kind `InvalidArgument` when an argument holds a newline, at the point where it reports a NUL byte (SLC-15). `slang-rhi` passes the directory of the OptiX headers to NVRTC through the setter (RHI-44 of `docs/design/slang-rhi.md`), and a typed setter keeps that call free of the unsafe `set_string` of Section 7.3.
 
 The documentation of the setter states that Slang passes the arguments to the named compiler, such as `nvrtc`, on each generation of code that runs it, and that the crate does not check whether the downstream compiler accepts them.
 
@@ -1357,21 +1357,21 @@ The documentation of `ComponentType::link_with_options` states this and says tha
 
 ### 7.3. The Raw Option Escape
 
-SLC-16. `CompilerOptions` MUST offer the raw setters `set_int(&mut self, name: OptionName, value0: i32, value1: i32)` and `set_string(&mut self, name: OptionName, value0: &str, value1: Option<&str>)` as `unsafe fn`, whose `# Safety` section requires that the values are ones that Slang accepts for that option and of the kind that it reads. They MUST pass a non-null string, empty when absent, for every string field, because Slang stores any value without validation (Section 3.7).
+SLC-16. `CompilerOptions` MUST offer the raw setters `set_int(self, name: OptionName, value0: i32, value1: i32) -> Self` and `set_string(self, name: OptionName, value0: impl Into<String>, value1: impl Into<String>) -> Self` as `unsafe fn`, whose `# Safety` section requires that the values are ones that Slang accepts for that option and of the kind that it reads. They MUST pass a non-null string for every string field, because Slang stores any value without validation (Section 3.7).
 
 A value outside what Slang expects, such as an out-of-range target number, can reach an unchecked index or a null string inside Slang, which is undefined behaviour that the crate cannot rule out.
 
-Both raw setters return `&mut Self` and add their entry after the entries that the list holds (Section 7.1). `set_int` adds an entry of kind `Int`, whose two string fields point to a static empty C string.
+Both raw setters add their entry after the entries that the list holds (Section 7.1). `set_int` adds an entry of kind `Int`, whose two string fields point to a static empty C string.
 
-`set_string` adds an entry of kind `String`, with `value1` passed as empty text when it is `None`. A NUL byte in a value is reported by the call that takes the options. It takes `&str` for text that it stores, where API-13 asks for `impl Into<String>`, and the choice is open (CQ-10 of Section 16).
+`set_string` adds an entry of kind `String`. A caller passes `""` as `value1` for an option that reads one string, because an `Option` of a generic parameter would need a type annotation for `None`. A NUL byte in a value is reported by the call that takes the options.
 
 The `# Safety` section of `set_int` requires that Slang reads the option as integers, and that of `set_string` that Slang reads it as strings, and both require that the values are ones that Slang accepts for that option. The example of `set_int` sets `ValidateUniformity`, whose value kind Section 3.7 establishes from the implementation. The caller is also responsible for where Slang reads a raw option (Section 6.4).
 
-`OptionName` is a `Copy` newtype with `PartialEq`, `Eq`, and `Hash`, whose constructor `OptionName::new(i32) -> Result<OptionName>` accepts a value from 0 to below the sentinel `CountOf` of the header of the recorded Slang, except 79, 111, and 159, and rejects any other with kind `InvalidArgument` and the operation `CreateOptionName`. An option name past the sentinel names no option of the recorded Slang, and the three excepted values name no option that an option set holds (Section 3.7).
+`OptionName` is a `Copy` newtype with `PartialEq`, `Eq`, and `Hash`, whose constructor `OptionName::new(CompilerOptionName) -> Result<OptionName>` takes the generated type of `slang-compiler-sys` and accepts a value from 0 to below the sentinel `CountOf` of the header of the recorded Slang, except 79, 111, and 159, and rejects any other with kind `InvalidArgument` and the operation `CreateOptionName`. An option name past the sentinel names no option of the recorded Slang, and the three excepted values name no option that an option set holds (Section 3.7). `OptionName::as_raw` returns the checked name.
 
-`OptionName` also implements `TryFrom<i32>` with the error type `Error`, which calls `OptionName::new`, as TYPE-1 requires of a validated newtype. It implements no `FromStr`, because an option name has no text form.
+`OptionName` also implements `TryFrom<i32>` with the error type `Error`, for a number that comes from elsewhere. The conversion calls `OptionName::new`, as TYPE-1 requires of a validated newtype. It implements no `FromStr`, because an option name has no text form.
 
-A user takes the value from the generated `CompilerOptionName` constants of `slang-compiler-sys` or from Slang's documentation. The typed setters do not go through the raw setters' safety contract, because each of their values comes from an enumeration that the crate maps from the header of the recorded Slang.
+A user takes the name from the generated constants of `CompilerOptionName`, which the re-export `slang_compiler_sys` reaches, or the number from Slang's documentation. The typed setters do not go through the raw setters' safety contract, because each of their values comes from an enumeration that the crate maps from the header of the recorded Slang.
 
 The raw setters are `unsafe` although the alternative, safe setters, would be more convenient, because the soundness of a wrong value depends on how Slang reads each option, which is not documented for most options. UNS-3 of the coding standard requires a wrapper that cannot guarantee a requirement to be an `unsafe fn` with a `# Safety` section, and Hard Rule 7 of `AGENTS.md` requires the sounder choice. Section 15, CA-4, records the undetermined value kinds.
 
@@ -1487,13 +1487,15 @@ A handle is not counted and stays valid only while the component type and the se
 
 The handle types are `ProgramLayout`, `EntryPointLayout`, `VariableLayout`, `TypeLayout`, `Variable`, `Type`, `Function`, `Generic`, `Decl`, and `Attribute`, in the module `reflection`. They drop the `Reflection` suffix of Slang's C++ wrapper classes and otherwise keep Slang's names (API-3). The records `BindingRange`, `DescriptorSet`, and `DescriptorRange` are `Copy` values that hold a `TypeLayout` and a position, and each of their methods wraps one function of Section 9.3, so SLC-19 covers them as well.
 
-Each handle and record borrows the session field of the wrapper whose `layout`, `function`, or `module_reflection` returned it, which keeps every owner of Section 3.9 alive, and a handle reached from another carries the same lifetime. `compile_fail` doctests show that a handle cannot outlive its wrapper (Section 13.5).
+Each handle and record borrows the session field of the wrapper whose `layout`, `function`, or `decl` returned it, which keeps every owner of Section 3.9 alive, and a handle reached from another carries the same lifetime. `compile_fail` doctests show that a handle cannot outlive its wrapper (Section 13.5).
 
 The safe source of a `Type` is `ProgramLayout::find_type_by_name`, together with every type that a layout reaches, so a program gets the types that `specialize` and `type_conformance` take from the layout of a module. `Type::from_raw(raw, session)` stays as the raw escape for a type that a function the crate does not wrap returned (SLC-4), and its lifetime borrows the session, which keeps the syntax trees of the type alive (Sections 3.3 and 3.9).
 
 Owned reflection handles that each hold a session are rejected, because a program makes thousands of queries and each would cost two count changes. An eager snapshot as the only API is rejected, because it loses the lazy queries, such as finding a type by name. `slango` keeps its own owned snapshot of a layout (Section 7.1 of `docs/design/slango.md`).
 
-`Type` does not implement `PartialEq`, because it is not established that two pointers to equal types are always equal (Section 15, CA-6).
+`Type`, `Function`, `Variable`, `Generic`, and `Decl` implement `PartialEq`, `Eq`, and `Hash` by the pointer, because within one session Slang returns one pointer for one declaration and for one specialization. `ffi` tests establish this for handles from a module, an importing module, a linked program, a second target, and an alias, and for a specialization built by two routes.
+
+The equality has two limits, which the documentation of the handles states. The handle of an overloaded name differs between two layouts, while its overloads are equal. Two sessions of one global session share the types of the core module, so equal handles do not show that both come from one session, and a program does not compare handles of two sessions.
 
 ### 9.2. Names of Methods
 
@@ -1515,12 +1517,14 @@ A pair of count and by-index functions becomes one method that reads the count a
 The binding accessors return the types of SLC-12 and SLC-13:
 
 - `VariableLayout::binding_space` returns `Option<BindingSpace>`.
-- `ProgramLayout::global_constant_buffer_binding` returns `Option<BindingIndex>`, which is `None` only for `SLANG_UNKNOWN_SIZE`. The recorded Slang returns 0 when the program has no global constant buffer, and, observed on SPIR-V, 0 for a buffer at binding 2 (KB-7 of Section 3.12). The documentation of the method states both observations, and the crate derives no `None` from the size or the kind of the global scope, because that would guard against the defect (Hard Rule 14). Whether the method stays before the first release that is not an alpha is open (CQ-12 of Section 16).
+- `VariableLayout::binding_index(self, category: ParameterCategory)` returns `Option<BindingIndex>`, which is `None` only for a size sentinel of Slang. Like `offset`, it gives 0 for a variable that uses nothing of the category, and for `ParameterCategory::Uniform` the number is an offset in bytes.
 - `DescriptorSet::space_offset` returns `Result<BindingSpace>`.
 - `DescriptorRange::index_offset` returns `Result<Option<BindingIndex>>`.
 - `TypeLayout::explicit_counter_binding_range_offset` returns `Result<Option<usize>>`, with `None` for the 0 that Slang returns for a layout without a counter. A counter range never sits at position 0, because the range of the buffer itself comes first, so 0 never names a counter.
 
-A negative value that is not a sentinel is `Internal`. `VariableLayout::offset` returns `LayoutUnits`, as SLC-12 requires for every offset. For a binding category, that offset is a binding number, which the other accessors return as `BindingIndex`, so one quantity has two types, and the choice is open (CQ-11 of Section 16).
+A negative value that is not a sentinel is `Internal`. `VariableLayout::offset` returns `LayoutUnits`, as SLC-12 requires for every offset. For a binding category, that offset is a binding number, which `binding_index` returns as the `BindingIndex` that `Metadata::is_parameter_location_used` takes (TYPE-8).
+
+The crate does not wrap `spReflection_getGlobalConstantBufferBinding`, because the recorded Slang returns a wrong number for it on SPIR-V (KB-7 of Section 3.12), and a method that exposed the number could not be removed after a full release. It wraps the size of that buffer as `ProgramLayout::global_constant_buffer_size`.
 
 ### 9.3. First-Version Subset
 
@@ -1528,7 +1532,7 @@ This table lists the C functions that the crate wraps, by family. They are enoug
 
 | Handle | Family | Functions wrapped |
 | --- | --- | --- |
-| `ProgramLayout` | `spReflection_` | `getEntryPointCount`, `getEntryPointByIndex`, `findEntryPointByName`, `getGlobalParamsVarLayout`, `GetParameterCount`, `GetParameterByIndex`, `FindTypeByName`, `GetTypeLayout` with Slang's default layout rules and a type of the same session, `ToJson`, `getGlobalConstantBufferBinding`, `getGlobalConstantBufferSize` |
+| `ProgramLayout` | `spReflection_` | `getEntryPointCount`, `getEntryPointByIndex`, `findEntryPointByName`, `getGlobalParamsVarLayout`, `GetParameterCount`, `GetParameterByIndex`, `FindTypeByName`, `GetTypeLayout` with Slang's default layout rules and a type of the same session, `ToJson`, `getGlobalConstantBufferSize` |
 | `EntryPointLayout` | `spReflectionEntryPoint_` | `getName`, `getNameOverride`, `getStage`, `getComputeThreadGroupSize`, `getVarLayout`, `getResultVarLayout`, `getParameterCount`, `getParameterByIndex`, `getFunction`, `hasDefaultConstantBuffer` |
 | `VariableLayout` | `spReflectionVariableLayout_` | `GetVariable`, `GetTypeLayout`, `GetOffset`, `GetSpace`, `GetSemanticName`, `GetSemanticIndex`, `getStage` |
 | `Variable` | `spReflectionVariable_` | `GetName`, `GetType`, `GetUserAttributeCount`, `GetUserAttribute`, `FindUserAttributeByName` |
@@ -1609,15 +1613,15 @@ This is the specialization with argument types of M9: it resolves an overloaded 
 SLC-44. `reflection::Decl<'a>` MUST be a handle of SLC-19 over `DeclReflection`, so that a caller can find which module declares a function, which no other handle shows. It MUST have these sources and methods:
 
 - `Function::decl(self) -> Option<Decl<'a>>`, which is `None` for a handle that stands for several overloads.
-- `Module::module_reflection(&self) -> Option<Decl<'_>>`, the declaration of the module.
+- `Module::decl(&self) -> Option<Decl<'_>>`, the declaration of the module.
 - `Decl::parent(self) -> Option<Decl<'a>>`, the declaration around this one, which is `None` for a module.
 - `Decl::kind(self) -> Result<DeclKind>`, converted under SLC-14.
 - `Decl::as_raw(&self) -> NonNull<SlangReflectionDecl>`, the raw escape function that every handle has (Section 5.4).
-- `PartialEq`, `Eq`, and `Hash` on `Decl`, by the pointer, because the pointer is the identity of a declaration (Section 3.9).
+- `PartialEq`, `Eq`, and `Hash` by the pointer (Section 9.1), because the pointer is the identity of a declaration (Section 3.9).
 
-A caller follows `parent` to its end and compares the result with `module_reflection`. `slango` finds the functions of a module in this way (SLO-67 of `docs/design/slango.md`).
+A caller follows `parent` to its end and compares the result with `Module::decl`. `slango` finds the functions of a module in this way (SLO-67 of `docs/design/slango.md`).
 
-The method is named `decl` and not `as_decl` after Slang's `asDecl`, because a Rust method with the prefix `as_` borrows its receiver, and the methods of a handle take it by value. The names and the children of a declaration stay left out (Section 9.5), because the name of a module does not identify it (Section 3.9).
+`Function::decl` and `Module::decl` are not named `as_decl` after Slang's `asDecl`, because a Rust method with the prefix `as_` borrows its receiver, and the methods of a handle take it by value. The names and the children of a declaration stay left out (Section 9.5), because the name of a module does not identify it (Section 3.9).
 
 Section 3.9 records what Slang does for the additions where neither the header nor the user guide states it. The documentation of `concrete_int_val` states that a result of 0 does not tell whether the parameter is filled in.
 
@@ -1625,7 +1629,7 @@ Section 3.9 records what Slang does for the additions where neither the header n
 
 ### 9.7. Accessors for Crates That Build on `slang-compiler`
 
-SLC-40. `Module`, `EntryPoint`, `ComponentType`, and `LinkedProgram` MUST each offer `session(&self) -> &Session`, which returns the session that the wrapper holds (Section 5.2). `slang-rhi` compares the raw pointer of a program's session with that of a device (RHI-7 of `docs/design/slang-rhi.md`), and without the accessor a caller gets the session only by consuming the wrapper with `into_raw`.
+SLC-40. `Module`, `EntryPoint`, `ComponentType`, `TypeConformance`, and `LinkedProgram` MUST each offer `session(&self) -> &Session`, which returns the session that the wrapper holds (Section 5.2). `slang-rhi` compares the raw pointer of a program's session with that of a device (RHI-7 of `docs/design/slang-rhi.md`), and without the accessor a caller gets the session only by consuming the wrapper with `into_raw`.
 
 SLC-41. The crate MUST offer `pub fn with_slang_call_guard<R>(f: impl FnOnce() -> R) -> R`, which raises the Slang call guard of SLC-28 on the calling thread, runs `f`, and lowers the guard when `f` returns or unwinds. A crate that calls Slang through another native library, such as `slang-rhi`, wraps each such call in it, so that a method of this crate that the other library's callback reaches on the same thread panics as a reentrant call instead of entering Slang twice (Section 8 of `docs/design/slang-rhi.md`). The function itself calls no function of Slang, so it is not a call of SLC-32, and its documentation states that a method of this crate called inside `f` panics.
 
@@ -1880,7 +1884,7 @@ This section answers Q-15 of the architecture design. This table lists the Slang
 | `slang_shutdown` | Breaks every later compile in the same process (Section 3.4) |
 | The record and replay functions | Process-wide debugging state that replaces objects with proxies (Section 3.10) |
 | The byte-code runner and the target `SLANG_HOST_VM` | A virtual machine, not compilation or reflection |
-| Loading host-callable code into the process through `getEntryPointHostCallable` and `ISlangSharedLibrary`, and the shared library loader | Runs generated native code in the process. `TargetFormat::HostCallable` returns the generated code as a blob instead (SLC-42) |
+| Loading host-callable code into the process through `getEntryPointHostCallable` and `ISlangSharedLibrary`, and the shared library loader | Runs generated native code in the process. `CompileTarget::ShaderHostCallable` returns the generated code as a blob instead (SLC-42) |
 | `ISlangWriter`, `ISlangProfiler`, `ISlangClonable`, `ISlangMutableFileSystem`, `getResultAsFileSystem` | No modern method takes a writer, and the result file system is documented as work in progress |
 | `parseCommandLineArguments`, `getSessionDescDigest` | Return a descriptor that points into a hidden allocation, and the builders replace them |
 | `IModule::writeToFile` and the setters that change the global session for downstream compilers and language preludes | Write files or change shared state, and `serialize` covers `writeToFile` |
@@ -1954,7 +1958,7 @@ These tests also run under Miri, except those in `guard::tests::ffi`.
 
 The `ffi` tests cover these cases. A case is in the module `ffi::compile` unless it names another module:
 
-- The flow of Section 6.2 up to code generation for each target of `TargetFormat` that `check_target_support` reports as supported, and a printed line for each target that it reports as unsupported. Every target of `TargetFormat` except `Ptx` and `HostCallable` is supported with the SDK (Section 3.11), so the unit tests of the mapping cover the kind `Unsupported` of `check_target_support` (Section 13.2). `Ptx` is supported only where Slang finds NVRTC, which the development container has and the CI runners lack, and `HostCallable` where it finds a C++ compiler. One linked program also generates code for four targets.
+- The flow of Section 6.2 up to code generation for each target of `CompileTarget` that `check_target_support` reports as supported, and a printed line for each target that it reports as unsupported. Every target of `CompileTarget` except `Ptx` and `ShaderHostCallable` is supported with the SDK (Section 3.11), so the unit tests of the mapping cover the kind `Unsupported` of `check_target_support` (Section 13.2). `Ptx` is supported only where Slang finds NVRTC, which the development container has and the CI runners lack, and `ShaderHostCallable` where it finds a C++ compiler. One linked program also generates code for four targets.
 - Warnings returned on success, and malformed source with kind `Compile` and the diagnostic `E30015`.
 - A missing module with kind `Compile` and the diagnostic `cannot open file`, and a second load of the same name, by name and from source, with kind `NotFound` and empty diagnostics (Section 3.4).
 - A second load of a module name with different source, with `E38202`, and with identical source, which returns the same module.
@@ -1991,7 +1995,7 @@ The custom file system, when it is added, brings the `ffi` tests of SLC-28 and o
 The module `ffi::settings` holds a test for each behaviour of a setting that needs a module to load or code to generate. Section 3.7 records what they observe:
 
 1. `use_up_to_date_binary_module`: turning the check on makes Slang compile changed source again instead of loading an out-of-date `.slang-module` file, and its value wins over a later raw entry of `UseUpToDateBinaryModule`.
-2. `matrix_layout`: row-major and column-major give different SPIR-V, and a raw entry of `MatrixLayoutRow` or `MatrixLayoutColumn` wins over it.
+2. `matrix_layout_mode`: row-major and column-major give different SPIR-V, and a raw entry of `MatrixLayoutRow` or `MatrixLayoutColumn` wins over it.
 3. The four settings of SLC-31: the line directive mode, SPIR-V through glslang, which shows in the generator word of the SPIR-V header, the floating-point mode, which shows in the decorations of SPIR-V and not in HLSL, and the scalar layout. Each set on the session reaches a target, and a target's own value wins. Generation through glslang without the library is not tested, because the SDK provides it.
 4. A module imported through a search path, and a macro of `define` that the source uses. Without either, the load fails with kind `Compile`.
 5. The warning options, by number and by name: `warnings_as_errors` turns a known warning into an error, `disable_warning` silences it, and an unknown name gives a successful load whose diagnostics hold `E31111`.
@@ -2024,7 +2028,8 @@ The additions of Sections 6.7, 9.6, and 9.7 get `ffi` tests in `ffi/reflection.r
 - A module with an overloaded function, a generic function with a type parameter, a constraint, and a value parameter, a function marked `[Differentiable]`, and a function with a user attribute with arguments. The tests find each by name, also inside a type, list the overloads, read the attributes and the modifiers, walk the generic container, and specialize with argument types, including types that match no overload, which give `None`.
 - A type or a parameter of another session, and a parameter that does not belong to the generic, which fail with kind `InvalidArgument` before any call.
 - The metadata of a program that uses `CoopVec` for SPIR-V, whose cooperative vector types the test reads, and the metadata of a program without cooperative types, whose lists are empty (Section 3.9).
-- The declarations of SLC-44: the outermost parent of a function of the module, of a file that it includes, and of a namespace and a structure in it equals `module_reflection`, also in a file with a `module` declaration of another name. That of a function of an imported module and of the core module differs. The kinds of the parents are checked, and an overloaded handle gives `None`.
+- The declarations of SLC-44: the outermost parent of a function of the module, of a file that it includes, and of a namespace and a structure in it equals `Module::decl`, also in a file with a `module` declaration of another name. That of a function of an imported module and of the core module differs. The kinds of the parents are checked, and an overloaded handle gives `None`.
+- The equality and the hash of the handles of Section 9.1: equal for one declaration and one specialization reached by each of the routes named there, and different for other declarations, other arguments, and another session.
 - `session` of each wrapper of SLC-40 returns the session that created it, and a method of the crate called inside `with_slang_call_guard` panics without calling Slang, which a unit test on the fake also shows under Miri.
 
 Tests of reflection output and of diagnostics text use `insta` snapshots of `ProgramLayout::to_json` and of a printed layout, which are deterministic for a given source and contain no path (TEST-2). `insta` is a development dependency, declared in `[workspace.dependencies]` (DEP-2). Snapshots of diagnostics avoid absolute paths, which differ between machines and platforms.
@@ -2217,7 +2222,6 @@ An identifier is never reused, and the next assumption takes CA-20.
 | --- | --- | --- | --- |
 | CA-2 | Every fact that Section 3 marks (run) holds on Windows and macOS as on Linux. The facts that the `ffi` tests exercise are confirmed there, because CI runs them on both | Sections 3 and 5 to 11 | The `ffi` tests in the CI jobs for Windows and macOS, in each change that adds them |
 | CA-4 | The value kind of each option whose kind neither the header nor the user guide states, and that Section 3.7 does not establish from the implementation, is the kind that `source/slang/slang-options.cpp` writes for it. Every typed option of Section 7.2 has a kind that the user guide or the header states | Sections 7.3 and 7.4 | By reading that file in the change that adds a typed setter for such an option |
-| CA-6 | Slang creates each type once per session, so two type handles are equal exactly when their pointers are | Section 9.1 | The change that adds `PartialEq` to `Type`, by a test |
 | CA-9 | Slang accepts a Rust-implemented blob of size zero from `loadFile` as an empty file | Section 8.4 | The change that adds the custom file system (Section 8), by a test |
 | CA-11 | Slang calls a custom file system only during a call into a session or an object created from it, on the thread of that call | SLC-18, Section 11.5 | The change that adds the custom file system (Section 8), by a test that records the calling thread |
 | CA-15 | Releasing Slang objects of the same global session from inside a custom file system, during a load, leaves the load in progress unaffected | The deferral of releases of SLC-28, which the confirmation lifts | The change that adds the custom file system (Section 8), by the `ffi` test of CA-15 in Section 13.3 |
@@ -2226,23 +2230,12 @@ An identifier is never reused, and the next assumption takes CA-20.
 
 Each row is a question that this document leaves open. The owner in the third column answers it in the milestone of the last column, and the change that answers it removes the row. An identifier is never reused, and the next question takes CQ-17.
 
-CQ-8 to CQ-12 come from the review of the public API before the first release (Section 9.5 of `docs/design/tooling.md`). Each is a finding of a broken rule that waits for the decision of the owner of the project. The owner let the first release, an alpha, ship without deciding them, and each is decided before the first release that is not an alpha (TOOL-37 of `docs/design/tooling.md`).
-
-CQ-15 comes from the review of the public API before the second release, which covered the additions of M9 (Section 9.10.1 of `docs/design/tooling.md`). It waits for the decision of the owner in the same way, and by the owner's decision 4 of that section it does not block the second release, an alpha.
-
 | Identifier | Question | Owner | Milestone |
 | --- | --- | --- | --- |
 | CQ-3 | Can the bound `Send + Sync` of `FileSystem` be relaxed while every wrapper stays on one thread, which CONC-6 would prefer (Section 8.3), given that tightening it again later would be a breaking change? | This document | Answered with the custom file system, before the trait is first released |
-| CQ-5 | Will Slang add a `try` to the calls of Section 3.6 that have none, which are `getLayout`, `getEntryPointCode`, `specialize`, `findAndCheckEntryPoint`, and the reflection functions, or state which `SLANG_NO_THROW` methods can let a C++ exception escape? KB-1 of Section 3.12 is reported as [SLANG-14448]. The rows of Section 3.12 state which other defects are reported | This document, through an issue in the Slang repository | Not assigned. The first release shipped while [SLANG-14448] had no answer, and the question waits for that answer |
+| CQ-5 | Will Slang add a `try` to the calls of Section 3.6 that have none, which are `getLayout`, `getEntryPointCode`, `specialize`, `findAndCheckEntryPoint`, and the reflection functions, or state which `SLANG_NO_THROW` methods can let a C++ exception escape? KB-1 of Section 3.12 is reported as [SLANG-14448]. The rows of Section 3.12 state which other defects are reported | This document, through an issue in the Slang repository | Not assigned. The question waits for an answer to [SLANG-14448] |
 | CQ-7 | What does `check_target_support` return for SPIR-V and SPIR-V assembly on a statically linked Slang, with and without the loader of `slang-glslang-sys`? The crate documentation states that it is not established (Section 6.3) | This document, by a test under `test-vendored` | M7 |
-| CQ-8 | `MatrixLayout` and `TargetFormat` do not carry Slang's names `SlangMatrixLayoutMode` and `SlangCompileTarget`, which API-3 requires, while every other mirrored enumeration does (Section 6.10). The options are to rename them to `MatrixLayoutMode` and `CompileTarget` before the release, or to keep them and record the reason for each deviation here, such as that `format` is the name of Slang's field `TargetDesc::format` | The owner of the project, by a decision | Before the first release that is not an alpha |
-| CQ-9 | The setters of `Target` take and return `self`, while API-6 asks for `&mut self` on a value that holds only settings, as `CompilerOptions` and `GlobalSessionBuilder` do (Section 6.4). The options are to make them `&mut self -> &mut Self` before the release, which breaks chained calls passed by value, or to keep them and record in Section 17 of the coding standard why a settings value that is not a builder may consume itself | The owner of the project, by a decision | Before the first release that is not an alpha |
-| CQ-10 | `CompilerOptions::set_string` takes `&str` for text that it stores, while API-13 asks for `impl Into<String>`, as the typed text setters take (Section 7.3). The options are to change the parameters before the release, or to keep `&str` and record why | The owner of the project, by a decision | Before the first release that is not an alpha |
-| CQ-11 | `VariableLayout::offset` returns `LayoutUnits` for a binding number, which `DescriptorRange::index_offset`, `global_constant_buffer_binding`, and `Metadata::is_parameter_location_used` treat as `BindingIndex`, against TYPE-8 and API-3 (Section 9.2). The options are to add an accessor `VariableLayout::binding_index(ParameterCategory) -> Option<BindingIndex>` and name one type for a binding number in SLC-12, or to keep the two forms and record why | The owner of the project, by a decision | Before the first release that is not an alpha |
-| CQ-12 | `ProgramLayout::global_constant_buffer_binding` returns the number that Slang reports, which is 0 when the program has no global constant buffer and, observed on SPIR-V, 0 for a buffer at binding 2 (KB-7 of Section 3.12), so a caller cannot tell a buffer at binding 0 from no buffer. The options are to keep the method with its documented defect, or to remove it before the release and leave the binding to the call that KB-7 observed to give 2 on SPIR-V, `offset(ParameterCategory::DescriptorTableSlot)` of `global_params_var_layout()`, which Slang does not document as the binding | The owner of the project, by a decision | Before the first release that is not an alpha |
 | CQ-14 | The panic message of rule 2 of SLC-28 ends with "so a FileSystem implementation must not use the objects of this crate". Since SLC-41, the reentrant caller can also be the closure of `with_slang_call_guard` or a callback of another native library, such as slang-rhi, which the message does not name. The options are to reword the message so that it names any code that runs while the guard is raised, or to keep it. The message is published behaviour of the Slang call guard, which this document does not change without the owner | The owner of the project, by a decision | Not assigned |
-| CQ-15 | The methods of `CooperativeTypes`, `cooperative_matrix_types`, `cooperative_matrix_combinations`, `cooperative_vector_types`, and `cooperative_vector_combinations` (SLC-39), repeat the name of their type, so a call reads `metadata.cooperative_types()?.cooperative_vector_types()`, against the word choice of C-CASE. They also return `Result<Vec<_>>`, while every other list of the crate is an iterator over positions, against API-2. The finding is minor. The options are the names `matrix_types`, `matrix_combinations`, `vector_types`, and `vector_combinations`, Slang's names as they are, which API-3 supports, or iterators that yield `Result<_>` items, as `Categories` does | The owner of the project, by a decision | Before the first release that is not an alpha |
-| CQ-16 | `Module::module_reflection` and `Function::decl` both return a `Decl`, under two names. The proposal is to rename the first to `Module::decl`. This finding comes from the review of the public API before the third release (Section 9.11 of `docs/design/tooling.md`) | The owner of the project, by a decision | Before the first release that is not an alpha |
 
 ## 17. Security Considerations
 
@@ -2422,8 +2415,8 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLC-37 | 9.6 | The handle `Generic` with its parameters, constraints, inner kind, concrete values, and specializations, with each parameter checked against the generic. |
 | SLC-38 | 9.6 | `Function::specialize_with_arg_types` checks the session of each type and the length, and returns `None` for no match. |
 | SLC-39 | 6.7 | `Metadata::cooperative_types` borrows the metadata through `castAs` and returns the four lists of records of `ICooperativeTypesMetadata`. |
-| SLC-40 | 9.7 | `Module`, `EntryPoint`, `ComponentType`, and `LinkedProgram` return their session through `session`. |
+| SLC-40 | 9.7 | `Module`, `EntryPoint`, `ComponentType`, `TypeConformance`, and `LinkedProgram` return their session through `session`. |
 | SLC-41 | 9.7 | `with_slang_call_guard` raises the Slang call guard of the thread around a call into Slang through another library. |
-| SLC-42 | 6.10 | `TargetFormat` offers `Ptx` and `HostCallable`, documented with the downstream compiler that each needs. |
+| SLC-42 | 6.10 | `CompileTarget` offers `Ptx` and `ShaderHostCallable`, documented with the downstream compiler that each needs. |
 | SLC-43 | 7.2 | `CompilerOptions::downstream_args` adds the option `DownstreamArgs` with the name of a downstream compiler and its arguments, one per item and each followed by a newline, and a newline in an argument fails with `InvalidArgument`. |
 | SLC-44 | 9.6 | The handle `Decl` gives the declaration of a function or a module, its parent, and its kind, and compares by identity. |

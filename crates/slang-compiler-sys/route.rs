@@ -25,12 +25,12 @@ const SRC_SHARED_DIR: &str = "DEP_SLANG_SRC_SHARED_DIR";
 const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
 const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const TESTED_TARGETS: [&str; 4] = [
+const TESTED_TARGETS: [&str; 3] = [
     "x86_64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc",
     "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
 ];
+const TYPE_CHECKED_TARGETS: [&str; 1] = ["x86_64-apple-darwin"];
 
 const BINDINGS_FILE: &str = "bindings.rs";
 const SYMBOLS_FILE: &str = "symbols.rs";
@@ -232,6 +232,33 @@ impl fmt::Display for Invocation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetSupport {
+    Tested,
+    TypeChecked,
+    Untested,
+}
+
+impl TargetSupport {
+    fn of(target: &str) -> Self {
+        if TESTED_TARGETS.contains(&target) {
+            Self::Tested
+        } else if TYPE_CHECKED_TARGETS.contains(&target) {
+            Self::TypeChecked
+        } else {
+            Self::Untested
+        }
+    }
+
+    fn variant(self) -> &'static str {
+        match self {
+            Self::Tested => "Tested",
+            Self::TypeChecked => "TypeChecked",
+            Self::Untested => "Untested",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Exit {
     code: Option<i32>,
 }
@@ -371,7 +398,7 @@ fn dynamic_route(host: &impl Host, directives: &mut Vec<String>) -> Result<(), B
     check_lib(host, &sdk, &lib)?;
     let target = target(host.var(TARGET).as_deref())?;
     check_pointer_width(&target, host.var(POINTER_WIDTH))?;
-    let tested = warn_untested(directives, &target);
+    let support = target_support(directives, &target);
     let out = out_dir(
         host.var(OUT_DIR).as_deref(),
         "write the generated Slang bindings",
@@ -382,7 +409,7 @@ fn dynamic_route(host: &impl Host, directives: &mut Vec<String>) -> Result<(), B
         &include,
         &target,
         &build_tag,
-        &build_info(&build_tag, None, tested),
+        &build_info(&build_tag, None, support),
     )?;
     directives.push(format!("cargo::rustc-link-search=native={}", lib.display()));
     directives.push("cargo::rustc-link-lib=dylib=slang-compiler".to_owned());
@@ -400,7 +427,7 @@ fn vendored_route(host: &impl Host, directives: &mut Vec<String>) -> Result<(), 
     let host_triple = required(host, HOST)?;
     let platform = platform(host, &target, &host_triple)?;
     check_pointer_width(&target, host.var(POINTER_WIDTH))?;
-    let tested = warn_untested(directives, &target);
+    let support = target_support(directives, &target);
     check_success(host, &command("ninja", &["--version"]))?;
     let layout = Layout::new(&out);
     let configure_args = configure_arguments(&layout, &platform, &source.build_tag);
@@ -445,7 +472,7 @@ fn vendored_route(host: &impl Host, directives: &mut Vec<String>) -> Result<(), 
         &include,
         &target,
         &source.build_tag,
-        &build_info(&source.build_tag, Some(&source.commit), tested),
+        &build_info(&source.build_tag, Some(&source.commit), support),
     )?;
     directives.push(format!("cargo::rustc-link-search=native={}", lib.display()));
     for library in STATIC_LIBRARIES {
@@ -471,15 +498,16 @@ fn push_metadata(
     directives.push(format!("cargo::metadata=build_tag={build_tag}"));
 }
 
-fn warn_untested(directives: &mut Vec<String>, target: &str) -> bool {
-    let tested = TESTED_TARGETS.contains(&target);
-    if !tested {
+fn target_support(directives: &mut Vec<String>, target: &str) -> TargetSupport {
+    let support = TargetSupport::of(target);
+    if support == TargetSupport::Untested {
         directives.push(format!(
-            "cargo::warning=slang-compiler-sys is untested and unsupported on the target {target}. It is tested on {}, and a build for another 64-bit target goes on but may fail or misbehave.",
-            TESTED_TARGETS.join(", ")
+            "cargo::warning=slang-compiler-sys is untested and unsupported on the target {target}. It is tested on {} and only type-checked on {}, and a build for another 64-bit target goes on but may fail or misbehave.",
+            TESTED_TARGETS.join(", "),
+            TYPE_CHECKED_TARGETS.join(", ")
         ));
     }
-    tested
+    support
 }
 
 fn generate_files(
@@ -498,19 +526,19 @@ fn generate_files(
     write_generated(host, &out.join(BUILD_INFO_FILE), info)
 }
 
-fn build_info(build_tag: &str, commit: Option<&str>, tested: bool) -> String {
-    let (linkage, route) = if commit.is_some() {
-        ("Static", "vendored")
-    } else {
-        ("Dynamic", "dynamic")
-    };
+fn build_info(build_tag: &str, commit: Option<&str>, support: TargetSupport) -> String {
+    let linkage = commit.map_or_else(
+        || "Dynamic".to_owned(),
+        |commit| format!("Static {{ commit: {commit:?} }}"),
+    );
     format!(
-        "BuildInfo {{ slang_build_tag: {build_tag:?}, slang_commit: {commit:?}, linkage: Linkage::{linkage}, tested_target: {tested}, version: {:?} }}\n",
-        version(build_tag, route)
+        "BuildInfo {{ slang_build_tag: {build_tag:?}, linkage: Linkage::{linkage}, target_support: TargetSupport::{}, version: {:?} }}\n",
+        support.variant(),
+        version(build_tag)
     )
 }
 
-fn version(build_tag: &str, route: &str) -> String {
+fn version(build_tag: &str) -> String {
     let slang = slang_identifiers(build_tag).unwrap_or_else(|| {
         build_tag
             .chars()
@@ -523,7 +551,7 @@ fn version(build_tag: &str, route: &str) -> String {
             })
             .collect()
     });
-    format!("{CRATE_VERSION}+slang.{slang}.{route}")
+    format!("{CRATE_VERSION}+slang.{slang}")
 }
 
 fn slang_identifiers(build_tag: &str) -> Option<String> {

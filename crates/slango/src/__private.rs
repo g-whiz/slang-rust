@@ -11,7 +11,7 @@ use std::path::Path;
 pub use crate::backend::Embedded;
 use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{KernelLayout, RayTracingRecords, Source};
+use crate::layout::{KernelLayout, Messages, RayTracingRecords, Source};
 use crate::module::{Module, SourceFile};
 use crate::{encoding, layout};
 pub use crate::{rhi_only, wgpu_only};
@@ -35,7 +35,7 @@ pub use interface::{
 /// asserts at compile time that it equals the version for which the code was
 /// generated, so a mismatch fails to compile instead of failing at
 /// [`load_embedded`].
-pub const ENCODING_VERSION: u32 = 3;
+pub const ENCODING_VERSION: u32 = 4;
 
 /// The Slang source of one module that generated code embeds for a build
 /// with the feature `rhi`, which [`load_embedded`] compiles.
@@ -49,8 +49,7 @@ pub struct EmbeddedSource<'a> {
     /// `import` of that name finds it.
     pub name: &'a str,
     /// The path of the file of the module when the code was generated, which
-    /// the messages of Slang name and from which Slang resolves an
-    /// `#include`.
+    /// the messages of Slang name.
     pub path: &'a str,
     /// The source text of the module.
     pub text: &'a str,
@@ -96,7 +95,7 @@ pub enum StructFieldType {
 
 /// A Rust struct that `slango-macros` generates for a Slang structure that is
 /// the element of a structured buffer, which makes it an
-/// [`Element`](crate::Element) and a [`Value`](crate::Value).
+/// [`Element`](crate::Element).
 ///
 /// A structured buffer is a GPU buffer that holds an array of one element
 /// type. A [`Buffer`](crate::Buffer) of a type that implements this trait
@@ -105,12 +104,10 @@ pub enum StructFieldType {
 /// the same offsets with the same types, as [`Call::bind`](crate::Call::bind)
 /// checks. The name of the structure is not compared, so a structure of the
 /// same fields under another name, or in another module, matches.
-/// [`Call::set`](crate::Call::set)
-/// and [`Draw::set`](crate::Draw::set) only record such a value, and the
-/// dispatch or the draw rejects it, because a structure among the plain
-/// values is set field by field. A draw also rejects a buffer of it given to
-/// [`Draw::vertex`](crate::Draw::vertex), because no vertex attribute holds a
-/// structure.
+/// It is no [`Value`](crate::Value), because a program sets a structure among
+/// the plain values field by field, and no
+/// [`VertexElement`](crate::VertexElement), because no vertex attribute holds
+/// a structure.
 ///
 /// An implementation that does not hold to this contract cannot cause
 /// undefined behaviour, because this crate has no unsafe code, but its
@@ -203,31 +200,35 @@ pub struct Precompiled {
 ///
 /// Returns an [`Error`](crate::Error) of these kinds:
 ///
+/// - [`ErrorKind::Io`](crate::ErrorKind::Io) when the file cannot be read as
+///   text.
 /// - [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
-///   the file cannot be read as text, or its path is not valid UTF-8.
+///   the path of the file is not valid UTF-8.
 /// - [`ErrorKind::Compile`](crate::ErrorKind::Compile) when Slang cannot
 ///   compile the module.
 /// - [`ErrorKind::UnsupportedParameter`](crate::ErrorKind::UnsupportedParameter)
-///   when a kernel has a parameter of a kind that this crate does not
-///   support, or the snapshot is too large for the encoding. In a module
-///   with a ray generation entry point, it also returns this kind when a ray
-///   tracing entry point has a `uniform` parameter of its own, or when the
-///   module has a global buffer of the shader record, a global push-constant
-///   buffer, a global pointer, a global buffer for a cooperative matrix, or a
-///   global parameter of a kind that this crate does not support, even when
-///   no ray tracing entry point uses it.
+///   when a kernel has a parameter of a kind that this crate does not support,
+///   or the snapshot is too large for the encoding. In a module with a ray
+///   generation entry point, it also returns this kind when a ray tracing
+///   entry point has a `uniform` parameter of its own, or when the module has
+///   a global buffer of the shader record, a global push-constant buffer, a
+///   global pointer, a global buffer for a cooperative vector matrix, or a
+///   global parameter of a kind that this crate does not support, even when no
+///   ray tracing entry point uses it.
 /// - [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when a kernel
 ///   uses a pointer, which generated code cannot set, cooperative vectors, or
-///   a buffer for a cooperative matrix. A buffer that a kernel declares and
-///   does not use is a parameter of the kind
+///   a buffer for a cooperative vector matrix. A buffer that a kernel declares
+///   and does not use is a parameter of the kind
 ///   [`ParameterKind::UnusedCooperativeMatrix`].
 pub fn precompile_file(path: &Path) -> Result<Precompiled> {
-    precompile(&SourceFile::read(path)?.source())
+    let file = SourceFile::read(path, &[])?;
+    let source = file.source();
+    precompile(&source).map_err(|error| error.in_module(source.name))
 }
 
 /// Compiles the module of `source` as [`precompile_file`] does for a file.
 fn precompile(source: &Source<'_>) -> Result<Precompiled> {
-    let compilation = layout::compile(source, Some(RayTracingRecords))?;
+    let compilation = layout::compile(source, Some(RayTracingRecords), &Messages::default())?;
     for kernel in &compilation.compiled.kernels {
         let KernelLayout {
             name,

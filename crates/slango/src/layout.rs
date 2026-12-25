@@ -1,6 +1,6 @@
-use std::error::Error as StdError;
+use std::cell::RefCell;
 use std::fmt;
-use std::path::Path;
+use std::path::PathBuf;
 
 use slang_compiler::reflection::{EntryPointLayout, ProgramLayout, Type};
 use slang_compiler::reflection::{
@@ -8,12 +8,12 @@ use slang_compiler::reflection::{
     VariableLayout,
 };
 use slang_compiler::{
-    BindingIndex, BindingSpace, CompilerOptions, Component, EntryPoint, GlobalSession,
-    LinkedProgram, MatrixLayout, Metadata, ParameterCategory, Session, Stage, Target, TargetFormat,
-    TargetIndex, Toggle,
+    BindingIndex, BindingSpace, CompileTarget, CompilerOptions, Component, Diagnostics, EntryPoint,
+    GlobalSession, LinkedProgram, MatrixLayoutMode, Metadata, ParameterCategory, Session, Stage,
+    Target, TargetIndex, Toggle,
 };
 
-use crate::error::{Error, ErrorKind, Result, SourceText};
+use crate::error::{Error, ErrorKind, Result};
 
 const LOAD: &str = "load a Slang module";
 
@@ -38,7 +38,8 @@ pub(crate) struct KernelLayout {
 }
 
 /// A structure among the plain values of a kernel, whose fields are the
-/// plain values under its path.
+/// plain values under its path, which is also the element of a constant
+/// buffer or a parameter block that has a name and holds plain values only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UniformStructure {
     pub(crate) path: String,
@@ -99,8 +100,8 @@ pub(crate) enum Resource {
     /// structure binds.
     AccelerationStructure,
     /// A `ByteAddressBuffer`, or an `RWByteAddressBuffer`, which a
-    /// cooperative matrix binds.
-    CooperativeMatrix {
+    /// cooperative vector matrix binds.
+    CooperativeVectorMatrix {
         access: Access,
     },
 }
@@ -485,34 +486,24 @@ pub(crate) struct UsableRender {
 /// Why a vertex or fragment entry point cannot be used: the kind of the
 /// failure, [`ErrorKind::UnsupportedParameter`] when the walk refused one of
 /// its parameters and [`ErrorKind::Compile`] when Slang failed on it, the
-/// text that describes it, and the text of the source error, if any.
+/// text that describes it, and the messages of Slang, if any.
 ///
-/// It keeps the text of the source error rather than the error itself,
-/// because a module returns the rejection from every call of
-/// [`Module::render_pipeline`](crate::Module::render_pipeline) that names
-/// the entry point, and a precompiled module decodes it from bytes. That
-/// call returns the text as the source of its error.
+/// It is no [`Error`], because a module returns the rejection from every call
+/// of [`RenderPipeline::new`](crate::RenderPipeline::new) that names the entry
+/// point, and a precompiled module decodes it from bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Rejection {
     pub(crate) kind: ErrorKind,
     pub(crate) detail: String,
-    pub(crate) source: Option<String>,
+    pub(crate) diagnostics: Diagnostics,
 }
 
 impl Rejection {
-    /// Returns the rejection as the error of `operation`, with the text of
-    /// its source, if any, as the source of the error.
+    /// Returns the rejection as the error of `operation`.
     pub(crate) fn error(&self, operation: &'static str) -> Error {
-        self.with_source(Error::new(self.kind, operation).with_detail(self.detail.clone()))
-    }
-
-    /// Returns `error` with the text of the source of the rejection, if any,
-    /// as its source.
-    pub(crate) fn with_source(&self, error: Error) -> Error {
-        match &self.source {
-            Some(text) => error.with_source(SourceText(text.clone())),
-            None => error,
-        }
+        Error::new(self.kind, operation)
+            .with_detail(self.detail.clone())
+            .with_diagnostics(self.diagnostics.clone())
     }
 }
 
@@ -554,18 +545,17 @@ pub(crate) fn used_pointer<'l, P: AsRef<Binding>>(
         .map(|pointer| pointer.path.as_str())
 }
 
-/// Returns what an entry point with `bindings` does with cooperative
-/// vectors, such as "uses the byte-address buffer `weights`, which only a
-/// cooperative matrix binds", or `None` when it uses none. `vectors` tells
-/// whether its code holds a cooperative vector, which needs no parameter for
-/// a matrix.
+/// Returns what an entry point with `bindings` does with cooperative vectors,
+/// such as "uses the byte-address buffer `weights`, which only a cooperative
+/// vector matrix binds", or `None` when it uses none. `vectors` tells whether
+/// its code holds a cooperative vector, which needs no parameter for a matrix.
 pub(crate) fn cooperative_use(bindings: &[Binding], vectors: bool) -> Option<String> {
     let matrix = used(bindings, |resource| {
-        matches!(resource, Resource::CooperativeMatrix { .. })
+        matches!(resource, Resource::CooperativeVectorMatrix { .. })
     });
     match matrix {
         Some(path) => Some(format!(
-            "uses the byte-address buffer `{path}`, which only a cooperative matrix binds"
+            "uses the byte-address buffer `{path}`, which only a cooperative vector matrix binds"
         )),
         None => vectors.then(|| "uses cooperative vectors".to_owned()),
     }
@@ -607,6 +597,31 @@ pub(crate) struct Compilation {
     pub(crate) modules: Vec<SessionModule>,
 }
 
+/// The messages that Slang gives for the successful steps of one compilation,
+/// which are its warnings.
+#[derive(Debug, Default)]
+pub(crate) struct Messages {
+    texts: RefCell<Vec<String>>,
+}
+
+impl Messages {
+    /// Returns the value of `compiled` and keeps its messages, unless an
+    /// earlier step gave the same, as every step does that generates the code
+    /// of one entry point.
+    pub(crate) fn keep<T>(&self, compiled: slang_compiler::Compiled<T>) -> T {
+        let text = compiled.diagnostics.as_str();
+        let mut texts = self.texts.borrow_mut();
+        if !text.is_empty() && !texts.iter().any(|kept| kept == text) {
+            texts.push(text.to_owned());
+        }
+        compiled.value
+    }
+
+    pub(crate) fn into_diagnostics(self) -> Diagnostics {
+        Diagnostics::new(self.texts.into_inner().concat())
+    }
+}
+
 /// One module that the session of a compilation held after it loaded the
 /// module of the source: the module itself or one that it imports, directly
 /// or through another module.
@@ -622,12 +637,12 @@ pub(crate) struct SessionModule {
 }
 
 /// The Slang source of one module, with the path that diagnostics name and
-/// the directory, if any, that the compilation adds as a search path.
+/// the directories that the compilation adds as search paths.
 pub(crate) struct Source<'a> {
     pub(crate) name: &'a str,
     pub(crate) path: &'a str,
     pub(crate) text: &'a str,
-    pub(crate) search_path: Option<&'a Path>,
+    pub(crate) search_paths: &'a [PathBuf],
 }
 
 /// The entry point that a walk describes, which the messages of its
@@ -663,7 +678,8 @@ pub(crate) struct RayTracingRecords;
 /// returns.
 ///
 /// With `ray_tracing`, it also returns the record of each entry point of a
-/// ray tracing stage. Without it, it ignores those entry points.
+/// ray tracing stage. Without it, it ignores those entry points. `messages`
+/// keeps the messages of Slang.
 ///
 /// A failure that belongs to one kernel fails the compilation. A failure that
 /// belongs to one vertex or fragment entry point, in its metadata, its walk,
@@ -672,13 +688,14 @@ pub(crate) struct RayTracingRecords;
 pub(crate) fn compile(
     source: &Source<'_>,
     ray_tracing: Option<RayTracingRecords>,
+    messages: &Messages,
 ) -> Result<Compilation> {
     let Linked {
         program,
         target,
         dependencies,
         modules,
-    } = link(source, Target::new(TargetFormat::Spirv), None)?;
+    } = link(source, Target::new(CompileTarget::Spirv), None, messages)?;
     let mut traced = Vec::new();
     let (kernels, render) = walk_program(
         &program,
@@ -697,6 +714,7 @@ pub(crate) fn compile(
             render_entry(at, name, stage, usage, None, entry_point_spirv).0
         },
         ray_tracing.map(|RayTracingRecords| (UsageSource::AllUsed, &mut traced)),
+        messages,
     )?;
     Ok(Compilation {
         compiled: Compiled { kernels, render },
@@ -730,10 +748,10 @@ pub(crate) struct PackedStructures {
 /// It reads the layouts of types only, and generates no code, so it reaches
 /// no downstream compiler.
 pub(crate) fn packed_structures(source: &Source<'_>) -> Result<PackedStructures> {
-    let mut options = CompilerOptions::default();
-    options.glsl_force_scalar_layout(Toggle::On);
-    let target = Target::new(TargetFormat::Spirv).options(options);
-    let linked = link(source, target, Some(MatrixLayout::RowMajor))?;
+    let options = CompilerOptions::new().glsl_force_scalar_layout(Toggle::On);
+    let target = Target::new(CompileTarget::Spirv).options(options);
+    let messages = Messages::default();
+    let linked = link(source, target, Some(MatrixLayoutMode::RowMajor), &messages)?;
     let mut traced = Vec::new();
     let (kernels, _) = walk_program(
         &linked.program,
@@ -742,6 +760,7 @@ pub(crate) fn packed_structures(source: &Source<'_>) -> Result<PackedStructures>
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
         Some((UsageSource::AllUsed, &mut traced)),
+        &messages,
     )?;
     Ok(PackedStructures {
         kernels: kernels
@@ -779,11 +798,12 @@ pub(crate) struct LinkedEntryPoint<'p> {
     /// program.
     pub(crate) index: usize,
     target: TargetIndex,
+    messages: &'p Messages,
 }
 
 /// A module linked with all its entry points, with the one target of its
-/// session, the paths of the files that Slang read, and the modules of the
-/// session.
+/// session, the paths of the files that Slang read, and the modules of
+/// the session.
 struct Linked {
     program: LinkedProgram,
     target: TargetIndex,
@@ -792,14 +812,15 @@ struct Linked {
 }
 
 /// Compiles the module of `source` as [`load_module`] does and links it with
-/// all its entry points.
+/// all its entry points. `messages` keeps the messages of Slang.
 fn link(
     source: &Source<'_>,
     target: Target,
-    matrix_layout: Option<MatrixLayout>,
+    matrix_layout: Option<MatrixLayoutMode>,
+    messages: &Messages,
 ) -> Result<Linked> {
     let global = GlobalSession::new().map_err(Error::compile)?;
-    let module = load_module(&global, source, target, matrix_layout)?;
+    let module = load_module(&global, source, target, matrix_layout, messages)?;
     let session = module.session();
     let target = session.target_index(0).map_err(Error::compile)?;
     let entry_points = module
@@ -807,7 +828,7 @@ fn link(
         .map_err(Error::compile)?
         .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
         .map_err(Error::compile)?;
-    let program = link_program(session, &[&module], &entry_points)?;
+    let program = link_program(session, &[&module], &entry_points, messages)?;
     let dependencies = dependencies(&module)?;
     let modules = session
         .loaded_modules()
@@ -823,11 +844,12 @@ fn link(
 }
 
 /// Composes `modules`, which all belong to `session`, with `entry_points` of
-/// them, and links the program.
+/// them, and links the program. `messages` keeps the messages of Slang.
 pub(crate) fn link_program<'e>(
     session: &Session,
     modules: &[&'e slang_compiler::Module],
     entry_points: impl IntoIterator<Item = &'e EntryPoint>,
+    messages: &Messages,
 ) -> Result<LinkedProgram> {
     let components: Vec<Component<'_>> = modules
         .iter()
@@ -835,38 +857,33 @@ pub(crate) fn link_program<'e>(
         .map(Component::Module)
         .chain(entry_points.into_iter().map(Component::EntryPoint))
         .collect();
-    Ok(session
-        .compose(&components)
-        .map_err(Error::compile)?
-        .into_value()
-        .link()
-        .map_err(Error::compile)?
-        .into_value())
+    let composed = messages.keep(session.compose(&components).map_err(Error::compile)?);
+    Ok(messages.keep(composed.link().map_err(Error::compile)?))
 }
 
 /// Compiles the module of `source` in a session of its own from `global` with
 /// `target` and, when given, the matrix layout `matrix_layout`. The module
-/// keeps its session alive.
+/// keeps its session alive, and `messages` keeps the messages of Slang.
 pub(crate) fn load_module(
     global: &GlobalSession,
     source: &Source<'_>,
     target: Target,
-    matrix_layout: Option<MatrixLayout>,
+    matrix_layout: Option<MatrixLayoutMode>,
+    messages: &Messages,
 ) -> Result<slang_compiler::Module> {
-    let mut options = CompilerOptions::default();
-    options.vulkan_use_entry_point_name(Toggle::On);
+    let options = CompilerOptions::new().vulkan_use_entry_point_name(Toggle::On);
     let mut builder = Session::builder(global).target(target).options(options);
     if let Some(matrix_layout) = matrix_layout {
-        builder = builder.matrix_layout(matrix_layout);
+        builder = builder.matrix_layout_mode(matrix_layout);
     }
-    if let Some(search_path) = source.search_path {
+    for search_path in source.search_paths {
         builder = builder.search_path(search_path);
     }
     let session = builder.build().map_err(Error::compile)?;
-    Ok(session
+    let loaded = session
         .load_module_from_source(source.name, source.path, source.text)
-        .map_err(Error::compile)?
-        .into_value())
+        .map_err(Error::compile)?;
+    Ok(messages.keep(loaded))
 }
 
 /// Returns the record of one module that a session holds.
@@ -937,13 +954,13 @@ fn generate(at: &LinkedEntryPoint<'_>) -> Result<Code> {
     let metadata = at
         .program
         .entry_point_metadata(at.index, at.target)
-        .map_err(Error::compile)?
-        .into_value();
+        .map_err(Error::compile)?;
+    let metadata = at.messages.keep(metadata);
     let code = at
         .program
         .entry_point_code(at.index, at.target)
-        .map_err(Error::compile)?
-        .into_value();
+        .map_err(Error::compile)?;
+    let code = at.messages.keep(code);
     Ok(Code {
         metadata,
         cooperative_vectors: code
@@ -1103,7 +1120,8 @@ fn kernel_layout(
 /// that the metadata of the target reports, and the walk generates the code
 /// of the entry point for the target, which its metadata needs. With
 /// [`UsageSource::AllUsed`], every binding is used, and the walk generates no
-/// code. A failure of a kernel fails the walk.
+/// code. A failure of a kernel fails the walk. `messages` keeps the messages
+/// of Slang.
 pub(crate) fn walk_program<K, R>(
     program: &LinkedProgram,
     target: TargetIndex,
@@ -1111,8 +1129,9 @@ pub(crate) fn walk_program<K, R>(
     mut kernel: impl FnMut(&LinkedEntryPoint<'_>, WalkedKernel) -> Result<K>,
     mut render: impl FnMut(&LinkedEntryPoint<'_>, String, RenderStage) -> R,
     mut ray_tracing: Option<(UsageSource, &mut Vec<RayTracingEntry>)>,
+    messages: &Messages,
 ) -> Result<(Vec<K>, Vec<R>)> {
-    let layout = program.layout(target).map_err(Error::compile)?.into_value();
+    let layout = messages.keep(program.layout(target).map_err(Error::compile)?);
     let mut kernels = Vec::new();
     let mut records = Vec::new();
     for (index, entry_point) in layout.entry_point_layouts().enumerate() {
@@ -1128,6 +1147,7 @@ pub(crate) fn walk_program<K, R>(
             entry_point,
             index,
             target,
+            messages,
         };
         match role {
             Role::Kernel => {
@@ -1269,7 +1289,7 @@ pub(crate) fn render_entry(
         let rejection = Rejection {
             kind: ErrorKind::UnsupportedParameter,
             detail: problem(&path),
-            source: None,
+            diagnostics: Diagnostics::default(),
         };
         let record = CompiledRender {
             name,
@@ -1365,19 +1385,19 @@ fn render_record(
 }
 
 /// Returns the rejection of a vertex or fragment entry point from the error
-/// that made it unusable, with the detail of the error and the text of its
-/// source.
+/// that made it unusable, with the detail and the messages of the error.
 fn rejection(error: &Error, role: Role, name: &str) -> Rejection {
-    let source = StdError::source(error).map(ToString::to_string);
-    let detail = match (error.detail(), &source) {
-        (Some(detail), _) => detail.to_owned(),
-        (None, Some(_)) => format!("Slang failed on the {} `{name}`", role.noun()),
-        (None, None) => format!("{error}, for the {} `{name}`", role.noun()),
+    let detail = match error.detail() {
+        Some(detail) if error.is_of_slang() => {
+            format!("Slang failed on the {} `{name}`: {detail}", role.noun())
+        }
+        Some(detail) => detail.to_owned(),
+        None => format!("{error}, for the {} `{name}`", role.noun()),
     };
     Rejection {
         kind: error.kind(),
         detail,
-        source,
+        diagnostics: error.diagnostics().clone(),
     }
 }
 
@@ -1447,6 +1467,10 @@ pub(crate) fn attribute_type(scalar: ScalarType, components: u64) -> Option<(Sca
         .filter(|components| (1..=4).contains(components))?;
     Some((scalar, components))
 }
+
+/// The start of each name that Slang gives a structure without a name in the
+/// source, such as the one of the fields of a `cbuffer`.
+const GENERATED_NAME: &str = "SLANG_";
 
 struct Walk<'a> {
     entry_point: &'a str,
@@ -1659,7 +1683,17 @@ impl Walk<'_> {
         };
         if element_layout.kind().map_err(Error::compile)? == TypeKind::Struct {
             let here = inner.block_element().descend(offsets(element));
+            let (structures, resources) = (self.structures.len(), self.bindings.len());
             self.fields(element_layout, path, here, Some(&mut block))?;
+            let is_plain = self.bindings.len() == resources && !block.values.is_empty();
+            if is_plain && block.pointers.is_empty() && !path.is_empty() {
+                let name = self.structure_name(element_layout, path)?;
+                if !name.starts_with(GENERATED_NAME) {
+                    let path = path.to_owned();
+                    self.structures
+                        .insert(structures, UniformStructure { path, name });
+                }
+            }
         } else {
             self.variable(element, path, inner.block_element(), Some(&mut block))?;
         }
@@ -1747,7 +1781,7 @@ impl Walk<'_> {
             path,
             here,
             &categories(layout)?,
-            Resource::CooperativeMatrix { access },
+            Resource::CooperativeVectorMatrix { access },
         )
     }
 
@@ -2008,8 +2042,15 @@ impl Walk<'_> {
                 let Some(element) = layout.element_type_layout() else {
                     return Err(self.unsupported(path, "Slang reports no layout for its elements"));
                 };
-                let LayoutSize::Finite(length) = ty.element_count() else {
-                    return Err(self.unsupported(path, "an array without a fixed length"));
+                let length = match ty.element_count() {
+                    LayoutSize::Finite(length) => length,
+                    LayoutSize::Unknown => {
+                        return Err(self.unsupported(
+                            path,
+                            "an array whose length is a link-time constant (`extern static const`)",
+                        ));
+                    }
+                    _ => return Err(self.unsupported(path, "an array without a fixed length")),
                 };
                 let stride =
                     self.finite(layout.element_stride(ParameterCategory::Uniform), path)?;

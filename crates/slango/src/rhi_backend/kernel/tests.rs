@@ -1,4 +1,4 @@
-use super::{Failure, check_addressable, segments, split, written_fields};
+use super::{Failure, check_addressable, segments, written_fields};
 use crate::call::Subject;
 use crate::error::ErrorKind;
 use crate::layout::{
@@ -207,19 +207,6 @@ fn an_unused_parameter_that_cannot_be_addressed_is_accepted() {
         ),
     ]);
     assert!(check_addressable(&layout, &[IN_STRUCTURE, GLOBAL]).is_ok());
-}
-
-#[test]
-fn a_failure_of_the_writer_other_than_slang_rhi_waits_for_the_end_of_the_pass() {
-    assert!(matches!(split(Ok(())), Ok(None)));
-    assert!(matches!(
-        split(Err(Failure::Missing("scene".to_owned()))),
-        Ok(Some(Failure::Missing(path))) if path == "scene"
-    ));
-    assert!(matches!(
-        split(Err(Failure::Mismatch("too short".to_owned()))),
-        Ok(Some(Failure::Mismatch(text))) if text == "too short"
-    ));
 }
 
 #[test]

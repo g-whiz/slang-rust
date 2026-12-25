@@ -8,7 +8,7 @@ use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::Grid;
 use crate::kernel::Kernel;
-use crate::tensor::Tensor;
+use crate::tensor::{Tensor, kernel_uint};
 
 const CREATE: &str = "create an optimizer";
 const SET_RATE: &str = "set the rate of an optimizer";
@@ -59,10 +59,10 @@ void slango_adam(uint3 id : SV_DispatchThreadID)
 /// sets the gradients to 0 for the next round.
 ///
 /// **An optimizer keeps the gradient that each tensor had when [`Adam::new`]
-/// created the optimizer.** [`Tensor::with_grad`] returns another tensor, and
-/// an existing optimizer never reads the gradient of that one. It ignores the
-/// derivatives there without an error, so attach every gradient before you
-/// create the optimizer.
+/// created the optimizer.** [`Tensor::attach_gradient`] returns another
+/// tensor, and an existing optimizer never reads the gradient of that one. It
+/// ignores the derivatives there without an error, so attach every gradient
+/// before you create the optimizer.
 ///
 /// An optimizer keeps its tensors and its [`Device`] alive. It holds twice
 /// the memory of the elements beside them. It is not [`Clone`], because two
@@ -109,10 +109,10 @@ void slango_adam(uint3 id : SV_DispatchThreadID)
 /// let x = Tensor::from_slice(&device, &[3], &[0.0_f32, 1.0, 2.0])?;
 /// let y = Tensor::from_slice(&device, &[3], &[1.0_f32, 3.0, 5.0])?;
 /// let one = Tensor::from_slice(&device, &[], &[1.0_f32])?;
-/// let trained = || Tensor::zeroed(&device, &[])?.with_grad(&Tensor::zeroed(&device, &[])?);
+/// let trained = || Tensor::zeroed(&device, &[])?.attach_gradient(&Tensor::zeroed(&device, &[])?);
 /// let (slope, start) = (trained()?, trained()?);
 ///
-/// let mut adam = Adam::new(&device, &[&slope, &start], AdamOptions::default().with_rate(0.05))?;
+/// let mut adam = Adam::new(&device, &[&slope, &start], &AdamOptions::default().with_rate(0.05))?;
 /// for _ in 0..500 {
 ///     loss.call()
 ///         .tensor("slope", &slope)
@@ -149,8 +149,12 @@ struct Parameter {
 
 /// The options with which [`Adam::new`] creates an optimizer.
 ///
-/// [`AdamOptions::default`] gives the values that most programs start with.
-/// The rate is the one that a program usually has to choose for its problem.
+/// Start from [`AdamOptions::default`], which gives the values that most
+/// programs start with, and change the options that matter with the methods
+/// whose names start with `with_`, or through the fields. The rate is the one
+/// that a program usually has to choose for its problem. The struct is
+/// non-exhaustive, so a later version can add options, and a program cannot
+/// write it as a struct literal.
 ///
 /// # Examples
 ///
@@ -160,7 +164,7 @@ struct Parameter {
 /// let options = slango::AdamOptions::default().with_rate(0.01);
 /// assert_eq!((options.rate, options.beta1, options.beta2), (0.01, 0.9, 0.999));
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct AdamOptions {
     /// The size of a step, 0.001 by default. It is not negative.
@@ -271,9 +275,9 @@ impl AdamOptions {
 impl Adam {
     /// Creates an optimizer on `device` that steps the tensors `parameters`.
     ///
-    /// Each tensor has a gradient, which [`Tensor::with_grad`] attaches. The
-    /// optimizer keeps the gradient that each tensor has at this call, and a
-    /// later `with_grad` does not change which one it uses.
+    /// Each tensor has a gradient, which [`Tensor::attach_gradient`] attaches.
+    /// The optimizer keeps the gradient that each tensor has at this call, and
+    /// a later `attach_gradient` does not change which one it uses.
     ///
     /// A tensor can be a view, such as some rows of a matrix, and then
     /// [`Adam::step`] leaves the other elements of the buffer as they are.
@@ -311,7 +315,11 @@ impl Adam {
     ///   generated, such as DXIL without `dxcompiler.dll` on Windows.
     /// - [`ErrorKind::Unsupported`] on a Direct3D 12 device below shader
     ///   model 6.0.
-    pub fn new(device: &Device, parameters: &[&Tensor<f32>], options: AdamOptions) -> Result<Self> {
+    pub fn new(
+        device: &Device,
+        parameters: &[&Tensor<f32>],
+        options: &AdamOptions,
+    ) -> Result<Self> {
         options.check()?;
         if parameters.is_empty() {
             return Err(invalid(
@@ -354,7 +362,7 @@ impl Adam {
         Ok(Self {
             kernel,
             parameters,
-            options,
+            options: options.clone(),
             steps: 0,
             thread_bound: PhantomData,
         })
@@ -396,8 +404,8 @@ impl Adam {
             let mut call = self.kernel.call();
             call.set("adam.count", grid.count)
                 .set("adam.row", grid.row)
-                .set("adam.param_offset", tensor.offset())
-                .set("adam.grad_offset", gradient.offset())
+                .set("adam.param_offset", kernel_uint(tensor.offset()))
+                .set("adam.grad_offset", kernel_uint(gradient.offset()))
                 .set("adam.rate", rate)
                 .set("adam.beta1", beta1)
                 .set("adam.beta2", beta2)
@@ -448,8 +456,8 @@ impl Adam {
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let gradient = Tensor::zeroed(&device, &[8])?;
-    /// let weights = Tensor::zeroed(&device, &[8])?.with_grad(&gradient)?;
-    /// let mut adam = Adam::new(&device, &[&weights], AdamOptions::default())?;
+    /// let weights = Tensor::zeroed(&device, &[8])?.attach_gradient(&gradient)?;
+    /// let mut adam = Adam::new(&device, &[&weights], &AdamOptions::default())?;
     /// for _ in 0..100 {
     ///     gradient.fill(1.0)?;
     ///     adam.step()?;
@@ -529,8 +537,8 @@ fn gradient_of<'t>(
         return Err(refused("belongs to another device"));
     }
     let gradient = tensor
-        .grad()
-        .ok_or_else(|| refused("has no gradient, which `Tensor::with_grad` attaches"))?;
+        .gradient()
+        .ok_or_else(|| refused("has no gradient, which `Tensor::attach_gradient` attaches"))?;
     if !tensor.strided().is_contiguous() {
         return Err(refused(
             "does not lie in its buffer in row-major order without gaps",

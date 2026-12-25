@@ -471,7 +471,7 @@ mod tests {
 
         use super::super::abort_on_exception;
         use crate::reflection::Type;
-        use crate::{Component, GlobalSession, Session, SpecializationArg, Target, TargetFormat};
+        use crate::{CompileTarget, Component, GlobalSession, Session, SpecializationArg, Target};
 
         /// The environment variable that selects the input of a child process.
         const CHILD: &str = "SLANG_COMPILER_GUARD_CHILD";
@@ -617,7 +617,7 @@ void main<T : IValue>(uniform T value)
                 "get_layout" => {
                     let global = GlobalSession::new().expect("Slang creates a global session");
                     let session = Session::builder(&global)
-                        .target(Target::new(TargetFormat::Spirv))
+                        .target(Target::new(CompileTarget::Spirv))
                         .build()
                         .expect("Slang creates the session");
                     let module = session

@@ -1,4 +1,4 @@
-use crate::layout::{self, Resource, Source};
+use crate::layout::{self, Messages, Resource, Source};
 use crate::marshal::Element;
 
 const BUFFERS: &str = r#"
@@ -29,7 +29,7 @@ fn stride_of(kernel: &layout::KernelLayout, path: &str) -> u64 {
             | Resource::SampledTexture
             | Resource::Sampler
             | Resource::AccelerationStructure
-            | Resource::CooperativeMatrix { .. } => None,
+            | Resource::CooperativeVectorMatrix { .. } => None,
         })
         .unwrap_or_else(|| panic!("a storage buffer `{path}` in {kernel:#?}"))
 }
@@ -45,9 +45,10 @@ fn every_element_type_has_the_reflected_stride_of_its_slang_type() {
             name: "buffers",
             path: "buffers.slang",
             text: BUFFERS,
-            search_path: None,
+            search_paths: &[],
         },
         None,
+        &Messages::default(),
     )
     .expect("the module compiles")
     .compiled

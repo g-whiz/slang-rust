@@ -20,9 +20,10 @@ use std::io::Write as _;
 
 use slang_compiler::{LinkedProgram, Session};
 use slang_rhi::{
-    AccelerationStructure, AccelerationStructureKind, BuildFlags, CommandEncoder, Device,
-    ErrorKind, HitGroupDesc, Instance, Operation, Queue, RayTracingPipeline,
-    RayTracingPipelineDesc, ShaderProgram, ShaderTable, ShaderTableDesc,
+    AccelerationStructure, AccelerationStructureBuildFlags, AccelerationStructureInstanceDesc,
+    AccelerationStructureKind, CommandEncoder, CommandQueue, Device, ErrorKind, HitGroupDesc,
+    Operation, RayTracingPipeline, RayTracingPipelineDesc, RayTracingSizes, ShaderProgram,
+    ShaderTable, ShaderTableDesc,
 };
 
 use super::{
@@ -197,6 +198,14 @@ fn hit_groups() -> [HitGroupDesc<'static>; 2] {
     ]
 }
 
+/// The sizes of a pipeline in bytes.
+fn ray_sizes(max_payload_size: u32, max_attribute_size: u32) -> RayTracingSizes {
+    RayTracingSizes {
+        max_payload_size,
+        max_attribute_size,
+    }
+}
+
 /// The description of the shader table of [`PROGRAM`].
 fn table_desc() -> ShaderTableDesc<'static> {
     ShaderTableDesc::new(&["rayGen"])
@@ -214,7 +223,7 @@ fn pipeline_and_table(
     pipeline_and_table_of(
         device,
         program,
-        &RayTracingPipelineDesc::new(&groups, 16, 8),
+        &RayTracingPipelineDesc::new(&groups, ray_sizes(16, 8)),
         &table_desc(),
     )
 }
@@ -223,22 +232,32 @@ fn pipeline_and_table(
 /// 0x01, and the offset of the hit group 0, and the box at x = 4 with the
 /// identifier 9, the mask 0x02, and the offset 1, so that each instance runs
 /// the hit group of its own record.
-fn scene(device: &Device, queue: &Queue) -> AccelerationStructure {
+fn scene(device: &Device, queue: &CommandQueue) -> AccelerationStructure {
     let vertices = input_buffer(device, &TRIANGLE);
-    let triangle = triangle(device, queue, &vertices, BuildFlags::empty());
+    let triangle = triangle(
+        device,
+        queue,
+        &vertices,
+        AccelerationStructureBuildFlags::empty(),
+    );
     let boxes = boxes(device, queue);
     let instances = device
         .create_instance_buffer(&[
-            Instance::new(&triangle, IDENTITY)
+            AccelerationStructureInstanceDesc::new(&triangle, IDENTITY)
                 .with_id(3)
                 .with_mask(0x01),
-            Instance::new(&boxes, translation(4.0))
+            AccelerationStructureInstanceDesc::new(&boxes, translation(4.0))
                 .with_id(9)
                 .with_mask(0x02)
                 .with_hit_group_offset(1),
         ])
         .expect("slang-rhi creates the instance buffer");
-    top_level(device, queue, &instances, BuildFlags::empty())
+    top_level(
+        device,
+        queue,
+        &instances,
+        AccelerationStructureBuildFlags::empty(),
+    )
 }
 
 /// Dispatches one ray for each of [`RAYS`] with `pipeline` and `table`
@@ -252,7 +271,9 @@ fn trace(
     mask: u32,
 ) -> Vec<[f32; 4]> {
     let queue = device.queue().expect("the device has a queue");
-    let encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     trace_in(
         device,
         &queue,
@@ -268,7 +289,7 @@ fn trace(
 /// encoder to `queue`, and returns the four values of each ray.
 fn trace_in(
     device: &Device,
-    queue: &Queue,
+    queue: &CommandQueue,
     encoder: CommandEncoder,
     (pipeline, table, ray_generation): (&RayTracingPipeline, &ShaderTable, u32),
     structure: &AccelerationStructure,
@@ -287,7 +308,7 @@ fn trace_in(
             set_buffer(root, "origins", &origins)?;
             set_buffer(root, "results", &results)?;
             set_scene(root, structure)?;
-            let offset = root.offset_of("mask")?.expect("mask");
+            let offset = root.offset_of("mask")?;
             root.set_data(offset, &mask.to_le_bytes())
         },
     );
@@ -296,7 +317,7 @@ fn trace_in(
 
 /// The device, its queue, and the messages of its debug callback of a test,
 /// or `None` to skip it.
-fn setup(test: &str) -> Option<(Device, Queue, Messages)> {
+fn setup(test: &str) -> Option<(Device, CommandQueue, Messages)> {
     let (device, messages) = crate::common::ray_tracing_device(test, PIPELINE_NEEDS)?;
     let queue = device.queue().expect("the device has a queue");
     Some((device, queue, messages))
@@ -346,7 +367,9 @@ fn a_dispatch_of_the_second_ray_generation_record_runs_its_entry_point() {
         )
         .expect("slang-rhi creates the shader table");
     let structure = scene(&device, &queue);
-    let encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     assert_hits(
         &trace_in(
             &device,
@@ -386,7 +409,7 @@ fn a_closest_hit_traces_a_ray_at_the_depth_2_and_the_table_selects_the_callable_
     let (pipeline, table) = pipeline_and_table_of(
         &device,
         &program,
-        &RayTracingPipelineDesc::new(&groups, 16, 8).with_max_recursion(2),
+        &RayTracingPipelineDesc::new(&groups, ray_sizes(16, 8)).with_max_recursion(2),
         &ShaderTableDesc::new(&["rayGen"])
             .with_miss(&["missPlain", "missCallable"])
             .with_hit_groups(&["recursive", "boxes"])
@@ -434,11 +457,14 @@ fn a_panic_in_a_ray_tracing_pass_ends_the_pass_and_the_encoder_still_finishes() 
     let program = program(&device);
     let (pipeline, table) = pipeline_and_table(&device, &program);
     let structure = scene(&device, &queue);
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        encoder.ray_tracing_pass(|pass| -> slang_rhi::Result<()> {
-            let _root = pass.bind_pipeline(&pipeline, &table)?;
-            panic!("a panic inside the pass");
+        encoder.ray_tracing_pass(|pass| {
+            pass.bind_pipeline(&pipeline, &table, |_root| -> slang_rhi::Result<()> {
+                panic!("a panic inside the pass");
+            })
         })
     }));
     assert!(outcome.is_err());
@@ -480,7 +506,7 @@ fn each_refusal_of_a_pipeline_a_table_and_a_pass_has_its_kind_operation_and_reas
     let second_program = program(&device);
     let program = program(&device);
     let groups = hit_groups();
-    let desc = RayTracingPipelineDesc::new(&groups, 16, 8);
+    let desc = RayTracingPipelineDesc::new(&groups, ray_sizes(16, 8));
     let create = Operation::CreateRayTracingPipeline;
 
     refused(
@@ -515,14 +541,20 @@ fn each_refusal_of_a_pipeline_a_table_and_a_pass_has_its_kind_operation_and_reas
     );
     refused(
         device
-            .create_ray_tracing_pipeline(&program, &RayTracingPipelineDesc::new(&groups, 6, 8))
+            .create_ray_tracing_pipeline(
+                &program,
+                &RayTracingPipelineDesc::new(&groups, ray_sizes(6, 8)),
+            )
             .map(drop),
         create,
         "the largest payload size 6 ",
     );
     refused(
         device
-            .create_ray_tracing_pipeline(&program, &RayTracingPipelineDesc::new(&groups, 16, 36))
+            .create_ray_tracing_pipeline(
+                &program,
+                &RayTracingPipelineDesc::new(&groups, ray_sizes(16, 36)),
+            )
             .map(drop),
         create,
         "the largest attribute size 36 ",
@@ -530,7 +562,10 @@ fn each_refusal_of_a_pipeline_a_table_and_a_pass_has_its_kind_operation_and_reas
     let misnamed = [HitGroupDesc::new("triangles").with_closest_hit("missPlain")];
     refused(
         device
-            .create_ray_tracing_pipeline(&program, &RayTracingPipelineDesc::new(&misnamed, 16, 8))
+            .create_ray_tracing_pipeline(
+                &program,
+                &RayTracingPipelineDesc::new(&misnamed, ray_sizes(16, 8)),
+            )
             .map(drop),
         create,
         "\"missPlain\", whose stage is [Some(Miss)] and not ClosestHit",
@@ -538,7 +573,10 @@ fn each_refusal_of_a_pipeline_a_table_and_a_pass_has_its_kind_operation_and_reas
     let shadowing = [HitGroupDesc::new("missPlain").with_closest_hit("triangleHit")];
     refused(
         device
-            .create_ray_tracing_pipeline(&program, &RayTracingPipelineDesc::new(&shadowing, 16, 8))
+            .create_ray_tracing_pipeline(
+                &program,
+                &RayTracingPipelineDesc::new(&shadowing, ray_sizes(16, 8)),
+            )
             .map(drop),
         create,
         "the name \"missPlain\" of an entry point of the shader program",
@@ -585,15 +623,24 @@ fn each_refusal_of_a_pipeline_a_table_and_a_pass_has_its_kind_operation_and_reas
         .create_acceleration_structure(
             AccelerationStructureKind::TopLevel,
             4096,
-            BuildFlags::empty(),
+            AccelerationStructureBuildFlags::empty(),
         )
         .expect("slang-rhi creates a structure");
+    let structure = scene(&device, &queue);
+    let origins = shader_buffer(&device, &[0; 12]);
+    let results = float_buffer(&device, &[0.0; 4]);
     let bind = Operation::BindRayTracingPipeline;
     let dispatch = Operation::DispatchRays;
     let info = device.info();
-    let groups = info.max_compute_dispatch_thread_groups();
-    let sizes = info.max_compute_thread_group_size();
-    let mut encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let groups = info
+        .max_compute_dispatch_thread_groups()
+        .expect("the device reports its thread groups");
+    let sizes = info
+        .max_compute_thread_group_size()
+        .expect("the device reports its thread group size");
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     encoder
         .ray_tracing_pass(|pass| {
             refused(
@@ -602,33 +649,36 @@ fn each_refusal_of_a_pipeline_a_table_and_a_pass_has_its_kind_operation_and_reas
                 "no pipeline is bound in the pass",
             );
             refused(
-                pass.bind_pipeline(&other_pipeline, &shader_table).map(drop),
+                pass.bind_pipeline(&other_pipeline, &shader_table, |_root| Ok(())),
                 bind,
                 "the pipeline belongs to another device",
             );
             refused(
-                pass.bind_pipeline(&pipeline, &other_table).map(drop),
+                pass.bind_pipeline(&pipeline, &other_table, |_root| Ok(())),
                 bind,
                 "the shader table belongs to another device",
             );
             refused(
-                pass.bind_pipeline(&pipeline, &second_table).map(drop),
+                pass.bind_pipeline(&pipeline, &second_table, |_root| Ok(())),
                 bind,
                 "the shader table was created from another shader program than the pipeline",
             );
             refused(
-                pass.bind_pipeline(&pipeline, &foreign_groups).map(drop),
+                pass.bind_pipeline(&pipeline, &foreign_groups, |_root| Ok(())),
                 bind,
                 "the hit group \"spheres\", which the pipeline does not have",
             );
-            let mut root = pass.bind_pipeline(&pipeline, &shader_table)?;
-            let offset = root.offset_of("scene")?.expect("scene");
-            refused(
-                root.set_acceleration_structure(offset, &unbuilt),
-                Operation::SetAccelerationStructure,
-                "the acceleration structure is not built by a submitted command buffer",
-            );
-            drop(root);
+            pass.bind_pipeline(&pipeline, &shader_table, |root| {
+                let offset = root.offset_of("scene")?;
+                refused(
+                    root.set_acceleration_structure(offset, &unbuilt),
+                    Operation::SetAccelerationStructure,
+                    "the acceleration structure is not built by a submitted command buffer",
+                );
+                set_buffer(root, "origins", &origins)?;
+                set_buffer(root, "results", &results)?;
+                set_scene(root, &structure)
+            })?;
             refused(
                 pass.dispatch_rays(1, [1, 1, 1]),
                 dispatch,
@@ -661,7 +711,7 @@ fn each_refusal_of_a_pipeline_a_table_and_a_pass_has_its_kind_operation_and_reas
                     }
                 }
             }
-            Ok(())
+            slang_rhi::Result::Ok(())
         })
         .expect("the pass records");
     drop(encoder);

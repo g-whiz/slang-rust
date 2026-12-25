@@ -66,15 +66,12 @@ fn a_used_attribute_reads_its_slot_and_an_unused_one_the_zeros_with_the_stride_0
         ]
     );
     let expected = [
-        slang_rhi::VertexStream::new(slang_rhi::VertexFormat::Float32x2, 0)
-            .with_semantic("POSITION", 0)
-            .with_step(slang_rhi::StepMode::Vertex),
-        slang_rhi::VertexStream::new(slang_rhi::VertexFormat::Float32x4, 1)
-            .with_semantic("UNUSED", 0)
+        slang_rhi::VertexStreamDesc::new(slang_rhi::VertexFormat::Rg32Float, 0, "POSITION", 0)
+            .with_slot_class(slang_rhi::InputSlotClass::PerVertex),
+        slang_rhi::VertexStreamDesc::new(slang_rhi::VertexFormat::Rgba32Float, 1, "UNUSED", 0)
             .with_stride(0),
-        slang_rhi::VertexStream::new(slang_rhi::VertexFormat::Float32x3, 2)
-            .with_semantic("TEXCOORD", 3)
-            .with_step(slang_rhi::StepMode::Instance),
+        slang_rhi::VertexStreamDesc::new(slang_rhi::VertexFormat::Rgb32Float, 2, "TEXCOORD", 3)
+            .with_slot_class(slang_rhi::InputSlotClass::PerInstance),
     ];
     assert_eq!(streams, expected);
 }
@@ -93,9 +90,9 @@ fn an_attribute_without_a_semantic_is_an_unsupported_parameter() {
 #[test]
 fn each_scalar_type_and_count_of_components_has_its_vertex_format() {
     use slang_rhi::VertexFormat as F;
-    assert_eq!(vertex_format(Scalar::Float32, 1), Some(F::Float32));
-    assert_eq!(vertex_format(Scalar::Int32, 3), Some(F::Sint32x3));
-    assert_eq!(vertex_format(Scalar::Uint32, 4), Some(F::Uint32x4));
+    assert_eq!(vertex_format(Scalar::Float32, 1), Some(F::R32Float));
+    assert_eq!(vertex_format(Scalar::Int32, 3), Some(F::Rgb32Sint));
+    assert_eq!(vertex_format(Scalar::Uint32, 4), Some(F::Rgba32Uint));
     assert_eq!(vertex_format(Scalar::Float32, 0), None);
     assert_eq!(vertex_format(Scalar::Float32, 5), None);
     assert_eq!(vertex_format(Scalar::Bool, 1), None);

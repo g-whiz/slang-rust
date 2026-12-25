@@ -127,9 +127,13 @@ impl Host for System {
         slang_headers: &Path,
         target: &str,
     ) -> Result<Generated, GenerationError> {
-        let generated =
-            slang_bindgen::generate_slang_rhi(rhi_headers, config_dir, slang_headers, target)
-                .map_err(|error| generation_failure(&error))?;
+        let headers = slang_bindgen::SlangRhiHeaders {
+            rhi: rhi_headers,
+            config: config_dir,
+            slang: slang_headers,
+        };
+        let generated = slang_bindgen::generate_slang_rhi(&headers, target)
+            .map_err(|error| generation_failure(&error))?;
         Ok(Generated {
             bindings: generated.bindings,
             symbols: generated.symbols,

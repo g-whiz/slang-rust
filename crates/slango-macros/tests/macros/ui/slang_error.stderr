@@ -1,6 +1,5 @@
 error: cannot generate the bindings of the Slang file
-         caused by: cannot compile a Slang module
-         caused by: cannot load module `broken`:
+         caused by: cannot compile a Slang module: `broken`:
        error[E30015]: undefined identifier
         --> tests/macros/ui/broken.slang
          |

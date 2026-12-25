@@ -2,29 +2,26 @@
 //! library of the Vulkan SDK of the build.
 
 use slang_compiler::{
-    CompilerOptions, DebugInfoLevel, ErrorKind, FloatingPointMode, GlobalSession, LanguageVersion,
-    LineDirectiveMode, MatrixLayout, Operation, OptimizationLevel, OptionName, Session,
-    SessionBuilder, Target, TargetFormat, Toggle,
+    CompileTarget, CompilerOptions, DebugInfoLevel, ErrorKind, FloatingPointMode, GlobalSession,
+    LanguageVersion, LineDirectiveMode, MatrixLayoutMode, Operation, OptimizationLevel, OptionName,
+    Session, SessionBuilder, Target, Toggle,
 };
 use slang_compiler_sys::{BUILD_INFO, CompilerOptionName, ISession};
 
 fn spirv() -> Target {
-    Target::new(TargetFormat::Spirv)
+    Target::new(CompileTarget::Spirv)
 }
 
 fn every_typed_option() -> CompilerOptions {
-    let mut options = every_typed_option_of_a_target();
-    options
+    every_typed_option_of_a_target()
         .language_version(LanguageVersion::V2026)
         .warnings_as_errors("30081")
-        .enable_warning("30081")
-        .disable_warning("30081");
-    options
+        .enable_warnings("30081")
+        .disable_warning("30081")
 }
 
 fn every_typed_option_of_a_target() -> CompilerOptions {
-    let mut options = CompilerOptions::default();
-    options
+    CompilerOptions::new()
         .optimization(OptimizationLevel::High)
         .debug_info(DebugInfoLevel::Minimal)
         .floating_point_mode(FloatingPointMode::Precise)
@@ -35,8 +32,7 @@ fn every_typed_option_of_a_target() -> CompilerOptions {
         .glsl_force_scalar_layout(Toggle::On)
         .force_dx_layout(Toggle::Off)
         .force_c_layout(Toggle::Off)
-        .preserve_parameters(Toggle::On);
-    options
+        .preserve_parameters(Toggle::On)
 }
 
 fn four_targets(global: &GlobalSession) -> SessionBuilder {
@@ -47,9 +43,9 @@ fn four_targets(global: &GlobalSession) -> SessionBuilder {
                 .capability("spvInt64Atomics")
                 .options(every_typed_option_of_a_target()),
         )
-        .target(Target::new(TargetFormat::Wgsl))
-        .target(Target::new(TargetFormat::Hlsl).profile("sm_6_5"))
-        .target(Target::new(TargetFormat::Metal))
+        .target(Target::new(CompileTarget::Wgsl))
+        .target(Target::new(CompileTarget::Hlsl).profile("sm_6_5"))
+        .target(Target::new(CompileTarget::Metal))
 }
 
 fn assert_rejected(builder: SessionBuilder, kind: ErrorKind, text: &str) {
@@ -74,17 +70,16 @@ fn assert_rejected(builder: SessionBuilder, kind: ErrorKind, text: &str) {
 fn a_session_with_four_targets_and_every_setting_is_created() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let uniformity =
-        OptionName::new(CompilerOptionName::ValidateUniformity.0).expect("a stored option");
-    let mut options = every_typed_option();
+        OptionName::new(CompilerOptionName::ValidateUniformity).expect("a stored option");
     // SAFETY: the recorded Slang reads `ValidateUniformity` with
     // `getBoolOption`, from the first integer of the entry, and any value is
     // valid for it.
-    unsafe { options.set_int(uniformity, 1, 0) };
+    let options = unsafe { every_typed_option().set_int(uniformity, 1, 0) };
     let session = four_targets(&global)
         .search_path("/tmp/slang-compiler-shaders")
         .search_path("relative/shaders")
         .define("BLOCK_SIZE", "64")
-        .matrix_layout(MatrixLayout::ColumnMajor)
+        .matrix_layout_mode(MatrixLayoutMode::ColumnMajor)
         .use_up_to_date_binary_module(Toggle::On)
         .options(options)
         .build()
@@ -102,6 +97,7 @@ fn target_index_accepts_each_target_and_rejects_the_position_past_the_end() {
     for position in 0..4 {
         let index = session.target_index(position).expect("the target exists");
         assert_eq!(session.target_index(position).ok(), Some(index));
+        assert_eq!(index.get(), position);
     }
     assert_ne!(session.target_index(0).ok(), session.target_index(3).ok());
     for position in [4, usize::MAX] {
@@ -112,6 +108,19 @@ fn target_index_accepts_each_target_and_rejects_the_position_past_the_end() {
         assert_eq!(error.operation(), Operation::SelectTarget);
         assert_eq!(error.code(), None);
     }
+}
+
+#[test]
+fn a_cloned_builder_keeps_its_settings_apart_from_those_of_the_original() {
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let shared = Session::builder(&global).target(spirv());
+    let one = shared.clone().build().expect("Slang creates the session");
+    let two = shared
+        .target(spirv())
+        .build()
+        .expect("Slang creates the session");
+    assert_eq!((one.target_count(), two.target_count()), (1, 2));
+    assert_ne!(one.as_raw(), two.as_raw());
 }
 
 #[test]
@@ -127,13 +136,11 @@ fn build_without_a_target_fails_with_invalid_argument() {
 #[test]
 fn build_rejects_a_nul_byte_in_each_kind_of_string() {
     let global = GlobalSession::new().expect("Slang creates a global session");
-    let mut warnings = CompilerOptions::default();
-    warnings.enable_warning("30081\0");
-    let mut target_options = CompilerOptions::default();
-    let define = OptionName::new(CompilerOptionName::MacroDefine.0).expect("a stored option");
+    let warnings = CompilerOptions::new().enable_warnings("30081\0");
+    let define = OptionName::new(CompilerOptionName::MacroDefine).expect("a stored option");
     // SAFETY: Slang reads `MacroDefine` as two strings. The NUL byte stops
     // `build` before the options reach Slang.
-    unsafe { target_options.set_string(define, "NAME", Some("1\0")) };
+    let target_options = unsafe { CompilerOptions::new().set_string(define, "NAME", "1\0") };
     let cases = [
         (
             Session::builder(&global)
@@ -210,8 +217,7 @@ fn build_rejects_a_search_path_that_is_not_utf8() {
 #[test]
 fn build_rejects_a_language_version_on_a_target_and_takes_it_on_the_session() {
     let global = GlobalSession::new().expect("Slang creates a global session");
-    let mut options = CompilerOptions::default();
-    options.language_version(LanguageVersion::V2026);
+    let options = CompilerOptions::new().language_version(LanguageVersion::V2026);
     assert_rejected(
         Session::builder(&global).target(spirv().profile("spirv_1_5").options(options.clone())),
         ErrorKind::InvalidArgument,
@@ -260,7 +266,7 @@ fn a_session_keeps_its_global_session_alive_after_the_handle_is_dropped() {
     );
     session
         .global_session()
-        .check_target_support(TargetFormat::Spirv)
+        .check_target_support(CompileTarget::Spirv)
         .expect("the global session still works");
 }
 
@@ -271,14 +277,12 @@ fn a_session_keeps_its_global_session_alive_after_the_handle_is_dropped() {
 #[test]
 fn sessions_with_the_settings_of_the_target_descriptor_are_created() {
     let global = GlobalSession::new().expect("Slang creates a global session");
-    let mut session_options = CompilerOptions::default();
-    session_options
+    let session_options = CompilerOptions::new()
         .floating_point_mode(FloatingPointMode::Fast)
         .line_directive_mode(LineDirectiveMode::None)
         .glsl_force_scalar_layout(Toggle::On)
         .emit_spirv_directly(Toggle::Off);
-    let mut target_options = CompilerOptions::default();
-    target_options
+    let target_options = CompilerOptions::new()
         .floating_point_mode(FloatingPointMode::Precise)
         .line_directive_mode(LineDirectiveMode::Standard)
         .glsl_force_scalar_layout(Toggle::Off)
@@ -291,8 +295,8 @@ fn sessions_with_the_settings_of_the_target_descriptor_are_created() {
     for (session, target) in cases {
         let session = Session::builder(&global)
             .target(spirv().options(target.clone()))
-            .target(Target::new(TargetFormat::Glsl).options(target))
-            .target(Target::new(TargetFormat::Hlsl))
+            .target(Target::new(CompileTarget::Glsl).options(target))
+            .target(Target::new(CompileTarget::Hlsl))
             .options(session)
             .build()
             .expect("Slang creates the session");
@@ -305,7 +309,7 @@ fn into_raw_and_from_raw_hand_the_session_over() {
     let global = GlobalSession::new().expect("Slang creates a global session");
     let (raw, parent) = Session::builder(&global)
         .target(spirv())
-        .target(Target::new(TargetFormat::Hlsl))
+        .target(Target::new(CompileTarget::Hlsl))
         .build()
         .expect("Slang creates the session")
         .into_raw();
@@ -338,6 +342,6 @@ fn the_global_session_of_into_raw_outlives_the_release_of_the_raw_session() {
     // `parent` keeps its global session alive past this release.
     unsafe { ISession::release(raw.as_ptr()) };
     parent
-        .check_target_support(TargetFormat::Spirv)
+        .check_target_support(CompileTarget::Spirv)
         .expect("the global session still works");
 }

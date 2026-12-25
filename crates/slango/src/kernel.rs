@@ -76,6 +76,16 @@ impl Kernel {
         self.layout.thread_group_size
     }
 
+    /// Returns the device of the kernel.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
     /// Wraps the kernel `inner` that the backend created on `device` from
     /// the layout snapshot `layout`.
     pub(crate) fn from_backend(

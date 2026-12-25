@@ -1,10 +1,10 @@
 use std::cell::OnceCell;
 
-use slang_compiler::{GlobalSession, Target, TargetFormat};
+use slang_compiler::{CompileTarget, GlobalSession, Target};
 
 use super::super::{Direction, FunctionModule, Parameter, Signature, ValueType};
 use crate::error::{ErrorKind, Result};
-use crate::layout::{self, Scalar, Source};
+use crate::layout::{self, Messages, Scalar, Source};
 
 /// Looks up `name` in a module of the text `source`.
 fn signature(source: &str, name: &str) -> Result<Signature> {
@@ -14,10 +14,11 @@ fn signature(source: &str, name: &str) -> Result<Signature> {
             name: "functions",
             path: "functions.slang",
             text: source,
-            search_path: None,
+            search_paths: &[],
         },
-        Target::new(TargetFormat::Spirv),
+        Target::new(CompileTarget::Spirv),
         None,
+        &Messages::default(),
     )?;
     FunctionModule {
         name: "functions",

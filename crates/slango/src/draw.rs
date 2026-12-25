@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -9,7 +10,7 @@ use crate::call::{
 };
 use crate::error::Result;
 use crate::layout::{Scalar, slang_type};
-use crate::marshal::{self, Element, Value, ValueType, VertexElement};
+use crate::marshal::{self, Element, PlainType, Value, VertexElement};
 use crate::render::{PipelineBinding, PipelineSnapshot, RenderPipeline, StepMode};
 use crate::sampler::Sampler;
 use crate::texture::{Texture, TextureFormat};
@@ -38,6 +39,7 @@ use crate::texture::{Texture, TextureFormat};
 ///   first.
 /// - [`Draw::depth`] gives the depth target, which a pipeline with a depth
 ///   format needs, and [`Draw::clear_depth`] clears it first.
+/// - [`Draw::instances`] draws the triangles more than once.
 ///
 /// Every setter always succeeds, and a later setter for the same parameter
 /// path or vertex attribute replaces the earlier one. [`Draw::submit`] or
@@ -45,8 +47,9 @@ use crate::texture::{Texture, TextureFormat};
 /// pipeline before any work reaches the GPU, and draws. A draw keeps its
 /// arguments, so it can draw again with the same arguments.
 ///
-/// A draw borrows its pipeline, the paths, the buffers, the textures, and
-/// the samplers.
+/// A draw borrows its pipeline, the buffers, the textures, and the samplers. A
+/// setter takes the path as text that the draw borrows, such as a literal, or
+/// as a `String`.
 ///
 /// A draw is neither [`Send`] nor [`Sync`], because the pipeline that it
 /// borrows stays on the thread that created its [`Device`](crate::Device).
@@ -72,12 +75,13 @@ use crate::texture::{Texture, TextureFormat};
 /// See the example of [`RenderPipeline::draw`].
 pub struct Draw<'a> {
     pipeline: &'a RenderPipeline,
-    arguments: Vec<(&'a str, CallArgument<'a>)>,
-    vertices: Vec<(&'a str, BoundVertex<&'a backend::Buffer>)>,
+    arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
+    vertices: Vec<(Cow<'a, str>, BoundVertex<&'a backend::Buffer>)>,
     target: Option<BoundTarget<&'a backend::Texture>>,
     clear: Option<[f32; 4]>,
     depth: Option<BoundTarget<&'a backend::Texture>>,
     clear_depth: Option<f32>,
+    instances: u32,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -89,8 +93,8 @@ pub(crate) struct Recording<'r, 'a> {
     /// entries of the plan index.
     pub(crate) bindings: &'r [PipelineBinding],
     pub(crate) plan: &'r DrawPlan,
-    pub(crate) arguments: &'r [(&'a str, CallArgument<'a>)],
-    pub(crate) vertices: &'r [(&'a str, BoundVertex<&'a backend::Buffer>)],
+    pub(crate) arguments: &'r [(Cow<'a, str>, CallArgument<'a>)],
+    pub(crate) vertices: &'r [(Cow<'a, str>, BoundVertex<&'a backend::Buffer>)],
     pub(crate) target: Option<&'r BoundTarget<&'a backend::Texture>>,
     pub(crate) clear: Option<[f32; 4]>,
     pub(crate) depth: Option<&'r BoundTarget<&'a backend::Texture>>,
@@ -106,9 +110,8 @@ pub(crate) struct Recording<'r, 'a> {
 pub(crate) struct BoundVertex<B> {
     pub(crate) handle: B,
     /// The Slang scalar type and the number of components of the elements
-    /// of the buffer, or `None` for a buffer of a generated struct, which no
-    /// vertex attribute holds.
-    pub(crate) element: Option<(Scalar, u32)>,
+    /// of the buffer.
+    pub(crate) element: (Scalar, u32),
     pub(crate) len: usize,
     pub(crate) on_device: bool,
     /// The identity of the buffer, which its clones share.
@@ -184,8 +187,8 @@ impl RenderPipeline {
     ///
     /// ```no_run
     /// use slango::{
-    ///     Buffer, Device, DeviceOptions, RenderPipelineOptions, Sampler, SamplerOptions,
-    ///     Texture, TextureFormat,
+    ///     Buffer, ColourFormat, Device, DeviceOptions, RenderPipeline, RenderPipelineOptions,
+    ///     Sampler, SamplerOptions, Texture, TextureFormat,
     /// };
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
@@ -215,15 +218,16 @@ impl RenderPipeline {
     ///         }
     ///     "#,
     /// )?;
-    /// let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default())?;
+    /// let options = RenderPipelineOptions::default();
+    /// let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
     /// let corners = [[-1.0_f32, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
     /// let positions = Buffer::from_slice(&device, &corners)?;
     /// let uvs = Buffer::from_slice(&device, &[[0.0_f32, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]])?;
     /// let indices = Buffer::from_slice(&device, &[0_u32, 1, 2, 0, 2, 3])?;
     /// let red_and_blue = [[255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255], [255, 0, 0, 255]];
-    /// let image = Texture::from_pixels(&device, [2, 2], &red_and_blue)?;
+    /// let image = Texture::from_pixels(&device, [2, 2], ColourFormat::Rgba8Unorm, &red_and_blue)?;
     /// let sampler = Sampler::new(&device, &SamplerOptions::default())?;
-    /// let target = Texture::new(&device, [64, 64], TextureFormat::Rgba8Unorm)?;
+    /// let target = Texture::zeroed(&device, [64, 64], TextureFormat::Rgba8Unorm)?;
     /// let identity = [
     ///     [1.0_f32, 0.0, 0.0, 0.0],
     ///     [0.0, 1.0, 0.0, 0.0],
@@ -239,7 +243,7 @@ impl RenderPipeline {
     ///     .vertex("input.uv", &uvs)
     ///     .target(&target)
     ///     .clear([0.0, 0.0, 0.0, 1.0])
-    ///     .submit_indexed(&indices, 6, 1)?;
+    ///     .submit_indexed(&indices, 6)?;
     /// let pixels: Vec<[u8; 4]> = target.read()?;
     /// assert_eq!(pixels[0], [255, 0, 0, 255]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -254,6 +258,7 @@ impl RenderPipeline {
             clear: None,
             depth: None,
             clear_depth: None,
+            instances: 1,
             thread_bound: PhantomData,
         }
     }
@@ -269,10 +274,10 @@ impl<'a> Draw<'a> {
     /// # Examples
     ///
     /// See the example of [`RenderPipeline::draw`].
-    pub fn set<V: Value>(&mut self, path: &'a str, value: V) -> &mut Self {
+    pub fn set<V: Value>(&mut self, path: impl Into<Cow<'a, str>>, value: V) -> &mut Self {
         insert(
             &mut self.arguments,
-            path,
+            path.into(),
             Argument::Value(marshal::marshal(&value)),
         );
         self
@@ -291,9 +296,13 @@ impl<'a> Draw<'a> {
     ///
     /// See the example of [`Kernel::call`](crate::Kernel::call), whose
     /// [`Call::bind`](crate::Call::bind) works the same way.
-    pub fn bind<T: Element>(&mut self, path: &'a str, buffer: &'a Buffer<T>) -> &mut Self {
+    pub fn bind<T: Element>(
+        &mut self,
+        path: impl Into<Cow<'a, str>>,
+        buffer: &'a Buffer<T>,
+    ) -> &mut Self {
         let argument = buffer_argument(buffer, &self.pipeline.device);
-        insert(&mut self.arguments, path, argument);
+        insert(&mut self.arguments, path.into(), argument);
         self
     }
 
@@ -306,9 +315,9 @@ impl<'a> Draw<'a> {
     /// # Examples
     ///
     /// See the example of [`RenderPipeline::draw`].
-    pub fn texture(&mut self, path: &'a str, texture: &'a Texture) -> &mut Self {
+    pub fn texture(&mut self, path: impl Into<Cow<'a, str>>, texture: &'a Texture) -> &mut Self {
         let argument = texture_argument(texture, &self.pipeline.device);
-        insert(&mut self.arguments, path, argument);
+        insert(&mut self.arguments, path.into(), argument);
         self
     }
 
@@ -320,9 +329,9 @@ impl<'a> Draw<'a> {
     /// # Examples
     ///
     /// See the example of [`RenderPipeline::draw`].
-    pub fn sampler(&mut self, path: &'a str, sampler: &'a Sampler) -> &mut Self {
+    pub fn sampler(&mut self, path: impl Into<Cow<'a, str>>, sampler: &'a Sampler) -> &mut Self {
         let argument = sampler_argument(sampler, &self.pipeline.device);
-        insert(&mut self.arguments, path, argument);
+        insert(&mut self.arguments, path.into(), argument);
         self
     }
 
@@ -340,7 +349,11 @@ impl<'a> Draw<'a> {
     /// # Examples
     ///
     /// See the example of [`RenderPipeline::draw`].
-    pub fn vertex<T: VertexElement>(&mut self, path: &'a str, buffer: &'a Buffer<T>) -> &mut Self {
+    pub fn vertex<T: VertexElement>(
+        &mut self,
+        path: impl Into<Cow<'a, str>>,
+        buffer: &'a Buffer<T>,
+    ) -> &mut Self {
         let bound = BoundVertex {
             handle: buffer.backend(),
             element: element_type::<T>(),
@@ -348,7 +361,7 @@ impl<'a> Draw<'a> {
             on_device: buffer.is_on(&self.pipeline.device),
             identity: buffer.identity(),
         };
-        insert(&mut self.vertices, path, bound);
+        insert(&mut self.vertices, path.into(), bound);
         self
     }
 
@@ -356,9 +369,8 @@ impl<'a> Draw<'a> {
     ///
     /// The draw checks that the texture belongs to the device of the
     /// pipeline, has the colour format of the pipeline, and can be drawn
-    /// into. A texture from
-    /// `wgpu::texture_from_view`, such as
-    /// the texture of a frame of a window, is a target like any other.
+    /// into. A texture from `wgpu_30::texture_from_view`, such as the texture
+    /// of a frame of a window, is a target like any other.
     ///
     /// # Examples
     ///
@@ -401,7 +413,10 @@ impl<'a> Draw<'a> {
     /// run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slango::{Buffer, Device, DeviceOptions, RenderPipelineOptions, Texture, TextureFormat};
+    /// use slango::{
+    ///     Buffer, DepthFormat, Device, DeviceOptions, RenderPipeline, RenderPipelineOptions,
+    ///     Texture, TextureFormat,
+    /// };
     ///
     /// let device = Device::new(&DeviceOptions::default())?;
     /// let module = device.load_module_from_source(
@@ -417,13 +432,12 @@ impl<'a> Draw<'a> {
     ///         float4 fsMain() : SV_Target { return float4(1.0, 1.0, 1.0, 1.0); }
     ///     "#,
     /// )?;
-    /// let mut options = RenderPipelineOptions::default();
-    /// options.depth_format = Some(TextureFormat::Depth32Float);
-    /// let pipeline = module.render_pipeline("vsMain", "fsMain", &options)?;
+    /// let options = RenderPipelineOptions::default().with_depth_format(DepthFormat::Depth32Float);
+    /// let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
     /// let triangle = [[-1.0_f32, -1.0, 0.5], [3.0, -1.0, 0.5], [-1.0, 3.0, 0.5]];
     /// let positions = Buffer::from_slice(&device, &triangle)?;
-    /// let target = Texture::new(&device, [4, 4], TextureFormat::Rgba8Unorm)?;
-    /// let depth = Texture::new(&device, [4, 4], TextureFormat::Depth32Float)?;
+    /// let target = Texture::zeroed(&device, [4, 4], TextureFormat::Rgba8Unorm)?;
+    /// let depth = Texture::zeroed(&device, [4, 4], TextureFormat::Depth32Float)?;
     /// pipeline
     ///     .draw()
     ///     .vertex("position", &positions)
@@ -431,7 +445,7 @@ impl<'a> Draw<'a> {
     ///     .clear([0.0, 0.0, 0.0, 1.0])
     ///     .depth(&depth)
     ///     .clear_depth(1.0)
-    ///     .submit(3, 1)?;
+    ///     .submit(3)?;
     /// assert_eq!(target.read()?, [[255; 4]; 16]);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
@@ -455,8 +469,57 @@ impl<'a> Draw<'a> {
         self
     }
 
-    /// Draws `instances` instances of the first `vertices` vertices of the
-    /// vertex buffers, three vertices for each triangle.
+    /// Sets the number of instances that the draw draws, copies of its
+    /// triangles for which the attributes in
+    /// [`RenderPipelineOptions::instance_attributes`](crate::RenderPipelineOptions::instance_attributes)
+    /// step, which is 1 by default.
+    ///
+    /// A count of zero draws nothing and still clears the targets.
+    ///
+    /// # Examples
+    ///
+    /// This example draws one triangle at each of two places, whose offsets
+    /// are in a buffer that steps once per instance. It is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slango::{Buffer, Device, RenderPipeline, RenderPipelineOptions, Texture};
+    ///
+    /// fn draw(device: &Device, target: &Texture) -> slango::Result<()> {
+    ///     let module = device.load_module_from_source(
+    ///         "instances",
+    ///         r#"
+    ///             [shader("vertex")]
+    ///             float4 vsMain(float2 position : POSITION, float2 offset : OFFSET) : SV_Position
+    ///             {
+    ///                 return float4(position + offset, 0.0, 1.0);
+    ///             }
+    ///
+    ///             [shader("fragment")]
+    ///             float4 fsMain() : SV_Target { return float4(1.0, 1.0, 1.0, 1.0); }
+    ///         "#,
+    ///     )?;
+    ///     let options = RenderPipelineOptions::default().with_instance_attributes(["offset"]);
+    ///     let pipeline = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
+    ///     let positions = Buffer::from_slice(device, &[[0.0_f32, 0.0], [0.5, 0.0], [0.0, 0.5]])?;
+    ///     let offsets = Buffer::from_slice(device, &[[-0.75_f32, 0.0], [0.25, 0.0]])?;
+    ///     pipeline
+    ///         .draw()
+    ///         .vertex("position", &positions)
+    ///         .vertex("offset", &offsets)
+    ///         .target(target)
+    ///         .instances(2)
+    ///         .submit(3)
+    /// }
+    /// # let _ = draw;
+    /// ```
+    pub fn instances(&mut self, count: u32) -> &mut Self {
+        self.instances = count;
+        self
+    }
+
+    /// Draws the first `vertices` vertices of the vertex buffers, three
+    /// vertices for each triangle, as many times as [`Draw::instances`] says.
     ///
     /// The draw records one render pass with this one draw, which first
     /// clears the targets that [`Draw::clear`] and [`Draw::clear_depth`]
@@ -497,13 +560,12 @@ impl<'a> Draw<'a> {
     ///   slang-rhi with the feature `rhi`, reports an error while it prepares
     ///   or submits the work, such as when one texture is both sampled and a
     ///   target of the draw.
-    pub fn submit(&self, vertices: u32, instances: u32) -> Result<()> {
-        self.run(Count::Vertices(vertices), instances, None)
+    pub fn submit(&self, vertices: u32) -> Result<()> {
+        self.run(Count::Vertices(vertices), None)
     }
 
-    /// Draws `instances` instances of the vertices that the first `count`
-    /// indices of `indices` select, three indices for each triangle, so
-    /// that triangles can share vertices.
+    /// Draws the vertices that the first `count` indices of `indices` select,
+    /// three indices for each triangle, so that triangles can share vertices.
     ///
     /// It works as [`Draw::submit`] does. The draw does not read the
     /// indices, so an index past the end of the vertex buffers reaches the
@@ -522,20 +584,16 @@ impl<'a> Draw<'a> {
     /// when the index buffer belongs to another device, is empty, holds
     /// fewer than `count` indices, or is also bound to a read-write
     /// parameter that the draw uses.
-    pub fn submit_indexed(&self, indices: &Buffer<u32>, count: u32, instances: u32) -> Result<()> {
+    pub fn submit_indexed(&self, indices: &Buffer<u32>, count: u32) -> Result<()> {
         let buffer = BoundIndex {
             len: indices.len(),
             on_device: indices.is_on(&self.pipeline.device),
             identity: indices.identity(),
         };
-        self.run(
-            Count::Indices { buffer, count },
-            instances,
-            Some(indices.backend()),
-        )
+        self.run(Count::Indices { buffer, count }, Some(indices.backend()))
     }
 
-    fn run(&self, count: Count, instances: u32, indices: Option<&backend::Buffer>) -> Result<()> {
+    fn run(&self, count: Count, indices: Option<&backend::Buffer>) -> Result<()> {
         let pipeline = self.pipeline;
         let plan = plan_draw(
             &pipeline.snapshot,
@@ -547,7 +605,7 @@ impl<'a> Draw<'a> {
                 clear_depth: self.clear_depth,
             },
             count,
-            instances,
+            self.instances,
         )?;
         pipeline.inner.draw(
             pipeline.device.backend(),
@@ -564,7 +622,7 @@ impl<'a> Draw<'a> {
                 clear_depth: self.clear_depth,
                 indices,
                 count: count.number(),
-                instances,
+                instances: self.instances,
             },
         )
     }
@@ -572,8 +630,8 @@ impl<'a> Draw<'a> {
 
 impl fmt::Debug for Draw<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let paths: Vec<&str> = self.arguments.iter().map(|(path, _)| *path).collect();
-        let vertices: Vec<&str> = self.vertices.iter().map(|(path, _)| *path).collect();
+        let paths: Vec<&str> = self.arguments.iter().map(|(path, _)| &**path).collect();
+        let vertices: Vec<&str> = self.vertices.iter().map(|(path, _)| &**path).collect();
         f.debug_struct("Draw")
             .field("vertex", &self.pipeline.snapshot.vertex)
             .field("fragment", &self.pipeline.snapshot.fragment)
@@ -605,19 +663,14 @@ fn subject(snapshot: &PipelineSnapshot) -> Subject<'_> {
 
 /// Returns the Slang scalar type and the number of components of the
 /// elements of a `Buffer<T>`, such as `float` and 2 for `[f32; 2]`, which
-/// are those of the vertex attribute that the buffer can hold, or `None`
-/// when the elements are a generated struct.
-pub(crate) fn element_type<T: VertexElement>() -> Option<(Scalar, u32)> {
-    match T::value_type() {
-        ValueType::Plain { scalar, dims } => {
-            let components = dims
-                .first()
-                .and_then(|&length| u32::try_from(length).ok())
-                .unwrap_or(1);
-            Some((scalar, components))
-        }
-        ValueType::Structure { .. } => None,
-    }
+/// are those of the vertex attribute that the buffer can hold.
+pub(crate) fn element_type<T: VertexElement>() -> (Scalar, u32) {
+    let PlainType { scalar, dims } = T::value_type();
+    let components = dims
+        .first()
+        .and_then(|&length| u32::try_from(length).ok())
+        .unwrap_or(1);
+    (scalar, components)
 }
 
 /// Checks a draw against the snapshot of its pipeline, before any call of
@@ -650,10 +703,10 @@ pub(crate) fn element_type<T: VertexElement>() -> Option<(Scalar, u32)> {
 ///
 /// A vertex buffer for an attribute that the vertex entry point does not use
 /// is checked and then ignored, as an argument for an unused parameter is.
-pub(crate) fn plan_draw<B, V, S, A, M>(
+pub(crate) fn plan_draw<N: AsRef<str>, B, V, S, A, M>(
     snapshot: &PipelineSnapshot,
-    arguments: &Arguments<'_, B, V, S, A, M>,
-    vertices: &[(&str, BoundVertex<B>)],
+    arguments: &Arguments<N, B, V, S, A, M>,
+    vertices: &[(N, BoundVertex<B>)],
     targets: &Targets<'_, V>,
     count: Count,
     instances: u32,
@@ -681,9 +734,9 @@ pub(crate) fn plan_draw<B, V, S, A, M>(
 /// Returns the buffers that a draw reads outside its parameters, each with
 /// its identity: the vertex buffer of each used attribute, in the order
 /// given, and the index buffer of an indexed draw.
-fn reads<'v, B>(
+fn reads<'v, N: AsRef<str>, B>(
     snapshot: &PipelineSnapshot,
-    vertices: &[(&'v str, BoundVertex<B>)],
+    vertices: &'v [(N, BoundVertex<B>)],
     count: Count,
 ) -> Vec<(Read<'v>, usize)> {
     let used = |path: &str| {
@@ -694,6 +747,7 @@ fn reads<'v, B>(
     };
     let mut reads: Vec<(Read<'v>, usize)> = vertices
         .iter()
+        .map(|(path, bound)| (path.as_ref(), bound))
         .filter(|(path, _)| used(path))
         .map(|(path, bound)| (Read::Vertex(path), bound.identity))
         .collect();
@@ -703,16 +757,17 @@ fn reads<'v, B>(
     reads
 }
 
-fn check_vertices<B>(
+fn check_vertices<N: AsRef<str>, B>(
     snapshot: &PipelineSnapshot,
     subject: Subject<'_>,
-    vertices: &[(&str, BoundVertex<B>)],
+    vertices: &[(N, BoundVertex<B>)],
 ) -> Result<()> {
     for (path, bound) in vertices {
+        let path = path.as_ref();
         let Some(input) = snapshot
             .inputs
             .iter()
-            .find(|input| input.attribute.path == *path)
+            .find(|input| input.attribute.path == path)
         else {
             return Err(subject.invalid(format!(
                 "{subject} has no vertex attribute at the path `{path}`"
@@ -729,22 +784,13 @@ fn check_vertices<B>(
             )));
         }
         let attribute = &input.attribute;
-        let expected = || slang_type(attribute.scalar, attribute.components);
-        match bound.element {
-            Some(element) if element == (attribute.scalar, attribute.components) => {}
-            Some((scalar, components)) => {
-                return Err(subject.invalid(format!(
-                    "the vertex attribute `{path}` of {subject} has the type {}, and its vertex buffer has elements of the type {}",
-                    expected(),
-                    slang_type(scalar, components)
-                )));
-            }
-            None => {
-                return Err(subject.invalid(format!(
-                    "the vertex attribute `{path}` of {subject} has the type {}, and its vertex buffer has elements of a structure, which no vertex attribute holds",
-                    expected()
-                )));
-            }
+        let (scalar, components) = bound.element;
+        if (scalar, components) != (attribute.scalar, attribute.components) {
+            return Err(subject.invalid(format!(
+                "the vertex attribute `{path}` of {subject} has the type {}, and its vertex buffer has elements of the type {}",
+                slang_type(attribute.scalar, attribute.components),
+                slang_type(scalar, components)
+            )));
         }
     }
     Ok(())
@@ -753,10 +799,10 @@ fn check_vertices<B>(
 /// Fails on the first used vertex attribute, in the order of locations, that
 /// has no vertex buffer, and otherwise returns the slot of each used
 /// attribute with the index of its buffer among `vertices`.
-fn require_vertices<B>(
+fn require_vertices<N: AsRef<str>, B>(
     snapshot: &PipelineSnapshot,
     subject: Subject<'_>,
-    vertices: &[(&str, BoundVertex<B>)],
+    vertices: &[(N, BoundVertex<B>)],
 ) -> Result<Vec<(u32, usize)>> {
     snapshot
         .inputs
@@ -765,7 +811,7 @@ fn require_vertices<B>(
         .map(|(slot, path)| {
             vertices
                 .iter()
-                .position(|(given, _)| *given == path)
+                .position(|(given, _)| given.as_ref() == path)
                 .map(|index| (slot, index))
                 .ok_or_else(|| {
                     subject.invalid(format!(
@@ -785,7 +831,12 @@ fn check_targets<V>(
     let Some(target) = target else {
         return Err(subject.invalid(format!("the draw with {subject} has no colour target")));
     };
-    check_target(subject, "colour", target, snapshot.options.colour_format)?;
+    check_target(
+        subject,
+        "colour",
+        target,
+        snapshot.options.colour_format.into(),
+    )?;
     match (snapshot.options.depth_format, depth) {
         (None, None) => Ok(()),
         (Some(_), None) => Err(subject.invalid(format!(
@@ -795,7 +846,7 @@ fn check_targets<V>(
             "{subject} has no depth format, and the draw has a depth target"
         ))),
         (Some(format), Some(depth)) => {
-            check_target(subject, "depth", depth, format)?;
+            check_target(subject, "depth", depth, format.into())?;
             if depth.size == target.size {
                 return Ok(());
             }
@@ -843,10 +894,10 @@ fn check_target<V>(
     Ok(())
 }
 
-fn check_counts<B>(
+fn check_counts<N: AsRef<str>, B>(
     snapshot: &PipelineSnapshot,
     subject: Subject<'_>,
-    vertices: &[(&str, BoundVertex<B>)],
+    vertices: &[(N, BoundVertex<B>)],
     count: Count,
     instances: u32,
 ) -> Result<()> {
@@ -857,7 +908,7 @@ fn check_counts<B>(
                 continue;
             }
             let path = input.attribute.path.as_str();
-            let Some((_, bound)) = vertices.iter().find(|(given, _)| *given == path) else {
+            let Some((_, bound)) = vertices.iter().find(|(given, _)| given.as_ref() == path) else {
                 continue;
             };
             match first {

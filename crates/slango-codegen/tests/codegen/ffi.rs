@@ -1,3 +1,4 @@
+use std::error::Error as _;
 use std::path::{Path, PathBuf};
 
 use slango::__private::{
@@ -5,7 +6,7 @@ use slango::__private::{
 };
 use slango_codegen::{ErrorKind, generate};
 
-use crate::common::{bindings, failure, same_file, shader};
+use crate::common::{bindings, failure, include_errors, same_file, shader, shaders};
 
 #[test]
 fn generate_includes_each_file_by_its_absolute_path_and_embeds_the_encoded_snapshot() {
@@ -93,9 +94,25 @@ fn a_shader_that_does_not_compile_is_a_compile_error_with_the_messages_of_slang(
 }
 
 #[test]
-fn a_missing_file_is_a_compile_error() {
+fn the_report_of_a_shader_that_does_not_compile_holds_the_messages_of_slang_once() {
+    let error = generate(shader("broken.slang")).expect_err("the shader does not compile");
+    let messages = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<slango::Error>())
+        .expect("the error of slango")
+        .diagnostics()
+        .to_string();
+    assert!(messages.contains("undefinedValue"), "{messages}");
+    let report = error.report();
+    assert_eq!(report.matches(messages.trim_end()).count(), 1, "{report}");
+}
+
+#[test]
+fn a_missing_file_or_a_directory_is_an_io_error() {
+    let (kind, _, _) = failure("");
+    assert_eq!(kind, ErrorKind::Io);
     let (kind, text, causes) = failure("missing.slang");
-    assert_eq!(kind, ErrorKind::Compile);
+    assert_eq!(kind, ErrorKind::Io);
     assert_eq!(text, "cannot generate the bindings of the Slang file");
     assert_ne!(causes, Vec::<String>::new());
 }
@@ -127,12 +144,12 @@ fn a_uniform_structure_is_set_field_by_field_and_an_element_serves_as_both() {
 }
 
 #[test]
-fn a_kernel_with_an_acceleration_structure_is_a_method_and_binds_the_structure_that_it_uses() {
+fn a_kernel_with_an_acceleration_structure_binds_the_structure_that_it_uses() {
     insta::assert_snapshot!(bindings("acceleration.slang"));
 }
 
 #[test]
-fn a_kernel_with_an_unused_byte_address_buffer_is_a_method_without_an_argument_for_it() {
+fn a_kernel_with_an_unused_byte_address_buffer_is_generated_without_an_argument_for_it() {
     let text = bindings("byte_address.slang");
     for line in [
         "pub fn double_values(&self) -> ::slango::Result<DoubleValues> {",
@@ -282,9 +299,9 @@ fn generate_resolves_a_relative_path_and_includes_each_file_by_an_absolute_path(
 }
 
 #[test]
-fn generate_reports_a_path_that_cannot_be_resolved_as_a_compile_error() {
+fn generate_reports_a_path_that_cannot_be_resolved_as_an_io_error() {
     let error = generate("").expect_err("an empty path names no file");
-    assert_eq!(error.kind(), ErrorKind::Compile);
+    assert_eq!(error.kind(), ErrorKind::Io);
     assert!(
         error
             .to_string()
@@ -387,10 +404,51 @@ fn the_modules_of_an_import_are_recorded_and_embedded_with_the_shader_last() {
     }
     let text = bindings("imports.slang");
     let common = text
-        .find("name: \"common\",\n                path: \"<shaders>/common.slang\",")
+        .find("name: \"common\",\n                    path: \"<shaders>/common.slang\",")
         .expect("the embedded module common");
     let imports = text
-        .find("name: \"imports\",\n                path: \"<shaders>/imports.slang\",")
+        .find("name: \"imports\",\n                    path: \"<shaders>/imports.slang\",")
         .expect("the embedded shader");
     assert!(common < imports, "{text}");
+}
+
+#[test]
+fn each_way_to_include_a_file_is_a_compile_error_that_names_the_file() {
+    let errors = include_errors(&shader("includes.slang"));
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for file in ["textual.slang", "part.slang"] {
+        assert!(
+            errors.iter().any(
+                |error| error.contains("includes.slang` includes the file `")
+                    && error.contains(&format!("{file}` with `#include` or `__include`"))
+            ),
+            "{file} in {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn an_import_through_a_path_with_parent_components_is_no_include() {
+    let path = shaders().join("../shaders/imports.slang");
+    assert_eq!(include_errors(&path), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_import_through_a_symbolic_link_is_embedded_before_the_shader_and_is_no_include() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("linked-shaders");
+    if directory.is_symlink() {
+        std::fs::remove_file(&directory).expect("a removable link");
+    }
+    std::os::unix::fs::symlink(shaders(), &directory).expect("a symbolic link");
+    let path = directory.join("imports.slang");
+    assert_eq!(include_errors(&path), Vec::<String>::new());
+    let text = generate(&path)
+        .expect("the bindings of the shader")
+        .to_string();
+    let position = |name: &str| {
+        text.find(&format!("name : \"{name}\""))
+            .expect("an embedded module")
+    };
+    assert!(position("common") < position("imports"), "{text}");
 }

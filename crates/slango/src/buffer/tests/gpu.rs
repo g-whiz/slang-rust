@@ -12,15 +12,11 @@ fn is_on_tells_the_devices_of_two_buffers_apart() {
     assert!(!on_first.is_on(&second));
     assert!(on_second.is_on(&second));
     assert!(!on_second.is_on(&first));
-    #[cfg(feature = "wgpu")]
+    #[cfg(feature = "unstable-wgpu-30")]
     {
-        let rewrapped = crate::wgpu::from_device_and_queue(
-            crate::wgpu::device(&first)
-                .expect("the wgpu device of a device")
-                .clone(),
-            crate::wgpu::queue(&first)
-                .expect("the wgpu queue of a device")
-                .clone(),
+        let rewrapped = crate::wgpu_30::from_device_and_queue(
+            crate::wgpu_30::device(&first).clone(),
+            crate::wgpu_30::queue(&first).clone(),
         );
         assert!(!on_first.is_on(&rewrapped));
     }

@@ -542,14 +542,15 @@ impl FakeAccelerationStructure {
 type SubObject = ((u32, u32), NonNull<IShaderObject>);
 
 /// The state of a fake shader object: the objects of its entry points, its
-/// objects of parameters by binding range index and array index, and the
+/// objects of parameters by binding range index and array index, the
 /// resources that its bindings hold, each with a reference that the object
-/// owns.
+/// owns, and whether a binding fails.
 #[derive(Default)]
 struct ShaderObjectState {
     entry_points: RefCell<Vec<NonNull<IShaderObject>>>,
     objects: RefCell<Vec<SubObject>>,
     held: RefCell<Vec<NonNull<IResource>>>,
+    fail_bindings: Cell<bool>,
 }
 
 impl Drop for ShaderObjectState {
@@ -693,6 +694,9 @@ unsafe extern "system" fn shader_object_set_binding(
     let object = unsafe { ShaderObjectObject::from_this(this) };
     // SAFETY: the crate passes a live offset.
     let offset = unsafe { &*offset };
+    if object.state.fail_bindings.get() {
+        return SlangResult::SLANG_FAIL;
+    }
     // SAFETY: the crate passes a live binding.
     let binding = unsafe { &*binding };
     let Some(resource) = NonNull::new(binding.resource) else {
@@ -758,6 +762,14 @@ impl FakeShaderObject {
             .objects
             .borrow_mut()
             .push(((range, index), object));
+    }
+
+    /// Makes every later binding of the fake shader object `raw` fail when
+    /// `fail` is true, and succeed otherwise.
+    pub(crate) fn fail_bindings(raw: NonNull<IShaderObject>, fail: bool) {
+        // SAFETY: the test passes a live fake shader object.
+        let object = unsafe { ShaderObjectObject::from_this(raw.as_ptr()) };
+        object.state.fail_bindings.set(fail);
     }
 
     /// Releases one reference of a fake shader object.

@@ -1,10 +1,10 @@
 use slango::{
-    AddressMode, Buffer, Call, Device, ErrorKind, FilterMode, Kernel, Sampler, SamplerOptions,
-    Texture, TextureFormat,
+    AddressMode, Buffer, Call, ColourFormat, Device, ErrorKind, FilterMode, Kernel, Sampler,
+    SamplerOptions, Texture, TextureFormat,
 };
 
 use super::texture::device;
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 use super::texture::{wgpu_texture, write_pixels};
 use crate::common::kernel;
 
@@ -31,9 +31,9 @@ fn sampler(
     filter: FilterMode,
     address_mode: AddressMode,
 ) -> slango::Result<Sampler> {
-    let mut options = SamplerOptions::default();
-    options.filter = filter;
-    options.address_mode = address_mode;
+    let options = SamplerOptions::default()
+        .with_filter(filter)
+        .with_address_mode(address_mode);
     Sampler::new(device, &options)
 }
 
@@ -77,27 +77,24 @@ const ASYMMETRIC: [[u8; 4]; 6] = [
 #[test]
 fn a_kernel_samples_each_pixel_of_a_texture_from_pixels_at_its_centre() -> slango::Result<()> {
     let device = device();
-    let image = Texture::from_pixels(&device, [3, 2], &ASYMMETRIC)?;
+    let image = Texture::from_pixels(&device, [3, 2], ColourFormat::Rgba8Unorm, &ASYMMETRIC)?;
     assert_eq!(sample_texels(&device, &image)?, widen(&ASYMMETRIC));
     Ok(())
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
 fn a_kernel_reads_a_bgra_texture_as_red_green_blue_and_alpha() -> slango::Result<()> {
     let device = device();
-    let image = Texture::new(&device, [3, 2], TextureFormat::Bgra8Unorm)?;
     let bytes: Vec<[u8; 4]> = ASYMMETRIC
         .iter()
         .map(|&[red, green, blue, alpha]| [blue, green, red, alpha])
         .collect();
-    write_pixels(&device, &image, &bytes);
+    let image = Texture::from_pixels(&device, [3, 2], ColourFormat::Bgra8Unorm, &bytes)?;
     assert_eq!(image.read()?, bytes);
     assert_eq!(sample_texels(&device, &image)?, widen(&ASYMMETRIC));
     Ok(())
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
 fn a_kernel_reads_the_channels_of_an_srgb_texture_in_the_order_of_its_format() -> slango::Result<()>
 {
@@ -108,9 +105,8 @@ fn a_kernel_reads_the_channels_of_an_srgb_texture_in_the_order_of_its_format() -
         [0, 0, 255, 0],
         [255, 255, 255, 255],
     ];
-    for format in [TextureFormat::Rgba8UnormSrgb, TextureFormat::Bgra8UnormSrgb] {
-        let image = Texture::new(&device, [2, 2], format)?;
-        let bytes: Vec<[u8; 4]> = if format == TextureFormat::Bgra8UnormSrgb {
+    for format in [ColourFormat::Rgba8UnormSrgb, ColourFormat::Bgra8UnormSrgb] {
+        let bytes: Vec<[u8; 4]> = if format == ColourFormat::Bgra8UnormSrgb {
             pixels
                 .iter()
                 .map(|&[red, green, blue, alpha]| [blue, green, red, alpha])
@@ -118,7 +114,7 @@ fn a_kernel_reads_the_channels_of_an_srgb_texture_in_the_order_of_its_format() -
         } else {
             pixels.to_vec()
         };
-        write_pixels(&device, &image, &bytes);
+        let image = Texture::from_pixels(&device, [2, 2], format, &bytes)?;
         assert_eq!(
             sample_texels(&device, &image)?,
             widen(&pixels),
@@ -131,7 +127,6 @@ fn a_kernel_reads_the_channels_of_an_srgb_texture_in_the_order_of_its_format() -
 /// Returns the linear value of an sRGB-encoded byte, by the sRGB transfer
 /// function: `c / 12.92` up to 0.04045, and `((c + 0.055) / 1.055)^2.4`
 /// above it, with `c` the byte over 255.
-#[cfg(feature = "wgpu")]
 fn srgb_to_linear(byte: u8) -> f32 {
     let encoded = f32::from(byte) / 255.0;
     if encoded <= 0.040_45 {
@@ -141,7 +136,6 @@ fn srgb_to_linear(byte: u8) -> f32 {
     }
 }
 
-#[cfg(feature = "wgpu")]
 #[test]
 fn a_kernel_decodes_a_mid_range_channel_of_an_srgb_texture_and_not_of_a_unorm_one()
 -> slango::Result<()> {
@@ -166,15 +160,14 @@ void centre() { output[0] = image.SampleLevel(pick, float2(0.5, 0.5), 0); }
     let raw = 128.0 / 255.0;
     let red_mid = [128, 0, 255, 255];
     let cases = [
-        (TextureFormat::Rgba8UnormSrgb, red_mid, decoded),
-        (TextureFormat::Rgba8Unorm, red_mid, raw),
-        (TextureFormat::Bgra8UnormSrgb, [255, 0, 128, 255], decoded),
-        (TextureFormat::Bgra8Unorm, [255, 0, 128, 255], raw),
+        (ColourFormat::Rgba8UnormSrgb, red_mid, decoded),
+        (ColourFormat::Rgba8Unorm, red_mid, raw),
+        (ColourFormat::Bgra8UnormSrgb, [255, 0, 128, 255], decoded),
+        (ColourFormat::Bgra8Unorm, [255, 0, 128, 255], raw),
     ];
     let tolerance = 1.0 / 255.0;
     for (format, bytes, red) in cases {
-        let image = Texture::new(&device, [1, 1], format)?;
-        write_pixels(&device, &image, &[bytes]);
+        let image = Texture::from_pixels(&device, [1, 1], format, &[bytes])?;
         centre
             .call()
             .texture("image", &image)
@@ -214,7 +207,12 @@ void between()
 "#,
         "between",
     );
-    let image = Texture::from_pixels(&device, [2, 1], &[[0, 0, 255, 255], [255, 128, 0, 255]])?;
+    let image = Texture::from_pixels(
+        &device,
+        [2, 1],
+        ColourFormat::Rgba8Unorm,
+        &[[0, 0, 255, 255], [255, 128, 0, 255]],
+    )?;
     let linear = sampler(&device, FilterMode::Linear, AddressMode::ClampToEdge)?;
     let output = Buffer::<[f32; 4]>::zeroed(&device, 2)?;
     blend
@@ -266,7 +264,7 @@ void edges(uint3 id : SV_DispatchThreadID)
 "#,
         "edges",
     );
-    let image = Texture::from_pixels(&device, [2, 1], &[LEFT, RIGHT])?;
+    let image = Texture::from_pixels(&device, [2, 1], ColourFormat::Rgba8Unorm, &[LEFT, RIGHT])?;
     let output = Buffer::<[u32; 4]>::zeroed(&device, 3)?;
     let cases = [
         (AddressMode::ClampToEdge, [RIGHT, LEFT, RIGHT]),
@@ -315,8 +313,13 @@ void pairs()
     );
     let other_left = [0, 255, 0, 255];
     let other_right = [255, 255, 0, 128];
-    let first = Texture::from_pixels(&device, [2, 1], &[LEFT, RIGHT])?;
-    let second = Texture::from_pixels(&device, [2, 1], &[other_left, other_right])?;
+    let first = Texture::from_pixels(&device, [2, 1], ColourFormat::Rgba8Unorm, &[LEFT, RIGHT])?;
+    let second = Texture::from_pixels(
+        &device,
+        [2, 1],
+        ColourFormat::Rgba8Unorm,
+        &[other_left, other_right],
+    )?;
     let clamped = sampler(&device, FilterMode::Nearest, AddressMode::ClampToEdge)?;
     let repeated = sampler(&device, FilterMode::Nearest, AddressMode::Repeat)?;
     let output = Buffer::<[u32; 4]>::zeroed(&device, 4)?;
@@ -350,7 +353,7 @@ void load_pixel() { output[0] = uint4(round(image.Load(int3(2, 1, 0)) * 255.0));
 "#,
         "load_pixel",
     );
-    let image = Texture::from_pixels(&device, [3, 2], &ASYMMETRIC)?;
+    let image = Texture::from_pixels(&device, [3, 2], ColourFormat::Rgba8Unorm, &ASYMMETRIC)?;
     let output = Buffer::<[u32; 4]>::zeroed(&device, 1)?;
     load.call()
         .texture("image", &image)
@@ -373,7 +376,7 @@ struct Fixture {
 fn fixture() -> slango::Result<Fixture> {
     let device = device();
     let kernel = kernel(&device, TEXELS, "texels");
-    let image = Texture::from_pixels(&device, [3, 2], &ASYMMETRIC)?;
+    let image = Texture::from_pixels(&device, [3, 2], ColourFormat::Rgba8Unorm, &ASYMMETRIC)?;
     let pick = nearest(&device)?;
     let output = Buffer::from_slice(&device, &SENTINEL)?;
     Ok(Fixture {
@@ -449,10 +452,13 @@ fn an_unknown_path_of_a_texture_is_rejected() -> slango::Result<()> {
     let fixture = fixture()?;
     let mut call = fixture.call_without("");
     call.texture("imag", &fixture.image);
-    fixture.assert_rejected(
-        &call,
-        "the kernel `texels` has no parameter at the path `imag`",
-    )
+    crate::common::assert_lists_parameters(
+        &call.dispatch([6, 1, 1]).expect_err("the path is unknown"),
+        "cannot call a kernel: the kernel `texels` has no parameter at the path `imag`",
+        &["size", "image", "pick", "output"],
+    );
+    assert_eq!(fixture.output.read()?, SENTINEL);
+    Ok(())
 }
 
 #[test]
@@ -488,7 +494,7 @@ fn a_texture_or_sampler_for_a_parameter_of_another_kind_is_rejected() -> slango:
 fn a_texture_or_sampler_of_another_device_is_rejected() -> slango::Result<()> {
     let fixture = fixture()?;
     let other = device();
-    let image = Texture::from_pixels(&other, [3, 2], &ASYMMETRIC)?;
+    let image = Texture::from_pixels(&other, [3, 2], ColourFormat::Rgba8Unorm, &ASYMMETRIC)?;
     let mut call = fixture.call_without("image");
     call.texture("image", &image);
     fixture.assert_rejected(
@@ -507,7 +513,7 @@ fn a_texture_or_sampler_of_another_device_is_rejected() -> slango::Result<()> {
 #[test]
 fn a_depth_texture_is_rejected() -> slango::Result<()> {
     let fixture = fixture()?;
-    let depth = Texture::new(&fixture.device, [3, 2], TextureFormat::Depth32Float)?;
+    let depth = Texture::zeroed(&fixture.device, [3, 2], TextureFormat::Depth32Float)?;
     let mut call = fixture.call_without("image");
     call.texture("image", &depth);
     fixture.assert_rejected(
@@ -516,7 +522,7 @@ fn a_depth_texture_is_rejected() -> slango::Result<()> {
     )
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
 fn a_wrapped_view_is_sampled_with_texture_binding_and_rejected_without() -> slango::Result<()> {
     let fixture = fixture()?;
@@ -527,7 +533,7 @@ fn a_wrapped_view_is_sampled_with_texture_binding_and_rejected_without() -> slan
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let unsampleable = slango::wgpu::texture_from_view(&fixture.device, &view)?;
+    let unsampleable = slango::wgpu_30::texture_from_view(&fixture.device, &view)?;
     let mut call = fixture.call_without("image");
     call.texture("image", &unsampleable);
     fixture.assert_rejected(
@@ -541,7 +547,7 @@ fn a_wrapped_view_is_sampled_with_texture_binding_and_rejected_without() -> slan
         wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
     );
     let view = sampled.create_view(&wgpu::TextureViewDescriptor::default());
-    let wrapped = slango::wgpu::texture_from_view(&fixture.device, &view)?;
+    let wrapped = slango::wgpu_30::texture_from_view(&fixture.device, &view)?;
     write_pixels(&fixture.device, &wrapped, &ASYMMETRIC);
     let mut call = fixture.call_without("image");
     call.texture("image", &wrapped).dispatch([6, 1, 1])?;

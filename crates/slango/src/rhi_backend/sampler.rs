@@ -21,7 +21,7 @@ impl Sampler {
         let desc = SamplerDesc::new()
             .with_min_filter(filter)
             .with_mag_filter(filter)
-            .with_mip_filter(slang_rhi::FilterMode::Point)
+            .with_mip_filter(slang_rhi::TextureFilteringMode::Point)
             .with_address_modes([address_mode; 3]);
         let inner = device
             .rhi_device()
@@ -35,17 +35,17 @@ impl Sampler {
     }
 }
 
-fn filter_to_rhi(filter: FilterMode) -> slang_rhi::FilterMode {
+fn filter_to_rhi(filter: FilterMode) -> slang_rhi::TextureFilteringMode {
     match filter {
-        FilterMode::Nearest => slang_rhi::FilterMode::Point,
-        FilterMode::Linear => slang_rhi::FilterMode::Linear,
+        FilterMode::Nearest => slang_rhi::TextureFilteringMode::Point,
+        FilterMode::Linear => slang_rhi::TextureFilteringMode::Linear,
     }
 }
 
-fn address_mode_to_rhi(mode: AddressMode) -> slang_rhi::AddressMode {
+fn address_mode_to_rhi(mode: AddressMode) -> slang_rhi::TextureAddressingMode {
     match mode {
-        AddressMode::ClampToEdge => slang_rhi::AddressMode::ClampToEdge,
-        AddressMode::Repeat => slang_rhi::AddressMode::Wrap,
-        AddressMode::MirrorRepeat => slang_rhi::AddressMode::MirrorRepeat,
+        AddressMode::ClampToEdge => slang_rhi::TextureAddressingMode::ClampToEdge,
+        AddressMode::Repeat => slang_rhi::TextureAddressingMode::Wrap,
+        AddressMode::MirrorRepeat => slang_rhi::TextureAddressingMode::MirrorRepeat,
     }
 }

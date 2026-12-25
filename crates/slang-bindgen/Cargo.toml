@@ -1,6 +1,6 @@
 [package]
 name = "slang-bindgen"
-description = "Generates the raw Rust bindings of slang-compiler-sys from the Slang headers with libclang."
+description = "Generates the raw Rust bindings of slang-compiler-sys and slang-rhi-sys from the Slang and slang-rhi headers with libclang."
 keywords = ["slang", "shader", "ffi", "bindings", "libclang"]
 categories = ["development-tools::ffi", "development-tools::build-utils"]
 documentation = "https://g-whiz.github.io/slang-rust/slang_bindgen/"

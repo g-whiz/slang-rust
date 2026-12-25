@@ -35,19 +35,19 @@
 //! development kit (SDK) that the crates are tested with.
 //!
 //! The version of a release of this crate names the release and the Slang
-//! that it clones. Its pre-release identifiers start with those of the
-//! release, such as `alpha.1` for an alpha release, and end with `slang` and
-//! the numbers of the build tag, with a missing patch number or commit count
-//! written as `0`, followed by `g` and the first nine digits of the commit
-//! hash. The version `0.3.0-alpha.1.slang.2026.23.1.0.g2cce5d213` therefore
-//! belongs to the release `0.3.0-alpha.1` and names the build tag
-//! `2026.23.1`. The identifiers from `slang` on name the Slang and do not
-//! change the release, and their numbers are numeric identifiers so that
-//! versions order by the numbers of the build tag.
+//! that it clones. It is the release, a hyphen, and `slang` with the numbers
+//! of the build tag, with a missing patch number or commit count written as
+//! `0`, followed by `g` and the first nine digits of the commit hash. The
+//! version `1.0.0-slang.2026.23.1.0.g2cce5d213` therefore belongs to the
+//! release `1.0.0` and names the build tag `2026.23.1`. Cargo treats that
+//! version as a pre-release that sorts below `1.0.0`, so the requirement
+//! `1.0.0` does not match it. The identifiers from `slang` on name the Slang
+//! and do not change the release, and their numbers are numeric identifiers
+//! so that versions order by the numbers of the build tag.
 //!
 //! Every crate that depends on this crate requires its exact version, with
-//! `=`, because a caret requirement on a pre-release would let
-//! `cargo update` move a build to another Slang.
+//! `=`, which matches such a version too. A caret requirement on a
+//! pre-release would let `cargo update` move a build to another Slang.
 //!
 //! # Another Slang commit
 //!
@@ -142,22 +142,14 @@
 //!
 //! # For build scripts that depend on this crate
 //!
-//! A build script of a crate that depends on this crate relies on these
-//! rules, which are part of what this crate promises:
+//! This crate promises these to the build script of a crate that depends on
+//! it:
 //!
-//! - `DEP_SLANG_SRC_ROOT` is the work tree of the clone, the directory
-//!   `src/<commit>-<submodules>/tree` of the shared folder, in which
-//!   `<commit>` is the first 23 digits of the commit hash and `<submodules>`
-//!   is the 16 lowercase hexadecimal digits of the 64-bit FNV-1a hash of the
-//!   paths of the required submodules below, in the order of the list, and
-//!   then the commit of `external/optix-dev` below, each followed by a NUL
-//!   byte. The name has 40 characters, as many as a full commit hash, because
-//!   every path in the tree grows with it and Windows limits a path to 260
-//!   characters. The build checks the full commit of the tree, not the name. A
-//!   change of the list or of the commit of `external/optix-dev` makes a new
-//!   clone next to the old one, and a clone entry of an earlier version of
-//!   this crate, such as `src/<full commit hash>`, stays unused. Every build
-//!   in the target directory reads the same tree, so a dependent treats it as
+//! - The four values `DEP_SLANG_SRC_ROOT`, `DEP_SLANG_SRC_COMMIT`,
+//!   `DEP_SLANG_SRC_BUILD_TAG`, and `DEP_SLANG_SRC_SHARED_DIR`, with the
+//!   meanings that the start of this page gives.
+//! - `DEP_SLANG_SRC_ROOT` is a work tree of the recorded commit, which every
+//!   build in the target directory reads, so a dependent treats it as
 //!   read-only. A build that writes into its source tree, as the build of
 //!   Slang does, runs on a copy of the tree, and any other build runs outside
 //!   the tree.
@@ -171,6 +163,25 @@
 //!   which is at `a1280c1863ff19d87f8e827468a4cc906ba9032a`, the headers of
 //!   OptiX 9.0, because the slang-rhi of the recorded commit does not compile
 //!   with the OptiX 9.1 headers that the recorded commit names.
+//!
+//! # The layout of the shared folder
+//!
+//! The rules of this section are internal to the crates of this project,
+//! which all require the exact version of this crate. They can change in any
+//! release, so a build script outside this project does not rely on them:
+//!
+//! - The work tree of the clone is the directory
+//!   `src/<commit>-<submodules>/tree` of the shared folder, in which
+//!   `<commit>` is the first 23 digits of the commit hash and `<submodules>`
+//!   is the 16 lowercase hexadecimal digits of the 64-bit FNV-1a hash of the
+//!   paths of the required submodules above, in the order of the list, and
+//!   then the commit of `external/optix-dev` above, each followed by a NUL
+//!   byte. The name has 40 characters, as many as a full commit hash, because
+//!   every path in the tree grows with it and Windows limits a path to 260
+//!   characters. The build checks the full commit of the tree, not the name. A
+//!   change of the list or of the commit of `external/optix-dev` makes a new
+//!   clone next to the old one, and a clone entry of an earlier version of
+//!   this crate, such as `src/<full commit hash>`, stays unused.
 //! - In the shared folder, the directory `src` belongs to this crate. Each
 //!   dependent owns the directory named after its crate, such as
 //!   `slang-compiler-sys`, keeps its entries there, and writes nowhere else
@@ -242,3 +253,19 @@
 //! The build needs git on `PATH` and network access for the first build in a
 //! target directory. The vendored builds that use it are tested on `x86_64`
 //! Linux, `x86_64` Windows, and aarch64 macOS.
+//!
+//! # Stability
+//!
+//! This crate has no Rust API. The names, layout, and content of the files
+//! that it keeps in the shared folder are internal to the crates of the
+//! slang-rust project and can change in any release. A minor release can raise
+//! the minimum supported Rust version, and a patch release does not.
+//!
+//! The version of this crate ends with the version of the Slang that it
+//! clones, as in `1.0.0-slang.2026.23.1.0.g2cce5d213`. Cargo reads that ending
+//! as a pre-release, so a requirement such as `"1.0"` does not match it. The
+//! crates that use this one require its exact version, so a program needs no
+//! requirement of its own.
+//!
+//! All crates of the slang-rust project are released together, and each
+//! requires the others at exactly the versions of its own release.

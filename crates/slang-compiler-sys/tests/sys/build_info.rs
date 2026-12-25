@@ -1,4 +1,4 @@
-use slang_compiler_sys::{BUILD_INFO, Linkage};
+use slang_compiler_sys::{BUILD_INFO, Linkage, TargetSupport};
 
 fn slang_identifiers(build_tag: &str) -> String {
     let (release, described) = build_tag.split_once('-').unwrap_or((build_tag, ""));
@@ -13,24 +13,21 @@ fn slang_identifiers(build_tag: &str) -> String {
 }
 
 #[test]
-fn build_info_names_the_crate_version_the_slang_and_the_route_of_the_feature() {
-    let (route, linkage) = if cfg!(feature = "vendored") {
-        ("vendored", Linkage::Static)
-    } else {
-        ("dynamic", Linkage::Dynamic)
-    };
+fn build_info_names_the_crate_version_the_slang_and_the_linkage_of_the_feature() {
     assert_ne!(BUILD_INFO.slang_build_tag, "");
     assert_eq!(
         BUILD_INFO.version,
         format!(
-            "{}+slang.{}.{route}",
+            "{}+slang.{}",
             env!("CARGO_PKG_VERSION"),
             slang_identifiers(BUILD_INFO.slang_build_tag)
         )
     );
-    assert_eq!(BUILD_INFO.linkage, linkage);
-    if cfg!(feature = "vendored") {
-        let commit = BUILD_INFO.slang_commit.unwrap_or_default();
+    assert_eq!(
+        matches!(BUILD_INFO.linkage, Linkage::Static { .. }),
+        cfg!(feature = "vendored")
+    );
+    if let Linkage::Static { commit, .. } = BUILD_INFO.linkage {
         assert_eq!(commit.len(), 40, "{commit:?}");
         assert!(
             commit
@@ -42,22 +39,34 @@ fn build_info_names_the_crate_version_the_slang_and_the_route_of_the_feature() {
             assert!(hash.len() >= 9, "{hash}");
             assert!(commit.starts_with(hash), "{commit} {hash}");
         }
-    } else {
-        assert_eq!(BUILD_INFO.slang_commit, None);
     }
-    const { assert!(BUILD_INFO.tested_target) };
+    assert_eq!(BUILD_INFO.target_support, TargetSupport::Tested);
 }
 
 #[test]
-fn linkage_displays_the_value_of_the_linkage_metadata() {
-    assert_eq!(Linkage::Dynamic.to_string(), "dynamic");
-    assert_eq!(Linkage::Static.to_string(), "static");
+fn the_linkage_of_the_build_displays_as_its_feature_selects() {
+    assert_eq!(
+        BUILD_INFO.linkage.to_string(),
+        if cfg!(feature = "vendored") {
+            "static"
+        } else {
+            "dynamic"
+        }
+    );
+}
+
+#[test]
+fn target_support_displays_how_far_the_target_is_tested() {
+    assert_eq!(TargetSupport::Tested.to_string(), "tested");
+    assert_eq!(TargetSupport::TypeChecked.to_string(), "type-checked");
+    assert_eq!(TargetSupport::Untested.to_string(), "untested");
 }
 
 const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 
 #[test]
-fn build_info_and_linkage_are_send_sync_and_static() {
+fn build_info_linkage_and_target_support_are_send_sync_and_static() {
     assert_send_sync_static::<slang_compiler_sys::BuildInfo>();
     assert_send_sync_static::<Linkage>();
+    assert_send_sync_static::<TargetSupport>();
 }

@@ -1,9 +1,12 @@
 use std::error::Error as _;
 
+use slang_slint::slango::{self, ColourFormat, TextureFormat};
 use slang_slint::{ErrorKind, View};
-use slango::TextureFormat;
 
-use crate::common::{GREEN, RED, assert_filled, device, fill, pipeline_with, view, wgpu_texture};
+use crate::common::{
+    self, FILL, GREEN, RED, assert_filled, device, fill, pipeline_of, pipeline_with, view,
+    wgpu_texture,
+};
 
 #[test]
 fn a_new_view_has_an_rgba8_unorm_texture_of_its_size() {
@@ -29,8 +32,8 @@ fn a_resized_view_draws_into_a_new_texture_of_the_new_size() {
     assert_eq!(view.size(), [7, 2]);
     assert_eq!(view.texture().size(), [7, 2]);
     assert_ne!(
-        slango::wgpu::texture(&old).expect("the wgpu texture of a texture"),
-        slango::wgpu::texture(view.texture()).expect("the wgpu texture of a texture")
+        slango::wgpu_30::texture(&old),
+        slango::wgpu_30::texture(view.texture())
     );
     assert_filled(&view, [0, 0, 0, 0]);
     fill(&view, GREEN);
@@ -50,7 +53,7 @@ fn a_resize_to_the_current_size_keeps_the_texture_and_its_pixels() {
 #[test]
 fn a_size_without_area_is_an_invalid_size_for_a_new_view() {
     let device = device();
-    let pipeline = pipeline_with(&device, TextureFormat::Rgba8Unorm);
+    let pipeline = pipeline_with(&device, ColourFormat::Rgba8Unorm);
     for size in [[0, 3], [5, 0], [0, 0]] {
         let error = View::new(device.clone(), pipeline.clone(), size)
             .expect_err("a view without area was created");
@@ -86,11 +89,10 @@ fn a_resize_to_a_size_without_area_is_an_invalid_size_and_keeps_the_texture() {
 #[test]
 fn a_size_over_the_limit_of_the_device_is_an_error_of_slango() {
     let device = device();
-    let limit = slango::wgpu::device(&device)
-        .expect("the wgpu device of a device")
+    let limit = slango::wgpu_30::device(&device)
         .limits()
         .max_texture_dimension_2d;
-    let pipeline = pipeline_with(&device, TextureFormat::Rgba8Unorm);
+    let pipeline = pipeline_with(&device, ColourFormat::Rgba8Unorm);
     let error = View::new(device.clone(), pipeline.clone(), [limit + 1, 1])
         .expect_err("a view over the limit was created");
     assert_eq!(error.kind(), ErrorKind::Slango);
@@ -115,17 +117,54 @@ fn a_size_over_the_limit_of_the_device_is_an_error_of_slango() {
 }
 
 #[test]
-fn a_pipeline_of_another_colour_format_fails_at_the_draw() {
+fn a_pipeline_of_another_device_or_colour_format_is_refused_and_the_view_keeps_its_own() {
     let device = device();
-    let pipeline = pipeline_with(&device, TextureFormat::Bgra8Unorm);
-    let view = View::new(device, pipeline, [5, 3]).expect("the view");
-    let error = view
-        .draw()
-        .set("colour", RED)
-        .submit(3, 1)
-        .expect_err("a draw of another colour format succeeded");
-    assert_eq!(error.kind(), slango::ErrorKind::InvalidArgument, "{error}");
-    assert_filled(&view, [0, 0, 0, 0]);
+    let own = pipeline_with(&device, ColourFormat::Rgba8Unorm);
+    let mut view = View::new(device.clone(), own, [5, 3]).expect("the view");
+    for (pipeline, problem) in [
+        (
+            pipeline_with(&common::device(), ColourFormat::Rgba8Unorm),
+            "the render pipeline belongs to another device",
+        ),
+        (
+            pipeline_with(&device, ColourFormat::Bgra8Unorm),
+            "the render pipeline draws into Bgra8Unorm, and the texture of a view is Rgba8Unorm",
+        ),
+    ] {
+        let created = View::new(device.clone(), pipeline.clone(), [5, 3])
+            .expect_err("a view of another pipeline was created");
+        assert_eq!(created.kind(), ErrorKind::InvalidPipeline);
+        assert_eq!(
+            created.to_string(),
+            format!("cannot create a view: {problem}")
+        );
+        let replaced = view
+            .set_pipeline(pipeline)
+            .expect_err("the view took another pipeline");
+        assert_eq!(replaced.kind(), ErrorKind::InvalidPipeline);
+        assert_eq!(
+            replaced.to_string(),
+            format!("cannot set the pipeline of a view: {problem}")
+        );
+    }
+    fill(&view, RED);
+    assert_filled(&view, [255, 0, 0, 255]);
+}
+
+#[test]
+fn a_new_pipeline_draws_into_the_texture_that_the_image_shows() {
+    let device = device();
+    let pipeline = pipeline_with(&device, ColourFormat::Rgba8Unorm);
+    let mut view = View::new(device.clone(), pipeline, [5, 3]).expect("the view");
+    fill(&view, RED);
+    let before = wgpu_texture(&view);
+    let inverted = FILL.replace("return colour;", "return float4(1.0 - colour.rgb, 1.0);");
+    let pipeline = pipeline_of(&device, &inverted, ColourFormat::Rgba8Unorm);
+    view.set_pipeline(pipeline).expect("the pipeline fits");
+    assert_eq!(wgpu_texture(&view), before);
+    assert_filled(&view, [255, 0, 0, 255]);
+    fill(&view, RED);
+    assert_filled(&view, [0, 255, 255, 255]);
 }
 
 #[test]

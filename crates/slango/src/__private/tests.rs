@@ -1,5 +1,6 @@
-use std::error::Error as StdError;
 use std::path::PathBuf;
+
+use slang_compiler::Diagnostics;
 
 use super::interface::describe;
 use super::{
@@ -7,13 +8,12 @@ use super::{
     ParameterKind, RayTracingInterface, Scalar, Shape, StructElement, StructField, StructFieldType,
     Structure, UniformStructure, ValueType, slang_value_type,
 };
-use crate::draw::element_type;
 use crate::error::ErrorKind;
 use crate::layout::{
     self, Compilation, Compiled, CompiledKernel, KernelLayout, PackedStructures, SessionModule,
     Usage,
 };
-use crate::marshal::{self, ValueType as RustType};
+use crate::marshal::{self, BufferElementType, SealedBufferElement};
 
 mod ffi;
 
@@ -48,48 +48,23 @@ impl StructElement for Pair {
         let [weight, id] = bytes.as_chunks::<4>().0 else {
             return None;
         };
-        (bytes.len() == Self::STRIDE).then(|| Self {
+        (bytes.len() == <Self as StructElement>::STRIDE).then(|| Self {
             weight: f32::from_le_bytes(*weight),
             id: u32::from_le_bytes(*id),
         })
     }
 }
 
-fn float() -> layout::PlainValue {
-    layout::PlainValue {
-        path: "params".to_owned(),
-        offset: 0,
-        size: 4,
-        scalar: layout::Scalar::Float32,
-        scalar_size: 4,
-        shape: layout::Shape::Scalar,
-    }
-}
-
-#[test]
-fn a_struct_element_and_an_array_of_it_are_values_that_set_rejects_with_the_structure_name() {
-    let pair = Pair { weight: 1.0, id: 2 };
-    for ty in [marshal::marshal(&pair).ty, marshal::marshal(&[pair; 2]).ty] {
-        assert_eq!(
-            ty,
-            RustType::Structure {
-                name: "Pair",
-                fields: Pair::FIELDS
-            }
-        );
-        let error =
-            marshal::check("params", &ty, &float()).expect_err("a structure is no plain value");
-        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-        assert_eq!(
-            error.to_string(),
-            "cannot set a plain value: the parameter `params` has the Slang type `float`, and the value has the Rust type `Pair`"
-        );
-    }
-}
-
 #[test]
 fn a_struct_element_matches_any_structure_or_composite_element_and_no_plain_element() {
-    let ty = marshal::marshal(&Pair { weight: 0.0, id: 0 }).ty;
+    let ty = <Pair as SealedBufferElement>::element_type();
+    assert_eq!(
+        ty,
+        BufferElementType::Structure {
+            name: "Pair",
+            fields: Pair::FIELDS
+        }
+    );
     let structure = layout::ElementType::Structure(layout::Structure {
         name: "Other".to_owned(),
         size: 8,
@@ -420,15 +395,6 @@ fn the_slang_name_of_a_value_tells_apart_every_scalar_type_and_shape() {
     );
 }
 
-#[test]
-fn a_struct_element_has_no_type_of_a_vertex_attribute() {
-    assert_eq!(element_type::<Pair>(), None);
-    assert_eq!(
-        element_type::<[f32; 2]>(),
-        Some((layout::Scalar::Float32, 2))
-    );
-}
-
 fn storage(path: &str, access: layout::Access, element: layout::ElementType) -> layout::Binding {
     layout::Binding {
         path: path.to_owned(),
@@ -573,7 +539,7 @@ fn compilation() -> Compilation {
                 usable: Err(layout::Rejection {
                     kind: ErrorKind::Compile,
                     detail: "rejected".to_owned(),
-                    source: Some("Slang reports error 30019".to_owned()),
+                    diagnostics: Diagnostics::new("error 30019".to_owned()),
                 }),
             }],
         },
@@ -809,7 +775,7 @@ fn every_scalar_type_keeps_its_meaning_in_the_description() {
 }
 
 #[test]
-fn a_rejection_with_a_source_keeps_its_kind_its_text_and_its_source_in_the_error() {
+fn a_rejection_keeps_its_kind_its_text_and_the_messages_of_slang_in_the_error() {
     let mut compilation = compilation();
     compilation.ray_tracing = vec![layout::CompiledRayTracing {
         name: "castRays".to_owned(),
@@ -817,17 +783,15 @@ fn a_rejection_with_a_source_keeps_its_kind_its_text_and_its_source_in_the_error
         usable: Err(layout::Rejection {
             kind: ErrorKind::Compile,
             detail: "Slang failed on the ray generation entry point `castRays`".to_owned(),
-            source: Some("Slang reports error 30019".to_owned()),
+            diagnostics: Diagnostics::new("error 30019".to_owned()),
         }),
     }];
     let error = describe(&compilation, &packed()).expect_err("the entry point is a rejection");
     assert_eq!(error.kind(), ErrorKind::Compile);
     assert_eq!(
         error.to_string(),
-        "cannot describe a Slang module: Slang failed on the ray generation entry point `castRays`"
+        "cannot describe a Slang module: Slang failed on the ray generation entry point `castRays`:
+error 30019"
     );
-    assert_eq!(
-        StdError::source(&error).map(ToString::to_string).as_deref(),
-        Some("Slang reports error 30019")
-    );
+    assert_eq!(error.diagnostics().as_str(), "error 30019");
 }

@@ -2,12 +2,14 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use slang_compiler::GlobalSession;
-use slang_rhi::{Adapter, AdapterType, BufferDesc, BufferUsage, CommandEncoder, DeviceInfo, Queue};
+use slang_rhi::{
+    Adapter, AdapterType, BufferDesc, BufferUsage, CommandEncoder, CommandQueue, DeviceInfo,
+};
 
 use super::cooperative::Product;
 use super::error::{Call, from_rhi};
 use crate::__private::EmbeddedSource;
-use crate::device::{AdapterSelection, DeviceOptions, DeviceType};
+use crate::device::{AdapterSelection, DeviceOptions, DeviceType, no_adapter_detail};
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::get_or_try_init;
 
@@ -42,7 +44,7 @@ pub(crate) struct Device {
 
 struct Shared {
     device_type: DeviceType,
-    queue: Queue,
+    queue: CommandQueue,
     device: slang_rhi::Device,
     /// The buffer of zeros that feeds the vertex attributes that a vertex
     /// entry point declares and does not use, whether or not a draw gives a
@@ -93,22 +95,22 @@ impl Device {
         let neural = neural_source(options.neural, device_type)?;
         #[cfg(not(feature = "neural"))]
         let neural = None;
-        let adapter = select_adapter(&options.adapter, device_type)?;
+        let adapter = select_adapter(&options.adapter, options.device_type)?;
         let global_session = GlobalSession::new().map_err(|error| {
             Error::new(ErrorKind::DeviceRequest, REQUEST)
-                .with_detail("Slang cannot create a global session".to_owned())
-                .with_source(error)
+                .with_messages(&error.to_string(), error.diagnostics().clone())
         })?;
-        let mut rhi_options = slang_rhi::DeviceOptions::new(global_session.clone());
-        rhi_options.device_type(device_type);
-        if let Some(adapter) = &adapter {
-            rhi_options.adapter(adapter);
-        }
+        let desc = slang_rhi::DeviceDesc::new(global_session.clone());
+        let desc = match &adapter {
+            Some(adapter) => desc.with_adapter(adapter),
+            None => desc.with_device_type(device_type),
+        };
         #[cfg(feature = "optix")]
-        if let Some(dir) = &options.optix_include_dir {
-            rhi_options.optix_include_dir(dir);
-        }
-        let device = slang_rhi::Device::new(&rhi_options)
+        let desc = match &options.optix_include_dir {
+            Some(dir) => desc.with_optix_include_dir(dir),
+            None => desc,
+        };
+        let device = slang_rhi::Device::new(&desc)
             .map_err(|error| from_rhi(REQUEST, Call::NewDevice, error))?;
         let queue = device
             .queue()
@@ -126,29 +128,28 @@ impl Device {
         })
     }
 
-    pub(crate) fn adapter_name(&self) -> String {
-        self.info().adapter_name().to_owned()
+    pub(crate) fn adapter_name(&self) -> &str {
+        self.info().adapter_name()
+    }
+
+    /// Returns the names of the adapters of the device type `device_type`.
+    pub(crate) fn adapter_names(device_type: DeviceType) -> Result<Vec<String>> {
+        Ok(names(&adapters(rhi_device_type(device_type))?))
     }
 
     /// Returns the size in bytes of the largest buffer that the device
     /// allows, which is the size that slang-rhi assumes, or the largest size
-    /// when slang-rhi reports 0, which stands for a limit that the device
-    /// does not report, so that no check refuses a size against it.
+    /// when the device reports none, so that no check refuses a size against
+    /// it.
     pub(crate) fn max_buffer_size(&self) -> u64 {
-        match self.info().max_buffer_size() {
-            0 => u64::MAX,
-            limit => limit,
-        }
+        self.info().max_buffer_size().unwrap_or(u64::MAX)
     }
 
     /// Returns the largest width or height of a two-dimensional texture that
     /// the device allows, or the largest number when the device reports
     /// none.
     pub(crate) fn max_texture_dimension(&self) -> u32 {
-        match self.info().max_texture_dimension_2d() {
-            0 => u32::MAX,
-            limit => limit,
-        }
+        self.info().max_texture_dimension_2d().unwrap_or(u32::MAX)
     }
 
     /// Returns the largest number of storage buffers that the device binds
@@ -193,12 +194,12 @@ impl Device {
     }
 
     /// Returns the largest number of thread groups of one dispatch along
-    /// each axis that the device allows, or the largest number along an axis
-    /// for which the device reports none.
+    /// each axis that the device allows, or the largest numbers when the
+    /// device does not report one along every axis.
     pub(crate) fn max_workgroups(&self) -> [u32; 3] {
         self.info()
             .max_compute_dispatch_thread_groups()
-            .map(|limit| if limit == 0 { u32::MAX } else { limit })
+            .unwrap_or([u32::MAX; 3])
     }
 
     /// Returns whether the device cannot run an entry point that declares a
@@ -275,7 +276,7 @@ impl Device {
         &self.shared.device
     }
 
-    pub(super) fn queue(&self) -> &Queue {
+    pub(super) fn queue(&self) -> &CommandQueue {
         &self.shared.queue
     }
 
@@ -287,7 +288,7 @@ impl Device {
         record: impl FnOnce(&mut CommandEncoder) -> slang_rhi::Result<()>,
     ) -> Result<()> {
         let submit = || {
-            let mut encoder = self.queue().encoder()?;
+            let mut encoder = self.queue().create_command_encoder()?;
             record(&mut encoder)?;
             self.queue().submit([encoder.finish()?])
         };
@@ -295,25 +296,37 @@ impl Device {
     }
 }
 
+fn adapters(device_type: slang_rhi::DeviceType) -> Result<Vec<Adapter>> {
+    slang_rhi::adapters(device_type).map_err(|error| {
+        Error::new(ErrorKind::NoAdapter, FIND_ADAPTER)
+            .with_detail("slang-rhi cannot list the adapters".to_owned())
+            .with_source(error)
+    })
+}
+
+fn names(adapters: &[Adapter]) -> Vec<String> {
+    adapters
+        .iter()
+        .map(|adapter| adapter.name().to_owned())
+        .collect()
+}
+
 /// Returns the adapter that `selection` selects among the adapters of the
 /// device type `device_type`, or `None` for the adapter that slang-rhi
 /// chooses.
 fn select_adapter(
     selection: &AdapterSelection,
-    device_type: slang_rhi::DeviceType,
+    device_type: DeviceType,
 ) -> Result<Option<Adapter>> {
-    let detail = match selection {
+    let wanted = match selection {
         AdapterSelection::Default => return Ok(None),
         AdapterSelection::Software => "no adapter is a software adapter".to_owned(),
         AdapterSelection::Name(name) => {
             format!("no adapter has a name that contains `{name}`")
         }
     };
-    let adapters = slang_rhi::adapters(device_type).map_err(|error| {
-        Error::new(ErrorKind::NoAdapter, FIND_ADAPTER)
-            .with_detail("slang-rhi cannot list the adapters".to_owned())
-            .with_source(error)
-    })?;
+    let adapters = adapters(rhi_device_type(device_type))?;
+    let names = names(&adapters);
     let found = adapters.into_iter().find(|adapter| match selection {
         AdapterSelection::Software => adapter.adapter_type() == AdapterType::Software,
         AdapterSelection::Name(name) => adapter.name().contains(name.as_str()),
@@ -321,7 +334,13 @@ fn select_adapter(
     });
     match found {
         Some(adapter) => Ok(Some(adapter)),
-        None => Err(Error::new(ErrorKind::NoAdapter, FIND_ADAPTER).with_detail(detail)),
+        None => Err(
+            Error::new(ErrorKind::NoAdapter, FIND_ADAPTER).with_detail(no_adapter_detail(
+                &wanted,
+                device_type,
+                &names,
+            )),
+        ),
     }
 }
 

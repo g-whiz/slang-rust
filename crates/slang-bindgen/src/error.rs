@@ -12,8 +12,12 @@ pub enum ErrorKind {
     /// shim headers could not be read, such as when it does not exist.
     Io,
     /// libclang, the C and C++ parser library of the LLVM project, could not
-    /// be loaded, or this process already holds a libclang instance.
+    /// be loaded, such as when it is not installed.
     Libclang,
+    /// This process already holds a libclang instance, such as during a call
+    /// of the generator on another thread. A call works once the holder has
+    /// released the instance.
+    LibclangInUse,
     /// libclang loaded but refused to parse the headers for the target, which
     /// it does when it does not know the target triple, such as a triple
     /// whose architecture it does not know.
@@ -32,7 +36,7 @@ pub enum ErrorKind {
     /// value does not fit its type.
     Evaluation,
     /// Two generated items would have the same Rust name.
-    NameCollision,
+    NameConflict,
 }
 
 /// A place in a Slang header or a slang-rhi header, given as the file name
@@ -160,11 +164,13 @@ mod tests {
     const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 
     #[test]
-    fn error_location_and_generated_are_send_sync_and_static() {
+    fn error_location_and_generator_types_are_send_sync_and_static() {
         assert_send_sync_static::<Error>();
         assert_send_sync_static::<Location>();
         assert_send_sync_static::<ErrorKind>();
         assert_send_sync_static::<crate::Generated>();
+        assert_send_sync_static::<crate::GeneratedSlangRhi>();
+        assert_send_sync_static::<crate::SlangRhiHeaders<'static>>();
     }
 
     #[test]

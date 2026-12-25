@@ -20,9 +20,12 @@
 //! the dispatch for the last ray of each row.
 
 use slang_rhi::{
-    AccelerationStructure, AccelerationStructureKind, Buffer, BuildFlags, BuildInputs, Device,
-    GeometryFlags, HitGroupDesc, Instance, InstanceFlags, RayTracingPipeline,
-    RayTracingPipelineDesc, ShaderObject, ShaderTable, ShaderTableDesc, TriangleGeometry,
+    AccelerationStructure, AccelerationStructureBuildFlags,
+    AccelerationStructureBuildInputTriangles, AccelerationStructureBuildInputs,
+    AccelerationStructureGeometryFlags, AccelerationStructureInstanceDesc,
+    AccelerationStructureInstanceFlags, AccelerationStructureKind, Buffer, Device, ErrorKind,
+    HitGroupDesc, Operation, RayTracingPipeline, RayTracingPipelineDesc, RayTracingSizes,
+    ShaderObject, ShaderTable, ShaderTableDesc,
 };
 
 use super::{
@@ -207,7 +210,13 @@ pub(crate) fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, Shader
     pipeline_and_table_of(
         device,
         &program,
-        &RayTracingPipelineDesc::new(&groups, PAYLOAD_SIZE, ATTRIBUTE_SIZE),
+        &RayTracingPipelineDesc::new(
+            &groups,
+            RayTracingSizes {
+                max_payload_size: PAYLOAD_SIZE,
+                max_attribute_size: ATTRIBUTE_SIZE,
+            },
+        ),
         &ShaderTableDesc::new(&["rayGen", "rayGenLaunch"])
             .with_miss(&["missEven", "missOdd"])
             .with_hit_groups(&["triangles", "boxes"])
@@ -234,7 +243,9 @@ pub(crate) fn trace(
     let results = float_buffer(device, &vec![7.0; origins.len() * 6]);
     let count = u32::try_from(origins.len()).expect("a few rays");
     let queue = device.queue().expect("the device has a queue");
-    let encoder = queue.encoder().expect("slang-rhi creates an encoder");
+    let encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
     run_rays(
         &queue,
         encoder,
@@ -255,10 +266,54 @@ pub(crate) fn set_trace(
     set_buffer(root, "origins", origins)?;
     set_buffer(root, "results", results)?;
     for (name, value) in [("mask", mask), ("flags", flags)] {
-        let offset = root.offset_of(name)?.expect("the program has the uniform");
+        let offset = root.offset_of(name)?;
         root.set_data(offset, &value.to_le_bytes())?;
     }
     set_scene(root, structure)
+}
+
+/// Asserts that a bind that leaves the structure or a buffer of the program
+/// unset fails and names it.
+pub(crate) fn assert_unset_parameters_are_refused(device: &Device) {
+    let queue = device.queue().expect("the device has a queue");
+    let (pipeline, table) = pipeline_and_table(device);
+    let vertices = input_buffer(device, &TRIANGLE);
+    let flags = AccelerationStructureBuildFlags::empty();
+    let triangle = triangle(device, &queue, &vertices, flags);
+    let instances = device
+        .create_instance_buffer(&[AccelerationStructureInstanceDesc::new(&triangle, IDENTITY)])
+        .expect("slang-rhi creates the instance buffer");
+    let top = top_level(device, &queue, &instances, flags);
+    let origins = shader_buffer(device, &[0; 12]);
+    let results = float_buffer(device, &[7.0; 6]);
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
+    for left_out in ["origins", "results", "scene"] {
+        let error = encoder
+            .ray_tracing_pass(|pass| {
+                pass.bind_pipeline(&pipeline, &table, |root| {
+                    for (name, buffer) in [("origins", &origins), ("results", &results)] {
+                        if name != left_out {
+                            set_buffer(root, name, buffer)?;
+                        }
+                    }
+                    if left_out == "scene" {
+                        return Ok(());
+                    }
+                    set_scene(root, &top)
+                })
+            })
+            .expect_err(left_out);
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.operation(), Operation::BindRayTracingPipeline);
+        assert!(
+            error
+                .to_string()
+                .ends_with(&format!("the parameter `{left_out}` is not set")),
+            "{error}"
+        );
+    }
 }
 
 /// Dispatches rays of `rayGenLaunch` with an extent of 0 along each axis in
@@ -268,15 +323,27 @@ pub(crate) fn assert_empty_dispatches_trace_nothing(device: &Device) {
     let queue = device.queue().expect("the device has a queue");
     let (pipeline, table) = pipeline_and_table(device);
     let vertices = input_buffer(device, &TRIANGLE);
-    let triangle = triangle(device, &queue, &vertices, BuildFlags::empty());
+    let triangle = triangle(
+        device,
+        &queue,
+        &vertices,
+        AccelerationStructureBuildFlags::empty(),
+    );
     let instances = device
-        .create_instance_buffer(&[Instance::new(&triangle, IDENTITY)])
+        .create_instance_buffer(&[AccelerationStructureInstanceDesc::new(&triangle, IDENTITY)])
         .expect("slang-rhi creates the instance buffer");
-    let top = top_level(device, &queue, &instances, BuildFlags::empty());
+    let top = top_level(
+        device,
+        &queue,
+        &instances,
+        AccelerationStructureBuildFlags::empty(),
+    );
     let origins = shader_buffer(device, &[0; 12]);
     let results = float_buffer(device, &[7.0; 3]);
     let dispatch = |extent| {
-        let encoder = queue.encoder().expect("slang-rhi creates an encoder");
+        let encoder = queue
+            .create_command_encoder()
+            .expect("slang-rhi creates an encoder");
         run_rays(&queue, encoder, (&pipeline, &table, 1), extent, |root| {
             set_buffer(root, "origins", &origins)?;
             set_buffer(root, "results", &results)?;
@@ -310,23 +377,33 @@ pub(crate) fn scene_hits(device: &Device) -> [Vec<[f32; 6]>; 4] {
     let queue = device.queue().expect("the device has a queue");
     let (pipeline, table) = pipeline_and_table(device);
     let vertices = input_buffer(device, &TRIANGLE);
-    let triangle = triangle(device, &queue, &vertices, BuildFlags::empty());
+    let triangle = triangle(
+        device,
+        &queue,
+        &vertices,
+        AccelerationStructureBuildFlags::empty(),
+    );
     let boxes = boxes(device, &queue);
     let instances = device
         .create_instance_buffer(&[
-            Instance::new(&triangle, IDENTITY)
+            AccelerationStructureInstanceDesc::new(&triangle, IDENTITY)
                 .with_id(3)
                 .with_mask(0x01),
-            Instance::new(&boxes, translation(4.0))
+            AccelerationStructureInstanceDesc::new(&boxes, translation(4.0))
                 .with_id(9)
                 .with_mask(0x02)
                 .with_hit_group_offset(1),
-            Instance::new(&triangle, translation(8.0))
+            AccelerationStructureInstanceDesc::new(&triangle, translation(8.0))
                 .with_id(LARGEST_ID)
                 .with_mask(0x04),
         ])
         .expect("slang-rhi creates the instance buffer");
-    let top = top_level(device, &queue, &instances, BuildFlags::empty());
+    let top = top_level(
+        device,
+        &queue,
+        &instances,
+        AccelerationStructureBuildFlags::empty(),
+    );
     [0xFF, 0x01, 0x02, 0x04]
         .map(|mask| trace(device, (&pipeline, &table), &top, &SCENE_RAYS, (mask, 0)))
 }
@@ -348,13 +425,19 @@ pub(crate) fn assert_scene_hits(hits: &[Vec<[f32; 6]>; 4]) {
 
 /// The flags of the six instances of [`flag_hits`], with whether the
 /// geometry of the instance is opaque.
-const FLAGGED: [(InstanceFlags, bool); 6] = [
-    (InstanceFlags::empty(), false),
-    (InstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE, false),
-    (InstanceFlags::TRIANGLE_FACING_CULL_DISABLE, false),
-    (InstanceFlags::FORCE_OPAQUE, false),
-    (InstanceFlags::empty(), true),
-    (InstanceFlags::NO_OPAQUE, true),
+const FLAGGED: [(AccelerationStructureInstanceFlags, bool); 6] = [
+    (AccelerationStructureInstanceFlags::empty(), false),
+    (
+        AccelerationStructureInstanceFlags::TRIANGLE_FRONT_COUNTER_CLOCKWISE,
+        false,
+    ),
+    (
+        AccelerationStructureInstanceFlags::TRIANGLE_FACING_CULL_DISABLE,
+        false,
+    ),
+    (AccelerationStructureInstanceFlags::FORCE_OPAQUE, false),
+    (AccelerationStructureInstanceFlags::empty(), true),
+    (AccelerationStructureInstanceFlags::NO_OPAQUE, true),
 ];
 
 /// Builds a top-level structure of the six instances of [`FLAGGED`], each a
@@ -366,15 +449,20 @@ pub(crate) fn flag_hits(device: &Device) -> [Vec<[f32; 6]>; 3] {
     let queue = device.queue().expect("the device has a queue");
     let (pipeline, table) = pipeline_and_table(device);
     let vertices = input_buffer(device, &TRIANGLE);
-    let opaque = triangle(device, &queue, &vertices, BuildFlags::empty());
-    let geometry = [TriangleGeometry::new(&vertices, 3)
-        .with_flags(GeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION)];
+    let opaque = triangle(
+        device,
+        &queue,
+        &vertices,
+        AccelerationStructureBuildFlags::empty(),
+    );
+    let geometry = [AccelerationStructureBuildInputTriangles::new(&vertices, 3)
+        .with_flags(AccelerationStructureGeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION)];
     let not_opaque = build(
         device,
         &queue,
-        BuildInputs::Triangles(&geometry),
+        AccelerationStructureBuildInputs::Triangles(&geometry),
         AccelerationStructureKind::BottomLevel,
-        BuildFlags::empty(),
+        AccelerationStructureBuildFlags::empty(),
     )
     .0;
     let mut instances = Vec::new();
@@ -383,7 +471,7 @@ pub(crate) fn flag_hits(device: &Device) -> [Vec<[f32; 6]>; 3] {
         let x = f32::from(index) * 2.0;
         let structure = if is_opaque { &opaque } else { &not_opaque };
         instances.push(
-            Instance::new(structure, translation(x))
+            AccelerationStructureInstanceDesc::new(structure, translation(x))
                 .with_id(u32::from(index))
                 .with_flags(flags),
         );
@@ -392,7 +480,12 @@ pub(crate) fn flag_hits(device: &Device) -> [Vec<[f32; 6]>; 3] {
     let instances = device
         .create_instance_buffer(&instances)
         .expect("slang-rhi creates the instance buffer");
-    let top = top_level(device, &queue, &instances, BuildFlags::empty());
+    let top = top_level(
+        device,
+        &queue,
+        &instances,
+        AccelerationStructureBuildFlags::empty(),
+    );
     [0, CULL_BACK_FACING, CULL_FRONT_FACING]
         .map(|flags| trace(device, (&pipeline, &table), &top, &origins, (0xFF, flags)))
 }
@@ -474,5 +567,17 @@ fn each_instance_flag_changes_the_facing_culling_and_any_hit_of_its_triangles() 
         return;
     };
     assert_flag_hits(&flag_hits(&device));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_bind_of_a_ray_tracing_pipeline_requires_its_structure_and_buffers() {
+    let Some((device, messages)) = ray_tracing_device(
+        "a_bind_of_a_ray_tracing_pipeline_requires_its_structure_and_buffers",
+        PIPELINE_NEEDS,
+    ) else {
+        return;
+    };
+    assert_unset_parameters_are_refused(&device);
     assert_eq!(messages.errors(), []);
 }

@@ -19,8 +19,14 @@ proc-macro = true
 vendored = ["slango-codegen/vendored"]
 
 [dependencies]
+quote.workspace = true
 slango-codegen.workspace = true
-syn = { workspace = true, features = ["parsing", "printing", "proc-macro"] }
+syn = { workspace = true, features = [
+    "derive",
+    "parsing",
+    "printing",
+    "proc-macro",
+] }
 
 [dev-dependencies]
 slango = { workspace = true, features = ["wgpu"] }

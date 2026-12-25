@@ -1,9 +1,11 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::Device;
+use crate::Module;
 use crate::acceleration::Tlas;
 use crate::backend;
 use crate::buffer::Buffer;
@@ -148,7 +150,7 @@ impl HitGroup {
 }
 
 /// The builder of a [`RayTracingPipeline`] of a [`Module`](crate::Module),
-/// which [`Module::ray_tracing_pipeline`](crate::Module::ray_tracing_pipeline)
+/// which [`RayTracingPipeline::builder`]
 /// returns.
 ///
 /// Name the ray generation, miss, and callable entry points and the hit
@@ -158,6 +160,11 @@ impl HitGroup {
 /// calls that add to it, which is the order of its records in the shader
 /// table of the pipeline.
 ///
+/// It is a builder and takes no options struct, because three things have no
+/// default that would be right: a pipeline without a ray generation entry point
+/// runs nothing, and Slang does not report the two sizes, so a guess would be
+/// invalid use of the graphics API without an error.
+///
 /// The builder borrows its module, so it is neither [`Send`] nor [`Sync`].
 ///
 /// # Examples
@@ -165,9 +172,7 @@ impl HitGroup {
 /// See the example of [`RayTracingPipelineBuilder::build`].
 #[must_use]
 pub struct RayTracingPipelineBuilder<'m> {
-    device: &'m Device,
-    module: &'m backend::Module,
-    records: &'m [CompiledRayTracing],
+    module: &'m Module,
     lists: Lists,
 }
 
@@ -197,20 +202,7 @@ impl Default for Lists {
     }
 }
 
-impl<'m> RayTracingPipelineBuilder<'m> {
-    pub(crate) fn new(
-        device: &'m Device,
-        module: &'m backend::Module,
-        records: &'m [CompiledRayTracing],
-    ) -> Self {
-        Self {
-            device,
-            module,
-            records,
-            lists: Lists::default(),
-        }
-    }
-
+impl RayTracingPipelineBuilder<'_> {
     /// Adds the ray generation entry point named `name`, a function of the
     /// module marked `[shader("raygeneration")]`, which runs once for each
     /// ray of a trace.
@@ -351,7 +343,7 @@ impl<'m> RayTracingPipelineBuilder<'m> {
     /// run time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slango::{Buffer, Device, DeviceOptions, HitGroup, Tlas};
+    /// use slango::{Buffer, Device, DeviceOptions, HitGroup, RayTracingPipeline, Tlas};
     ///
     /// fn trace(device: &Device, scene: &Tlas) -> slango::Result<Vec<f32>> {
     ///     let module = device.load_module_from_source(
@@ -383,8 +375,7 @@ impl<'m> RayTracingPipelineBuilder<'m> {
     ///             }
     ///         "#,
     ///     )?;
-    ///     let pipeline = module
-    ///         .ray_tracing_pipeline()
+    ///     let pipeline = RayTracingPipeline::builder(&module)
     ///         .ray_generation("rayGen")
     ///         .miss("miss")
     ///         .hit_group(HitGroup::new("triangles").with_closest_hit("hit"))
@@ -413,10 +404,11 @@ impl<'m> RayTracingPipelineBuilder<'m> {
     ///   group has an empty name, a name with a NUL byte, or no entry point,
     ///   [`RayTracingPipelineBuilder::max_payload_size`] or
     ///   [`RayTracingPipelineBuilder::max_attribute_size`] was not called or
-    ///   was given a size out of its range, a name is no entry point of the
-    ///   module of the stage of its place, the lists name one name in two
+    ///   was given a size out of its range, the lists name one name in two
     ///   stages, which Direct3D 12 and slang-rhi cannot tell apart, or a hit
     ///   group has the name of an entry point of the pipeline.
+    /// - [`ErrorKind::NotFound`] when a name is no entry point of the module
+    ///   of the stage of its place.
     /// - [`ErrorKind::Unsupported`] with the feature `wgpu`, after the
     ///   checks of the lists and the sizes, and with the feature `rhi` when
     ///   the device offers no ray tracing pipelines.
@@ -449,7 +441,7 @@ impl fmt::Debug for RayTracingPipelineBuilder<'_> {
 /// shader table.
 ///
 /// Create one with
-/// [`Module::ray_tracing_pipeline`](crate::Module::ray_tracing_pipeline),
+/// [`RayTracingPipeline::builder`],
 /// and trace rays with it with [`RayTracingPipeline::trace`]. The shader
 /// table holds one record for each ray generation, miss, and callable entry
 /// point and for each hit group of the builder, in the order of the builder,
@@ -516,12 +508,37 @@ pub(crate) struct Limits {
 }
 
 impl RayTracingPipeline {
+    /// Starts a ray tracing pipeline of the entry points of ray tracing
+    /// stages of `module`, which the returned builder names before it
+    /// creates the pipeline.
+    ///
+    /// The driver compiles the shaders of the pipeline in
+    /// [`RayTracingPipelineBuilder::build`], which takes milliseconds or more.
+    /// Create each pipeline once and keep it for every trace.
+    ///
+    /// With the feature `rhi`, the load of a module records every entry point of the
+    /// stages ray generation, miss, closest-hit, any-hit, intersection, and
+    /// callable. With the feature `wgpu`, the load ignores them, and
+    /// [`RayTracingPipelineBuilder::build`] returns an error of kind
+    /// [`ErrorKind::Unsupported`].
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`RayTracingPipelineBuilder::build`].
+    pub fn builder(module: &Module) -> RayTracingPipelineBuilder<'_> {
+        RayTracingPipelineBuilder {
+            module,
+            lists: Lists::default(),
+        }
+    }
+
     /// Checks the builder, then creates the pipeline on the device.
     fn create(builder: RayTracingPipelineBuilder<'_>) -> Result<Self> {
         let limits = check_lists(&builder.lists)?;
-        let device = builder.device;
+        let module = builder.module;
+        let device = &module.device;
         device.backend().check_ray_tracing_pipelines(CREATE)?;
-        let entry_points = select(builder.records, &builder.lists)?;
+        let entry_points = select(&module.ray_tracing, &builder.lists)?;
         let layouts = usable(&entry_points)?;
         let merged = merge_keyed(
             layouts.iter().map(|layout| {
@@ -537,7 +554,6 @@ impl RayTracingPipeline {
             hit_groups,
             ..
         } = builder.lists;
-        let module = builder.module;
         let snapshot = RayTracingSnapshot {
             ray_generation,
             miss,
@@ -550,8 +566,12 @@ impl RayTracingPipeline {
             limits,
             bindings: merged.into_iter().map(|(binding, _, _)| binding).collect(),
         };
-        let inner =
-            backend::RayTracingPipeline::create(device.backend(), module, &snapshot, &layouts)?;
+        let inner = backend::RayTracingPipeline::create(
+            device.backend(),
+            &module.inner,
+            &snapshot,
+            &layouts,
+        )?;
         Ok(Self {
             snapshot: Arc::new(snapshot),
             device: device.clone(),
@@ -575,6 +595,16 @@ impl RayTracingPipeline {
             arguments: Vec::new(),
             thread_bound: PhantomData,
         }
+    }
+
+    /// Returns the device of the pipeline.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Buffer::device`](crate::Buffer::device).
+    #[must_use]
+    pub fn device(&self) -> &Device {
+        &self.device
     }
 }
 
@@ -601,7 +631,8 @@ impl fmt::Debug for RayTracingPipeline {
 /// and a later setter for the same path replaces the earlier one.
 /// [`Trace::dispatch`] then checks every argument before any work reaches the
 /// GPU, and dispatches the rays. A trace keeps its arguments, so it can
-/// dispatch again with the same arguments.
+/// dispatch again with the same arguments. A setter takes the path as text
+/// that the trace borrows, such as a literal, or as a `String`.
 ///
 /// A trace is neither [`Send`] nor [`Sync`], because the pipeline that it
 /// borrows stays on the thread that created its [`Device`]. This program
@@ -625,7 +656,7 @@ impl fmt::Debug for RayTracingPipeline {
 pub struct Trace<'a> {
     pipeline: &'a RayTracingPipeline,
     ray_generation: String,
-    arguments: Vec<(&'a str, CallArgument<'a>)>,
+    arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -638,10 +669,10 @@ impl<'a> Trace<'a> {
     /// # Examples
     ///
     /// See the example of [`RayTracingPipelineBuilder::build`].
-    pub fn set<V: Value>(&mut self, path: &'a str, value: V) -> &mut Self {
+    pub fn set<V: Value>(&mut self, path: impl Into<Cow<'a, str>>, value: V) -> &mut Self {
         insert(
             &mut self.arguments,
-            path,
+            path.into(),
             Argument::Value(marshal::marshal(&value)),
         );
         self
@@ -655,9 +686,13 @@ impl<'a> Trace<'a> {
     /// # Examples
     ///
     /// See the example of [`RayTracingPipelineBuilder::build`].
-    pub fn bind<T: Element>(&mut self, path: &'a str, buffer: &'a Buffer<T>) -> &mut Self {
+    pub fn bind<T: Element>(
+        &mut self,
+        path: impl Into<Cow<'a, str>>,
+        buffer: &'a Buffer<T>,
+    ) -> &mut Self {
         let argument = buffer_argument(buffer, &self.pipeline.device);
-        insert(&mut self.arguments, path, argument);
+        insert(&mut self.arguments, path.into(), argument);
         self
     }
 
@@ -671,9 +706,9 @@ impl<'a> Trace<'a> {
     ///
     /// See the example of [`Call::texture`](crate::Call::texture), whose
     /// setter works the same way.
-    pub fn texture(&mut self, path: &'a str, texture: &'a Texture) -> &mut Self {
+    pub fn texture(&mut self, path: impl Into<Cow<'a, str>>, texture: &'a Texture) -> &mut Self {
         let argument = texture_argument(texture, &self.pipeline.device);
-        insert(&mut self.arguments, path, argument);
+        insert(&mut self.arguments, path.into(), argument);
         self
     }
 
@@ -686,9 +721,9 @@ impl<'a> Trace<'a> {
     ///
     /// See the example of [`Call::texture`](crate::Call::texture), whose
     /// [`Call::sampler`](crate::Call::sampler) works the same way.
-    pub fn sampler(&mut self, path: &'a str, sampler: &'a Sampler) -> &mut Self {
+    pub fn sampler(&mut self, path: impl Into<Cow<'a, str>>, sampler: &'a Sampler) -> &mut Self {
         let argument = sampler_argument(sampler, &self.pipeline.device);
-        insert(&mut self.arguments, path, argument);
+        insert(&mut self.arguments, path.into(), argument);
         self
     }
 
@@ -705,9 +740,9 @@ impl<'a> Trace<'a> {
     /// # Examples
     ///
     /// See the example of [`RayTracingPipelineBuilder::build`].
-    pub fn tlas(&mut self, path: &'a str, tlas: &'a Tlas) -> &mut Self {
+    pub fn tlas(&mut self, path: impl Into<Cow<'a, str>>, tlas: &'a Tlas) -> &mut Self {
         let argument = tlas_argument(tlas, &self.pipeline.device);
-        insert(&mut self.arguments, path, argument);
+        insert(&mut self.arguments, path.into(), argument);
         self
     }
 
@@ -733,9 +768,9 @@ impl<'a> Trace<'a> {
     /// Returns an [`Error`] of these kinds, before any work reaches the GPU
     /// unless the kind is [`ErrorKind::Backend`]:
     ///
-    /// - [`ErrorKind::InvalidArgument`] when the ray generation entry point
-    ///   of the trace is not one of the pipeline, for every refusal of an
-    ///   argument that [`Call::dispatch`](crate::Call::dispatch) lists, or
+    /// - [`ErrorKind::NotFound`] when the ray generation entry point of the
+    ///   trace is not one of the pipeline.
+    /// - [`ErrorKind::InvalidArgument`] for every refusal of an argument that [`Call::dispatch`](crate::Call::dispatch) lists, or
     ///   when an extent of `size` is larger than the largest number of thread
     ///   groups of a compute dispatch of the device times the largest size of
     ///   a thread group along its axis, or the three extents give more than
@@ -772,7 +807,7 @@ impl<'a> Trace<'a> {
 
 impl fmt::Debug for Trace<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let paths: Vec<&str> = self.arguments.iter().map(|(path, _)| *path).collect();
+        let paths: Vec<&str> = self.arguments.iter().map(|(path, _)| &**path).collect();
         f.debug_struct("Trace")
             .field("ray_generation", &self.ray_generation)
             .field("arguments", &paths)
@@ -782,11 +817,11 @@ impl fmt::Debug for Trace<'_> {
 
 /// Returns the position of the ray generation entry point `name` among the
 /// ray generation entry points `names` of a pipeline, or fails with
-/// [`ErrorKind::InvalidArgument`] when the pipeline has none of that name.
+/// [`ErrorKind::NotFound`] when the pipeline has none of that name.
 fn ray_generation_index(name: &str, names: &[String]) -> Result<usize> {
     let subject = Subject::RayTracing(name);
     names.iter().position(|given| given == name).ok_or_else(|| {
-        subject.invalid(format!(
+        Error::new(ErrorKind::NotFound, subject.operation()).with_detail(format!(
             "the pipeline has no ray generation entry point named `{name}`"
         ))
     })
@@ -896,8 +931,9 @@ fn check_lists(lists: &Lists) -> Result<Limits> {
 /// `lists`, name, each once, in the order in which the lists and then the
 /// hit groups first name them.
 ///
-/// It fails with [`ErrorKind::InvalidArgument`] on a name that is no entry
-/// point of the module of the stage of its place, and on a hit group that
+/// It fails with [`ErrorKind::NotFound`] on a name that is no entry point of
+/// the module of the stage of its place, and with
+/// [`ErrorKind::InvalidArgument`] on a hit group that
 /// has the name of an entry point of the pipeline, because the pipeline
 /// would then find the entry point where the shader table names the group.
 /// It also fails on a name that the lists name in two stages, such as one
@@ -924,7 +960,10 @@ fn select<'r>(
         let record = records
             .iter()
             .find(|record| record.stage == stage && record.name == name)
-            .ok_or_else(|| invalid(format!("the module has no {} named `{name}`", stage.noun())))?;
+            .ok_or_else(|| {
+                Error::new(ErrorKind::NotFound, CREATE)
+                    .with_detail(format!("the module has no {} named `{name}`", stage.noun()))
+            })?;
         match selected.iter().find(|kept| kept.name == record.name) {
             Some(kept) if kept.stage != record.stage => {
                 return Err(invalid(format!(

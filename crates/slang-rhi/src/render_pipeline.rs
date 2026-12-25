@@ -1,5 +1,6 @@
 use std::ffi::CString;
 use std::ptr::{self, NonNull};
+use std::rc::Rc;
 
 use slang_rhi_sys::{IDevice, IInputLayout, IRenderPipeline};
 
@@ -7,6 +8,7 @@ use crate::device::{Device, DeviceType, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
+use crate::parameters::Parameters;
 use crate::program::{EntryPoints, ShaderProgram, diagnostics};
 use crate::texture::Format;
 
@@ -23,65 +25,69 @@ use crate::texture::Format;
 #[non_exhaustive]
 pub enum VertexFormat {
     /// One `float`.
-    Float32,
+    R32Float,
     /// A `float2`.
-    Float32x2,
+    Rg32Float,
     /// A `float3`.
-    Float32x3,
+    Rgb32Float,
     /// A `float4`.
-    Float32x4,
+    Rgba32Float,
     /// One `uint`.
-    Uint32,
+    R32Uint,
     /// A `uint2`.
-    Uint32x2,
+    Rg32Uint,
     /// A `uint3`.
-    Uint32x3,
+    Rgb32Uint,
     /// A `uint4`.
-    Uint32x4,
+    Rgba32Uint,
     /// One `int`.
-    Sint32,
+    R32Sint,
     /// An `int2`.
-    Sint32x2,
+    Rg32Sint,
     /// An `int3`.
-    Sint32x3,
+    Rgb32Sint,
     /// An `int4`.
-    Sint32x4,
+    Rgba32Sint,
 }
 
 impl VertexFormat {
     fn to_raw(self) -> slang_rhi_sys::Format {
         match self {
-            Self::Float32 => slang_rhi_sys::Format::R32Float,
-            Self::Float32x2 => slang_rhi_sys::Format::RG32Float,
-            Self::Float32x3 => slang_rhi_sys::Format::RGB32Float,
-            Self::Float32x4 => slang_rhi_sys::Format::RGBA32Float,
-            Self::Uint32 => slang_rhi_sys::Format::R32Uint,
-            Self::Uint32x2 => slang_rhi_sys::Format::RG32Uint,
-            Self::Uint32x3 => slang_rhi_sys::Format::RGB32Uint,
-            Self::Uint32x4 => slang_rhi_sys::Format::RGBA32Uint,
-            Self::Sint32 => slang_rhi_sys::Format::R32Sint,
-            Self::Sint32x2 => slang_rhi_sys::Format::RG32Sint,
-            Self::Sint32x3 => slang_rhi_sys::Format::RGB32Sint,
-            Self::Sint32x4 => slang_rhi_sys::Format::RGBA32Sint,
+            Self::R32Float => slang_rhi_sys::Format::R32Float,
+            Self::Rg32Float => slang_rhi_sys::Format::RG32Float,
+            Self::Rgb32Float => slang_rhi_sys::Format::RGB32Float,
+            Self::Rgba32Float => slang_rhi_sys::Format::RGBA32Float,
+            Self::R32Uint => slang_rhi_sys::Format::R32Uint,
+            Self::Rg32Uint => slang_rhi_sys::Format::RG32Uint,
+            Self::Rgb32Uint => slang_rhi_sys::Format::RGB32Uint,
+            Self::Rgba32Uint => slang_rhi_sys::Format::RGBA32Uint,
+            Self::R32Sint => slang_rhi_sys::Format::R32Sint,
+            Self::Rg32Sint => slang_rhi_sys::Format::RG32Sint,
+            Self::Rgb32Sint => slang_rhi_sys::Format::RGB32Sint,
+            Self::Rgba32Sint => slang_rhi_sys::Format::RGBA32Sint,
         }
     }
 
     /// Returns the kind of the numbers of this format.
     fn numbers(self) -> Numbers {
         match self {
-            Self::Float32 | Self::Float32x2 | Self::Float32x3 | Self::Float32x4 => Numbers::Float,
-            Self::Uint32 | Self::Uint32x2 | Self::Uint32x3 | Self::Uint32x4 => Numbers::Unsigned,
-            Self::Sint32 | Self::Sint32x2 | Self::Sint32x3 | Self::Sint32x4 => Numbers::Signed,
+            Self::R32Float | Self::Rg32Float | Self::Rgb32Float | Self::Rgba32Float => {
+                Numbers::Float
+            }
+            Self::R32Uint | Self::Rg32Uint | Self::Rgb32Uint | Self::Rgba32Uint => {
+                Numbers::Unsigned
+            }
+            Self::R32Sint | Self::Rg32Sint | Self::Rgb32Sint | Self::Rgba32Sint => Numbers::Signed,
         }
     }
 
     /// Returns the number of bytes of one attribute of this format.
     pub(crate) fn size(self) -> u32 {
         match self {
-            Self::Float32 | Self::Uint32 | Self::Sint32 => 4,
-            Self::Float32x2 | Self::Uint32x2 | Self::Sint32x2 => 8,
-            Self::Float32x3 | Self::Uint32x3 | Self::Sint32x3 => 12,
-            Self::Float32x4 | Self::Uint32x4 | Self::Sint32x4 => 16,
+            Self::R32Float | Self::R32Uint | Self::R32Sint => 4,
+            Self::Rg32Float | Self::Rg32Uint | Self::Rg32Sint => 8,
+            Self::Rgb32Float | Self::Rgb32Uint | Self::Rgb32Sint => 12,
+            Self::Rgba32Float | Self::Rgba32Uint | Self::Rgba32Sint => 16,
         }
     }
 }
@@ -93,11 +99,11 @@ impl VertexFormat {
 /// See the example of [`RenderPipelineDesc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum StepMode {
+pub enum InputSlotClass {
     /// The stream advances once for each vertex.
-    Vertex,
+    PerVertex,
     /// The stream advances once for each instance.
-    Instance,
+    PerInstance,
 }
 
 /// One vertex stream of a render pipeline, a vertex buffer that holds one
@@ -111,30 +117,39 @@ pub enum StepMode {
 ///
 /// See the example of [`RenderPipelineDesc`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct VertexStream {
+pub struct VertexStreamDesc {
     format: VertexFormat,
     stride: u32,
-    step: StepMode,
+    slot_class: InputSlotClass,
     location: u32,
-    semantic: Option<(String, u32)>,
+    semantic: (String, u32),
 }
 
-impl VertexStream {
+impl VertexStreamDesc {
     /// Creates a stream of attributes of the format `format` for the input
-    /// at `location`, with a stride of the size of one attribute, one
-    /// element for each vertex, and no semantic.
+    /// at `location`, whose semantic has the name `semantic` and the index
+    /// `semantic_index`, with a stride of the size of one attribute and one
+    /// element for each vertex.
+    ///
+    /// The semantic of an input that a shader declares as
+    /// `float3 position : POSITION` has the name `POSITION` and the index 0.
     ///
     /// # Examples
     ///
     /// See the example of [`RenderPipelineDesc`].
     #[must_use]
-    pub fn new(format: VertexFormat, location: u32) -> Self {
+    pub fn new(
+        format: VertexFormat,
+        location: u32,
+        semantic: impl Into<String>,
+        semantic_index: u32,
+    ) -> Self {
         Self {
             format,
             stride: format.size(),
-            step: StepMode::Vertex,
+            slot_class: InputSlotClass::PerVertex,
             location,
-            semantic: None,
+            semantic: (semantic.into(), semantic_index),
         }
     }
 
@@ -152,29 +167,14 @@ impl VertexStream {
         Self { stride, ..self }
     }
 
-    /// Returns a copy that advances as `step` says.
+    /// Returns a copy that advances as `slot_class` says.
     ///
     /// # Examples
     ///
     /// See the example of [`RenderPipelineDesc`].
     #[must_use]
-    pub fn with_step(self, step: StepMode) -> Self {
-        Self { step, ..self }
-    }
-
-    /// Returns a copy with the semantic `name` and `index` of the input, such
-    /// as `POSITION` and 0 for an input that a shader declares as
-    /// `float3 position : POSITION`.
-    ///
-    /// # Examples
-    ///
-    /// See the example of [`RenderPipelineDesc`].
-    #[must_use]
-    pub fn with_semantic(self, name: impl Into<String>, index: u32) -> Self {
-        Self {
-            semantic: Some((name.into(), index)),
-            ..self
-        }
+    pub fn with_slot_class(self, slot_class: InputSlotClass) -> Self {
+        Self { slot_class, ..self }
     }
 }
 
@@ -235,7 +235,7 @@ pub enum CullMode {
 ///
 /// ```
 /// use slang_rhi::{
-///     Blend, CullMode, Format, RenderPipelineDesc, StepMode, VertexFormat, VertexStream,
+///     Blend, CullMode, Format, InputSlotClass, RenderPipelineDesc, VertexFormat, VertexStreamDesc,
 /// };
 ///
 /// let desc = RenderPipelineDesc::new(Format::Rgba8Unorm)
@@ -243,11 +243,10 @@ pub enum CullMode {
 ///     .with_blend(Blend::Alpha)
 ///     .with_cull_mode(CullMode::Back)
 ///     .with_vertex_streams([
-///         VertexStream::new(VertexFormat::Float32x2, 0).with_semantic("POSITION", 0),
-///         VertexStream::new(VertexFormat::Float32x4, 1)
-///             .with_semantic("COLOR", 0)
+///         VertexStreamDesc::new(VertexFormat::Rg32Float, 0, "POSITION", 0),
+///         VertexStreamDesc::new(VertexFormat::Rgba32Float, 1, "COLOR", 0)
 ///             .with_stride(16)
-///             .with_step(StepMode::Instance),
+///             .with_slot_class(InputSlotClass::PerInstance),
 ///     ]);
 /// # let _ = desc;
 /// ```
@@ -257,7 +256,7 @@ pub struct RenderPipelineDesc {
     depth_format: Option<Format>,
     blend: Blend,
     cull_mode: CullMode,
-    vertex_streams: Vec<VertexStream>,
+    vertex_streams: Vec<VertexStreamDesc>,
 }
 
 impl RenderPipelineDesc {
@@ -315,14 +314,14 @@ impl RenderPipelineDesc {
 
     /// Returns a copy with the vertex streams `streams`, in the order of the
     /// vertex buffers that
-    /// [`RenderPass::set_vertex_buffers`](crate::RenderPass::set_vertex_buffers)
+    /// [`RenderPassEncoder::set_vertex_buffers`](crate::RenderPassEncoder::set_vertex_buffers)
     /// sets.
     ///
     /// # Examples
     ///
     /// See the example of [`RenderPipelineDesc`].
     #[must_use]
-    pub fn with_vertex_streams(self, streams: impl IntoIterator<Item = VertexStream>) -> Self {
+    pub fn with_vertex_streams(self, streams: impl IntoIterator<Item = VertexStreamDesc>) -> Self {
         Self {
             vertex_streams: streams.into_iter().collect(),
             ..self
@@ -391,8 +390,8 @@ pub(crate) struct VertexInput {
 pub const MAX_VERTEX_STREAMS: u32 = 16;
 
 /// The largest stride of a vertex stream that every device of both graphics
-/// APIs allows, which Vulkan guarantees as the least `maxVertexInputBindingStride`
-/// and Direct3D 12 sets as its limit.
+/// APIs allows, which Vulkan guarantees as the least
+/// `maxVertexInputBindingStride` and Direct3D 12 sets as its limit.
 const MAX_STRIDE: u32 = 2048;
 
 /// The semantic name of an input element that fills a location that no
@@ -405,7 +404,7 @@ pub(crate) struct StreamLayout {
     /// The bytes between two elements.
     pub(crate) stride: u32,
     /// Whether the stream advances for each vertex or each instance.
-    pub(crate) step: StepMode,
+    pub(crate) slot_class: InputSlotClass,
     /// The bytes of the one attribute at the start of each element.
     pub(crate) attribute_size: u32,
 }
@@ -452,7 +451,7 @@ fn check_formats(desc: &RenderPipelineDesc) -> Result<()> {
 
 /// Checks the stride and the semantic of the vertex stream `stream` at
 /// `index`.
-fn check_stream(index: usize, stream: &VertexStream) -> Result<()> {
+fn check_stream(index: usize, stream: &VertexStreamDesc) -> Result<()> {
     let invalid = |detail: String| Err(Error::invalid(Operation::CreateRenderPipeline, detail));
     if stream.stride > MAX_STRIDE {
         return invalid(format!(
@@ -466,12 +465,7 @@ fn check_stream(index: usize, stream: &VertexStream) -> Result<()> {
             stream.stride
         ));
     }
-    let Some((name, _)) = &stream.semantic else {
-        return invalid(format!(
-            "the vertex stream {index} at the location {} has no semantic, which Direct3D 12 matches inputs by",
-            stream.location
-        ));
-    };
+    let (name, _) = &stream.semantic;
     if name.is_empty() || name.contains('\0') {
         return invalid(format!(
             "the semantic of the vertex stream {index} is empty or holds a NUL byte"
@@ -491,7 +485,11 @@ fn check_stream(index: usize, stream: &VertexStream) -> Result<()> {
 /// the bounds that a draw checks for that stream. The Direct3D 12 backend
 /// matches each element by its semantic, so [`for_device`] leaves the filler
 /// elements out there.
-fn plan_inputs(streams: &[VertexStream], max_streams: u32, max_elements: u32) -> Result<InputPlan> {
+fn plan_inputs(
+    streams: &[VertexStreamDesc],
+    max_streams: u32,
+    max_elements: u32,
+) -> Result<InputPlan> {
     let invalid = |detail: String| Err(Error::invalid(Operation::CreateRenderPipeline, detail));
     let limit = if within_limit(u64::from(MAX_VERTEX_STREAMS), u64::from(max_streams)) {
         MAX_VERTEX_STREAMS
@@ -538,7 +536,7 @@ fn plan_inputs(streams: &[VertexStream], max_streams: u32, max_elements: u32) ->
             .find(|(stream, _)| stream.location == location);
         let element = match found {
             Some((stream, slot)) => {
-                let (name, index) = stream.semantic.clone().unwrap_or_default();
+                let (name, index) = stream.semantic.clone();
                 ElementPlan {
                     semantic: CString::new(name).map_err(|_nul| {
                         Error::invalid(
@@ -573,7 +571,7 @@ fn plan_inputs(streams: &[VertexStream], max_streams: u32, max_elements: u32) ->
             .iter()
             .map(|stream| StreamLayout {
                 stride: stream.stride,
-                step: stream.step,
+                slot_class: stream.slot_class,
                 attribute_size: stream.format.size(),
             })
             .collect(),
@@ -598,7 +596,7 @@ fn for_device(mut plan: InputPlan, device_type: DeviceType) -> InputPlan {
 /// the kind of the input, because Vulkan requires both, and whose semantic
 /// is that of the input, ignoring case, when the input has one, because
 /// Direct3D 12 matches each input to the stream of its semantic.
-fn check_inputs(inputs: &[VertexInput], streams: &[VertexStream]) -> Result<()> {
+fn check_inputs(inputs: &[VertexInput], streams: &[VertexStreamDesc]) -> Result<()> {
     let invalid = |detail: String| Err(Error::invalid(Operation::CreateRenderPipeline, detail));
     for input in inputs {
         let Some(stream) = streams
@@ -629,8 +627,8 @@ fn check_inputs(inputs: &[VertexInput], streams: &[VertexStream]) -> Result<()> 
                 numbers.describe()
             ));
         }
-        if let (Some((name, index)), Some((stream_name, stream_index))) =
-            (&input.semantic, &stream.semantic)
+        let (stream_name, stream_index) = &stream.semantic;
+        if let Some((name, index)) = &input.semantic
             && (!name.eq_ignore_ascii_case(stream_name) || index != stream_index)
         {
             return invalid(format!(
@@ -663,13 +661,13 @@ fn raw_elements(plan: &InputPlan) -> Vec<slang_rhi_sys::InputElementDesc> {
 fn raw_streams(plan: &InputPlan) -> Vec<slang_rhi_sys::VertexStreamDesc> {
     plan.streams
         .iter()
-        .map(|stream| match stream.step {
-            StepMode::Instance => slang_rhi_sys::VertexStreamDesc {
+        .map(|stream| match stream.slot_class {
+            InputSlotClass::PerInstance => slang_rhi_sys::VertexStreamDesc {
                 stride: stream.stride,
                 slotClass: slang_rhi_sys::InputSlotClass::PerInstance,
                 instanceDataStepRate: 1,
             },
-            StepMode::Vertex => slang_rhi_sys::VertexStreamDesc {
+            InputSlotClass::PerVertex => slang_rhi_sys::VertexStreamDesc {
                 stride: stream.stride,
                 slotClass: slang_rhi_sys::InputSlotClass::PerVertex,
                 instanceDataStepRate: 0,
@@ -748,11 +746,11 @@ fn rasterizer(desc: &RenderPipelineDesc) -> slang_rhi_sys::RasterizerDesc {
 /// A render pipeline of a device, which holds the compiled code of a vertex
 /// and a fragment entry point and the state of the draws that use it.
 ///
-/// Create one with [`Device::create_render_pipeline`], and bind it in a
-/// render pass with
-/// [`RenderPass::bind_pipeline`](crate::RenderPass::bind_pipeline). A render
-/// pipeline holds its [`Device`], so the device lives at least as long as the
-/// pipeline.
+/// Create one with [`Device::create_render_pipeline`], and bind it in a render
+/// pass with
+/// [`RenderPassEncoder::bind_pipeline`](crate::RenderPassEncoder::bind_pipeline).
+/// A render pipeline holds its [`Device`], so the device lives at least as
+/// long as the pipeline.
 ///
 /// [`Clone`] returns another handle to the same render pipeline, which adds a
 /// reference to it in slang-rhi.
@@ -762,7 +760,8 @@ fn rasterizer(desc: &RenderPipelineDesc) -> slang_rhi_sys::RasterizerDesc {
 ///
 /// # Examples
 ///
-/// See the example of [`CommandEncoder::render_pass`](crate::CommandEncoder::render_pass).
+/// See the example of
+/// [`CommandEncoder::render_pass`](crate::CommandEncoder::render_pass).
 ///
 /// A render pipeline cannot move to another thread, so this example does not
 /// compile:
@@ -787,6 +786,8 @@ pub struct RenderPipeline {
     colour_format: Format,
     depth_format: Option<Format>,
     streams: Vec<StreamLayout>,
+    /// The parameters that a bind has to set.
+    parameters: Rc<Parameters>,
 }
 
 impl RenderPipeline {
@@ -804,6 +805,10 @@ impl RenderPipeline {
 
     pub(crate) fn streams(&self) -> &[StreamLayout] {
         &self.streams
+    }
+
+    pub(crate) fn parameters(&self) -> &Parameters {
+        &self.parameters
     }
 }
 
@@ -824,30 +829,32 @@ impl Device {
     ///
     /// Every varying input that the vertex entry point declares, which
     /// reflection reports with its location and semantic, needs a stream at
-    /// its location, even an input that the shader does not read. Direct3D
-    /// 12 keeps such an input in the input signature of the compiled code and
+    /// its location, even an input that the shader does not read. Direct3D 12
+    /// keeps such an input in the input signature of the compiled code and
     /// requires an element for it, and whether the compiled code reads an
-    /// input is known only after slang-rhi compiles it. The fields of a structure are inputs of their own, and a
-    /// system value, such as `SV_VertexID`, is not an input. Each input is a
-    /// scalar or a vector of 32-bit floating-point numbers, unsigned
-    /// integers, or signed integers, and the format of its stream holds
-    /// numbers of the same kind. When the input has a semantic, the stream
-    /// has the same semantic name, ignoring case, and the same index.
+    /// input is known only after slang-rhi compiles it. The fields of a
+    /// structure are inputs of their own, and a system value, such as
+    /// `SV_VertexID`, is not an input. Each input is a scalar or a vector of
+    /// 32-bit floating-point numbers, unsigned integers, or signed integers,
+    /// and the format of its stream holds numbers of the same kind. When the
+    /// input has a semantic, the stream has the same semantic name, ignoring
+    /// case, and the same index.
     ///
     /// The format of a stream may have fewer or more components than its
     /// input, as both graphics APIs allow: the shader reads 0 for a missing
     /// second or third component and 1 for a missing fourth one, and the
     /// components past those of the input are not read.
     ///
-    /// On a Vulkan device, a program whose shader multiplies cooperative vectors
-    /// with a combination of component types that
+    /// On a Vulkan device, a program whose shader multiplies cooperative
+    /// vectors with a combination of component types that
     /// [`Device::cooperative_vector_properties`] does not list is not valid
-    /// use of Vulkan. This method does not check it, and the driver can end the
-    /// process.
+    /// use of Vulkan. This method does not check it, and the driver can end
+    /// the process.
     ///
     /// # Examples
     ///
-    /// See the example of [`CommandEncoder::render_pass`](crate::CommandEncoder::render_pass).
+    /// See the example of
+    /// [`CommandEncoder::render_pass`](crate::CommandEncoder::render_pass).
     ///
     /// # Errors
     ///
@@ -862,16 +869,15 @@ impl Device {
     /// point, when the colour format is a depth format or the depth format is
     /// not [`Format::D32Float`], when the vertex streams are more than
     /// [`DeviceInfo::max_vertex_streams`](crate::DeviceInfo::max_vertex_streams)
-    /// or [`MAX_VERTEX_STREAMS`], when a stream has a stride above 2048 bytes or not a multiple
-    /// of 4 bytes, or no semantic, or a semantic that is empty or
-    /// holds a NUL byte, when two streams have the same location, when the
-    /// locations up to the highest one are more than
+    /// or [`MAX_VERTEX_STREAMS`], when a stream has a stride above 2048 bytes
+    /// or not a multiple of 4 bytes, or a semantic that is empty or holds a
+    /// NUL byte, when two streams have the same location, when the locations
+    /// up to the highest one are more than
     /// [`DeviceInfo::max_vertex_input_elements`](crate::DeviceInfo::max_vertex_input_elements),
     /// when an input of the vertex entry point has no stream at its location
     /// or a type other than a scalar or a vector of 32-bit numbers, or when
     /// the stream of an input holds numbers of another kind or has another
-    /// semantic.
-    /// Returns an error of kind
+    /// semantic. Returns an error of kind
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), with the messages of
     /// Slang as its diagnostics, when slang-rhi cannot compile the program or
     /// create the pipeline.
@@ -895,11 +901,8 @@ impl Device {
         }
         check_formats(desc)?;
         let info = self.info();
-        let plan = plan_inputs(
-            &desc.vertex_streams,
-            info.max_vertex_streams(),
-            info.max_vertex_input_elements(),
-        )?;
+        let (max_streams, max_elements) = self.vertex_input_limits();
+        let plan = plan_inputs(&desc.vertex_streams, max_streams, max_elements)?;
         check_inputs(program.vertex_inputs(), &desc.vertex_streams)?;
         let plan = for_device(plan, info.device_type());
         let input_layout = if plan.streams.is_empty() {
@@ -933,7 +936,7 @@ impl Device {
         error::check(
             Operation::CreateRenderPipeline,
             result,
-            diagnostics(&messages),
+            Some(diagnostics(&messages)),
         )?;
         // SAFETY: the call succeeded, and slang-rhi returns the pipeline with
         // one reference added for the caller.
@@ -946,6 +949,7 @@ impl Device {
             colour_format: desc.colour_format,
             depth_format: desc.depth_format,
             streams: plan.streams,
+            parameters: program.required_parameters(Operation::CreateRenderPipeline)?,
         })
     }
 
@@ -988,9 +992,9 @@ mod tests {
     use std::ffi::CStr;
 
     use super::{
-        Blend, CullMode, InputPlan, InputType, Numbers, RenderPipelineDesc, StepMode, StreamLayout,
-        VertexFormat, VertexInput, VertexStream, check_formats, check_inputs, colour_target,
-        depth_state, for_device, plan_inputs, rasterizer, raw_elements, raw_streams,
+        Blend, CullMode, InputPlan, InputSlotClass, InputType, Numbers, RenderPipelineDesc,
+        StreamLayout, VertexFormat, VertexInput, VertexStreamDesc, check_formats, check_inputs,
+        colour_target, depth_state, for_device, plan_inputs, rasterizer, raw_elements, raw_streams,
     };
     use crate::ErrorKind;
     use crate::device::DeviceType;
@@ -1002,18 +1006,18 @@ mod tests {
     #[test]
     fn the_value_types_of_render_pipelines_are_send_and_sync() {
         assert_send_sync::<VertexFormat>();
-        assert_send_sync::<StepMode>();
-        assert_send_sync::<VertexStream>();
+        assert_send_sync::<InputSlotClass>();
+        assert_send_sync::<VertexStreamDesc>();
         assert_send_sync::<Blend>();
         assert_send_sync::<CullMode>();
         assert_send_sync::<RenderPipelineDesc>();
     }
 
-    fn stream(location: u32) -> VertexStream {
-        VertexStream::new(VertexFormat::Float32x2, location).with_semantic("TEXCOORD", location)
+    fn stream(location: u32) -> VertexStreamDesc {
+        VertexStreamDesc::new(VertexFormat::Rg32Float, location, "TEXCOORD", location)
     }
 
-    fn plan(streams: &[VertexStream]) -> InputPlan {
+    fn plan(streams: &[VertexStreamDesc]) -> InputPlan {
         plan_inputs(streams, 32, 32).expect("the streams are valid")
     }
 
@@ -1021,9 +1025,8 @@ mod tests {
     fn plan_inputs_lists_an_element_for_each_location_with_fillers_for_the_gaps() {
         let streams = [
             stream(2).with_stride(12),
-            VertexStream::new(VertexFormat::Sint32x4, 0)
-                .with_semantic("COLOR", 1)
-                .with_step(StepMode::Instance),
+            VertexStreamDesc::new(VertexFormat::Rgba32Sint, 0, "COLOR", 1)
+                .with_slot_class(InputSlotClass::PerInstance),
         ];
         let plan = plan(&streams);
         let elements = raw_elements(&plan);
@@ -1062,12 +1065,12 @@ mod tests {
             [
                 StreamLayout {
                     stride: 12,
-                    step: StepMode::Vertex,
+                    slot_class: InputSlotClass::PerVertex,
                     attribute_size: 8,
                 },
                 StreamLayout {
                     stride: 16,
-                    step: StepMode::Instance,
+                    slot_class: InputSlotClass::PerInstance,
                     attribute_size: 16,
                 },
             ]
@@ -1141,20 +1144,19 @@ mod tests {
     #[test]
     fn plan_inputs_refuses_each_stream_that_breaks_a_rule() {
         let many: Vec<_> = (0..17).map(stream).collect();
-        let cases: Vec<(Vec<VertexStream>, u32, u32)> = vec![
+        let cases: Vec<(Vec<VertexStreamDesc>, u32, u32)> = vec![
             (many, 32, 32),
             (vec![stream(0), stream(1)], 1, 32),
             (vec![stream(0).with_stride(2049)], 32, 32),
             (vec![stream(0).with_stride(9)], 32, 32),
             (vec![stream(0).with_stride(10)], 32, 32),
-            (vec![VertexStream::new(VertexFormat::Float32, 0)], 32, 32),
             (
-                vec![VertexStream::new(VertexFormat::Float32, 0).with_semantic("", 0)],
+                vec![VertexStreamDesc::new(VertexFormat::R32Float, 0, "", 0)],
                 32,
                 32,
             ),
             (
-                vec![VertexStream::new(VertexFormat::Float32, 0).with_semantic("A\0B", 0)],
+                vec![VertexStreamDesc::new(VertexFormat::R32Float, 0, "A\0B", 0)],
                 32,
                 32,
             ),
@@ -1205,11 +1207,11 @@ mod tests {
             input("plain", 3, None, FLOAT),
         ];
         let streams = [
-            VertexStream::new(VertexFormat::Float32x4, 0).with_semantic("position", 0),
-            VertexStream::new(VertexFormat::Uint32, 1).with_semantic("KIND", 2),
-            VertexStream::new(VertexFormat::Sint32x2, 2).with_semantic("Offset", 0),
-            VertexStream::new(VertexFormat::Float32, 3).with_semantic("ANY", 7),
-            VertexStream::new(VertexFormat::Uint32x4, 9).with_semantic("EXTRA", 0),
+            VertexStreamDesc::new(VertexFormat::Rgba32Float, 0, "position", 0),
+            VertexStreamDesc::new(VertexFormat::R32Uint, 1, "KIND", 2),
+            VertexStreamDesc::new(VertexFormat::Rg32Sint, 2, "Offset", 0),
+            VertexStreamDesc::new(VertexFormat::R32Float, 3, "ANY", 7),
+            VertexStreamDesc::new(VertexFormat::Rgba32Uint, 9, "EXTRA", 0),
         ];
         check_inputs(&inputs, &streams).expect("every input has its stream");
         check_inputs(&[], &streams).expect("no input needs no stream");
@@ -1218,16 +1220,26 @@ mod tests {
     #[test]
     fn check_inputs_refuses_a_missing_stream_another_kind_another_semantic_and_another_type() {
         let position = || input("position", 0, Some(("POSITION", 0)), FLOAT);
-        let float2 = || VertexStream::new(VertexFormat::Float32x2, 0).with_semantic("POSITION", 0);
+        let float2 = || VertexStreamDesc::new(VertexFormat::Rg32Float, 0, "POSITION", 0);
         let cases = [
             (vec![position()], vec![]),
             (
                 vec![position()],
-                vec![VertexStream::new(VertexFormat::Float32x2, 1).with_semantic("POSITION", 0)],
+                vec![VertexStreamDesc::new(
+                    VertexFormat::Rg32Float,
+                    1,
+                    "POSITION",
+                    0,
+                )],
             ),
             (
                 vec![position()],
-                vec![VertexStream::new(VertexFormat::Uint32x2, 0).with_semantic("POSITION", 0)],
+                vec![VertexStreamDesc::new(
+                    VertexFormat::Rg32Uint,
+                    0,
+                    "POSITION",
+                    0,
+                )],
             ),
             (
                 vec![input(
@@ -1236,15 +1248,25 @@ mod tests {
                     Some(("KIND", 0)),
                     InputType::Numbers(Numbers::Unsigned),
                 )],
-                vec![VertexStream::new(VertexFormat::Sint32, 0).with_semantic("KIND", 0)],
+                vec![VertexStreamDesc::new(VertexFormat::R32Sint, 0, "KIND", 0)],
             ),
             (
                 vec![position()],
-                vec![VertexStream::new(VertexFormat::Float32x2, 0).with_semantic("COLOR", 0)],
+                vec![VertexStreamDesc::new(
+                    VertexFormat::Rg32Float,
+                    0,
+                    "COLOR",
+                    0,
+                )],
             ),
             (
                 vec![position()],
-                vec![VertexStream::new(VertexFormat::Float32x2, 0).with_semantic("POSITION", 1)],
+                vec![VertexStreamDesc::new(
+                    VertexFormat::Rg32Float,
+                    0,
+                    "POSITION",
+                    1,
+                )],
             ),
             (
                 vec![input(
@@ -1267,7 +1289,7 @@ mod tests {
                 ],
                 vec![
                     float2(),
-                    VertexStream::new(VertexFormat::Float32x2, 2).with_semantic("OTHER", 0),
+                    VertexStreamDesc::new(VertexFormat::Rg32Float, 2, "OTHER", 0),
                 ],
             ),
         ];

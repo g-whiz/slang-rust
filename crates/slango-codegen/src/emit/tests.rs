@@ -86,30 +86,34 @@ fn saxpy() -> KernelInterface {
 const SAXPY: &str = r#"const _: &str = ::core::include_str!("/tmp/shaders/saxpy.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 3,
+        ::slango::__private::ENCODING_VERSION == 4,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
-    /// The module of the bindings for slango with the feature `wgpu`:
-    /// its layout snapshot with its SPIR-V, encoded when the crate
-    /// was built.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        encoded: b"\x01\x02\x03",
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+        /// the crate was built.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            encoded: b"\x01\x02\x03",
+        };
+    }
 }
 ::slango::__private::rhi_only! {
-    /// The module of the bindings for slango with the feature `rhi`:
-    /// the Slang source of the module and of each module that it
-    /// imports, each after the modules that it imports, which a load
-    /// compiles for the device.
-    const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
-        sources: &[
-            ::slango::__private::EmbeddedSource {
-                name: "saxpy",
-                path: "/tmp/shaders/saxpy.slang",
-                text: ::core::include_str!("/tmp/shaders/saxpy.slang"),
-            },
-        ],
-    };
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `rhi`: the Slang source of the module and of each module
+        /// that it imports, each after the modules that it imports,
+        /// which a load compiles for the device.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            sources: &[
+                ::slango::__private::EmbeddedSource {
+                    name: "saxpy",
+                    path: "/tmp/shaders/saxpy.slang",
+                    text: ::core::include_str!("/tmp/shaders/saxpy.slang"),
+                },
+            ],
+        };
+    }
 }
 /// The arguments of the kernel `saxpy`, one field for each parameter.
 ///
@@ -148,12 +152,18 @@ fn saxpy_gives_tracking_the_version_check_and_typed_arguments() {
     );
     assert!(text.contains(".dispatch_groups(groups)"), "{text}");
     assert!(
-        text.contains("pub struct Shader {\n    /// The kernel `saxpy`.\n    pub saxpy: Saxpy,\n    module: ::slango::Module,\n}"),
+        text.contains("pub struct Shader {\n    module: ::slango::Module,\n}"),
         "{text}"
     );
     assert!(
         text.contains(
-            "let module = ::slango::__private::load_embedded(device, &EMBEDDED)?;\n        ::core::result::Result::Ok(Self {\n            saxpy: Saxpy {\n                kernel: module.kernel(\"saxpy\")?.clone(),\n            },\n            module,\n        })"
+            "let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;\n        ::core::result::Result::Ok(Self { module })"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "pub fn saxpy(&self) -> ::slango::Result<Saxpy> {\n        ::core::result::Result::Ok(Saxpy {\n            kernel: ::core::clone::Clone::clone(self.module.kernel(\"saxpy\")?),\n        })\n    }"
         ),
         "{text}"
     );
@@ -301,14 +311,14 @@ fn a_kernel_without_parameters_has_empty_arguments_that_its_dispatch_reads() {
 }
 
 #[test]
-fn shader_looks_up_every_kernel_under_its_snake_case_name() {
+fn shader_returns_every_kernel_from_a_method_with_its_snake_case_name() {
     let mut second = kernel("scaleTwice", Vec::new());
     second.thread_group_size = [8, 4, 2];
     let text = format(&precompiled(vec![saxpy(), second]));
     for line in [
-        "pub saxpy: Saxpy,",
-        "pub scale_twice: ScaleTwice,",
-        "kernel: module.kernel(\"scaleTwice\")?.clone(),",
+        "pub fn saxpy(&self) -> ::slango::Result<Saxpy> {",
+        "pub fn scale_twice(&self) -> ::slango::Result<ScaleTwice> {",
+        "::core::clone::Clone::clone(self.module.kernel(\"scaleTwice\")?),",
         "pub struct ScaleTwiceArgs {}",
         "pub const THREAD_GROUP_SIZE: [u32; 3] = [8, 4, 2];",
     ] {
@@ -344,7 +354,7 @@ fn module(name: &str, files: &[&str]) -> LoadedModule {
 /// Returns the names of the embedded sources of formatted bindings, in their
 /// order.
 fn embedded_names(text: &str) -> Vec<&str> {
-    text.split("::slango::__private::EmbeddedSource {\n                name: \"")
+    text.split("::slango::__private::EmbeddedSource {\n                    name: \"")
         .skip(1)
         .filter_map(|rest| rest.split('"').next())
         .collect()
@@ -366,10 +376,45 @@ fn the_embedded_sources_put_each_module_after_the_modules_that_it_imports() {
     );
     assert!(
         text.contains(
-            "name: \"colour_space\",\n                path: \"/tmp/shaders/colour-space.slang\",\n                text: ::core::include_str!(\"/tmp/shaders/colour-space.slang\"),"
+            "name: \"colour_space\",\n                    path: \"/tmp/shaders/colour-space.slang\",\n                    text: ::core::include_str!(\"/tmp/shaders/colour-space.slang\"),"
         ),
         "{text}"
     );
+}
+
+#[test]
+fn a_file_that_a_module_includes_is_a_compile_error_with_the_feature_rhi_only() {
+    let mut precompiled = precompiled(vec![saxpy()]);
+    precompiled.interface.modules = vec![
+        module("main", &["main", "part", "lighting", "constants"]),
+        module("lighting", &["lighting", "constants"]),
+    ];
+    let text = format(&precompiled);
+    let (wgpu, rhi) = text
+        .split_once("::slango::__private::rhi_only! {")
+        .expect("the items of the feature rhi");
+    assert!(!wgpu.contains("compile_error"), "{wgpu}");
+    let error = |module: &str, file: &str| {
+        format!(
+            "\"the Slang file `/tmp/shaders/{module}.slang` includes the file `/tmp/shaders/{file}.slang` with `#include` or `__include`, but the bindings embed only modules when slango has the feature `rhi`, so make the included file a module and `import` it\""
+        )
+    };
+    for expected in [error("main", "part"), error("lighting", "constants")] {
+        assert!(rhi.contains(&expected), "{expected}\n{rhi}");
+    }
+    assert_eq!(rhi.matches("::core::compile_error!").count(), 2, "{rhi}");
+    assert_eq!(embedded_names(&text), ["lighting", "main"]);
+}
+
+#[test]
+fn a_module_that_only_imports_gives_no_compile_error() {
+    let mut precompiled = precompiled(vec![saxpy()]);
+    precompiled.interface.modules = vec![
+        module("main", &["main", "lighting"]),
+        module("lighting", &["lighting"]),
+    ];
+    let text = format(&precompiled);
+    assert!(!text.contains("compile_error"), "{text}");
 }
 
 #[test]
@@ -416,7 +461,7 @@ fn shader_loads_its_embedded_module_and_names_no_item_of_one_backend_outside_its
     let text = format(&precompiled(vec![saxpy()]));
     let outside = outside_helpers(&text);
     assert!(
-        text.contains("::slango::__private::load_embedded(device, &EMBEDDED)"),
+        text.contains("::slango::__private::load_embedded(device, &Self::EMBEDDED)"),
         "{text}"
     );
     assert_eq!(text.matches("const EMBEDDED:").count(), 2, "{text}");
@@ -449,7 +494,7 @@ fn a_keyword_becomes_a_raw_identifier_set_by_its_slang_name() {
     for line in [
         "pub r#type: u32,",
         ".set(\"type\", args.r#type)",
-        "pub r#loop: Loop,",
+        "pub fn r#loop(&self) -> ::slango::Result<Loop> {",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
     }
@@ -576,20 +621,20 @@ fn a_kernel_that_uses_an_acceleration_structure_is_a_method_on_the_backend_rhi_o
         ".tlas(\"scene\", args.scene)",
         ".bind(\"results\", args.results)",
         "pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {",
-        "kernel: self.module.kernel(\"traceQueries\")?.clone(),",
+        "::core::clone::Clone::clone(self.module.kernel(\"traceQueries\")?),",
     ] {
         assert!(rhi.contains(line), "{line}\n{text}");
         assert!(!outside.contains(line), "{line}\n{text}");
     }
     assert!(!outside.contains("::slango::Tlas"), "{text}");
     assert!(
-        outside.contains("    pub saxpy: Saxpy,\n    module: ::slango::Module,\n}"),
+        outside.contains("pub fn saxpy(&self) -> ::slango::Result<Saxpy> {"),
         "{text}"
     );
 }
 
 #[test]
-fn a_kernel_that_does_not_use_its_acceleration_structure_is_a_method_without_an_argument_for_it() {
+fn a_kernel_that_does_not_use_its_acceleration_structure_has_no_argument_for_it() {
     let text = format(&precompiled(vec![kernel(
         "clearResults",
         vec![scene(false), results()],
@@ -630,17 +675,17 @@ fn a_method_of_a_kernel_takes_part_in_the_search_for_conflicts() {
     assert_eq!(
         error(&precompiled(vec![
             kernel("CSMain", Vec::new()),
-            kernel("csmain", vec![scene(false)]),
+            kernel("cs_main", vec![scene(false)]),
         ])),
         (
             ErrorKind::NameConflict,
-            "cannot name an item of the bindings: the kernel `CSMain` and the kernel `csmain` both become the Rust name `csmain`".to_owned()
+            "cannot name an item of the bindings: the kernel `CSMain` and the kernel `cs_main` both become the Rust name `CsMain`".to_owned()
         )
     );
 }
 
 #[test]
-fn a_field_and_the_methods_of_one_module_each_get_the_name_of_their_kernel() {
+fn the_documentation_of_shader_names_the_method_of_each_kernel() {
     let text = format(&precompiled(vec![
         saxpy(),
         kernel("loop", vec![scene(false)]),
@@ -648,7 +693,7 @@ fn a_field_and_the_methods_of_one_module_each_get_the_name_of_their_kernel() {
     ]));
     let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
     for line in [
-        "    pub saxpy: Saxpy,\n    module: ::slango::Module,\n}",
+        "/// The method [`saxpy`](Self::saxpy) returns the kernel `saxpy`.",
         "pub fn r#loop(&self) -> ::slango::Result<Loop> {",
         "/// The method [`r#loop`](Self::loop) returns the kernel `loop`.",
         "/// The method `trace_queries` returns the kernel `traceQueries`, which",
@@ -659,7 +704,7 @@ fn a_field_and_the_methods_of_one_module_each_get_the_name_of_their_kernel() {
         rhi.contains("pub fn trace_queries(&self) -> ::slango::Result<TraceQueries> {"),
         "{text}"
     );
-    assert_eq!(text.matches("self.module.kernel(").count(), 2, "{text}");
+    assert_eq!(text.matches("self.module.kernel(").count(), 3, "{text}");
 }
 
 const STAGES: [(RayTracingStage, &str); 6] = [
@@ -693,12 +738,14 @@ fn ray_tracing(
 
 /// The text by which each ray tracing item starts, apart from the
 /// enumerations of the stages.
-const RAY_TRACING_ITEMS: [&str; 6] = [
-    "pub struct HitGroup<'a> {",
-    "pub struct RayTracingDesc<'a> {",
+const RAY_TRACING_ITEMS: [&str; 8] = [
+    "pub struct ShaderHitGroup<'a> {",
+    "impl<'a> ShaderHitGroup<'a> {",
+    "pub struct RayTracingPipelineOptions<'a> {",
+    "impl<'a> RayTracingPipelineOptions<'a> {",
     "pub struct RayTracingArgs",
-    "pub struct RayTracingPipeline {",
-    "impl RayTracingPipeline {",
+    "pub struct ShaderRayTracingPipeline {",
+    "impl ShaderRayTracingPipeline {",
     "pub fn ray_tracing_pipeline(",
 ];
 
@@ -730,7 +777,7 @@ fn a_module_with_every_stage_gets_every_ray_tracing_item_on_the_backend_rhi_only
         "hit_group = hit_group.with_intersection(entry.name());",
         "pub miss: &'a [Miss],",
         "pub callable: &'a [Callable],",
-        "pub hit_groups: &'a [HitGroup<'a>],",
+        "pub hit_groups: &'a [ShaderHitGroup<'a>],",
         "builder = builder.miss(entry.name());",
         "builder = builder.callable(entry.name());",
         "args: &RayTracingArgs<'_>,",
@@ -744,15 +791,56 @@ fn a_module_with_every_stage_gets_every_ray_tracing_item_on_the_backend_rhi_only
         assert!(!outside.contains(name), "{name}\n{text}");
     }
     assert!(
-        outside
-            .contains("such as\n/// `ray_tracing_pipeline` and `RayTracingDesc`, exist only when"),
+        outside.contains(
+            "such as\n/// `ray_tracing_pipeline` and `RayTracingPipelineOptions`, exist only when"
+        ),
         "{text}"
     );
-    assert!(outside.contains("pub saxpy: Saxpy,"), "{text}");
+    assert!(outside.contains("pub fn saxpy(&self)"), "{text}");
+}
+
+/// Returns the text of `text` from `start` to the end of the item that starts
+/// there.
+fn item<'a>(text: &'a str, start: &str) -> &'a str {
+    let (_, rest) = text.split_once(start).expect("the item");
+    rest.split_once("\n}\n").expect("the end of the item").0
 }
 
 #[test]
-fn a_stage_that_the_module_lacks_has_no_enumeration_no_field_and_no_loop() {
+fn a_module_gets_the_same_ray_tracing_types_whichever_stages_it_has() {
+    let every = rhi_form(&format(&ray_tracing(&STAGES, Vec::new(), Vec::new())));
+    let one = rhi_form(&format(&ray_tracing(&STAGES[..1], Vec::new(), Vec::new())));
+    for start in [
+        "pub struct ShaderHitGroup<'a> {",
+        "impl<'a> ShaderHitGroup<'a> {",
+        "pub struct RayTracingPipelineOptions<'a> {",
+        "impl<'a> RayTracingPipelineOptions<'a> {",
+        "pub struct ShaderRayTracingPipeline {",
+    ] {
+        assert_eq!(item(&every, start), item(&one, start), "{start}");
+    }
+    for (name, words) in [
+        ("Miss", "miss"),
+        ("ClosestHit", "closest-hit"),
+        ("AnyHit", "any-hit"),
+        ("Intersection", "intersection"),
+        ("Callable", "callable"),
+    ] {
+        assert!(every.contains(&format!("pub enum {name} {{\n")), "{every}");
+        for line in [
+            format!(
+                "/// The {words} entry points of the module, which has none, so no value exists.\n"
+            ),
+            format!("pub enum {name} {{}}\n"),
+        ] {
+            assert!(one.contains(&line), "{line}\n{one}");
+        }
+    }
+    assert_eq!(one.matches("match self {}").count(), 5, "{one}");
+}
+
+#[test]
+fn the_pipeline_passes_on_only_the_entry_points_of_a_stage_that_the_module_has() {
     let text = format(&ray_tracing(
         &[
             (RayTracingStage::RayGeneration, "castRays"),
@@ -761,18 +849,20 @@ fn a_stage_that_the_module_lacks_has_no_enumeration_no_field_and_no_loop() {
         Vec::new(),
         Vec::new(),
     ));
-    assert!(text.contains("pub closest_hit:"), "{text}");
+    for line in [
+        "let mut hit_group = ::slango::HitGroup::new(group.name);",
+        "hit_group = hit_group.with_closest_hit(entry.name());",
+        "= options.max_payload_size {",
+        "builder = builder.max_payload_size(bytes);",
+        "= options.max_attribute_size {",
+        "builder = builder.max_attribute_size(bytes);",
+        "builder.max_recursion(options.max_recursion).build()?",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
     for absent in [
-        "enum Miss",
-        "enum AnyHit",
-        "enum Intersection",
-        "enum Callable",
-        "pub any_hit:",
-        "pub intersection:",
-        "pub miss:",
-        "pub callable:",
-        "desc.miss",
-        "desc.callable",
+        "options.miss",
+        "options.callable",
         "group.any_hit",
         "group.intersection",
     ] {
@@ -787,16 +877,12 @@ fn a_stage_that_the_module_lacks_has_no_enumeration_no_field_and_no_loop() {
 }
 
 #[test]
-fn a_module_without_a_stage_of_a_hit_group_has_no_hit_groups() {
-    let text = format(&ray_tracing(
-        &[(RayTracingStage::RayGeneration, "castRays")],
-        Vec::new(),
-        Vec::new(),
-    ));
-    assert!(text.contains("pub struct RayTracingDesc<'a> {"), "{text}");
-    for absent in ["HitGroup", "hit_group"] {
-        assert!(!text.contains(absent), "{absent}\n{text}");
-    }
+fn a_hit_group_of_a_module_without_hit_stages_reaches_slango_with_its_name() {
+    let text = format(&ray_tracing(&STAGES[..1], Vec::new(), Vec::new()));
+    assert!(
+        text.contains("let hit_group = ::slango::HitGroup::new(group.name);"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -839,24 +925,24 @@ fn the_names_of_the_ray_tracing_items_take_part_in_the_search_for_conflicts() {
             "the enumeration `Miss` of the miss entry points and the kernel `miss` both become the Rust name `Miss`",
         ),
         (
-            with_kernel("hitGroup"),
-            "the struct `HitGroup` of the ray tracing pipelines and the kernel `hitGroup` both become the Rust name `HitGroup`",
+            with_kernel("shaderHitGroup"),
+            "the struct `ShaderHitGroup` of the ray tracing pipelines and the kernel `shaderHitGroup` both become the Rust name `ShaderHitGroup`",
         ),
         (
             with_kernel("rayTracing"),
             "the struct `RayTracingArgs` of the ray tracing pipelines and the arguments of the kernel `rayTracing` both become the Rust name `RayTracingArgs`",
         ),
         (
-            with_kernel("rayTracingDesc"),
-            "the struct `RayTracingDesc` of the ray tracing pipelines and the kernel `rayTracingDesc` both become the Rust name `RayTracingDesc`",
+            with_kernel("rayTracingPipelineOptions"),
+            "the struct `RayTracingPipelineOptions` of the ray tracing pipelines and the kernel `rayTracingPipelineOptions` both become the Rust name `RayTracingPipelineOptions`",
         ),
         (
             with_kernel("ray_tracing_pipeline"),
-            "the struct `RayTracingPipeline` of the ray tracing pipelines and the kernel `ray_tracing_pipeline` both become the Rust name `RayTracingPipeline`",
+            "the method `ray_tracing_pipeline` of `Shader` and the kernel `ray_tracing_pipeline` both become the Rust name `ray_tracing_pipeline`",
         ),
         (
-            with_kernel("RAY_TRACING_PIPELINE"),
-            "the method `ray_tracing_pipeline` of `Shader` and the kernel `RAY_TRACING_PIPELINE` both become the Rust name `ray_tracing_pipeline`",
+            with_kernel("shaderRayTracingPipeline"),
+            "the struct `ShaderRayTracingPipeline` of the ray tracing pipelines and the kernel `shaderRayTracingPipeline` both become the Rust name `ShaderRayTracingPipeline`",
         ),
         (
             ray_tracing(
@@ -902,13 +988,18 @@ fn the_names_of_the_ray_tracing_items_take_part_in_the_search_for_conflicts() {
 }
 
 #[test]
-fn a_kernel_may_take_the_name_of_an_item_that_the_module_does_not_get() {
-    let kernels = || vec![kernel("miss", Vec::new()), kernel("hitGroup", Vec::new())];
-    let text = format(&ray_tracing(&STAGES[..1], Vec::new(), kernels()));
-    assert!(text.contains("pub miss: Miss,"), "{text}");
-    let text = format(&precompiled(vec![kernel("rayGeneration", Vec::new())]));
+fn a_ray_tracing_name_is_taken_in_every_module_with_a_ray_generation_entry_point_only() {
+    let kernels = || vec![kernel("miss", Vec::new())];
+    assert_eq!(
+        error(&ray_tracing(&STAGES[..1], Vec::new(), kernels())),
+        (
+            ErrorKind::NameConflict,
+            "cannot name an item of the bindings: the enumeration `Miss` of the miss entry points and the kernel `miss` both become the Rust name `Miss`".to_owned()
+        )
+    );
+    let text = format(&precompiled(kernels()));
     assert!(
-        text.contains("pub ray_generation: RayGeneration,"),
+        text.contains("pub fn miss(&self) -> ::slango::Result<Miss> {"),
         "{text}"
     );
 }
@@ -918,13 +1009,13 @@ fn a_structure_named_like_a_ray_tracing_item_conflicts() {
     let mut precompiled = ray_tracing(&STAGES, Vec::new(), Vec::new());
     precompiled.interface.ray_tracing.structures = vec![UniformStructure {
         path: "group".to_owned(),
-        name: "HitGroup".to_owned(),
+        name: "ShaderHitGroup".to_owned(),
     }];
     assert_eq!(
         error(&precompiled),
         (
             ErrorKind::NameConflict,
-            "cannot name an item of the bindings: the struct `HitGroup` of the ray tracing pipelines and the structure `HitGroup` both become the Rust name `HitGroup`".to_owned()
+            "cannot name an item of the bindings: the struct `ShaderHitGroup` of the ray tracing pipelines and the structure `ShaderHitGroup` both become the Rust name `ShaderHitGroup`".to_owned()
         )
     );
 }
@@ -1009,6 +1100,18 @@ fn a_kernel_named_like_an_item_of_shader_conflicts() {
         (
             "module",
             "an item of `Shader` and the kernel `module` both become the Rust name `module`",
+        ),
+        (
+            "device",
+            "an item of `Shader` reserved for a later version and the kernel `device` both become the Rust name `device`",
+        ),
+        (
+            "render_pipeline",
+            "an item of `Shader` reserved for a later version and the kernel `render_pipeline` both become the Rust name `render_pipeline`",
+        ),
+        (
+            "shaderRenderPipeline",
+            "a type reserved for a later version and the kernel `shaderRenderPipeline` both become the Rust name `ShaderRenderPipeline`",
         ),
     ];
     for (name, detail) in cases {

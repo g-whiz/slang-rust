@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-22 |
+| Date | 2026-12-25 |
 | Applies to | `crates/slang-rhi-sys` |
 
 ## Abstract
@@ -282,9 +282,9 @@ The manifest declares `slang-bindgen` and `find-msvc-tools` outside the table of
 
 ### 4.3. The Crate Root
 
-RSYS-2. `src/lib.rs` MUST hold, in this order and with no other code: the crate-level documentation (Section 10), the opt-out `#![expect(unsafe_code, reason = "...")]` of Section 4.4 of the coding standard, `use slang_compiler_sys as _;` and `use slang_src as _;`, each under the condition of the target table of RSYS-1, the module `bindings` with its lint exceptions and the body `include!(concat!(env!("OUT_DIR"), "/bindings.rs"));`, and `pub use bindings::*;`. The integration-test binary MUST declare the module `symbols` that includes `symbols.rs` from `OUT_DIR`, with an `unsafe_code` expectation, because `symbols.rs` declares the C function of the ABI probe in an `unsafe extern` block (RSYS-11).
+RSYS-2. `src/lib.rs` MUST hold, in this order and with no other code: the crate-level documentation (Section 10), the opt-out `#![expect(unsafe_code, reason = "...")]` of Section 4.4 of the coding standard, `pub use slang_compiler_sys;` and `use slang_src as _;`, each under the condition of the target table of RSYS-1, the module `bindings` with its lint exceptions and the body `include!(concat!(env!("OUT_DIR"), "/bindings.rs"));`, and `pub use bindings::*;`. The integration-test binary MUST declare the module `symbols` that includes `symbols.rs` from `OUT_DIR`, with an `unsafe_code` expectation, because `symbols.rs` declares the C function of the ABI probe in an `unsafe extern` block (RSYS-11).
 
-The two `use` declarations name the dependencies whose `links` metadata the build script reads (DEP-2 of the coding standard), and carry the condition of the table of RSYS-1, because on another target the dependencies do not exist.
+The two `use` declarations name the dependencies whose `links` metadata the build script reads (DEP-2 of the coding standard), and carry the condition of the table of RSYS-1, because on another target the dependencies do not exist. The first is public, because the bindings name items of `slang-compiler-sys` (Section 10).
 
 The module `bindings` carries two expectations, as Section 4.4 of the coding standard defines them. The first lists the lints that fire on the bindings of slang-rhi on x86_64 Linux: `missing_docs`, `non_snake_case`, `non_upper_case_globals`, `non_camel_case_types`, `clippy::exhaustive_structs`, `clippy::missing_safety_doc`, `clippy::undocumented_unsafe_blocks`, `clippy::multiple_unsafe_ops_per_block`, `clippy::upper_case_acronyms`, `clippy::too_many_arguments`, `clippy::derivable_impls`, and `clippy::pub_underscore_fields`. The second is `ffi_unwind_calls`, with its own reason. A change of the headers or the generator that changes the set changes this list, as Section 5.10 of the sys design states for Slang.
 
@@ -404,7 +404,7 @@ The build script takes these steps, in this order. A step that fails returns the
 2. Read the metadata of `slang-src` and `slang-compiler-sys`, `OUT_DIR`, and `CARGO_MANIFEST_DIR`.
 3. Run `ninja --version`, find the compiler, which is the lookup of `cl.exe` with the Microsoft toolchain and the compiler probe otherwise, and run `cmake --version`.
 4. On Windows, remove `OUT_DIR/winpix` and create it empty (RSYS-18). Run the configure step into `OUT_DIR/build`, after it truncates the log and removes `CMakeCache.txt` (RSYS-4).
-5. Generate the bindings, the ABI probe, and the wrapper functions from the headers of the tree and the configured header of step 4 (RSYS-9, RSYS-19), and stop when the generator returns no ABI probe or no wrapper functions.
+5. Generate the bindings, the ABI probe, and the wrapper functions from the headers of the tree and the configured header of step 4 (RSYS-9, RSYS-19).
 6. Read the configured header and compute the inputs and the key.
 7. Lock the entry, emit the rerun instruction for its stamp file, and inspect it. When it is not complete, write the probe and the wrapper functions, run the build step, check the libraries and the header (RSYS-6), and store the entry.
 8. Write `bindings.rs` and `symbols.rs` into `OUT_DIR`, and emit the link instructions of RSYS-6.
@@ -449,7 +449,15 @@ Every clone of `slang-src` holds the OptiX headers whatever the features (Sectio
 
 ### 6.1. Generation
 
-RSYS-9. On every run, after the configure step, the build script MUST call `slang_bindgen::generate_slang_rhi` with `<root>/external/slang-rhi/include`, the directory `OUT_DIR/build/slang-rhi/include` that holds the configured header, the directory that `DEP_SLANG_COMPILER_INCLUDE` names, and `TARGET`, and MUST write `bindings.rs` and `symbols.rs` into `OUT_DIR`. When it builds, it MUST write the ABI probe into `OUT_DIR/build/abi-probe.cpp` before the build step, from which the wrapper project builds the static library `slang-rhi-sys-abi-probe`. A failure of the generator, and a result without an ABI probe, MUST stop the build with an error, before any lock and any link instruction.
+RSYS-9. On every run, after the configure step, the build script MUST call `slang_bindgen::generate_slang_rhi(headers: &SlangRhiHeaders<'_>, target: &str)` for `TARGET`, and MUST write `bindings.rs` and `symbols.rs` into `OUT_DIR`. When it builds, it MUST write the ABI probe into `OUT_DIR/build/abi-probe.cpp` before the build step, from which the wrapper project builds the static library `slang-rhi-sys-abi-probe`. A failure of the generator MUST stop the build with an error, before any lock and any link instruction.
+
+The fields of `SlangRhiHeaders` name the three header directories:
+
+- `rhi` is `<root>/external/slang-rhi/include`.
+- `config` is `OUT_DIR/build/slang-rhi/include`, which holds the configured header.
+- `slang` is the directory that `DEP_SLANG_COMPILER_INCLUDE` names.
+
+The generator returns a `GeneratedSlangRhi`, whose fields `bindings`, `symbols`, `abi_probe`, and `wrappers` are always present, so the build script has no case for a missing one.
 
 The bindings then come from the headers and the configuration that the libraries of the same build were compiled with, as SCS-64 of the sys design requires for Slang. The configured header changes no declaration (Section 3.2), and reading it from the build keeps that true for a later slang-rhi that conditions a declaration on a backend.
 
@@ -514,7 +522,7 @@ The generated code carries no `Send` or `Sync` implementation, and its raw point
 
 The acceleration structures of M14 need `ICommandEncoder::buildAccelerationStructure` and `IAccelerationStructure::getHandle`, two placeholder slots. Section 7.9 of the sys design weighs five options and chooses C++ wrapper functions that the compiler of slang-rhi compiles. This section specifies how the crate builds and links them.
 
-RSYS-19. On every run that builds, the build script MUST write the translation unit of `Generated::wrappers` (SCS-83 of the sys design) into `OUT_DIR/build/wrappers.cpp` before the build step, next to the ABI probe of RSYS-9, and the wrapper project MUST compile it with the compiler and the flags of slang-rhi, against the slang-rhi headers and the configured header, into the static library `slang-rhi-sys-wrappers`. The build script MUST check that the library exists, keep it in the entry of RSYS-7, and link it into every target before the libraries of slang-rhi, as the table of RSYS-6 orders, because the wrappers call slang-rhi. A result of the generator without wrappers MUST stop the build with an error, before any lock and any link instruction, as RSYS-9 requires for the probe. The inputs of the entry key of RSYS-7 MUST gain a line `wrappers` with the FNV-1a hash of the translation unit, as the line `probe` holds that of the probe.
+RSYS-19. On every run that builds, the build script MUST write the translation unit of `GeneratedSlangRhi::wrappers` (SCS-83 of the sys design) into `OUT_DIR/build/wrappers.cpp` before the build step, next to the ABI probe of RSYS-9, and the wrapper project MUST compile it with the compiler and the flags of slang-rhi, against the slang-rhi headers and the configured header, into the static library `slang-rhi-sys-wrappers`. The build script MUST check that the library exists, keep it in the entry of RSYS-7, and link it into every target before the libraries of slang-rhi, as the table of RSYS-6 orders, because the wrappers call slang-rhi. The inputs of the entry key of RSYS-7 MUST gain a line `wrappers` with the FNV-1a hash of the translation unit, as the line `probe` holds that of the probe.
 
 The library is linked into the crate and not only into the tests, unlike the probe, because the safe crate calls the wrappers in a program. It holds two functions of a few instructions each and no data, so it adds no third-party code to the statement of RSYS-16.
 
@@ -626,14 +634,12 @@ RSYS-15. The build script MUST keep its logic in `build_logic.rs` behind the tra
 | The configure or build step fails, or a `static_assert` of the ABI probe fails | The command, the step, the log `build.log`, and its last 40 lines |
 | A library or the configured header is missing after the build | The path |
 | The generator fails | "cannot generate the slang-rhi bindings from", the header directory, the target, the error of `slang-bindgen` with its sources, and, for an error of kind `Libclang`, that the crate generates its bindings with libclang in every build |
-| The generator returns no ABI probe | The target, and that the build cannot check the layout of the bindings against the compiler that builds slang-rhi |
-| The generator returns no wrapper functions | The target, and that the build cannot make the methods that take or return an aggregate by value callable |
 | The configured header cannot be read after the configure step | The path and the reason, as for every file under `OUT_DIR` |
 | An operation on the entry fails | The action, the path, the reason, and that removing the entry when no build runs is safe (SGL-6) |
 
 The build logic repeats the parts of `route.rs` and `system.rs` of `slang-compiler-sys` that `build_logic.rs` of `slang-glslang-sys` repeats, as the fourth copy of the entry protocol of SRC-16 (Section 4.1 of the `slang-glslang-sys` design). CMake 3.22 is the minimum of the wrapper project, as for `slang-glslang-sys`, above the 3.20 of slang-rhi.
 
-A failure of the configure step, of the generator, or of the checks for the ABI probe and the wrapper functions, and a configured header that cannot be read, stop the build before the lock of Section 5.5, also when a complete entry exists, because those steps come first.
+A failure of the configure step or of the generator, and a configured header that cannot be read, stop the build before the lock of Section 5.5, also when a complete entry exists, because those steps come first.
 
 The build script exports no `links` metadata, because no crate builds native code against slang-rhi.
 
@@ -652,7 +658,7 @@ The crate has one integration-test binary, `tests/rhi_sys/`, which carries the `
 
 No recipe runs Miri on the crate. Its unsafe code is the generated bindings, which only the tests in `ffi` and `gpu` execute, so the pure tests of `build_script` and `defaults` give Miri no unsafe code to check (TEST-12 of the coding standard). The tests of the safe crate exercise the rest of the compute path (`docs/design/slang-rhi.md`).
 
-The binary holds 56 tests, of which 38 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 3 in `gpu`, and the same 56 run on Linux and on Windows. The third `gpu` test is the call test of the wrappers of Section 6.5, and the tests of the build script cover RSYS-19 as well.
+The binary holds 54 tests, of which 36 are in `build_script`, 9 in `build_script::ffi`, 3 in `defaults`, 3 in `ffi`, and 3 in `gpu`, and the same 54 run on Linux and on Windows. The third `gpu` test is the call test of the wrappers of Section 6.5, and the tests of the build script cover RSYS-19 as well.
 
 The features of Section 5.7 add pure tests to `build_script` and no `gpu` test. The tests of devices of the CUDA and CPU backends belong to the safe crate (Section 11.6.6 of `docs/design/slang-rhi.md`), and the `gpu` tests of this crate run unchanged in a build with the features, on the device type of the platform. The recipe `test-rhi` runs the binary with the three features on, and `check-rhi` lints the crate with and without them (TOOL-60 of `docs/design/tooling.md`).
 
@@ -670,9 +676,11 @@ The documentation names, for each of the four, its licence, its copyright notice
 
 The documentation also states the shape of the bindings: the structs without `Default` and why, `kInvalidCUDAStream`, the order of the overloads on each ABI, and the declarations that have no binding.
 
-The bindings name items of `slang-compiler-sys` in public signatures and fields, such as `Result`, which is `SlangResult`, and the trait `slang_compiler_sys::Interface`, which the interfaces implement, and the crate does not re-export them (RSYS-2). `slang-compiler-sys` is therefore a public dependency (DEP-3 of the coding standard), and the crate documentation states it after the paragraph on those items.
+The bindings name items of `slang-compiler-sys` in public signatures and fields, such as `Result`, which is `SlangResult`, and the trait `slang_compiler_sys::Interface`, which the interfaces implement. `slang-compiler-sys` is therefore a public dependency (DEP-3 of the coding standard), and the crate re-exports it at its root (RSYS-2). A program names such an item as `slang_rhi_sys::slang_compiler_sys::ISlangUnknown`, with no second dependency whose version must match. The crate documentation states this after the paragraph on those items.
 
-A program that names one of them depends on `slang-compiler-sys` itself, with a requirement that selects the exact version that this crate requires, which is this crate's version. Cargo then builds one copy with `vendored`. Another version stops the build, because both copies declare `links = "slang-compiler"`. The section `Installation` of the crate README gives the dependency line after the line of the crate (RDM-13 of `docs/writing-readmes.md`). Whether the crate re-exports `slang-compiler-sys` instead is RSQ-6.
+A program that also declares its own dependency on `slang-compiler-sys` must require exactly the version of this crate. Another version stops the build, because both copies declare `links = "slang-compiler"`.
+
+The bindings keep the aliases `Result`, which is `SlangResult`, `Size`, and `Offset` under the names of the headers, as they do for every other item. A glob import of the crate would shadow `std::result::Result`, so the crate documentation MUST advise against `use slang_rhi_sys::*;` and give the reason.
 
 ## 11. Security Considerations
 
@@ -768,13 +776,9 @@ The next assumption takes RSA-11.
 
 Each row is a question that this document leaves open. The owner in the third column answers it before or during the milestone in the last column, and the change that answers it removes the row. An identifier is never reused. Section 6.2 answers RSQ-2 and RSQ-3, and Section 10 answers RSQ-4, whether the statement of the third-party code in the crate documentation is enough: it is, and the package ships no licence text of that code. Section 3.5 answers RSQ-8, whether a distributor carries a notice for `src/core/stable_vector.h`: by the owner's statement, the file raises no problem.
 
-RSQ-6 and RSQ-7 come from the review of the public API before the second release (Section 9.10.1 of `docs/design/tooling.md`). Each is a finding that waits for the decision of the owner of the project. By the owner's decision 4 of that section, they do not block the second release, an alpha, and each is decided before the first release that is not an alpha (TOOL-37 of `docs/design/tooling.md`).
-
 | Identifier | Question | Owner | Milestone |
 | --- | --- | --- | --- |
 | RSQ-5 | Should the entry keys of the native crates on Windows hold the version of the Windows SDK, so that an upgrade of the SDK alone no longer reuses libraries built against older headers (Section 5.5)? The keys of Slang and of slang-glslang have the same limit | This document, with `docs/design/slang-compiler-sys.md` and `docs/design/slang-glslang-sys.md` | Not assigned |
-| RSQ-6 | Should the crate re-export `slang-compiler-sys` at its root, so that a program names `slang_rhi_sys::slang_compiler_sys::ISlangUnknown` without a second dependency that must match the exact version of this crate (Section 10)? The options are the re-export, or the documentation of the public dependency alone, which the crate documentation and the crate README hold now | The owner of the project, by a decision | Before the first release that is not an alpha |
-| RSQ-7 | `pub use bindings::*;` exports the aliases `Result`, which is `SlangResult`, `Size`, and `Offset` of the headers at the crate root (RSYS-2). A program that writes `use slang_rhi_sys::*;`, which is common with raw bindings, shadows `std::result::Result`, and every `Result<T, E>` in that module then fails to compile with an error that does not name the cause. The finding is minor. The options are a rule of `SLANG_RHI` that renames the three aliases, such as `RhiResult`, or the names of the headers with a sentence in the crate documentation that advises against a glob import | The owner of the project, by a decision | Before the first release that is not an alpha |
 
 ## 15. References
 
@@ -790,7 +794,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | Label | Section | Summary |
 | --- | --- | --- |
 | RSYS-1 | 4.2 | `links = "slang-rhi"`, the features of RSYS-20 only, the exact `slang-src` and the vendored `slang-compiler-sys` for Linux with the GNU C library and x86_64 Windows with the Microsoft toolchain only, and the exact `slang-bindgen` and `find-msvc-tools` at build time for every target. |
-| RSYS-2 | 4.3 | The crate root holds the documentation, the `unsafe_code` expectation, the two `use` declarations under the condition of the target table, the generated module with its two expectations, and its re-export, and nothing hand-written, and the test binary declares `symbols`. |
+| RSYS-2 | 4.3 | The crate root holds the documentation, the `unsafe_code` expectation, the re-export of `slang-compiler-sys` and the `use` of `slang-src` under the condition of the target table, the generated module with its two expectations, and its re-export, and nothing hand-written, and the test binary declares `symbols`. |
 | RSYS-3 | 5.1 | A wrapper project builds slang-rhi out of tree from the tree in place, with an INTERFACE `slang` target over the headers of the vendored Slang and `SLANG_STATIC`. |
 | RSYS-4 | 5.2 | The options of the table, FetchContent disconnected, and the Vulkan headers taken from the tree, so the configure step reaches no network. |
 | RSYS-5 | 5.3 | The wrapper removes the warnings as errors of slang-rhi. |

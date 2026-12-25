@@ -7,7 +7,7 @@ use super::{
 use crate::call::{self, Bound, Subject};
 use crate::error::{Error, ErrorKind};
 use crate::layout::Scalar;
-use crate::marshal::{self, Marshalled, Value, marshal, scalar_type};
+use crate::marshal::{self, BufferElementType, Marshalled, Value, marshal, scalar_type};
 use crate::tensor::Strided;
 
 type Argument = call::Argument<(), (), (), (), ()>;
@@ -47,7 +47,7 @@ fn bound(scalar: Scalar, len: usize, identity: usize) -> Bound<()> {
     Bound {
         handle: (),
         stride: 4,
-        element: scalar_type(scalar),
+        element: BufferElementType::Plain(scalar_type(scalar)),
         len,
         size: 4 * u64::try_from(len).expect("the length fits"),
         on_device: true,
@@ -74,21 +74,21 @@ fn with_gradient(shape: &[usize], identity: usize) -> View<()> {
 
 fn tensor(name: &'static str, view: View<()>) -> Given<'static, (), Argument> {
     Given {
-        name,
+        name: name.into(),
         argument: Setting::Tensor(view),
     }
 }
 
 fn set(name: &'static str, value: impl Value) -> Given<'static, (), Argument> {
     Given {
-        name,
+        name: name.into(),
         argument: Setting::Shared(Argument::Value(marshal(&value))),
     }
 }
 
 fn bind(name: &'static str, identity: usize) -> Given<'static, (), Argument> {
     Given {
-        name,
+        name: name.into(),
         argument: Setting::Shared(Argument::Buffer(bound(Scalar::Float32, 4, identity))),
     }
 }
@@ -146,7 +146,7 @@ fn derived(
 
 fn map(name: &'static str, dims: &[usize]) -> Map<'static> {
     Map {
-        name,
+        name: name.into(),
         dims: dims.to_vec(),
     }
 }
@@ -248,7 +248,7 @@ fn a_tensor_whose_shape_does_not_fit_the_call_is_refused() {
 }
 
 #[test]
-fn a_name_that_is_unknown_missing_or_set_in_two_ways_is_refused() {
+fn a_name_that_is_unknown_or_missing_is_refused() {
     let with = |given| {
         let mut arguments = complete();
         arguments.push(given);
@@ -260,10 +260,6 @@ fn a_name_that_is_unknown_missing_or_set_in_two_ways_is_refused() {
         (
             with(set("e", 1.0_f32)),
             "the function `f` has no parameter `e`, and its module has no global parameter at that path",
-        ),
-        (
-            with(tensor("a", floats(&[3], 1))),
-            "the call of the function `f` sets the parameter `a` both with `set` and with `tensor`",
         ),
         (missing, "the parameter `b` of the function `f` is not set"),
     ] {
@@ -739,7 +735,7 @@ fn each_row_of_an_array_or_a_matrix_reaches_the_kernel_with_four_components() {
         assert_eq!(
             Parts::of(&ty).field_value(&value),
             Marshalled {
-                ty: marshal::ValueType::Plain {
+                ty: marshal::PlainType {
                     scalar: Scalar::Float32,
                     dims
                 },

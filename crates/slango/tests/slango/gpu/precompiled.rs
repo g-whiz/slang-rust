@@ -226,29 +226,6 @@ fn a_precompiled_kernel_runs_over_a_buffer_of_a_struct_element() -> slango::Resu
     Ok(())
 }
 
-#[test]
-fn a_struct_element_is_rejected_as_a_plain_value_before_any_work() -> slango::Result<()> {
-    let device = device();
-    let [_, module] = both(&device, "particles.slang")?;
-    let particle = Particle {
-        position: [1.0, 2.0, 3.0],
-        mass: 4.0,
-        velocity: [5.0, 6.0],
-    };
-    let buffer = Buffer::from_slice(&device, &[particle])?;
-    let error = module
-        .kernel("advance")?
-        .call()
-        .set("step", particle)
-        .set("count", 1_u32)
-        .bind("particles", &buffer)
-        .dispatch([1, 1, 1])
-        .expect_err("a structure is not a plain value");
-    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-    assert_eq!(buffer.read()?, [particle]);
-    Ok(())
-}
-
 /// A structure of 8 bytes, a smaller stride than that of `Particle`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pair {

@@ -1,4 +1,4 @@
-use slango::TextureFormat;
+use slango::ColourFormat;
 
 #[path = "../../src/bin/windowed-renderer/format.rs"]
 mod format;
@@ -16,7 +16,7 @@ fn chooses_the_first_format_that_slango_supports() {
         colour_format(&formats),
         Some((
             wgpu::TextureFormat::Bgra8UnormSrgb,
-            TextureFormat::Bgra8UnormSrgb
+            ColourFormat::Bgra8UnormSrgb
         ))
     );
 }
@@ -24,15 +24,15 @@ fn chooses_the_first_format_that_slango_supports() {
 #[test]
 fn maps_each_supported_format_to_its_slango_format() {
     let pairs = [
-        (wgpu::TextureFormat::Rgba8Unorm, TextureFormat::Rgba8Unorm),
+        (wgpu::TextureFormat::Rgba8Unorm, ColourFormat::Rgba8Unorm),
         (
             wgpu::TextureFormat::Rgba8UnormSrgb,
-            TextureFormat::Rgba8UnormSrgb,
+            ColourFormat::Rgba8UnormSrgb,
         ),
-        (wgpu::TextureFormat::Bgra8Unorm, TextureFormat::Bgra8Unorm),
+        (wgpu::TextureFormat::Bgra8Unorm, ColourFormat::Bgra8Unorm),
         (
             wgpu::TextureFormat::Bgra8UnormSrgb,
-            TextureFormat::Bgra8UnormSrgb,
+            ColourFormat::Bgra8UnormSrgb,
         ),
     ];
     for (format, expected) in pairs {

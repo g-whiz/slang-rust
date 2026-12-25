@@ -7,7 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use slango::{
-    AdapterSelection, Buffer, Device, Error, ErrorKind, Module, RenderPipelineOptions, Result,
+    AdapterSelection, Buffer, Device, Error, ErrorKind, Module, RenderPipeline,
+    RenderPipelineOptions, Result,
 };
 
 #[cfg(all(
@@ -283,7 +284,12 @@ public float first() { return values[0]; }
 fn a_render_pipeline_that_uses_a_pointer_is_an_unsupported_parameter() {
     let module = load(&device(), USED);
     assert_refused(
-        module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default()),
+        RenderPipeline::new(
+            &module,
+            "vsMain",
+            "fsMain",
+            &RenderPipelineOptions::default(),
+        ),
         ErrorKind::UnsupportedParameter,
         &["`fsMain`", "the pointer `values`"],
     );
@@ -402,7 +408,12 @@ fn a_pointer_that_no_code_uses_matters_only_on_a_device_without_pointers() -> Re
     let device = device();
     let module = load(&device, UNUSED);
     assert_an_unused_pointer_matters_only_without_pointers(&device, &module)?;
-    let pipeline = module.render_pipeline("vsMain", "fsMain", &RenderPipelineOptions::default());
+    let pipeline = RenderPipeline::new(
+        &module,
+        "vsMain",
+        "fsMain",
+        &RenderPipelineOptions::default(),
+    );
     if REFUSES_DECLARED_POINTERS {
         assert_refused(
             pipeline,
@@ -463,8 +474,7 @@ RWStructuredBuffer<float> results;
 void rayGen() { results[0] = 1.0; }
 "#,
     );
-    let pipeline = module
-        .ray_tracing_pipeline()
+    let pipeline = slango::RayTracingPipeline::builder(&module)
         .ray_generation("rayGen")
         .max_payload_size(4)
         .max_attribute_size(8)

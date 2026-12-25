@@ -1,6 +1,7 @@
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use slango::__private::{
     Access, ElementType, Interface, KernelInterface, LoadedModule, Parameter, ParameterKind,
@@ -17,8 +18,16 @@ mod ray_tracing;
 mod structs;
 mod types;
 
-/// The items of `Shader` whose names no field or method of a kernel may take.
+/// The items of `Shader` whose names no method of a kernel may take.
 const SHADER_ITEMS: [&str; 2] = ["load", "module"];
+
+/// The names that a later version is likely to give an item of `Shader`,
+/// which are taken already so that the item breaks no shader then.
+const RESERVED_SHADER_ITEMS: [&str; 3] = ["device", "new", "render_pipeline"];
+
+/// The names that a later version is likely to give a type, which are taken
+/// already so that the type breaks no shader then.
+const RESERVED_TYPES: [&str; 2] = ["RenderPipelineOptions", "ShaderRenderPipeline"];
 
 /// Returns the tokens of the bindings of a precompiled module.
 pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
@@ -49,7 +58,12 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         .collect();
     let structures = structs::Structures::collect(&inputs)?;
     let mut types = Scope::reserving(&["Shader"], "the struct `Shader`");
+    types.reserve(&RESERVED_TYPES, "a type reserved for a later version");
     let mut shader_items = Scope::reserving(&SHADER_ITEMS, "an item of `Shader`");
+    shader_items.reserve(
+        &RESERVED_SHADER_ITEMS,
+        "an item of `Shader` reserved for a later version",
+    );
     let ray_tracing = ray_tracing
         .map(|ray_tracing| ray_tracing::items(ray_tracing, &mut types, &mut shader_items))
         .transpose()?;
@@ -57,16 +71,11 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         quote! {
             ///
             /// The items for its ray tracing pipelines, such as
-            /// `ray_tracing_pipeline` and `RayTracingDesc`, exist only when
+            /// `ray_tracing_pipeline` and `RayTracingPipelineOptions`, exist only when
             /// `slango` is built with its feature `rhi`.
         }
     });
-    let Kernels {
-        items,
-        fields,
-        lookups,
-        methods,
-    } = Kernels::generate(kernels, &mut types, &mut shader_items)?;
+    let Kernels { items, methods } = Kernels::generate(kernels, &mut types, &mut shader_items)?;
     let structure_items = structures.items(&mut types)?;
 
     Ok(quote! {
@@ -85,18 +94,17 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         ///
         /// A kernel is a function of the module that runs on many threads of
         /// the GPU at once. [`Shader::load`] creates the module on a device,
-        /// and each kernel of the module runs with typed arguments.
+        /// a method returns each kernel, and a kernel runs with typed
+        /// arguments.
         #(#methods)*
         #ray_tracing_doc
         #[derive(Clone, Debug)]
         pub struct Shader {
-            #(#fields)*
             module: ::slango::Module,
         }
 
         impl Shader {
-            /// Loads the module on `device` and looks up each kernel that is a
-            /// field of `Shader`.
+            /// Loads the module on `device`.
             ///
             /// With the feature `wgpu` of `slango`, the load creates the code
             /// that was compiled when the crate was built, with no call into
@@ -111,11 +119,8 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
             /// [`slango::Device::load_module`] gives, or when the version of
             /// `slango` differs from the one that generated the bindings.
             pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
-                let module = ::slango::__private::load_embedded(device, &EMBEDDED)?;
-                ::core::result::Result::Ok(Self {
-                    #(#lookups)*
-                    module,
-                })
+                let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;
+                ::core::result::Result::Ok(Self { module })
             }
 
             /// Returns the module, for what the typed kernels do not offer,
@@ -128,13 +133,22 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
     })
 }
 
-/// Returns the constant `EMBEDDED` of each backend, which holds what
-/// `Shader::load` gives `slango` on that backend.
+/// Returns the private constant `EMBEDDED` of `Shader` for each backend, which
+/// holds what `Shader::load` gives `slango` on that backend.
 fn embedded(encoded: &[u8], modules: &[LoadedModule]) -> Result<TokenStream> {
     let version = Literal::u32_unsuffixed(slango::__private::ENCODING_VERSION);
     let encoded = Literal::byte_string(encoded);
-    let sources = in_import_order(modules)?
-        .into_iter()
+    let modules = in_import_order(modules)?;
+    let include_errors = included_files(&modules).into_iter().map(|(module, file)| {
+        let message = format!(
+            "the Slang file `{}` includes the file `{}` with `#include` or `__include`, but the bindings embed only modules when slango has the feature `rhi`, so make the included file a module and `import` it",
+            module.path.display(),
+            file.display()
+        );
+        quote!(::core::compile_error!(#message);)
+    });
+    let sources = modules
+        .iter()
         .map(|module| {
             let name = &module.name;
             let path = utf8(&module.path)?;
@@ -155,155 +169,120 @@ fn embedded(encoded: &[u8], modules: &[LoadedModule]) -> Result<TokenStream> {
                 "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
             );
 
-            /// The module of the bindings for slango with the feature `wgpu`:
-            /// its layout snapshot with its SPIR-V, encoded when the crate
-            /// was built.
-            const EMBEDDED: ::slango::__private::Embedded<'static> =
-                ::slango::__private::Embedded { encoded: #encoded };
+            impl Shader {
+                /// The module of the bindings for slango with the feature
+                /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+                /// the crate was built.
+                const EMBEDDED: ::slango::__private::Embedded<'static> =
+                    ::slango::__private::Embedded { encoded: #encoded };
+            }
         }
 
         ::slango::__private::rhi_only! {
-            /// The module of the bindings for slango with the feature `rhi`:
-            /// the Slang source of the module and of each module that it
-            /// imports, each after the modules that it imports, which a load
-            /// compiles for the device.
-            const EMBEDDED: ::slango::__private::Embedded<'static> =
-                ::slango::__private::Embedded {
-                    sources: &[#(#sources),*],
-                };
+            #(#include_errors)*
+
+            impl Shader {
+                /// The module of the bindings for slango with the feature
+                /// `rhi`: the Slang source of the module and of each module
+                /// that it imports, each after the modules that it imports,
+                /// which a load compiles for the device.
+                const EMBEDDED: ::slango::__private::Embedded<'static> =
+                    ::slango::__private::Embedded {
+                        sources: &[#(#sources),*],
+                    };
+            }
         }
     })
 }
 
-/// The generated code of the kernels of a module, with one entry for each
-/// kernel in `items` and for each kernel that is a field of `Shader` in
-/// `fields` and `lookups`.
+/// The generated code of the kernels of a module.
 struct Kernels {
+    /// The items of each kernel.
     items: Vec<TokenStream>,
-    fields: Vec<TokenStream>,
-    lookups: Vec<TokenStream>,
-    /// The paragraphs of the documentation of `Shader` that name each method
-    /// that returns a kernel.
+    /// The paragraphs of the documentation of `Shader` that name the method
+    /// of each kernel.
     methods: Vec<TokenStream>,
 }
 
 impl Kernels {
     /// Generates the code of `kernels`, and takes the names of their types
-    /// in `types` and those of their fields and methods in `shader_items`.
+    /// in `types` and those of their methods in `shader_items`.
     fn generate(
         kernels: &[KernelInterface],
         types: &mut Scope,
         shader_items: &mut Scope,
     ) -> Result<Self> {
         let mut items = Vec::with_capacity(kernels.len());
-        let mut fields = Vec::with_capacity(kernels.len());
-        let mut lookups = Vec::with_capacity(kernels.len());
-        let mut methods = Vec::new();
+        let mut methods = Vec::with_capacity(kernels.len());
         for kernel in kernels {
-            let what = format!("the kernel `{}`", kernel.name);
-            let name = upper_camel_case(&kernel.name);
+            let slang_name = &kernel.name;
+            let what = format!("the kernel `{slang_name}`");
+            let name = upper_camel_case(slang_name);
             let type_name = types.take(name.clone(), what.clone())?;
             let args_name = types.take(
                 format!("{name}Args"),
-                format!("the arguments of the kernel `{}`", kernel.name),
+                format!("the arguments of the kernel `{slang_name}`"),
             )?;
-            let field = shader_items.take(snake_case(&kernel.name), what)?;
+            let method_name = shader_items.take(snake_case(slang_name), what)?;
             let kernel_items = kernel_items(kernel, &type_name, &args_name)?;
-            let slang_name = &kernel.name;
-            match Reach::of(kernel) {
-                Reach::Field => {
-                    items.push(kernel_items);
-                    let doc = format!(" The kernel `{slang_name}`.");
-                    fields.push(quote! {
-                        #[doc = #doc]
-                        pub #field: #type_name,
-                    });
-                    lookups.push(quote! {
-                        #field: #type_name { kernel: module.kernel(#slang_name)?.clone() },
-                    });
-                }
-                Reach::Method => {
-                    let method = kernel_method(slang_name, &field, &type_name);
-                    items.push(quote!(#kernel_items #method));
-                    let field = field.to_string();
-                    let target = field.strip_prefix("r#").unwrap_or(&field);
-                    let doc = format!(
-                        " The method [`{field}`](Self::{target}) returns the kernel `{slang_name}`."
-                    );
-                    methods.push(quote!(#[doc = ""] #[doc = #doc]));
-                }
-                Reach::MethodOnRhi => {
-                    let method = kernel_method(slang_name, &field, &type_name);
-                    items.push(quote! {
-                        ::slango::__private::rhi_only! { #kernel_items #method }
-                    });
-                    let doc = format!(
-                        " The method `{field}` returns the kernel `{slang_name}`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`."
-                    );
-                    methods.push(quote!(#[doc = ""] #[doc = #doc]));
-                }
-            }
+            let method = kernel_method(slang_name, &method_name, &type_name);
+            let method_name = method_name.to_string();
+            let doc = if uses_acceleration_structure(kernel) {
+                items.push(quote! {
+                    ::slango::__private::rhi_only! { #kernel_items #method }
+                });
+                format!(
+                    " The method `{method_name}` returns the kernel `{slang_name}`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`."
+                )
+            } else {
+                items.push(quote!(#kernel_items #method));
+                let target = method_name.strip_prefix("r#").unwrap_or(&method_name);
+                format!(
+                    " The method [`{method_name}`](Self::{target}) returns the kernel `{slang_name}`."
+                )
+            };
+            methods.push(quote!(#[doc = ""] #[doc = #doc]));
         }
-        Ok(Self {
-            items,
-            fields,
-            lookups,
-            methods,
-        })
+        Ok(Self { items, methods })
     }
 }
 
-/// How a program reaches a kernel through `Shader`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reach {
-    /// A field, which the load of the module looks up.
-    Field,
-    /// A method that looks the kernel up, because a device can reject a
-    /// kernel with a parameter of an acceleration structure or a byte-address
-    /// buffer while it runs the rest of the module.
-    Method,
-    /// A method for the backend rhi only, because the backend wgpu runs no
-    /// kernel that uses an acceleration structure.
-    MethodOnRhi,
+/// Returns whether the code of a kernel uses an acceleration structure, so
+/// that its items exist for the backend rhi only, because the backend wgpu
+/// runs no such kernel.
+fn uses_acceleration_structure(kernel: &KernelInterface) -> bool {
+    kernel.parameters.iter().any(|parameter| {
+        matches!(
+            parameter.kind,
+            ParameterKind::AccelerationStructure { used: true }
+        )
+    })
 }
 
-impl Reach {
-    fn of(kernel: &KernelInterface) -> Self {
-        kernel
-            .parameters
-            .iter()
-            .fold(Self::Field, |reach, parameter| match parameter.kind {
-                ParameterKind::AccelerationStructure { used: true } => Self::MethodOnRhi,
-                ParameterKind::AccelerationStructure { used: false }
-                | ParameterKind::UnusedCooperativeMatrix
-                    if reach == Self::Field =>
-                {
-                    Self::Method
-                }
-                _ => reach,
-            })
-    }
-}
-
-/// Returns the block with the method of `Shader` that looks up a kernel that
-/// a device can reject.
+/// Returns the block with the method of `Shader` that returns a kernel.
+///
+/// Every kernel is a method that returns a `Result`, because a device can
+/// reject a kernel while it runs the rest of the module, so that a change of
+/// a parameter in the shader does not change how a program reaches a kernel.
 fn kernel_method(slang_name: &str, method: &Ident, type_name: &Ident) -> TokenStream {
-    let doc = format!(" The kernel `{slang_name}`, looked up when this method is called, because");
+    let doc = format!(" Returns the kernel `{slang_name}`.");
     quote! {
         impl Shader {
             #[doc = #doc]
-            /// a device can reject a kernel with a parameter of an acceleration
-            /// structure or a byte-address buffer while it runs the rest of the
-            /// module.
+            ///
+            /// The load of the module created the kernel, so the call only
+            /// looks it up and returns a handle to it, which a program can
+            /// keep.
             ///
             /// # Errors
             ///
-            /// Returns an error of the kind
+            /// Returns a [`slango::Error`] for the reasons that
+            /// [`slango::Module::kernel`] gives, such as one of the kind
             /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
             /// device cannot run the kernel.
             pub fn #method(&self) -> ::slango::Result<#type_name> {
                 ::core::result::Result::Ok(#type_name {
-                    kernel: self.module.kernel(#slang_name)?.clone(),
+                    kernel: ::core::clone::Clone::clone(self.module.kernel(#slang_name)?),
                 })
             }
         }
@@ -620,7 +599,7 @@ fn call_method(kind: &ParameterKind) -> &'static str {
         ParameterKind::Texture => "texture",
         ParameterKind::Sampler => "sampler",
         ParameterKind::AccelerationStructure { .. } => "tlas",
-        ParameterKind::UnusedCooperativeMatrix => "cooperative_matrix",
+        ParameterKind::UnusedCooperativeMatrix => "cooperative_vector_matrix",
     }
 }
 
@@ -701,18 +680,24 @@ fn utf8(path: &Path) -> Result<&str> {
 /// module of the shader, which imports every other, comes last. It fails
 /// when no module is given or when modules import each other.
 fn in_import_order(modules: &[LoadedModule]) -> Result<Vec<&LoadedModule>> {
-    let mut remaining: Vec<&LoadedModule> = modules.iter().collect();
+    let mut remaining: Vec<(&LoadedModule, PathBuf, HashSet<PathBuf>)> = modules
+        .iter()
+        .map(|module| {
+            let files = module.files.iter().map(|file| identity(file)).collect();
+            (module, identity(&module.path), files)
+        })
+        .collect();
     let mut ordered = Vec::with_capacity(modules.len());
     while !remaining.is_empty() {
-        let ready = remaining.iter().position(|module| {
+        let ready = remaining.iter().position(|(module, _, files)| {
             !remaining
                 .iter()
-                .any(|other| other.name != module.name && module.files.contains(&other.path))
+                .any(|(other, path, _)| other.name != module.name && files.contains(path))
         });
         let Some(ready) = ready else {
             let names: Vec<&str> = remaining
                 .iter()
-                .map(|module| module.name.as_str())
+                .map(|(module, ..)| module.name.as_str())
                 .collect();
             return Err(
                 Error::new(ErrorKind::Compile, GENERATE).with_detail(format!(
@@ -721,13 +706,45 @@ fn in_import_order(modules: &[LoadedModule]) -> Result<Vec<&LoadedModule>> {
                 )),
             );
         };
-        ordered.push(remaining.remove(ready));
+        ordered.push(remaining.remove(ready).0);
     }
     if ordered.is_empty() {
         return Err(Error::new(ErrorKind::Compile, GENERATE)
             .with_detail("Slang reports no module for the shader".to_owned()));
     }
     Ok(ordered)
+}
+
+/// Returns each file that a module includes, once, with the first of
+/// `modules` that lists it.
+///
+/// Slang lists the files of a module together with those of the modules that
+/// it imports, so the first module in import order is the one whose text
+/// includes the file.
+fn included_files<'a>(modules: &[&'a LoadedModule]) -> Vec<(&'a LoadedModule, &'a Path)> {
+    let mut known: HashSet<PathBuf> = modules
+        .iter()
+        .map(|module| identity(&module.path))
+        .collect();
+    modules
+        .iter()
+        .flat_map(|&module| {
+            module
+                .files
+                .iter()
+                .map(move |file| (module, file.as_path()))
+        })
+        .filter(|(_, file)| known.insert(identity(file)))
+        .collect()
+}
+
+/// Returns a path that is equal for two paths of one file, because Slang
+/// names the file of a module by the path through which it found the module,
+/// and the files that it read by their canonical paths.
+///
+/// A path that names no file stands for itself.
+fn identity(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
 fn no_element(name: &str) -> String {

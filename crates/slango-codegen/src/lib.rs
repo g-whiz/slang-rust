@@ -20,8 +20,8 @@
 //! For a file with a ray generation entry point, a function marked
 //! `[shader("raygeneration")]` that starts the tracing of rays, the generated
 //! code also holds the items for ray tracing pipelines: an enumeration for
-//! each stage that the file has an entry point of, the structs that describe a
-//! pipeline and the arguments of a trace, and the pipeline itself.
+//! each ray tracing stage, the structs that describe a pipeline and the
+//! arguments of a trace, and the pipeline itself.
 //!
 //! These items, and those of a kernel that uses an acceleration structure, the
 //! geometry that rays are traced through, exist only in a program whose
@@ -39,14 +39,19 @@
 //! a program, it shares the program's `slango`, Cargo enables both backend
 //! features on it, and the build of `slango` stops with an error.
 //!
-//! Every failure is an [`Error`]. Its [`Error::kind`] is
-//! [`ErrorKind::Compile`] when Slang cannot read or compile the file,
-//! [`ErrorKind::Unsupported`] when the generator has no Rust type for a
-//! parameter or a field, a kernel uses a pointer or cooperative vectors, or
-//! `slango` does not support a ray tracing entry point, and
+//! Every failure is an [`Error`]. Its [`Error::kind`] is [`ErrorKind::Io`]
+//! when the file cannot be read, [`ErrorKind::Compile`] when Slang cannot
+//! compile it, [`ErrorKind::Unsupported`] when the generator has no Rust type
+//! for a parameter or a field, a kernel uses a pointer or cooperative vectors,
+//! or `slango` does not support a ray tracing entry point, and
 //! [`ErrorKind::NameConflict`] when the names of the module give no distinct
-//! Rust names.
-//! [`Error::report`] gives the text of an error with each of its causes.
+//! Rust names. [`Error::report`] gives the text of an error with each of its
+//! causes.
+//!
+//! A file that the module, or a module that it imports, includes with
+//! `#include` or `__include` is no failure of the generator. The generated
+//! code then holds a `compile_error!` that names the file, and only a program
+//! whose `slango` has the feature `rhi` gets that error.
 //!
 //! # Examples
 //!
@@ -78,12 +83,39 @@
 //! shared library of the Vulkan SDK, a program that uses this crate needs
 //! that library when it starts.
 //!
+//! # Stability
+//!
+//! This crate follows [Semantic Versioning](https://semver.org/) for its
+//! documented public API, safe and unsafe functions alike, and for the names
+//! and meanings of its Cargo features. An incompatible change of these comes
+//! only with a new major version. Cargo features whose name starts with
+//! `unstable-` are the exception and can change in a minor release. A minor
+//! release can also raise the minimum supported Rust version, and a patch
+//! release does not.
+//!
+//! All crates of the slang-rust project share one version and require each
+//! other at exactly that version. A program that depends on several of them
+//! keeps them at the same version and updates them together.
+//!
+//! The promise of Semantic Versioning covers the functions and types of this
+//! crate. Of the text that they generate, it covers only the items that the
+//! documentation of
+//! [`slango_macros::shader!`](../slango_macros/macro.shader.html) describes.
+//! The rest of the generated code calls hidden items of [`slango`] and can
+//! change in a minor release, so generate it again after every update instead
+//! of keeping a copy.
+//!
+//! The promise does not cover items that the documentation hides.
+//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! [`generate`] refuses some Slang files that the published release
 //! `0.2.0-alpha.1` of this crate accepted. The section of the same name in the
 //! crate documentation of `slango-macros` lists them, because the macro
-//! refuses the same files.
+//! refuses the same files, and the changes of the generated items.
+//!
+//! A file that cannot be read now fails with the kind [`ErrorKind::Io`], where
+//! it failed with [`ErrorKind::Compile`].
 
 mod emit;
 mod error;
@@ -120,9 +152,11 @@ const COMPILE: &str = "generate the bindings of the Slang file";
 ///
 /// Returns an [`Error`] of these kinds:
 ///
-/// - [`ErrorKind::Compile`] when a relative `path` cannot be resolved
-///   against the working directory, or `slango` cannot read or compile the
-///   file.
+/// - [`ErrorKind::Io`] when a relative `path` cannot be resolved against the
+///   working directory, or the file at `path` cannot be read as text, such as
+///   when it does not exist.
+/// - [`ErrorKind::Compile`] when Slang cannot compile the file, such as when it
+///   imports a module that Slang does not find, or `path` is not valid UTF-8.
 /// - [`ErrorKind::Unsupported`] when a kernel has a parameter for which the
 ///   generator has no Rust type, when a kernel uses a pointer, a
 ///   `ByteAddressBuffer`, an `RWByteAddressBuffer`, or cooperative vectors, or
@@ -140,21 +174,25 @@ pub fn generate(path: impl AsRef<Path>) -> Result<TokenStream> {
 
 fn generate_file(path: &Path) -> Result<TokenStream> {
     let path = std::path::absolute(path).map_err(|error| {
-        Error::new(ErrorKind::Compile, COMPILE).with_detail(format!(
+        Error::new(ErrorKind::Io, COMPILE).with_detail(format!(
             "cannot resolve `{}` against the working directory: {error}",
             path.display()
         ))
     })?;
-    let precompiled = slango::__private::precompile_file(&path).map_err(|error| {
-        let kind = match error.kind() {
-            slango::ErrorKind::UnsupportedParameter | slango::ErrorKind::Unsupported => {
-                ErrorKind::Unsupported
-            }
-            _ => ErrorKind::Compile,
-        };
-        Error::new(kind, COMPILE).with_source(error)
-    })?;
+    let precompiled = slango::__private::precompile_file(&path)
+        .map_err(|error| Error::new(kind_of(&error), COMPILE).with_source(error))?;
     generate_precompiled(&precompiled)
+}
+
+/// Returns the kind of a failure of `slango` to compile a file.
+fn kind_of(error: &slango::Error) -> ErrorKind {
+    match error.kind() {
+        slango::ErrorKind::Io => ErrorKind::Io,
+        slango::ErrorKind::UnsupportedParameter | slango::ErrorKind::Unsupported => {
+            ErrorKind::Unsupported
+        }
+        _ => ErrorKind::Compile,
+    }
 }
 
 /// Returns the Rust code of the bindings of a module that

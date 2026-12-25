@@ -416,7 +416,7 @@ impl CooperativeVectorMatrixDesc {
     }
 }
 
-/// One matrix that
+/// One matrix that [`Device::convert_cooperative_vector_matrix`] or
 /// [`CommandEncoder::convert_cooperative_vector_matrices`] converts: where
 /// and how the conversion writes it, and where and how it reads it.
 ///
@@ -449,9 +449,10 @@ impl CooperativeVectorMatrixDesc {
     reason = "a program builds a conversion with a struct literal, whose field names keep the destination and the source apart"
 )]
 pub struct CooperativeVectorConversionDesc {
-    /// The matrix that the conversion writes, in the destination buffer.
+    /// The matrix that the conversion writes, in the destination buffer or
+    /// slice.
     pub destination: CooperativeVectorMatrixDesc,
-    /// The matrix that the conversion reads, in the source buffer.
+    /// The matrix that the conversion reads, in the source buffer or slice.
     pub source: CooperativeVectorMatrixDesc,
 }
 
@@ -694,6 +695,8 @@ impl Device {
     /// `coopVecMatMul` of Slang. A shader on a Vulkan device uses only the
     /// combinations of this list. Neither this crate nor slang-rhi compares a
     /// shader with the list, so a program does, before it creates a pipeline.
+    /// The list leaves out a combination with a component type that this
+    /// crate does not know.
     ///
     /// # Examples
     ///
@@ -702,22 +705,19 @@ impl Device {
     /// compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
-    /// use slang_rhi::{CooperativeVectorComponentType, Device, DeviceOptions};
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{CooperativeVectorComponentType, Device, DeviceDesc};
     ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// if device.info().cooperative_vectors() {
     ///     let half = CooperativeVectorComponentType::Float16;
-    ///     let offered = device
-    ///         .cooperative_vector_properties()?
-    ///         .iter()
-    ///         .any(|entry| {
-    ///             entry.input_type == half
-    ///                 && entry.input_interpretation == half
-    ///                 && entry.matrix_interpretation == half
-    ///                 && entry.bias_interpretation == half
-    ///                 && entry.result_type == half
-    ///         });
+    ///     let offered = device.cooperative_vector_properties()?.iter().any(|entry| {
+    ///         entry.input_type == half
+    ///             && entry.input_interpretation == half
+    ///             && entry.matrix_interpretation == half
+    ///             && entry.bias_interpretation == half
+    ///             && entry.result_type == half
+    ///     });
     ///     println!("16-bit cooperative vectors: {offered}");
     /// }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -729,12 +729,9 @@ impl Device {
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
     /// call into slang-rhi, when
     /// [`DeviceInfo::cooperative_vectors`](crate::DeviceInfo::cooperative_vectors)
-    /// is false. Returns an error of kind
-    /// [`ErrorKind::Unrecognized`](crate::ErrorKind::Unrecognized) when
-    /// slang-rhi reports a component type that this crate does not know, and
-    /// otherwise the error that slang-rhi reports.
+    /// is false, and otherwise the error that slang-rhi reports.
     pub fn cooperative_vector_properties(&self) -> Result<Vec<CooperativeVectorProperties>> {
-        self.offered_combinations(Operation::CooperativeVectorProperties)
+        self.offered_combinations(Operation::GetCooperativeVectorProperties)
     }
 
     /// Returns the size in bytes of `matrix` on the device, without its
@@ -777,7 +774,7 @@ impl Device {
         &self,
         matrix: &CooperativeVectorMatrixDesc,
     ) -> Result<u64> {
-        let operation = Operation::CooperativeVectorMatrixSize;
+        let operation = Operation::GetCooperativeVectorMatrixSize;
         let offered = self.offered_combinations(operation)?;
         let raw = matrix.to_raw(operation)?;
         check_component_type(matrix.component_type, &offered, operation)?;
@@ -802,13 +799,13 @@ impl Device {
     /// time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
+    /// use slang_rhi::slang_compiler::GlobalSession;
     /// use slang_rhi::{
-    ///     CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
-    ///     CooperativeVectorMatrixLayout, Device, DeviceOptions,
+    ///     CooperativeVectorComponentType, CooperativeVectorConversionDesc,
+    ///     CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout, Device, DeviceDesc,
     /// };
     ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// let weights: Vec<u8> = [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]
     ///     .iter()
     ///     .flat_map(|value| value.to_le_bytes())
@@ -827,7 +824,11 @@ impl Device {
     /// );
     /// let size = device.cooperative_vector_matrix_size(&destination)?;
     /// let mut converted = vec![0; usize::try_from(size)?];
-    /// device.convert_cooperative_vector_matrix(&mut converted, &destination, &weights, &source)?;
+    /// let conversion = CooperativeVectorConversionDesc {
+    ///     destination,
+    ///     source,
+    /// };
+    /// device.convert_cooperative_vector_matrix(&mut converted, &weights, &conversion)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -839,9 +840,8 @@ impl Device {
     /// [`DeviceInfo::cooperative_vectors`](crate::DeviceInfo::cooperative_vectors)
     /// is false. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
-    /// before the conversion, when
-    /// [`Device::cooperative_vector_matrix_size`] refuses one of the matrices,
-    /// or when one of these does not hold:
+    /// before the conversion, when [`Device::cooperative_vector_matrix_size`]
+    /// refuses one of the matrices, or when one of these does not hold:
     ///
     /// - Both matrices have the same rows and columns.
     /// - Their component types are equal, or one is
@@ -853,26 +853,26 @@ impl Device {
     /// Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns
     /// the size 0 for a matrix, and otherwise the error that slang-rhi
-    /// reports. With [`DeviceOptions::validation`](crate::DeviceOptions::validation)
-    /// on, slang-rhi also refuses a matrix in a layout of the driver whose
-    /// offset is not a multiple of 64.
+    /// reports. With
+    /// [`DeviceDesc::with_validation`](crate::DeviceDesc::with_validation) on,
+    /// slang-rhi also refuses a matrix in a layout of the driver whose offset
+    /// is not a multiple of 64.
     pub fn convert_cooperative_vector_matrix(
         &self,
         destination: &mut [u8],
-        destination_matrix: &CooperativeVectorMatrixDesc,
         source: &[u8],
-        source_matrix: &CooperativeVectorMatrixDesc,
+        matrix: &CooperativeVectorConversionDesc,
     ) -> Result<()> {
         let operation = Operation::ConvertCooperativeVectorMatrix;
         let offered = self.offered_combinations(operation)?;
-        let (mut to, from) = self.sized_pair(destination_matrix, source_matrix, &offered)?;
-        for (matrix, len, what) in [
+        let (mut to, from) = self.sized_pair(&matrix.destination, &matrix.source, &offered)?;
+        for (sized, len, what) in [
             (&to, destination.len(), "destination"),
             (&from, source.len(), "source"),
         ] {
             let len = u64::try_from(len)
                 .map_err(|_overflow| Error::invalid(operation, "a slice is too long"))?;
-            check_fits(matrix, len, what)?;
+            check_fits(sized, len, what)?;
         }
         let device = self.as_ptr();
         let (to_bytes, to_len) = (destination.as_mut_ptr().cast::<c_void>(), destination.len());
@@ -946,9 +946,7 @@ impl Device {
             unsafe { IDevice::getCooperativeVectorProperties(device, entries, &raw mut count) }
         });
         error::check(operation, result, None)?;
-        list.iter()
-            .map(|raw| CooperativeVectorProperties::from_raw(raw, operation))
-            .collect()
+        known_combinations(&list, operation)
     }
 
     /// Returns `matrix` with the size that the device gives it.
@@ -998,6 +996,17 @@ impl Device {
     }
 }
 
+/// Returns the combinations of `list` whose component types this crate knows.
+fn known_combinations(
+    list: &[slang_rhi_sys::CooperativeVectorProperties],
+    operation: Operation,
+) -> Result<Vec<CooperativeVectorProperties>> {
+    list.iter()
+        .map(|raw| error::known(CooperativeVectorProperties::from_raw(raw, operation)))
+        .filter_map(Result::transpose)
+        .collect()
+}
+
 /// Returns `matrix` with the size `size` that slang-rhi returned, which is
 /// never 0 for a matrix.
 fn with_size(
@@ -1039,14 +1048,14 @@ impl CommandEncoder {
     /// time, so it is compiled but not run:
     ///
     /// ```no_run
-    /// use slang_compiler::GlobalSession;
+    /// use slang_rhi::slang_compiler::GlobalSession;
     /// use slang_rhi::{
     ///     BufferDesc, BufferUsage, CooperativeVectorComponentType,
     ///     CooperativeVectorConversionDesc, CooperativeVectorMatrixDesc,
-    ///     CooperativeVectorMatrixLayout, Device, DeviceOptions,
+    ///     CooperativeVectorMatrixLayout, Device, DeviceDesc,
     /// };
     ///
-    /// let device = Device::new(&DeviceOptions::new(GlobalSession::new()?))?;
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
     /// let weights: Vec<u8> = [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0]
     ///     .iter()
     ///     .flat_map(|value| value.to_le_bytes())
@@ -1073,11 +1082,14 @@ impl CommandEncoder {
     ///     device.create_buffer(&BufferDesc::new(size, BufferUsage::UNORDERED_ACCESS), None)?;
     ///
     /// let queue = device.queue()?;
-    /// let mut encoder = queue.encoder()?;
+    /// let mut encoder = queue.create_command_encoder()?;
     /// encoder.convert_cooperative_vector_matrices(
     ///     &output,
     ///     &input,
-    ///     &[CooperativeVectorConversionDesc { destination, source }],
+    ///     &[CooperativeVectorConversionDesc {
+    ///         destination,
+    ///         source,
+    ///     }],
     /// )?;
     /// queue.submit([encoder.finish()?])?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -1175,7 +1187,8 @@ mod tests {
     use super::{
         CooperativeVectorComponentType as Component, CooperativeVectorMatrixDesc as Matrix,
         CooperativeVectorMatrixLayout as Layout, CooperativeVectorProperties, Side, check_address,
-        check_buffers, check_disjoint, check_fits, check_pair, check_places, record, with_size,
+        check_buffers, check_disjoint, check_fits, check_pair, check_places, known_combinations,
+        record, with_size,
     };
     use crate::buffer::{BufferUsage, MemoryType, Region};
     use crate::error::{Error, ErrorKind, Operation};
@@ -1234,11 +1247,11 @@ mod tests {
         }
         let error = Component::from_raw(
             slang_rhi_sys::CooperativeVectorComponentType(15),
-            Operation::CooperativeVectorProperties,
+            Operation::GetCooperativeVectorProperties,
         )
         .expect_err("the type is not known");
         assert_eq!(error.kind(), ErrorKind::Unrecognized);
-        assert_eq!(error.operation(), Operation::CooperativeVectorProperties);
+        assert_eq!(error.operation(), Operation::GetCooperativeVectorProperties);
     }
 
     #[test]
@@ -1261,6 +1274,35 @@ mod tests {
                 result_type: Component::Float32,
                 transpose: true,
             }
+        );
+    }
+
+    #[test]
+    fn a_combination_with_an_unknown_type_is_left_out() {
+        let float = slang_rhi_sys::CooperativeVectorComponentType::Float16;
+        let raw = |result_type| slang_rhi_sys::CooperativeVectorProperties {
+            inputType: float,
+            inputInterpretation: float,
+            matrixInterpretation: float,
+            biasInterpretation: float,
+            resultType: result_type,
+            transpose: false,
+        };
+        let known = known_combinations(
+            &[
+                raw(slang_rhi_sys::CooperativeVectorComponentType::Sint32),
+                raw(slang_rhi_sys::CooperativeVectorComponentType(15)),
+                raw(float),
+            ],
+            OPERATION,
+        )
+        .expect("an unknown type is no error");
+        assert_eq!(
+            known
+                .iter()
+                .map(|properties| properties.result_type)
+                .collect::<Vec<_>>(),
+            [Component::Sint32, Component::Float16]
         );
     }
 

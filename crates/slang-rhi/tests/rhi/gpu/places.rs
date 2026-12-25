@@ -5,7 +5,6 @@
 //! tests call the checks of this module, so no kernel names its entry point
 //! `main`, which slang-rhi does not find on those devices.
 
-use slang_compiler::Toggle;
 use slang_rhi::Device;
 #[cfg(any(feature = "cpu", feature = "cuda"))]
 use slang_rhi::{ErrorKind, ShaderOffset};
@@ -31,7 +30,7 @@ pub(super) fn check_array_elements(device: &Device) {
     let pipeline = pipeline_entry(device, "arrays", ARRAYS, "computeMain");
     let buffers = [0.0, 1.0, 2.0].map(|value| float_buffer(device, &[value]));
     run(device, &pipeline, [1, 1, 1], |root| {
-        let table = root.offset_of("table")?.expect("table");
+        let table = root.offset_of("table")?;
         for (index, buffer) in (0..).zip(&buffers) {
             root.set_buffer(table.with_binding_array_index(index), buffer)?;
         }
@@ -79,10 +78,12 @@ void computeMain(uint3 thread : SV_DispatchThreadID) {{ values[0] = 1.0; }}
 "#
     );
     let pipeline = pipeline_entry(device, name, &source, "computeMain");
+    let values = float_buffer(device, &[0.0]);
     let mut found = None;
     run(device, &pipeline, [0, 1, 1], |root| {
-        found = root.offset_of("values")?;
-        Ok(())
+        let values_offset = root.offset_of("values")?;
+        found = Some(values_offset);
+        root.set_buffer(values_offset, &values)
     });
     found.expect("values")
 }
@@ -102,11 +103,11 @@ pub(super) fn check_foreign_offsets(device: &Device) {
         let values = float_buffer(device, &[0.0]);
         let outputs = [0.0; 4].map(|value| float_buffer(device, &[value]));
         run(device, &pipeline, [1, 1, 1], |root| {
-            let pointer = root.offset_of("source")?.expect("source");
+            let pointer = root.offset_of("source")?;
             assert_eq!(pointer.uniform_offset(), 0);
             root.set_buffer_address(pointer, &source, 0)?;
             root.set_buffer(foreign, &values)?;
-            let items = root.offset_of("items")?.expect("items");
+            let items = root.offset_of("items")?;
             for (index, output) in (0..).zip(&outputs) {
                 root.set_buffer(items.with_binding_array_index(index), output)?;
             }
@@ -129,7 +130,7 @@ pub(super) fn check_foreign_offsets(device: &Device) {
 
 #[test]
 fn a_kernel_finds_each_buffer_of_an_array_at_its_element() {
-    let (options, messages) = options(Toggle::On);
+    let (options, messages) = options(true);
     check_array_elements(&open(&options));
     assert_eq!(messages.errors(), []);
 }

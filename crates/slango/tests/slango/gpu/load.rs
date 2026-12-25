@@ -1,8 +1,11 @@
 use std::error::Error as _;
 
-use slango::{AdapterSelection, Buffer, Device, ErrorKind};
+use slango::{
+    AdapterSelection, Buffer, Device, DeviceOptions, ErrorKind, Sampler, SamplerOptions, Tensor,
+    Texture, TextureFormat,
+};
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 use crate::common::device_without_immediates;
 use crate::common::{device_on, load, shader};
 
@@ -15,6 +18,9 @@ fn a_module_file_with_two_kernels_and_an_import_loads_both_by_name() {
     let module = device()
         .load_module(shader("two_kernels.slang"))
         .expect("the module loads");
+    let names: Vec<&str> = module.kernels().map(slango::Kernel::name).collect();
+    assert_eq!(names, ["scale", "double_each"]);
+    assert_eq!(module.kernels().len(), 2);
     let scale = module.kernel("scale").expect("the kernel `scale`");
     assert_eq!(scale.name(), "scale");
     assert_eq!(scale.thread_group_size(), [64, 1, 1]);
@@ -97,10 +103,9 @@ void amplify(uint3 id : SV_DispatchThreadID, uniform float factor, uniform Run r
 #[test]
 fn a_kernel_with_uniform_parameters_of_its_entry_point_loads_with_immediates() {
     let device = device();
-    #[cfg(feature = "wgpu")]
+    #[cfg(feature = "unstable-wgpu-30")]
     assert!(
-        slango::wgpu::device(&device)
-            .expect("the wgpu device of a device")
+        slango::wgpu_30::device(&device)
             .features()
             .contains(wgpu::Features::IMMEDIATES),
         "the adapter offers immediates"
@@ -109,21 +114,21 @@ fn a_kernel_with_uniform_parameters_of_its_entry_point_loads_with_immediates() {
     module.kernel("amplify").expect("the kernel");
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
 fn a_kernel_with_uniform_parameters_of_its_entry_point_needs_immediates() {
     let error = device_without_immediates()
         .load_module_from_source("kernels", ENTRY_POINT_UNIFORMS)
         .expect_err("the device lacks immediates");
-    assert_eq!(error.kind(), ErrorKind::MissingFeature, "{error}");
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
     assert!(error.to_string().contains("`amplify`"), "{error}");
 }
 
-#[cfg(feature = "wgpu")]
+#[cfg(feature = "unstable-wgpu-30")]
 #[test]
-fn uniform_parameters_of_an_entry_point_over_the_immediate_limit_are_a_missing_feature() {
+fn uniform_parameters_of_an_entry_point_over_the_immediate_limit_are_unsupported() {
     let device = device();
-    let wgpu_device = slango::wgpu::device(&device).expect("the wgpu device of a device");
+    let wgpu_device = slango::wgpu_30::device(&device);
     let has_immediates = wgpu_device.features().contains(wgpu::Features::IMMEDIATES);
     let limit = wgpu_device.limits().max_immediate_size;
     let error = device
@@ -141,7 +146,7 @@ void sum(uint3 id : SV_DispatchThreadID, uniform float4 values[256])
 "#,
         )
         .expect_err("4096 bytes of immediates exceed every adapter's limit");
-    assert_eq!(error.kind(), ErrorKind::MissingFeature, "{error}");
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
     assert!(error.to_string().contains("`sum`"), "{error}");
     if has_immediates {
         assert!(
@@ -174,14 +179,14 @@ fn a_path_that_is_not_utf8_is_an_invalid_argument() {
 }
 
 #[test]
-fn an_unknown_kernel_name_is_an_invalid_argument() {
+fn an_unknown_kernel_name_is_not_found() {
     let module = device()
         .load_module(shader("two_kernels.slang"))
         .expect("the module loads");
     let error = module
         .kernel("missing")
         .expect_err("no kernel has the name");
-    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(error.kind(), ErrorKind::NotFound);
     assert_eq!(
         error.to_string(),
         "cannot find a kernel: the module has no compute entry point named `missing`"
@@ -189,12 +194,12 @@ fn an_unknown_kernel_name_is_an_invalid_argument() {
 }
 
 #[test]
-fn an_unreadable_file_is_an_invalid_argument() {
+fn an_unreadable_file_is_an_io_error() {
     let path = shader("no_such_file.slang");
     let error = device()
         .load_module(&path)
         .expect_err("the file does not exist");
-    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+    assert_eq!(error.kind(), ErrorKind::Io);
     assert_eq!(
         error.to_string(),
         format!("cannot read a Slang file: `{}`", path.display())
@@ -212,15 +217,118 @@ fn source_that_does_not_compile_is_a_compile_error_with_slangs_diagnostics() {
         .load_module_from_source("broken", "void run() { undefined_name = 1; }")
         .expect_err("the source does not compile");
     assert_eq!(error.kind(), ErrorKind::Compile);
-    let source = error
-        .source()
-        .and_then(|source| source.downcast_ref::<slang_compiler::Error>())
-        .expect("the error of slang-compiler as the source");
     assert!(
-        source.diagnostics().as_str().contains("undefined_name"),
+        error.diagnostics().as_str().contains("undefined_name"),
         "{}",
-        source.diagnostics()
+        error.diagnostics()
     );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "cannot compile a Slang module: `broken`:
+{}",
+            error.diagnostics()
+        )
+    );
+    assert!(error.source().is_none());
+}
+
+#[test]
+fn the_warnings_of_a_load_are_its_diagnostics() {
+    let device = device();
+    let warned = load(
+        &device,
+        r#"
+RWStructuredBuffer<float> data;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run()
+{
+    int truncated = data[0];
+    data[0] = truncated;
+}
+"#,
+    );
+    let text = warned.diagnostics().as_str();
+    assert!(
+        text.contains("warning") && text.contains("truncated"),
+        "{text}"
+    );
+    let clean = device
+        .load_module(shader("scale.slang"))
+        .expect("the module loads");
+    assert!(clean.diagnostics().is_empty(), "{}", clean.diagnostics());
+}
+
+const IMPORTS_LIBRARY: &str = r#"
+import slango_test_library;
+
+RWStructuredBuffer<float> data;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run() { data[0] = twice(data[0]); }
+
+[Differentiable]
+public float square_twice(float x) { return twice(x * x); }
+"#;
+
+#[test]
+fn an_import_resolves_in_the_search_paths_of_the_device() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("slango-search-paths")
+        .join(crate::common::BACKEND);
+    let library = root.join("library");
+    let program = root.join("program");
+    std::fs::create_dir_all(&library)?;
+    std::fs::create_dir_all(&program)?;
+    std::fs::write(
+        library.join("slango_test_library.slang"),
+        "module slango_test_library;
+[Differentiable] public float twice(float x) { return 2.0 * x; }
+",
+    )?;
+    let file = program.join("program.slang");
+    std::fs::write(&file, IMPORTS_LIBRARY)?;
+
+    let error = device()
+        .load_module_from_source("program", IMPORTS_LIBRARY)
+        .expect_err("Slang does not find the library");
+    assert_eq!(error.kind(), ErrorKind::Compile, "{error}");
+    assert!(
+        error.diagnostics().as_str().contains("slango_test_library"),
+        "{error}"
+    );
+
+    let options = DeviceOptions::default()
+        .with_search_path(root.join("empty"))
+        .with_search_path(&library);
+    let device = Device::new(&options)?;
+    for module in [
+        device.load_module_from_source("program", IMPORTS_LIBRARY)?,
+        device.load_module(&file)?,
+    ] {
+        let data = Buffer::from_slice(&device, &[3.0_f32])?;
+        module
+            .kernel("run")?
+            .call()
+            .bind("data", &data)
+            .dispatch([1, 1, 1])?;
+        assert_eq!(data.read()?, [6.0]);
+
+        let x = Tensor::from_slice(&device, &[1], &[3.0_f32])?
+            .attach_gradient(&Tensor::zeroed(&device, &[1])?)?;
+        let cotangent = Tensor::from_slice(&device, &[1], &[1.0_f32])?;
+        let function = module.function("square_twice")?;
+        let mut call = function.call();
+        call.tensor("x", &x);
+        assert_eq!(call.evaluate::<f32>()?.read()?, [18.0]);
+        call.cotangent(&cotangent).backward()?;
+        assert_eq!(x.gradient().expect("the gradient").read()?, [12.0]);
+    }
+    Ok(())
 }
 
 #[cfg(feature = "wgpu")]
@@ -288,7 +396,7 @@ void double_each(uint3 id : SV_DispatchThreadID)
     )?;
     assert_eq!(
         module.kernel("vsMain").expect_err("no kernel").kind(),
-        ErrorKind::InvalidArgument
+        ErrorKind::NotFound
     );
     let data = Buffer::from_slice(&device, &[1.0_f32, 2.0, 3.0])?;
     module
@@ -400,5 +508,70 @@ void fill(uint3 id : SV_DispatchThreadID)
         .bind("data", &data)
         .dispatch([2, 1, 1])?;
     assert_eq!(data.read()?, [2.0, 4.0]);
+    Ok(())
+}
+
+/// Checks that the load of a kernel with a used array of numbers whose length
+/// is a link-time constant names the array and the reason.
+pub(super) fn assert_an_array_with_a_link_time_length_is_unsupported(device: &Device) {
+    let source = r#"
+extern static const int COUNT = 3;
+uniform float weights[COUNT];
+RWStructuredBuffer<float> output;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void total() { output[0] = weights[COUNT - 1]; }
+"#;
+    let error = device
+        .load_module_from_source("link-time", source)
+        .expect_err("the length of the array is unknown");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
+    let text = error.to_string();
+    assert!(
+        text.contains("weights")
+            && text
+                .contains("an array whose length is a link-time constant (`extern static const`)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_array_with_a_link_time_length_is_unsupported() {
+    assert_an_array_with_a_link_time_length_is_unsupported(&device());
+}
+
+#[test]
+fn each_object_returns_the_device_that_it_belongs_to() -> slango::Result<()> {
+    let device = device();
+    let module = device.load_module_from_source(
+        "owned",
+        r#"
+RWStructuredBuffer<float> data;
+
+public float twice(float x) { return 2 * x; }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run(uint3 id : SV_DispatchThreadID) { data[id.x] = twice(data[id.x]); }
+"#,
+    )?;
+    assert_eq!(module.device(), &device);
+    assert_eq!(module.kernel("run")?.device(), &device);
+    assert_eq!(module.function("twice")?.device(), &device);
+    assert_eq!(Buffer::from_slice(&device, &[1.0_f32])?.device(), &device);
+    assert_eq!(
+        Tensor::from_slice(&device, &[1], &[1.0_f32])?.device(),
+        &device
+    );
+    assert_eq!(
+        Texture::zeroed(&device, [1, 1], TextureFormat::Rgba8Unorm)?.device(),
+        &device
+    );
+    assert_eq!(
+        Sampler::new(&device, &SamplerOptions::default())?.device(),
+        &device
+    );
+    assert_ne!(module.device(), &self::device());
     Ok(())
 }

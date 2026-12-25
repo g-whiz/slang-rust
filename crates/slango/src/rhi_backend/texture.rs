@@ -1,4 +1,4 @@
-use slang_rhi::{DepthLoad, Format, RenderPassDesc, TextureDesc, TextureUsage};
+use slang_rhi::{DepthLoadOp, Format, RenderPassDesc, TextureDesc, TextureUsage};
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
@@ -27,10 +27,15 @@ pub(crate) struct Texture {
 }
 
 impl Texture {
-    /// Creates a texture of the format `Rgba8Unorm` from `bytes`, the pixels
-    /// in rows from the top.
-    pub(crate) fn from_pixels(device: &Device, size: [u32; 2], bytes: &[u8]) -> Result<Self> {
-        Self::create(device, size, TextureFormat::Rgba8Unorm, Some(bytes))
+    /// Creates a texture of the format from `bytes`, the pixels in rows from
+    /// the top.
+    pub(crate) fn from_pixels(
+        device: &Device,
+        size: [u32; 2],
+        format: TextureFormat,
+        bytes: &[u8],
+    ) -> Result<Self> {
+        Self::create(device, size, format, Some(bytes))
     }
 
     /// Creates a texture of the format whose bytes are all zero: a colour
@@ -66,8 +71,8 @@ impl Texture {
     /// the depth 0 and draws nothing.
     fn clear_depth(&self, device: &Device) -> Result<()> {
         let failed = |error| from_rhi(CREATE, Call::Other, error);
-        let mut encoder = device.queue().encoder().map_err(failed)?;
-        let pass = RenderPassDesc::new().with_depth_target(&self.inner, DepthLoad::Clear(0.0));
+        let mut encoder = device.queue().create_command_encoder().map_err(failed)?;
+        let pass = RenderPassDesc::depth(&self.inner, DepthLoadOp::Clear(0.0));
         encoder.render_pass(&pass, |_| Ok(())).map_err(failed)?;
         let commands = encoder.finish().map_err(failed)?;
         device.queue().submit([commands]).map_err(failed)

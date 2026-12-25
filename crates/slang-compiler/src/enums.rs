@@ -14,16 +14,16 @@ pub(crate) fn unrecognized(what: &str, value: u32) -> Error {
     ))
 }
 
-/// A format of code that Slang can generate, which this crate calls a target
-/// format.
+/// A format of code that Slang can generate, which Slang calls a compile
+/// target.
 ///
 /// A shader is a program that runs on a graphics processing unit (GPU), and
 /// each graphics API takes shaders in its own format. Choose the format of
-/// the API that runs the code, such as [`TargetFormat::Spirv`] for Vulkan.
+/// the API that runs the code, such as [`CompileTarget::Spirv`] for Vulkan.
 /// The enumeration lists the formats that this crate supports. A downstream
 /// compiler is a separate program or library that Slang calls for some
-/// formats, and every format except [`TargetFormat::Ptx`] and
-/// [`TargetFormat::HostCallable`] needs none beyond what the Vulkan SDK
+/// formats, and every format except [`CompileTarget::Ptx`] and
+/// [`CompileTarget::ShaderHostCallable`] needs none beyond what the Vulkan SDK
 /// ships. The enumeration is non-exhaustive, so a later version can add
 /// formats, and a `match` on it needs a wildcard arm.
 ///
@@ -33,7 +33,7 @@ pub(crate) fn unrecognized(what: &str, value: u32) -> Error {
 /// [`GlobalSession::check_target_support`](crate::GlobalSession::check_target_support).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum TargetFormat {
+pub enum CompileTarget {
     /// SPIR-V, the binary shader format of Vulkan, as Slang's
     /// `SLANG_SPIRV`.
     Spirv,
@@ -78,10 +78,10 @@ pub enum TargetFormat {
     /// compiler, but code generation then fails with diagnostics that say
     /// that Slang found no compiler. Two compilations of the same
     /// source need not give the same bytes.
-    HostCallable,
+    ShaderHostCallable,
 }
 
-impl TargetFormat {
+impl CompileTarget {
     pub(crate) fn to_raw(self) -> SlangCompileTarget {
         match self {
             Self::Spirv => SlangCompileTarget::SLANG_SPIRV,
@@ -94,7 +94,7 @@ impl TargetFormat {
             Self::CudaSource => SlangCompileTarget::SLANG_CUDA_SOURCE,
             Self::Dxil => SlangCompileTarget::SLANG_DXIL,
             Self::Ptx => SlangCompileTarget::SLANG_PTX,
-            Self::HostCallable => SlangCompileTarget::SLANG_SHADER_HOST_CALLABLE,
+            Self::ShaderHostCallable => SlangCompileTarget::SLANG_SHADER_HOST_CALLABLE,
         }
     }
 }
@@ -171,7 +171,7 @@ impl LanguageVersion {
 }
 
 /// The order in which the elements of a matrix are stored in memory, which
-/// this crate calls a matrix layout.
+/// is the matrix layout.
 ///
 /// In a row-major layout, the elements of each row are adjacent in memory,
 /// and in a column-major layout, the elements of each column are. A shader
@@ -182,10 +182,11 @@ impl LanguageVersion {
 ///
 /// # Examples
 ///
-/// See the example of [`SessionBuilder::matrix_layout`](crate::SessionBuilder::matrix_layout).
+/// See the example of
+/// [`SessionBuilder::matrix_layout_mode`](crate::SessionBuilder::matrix_layout_mode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum MatrixLayout {
+pub enum MatrixLayoutMode {
     /// The elements of each row are adjacent in memory, as Slang's
     /// `SLANG_MATRIX_LAYOUT_ROW_MAJOR`.
     RowMajor,
@@ -194,7 +195,7 @@ pub enum MatrixLayout {
     ColumnMajor,
 }
 
-impl MatrixLayout {
+impl MatrixLayoutMode {
     pub(crate) fn to_raw(self) -> SlangMatrixLayoutMode {
         match self {
             Self::RowMajor => SlangMatrixLayoutMode::SLANG_MATRIX_LAYOUT_ROW_MAJOR,
@@ -686,35 +687,35 @@ mod tests {
     };
 
     use super::{
-        DebugInfoLevel, FloatingPointMode, LanguageVersion, LineDirectiveMode, MatrixLayout,
-        OptimizationLevel, ParameterCategory, Stage, TargetFormat, Toggle,
+        CompileTarget, DebugInfoLevel, FloatingPointMode, LanguageVersion, LineDirectiveMode,
+        MatrixLayoutMode, OptimizationLevel, ParameterCategory, Stage, Toggle,
     };
     use crate::{ErrorKind, Operation};
 
     #[test]
-    fn every_target_format_converts_to_its_slang_target() {
+    fn every_compile_target_converts_to_its_slang_target() {
         let pairs = [
-            (TargetFormat::Spirv, SlangCompileTarget::SLANG_SPIRV),
+            (CompileTarget::Spirv, SlangCompileTarget::SLANG_SPIRV),
             (
-                TargetFormat::SpirvAssembly,
+                CompileTarget::SpirvAssembly,
                 SlangCompileTarget::SLANG_SPIRV_ASM,
             ),
-            (TargetFormat::Glsl, SlangCompileTarget::SLANG_GLSL),
-            (TargetFormat::Hlsl, SlangCompileTarget::SLANG_HLSL),
-            (TargetFormat::Wgsl, SlangCompileTarget::SLANG_WGSL),
-            (TargetFormat::Metal, SlangCompileTarget::SLANG_METAL),
+            (CompileTarget::Glsl, SlangCompileTarget::SLANG_GLSL),
+            (CompileTarget::Hlsl, SlangCompileTarget::SLANG_HLSL),
+            (CompileTarget::Wgsl, SlangCompileTarget::SLANG_WGSL),
+            (CompileTarget::Metal, SlangCompileTarget::SLANG_METAL),
             (
-                TargetFormat::CppSource,
+                CompileTarget::CppSource,
                 SlangCompileTarget::SLANG_CPP_SOURCE,
             ),
             (
-                TargetFormat::CudaSource,
+                CompileTarget::CudaSource,
                 SlangCompileTarget::SLANG_CUDA_SOURCE,
             ),
-            (TargetFormat::Dxil, SlangCompileTarget::SLANG_DXIL),
-            (TargetFormat::Ptx, SlangCompileTarget::SLANG_PTX),
+            (CompileTarget::Dxil, SlangCompileTarget::SLANG_DXIL),
+            (CompileTarget::Ptx, SlangCompileTarget::SLANG_PTX),
             (
-                TargetFormat::HostCallable,
+                CompileTarget::ShaderHostCallable,
                 SlangCompileTarget::SLANG_SHADER_HOST_CALLABLE,
             ),
         ];
@@ -777,13 +778,13 @@ mod tests {
     }
 
     #[test]
-    fn every_matrix_layout_converts_to_its_slang_value() {
+    fn every_matrix_layout_mode_converts_to_its_slang_value() {
         assert_eq!(
-            MatrixLayout::RowMajor.to_raw(),
+            MatrixLayoutMode::RowMajor.to_raw(),
             SlangMatrixLayoutMode::SLANG_MATRIX_LAYOUT_ROW_MAJOR
         );
         assert_eq!(
-            MatrixLayout::ColumnMajor.to_raw(),
+            MatrixLayoutMode::ColumnMajor.to_raw(),
             SlangMatrixLayoutMode::SLANG_MATRIX_LAYOUT_COLUMN_MAJOR
         );
     }
@@ -1060,18 +1061,20 @@ mod tests {
     }
 
     #[test]
-    fn every_matrix_layout_converts_back_from_its_slang_value() {
-        for layout in [MatrixLayout::RowMajor, MatrixLayout::ColumnMajor] {
+    fn every_matrix_layout_mode_converts_back_from_its_slang_value() {
+        for layout in [MatrixLayoutMode::RowMajor, MatrixLayoutMode::ColumnMajor] {
             assert_eq!(
-                MatrixLayout::from_raw(layout.to_raw()).ok(),
+                MatrixLayoutMode::from_raw(layout.to_raw()).ok(),
                 Some(Some(layout))
             );
         }
         assert_eq!(
-            MatrixLayout::from_raw(SlangMatrixLayoutMode::SLANG_MATRIX_LAYOUT_MODE_UNKNOWN).ok(),
+            MatrixLayoutMode::from_raw(SlangMatrixLayoutMode::SLANG_MATRIX_LAYOUT_MODE_UNKNOWN)
+                .ok(),
             Some(None)
         );
-        let error = MatrixLayout::from_raw(SlangMatrixLayoutMode(3)).expect_err("no layout is 3");
+        let error =
+            MatrixLayoutMode::from_raw(SlangMatrixLayoutMode(3)).expect_err("no layout is 3");
         assert_eq!(error.kind(), ErrorKind::Unrecognized);
     }
 

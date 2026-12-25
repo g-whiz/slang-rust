@@ -19,6 +19,7 @@ default = ["wgpu"]
 neural = ["rhi", "dep:slang-src"]
 optix = ["cuda", "slang-rhi/optix"]
 rhi = ["dep:slang-rhi", "vendored"]
+unstable-wgpu-30 = ["wgpu"]
 vendored = ["slang-compiler/vendored"]
 wgpu = ["dep:wgpu", "dep:pollster"]
 
