@@ -321,9 +321,10 @@ RWStructuredBuffer<float> results;
 [numthreads(1, 1, 1)]
 void sum(uint3 id : SV_DispatchThreadID)
 {
-    float total = 0.0;
-    for (int i = 0; i < COUNT; ++i) { total += float(i) + float(id.x); }
-    results[id.x] = total;
+    float total[1];
+    total[0] = 0.0;
+    for (int i = 0; i < COUNT; ++i) { total[0] += float(i) + float(id.x); }
+    results[id.x] = total[0];
 }
 "#;
 

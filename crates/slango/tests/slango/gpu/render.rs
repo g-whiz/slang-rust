@@ -545,26 +545,26 @@ struct Varying { float4 position : SV_Position; float red : RED; }
 
 ConstantBuffer<Params> shared;
 
-Varying corner(uint index, float red)
+Varying at(float2 corner, float red)
 {
     Varying output;
-    output.position = float4(index == 1 ? 3.0 : -1.0, index == 2 ? 3.0 : -1.0, 0.0, 1.0);
+    output.position = float4(corner, 0.0, 1.0);
     output.red = red;
     return output;
 }
 
 [shader("vertex")]
-Varying vsNone(uint index : SV_VulkanVertexID) { return corner(index, 0.0); }
+Varying vsNone(float2 corner : CORNER) { return at(corner, 0.0); }
 [shader("vertex")]
-Varying vsBlock(uint index : SV_VulkanVertexID, uniform ConstantBuffer<Params> p) { return corner(index, p.k); }
+Varying vsBlock(float2 corner : CORNER, uniform ConstantBuffer<Params> p) { return at(corner, p.k); }
 [shader("vertex")]
-Varying vsParameters(uint index : SV_VulkanVertexID, uniform ParameterBlock<Params> p) { return corner(index, p.k); }
+Varying vsParameters(float2 corner : CORNER, uniform ParameterBlock<Params> p) { return at(corner, p.k); }
 [shader("vertex")]
-Varying vsBuffer(uint index : SV_VulkanVertexID, uniform StructuredBuffer<float> p) { return corner(index, p[0]); }
+Varying vsBuffer(float2 corner : CORNER, uniform StructuredBuffer<float> p) { return at(corner, p[0]); }
 [shader("vertex")]
-Varying vsUnused(uint index : SV_VulkanVertexID, uniform ConstantBuffer<Params> p) { return corner(index, 0.0); }
+Varying vsUnused(float2 corner : CORNER, uniform ConstantBuffer<Params> p) { return at(corner, 0.0); }
 [shader("vertex")]
-Varying vsShared(uint index : SV_VulkanVertexID) { return corner(index, shared.k); }
+Varying vsShared(float2 corner : CORNER) { return at(corner, shared.k); }
 
 [shader("fragment")]
 float4 fsNone(Varying input) : SV_Target { return float4(input.red, 0.0, 0.0, 1.0); }
@@ -609,6 +609,8 @@ fn a_path_that_one_used_parameter_has_reaches_that_parameter() {
     let device = device_on(AdapterSelection::Default);
     let module = load(&device, STAGES);
     let ones = Buffer::from_slice(&device, &[1.0_f32]).expect("the buffer");
+    let corners = Buffer::from_slice(&device, &[[-1.0_f32, -1.0], [3.0, -1.0], [-1.0, 3.0]])
+        .expect("the corners");
     for (vertex, fragment, values, buffer, expected) in [
         ("vsBlock", "fsNone", &["p.k"][..], false, [255, 0]),
         ("vsNone", "fsBlock", &["p.k"], false, [0, 255]),
@@ -629,7 +631,8 @@ fn a_path_that_one_used_parameter_has_reaches_that_parameter() {
         if buffer {
             draw.bind("p", &ones);
         }
-        draw.target(&target)
+        draw.vertex("corner", &corners)
+            .target(&target)
             .clear([0.0, 0.0, 1.0, 1.0])
             .submit(3)
             .unwrap_or_else(|error| panic!("{vertex} and {fragment}: {error:?}"));

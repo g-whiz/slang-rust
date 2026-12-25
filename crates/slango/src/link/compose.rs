@@ -6,8 +6,8 @@ use slang_compiler::{
 use super::{LINK, LinkOptions, Specialization, TypeConformance, invalid, not_found, quoted};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
-    self, Binding, CompiledRayTracing, CompiledRender, Messages, Rejection, RenderStage, Role,
-    UniformBlock, Usage,
+    self, Binding, CompiledRayTracing, CompiledRender, KernelLayout, Messages, Rejection,
+    RenderStage, Role, UniformBlock, Usage,
 };
 use crate::module::{Loaded, RejectedKernel};
 
@@ -265,26 +265,11 @@ impl Loaded {
         }
     }
 
-    /// Turns each entry point into a rejection that uses a global parameter
-    /// whose name is among `repeated`, or two parameters at one path, because
-    /// a program can set only one of the two.
+    /// Turns each entry point of a render or ray tracing stage into a rejection
+    /// that uses a global parameter whose name is among `repeated`, or two
+    /// parameters at one path, because a program can set only one of the two.
+    /// The backend refuses such a kernel before it creates its pipeline.
     pub(crate) fn refuse_ambiguous(&mut self, repeated: &[Repeated]) {
-        for (layout, kernel) in std::mem::take(&mut self.kernels) {
-            let immediates = layout.immediates.as_ref();
-            match ambiguity(
-                Role::Kernel,
-                &layout.name,
-                &layout.bindings,
-                immediates,
-                repeated,
-            ) {
-                None => self.kernels.push((layout, kernel)),
-                Some(rejection) => self.rejected.push(RejectedKernel {
-                    name: layout.name,
-                    rejection,
-                }),
-            }
-        }
         for record in &mut self.render {
             let Ok(usable) = &record.usable else {
                 continue;
@@ -321,6 +306,17 @@ pub(crate) struct Repeated {
     /// The listed modules that have such a parameter, themselves or through
     /// an import.
     pub(crate) modules: Vec<String>,
+}
+
+/// Returns the rejection of a kernel, as [`ambiguity`] does.
+pub(crate) fn ambiguous_kernel(layout: &KernelLayout, repeated: &[Repeated]) -> Option<Rejection> {
+    ambiguity(
+        Role::Kernel,
+        &layout.name,
+        &layout.bindings,
+        layout.immediates.as_ref(),
+        repeated,
+    )
 }
 
 /// Returns the rejection of the entry point `name` of the role `role` with

@@ -19,7 +19,7 @@ use crate::layout::{
     self, CompiledRayTracing, CompiledRender, KernelLayout, Messages, Place, RayTracingEntry,
     RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource, WalkedKernel,
 };
-use crate::link::{Composition, no_functions};
+use crate::link::{Composition, Repeated, ambiguous_kernel, no_functions};
 use crate::module::{Loaded, Origin, RejectedKernel};
 
 const LOAD: &str = "load a Slang module";
@@ -198,6 +198,7 @@ impl Module {
             composition,
             Some(functions),
             imports.into(),
+            None,
             messages,
         )?;
         if device.info().device_type() == slang_rhi::DeviceType::D3d12 {
@@ -218,11 +219,20 @@ impl Module {
         device: &Device,
         session: &LinkSession,
         composition: Composition,
+        repeated: &[Repeated],
         messages: Messages,
     ) -> Result<Loaded> {
         let compile = session.compile.clone();
         let imports = session.imports.clone();
-        Self::create(device, compile, composition, None, imports, messages)
+        Self::create(
+            device,
+            compile,
+            composition,
+            None,
+            imports,
+            Some(repeated),
+            messages,
+        )
     }
 
     /// Walks the program of every entry point of `composition`, whose modules
@@ -236,6 +246,7 @@ impl Module {
         mut composition: Composition,
         functions: Option<Functions>,
         imports: Rc<[slang_compiler::Module]>,
+        repeated: Option<&[Repeated]>,
         messages: Messages,
     ) -> Result<Loaded> {
         let target = compile.session().target_index(0).map_err(Error::compile)?;
@@ -276,7 +287,8 @@ impl Module {
             &messages,
         )?;
         let (traced, ray_tracing) = ray_tracing_entry_points(walked);
-        let (created, rejected) = create_kernels(device, &compile, &composition, kernels)?;
+        let (created, rejected) =
+            create_kernels(device, &compile, &composition, repeated, kernels)?;
         let generic = composition.take_generic();
         let mut loaded = Loaded {
             module: Self {
@@ -384,6 +396,7 @@ fn create_kernels(
     device: &Device,
     compile: &CompileSession,
     composition: &Composition,
+    repeated: Option<&[Repeated]>,
     kernels: Vec<(usize, WalkedKernel)>,
 ) -> Result<CreatedKernels> {
     let mut created = Vec::new();
@@ -391,6 +404,7 @@ fn create_kernels(
     for (index, (snapshot, places, code, pointer)) in kernels {
         let rejection = match ray_query_rejection(device, &snapshot)
             .or_else(|| pointer_rejection(device, &snapshot.name, pointer.as_deref()))
+            .or_else(|| ambiguous_kernel(&snapshot, repeated?))
         {
             Some(rejection) => Some(rejection),
             None => cooperative::rejection(device, &snapshot, code.as_ref())?,

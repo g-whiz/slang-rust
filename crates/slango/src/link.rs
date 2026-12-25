@@ -15,7 +15,7 @@ use crate::module::{Module, SourceFile};
 
 mod compose;
 
-pub(crate) use compose::{Composition, GenericEntryPoint, Part};
+pub(crate) use compose::{Composition, GenericEntryPoint, Part, Repeated, ambiguous_kernel};
 
 const LOAD: &str = "load a Slang module";
 const LINK: &str = "link Slang modules";
@@ -444,7 +444,8 @@ impl LinkSession {
         let messages = Messages::default();
         let composition = Composition::of_parts(inner.session(), &parts, options, &messages)?;
         let repeated = composition.repeated_globals(&parts)?;
-        let mut loaded = backend::Module::link(device.backend(), inner, composition, messages)?;
+        let mut loaded =
+            backend::Module::link(device.backend(), inner, composition, &repeated, messages)?;
         loaded.refuse_ambiguous(&repeated);
         Ok(device.module(loaded))
     }

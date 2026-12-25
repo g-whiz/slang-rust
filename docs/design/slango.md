@@ -2590,7 +2590,7 @@ SLO-105. `slango` MUST check the specializations, the global arguments, and the 
 
 The count includes each global parameter of an interface type, which `slango` does not support. Without an argument for it, the link fails with `InvalidArgument`, and with one it fails with `UnsupportedParameter`.
 
-In a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses at least one of several global parameters with one name, and for one that uses two parameters with one path. The other entry points stay usable. Without the rejection, a call could set only one of the parameters and succeed, while the entry point reads zero from another.
+In a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses at least one of several global parameters with one name, and for one that uses two parameters with one path. The other entry points stay usable. Without the rejection, a call could set only one of the parameters and succeed, while the entry point reads zero from another. Both backends refuse a kernel for a repeated name before they create its pipeline, because a pipeline that fails would fail the whole link. Render and ray tracing entry points are refused after the link, because their pipelines are created later.
 
 `slango` counts the names of the global parameters in the reflection of the linked program, which includes those of imported modules. On both backends, the name decides and not the path, because slang-rhi finds a parameter by its name and would reach the first of two structures even for a field that only the second one has.
 
@@ -2601,6 +2601,8 @@ The rule also refuses entry points that would lose no value:
 - An entry point with a resource `x` of its own is refused when the link has two global parameters named `x`, even if it uses neither.
 
 `Device::load_module` does not report a repeated global name, so a kernel or a ray tracing pipeline of an ordinary load gets a value for only one of the parameters, without an error. Section 7.5 states the check of a render pipeline.
+
+By a reading of the registers in the generated HLSL, RKB-2 of `docs/design/slang-rhi.md` also applies to a link on D3D12. When one listed module has a `ConstantBuffer` and another has a global `uniform`, a kernel that uses the constant buffer fails the whole link, as it fails an ordinary load. One CI failure fits this cause but does not prove it.
 
 Each `Specialization` adds one entry point, under the name of the generic one or that of `with_name`. One hit shader can therefore appear in a ray tracing pipeline once for each material.
 

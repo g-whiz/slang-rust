@@ -17,7 +17,7 @@ use crate::layout::{
     self, Binding, Compilation, Compiled, CompiledKernel, KernelLayout, Messages, Rejection,
     Resource, Source, Usage, UsageSource,
 };
-use crate::link::{Composition, no_functions};
+use crate::link::{Composition, Repeated, ambiguous_kernel, no_functions};
 use crate::module::{Loaded, Origin, RejectedKernel};
 
 /// A module that generated code embeds for the backend wgpu: its layout
@@ -151,12 +151,24 @@ impl Module {
         device: &Device,
         session: &LinkSession,
         composition: Composition,
+        repeated: &[Repeated],
         messages: Messages,
     ) -> Result<Loaded> {
         let program = composition.link_all(&messages)?;
         let target = session.session.target_index(0).map_err(Error::compile)?;
-        let (compiled, _) = layout::compile_program(&program, target, None, &messages)?;
+        let (mut compiled, _) = layout::compile_program(&program, target, None, &messages)?;
+        let mut refused = Vec::new();
+        compiled.kernels.retain(|kernel| {
+            let rejection = ambiguous_kernel(&kernel.layout, repeated);
+            let usable = rejection.is_none();
+            refused.extend(rejection.map(|rejection| RejectedKernel {
+                name: kernel.layout.name.clone(),
+                rejection,
+            }));
+            usable
+        });
         let mut loaded = Self::load_compiled(device, compiled, Err(no_functions))?;
+        loaded.rejected.append(&mut refused);
         loaded.leave_out(composition.into_generic(), false);
         loaded.diagnostics = messages.into_diagnostics();
         Ok(loaded)
