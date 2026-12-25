@@ -13,6 +13,7 @@ use slang_rhi_sys::{
 };
 
 use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region, check_region};
+use crate::buffer_handles::HandleEvents;
 use crate::command::CommandEncoder;
 use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
@@ -534,9 +535,19 @@ pub(crate) struct Recording {
     retained: Vec<(usize, Retained)>,
     addressed: Vec<Owned<IBuffer>>,
     attachments: Attachments,
+    handles: HandleEvents,
 }
 
 impl Recording {
+    /// Returns the writes of buffers and the binds of buffers with handles.
+    pub(crate) fn handles(&self) -> &HandleEvents {
+        &self.handles
+    }
+
+    pub(crate) fn handles_mut(&mut self) -> &mut HandleEvents {
+        &mut self.handles
+    }
+
     pub(crate) fn attachments(&self) -> &Attachments {
         &self.attachments
     }
@@ -591,10 +602,12 @@ impl Recording {
             retained,
             addressed,
             attachments,
+            handles,
         } = self;
         for update in updates {
             update.apply();
         }
+        handles.apply();
         drop((retained, addressed, attachments));
     }
 }
@@ -3241,6 +3254,10 @@ impl CommandEncoder {
         let (query_count, query_desc) = query
             .as_ref()
             .map_or((0, ptr::null()), |query| (1, ptr::from_ref(query)));
+        self.recording()
+            .borrow_mut()
+            .handles_mut()
+            .overwrite(build.scratch.handles());
         let encoder = self.as_ptr();
         guard::call("ICommandEncoder::buildAccelerationStructure", || {
             // SAFETY: `encoder` is live while `self` lives and records no

@@ -259,6 +259,33 @@
 //! not report the use of uniform data, so set each pointer that the shader
 //! reads.
 //!
+//! A `DescriptorHandle`, which the section
+//! [Resource tables](#resource-tables) describes, is needed when the generated
+//! code reaches any resource through a handle. The rule then covers every
+//! parameter of this type that the program declares.
+//!
+//! # Resource tables
+//!
+//! A program can put many buffers, textures, samplers, and acceleration
+//! structures into a [`ResourceTable`], and a shader picks among them by a
+//! value of the type `DescriptorHandle<T>`, instead of a parameter for each of
+//! them. Slang calls these resources bindless.
+//! [`Device::create_resource_table`] creates a table on a device whose
+//! [`DeviceInfo::bindless`] returns `true`, and
+//! [`CommandEncoder::attach_resource_table`] makes its entries available to
+//! the later passes of an encoder. A handle reaches the shader through a
+//! parameter, with [`ShaderObject::set_descriptor_handle`], or through the
+//! contents of a structured buffer, with [`Device::create_buffer_with_handles`]
+//! or [`CommandEncoder::upload_buffer_with_handles`].
+//!
+//! The crate checks each of these handles against the attached tables and the
+//! type that the shader declares, when a closure binds it and again when
+//! [`CommandQueue::submit`] receives the commands. It does not check which
+//! handle a shader picks, as [`CommandEncoder::attach_resource_table`] states.
+//! A creation of a pipeline whose code reaches a resource through a handle
+//! fails with [`ErrorKind::Unsupported`] on a device without bindless
+//! resources.
+//!
 //! # What the crate does not cover
 //!
 //! The crate wraps the compute path, the path of a draw, ray tracing with
@@ -634,6 +661,7 @@
 
 mod acceleration;
 mod buffer;
+mod buffer_handles;
 mod callback;
 mod command;
 mod compile_session;

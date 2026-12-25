@@ -11,6 +11,7 @@ use slang_rhi_sys::{
 
 use crate::acceleration::{AccelerationStructure, Recording, Retained};
 use crate::buffer::{Buffer, BufferUsage, Region, check_region};
+use crate::buffer_handles::HandleRecord;
 use crate::command::{CommandEncoder, record_global_barrier};
 use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, ErrorKind, Operation, Result, check_device, check_feature};
@@ -20,8 +21,10 @@ use crate::sampler::Sampler;
 use crate::shader_object::{Pass, TextureType};
 use crate::texture::{Texture, TextureUsage};
 
-/// The largest number of samplers in a descriptor heap of Direct3D 12.
-const MAX_D3D12_SAMPLERS: u64 = 2048;
+/// The largest number of samplers in the entries of resource tables on
+/// Direct3D 12, half of its descriptor heap of samplers, which leaves the other
+/// half to the samplers that a program binds.
+const MAX_D3D12_SAMPLERS: u32 = 1024;
 
 /// The numbers of descriptors that a device has for the entries of its
 /// resource tables.
@@ -188,15 +191,15 @@ impl BindlessLimits {
                 Self::MAX_DESCRIPTORS
             ));
         }
-        let samplers = u64::from(self.samplers) + u64::from(self.combined_texture_samplers);
         let is_d3d12 = match device_type {
             DeviceType::D3d12 => true,
             DeviceType::Default => cfg!(windows),
             DeviceType::Vulkan | DeviceType::Cuda | DeviceType::Cpu => false,
         };
-        if is_d3d12 && samplers > MAX_D3D12_SAMPLERS {
+        if is_d3d12 && self.samplers > MAX_D3D12_SAMPLERS {
             return invalid(format!(
-                "the bindless limits of samplers and combined texture-samplers are together {samplers}, and Direct3D 12 has at most {MAX_D3D12_SAMPLERS}"
+                "the bindless limit of samplers is {}, and Direct3D 12 allows at most {MAX_D3D12_SAMPLERS}",
+                self.samplers
             ));
         }
         Ok(())
@@ -309,9 +312,22 @@ pub struct DescriptorHandle {
     index: usize,
     /// What the texture is, for a handle of a texture.
     texture: Option<TextureType>,
+    /// The address of the device.
+    device: Address,
 }
 
 impl DescriptorHandle {
+    /// Returns the number of the table and the position of the entry in it.
+    pub(crate) fn entry(&self) -> (u64, usize) {
+        (self.table, self.index)
+    }
+
+    /// Returns whether a table of the device at the address `device` issued
+    /// the handle.
+    pub(crate) fn belongs_to(&self, device: usize) -> bool {
+        self.device == device
+    }
+
     /// Returns the kind of resource that the handle names.
     ///
     /// # Examples
@@ -325,17 +341,19 @@ impl DescriptorHandle {
     /// Returns the 8 bytes that a shader reads as a `DescriptorHandle<T>`, for
     /// the contents of a buffer.
     ///
-    /// The crate sees only bytes in a buffer, so it does not check that the
-    /// table of the handle is attached to the command encoder, or that the
-    /// shader reads the bytes as a handle of the same type of resource. A
-    /// program promises both with the unsafe method
-    /// [`ShaderObject::assume_buffer_handles`](crate::ShaderObject::assume_buffer_handles),
-    /// whose contract lists the conditions.
+    /// A shader can read a handle only from a buffer whose handles the crate
+    /// knows, so write the bytes with
+    /// [`Device::create_buffer_with_handles`] or
+    /// [`CommandEncoder::upload_buffer_with_handles`].
     ///
     /// # Examples
     ///
     /// See the example of [`DescriptorHandle`].
     #[must_use]
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "a reference lets a program map the handles of a slice with this method"
+    )]
     pub fn to_bytes(&self) -> [u8; 8] {
         self.value.to_le_bytes()
     }
@@ -470,7 +488,8 @@ const TEXTURE: TextureType = TextureType {
 /// The resource of an entry with a counted reference to it.
 #[derive(Clone, Debug)]
 enum Resource {
-    Buffer(Owned<IBuffer>, Access),
+    /// A buffer with what the crate knows about the handles in it.
+    Buffer(Owned<IBuffer>, Access, HandleRecord),
     /// A texture with the subresources that the entry covers.
     Texture(Owned<ITexture>, SubresourceRange, Access),
     Sampler(#[expect(dead_code, reason = "the reference keeps the sampler alive")] Owned<ISampler>),
@@ -558,22 +577,21 @@ impl Contents {
 /// ) -> slang_rhi::Result<()> {
 ///     let mut table = device.create_resource_table()?;
 ///     let mut bytes = Vec::new();
-///     for input in inputs {
-///         bytes.extend(table.add_buffer(input)?.to_bytes());
+///     let mut written = Vec::new();
+///     for (offset, input) in (0..).step_by(8).zip(inputs) {
+///         let handle = table.add_buffer(input)?;
+///         bytes.extend(handle.to_bytes());
+///         written.push((offset, handle));
 ///     }
 ///     let desc = BufferDesc::new(8 * inputs.len() as u64, BufferUsage::SHADER_RESOURCE)
 ///         .with_element_size(8);
-///     let handles = device.create_buffer(&desc, Some(&bytes))?;
+///     let handles = device.create_buffer_with_handles(&desc, &bytes, 8, &written)?;
 ///
 ///     let mut encoder = queue.create_command_encoder()?;
 ///     encoder.attach_resource_table(&table)?;
 ///     encoder.compute_pass(|pass| {
 ///         pass.bind_pipeline(pipeline, |root| {
 ///             root.set_buffer(root.offset_of("handles")?, &handles)?;
-///             // SAFETY: `handles` holds only handles of read-only buffers, as
-///             // the kernel declares, that `table` issued before its
-///             // attachment.
-///             unsafe { root.assume_buffer_handles() };
 ///             root.set_buffer(root.offset_of("total")?, total)
 ///         })?;
 ///         pass.dispatch([1, 1, 1])
@@ -622,7 +640,10 @@ impl Device {
             Operation::CreateResourceTable,
         )?;
         Ok(ResourceTable {
-            table: Table::new(self.next_resource_table(), self.bindless_limits()),
+            table: Table::new(
+                (address_of(self.as_non_null()), self.next_resource_table()),
+                self.bindless_limits(),
+            ),
             device: self.clone(),
         })
     }
@@ -704,29 +725,30 @@ impl ResourceTable {
             operation,
         )?;
         let raw = buffer.as_non_null();
-        self.table.add_buffer(buffer.owned(), access, |out| {
-            let range = BufferRange {
-                offset: 0,
-                size: u64::MAX,
-            };
-            guard::call("IBuffer::getDescriptorHandle", || {
-                // SAFETY: `raw` is live while `buffer` lives and belongs to a
-                // device that offers bindless resources, because only such a
-                // device creates a table. `range` is a live range that names
-                // the whole buffer, no format makes the descriptor one of an
-                // untyped buffer, for which the buffer has the use by the
-                // check above, and `out` is a live out-pointer.
-                unsafe {
-                    IBuffer::getDescriptorHandle(
-                        raw.as_ptr(),
-                        access.to_raw(),
-                        slang_rhi_sys::Format::Undefined,
-                        &raw const range,
-                        out,
-                    )
-                }
+        self.table
+            .add_buffer((buffer.owned(), buffer.handles()), access, |out| {
+                let range = BufferRange {
+                    offset: 0,
+                    size: u64::MAX,
+                };
+                guard::call("IBuffer::getDescriptorHandle", || {
+                    // SAFETY: `raw` is live while `buffer` lives and belongs to a
+                    // device that offers bindless resources, because only such a
+                    // device creates a table. `range` is a live range that names
+                    // the whole buffer, no format makes the descriptor one of an
+                    // untyped buffer, for which the buffer has the use by the
+                    // check above, and `out` is a live out-pointer.
+                    unsafe {
+                        IBuffer::getDescriptorHandle(
+                            raw.as_ptr(),
+                            access.to_raw(),
+                            slang_rhi_sys::Format::Undefined,
+                            &raw const range,
+                            out,
+                        )
+                    }
+                })
             })
-        })
     }
 
     /// Adds a texture that shaders read, and returns its handle, for a
@@ -928,14 +950,17 @@ impl ResourceTable {
 struct Table {
     /// The number of the table among those of its device.
     number: u64,
+    /// The address of the device.
+    device: Address,
     limits: BindlessLimits,
     contents: Rc<Contents>,
 }
 
 impl Table {
-    fn new(number: u64, limits: BindlessLimits) -> Self {
+    fn new((device, number): (Address, u64), limits: BindlessLimits) -> Self {
         Self {
             number,
+            device,
             limits,
             contents: Rc::default(),
         }
@@ -943,7 +968,7 @@ impl Table {
 
     fn add_buffer(
         &mut self,
-        buffer: Owned<IBuffer>,
+        (buffer, handles): (Owned<IBuffer>, &HandleRecord),
         access: Access,
         issue: impl FnOnce(&mut slang_rhi_sys::DescriptorHandle) -> slang_rhi_sys::Result,
     ) -> Result<DescriptorHandle> {
@@ -961,7 +986,7 @@ impl Table {
         self.add(
             (address, access.buffer_kind()),
             None,
-            || Resource::Buffer(buffer, access),
+            || Resource::Buffer(buffer, access, handles.clone()),
             issue,
         )
     }
@@ -990,6 +1015,7 @@ impl Table {
             table: self.number,
             index: contents.entries.len(),
             texture,
+            device: self.device,
         };
         contents.positions.insert(key, handle.index);
         contents.entries.push((handle, resource()));
@@ -1082,6 +1108,19 @@ impl Attachments {
         }
     }
 
+    /// Returns what the crate knows about the handles in the buffer of
+    /// `handle`, an entry of a snapshot, or `None` when it is no buffer.
+    pub(crate) fn handle_record(&self, handle: &DescriptorHandle) -> Option<HandleRecord> {
+        let attachment = self
+            .0
+            .iter()
+            .find(|attachment| attachment.table == handle.table)?;
+        match attachment.contents.entries.get(handle.index)? {
+            (_, Resource::Buffer(_, _, record)) => Some(record.clone()),
+            _ => None,
+        }
+    }
+
     /// Checks that a pass can use `buffer` with `access` outside a table,
     /// where an error of `operation` calls the buffer `what`.
     pub(crate) fn check_buffer(
@@ -1154,10 +1193,10 @@ impl Attachments {
 
     /// Checks that no two entries need one resource in two states.
     fn check_entries(&self, operation: Operation) -> Result<()> {
-        let mut uses: HashMap<Address, Access> = HashMap::new();
+        let mut accesses: HashMap<Address, Access> = HashMap::new();
         for resource in self.entries() {
-            if let Resource::Buffer(buffer, access) = resource {
-                let used = *uses
+            if let Resource::Buffer(buffer, access, _) = resource {
+                let used = *accesses
                     .entry(address_of(buffer.as_non_null()))
                     .or_insert(*access);
                 if used != *access {
@@ -1198,7 +1237,7 @@ impl Attachments {
     /// Returns the commands that bring every entry into its state.
     fn transitions(&self) -> impl Iterator<Item = Transition> {
         self.entries().filter_map(|resource| match resource {
-            Resource::Buffer(buffer, access) => {
+            Resource::Buffer(buffer, access, _) => {
                 Some(Transition::Buffer(buffer.as_non_null(), access.state()))
             }
             Resource::Texture(texture, range, access) => Some(Transition::Texture(
@@ -1297,7 +1336,7 @@ unsafe fn record_transition(encoder: NonNull<ICommandEncoder>, transition: Trans
                         texture.as_ptr(),
                         &raw const range,
                         state,
-                    )
+                    );
                 }
             });
         }
@@ -1357,20 +1396,17 @@ impl CommandEncoder {
     /// an acceleration structure that is an entry, or into a bottom-level
     /// structure that an entry names. Submit that command buffer first.
     ///
-    /// # What is not checked
-    ///
-    /// The crate does not see which handle a shader reads. A program that
-    /// stores handles in the bytes of a buffer promises that they are valid,
-    /// with
-    /// [`ShaderObject::assume_buffer_handles`](crate::ShaderObject::assume_buffer_handles).
-    /// The source of a shader has to meet these conditions, because a read
-    /// through a handle whose resource is gone or that names none has no
-    /// defined behaviour:
+    /// The crate checks the handle of each parameter and the handles in each
+    /// buffer that the shaders of a pass reach, but not which of them a shader
+    /// picks. The source of a shader has to meet these conditions, because a
+    /// read through a value that is no handle of an entry has no defined
+    /// behaviour:
     ///
     /// - An index with which it picks a handle from a buffer lies within the
-    ///   handles that the buffer holds.
+    ///   buffer.
     /// - It builds no handle from numbers, such as from the words of a
-    ///   byte-address buffer.
+    ///   byte-address buffer, and writes none into a buffer from which a shader
+    ///   reads handles.
     /// - It marks a handle that differs between the threads of one dispatch or
     ///   the pixels of one draw with `nonuniform`.
     ///
@@ -1403,9 +1439,9 @@ impl Attachments {
     /// Returns the snapshot of one table that holds `buffer` with `access`,
     /// and the handle of the entry, whose value is 77.
     pub(crate) fn of_buffer(buffer: Owned<IBuffer>, access: Access) -> (Self, DescriptorHandle) {
-        let mut table = Table::new(0, BindlessLimits::new());
+        let mut table = Table::new((0, 0), BindlessLimits::new());
         let handle = table
-            .add_buffer(buffer, access, |out| {
+            .add_buffer((buffer, &HandleRecord::default()), access, |out| {
                 out.value = 77;
                 SlangResult::SLANG_OK
             })
@@ -1413,6 +1449,60 @@ impl Attachments {
         let mut attachments = Self::default();
         attachments.attach(&table);
         (attachments, handle)
+    }
+}
+
+/// A table of fake buffers for the tests of the handles in buffers.
+#[cfg(test)]
+pub(crate) struct FakeTable {
+    table: Table,
+    log: crate::fake::Log,
+}
+
+#[cfg(test)]
+impl FakeTable {
+    /// The address of the device of the table.
+    pub(crate) const DEVICE: usize = 8;
+
+    pub(crate) fn new(number: u64) -> Self {
+        Self {
+            table: Table::new((Self::DEVICE, number), BindlessLimits::new()),
+            log: crate::fake::Log::new(),
+        }
+    }
+
+    /// Adds a new buffer without known handles, whose handle has the value
+    /// `value`.
+    pub(crate) fn add(&mut self, value: u64) -> DescriptorHandle {
+        self.add_with(value, &HandleRecord::default())
+    }
+
+    /// Adds a new buffer, which holds the handles of `record`.
+    pub(crate) fn add_with(&mut self, value: u64, record: &HandleRecord) -> DescriptorHandle {
+        let raw = crate::fake::FakeBuffer::create(&self.log, "buffer");
+        // SAFETY: the new fake buffer carries one reference, which `adopt`
+        // takes.
+        let buffer = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        self.table
+            .add_buffer((buffer, record), Access::ReadOnly, |out| {
+                out.value = value;
+                SlangResult::SLANG_OK
+            })
+            .expect("the buffer joins the table")
+    }
+
+    /// Returns the snapshot of the table alone.
+    pub(crate) fn attached(&self) -> Attachments {
+        let mut attachments = Attachments::default();
+        attachments.attach(&self.table);
+        attachments
+    }
+
+    /// Returns the snapshots of two tables.
+    pub(crate) fn both(one: &Self, other: &Self) -> Attachments {
+        let mut attachments = one.attached();
+        attachments.attach(&other.table);
+        attachments
     }
 }
 
@@ -1431,6 +1521,7 @@ mod tests {
     };
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained};
+    use crate::buffer_handles::HandleRecord;
     use crate::device::DeviceType;
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeAccelerationStructure, FakeBuffer, FakeEncoder, Log};
@@ -1438,6 +1529,8 @@ mod tests {
     use crate::shader_object::{Pass, TextureRecord, TextureType};
 
     const LIMITS: BindlessLimits = BindlessLimits::new();
+    /// The address that the tests give their device.
+    const DEVICE: usize = 8;
 
     fn buffer(log: &Log, name: &'static str) -> Owned<slang_rhi_sys::IBuffer> {
         // SAFETY: the new fake buffer carries one reference, which `adopt`
@@ -1468,7 +1561,7 @@ mod tests {
         access: Access,
         value: u64,
     ) -> crate::Result<DescriptorHandle> {
-        table.add_buffer(buffer, access, |out| {
+        table.add_buffer((buffer, &HandleRecord::default()), access, |out| {
             out.value = value;
             SlangResult::SLANG_OK
         })
@@ -1604,9 +1697,14 @@ mod tests {
         );
         let samplers = LIMITS.with_samplers(1025);
         samplers.check(vulkan).expect("Vulkan has no such limit");
-        refused(samplers, DeviceType::D3d12, "Direct3D 12 has at most 2048");
+        refused(
+            samplers,
+            DeviceType::D3d12,
+            "Direct3D 12 allows at most 1024",
+        );
         LIMITS
             .with_samplers(1024)
+            .with_combined_texture_samplers(4096)
             .check(DeviceType::D3d12)
             .expect("the samplers fit");
         for (limits, what) in [
@@ -1633,11 +1731,13 @@ mod tests {
     #[test]
     fn a_full_range_names_the_kind_of_descriptor_and_its_limit_and_adds_no_entry() {
         let log = Log::new();
-        let mut table = Table::new(0, LIMITS.with_buffers(5).with_samplers(9));
+        let mut table = Table::new((DEVICE, 0), LIMITS.with_buffers(5).with_samplers(9));
         assert_error(
-            table.add_buffer(buffer(&log, "buffer"), Access::ReadOnly, |_out| {
-                SlangResult::SLANG_E_OUT_OF_MEMORY
-            }),
+            table.add_buffer(
+                (buffer(&log, "buffer"), &HandleRecord::default()),
+                Access::ReadOnly,
+                |_out| SlangResult::SLANG_E_OUT_OF_MEMORY,
+            ),
             Operation::GetDescriptorHandle,
             ErrorKind::OutOfMemory,
             "the 5 descriptors of the kind buffer",
@@ -1653,7 +1753,7 @@ mod tests {
                 table.add(
                     (16, kind),
                     None,
-                    || unreachable!("nothing is added"),
+                    || Resource::AccelerationStructure(structure(&log, "unused")),
                     |_out| SlangResult::SLANG_E_OUT_OF_MEMORY,
                 ),
                 Operation::GetDescriptorHandle,
@@ -1662,9 +1762,11 @@ mod tests {
             );
         }
         let other = table
-            .add_buffer(buffer(&log, "other"), Access::ReadOnly, |_out| {
-                SlangResult::SLANG_FAIL
-            })
+            .add_buffer(
+                (buffer(&log, "other"), &HandleRecord::default()),
+                Access::ReadOnly,
+                |_out| SlangResult::SLANG_FAIL,
+            )
             .expect_err("the call fails");
         assert_eq!(other.kind(), ErrorKind::Failed);
         assert!(!other.to_string().contains("descriptors"), "{other}");
@@ -1674,13 +1776,15 @@ mod tests {
     #[test]
     fn a_table_returns_the_first_handle_of_an_entry_again_and_refuses_the_other_access() {
         let log = Log::new();
-        let mut table = Table::new(3, LIMITS);
+        let mut table = Table::new((DEVICE, 3), LIMITS);
         let one = buffer(&log, "one");
         let first = add_buffer(&mut table, one.clone(), Access::ReadOnly, 5).expect("it joins");
         let again = table
-            .add_buffer(one.clone(), Access::ReadOnly, |_out| {
-                unreachable!("the entry has a handle")
-            })
+            .add_buffer(
+                (one.clone(), &HandleRecord::default()),
+                Access::ReadOnly,
+                |_out| SlangResult::SLANG_FAIL,
+            )
             .expect("it is an entry");
         assert_eq!(first, again);
         assert_eq!(first.kind(), DescriptorHandleKind::Buffer);
@@ -1704,7 +1808,7 @@ mod tests {
     #[test]
     fn an_attachment_holds_the_entries_of_its_call_and_a_second_one_adds_the_later_ones() {
         let log = Log::new();
-        let mut table = Table::new(0, LIMITS);
+        let mut table = Table::new((DEVICE, 0), LIMITS);
         let operation = Operation::SetDescriptorHandle;
         let early =
             add_buffer(&mut table, buffer(&log, "early"), Access::ReadOnly, 1).expect("it joins");
@@ -1729,7 +1833,7 @@ mod tests {
             .check_handle(&late, operation)
             .expect("the second call takes it");
 
-        let mut other = Table::new(1, LIMITS);
+        let mut other = Table::new((DEVICE, 1), LIMITS);
         let foreign =
             add_buffer(&mut other, buffer(&log, "foreign"), Access::ReadOnly, 1).expect("it joins");
         missing(&attachments, &foreign);
@@ -1740,7 +1844,7 @@ mod tests {
     #[test]
     fn a_recording_keeps_the_entries_of_a_dropped_table_until_it_is_applied() {
         let log = Log::new();
-        let mut table = Table::new(0, LIMITS);
+        let mut table = Table::new((DEVICE, 0), LIMITS);
         add_buffer(&mut table, buffer(&log, "buffer"), Access::ReadOnly, 1).expect("it joins");
         let image = texture(&log, "texture");
         add_texture(&mut table, &image, WHOLE);
@@ -1763,7 +1867,7 @@ mod tests {
     fn each_pass_records_the_state_of_each_buffer_and_a_barrier_for_a_structure() {
         let log = Log::new();
         let encoder = FakeEncoder::create(&log, "encoder");
-        let mut table = Table::new(0, LIMITS);
+        let mut table = Table::new((DEVICE, 0), LIMITS);
         add_buffer(&mut table, buffer(&log, "read"), Access::ReadOnly, 1).expect("it joins");
         add_buffer(&mut table, buffer(&log, "write"), Access::ReadWrite, 2).expect("it joins");
         let recording = RefCell::new(Recording::default());
@@ -1788,7 +1892,7 @@ mod tests {
         assert_eq!(calls(), states);
         prepare();
         assert_eq!(calls()[2..], states);
-        let mut scene = Table::new(1, LIMITS);
+        let mut scene = Table::new((DEVICE, 1), LIMITS);
         add_structure(&mut scene, &structure(&log, "scene"), 16);
         recording.borrow_mut().attachments_mut().attach(&scene);
         prepare();
@@ -1808,7 +1912,7 @@ mod tests {
             mip: 3,
             mipCount: 4,
         };
-        let mut table = Table::new(0, LIMITS);
+        let mut table = Table::new((DEVICE, 0), LIMITS);
         add_texture(&mut table, &image, range);
         let transitions: Vec<Transition> = attached(&[&table]).transitions().collect();
         let [Transition::Texture(raw, covered, state)] = transitions[..] else {
@@ -1856,7 +1960,7 @@ mod tests {
     fn a_pass_refuses_a_target_whose_subresources_an_entry_covers() {
         let log = Log::new();
         let (image, other) = (texture(&log, "texture"), texture(&log, "other"));
-        let mut table = Table::new(0, LIMITS);
+        let mut table = Table::new((DEVICE, 0), LIMITS);
         add_texture(&mut table, &image, range([0, 1], [0, 1]));
         let attachments = attached(&[&table]);
         let operation = Operation::BeginRenderPass;
@@ -1909,7 +2013,7 @@ mod tests {
         let log = Log::new();
         let raw = buffer(&log, "buffer");
         let table = |number, access| {
-            let mut table = Table::new(number, LIMITS);
+            let mut table = Table::new((DEVICE, number), LIMITS);
             add_buffer(&mut table, raw.clone(), access, 1).expect("it joins");
             table
         };
@@ -1956,7 +2060,7 @@ mod tests {
                 "no resource table is attached",
             );
         }
-        let mut table = Table::new(0, LIMITS);
+        let mut table = Table::new((DEVICE, 0), LIMITS);
         recording.borrow_mut().attachments_mut().attach(&table);
         for (pass, operation) in passes {
             check_heap_use(HeapUse::Reads, pass, operation).expect("a table is attached");
@@ -1987,7 +2091,7 @@ mod tests {
     fn a_parameter_takes_a_handle_of_its_kind_shape_and_numbers_only() {
         let log = Log::new();
         let operation = Operation::SetDescriptorHandle;
-        let mut table = Table::new(0, LIMITS);
+        let mut table = Table::new((DEVICE, 0), LIMITS);
         let handle = add_texture(&mut table, &texture(&log, "texture"), WHOLE);
         let of = |kind, texture| HandleType::Resource { kind, texture };
         let kind = DescriptorHandleKind::Texture;

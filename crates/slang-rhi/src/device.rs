@@ -621,6 +621,10 @@ impl fmt::Debug for DeviceDesc {
 ///
 /// See the example of [`Device::info`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate feature of the device"
+)]
 pub struct DeviceInfo {
     device_type: DeviceType,
     api_name: String,
@@ -1033,9 +1037,8 @@ impl Device {
     /// the description names an adapter whose device type differs from the
     /// device type of the description, or one that slang-rhi no longer lists,
     /// when a number of its [`BindlessLimits`] is 0, when their sum is larger
-    /// than [`BindlessLimits::MAX_DESCRIPTORS`], or on Direct3D 12 when the
-    /// numbers of samplers and combined texture-samplers together are larger
-    /// than 2048, and when it names a directory of the OptiX headers for a device type
+    /// than [`BindlessLimits::MAX_DESCRIPTORS`], or when that of samplers is
+    /// larger than 1024 on Direct3D 12, and when it names a directory of the OptiX headers for a device type
     /// other than [`DeviceType::Cuda`], or a directory whose path is not UTF-8
     /// or holds a NUL byte or a newline. Returns an error of kind
     /// [`ErrorKind::NoDevice`](crate::ErrorKind::NoDevice) when slang-rhi

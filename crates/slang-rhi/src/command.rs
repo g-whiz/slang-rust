@@ -11,12 +11,14 @@ use slang_rhi_sys::{
 
 use crate::acceleration::{Recording, check_reads};
 use crate::buffer::{Buffer, BufferUsage, MemoryType, Region, check_range, check_region};
+use crate::buffer_handles::{Contents, check_events};
 use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::program::ComputePipeline;
+use crate::resource_table::DescriptorHandle;
 use crate::resource_table::{HeapUse, check_heap_use, prepare_pass};
 use crate::shader_object::{self, Pass, ShaderObject};
 
@@ -343,6 +345,12 @@ impl CommandQueue {
     ///   gave the top-level structure its contents.
     /// - On CUDA, a build reads an instance buffer that is older than a build
     ///   of a structure that it names, or than a copy into one.
+    /// - A shader reads handles from a buffer, or from one that such a handle
+    ///   names, and an earlier command wrote the buffer after the bind was
+    ///   checked, so that its handles are unknown, belong to a table that was
+    ///   not attached, or name a resource of another type.
+    /// - A [`CommandEncoder::upload_buffer_with_handles`] into a part of a
+    ///   buffer has another layout of elements than the buffer.
     ///
     /// Returns the error that slang-rhi reports for the submission.
     pub fn submit(&self, command_buffers: impl IntoIterator<Item = CommandBuffer>) -> Result<()> {
@@ -545,6 +553,105 @@ impl CommandEncoder {
     /// ranges overlap, the bytes of the overlap are undefined. This method does
     /// not refuse such an upload.
     pub fn upload_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
+        check_upload(
+            &Region::of(buffer),
+            self.device.as_non_null(),
+            offset,
+            data.len(),
+        )?;
+        self.recording
+            .borrow_mut()
+            .handles_mut()
+            .overwrite(buffer.handles());
+        self.upload_bytes(buffer, offset, data)
+    }
+
+    /// Records an upload of `data` into `buffer`, starting `offset` bytes into
+    /// it, in which a shader reads handles of resource tables.
+    ///
+    /// The bytes and `handles` are as those of
+    /// [`Device::create_buffer_with_handles`], with the offset of each handle
+    /// counted from the start of `data`. An upload that covers the whole buffer
+    /// gives it a new layout of elements. One into a part of the buffer keeps
+    /// the layout, adds its handles to those that the crate knows, and needs a
+    /// buffer whose handles are known.
+    ///
+    /// The upload counts once [`CommandQueue::submit`] has received the command
+    /// buffer. A bind in the same encoder still checks the earlier handles of
+    /// the buffer, and the submission checks the new ones, so a buffer that
+    /// held no known handles needs its upload in an earlier submission. A
+    /// recorded [`CommandEncoder::upload_buffer`], conversion of matrices, or
+    /// use as scratch memory makes the handles of the buffer unknown until an
+    /// upload of this method that covers the whole buffer is submitted.
+    ///
+    /// # Examples
+    ///
+    /// This example changes the texture of the material at `index`, whose
+    /// record is one handle:
+    ///
+    /// ```
+    /// use slang_rhi::{Buffer, CommandEncoder, DescriptorHandle};
+    ///
+    /// fn set_albedo(
+    ///     encoder: &mut CommandEncoder,
+    ///     materials: &Buffer,
+    ///     index: u64,
+    ///     albedo: DescriptorHandle,
+    /// ) -> slang_rhi::Result<()> {
+    ///     let bytes = albedo.to_bytes();
+    ///     encoder.upload_buffer_with_handles(materials, index * 8, &bytes, 8, &[(0, albedo)])
+    /// }
+    /// # let _ = set_albedo;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`CommandEncoder::upload_buffer`] does. Also returns an error
+    /// of kind [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, when `stride` does not divide `offset`,
+    /// or when `handles` do not fit `data`, as
+    /// [`Device::create_buffer_with_handles`] lists.
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, slang-rhi orders no two uploads into one buffer. When an
+    /// upload of this method overlaps an earlier write into the buffer by the
+    /// same encoder, the handles of the buffer are therefore unknown after it.
+    pub fn upload_buffer_with_handles(
+        &mut self,
+        buffer: &Buffer,
+        offset: u64,
+        data: &[u8],
+        stride: u64,
+        handles: &[(u64, DescriptorHandle)],
+    ) -> Result<()> {
+        let device = self.device.as_non_null();
+        check_upload(&Region::of(buffer), device, offset, data.len())?;
+        let contents = Contents::new(
+            device.as_ptr().addr(),
+            (offset, data),
+            stride,
+            handles,
+            Operation::UploadBuffer,
+        )?;
+        let uploaded = self.upload_bytes(buffer, offset, data);
+        let mut recording = self.recording.borrow_mut();
+        let events = recording.handles_mut();
+        match (&uploaded, u64::try_from(data.len())) {
+            (Ok(()), Ok(len)) => events.upload(
+                buffer.handles(),
+                buffer.size(),
+                offset..offset.saturating_add(len),
+                contents,
+            ),
+            _ => events.overwrite(buffer.handles()),
+        }
+        uploaded
+    }
+
+    /// Records an upload of `data` into `buffer`, starting `offset` bytes into
+    /// it.
+    fn upload_bytes(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
         // SAFETY: the encoder is live while `self` lives and belongs to
         // `self.device`, no pass of it is open, because every pass ends before
         // its method returns or unwinds, and `buffer` keeps its native buffer,
@@ -745,8 +852,8 @@ unsafe fn submit_owned(
     error::check(Operation::Submit, result, None)
 }
 
-/// Checks with [`check_reads`] that the commands of `recordings` can still
-/// run, submits the command buffers `command_buffers` to the queue `queue`
+/// Checks with [`check_reads`] and [`check_events`] that the commands of
+/// `recordings` can still run, submits the command buffers `command_buffers` to the queue `queue`
 /// with [`submit_owned`], and applies `recordings`, the recordings of the
 /// command buffers in their order, after the queue has received them, so that
 /// every structure that a recording releases is released after the submission.
@@ -760,8 +867,15 @@ unsafe fn submit_recorded(
     recordings: Vec<Recording>,
 ) -> Result<()> {
     check_reads(&recordings)?;
+    check_events(recordings.iter().map(Recording::handles))?;
     // SAFETY: the caller guarantees the conditions of `submit_owned`.
-    unsafe { submit_owned(queue, command_buffers) }?;
+    let submitted = unsafe { submit_owned(queue, command_buffers) };
+    if submitted.is_err() {
+        for recording in &recordings {
+            recording.handles().forget();
+        }
+        return submitted;
+    }
     for recording in recordings {
         recording.apply();
     }

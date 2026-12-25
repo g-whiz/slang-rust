@@ -3,10 +3,12 @@ use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{Capability, IBuffer, IDevice};
 
+use crate::buffer_handles::{Contents, HandleRecord};
 use crate::device::{Device, DeviceType, has_capability};
 use crate::error::{self, Error, Operation, Result, check_device};
 use crate::guard;
 use crate::owned::Owned;
+use crate::resource_table::DescriptorHandle;
 
 bitflags::bitflags! {
     /// The ways in which a buffer is used, which a caller combines with `|`.
@@ -300,6 +302,7 @@ pub struct Buffer {
     size: u64,
     usage: BufferUsage,
     memory: MemoryType,
+    handles: HandleRecord,
 }
 
 impl Buffer {
@@ -335,6 +338,11 @@ impl Buffer {
     #[must_use]
     pub fn memory_type(&self) -> MemoryType {
         self.memory
+    }
+
+    /// Returns what the crate knows about the handles in the buffer.
+    pub(crate) fn handles(&self) -> &HandleRecord {
+        &self.handles
     }
 
     pub(crate) fn owned(&self) -> Owned<IBuffer> {
@@ -473,6 +481,67 @@ impl Device {
     /// offers no acceleration structures. Returns the error that slang-rhi
     /// reports for the creation.
     pub fn create_buffer(&self, desc: &BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
+        self.create_buffer_of(desc, initial, HandleRecord::default())
+    }
+
+    /// Creates a buffer with the contents `data`, in which a shader reads
+    /// handles of resource tables.
+    ///
+    /// The bytes of `data` are elements of `stride` bytes, such as the ones of
+    /// a `StructuredBuffer<Material>` whose `Material` declares a
+    /// `DescriptorHandle<Texture2D<float4>>`. Each of `handles` is a byte
+    /// offset in `data` with the [`DescriptorHandle`] whose
+    /// [`DescriptorHandle::to_bytes`] lie there. The crate keeps the handles,
+    /// and a bind of the buffer checks that they are entries of the attached
+    /// tables for resources of the types that the shader declares. A shader
+    /// cannot read a handle from a buffer that this method or
+    /// [`CommandEncoder::upload_buffer_with_handles`](crate::CommandEncoder::upload_buffer_with_handles)
+    /// did not write, because a bind of such a buffer fails.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ResourceTable`](crate::ResourceTable).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, when `data` does not have the size of
+    /// the buffer, or when `handles` do not fit `data`:
+    ///
+    /// - `stride` is 0 or does not divide the length of `data`.
+    /// - Two handles overlap, or one does not lie inside one element.
+    /// - The bytes at an offset are not those of the handle.
+    /// - The elements do not all hold handles at the same offsets.
+    /// - A handle belongs to another device.
+    ///
+    /// Otherwise it fails as [`Device::create_buffer`] does.
+    pub fn create_buffer_with_handles(
+        &self,
+        desc: &BufferDesc,
+        data: &[u8],
+        stride: u64,
+        handles: &[(u64, DescriptorHandle)],
+    ) -> Result<Buffer> {
+        check_desc(desc)?;
+        check_initial(data.len(), desc.size)?;
+        let contents = Contents::new(
+            self.as_non_null().as_ptr().addr(),
+            (0, data),
+            stride,
+            handles,
+            Operation::CreateBuffer,
+        )?;
+        self.create_buffer_of(desc, Some(data), HandleRecord::new(contents))
+    }
+
+    /// Creates a buffer that starts with the handles of `handles`.
+    fn create_buffer_of(
+        &self,
+        desc: &BufferDesc,
+        initial: Option<&[u8]>,
+        handles: HandleRecord,
+    ) -> Result<Buffer> {
         check_desc(desc)?;
         check_build_input(desc.usage, self.info().acceleration_structures())?;
         if let Some(initial) = initial {
@@ -500,6 +569,7 @@ impl Device {
             size: desc.size,
             usage: desc.usage,
             memory: desc.memory,
+            handles,
         })
     }
 

@@ -1,13 +1,17 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::mem;
 use std::ops::Range;
+use std::ptr::NonNull;
+use std::rc::Rc;
 
 use slang_compiler::reflection::{
     LayoutSize, ProgramLayout, ResourceAccess, ResourceBaseShape, ScalarType, Type, TypeKind,
     TypeLayout, Variable, VariableLayout,
 };
 use slang_compiler::{BindingIndex, BindingSpace, LinkedProgram, Metadata, ParameterCategory};
+use slang_compiler_sys::TypeReflection;
 
+use crate::buffer_handles::{Element, HANDLE_SIZE, Slot};
 use crate::device::DeviceType;
 use crate::error::{Error, Operation, Result};
 use crate::resource_table::{DescriptorHandleKind, HandleType, HeapUse};
@@ -95,9 +99,6 @@ struct Location {
     index: BindingIndex,
 }
 
-/// The number of bytes of a `DescriptorHandle` in the uniform data.
-const HANDLE_SIZE: u64 = 8;
-
 /// The elements of an array around a value in the uniform data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Elements {
@@ -116,6 +117,9 @@ struct Handle {
     /// The arrays around the handle, from the outermost one.
     arrays: Vec<Elements>,
     ty: HandleType,
+    /// The index of the element of the buffer that the handle names, when its
+    /// contents hold handles as well.
+    element: Option<usize>,
     /// The name as in [`Parameter`].
     name: String,
 }
@@ -140,34 +144,39 @@ impl Handle {
     }
 }
 
-/// Returns the type of the parameter whose declared type is `declared`, or
-/// `None` when it is no `DescriptorHandle`.
+/// The `T` of a `DescriptorHandle<T>`, if Slang gives it.
+#[derive(Clone, Copy)]
+struct HandleOf<'t>(Option<Type<'t>>);
+
+/// Returns the `T` of the parameter whose declared type is `declared`, a
+/// `DescriptorHandle<T>`, if Slang gives it, or `None` when it is no handle.
 ///
 /// The layout of a handle is that of the numbers that represent it, so only
 /// the declared type of a parameter tells the two apart.
-fn handle_type(declared: Option<Type<'_>>) -> slang_compiler::Result<Option<HandleType>> {
-    let resource = match declared {
-        Some(declared) => handle_resource(declared)?,
-        None => None,
-    };
-    resource
-        .map(|resource| resource.map_or(Ok(HandleType::Other), resource_type))
-        .transpose()
+fn declared_handle(declared: Option<Type<'_>>) -> slang_compiler::Result<Option<HandleOf<'_>>> {
+    declared.map_or(Ok(None), handle_resource)
+}
+
+/// Returns whether `ty` is a structured buffer, of which shaders read or write
+/// the elements.
+fn is_structured_buffer(ty: Type<'_>) -> bool {
+    ty.kind().ok() == Some(TypeKind::Resource)
+        && ty.resource_shape().base().ok() == Some(ResourceBaseShape::StructuredBuffer)
 }
 
 /// Returns the `T` of the type `ty`, a `DescriptorHandle<T>`, if Slang gives
 /// it, or `None` when `ty` is any other type.
-fn handle_resource(ty: Type<'_>) -> slang_compiler::Result<Option<Option<Type<'_>>>> {
+fn handle_resource(ty: Type<'_>) -> slang_compiler::Result<Option<HandleOf<'_>>> {
     if ty.kind().ok() != Some(TypeKind::Struct)
         || ty.name()? != Some("DescriptorHandle")
         || ty.fields().next().is_some()
     {
         return Ok(None);
     }
-    Ok(ty
-        .generic_container()
-        .is_some()
-        .then_some(first_argument(ty)?))
+    if ty.generic_container().is_none() {
+        return Ok(None);
+    }
+    Ok(Some(HandleOf(first_argument(ty)?)))
 }
 
 /// Returns the first type argument of the type `ty`, an instance of a generic
@@ -187,7 +196,8 @@ fn first_argument(ty: Type<'_>) -> slang_compiler::Result<Option<Type<'_>>> {
 enum Node<T> {
     /// A `DescriptorHandle` of a type, if Slang gives it.
     Handle(Option<T>),
-    /// The memory of a buffer with elements of a type, if Slang gives it.
+    /// The memory of a buffer with elements of a type, if Slang gives it. The
+    /// walk takes an unknown one for a holder of handles.
     Buffer(Option<T>),
     /// A value of other parts, which is none for a number.
     Parts(Vec<T>),
@@ -196,6 +206,10 @@ enum Node<T> {
 /// How deep a type can nest before the walk takes it for one that holds a
 /// handle, because a generic type can name an unlimited number of types.
 const MAX_DEPTH: usize = 64;
+
+/// The largest number of handles in an element of a structured buffer that
+/// the crate checks.
+const MAX_PLACES: usize = 4096;
 
 /// Returns whether a shader can read a `DescriptorHandle` from the contents of
 /// a buffer that it reaches from a value of the type `ty`, at any depth, where
@@ -219,7 +233,8 @@ fn reads_stored_handles<T: Copy, K: PartialEq>(
         let (parts, stored) = match node(ty)? {
             Node::Handle(_) if stored => return Ok(true),
             Node::Handle(resource) => (resource.into_iter().collect(), false),
-            Node::Buffer(element) => (element.into_iter().collect(), true),
+            Node::Buffer(None) => return Ok(true),
+            Node::Buffer(Some(element)) => (vec![element], true),
             Node::Parts(parts) => (parts, stored),
         };
         open.extend(parts.into_iter().map(|part| (part, stored, depth + 1)));
@@ -230,7 +245,7 @@ fn reads_stored_handles<T: Copy, K: PartialEq>(
 /// Returns what the declared type `ty` is to [`reads_stored_handles`].
 fn node_of(ty: Type<'_>) -> slang_compiler::Result<Node<Type<'_>>> {
     if let Some(resource) = handle_resource(ty)? {
-        return Ok(Node::Handle(resource));
+        return Ok(Node::Handle(resource.0));
     }
     Ok(match ty.kind().ok() {
         Some(TypeKind::Struct) => Node::Parts(ty.fields().filter_map(Variable::ty).collect()),
@@ -238,9 +253,7 @@ fn node_of(ty: Type<'_>) -> slang_compiler::Result<Node<Type<'_>>> {
             Node::Parts(ty.element_type().into_iter().collect())
         }
         Some(TypeKind::Pointer) => Node::Buffer(first_argument(ty)?),
-        Some(TypeKind::Resource)
-            if ty.resource_shape().base().ok() == Some(ResourceBaseShape::StructuredBuffer) =>
-        {
+        Some(TypeKind::Resource) if is_structured_buffer(ty) => {
             Node::Buffer(ty.element_type().or_else(|| ty.resource_result_type()))
         }
         _ => Node::Parts(Vec::new()),
@@ -331,9 +344,15 @@ pub(crate) struct Parameters {
     /// set only when `heap` says that the code reads the heap.
     handles: Vec<Handle>,
     heap: HeapUse,
+    /// The parameters that are structured buffers with handles in their
+    /// contents, each with its name and the index of its element.
+    buffers: Vec<(Place, String, usize)>,
+    /// The elements with handles of the structured buffers.
+    elements: Rc<[Element]>,
     /// The name of the first parameter through which a shader can read a
-    /// handle from the contents of a buffer.
-    stored_handles: Option<String>,
+    /// handle from memory that the crate cannot check, such as behind a
+    /// pointer.
+    unchecked: Option<String>,
 }
 
 impl Parameters {
@@ -352,6 +371,9 @@ impl Parameters {
             object_count: 1,
             owner: String::new(),
             arrays: Vec::new(),
+            layout,
+            elements: Vec::new(),
+            known: Vec::new(),
         };
         walk.object_count += walk.found.entry_points;
         if let Some(globals) = layout.global_params_var_layout() {
@@ -367,6 +389,7 @@ impl Parameters {
             }
         }
         let mut found = walk.found;
+        found.elements = walk.elements.into();
         found.required.sort_by_key(|parameter| parameter.place);
         found.objects.sort_unstable();
         Ok(found)
@@ -520,7 +543,7 @@ struct Cursor {
 }
 
 /// A walk through the parameters of a program.
-struct Walk {
+struct Walk<'l> {
     found: Parameters,
     object_count: usize,
     /// The words that name the entry point whose parameters the walk is at,
@@ -529,9 +552,14 @@ struct Walk {
     /// The arrays of the object around the value that the walk is at, from the
     /// outermost one, on a device with descriptors.
     arrays: Vec<Elements>,
+    layout: ProgramLayout<'l>,
+    elements: Vec<Element>,
+    /// The declared elements of structured buffers that the walk has read, each
+    /// with its index in `elements` when it holds handles.
+    known: Vec<(NonNull<TypeReflection>, Option<usize>)>,
 }
 
-impl Walk {
+impl Walk<'_> {
     /// Walks the parameters that `variable` holds, which are the object at the
     /// index `object`. slang-rhi drops each buffer around them.
     fn object(
@@ -572,13 +600,19 @@ impl Walk {
         path: &str,
         cursor: Cursor,
     ) -> slang_compiler::Result<()> {
-        if let Some(ty) = handle_type(declared)? {
-            self.find_stored_handles(declared, path)?;
+        if let Some(resource) = declared_handle(declared)? {
+            let HandleOf(resource) = resource;
+            let ty = resource.map_or(Ok(HandleType::Other), resource_type)?;
+            let element = match (self.found.storage, resource) {
+                (Storage::Descriptors, Some(resource)) => self.element_of(resource, path)?,
+                (Storage::Addresses, _) | (_, None) => None,
+            };
             self.found.handles.push(Handle {
                 object: cursor.object,
                 byte: cursor.byte,
                 arrays: self.arrays.clone(),
                 ty,
+                element,
                 name: self.name(path),
             });
             return Ok(());
@@ -596,7 +630,9 @@ impl Walk {
                 self.block((layout, declared), kind, path, cursor)
             }
             _ => {
-                self.find_stored_handles(declared, path)?;
+                if self.found.storage == Storage::Descriptors {
+                    self.contents(declared, path, cursor)?;
+                }
                 self.require(path, cursor, cursor.position.location(layout));
                 Ok(())
             }
@@ -723,20 +759,159 @@ impl Walk {
         walked
     }
 
-    /// Records the parameter at `path` of the type `declared` when a shader can
-    /// read a handle through it from the contents of a buffer.
-    fn find_stored_handles(
+    /// Records the handles that a shader can read from the memory of the
+    /// resource or the pointer at `path` of the type `declared`.
+    fn contents(
         &mut self,
         declared: Option<Type<'_>>,
         path: &str,
+        cursor: Cursor,
     ) -> slang_compiler::Result<()> {
-        if self.found.stored_handles.is_none()
-            && let Some(declared) = declared
-            && reads_stored_handles(declared, &|ty: Type<'_>| ty.as_raw(), &node_of)?
-        {
-            self.found.stored_handles = Some(self.name(path));
+        let Some(declared) = declared else {
+            return Ok(());
+        };
+        if !is_structured_buffer(declared) {
+            return self.find_unchecked(declared, path);
+        }
+        if let Some(element) = self.element_of(declared, path)? {
+            let parameter = (self.place(cursor), self.name(path), element);
+            self.found.buffers.push(parameter);
         }
         Ok(())
+    }
+
+    /// Records the parameter at `path` when a shader can read a handle from
+    /// memory that a value of the type `declared` leads to.
+    fn find_unchecked(&mut self, declared: Type<'_>, path: &str) -> slang_compiler::Result<()> {
+        if self.found.unchecked.is_none()
+            && reads_stored_handles(declared, &|ty: Type<'_>| ty.as_raw(), &node_of)?
+        {
+            self.found.unchecked = Some(self.name(path));
+        }
+        Ok(())
+    }
+
+    /// Returns the index of the element of `buffer`, the type of a resource
+    /// that the parameter at `path` leads to, or `None` when it is no
+    /// structured buffer with handles in its element.
+    fn element_of(
+        &mut self,
+        buffer: Type<'_>,
+        path: &str,
+    ) -> slang_compiler::Result<Option<usize>> {
+        let element = buffer
+            .element_type()
+            .or_else(|| buffer.resource_result_type())
+            .filter(|_| is_structured_buffer(buffer));
+        let Some(element) = element else {
+            return Ok(None);
+        };
+        let key = element.as_raw();
+        if let Some((_, index)) = self.known.iter().find(|(known, _)| *known == key) {
+            return Ok(*index);
+        }
+        let layout = self
+            .layout
+            .type_layout(buffer)?
+            .and_then(TypeLayout::element_type_layout);
+        let Some(layout) = layout.filter(|_| self.known.len() < MAX_DEPTH) else {
+            self.find_unchecked(buffer, path)?;
+            return Ok(None);
+        };
+        let mut places = Vec::new();
+        self.places((layout, Some(element)), path, 0, &mut places)?;
+        if places.is_empty() {
+            self.known.push((key, None));
+            return Ok(None);
+        }
+        let index = self.elements.len();
+        self.known.push((key, Some(index)));
+        let stride = layout
+            .stride(ParameterCategory::Uniform)
+            .amount
+            .finite()
+            .unwrap_or(0);
+        self.elements.push(Element {
+            stride,
+            slots: Vec::new(),
+        });
+        let mut slots = Vec::with_capacity(places.len());
+        for (offset, resource) in places {
+            slots.push(Slot {
+                offset,
+                ty: resource.map_or(Ok(HandleType::Other), resource_type)?,
+                element: match resource {
+                    Some(resource) => self.element_of(resource, path)?,
+                    None => None,
+                },
+            });
+        }
+        if let Some(element) = self.elements.get_mut(index) {
+            element.slots = slots;
+        }
+        Ok(Some(index))
+    }
+
+    /// Adds the byte offset and the resource of each handle in a value of the
+    /// element of a structured buffer to `places`, where the value has the
+    /// layout `layout` and the declared type `declared` and lies `byte` bytes
+    /// into the element.
+    fn places<'t>(
+        &mut self,
+        (layout, declared): (TypeLayout<'t>, Option<Type<'t>>),
+        path: &str,
+        byte: u64,
+        places: &mut Vec<(u64, Option<Type<'t>>)>,
+    ) -> slang_compiler::Result<()> {
+        let Some(declared) = declared.or_else(|| layout.ty()) else {
+            return Ok(());
+        };
+        if let Some(resource) = handle_resource(declared)? {
+            places.push((byte, resource.0));
+            return Ok(());
+        }
+        match layout.kind().ok() {
+            Some(TypeKind::Scalar | TypeKind::Vector | TypeKind::Matrix | TypeKind::Enum) => Ok(()),
+            Some(TypeKind::Struct) => {
+                for field in layout.field_layouts() {
+                    let offset = field.offset(ParameterCategory::Uniform).amount;
+                    let byte = byte.saturating_add(offset.finite().unwrap_or(0));
+                    if let Some(layout) = field.type_layout() {
+                        let declared = field.variable().and_then(Variable::ty);
+                        self.places((layout, declared), path, byte, places)?;
+                    }
+                }
+                Ok(())
+            }
+            Some(TypeKind::Array) => {
+                let name = self.name(path);
+                let stride = layout
+                    .element_stride(ParameterCategory::Uniform)
+                    .amount
+                    .finite()
+                    .unwrap_or(0);
+                let (Some(element), Some(count)) =
+                    (layout.element_type_layout(), length(layout, stride))
+                else {
+                    self.found.unchecked.get_or_insert(name);
+                    return Ok(());
+                };
+                for index in 0..count {
+                    let before = places.len();
+                    let byte = byte.saturating_add(index.saturating_mul(stride));
+                    self.places((element, declared.element_type()), path, byte, places)?;
+                    if places.len() == before {
+                        break;
+                    }
+                    if places.len() > MAX_PLACES {
+                        self.found.unchecked.get_or_insert(name);
+                        return Ok(());
+                    }
+                }
+                Ok(())
+            }
+            _ => self.find_unchecked(declared, path),
+        }
     }
 
     /// Returns the numbers of the parameters and objects that the walk found.
@@ -796,9 +971,6 @@ pub(crate) struct Record<'r> {
     set: RefCell<Vec<bool>>,
     /// Whether each of the handles is set, in their order.
     set_handles: RefCell<Vec<bool>>,
-    /// Whether the program promised that the handles in the contents of
-    /// buffers are valid.
-    promised: Cell<bool>,
 }
 
 impl<'r> Record<'r> {
@@ -807,7 +979,6 @@ impl<'r> Record<'r> {
             parameters,
             set: RefCell::new(vec![false; parameters.required.len()]),
             set_handles: RefCell::new(vec![false; parameters.handles.len()]),
-            promised: Cell::new(false),
         }
     }
 
@@ -838,11 +1009,11 @@ impl<'r> Record<'r> {
                 format!("the parameter {name} is not set"),
             ));
         }
-        match (&self.parameters.stored_handles, self.parameters.heap) {
-            (Some(name), HeapUse::Reads) if !self.promised.get() => Err(Error::invalid(
+        match (&self.parameters.unchecked, self.parameters.heap) {
+            (Some(name), HeapUse::Reads) => Err(Error::invalid(
                 operation,
                 format!(
-                    "a shader reads handles from the contents of a buffer through the parameter {name}, whose validity the closure has to promise with ShaderObject::assume_buffer_handles"
+                    "shaders can read handles through the parameter {name} from memory that the crate does not check, such as that behind a pointer, so keep handles in parameters and in structured buffers"
                 ),
             )),
             _ => Ok(()),
@@ -890,10 +1061,36 @@ impl ObjectRecord<'_> {
             .map(|(_, handle)| (handle.ty, handle.name.as_str()))
     }
 
-    /// Records the promise that the handles in the contents of buffers are
-    /// valid, for every object of the record.
-    pub(crate) fn promise_stored_handles(self) {
-        self.record.promised.set(true);
+    /// Returns the name and the index of the element of the structured buffer at
+    /// `place`, when the code of the program reads the heap and the buffer has
+    /// handles in its contents.
+    pub(crate) fn buffer_at(&self, place: &slang_rhi_sys::ShaderOffset) -> Option<(&str, usize)> {
+        let parameters = self.record.parameters;
+        let place = Place {
+            object: self.object?,
+            key: parameters.storage.key_of(place),
+        };
+        parameters
+            .buffers
+            .iter()
+            .filter(|_| parameters.heap == HeapUse::Reads)
+            .find(|(buffer, _, _)| *buffer == place)
+            .map(|(_, name, element)| (name.as_str(), *element))
+    }
+
+    /// Returns the index of the element of the buffer that the handle at the
+    /// byte offset `offset` names, when the code of the program reads the heap
+    /// and the buffer has handles in its contents.
+    pub(crate) fn element_at(&self, offset: u32) -> Option<usize> {
+        let (_, handle) = self.single_handle(offset)?;
+        handle
+            .element
+            .filter(|_| self.record.parameters.heap == HeapUse::Reads)
+    }
+
+    /// Returns the elements of the structured buffers of the program.
+    pub(crate) fn elements(&self) -> Rc<[Element]> {
+        Rc::clone(&self.record.parameters.elements)
     }
 
     /// Records that the handle at the byte offset `offset` is set.
@@ -989,17 +1186,17 @@ impl Parameters {
                 2,
             )],
             entry_points: 1,
-            handles: Vec::new(),
-            heap: HeapUse::None,
-            stored_handles: None,
+            ..Self::default()
         }
     }
 
-    /// Returns the parameters with handles in the contents of a buffer, which
-    /// a shader reads through the parameter `name`.
-    pub(crate) fn with_stored_handles(self, name: &str) -> Self {
+    /// Returns the parameters with the structured buffer `name` at the key
+    /// `key` of the root object, whose element is the first of `elements`.
+    pub(crate) fn with_buffer(self, key: u64, name: &str, elements: Vec<Element>) -> Self {
+        let place = Place { object: ROOT, key };
         Self {
-            stored_handles: Some(name.to_owned()),
+            buffers: vec![(place, name.to_owned(), 0)],
+            elements: elements.into(),
             ..self
         }
     }
@@ -1016,6 +1213,7 @@ impl Parameters {
                     byte,
                     arrays: Vec::new(),
                     ty,
+                    element: None,
                     name: name.to_owned(),
                 })
                 .collect(),
@@ -1161,20 +1359,35 @@ mod tests {
     }
 
     #[test]
-    fn stored_handles_need_the_promise_only_in_code_that_reads_the_heap() {
-        let parameters = Parameters::default().with_stored_handles("`materials`");
+    fn handles_in_unchecked_memory_are_refused_only_in_code_that_reads_the_heap() {
+        let parameters = Parameters {
+            unchecked: Some("`materials`".to_owned()),
+            ..Parameters::default()
+        };
         assert_eq!(missing(&Record::new(&parameters)), None);
         let parameters = parameters.with_heap(&[]);
-        let record = Record::new(&parameters);
-        let text = missing(&record).expect("the promise is missing");
+        let text = missing(&Record::new(&parameters)).expect("the bind is refused");
         assert!(text.contains("the parameter `materials`"), "{text}");
-        assert!(
-            text.contains("ShaderObject::assume_buffer_handles"),
-            "{text}"
+    }
+
+    #[test]
+    fn a_buffer_with_handles_is_found_only_in_code_that_reads_the_heap() {
+        let parameters = Parameters::default().with_buffer(3, "`materials`", Vec::new());
+        assert_eq!(
+            Record::new(&parameters).root().buffer_at(&place(0, 3, 0)),
+            None
         );
-        record.root().entry_point(0).promise_stored_handles();
-        assert_eq!(missing(&record), None);
-        assert!(missing(&Record::new(&parameters)).is_some());
+        let parameters = parameters.with_heap(&[]);
+        let record = Record::new(&parameters);
+        assert_eq!(
+            record.root().buffer_at(&place(0, 3, 0)),
+            Some(("`materials`", 0))
+        );
+        assert_eq!(record.root().buffer_at(&place(0, 2, 0)), None);
+        assert_eq!(
+            record.root().entry_point(0).buffer_at(&place(0, 3, 0)),
+            None
+        );
     }
 
     /// Returns whether the type 0 of `types` leads to a stored handle, where
@@ -1194,7 +1407,7 @@ mod tests {
             (vec![Handle(None)], false),
             (vec![Parts(vec![1, 2]), Handle(None)], false),
             (vec![Buffer(Some(1)), Handle(None)], true),
-            (vec![Buffer(None)], false),
+            (vec![Buffer(None)], true),
             (
                 vec![
                     Buffer(Some(1)),
@@ -1237,6 +1450,7 @@ mod tests {
                 .map(|&(count, stride)| Elements { count, stride })
                 .collect(),
             ty: HandleType::Other,
+            element: None,
             name: String::new(),
         };
         let single = handle(8, &[]);
@@ -1271,6 +1485,7 @@ mod tests {
             CompileTarget, Component, GlobalSession, LinkedProgram, Session, Target,
         };
 
+        use crate::buffer_handles::{Element, Slot};
         use crate::device::DeviceType;
         use crate::parameters::Parameters;
         use crate::resource_table::{DescriptorHandleKind, HandleType, HeapUse};
@@ -1481,13 +1696,15 @@ struct Leaf { DescriptorHandle<Texture2D<float4>> image; };
 struct Node { float value; Node* next; };
 struct Plain { float value; uint2 numbers; };
 struct Pointed { Leaf* leaf; };
-struct Outer { float gain; Leaf leaves[2]; };
+struct Outer { float gain; Leaf leaves[2]; float3 colour; DescriptorHandle<StructuredBuffer<Leaf>> more; };
+struct Cycle { DescriptorHandle<StructuredBuffer<Cycle>> next; float value; };
 RWStructuredBuffer<float> results;
 #if CASE == 0
 StructuredBuffer<Plain> subject;
 uniform DescriptorHandle<StructuredBuffer<Plain>> direct;
 uniform DescriptorHandle<Texture2D<float4>> image;
 uniform Node* list;
+StructuredBuffer<Node> nodes;
 #elif CASE == 1
 StructuredBuffer<DescriptorHandle<Texture2D<float4>>> subject;
 #elif CASE == 2
@@ -1497,8 +1714,12 @@ uniform DescriptorHandle<StructuredBuffer<Leaf>> subject;
 #elif CASE == 4
 struct Block { float gain; StructuredBuffer<Leaf> table[2]; };
 ParameterBlock<Block> subject;
-#else
+#elif CASE == 5
+StructuredBuffer<Cycle> subject;
+#elif CASE == 6
 uniform Pointed subject;
+#else
+StructuredBuffer<Pointed> subject;
 #endif
 
 [shader("compute")]
@@ -1506,20 +1727,68 @@ uniform Pointed subject;
 void computeMain() { results[0] = 1.0; }
 "#;
 
+        fn stored(case: u32) -> Parameters {
+            let source = format!("#define CASE {case}\n{STORED}");
+            let program = link_with(Target::new(CompileTarget::Spirv), &source, "");
+            parameters(&program, DeviceType::Vulkan)
+        }
+
         #[test]
-        fn the_walk_names_a_parameter_that_leads_to_handles_in_a_buffer() {
-            for (case, expected) in [
-                (0, None),
-                (1, Some("`subject`")),
-                (2, Some("`subject`")),
-                (3, Some("`subject`")),
-                (4, Some("`subject.table`")),
-                (5, Some("`subject.leaf`")),
+        fn the_walk_finds_the_elements_with_handles_of_each_structured_buffer() {
+            let texture = |offset| Slot {
+                offset,
+                ty: HandleType::Resource {
+                    kind: DescriptorHandleKind::Texture,
+                    texture: Some(TextureType {
+                        plain_2d: true,
+                        float: true,
+                    }),
+                },
+                element: None,
+            };
+            let buffer = |offset, element| Slot {
+                offset,
+                ty: HandleType::Resource {
+                    kind: DescriptorHandleKind::Buffer,
+                    texture: None,
+                },
+                element: Some(element),
+            };
+            let element = |stride, slots| Element { stride, slots };
+            let leaf = element(8, vec![texture(0)]);
+            for (case, expected, name) in [
+                (0, vec![], None),
+                (1, vec![leaf.clone()], Some("`subject`")),
+                (
+                    2,
+                    vec![
+                        element(64, vec![texture(8), texture(16), buffer(48, 1)]),
+                        leaf.clone(),
+                    ],
+                    Some("`subject`"),
+                ),
+                (3, vec![leaf.clone()], None),
+                (4, vec![leaf], Some("`subject.table`")),
+                (5, vec![element(16, vec![buffer(0, 0)])], Some("`subject`")),
             ] {
-                let source = format!("#define CASE {case}\n{STORED}");
-                let program = link_with(Target::new(CompileTarget::Spirv), &source, "");
-                let declared = parameters(&program, DeviceType::Vulkan);
-                assert_eq!(declared.stored_handles.as_deref(), expected, "case {case}");
+                let declared = stored(case);
+                assert_eq!(declared.elements.to_vec(), expected, "case {case}");
+                assert_eq!(declared.unchecked, None, "case {case}");
+                let buffers: Vec<_> = declared
+                    .buffers
+                    .iter()
+                    .map(|(_, name, element)| (name.as_str(), *element))
+                    .collect();
+                let expected: Vec<_> = name.map(|name| (name, 0)).into_iter().collect();
+                assert_eq!(buffers, expected, "case {case}");
+            }
+            assert_eq!(stored(3).handles[0].element, Some(0));
+        }
+
+        #[test]
+        fn the_walk_names_a_parameter_that_leads_to_handles_behind_a_pointer() {
+            for (case, expected) in [(6, "`subject.leaf`"), (7, "`subject`")] {
+                assert_eq!(stored(case).unchecked.as_deref(), Some(expected));
             }
         }
 

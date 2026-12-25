@@ -241,21 +241,26 @@ fn nearest(device: &Device) -> Sampler {
 
 /// A buffer of `handles`, which a shader reads.
 fn handle_buffer(device: &Device, handles: &[DescriptorHandle]) -> Buffer {
-    let bytes: Vec<u8> = handles
-        .iter()
-        .flat_map(DescriptorHandle::to_bytes)
-        .collect();
-    structured(device, &bytes, 8)
+    let records: Vec<_> = handles.iter().map(|handle| (*handle, Vec::new())).collect();
+    record_buffer(device, &records)
 }
 
-/// A buffer of `bytes`, records of `stride` bytes, which a shader reads.
-fn structured(device: &Device, bytes: &[u8], stride: u32) -> Buffer {
-    let size = u64::try_from(bytes.len()).expect("the size fits");
+/// A buffer of records, each a handle with the bytes after it, which a shader
+/// reads and an upload can write.
+fn record_buffer(device: &Device, records: &[(DescriptorHandle, Vec<u8>)]) -> Buffer {
+    let mut bytes = Vec::new();
+    let mut handles = Vec::new();
+    for (handle, rest) in records {
+        handles.push((bytes.len() as u64, *handle));
+        bytes.extend(handle.to_bytes());
+        bytes.extend(rest);
+    }
+    let stride = bytes.len() / records.len();
+    let usage = BufferUsage::SHADER_RESOURCE | BufferUsage::COPY_DESTINATION;
+    let desc = BufferDesc::new(bytes.len() as u64, usage)
+        .with_element_size(u32::try_from(stride).expect("a small record"));
     device
-        .create_buffer(
-            &BufferDesc::new(size, BufferUsage::SHADER_RESOURCE).with_element_size(stride),
-            Some(bytes),
-        )
+        .create_buffer_with_handles(&desc, &bytes, stride as u64, &handles)
         .expect("slang-rhi creates the buffer")
 }
 
@@ -271,23 +276,6 @@ fn set_handle(
 ) -> slang_rhi::Result<()> {
     let offset = object.offset_of(name)?;
     object.set_descriptor_handle(offset, handle)
-}
-
-/// Binds `handles`, a buffer that [`handle_buffer`] made, to the parameter
-/// `name` of `object`.
-///
-/// # Safety
-///
-/// Every handle of the buffer must be one of a table that was attached to the
-/// command encoder after it joined, for the type that the shader declares.
-unsafe fn set_handle_buffer(
-    object: &mut ShaderObject<'_>,
-    name: &str,
-    handles: &Buffer,
-) -> slang_rhi::Result<()> {
-    // SAFETY: the caller guarantees each condition.
-    unsafe { object.assume_buffer_handles() };
-    set_buffer(object, name, handles)
 }
 
 fn queue(device: &Device) -> CommandQueue {
@@ -396,9 +384,7 @@ fn one_dispatch_samples_320_textures_that_an_index_buffer_chooses_for_each_pixel
             .attach_resource_table(&table)
             .expect("the table attaches");
         record_run(encoder, &kernel, [8, 4, 1], |root| {
-            // SAFETY: each handle is one of the attached table, for a
-            // resource of the declared type.
-            unsafe { set_handle_buffer(root, "textures", &handles) }?;
+            set_buffer(root, "textures", &handles)?;
             set_buffer(root, "indices", &places)?;
             set_buffer(root, "results", &results)?;
             set_handle(root, "nearest", &sampler)
@@ -467,9 +453,7 @@ fn a_kernel_reads_every_value_of_buffers_of_different_lengths_through_their_hand
             .attach_resource_table(&table)
             .expect("the table attaches");
         record_run(encoder, &kernel, [groups, 1, 1], |root| {
-            // SAFETY: each handle is one of the attached table, for a
-            // resource of the declared type.
-            unsafe { set_handle_buffer(root, "buffers", &handles) }?;
+            set_buffer(root, "buffers", &handles)?;
             set_buffer(root, "places", &pairs)?;
             set_buffer(root, "results", &results)
         });
@@ -497,9 +481,8 @@ fn a_closest_hit_shader_reads_every_value_of_buffers_of_different_lengths_throug
         let handle = table
             .add_buffer(buffer)
             .expect("the buffer joins the table");
-        records.extend(handle.to_bytes());
-        records.extend(u32::try_from(length).expect("a small number").to_le_bytes());
-        records.extend([0; 4]);
+        let length = u32::try_from(length).expect("a small number");
+        records.push((handle, [length, 0].map(u32::to_le_bytes).concat()));
     }
     let vertices = input_buffer(&device, &TRIANGLE);
     let none = AccelerationStructureBuildFlags::empty();
@@ -543,8 +526,8 @@ fn a_closest_hit_shader_reads_every_value_of_buffers_of_different_lengths_throug
         )
         .expect("slang-rhi creates the shader table");
 
-    let records = structured(&device, &records, 16);
-    let results = float_buffer(&device, &[-4.0; 5000]);
+    let records = record_buffer(&device, &records);
+    let results = float_buffer(&device, &vec![-4.0; 5000]);
     let mut encoder = queue
         .create_command_encoder()
         .expect("slang-rhi creates an encoder");
@@ -557,9 +540,7 @@ fn a_closest_hit_shader_reads_every_value_of_buffers_of_different_lengths_throug
         (&pipeline, &shaders, 0),
         [1000, 5, 1],
         |root| {
-            // SAFETY: each record holds a handle of a read-only buffer of the
-            // attached table.
-            unsafe { set_handle_buffer(root, "records", &records) }?;
+            set_buffer(root, "records", &records)?;
             set_buffer(root, "results", &results)?;
             set_handle(root, "scene", &scene)
         },
@@ -664,9 +645,7 @@ fn a_kernel_reads_a_texture_that_an_earlier_pass_of_the_encoder_drew() {
             .expect("the table of the kernel attaches");
         for _ in 0..2 {
             record_run(encoder, &kernel, [8, 4, 1], |root| {
-                // SAFETY: each handle is one of the attached table, for a
-                // resource of the declared type.
-                unsafe { set_handle_buffer(root, "textures", &handles) }?;
+                set_buffer(root, "textures", &handles)?;
                 set_buffer(root, "indices", &indices)?;
                 set_buffer(root, "results", &results)?;
                 set_handle(root, "nearest", &sampler)
@@ -716,11 +695,7 @@ fn a_submission_outlives_the_table_and_every_resource_that_the_program_drops() {
                     .expect("the table attaches");
                 drop(table);
                 record_run(encoder, &kernel, [8, 4, 1], |root| {
-                    // SAFETY: each handle is one of the attached table, for a
-                    // resource of the declared type.
-                    unsafe {
-                        set_handle_buffer(root, "textures", &handle_buffer(&device, &handles))
-                    }?;
+                    set_buffer(root, "textures", &handle_buffer(&device, &handles))?;
                     set_buffer(root, "indices", &uints(&device, indices.iter().copied()))?;
                     set_buffer(root, "results", &results)?;
                     set_handle(root, "nearest", &sampler)
@@ -961,7 +936,7 @@ fn a_pass_refuses_a_resource_that_an_attached_table_holds_with_another_use() {
     invalid(
         encoder.compute_pass(|_pass| slang_rhi::Result::Ok(())),
         Operation::BeginComputePass,
-        "is a read-write entry",
+        "holds a buffer as a read-only entry and another holds it as a read-write entry",
     );
     assert_eq!(messages.errors(), []);
 }
@@ -1032,16 +1007,14 @@ fn a_dispatch_through_handles_needs_an_attached_table_and_a_draw_one_without_str
     invalid(
         encoder.compute_pass(|pass| {
             pass.bind_pipeline(&kernel, |root| {
-                // SAFETY: the dispatch is refused, so the device reads no
-                // handle.
-                unsafe { set_handle_buffer(root, "buffers", &handles) }?;
+                set_buffer(root, "buffers", &handles)?;
                 set_buffer(root, "places", &places)?;
                 set_buffer(root, "results", &results)
             })?;
             pass.dispatch([1, 1, 1])
         }),
-        Operation::Dispatch,
-        "no resource table is attached",
+        Operation::SetBuffer,
+        "the table of the handle is not attached to the command encoder",
     );
 
     encoder
@@ -1050,13 +1023,11 @@ fn a_dispatch_through_handles_needs_an_attached_table_and_a_draw_one_without_str
     invalid(
         encoder.compute_pass(|pass| {
             pass.bind_pipeline(&kernel, |root| {
-                set_buffer(root, "buffers", &handles)?;
-                set_buffer(root, "places", &places)?;
-                set_buffer(root, "results", &results)
+                set_buffer(root, "buffers", &shader_buffer(&device, &handle.to_bytes()))
             })
         }),
-        Operation::BindComputePipeline,
-        "through the parameter `buffers`",
+        Operation::SetBuffer,
+        "through the parameter `buffers` from a buffer whose handles are not known",
     );
     let source = table
         .add_texture(&small_texture(&device, 0))
@@ -1111,12 +1082,10 @@ fn a_handle_parameter_takes_only_a_handle_of_its_type_and_of_an_attached_table()
          set: &mut dyn FnMut(&mut ShaderObject<'_>) -> slang_rhi::Result<()>| {
             encoder.compute_pass(|pass| {
                 pass.bind_pipeline(&kernel, |root| {
-                    // SAFETY: each handle is one of the attached table, for a
-                    // resource of the declared type.
-                    unsafe { set_handle_buffer(root, "textures", &handles) }?;
+                    set(root)?;
+                    set_buffer(root, "textures", &handles)?;
                     set_buffer(root, "indices", &handles)?;
-                    set_buffer(root, "results", &results)?;
-                    set(root)
+                    set_buffer(root, "results", &results)
                 })
             })
         };
@@ -1237,4 +1206,214 @@ fn a_device_with_small_limits_runs_out_of_descriptors_and_names_the_limit() {
         kind,
         "the 1 descriptors of the kind sampler",
     );
+}
+
+/// Returns a buffer with the one value `value`.
+fn one_value(device: &Device, value: f32) -> Buffer {
+    shader_buffer(device, &value.to_le_bytes())
+}
+
+#[test]
+fn a_shader_reads_through_the_handles_that_an_earlier_submission_uploaded() {
+    let Some((device, messages)) = bindless_device(
+        "a_shader_reads_through_the_handles_that_an_earlier_submission_uploaded",
+        &[],
+    ) else {
+        return;
+    };
+    let queue = queue(&device);
+    let mut table = table(&device);
+    let [first, second, third] = [1.0, 2.0, 3.0].map(|value| {
+        table
+            .add_buffer(&one_value(&device, value))
+            .expect("the buffer joins the table")
+    });
+    let handles = handle_buffer(&device, &[first, second]);
+    let places = uints(&device, [0, 0, 1, 0]);
+    let results = float_buffer(&device, &[-1.0; 2]);
+    let kernel = pipeline(&device, "gather", GATHER);
+    let run_after = |upload: &dyn Fn(&mut slang_rhi::CommandEncoder) -> slang_rhi::Result<()>| {
+        submit(&queue, |encoder| {
+            upload(encoder).expect("the upload is recorded");
+        });
+        submit(&queue, |encoder| {
+            encoder
+                .attach_resource_table(&table)
+                .expect("the table attaches");
+            record_run(encoder, &kernel, [2, 1, 1], |root| {
+                set_buffer(root, "buffers", &handles)?;
+                set_buffer(root, "places", &places)?;
+                set_buffer(root, "results", &results)
+            });
+        });
+        read(&device, &results)
+    };
+    assert_eq!(
+        run_after(&|encoder| {
+            encoder.upload_buffer_with_handles(&handles, 8, &third.to_bytes(), 8, &[(0, third)])
+        }),
+        [1.0, 3.0]
+    );
+    let swapped = [second.to_bytes(), first.to_bytes()].concat();
+    assert_eq!(
+        run_after(&|encoder| {
+            encoder.upload_buffer_with_handles(&handles, 0, &swapped, 8, &[(0, second), (8, first)])
+        }),
+        [2.0, 1.0]
+    );
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn the_submission_refuses_a_bind_of_a_buffer_that_an_earlier_command_filled_with_other_handles() {
+    let Some((device, messages)) = bindless_device(
+        "the_submission_refuses_a_bind_of_a_buffer_that_an_earlier_command_filled_with_other_handles",
+        &[],
+    ) else {
+        return;
+    };
+    let queue = queue(&device);
+    let (mut attached, mut other) = (table(&device), table(&device));
+    let old = attached
+        .add_buffer(&one_value(&device, 1.0))
+        .expect("the buffer joins the table");
+    let new = other
+        .add_buffer(&one_value(&device, 2.0))
+        .expect("the buffer joins the table");
+    let handles = handle_buffer(&device, &[old]);
+    let places = uints(&device, [0, 0]);
+    let results = float_buffer(&device, &[-1.0]);
+    let kernel = pipeline(&device, "gather", GATHER);
+    let encoder = || {
+        queue
+            .create_command_encoder()
+            .expect("slang-rhi creates an encoder")
+    };
+    let upload = |encoder: &mut slang_rhi::CommandEncoder| {
+        encoder
+            .upload_buffer_with_handles(&handles, 0, &new.to_bytes(), 8, &[(0, new)])
+            .expect("the upload is recorded");
+    };
+    let bind = |encoder: &mut slang_rhi::CommandEncoder| {
+        encoder
+            .attach_resource_table(&attached)
+            .expect("the table attaches");
+        record_run(encoder, &kernel, [1, 1, 1], |root| {
+            set_buffer(root, "buffers", &handles)?;
+            set_buffer(root, "places", &places)?;
+            set_buffer(root, "results", &results)
+        });
+    };
+    let finish = |encoder: slang_rhi::CommandEncoder| {
+        encoder.finish().expect("slang-rhi ends the recording")
+    };
+    let mut both = encoder();
+    upload(&mut both);
+    bind(&mut both);
+    let (mut writer, mut reader) = (encoder(), encoder());
+    upload(&mut writer);
+    bind(&mut reader);
+    for commands in [vec![finish(both)], vec![finish(writer), finish(reader)]] {
+        invalid(
+            queue.submit(commands),
+            Operation::Submit,
+            "the table of the handle is not attached to the command encoder",
+        );
+    }
+    assert_eq!(read(&device, &results), [-1.0]);
+
+    submit(&queue, bind);
+    assert_eq!(read(&device, &results), [1.0]);
+    assert_eq!(messages.errors(), []);
+}
+
+/// A kernel that reads a number through a handle in a buffer that a handle in
+/// another buffer names.
+const NESTED: &str = r#"
+struct Leaf { float factor; DescriptorHandle<StructuredBuffer<float>> values; };
+struct Group { DescriptorHandle<StructuredBuffer<Leaf>> leaves; };
+StructuredBuffer<Group> groups;
+uniform DescriptorHandle<StructuredBuffer<Leaf>> direct;
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    Leaf leaf = groups[0].leaves[id.x];
+    results[id.x] = leaf.factor * nonuniform(leaf.values)[0];
+    leaf = direct[id.x];
+    results[id.x + 2] = leaf.factor + nonuniform(leaf.values)[0];
+}
+"#;
+
+#[test]
+fn a_shader_follows_handles_in_buffers_that_other_handles_name() {
+    let Some((device, messages)) = bindless_device(
+        "a_shader_follows_handles_in_buffers_that_other_handles_name",
+        &[],
+    ) else {
+        return;
+    };
+    let queue = queue(&device);
+    let mut table = table(&device);
+    let mut bytes = Vec::new();
+    let mut handles = Vec::new();
+    for (factor, value) in [(10.0_f32, 2.0), (100.0, 3.0)] {
+        let handle = table
+            .add_buffer(&one_value(&device, value))
+            .expect("the buffer joins the table");
+        bytes.extend(factor.to_le_bytes());
+        bytes.extend([0; 4]);
+        handles.push((bytes.len() as u64, handle));
+        bytes.extend(handle.to_bytes());
+    }
+    let desc = BufferDesc::new(32, BufferUsage::SHADER_RESOURCE).with_element_size(16);
+    let leaves = device
+        .create_buffer_with_handles(&desc, &bytes, 16, &handles)
+        .expect("slang-rhi creates the buffer");
+    let leaves = table
+        .add_buffer(&leaves)
+        .expect("the buffer joins the table");
+    let unknown = table
+        .add_buffer(&shader_buffer(&device, &bytes))
+        .expect("the buffer joins the table");
+    let results = float_buffer(&device, &[-1.0; 4]);
+    let kernel = pipeline(&device, "nested", NESTED);
+    let mut encoder = queue
+        .create_command_encoder()
+        .expect("slang-rhi creates an encoder");
+    encoder
+        .attach_resource_table(&table)
+        .expect("the table attaches");
+    for (name, operation) in [
+        ("groups", Operation::SetBuffer),
+        ("direct", Operation::SetDescriptorHandle),
+    ] {
+        invalid(
+            encoder.compute_pass(|pass| {
+                pass.bind_pipeline(&kernel, |root| {
+                    if name == "groups" {
+                        set_buffer(root, name, &handle_buffer(&device, &[unknown]))
+                    } else {
+                        set_handle(root, name, &unknown)
+                    }
+                })
+            }),
+            operation,
+            "whose handles are not known",
+        );
+    }
+    let groups = handle_buffer(&device, &[leaves]);
+    record_run(&mut encoder, &kernel, [2, 1, 1], |root| {
+        set_buffer(root, "groups", &groups)?;
+        set_handle(root, "direct", &leaves)?;
+        set_buffer(root, "results", &results)
+    });
+    queue
+        .submit([encoder.finish().expect("slang-rhi ends the recording")])
+        .expect("the queue receives the work");
+    queue.wait_on_host().expect("the queue finishes the work");
+    assert_eq!(read(&device, &results), [20.0, 300.0, 12.0, 103.0]);
+    assert_eq!(messages.errors(), []);
 }

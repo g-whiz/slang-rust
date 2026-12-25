@@ -319,3 +319,59 @@ fn a_cpu_device_refuses_textures_samplers_rendering_and_ray_tracing_as_unsupport
     );
     assert_eq!(messages.errors(), []);
 }
+
+/// A kernel that declares a handle, and reads through it when `READ` is 1.
+const HANDLE: &str = r#"
+uniform DescriptorHandle<StructuredBuffer<float>> input;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain()
+{
+#if READ
+    values[0] = input[0];
+#else
+    values[0] = 7.0;
+#endif
+}
+"#;
+
+#[test]
+fn a_cpu_device_refuses_resource_tables_and_a_pipeline_that_reads_through_a_handle() {
+    let (device, messages) = cpu_device();
+    assert!(!device.info().bindless());
+    let error = device
+        .create_resource_table()
+        .expect_err("the device offers no bindless resources");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(error.operation(), Operation::CreateResourceTable);
+    let linked = link_entry(
+        device.slang_session(),
+        "reads",
+        &format!("#define READ 1\n{HANDLE}"),
+        "computeMain",
+    );
+    let program = device
+        .create_shader_program(&linked)
+        .expect("slang-rhi creates the shader program");
+    let error = device
+        .create_compute_pipeline(&program)
+        .expect_err("the code reads through a handle");
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert_eq!(error.operation(), Operation::CreateComputePipeline);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_kernel_with_a_handle_that_its_code_does_not_use_runs_on_the_cpu() {
+    let (device, messages) = cpu_device();
+    let source = format!("#define READ 0\n{HANDLE}");
+    let pipeline = pipeline_entry(&device, "unused", &source, "computeMain");
+    let values = float_buffer(&device, &[0.0]);
+    run(&device, &pipeline, [1, 1, 1], |root| {
+        set_buffer(root, "values", &values)
+    });
+    assert_eq!(read(&device, &values), [7.0]);
+    assert_eq!(messages.errors(), []);
+}
