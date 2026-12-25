@@ -403,6 +403,9 @@ pub enum Operation {
     /// or
     /// [`CommandEncoder::convert_cooperative_vector_matrices`](crate::CommandEncoder::convert_cooperative_vector_matrices).
     ConvertCooperativeVectorMatrix,
+    /// The query of the support of one product of cooperative matrices, by
+    /// [`Device::supports_cooperative_matrix`](crate::Device::supports_cooperative_matrix).
+    IsCooperativeMatrixSupported,
     /// The beginning of a ray tracing pass, by
     /// [`CommandEncoder::ray_tracing_pass`](crate::CommandEncoder::ray_tracing_pass).
     BeginRayTracingPass,
@@ -465,6 +468,9 @@ impl Operation {
             }
             Self::GetCooperativeVectorMatrixSize => "get the size of a cooperative vector matrix",
             Self::ConvertCooperativeVectorMatrix => "convert a cooperative vector matrix",
+            Self::IsCooperativeMatrixSupported => {
+                "get the support of a product of cooperative matrices"
+            }
             Self::BeginRayTracingPass => "begin a ray tracing pass",
             Self::BindRayTracingPipeline => "bind a ray tracing pipeline",
             Self::DispatchRays => "dispatch rays",

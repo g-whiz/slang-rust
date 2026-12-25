@@ -850,6 +850,9 @@ impl Device {
     /// [`Device::cooperative_vector_properties`] does not list is not valid
     /// use of Vulkan. This method does not check it, and the driver can end
     /// the process.
+    /// The same holds for a program that uses cooperative vectors in a vertex
+    /// or fragment shader on a device whose driver does not support them in
+    /// that stage, which slang-rhi does not report.
     ///
     /// # Examples
     ///

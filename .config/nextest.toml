@@ -73,3 +73,10 @@ success-output = "final"
 [[profile.default.overrides]]
 filter = "package(slang-rhi) & test(/^gpu::cooperative_vector::/)"
 success-output = "final"
+
+# A test of cooperative matrices of slang-rhi on a device without them passes as
+# a skip, and this keeps the line that says so in the log, together with the
+# adapter of a test that ran.
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::cooperative_matrix::/)"
+success-output = "final"

@@ -18,6 +18,7 @@ use slang_compiler_sys::{
 use slang_rhi_sys::{Capability, Feature, IAdapter, IDevice, IRHI};
 
 use crate::callback::{self, Callback, DebugMessage};
+use crate::cooperative_matrix::CooperativeMatrixSupport;
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::instance;
@@ -592,6 +593,10 @@ impl fmt::Debug for DeviceDesc {
 ///
 /// See the example of [`Device::info`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one independent feature that slang-rhi reports for the device"
+)]
 pub struct DeviceInfo {
     device_type: DeviceType,
     api_name: String,
@@ -603,10 +608,14 @@ pub struct DeviceInfo {
     max_texture_dimension_2d: u32,
     max_vertex_streams: u32,
     max_vertex_input_elements: u32,
+    min_wave_size: u32,
+    max_wave_size: u32,
     acceleration_structures: bool,
     ray_tracing: bool,
     ray_queries: bool,
+    shader_execution_reordering: bool,
     cooperative_vectors: CooperativeVectorSupport,
+    cooperative_matrices: CooperativeMatrixSupport,
 }
 
 /// What a device offers of cooperative vectors.
@@ -773,6 +782,54 @@ impl DeviceInfo {
         reported(self.max_vertex_input_elements)
     }
 
+    /// Returns the smallest number of threads of a wave, the group of threads
+    /// that the device runs in lockstep, which Vulkan calls a subgroup.
+    ///
+    /// On Vulkan, Direct3D 12, and CUDA, the driver reports it. It is `None`
+    /// when the device does not report it, as on the CPU. The crate checks
+    /// nothing against it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`DeviceInfo::max_wave_size`].
+    #[must_use]
+    pub fn min_wave_size(&self) -> Option<u32> {
+        reported(self.min_wave_size)
+    }
+
+    /// Returns the largest number of threads of a wave, the group of threads
+    /// that the device runs in lockstep, which Vulkan calls a subgroup.
+    ///
+    /// The number is a power of two on Vulkan, so a thread group whose first
+    /// dimension is a multiple of it splits into full waves, whichever size
+    /// the driver chooses. A shader with cooperative matrices needs such a
+    /// thread group, as [`Device::supports_cooperative_matrix`] states.
+    ///
+    /// On Vulkan, Direct3D 12, and CUDA, the driver reports it. It is `None`
+    /// when the device does not report it, as on the CPU. The crate checks
+    /// nothing against it.
+    ///
+    /// # Examples
+    ///
+    /// This example needs a GPU driver at run time, so it is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc};
+    ///
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
+    /// let info = device.info();
+    /// if let (Some(min), Some(max)) = (info.min_wave_size(), info.max_wave_size()) {
+    ///     println!("a wave has {min} to {max} threads");
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn max_wave_size(&self) -> Option<u32> {
+        reported(self.max_wave_size)
+    }
+
     /// Returns whether the device offers acceleration structures, which every
     /// call on an acceleration structure, an instance buffer, or a query of a
     /// compacted size needs, and a buffer with the use
@@ -837,6 +894,46 @@ impl DeviceInfo {
         self.ray_queries
     }
 
+    /// Returns whether a ray generation shader can reorder its threads with
+    /// `ReorderThread` of Slang and trace into a `HitObject`, which holds the
+    /// hit of a ray before its closest-hit or miss shader runs.
+    ///
+    /// Reordering lets threads with similar work, such as hits of one
+    /// material, run next to each other. It can change the speed of a shader
+    /// and not its results.
+    ///
+    /// This says that a shader can use these functions, not that the hardware
+    /// reorders. A device that accepts a call of `ReorderThread` and ignores it
+    /// also returns true, and slang-rhi does not report the difference.
+    ///
+    /// On Vulkan, the device offers the functions with the extension
+    /// `VK_NV_ray_tracing_invocation_reorder`, on Direct3D 12 with ray tracing
+    /// and shader model 6.9 or higher, and on CUDA with OptiX 8.1 or higher in
+    /// a build with the feature `optix`. A CPU device does not offer them.
+    ///
+    /// # Examples
+    ///
+    /// This example chooses the ray generation entry point of a program. It
+    /// needs a GPU driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc};
+    ///
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
+    /// let entry_point = if device.info().shader_execution_reordering() {
+    ///     "rayGenReordered"
+    /// } else {
+    ///     "rayGen"
+    /// };
+    /// println!("the program traces with {entry_point}");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn shader_execution_reordering(&self) -> bool {
+        self.shader_execution_reordering
+    }
+
     /// Returns whether the device offers cooperative vectors, which
     /// [`Device::cooperative_vector_properties`],
     /// [`Device::cooperative_vector_matrix_size`],
@@ -852,6 +949,10 @@ impl DeviceInfo {
     /// and
     /// [`CooperativeVectorMatrixLayout::ColumnMajor`](crate::CooperativeVectorMatrixLayout::ColumnMajor)
     /// only.
+    ///
+    /// This does not say which shader stages can use cooperative vectors.
+    /// slang-rhi does not report them, as
+    /// [`Device::cooperative_vector_properties`] states.
     ///
     /// # Examples
     ///
@@ -887,6 +988,23 @@ impl DeviceInfo {
     #[must_use]
     pub fn cooperative_vector_training(&self) -> bool {
         self.cooperative_vectors == CooperativeVectorSupport::Training
+    }
+
+    /// Returns what the device offers of cooperative matrices, matrices whose
+    /// components the threads of a compute shader hold and multiply together.
+    ///
+    /// Only a Vulkan device whose driver has the extension
+    /// `VK_KHR_cooperative_matrix` offers them. This does not say which
+    /// products the device computes, which
+    /// [`Device::supports_cooperative_matrix`] answers for one product at a
+    /// time.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`CooperativeMatrixSupport`].
+    #[must_use]
+    pub fn cooperative_matrix_support(&self) -> CooperativeMatrixSupport {
+        self.cooperative_matrices
     }
 }
 
@@ -1248,10 +1366,14 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         max_texture_dimension_2d: limits.maxTextureDimension2D,
         max_vertex_streams: limits.maxVertexStreams,
         max_vertex_input_elements: limits.maxVertexInputElements,
+        min_wave_size: limits.minWaveSize,
+        max_wave_size: limits.maxWaveSize,
         acceleration_structures: traces(Feature::AccelerationStructure),
         ray_tracing: traces(Feature::RayTracing),
         ray_queries: traces(Feature::RayQuery),
+        shader_execution_reordering: traces(Feature::ShaderExecutionReordering),
         cooperative_vectors,
+        cooperative_matrices: CooperativeMatrixSupport::read(has_feature),
     })
 }
 
@@ -1397,15 +1519,19 @@ mod tests {
     use slang_compiler::CompilerOptions;
     #[cfg(feature = "optix")]
     use slang_compiler_sys::{CompilerOptionName, CompilerOptionValueKind};
+    use slang_rhi_sys::Feature;
 
     #[cfg(feature = "optix")]
     use super::optix_argument;
     use super::{
         Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, name_from_array,
-        offers_ray_tracing, reported, reported_axes, within_limit,
+        offers_ray_tracing, read_info, reported, reported_axes, within_limit,
     };
     use crate::ErrorKind;
+    use crate::cooperative_matrix::CooperativeMatrixSupport;
     use crate::error::Operation;
+    use crate::fake::{FakeDevice, Log};
+    use crate::owned::Owned;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
 
@@ -1493,6 +1619,74 @@ mod tests {
         assert!(!offers_ray_tracing(DeviceType::Cuda, false));
     }
 
+    /// Returns the information that the crate reads from a fake device of the
+    /// type `device_type` that reports the features `features`.
+    fn info_of(device_type: DeviceType, features: &[Feature]) -> DeviceInfo {
+        let raw = FakeDevice::create(&Log::new(), "device", features);
+        FakeDevice::update_info(raw, |info| info.deviceType = device_type.to_raw());
+        // SAFETY: the fake device is live, and the test hands over its one
+        // reference.
+        let device = unsafe { Owned::adopt(raw.as_ptr()) }.expect("the device is not null");
+        read_info(&device).expect("the fake device reports its information")
+    }
+
+    #[test]
+    fn the_wave_sizes_are_those_of_the_device_and_absent_when_it_reports_0() {
+        let none = info_of(DeviceType::Vulkan, &[]);
+        assert_eq!((none.min_wave_size(), none.max_wave_size()), (None, None));
+
+        let raw = FakeDevice::create(&Log::new(), "device", &[]);
+        FakeDevice::update_info(raw, |info| {
+            info.limits.minWaveSize = 8;
+            info.limits.maxWaveSize = 32;
+        });
+        // SAFETY: the fake device is live, and the test hands over its one
+        // reference.
+        let device = unsafe { Owned::adopt(raw.as_ptr()) }.expect("the device is not null");
+        let info = read_info(&device).expect("the fake device reports its information");
+        assert_eq!(
+            (info.min_wave_size(), info.max_wave_size()),
+            (Some(8), Some(32))
+        );
+    }
+
+    #[test]
+    fn reordering_is_offered_with_its_feature_on_a_device_that_can_trace_rays() {
+        let reordering = [Feature::ShaderExecutionReordering];
+        for (device_type, features, expected) in [
+            (DeviceType::Vulkan, &reordering[..], true),
+            (DeviceType::Vulkan, &[Feature::RayTracing], false),
+            (DeviceType::D3d12, &reordering, true),
+            (DeviceType::Cuda, &reordering, cfg!(feature = "optix")),
+            (DeviceType::Cpu, &reordering, false),
+        ] {
+            let info = info_of(device_type, features);
+            assert_eq!(info.device_type(), device_type);
+            assert_eq!(
+                info.shader_execution_reordering(),
+                expected,
+                "{device_type:?} {features:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_support_of_cooperative_matrices_holds_the_features_that_the_device_reports() {
+        let none = info_of(DeviceType::Vulkan, &[]).cooperative_matrix_support();
+        assert_eq!(none, CooperativeMatrixSupport::read(|_| false));
+        let support = info_of(
+            DeviceType::Vulkan,
+            &[
+                Feature::CooperativeMatrix,
+                Feature::CooperativeMatrixReductions,
+            ],
+        )
+        .cooperative_matrix_support();
+        assert!(support.cooperative_matrix());
+        assert!(support.reductions());
+        assert!(!support.workgroup_scope());
+    }
+
     #[test]
     fn only_vulkan_offers_cooperative_vectors_and_their_training_needs_both_reports() {
         for (device_type, feature, training, expected) in [
@@ -1514,10 +1708,14 @@ mod tests {
                 max_texture_dimension_2d: 0,
                 max_vertex_streams: 0,
                 max_vertex_input_elements: 0,
+                min_wave_size: 0,
+                max_wave_size: 0,
                 acceleration_structures: false,
                 ray_tracing: false,
                 ray_queries: false,
+                shader_execution_reordering: false,
                 cooperative_vectors: cooperative_vector_support(device_type, feature, training),
+                cooperative_matrices: CooperativeMatrixSupport::read(|_| false),
             };
             assert_eq!(
                 [

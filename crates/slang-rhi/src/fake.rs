@@ -1,6 +1,6 @@
 //! A fake of the interfaces `IAccelerationStructure`, `IBuffer`,
 //! `ICommandBuffer`, `ICommandEncoder`, `ICommandQueue`,
-//! `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`,
+//! `IComputePassEncoder`, `IDevice`, `IRayTracingPassEncoder`, `IRenderPassEncoder`,
 //! `IRenderPipeline`, and `IShaderObject` of slang-rhi for the tests under
 //! Miri.
 //!
@@ -21,14 +21,16 @@ use std::slice;
 
 use slang_compiler_sys::{ISlangUnknown, ISlangUnknownVtbl, SlangResult, SlangUUID};
 use slang_rhi_sys::{
-    Binding, CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
-    CooperativeVectorMatrixLayout, DrawArguments, IAccelerationStructure,
-    IAccelerationStructureVtbl, IBuffer, IBufferVtbl, ICommandBuffer, ICommandBufferVtbl,
-    ICommandEncoder, ICommandEncoderVtbl, ICommandQueue, ICommandQueueVtbl, IComputePassEncoder,
-    IComputePassEncoderVtbl, IComputePipeline, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl,
-    IRayTracingPassEncoder, IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder,
-    IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl,
-    IShaderObject, IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
+    Binding, Capability, CooperativeMatrixComponentType, CooperativeMatrixDesc,
+    CooperativeMatrixScope, CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
+    CooperativeVectorMatrixLayout, DeviceInfo, DeviceType, DrawArguments, Feature,
+    IAccelerationStructure, IAccelerationStructureVtbl, IBuffer, IBufferVtbl, ICommandBuffer,
+    ICommandBufferVtbl, ICommandEncoder, ICommandEncoderVtbl, ICommandQueue, ICommandQueueVtbl,
+    IComputePassEncoder, IComputePassEncoderVtbl, IComputePipeline, IDevice, IDeviceVtbl,
+    IPassEncoder, IPassEncoderVtbl, IPipelineVtbl, IRayTracingPassEncoder,
+    IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder, IRenderPassEncoderVtbl,
+    IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl, IShaderObject,
+    IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
 };
 
 /// One call that the crate made on a fake object.
@@ -110,6 +112,31 @@ pub(crate) enum Event {
         source: &'static str,
         matrices: Vec<(NativeMatrix, NativeMatrix)>,
     },
+    QueryProduct {
+        object: &'static str,
+        product: NativeProduct,
+    },
+}
+
+/// The fields of the native descriptor of one product of cooperative
+/// matrices, which a test compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NativeProduct {
+    /// The sizes `m`, `n`, and `k`.
+    pub(crate) sizes: [u32; 3],
+    /// The component types of `A`, `B`, `C`, and the result.
+    pub(crate) types: [CooperativeMatrixComponentType; 4],
+    pub(crate) scope: CooperativeMatrixScope,
+}
+
+impl NativeProduct {
+    pub(crate) fn of(raw: &CooperativeMatrixDesc) -> Self {
+        Self {
+            sizes: [raw.m, raw.n, raw.k],
+            types: [raw.aType, raw.bType, raw.cType, raw.resultType],
+            scope: raw.scope,
+        }
+    }
 }
 
 /// The fields of the native descriptor of one matrix of a cooperative vector,
@@ -267,6 +294,10 @@ impl Event {
             matrices,
         }
     }
+
+    pub(crate) fn query_product(object: &'static str, product: NativeProduct) -> Self {
+        Self::QueryProduct { object, product }
+    }
 }
 
 /// The record of the calls on the fake objects of one test, in order.
@@ -384,6 +415,8 @@ unwinding!(unwinding3, A, B, C);
 unwinding!(unwinding4, A, B, C, D);
 unwinding!(unwinding5, A, B, C, D, E);
 unwinding!(unwinding6, A, B, C, D, E, F);
+unwinding!(unwinding7, A, B, C, D, E, F, G);
+unwinding!(unwinding8, A, B, C, D, E, F, G, H);
 
 fn unexpected() -> ! {
     #[expect(
@@ -423,6 +456,31 @@ unsafe extern "system" fn unexpected6<A, B, C, D, E, F, R>(
     _: D,
     _: E,
     _: F,
+) -> R {
+    unexpected()
+}
+
+unsafe extern "system" fn unexpected7<A, B, C, D, E, F, G, R>(
+    _: A,
+    _: B,
+    _: C,
+    _: D,
+    _: E,
+    _: F,
+    _: G,
+) -> R {
+    unexpected()
+}
+
+unsafe extern "system" fn unexpected8<A, B, C, D, E, F, G, H, R>(
+    _: A,
+    _: B,
+    _: C,
+    _: D,
+    _: E,
+    _: F,
+    _: G,
+    _: H,
 ) -> R {
     unexpected()
 }
@@ -474,6 +532,168 @@ const fn unknown_vtable<S>() -> ISlangUnknownVtbl {
         queryInterface: unwinding3(query_interface),
         addRef: unwinding1(add_ref),
         release: unwinding1(release::<S>),
+    }
+}
+
+/// The state of a fake device: its information, the features that it reports,
+/// and its answer to every query of a product of cooperative matrices.
+struct DeviceState {
+    info: Cell<DeviceInfo>,
+    features: Vec<Feature>,
+    product_answer: Cell<(SlangResult, bool)>,
+}
+
+/// A fake `IDevice`, which reports its type, its features, and no capability,
+/// and records the queries of products of cooperative matrices.
+pub(crate) struct FakeDevice;
+
+static DEVICE_VTABLE: Shared<IDeviceVtbl> = Shared(IDeviceVtbl {
+    base: unknown_vtable::<DeviceState>(),
+    getInfo: unwinding1(device_info),
+    getNativeDeviceHandles: unwinding2(unexpected2),
+    getFeatures: unwinding3(unexpected3),
+    hasFeature: unwinding2(device_has_feature),
+    hasFeature_name: unwinding2(unexpected2),
+    getCapabilities: unwinding3(unexpected3),
+    hasCapability: unwinding2(device_has_capability),
+    hasCapability_name: unwinding2(unexpected2),
+    getFormatSupport: unwinding3(unexpected3),
+    getSlangSession: unwinding2(unexpected2),
+    createResourceHeap: unwinding3(unexpected3),
+    getBufferMemoryRequirements: unwinding3(unexpected3),
+    getTextureMemoryRequirements: unwinding3(unexpected3),
+    isResourceHeapCompatible: unwinding4(unexpected4),
+    createTexture: unwinding4(unexpected4),
+    createTextureFromNativeHandle: ptr::null(),
+    createTextureFromSharedHandle: ptr::null(),
+    createBuffer: unwinding4(unexpected4),
+    createBufferFromNativeHandle: ptr::null(),
+    createBufferFromSharedHandle: ptr::null(),
+    mapBuffer: unwinding4(unexpected4),
+    unmapBuffer: unwinding2(unexpected2),
+    createSampler: unwinding3(unexpected3),
+    createTextureView: unwinding4(unexpected4),
+    createSurface: ptr::null(),
+    createInputLayout: unwinding3(unexpected3),
+    getQueue: unwinding3(unexpected3),
+    createShaderObject: unwinding5(unexpected5),
+    createShaderObjectFromTypeLayout: unwinding3(unexpected3),
+    createRootShaderObject: unwinding3(unexpected3),
+    createShaderTable: unwinding3(unexpected3),
+    createShaderProgram: unwinding4(unexpected4),
+    createRenderPipeline: unwinding3(unexpected3),
+    createComputePipeline: unwinding3(unexpected3),
+    createRayTracingPipeline: unwinding3(unexpected3),
+    getCompilationReportList: unwinding2(unexpected2),
+    readTexture: unwinding6(unexpected6),
+    readTexture_blob: unwinding6(unexpected6),
+    readBuffer: unwinding5(unexpected5),
+    readBuffer_blob: unwinding5(unexpected5),
+    createQueryPool: unwinding3(unexpected3),
+    getAccelerationStructureSizes: unwinding3(unexpected3),
+    getMicromapSizes: unwinding3(unexpected3),
+    getClusterOperationSizes: unwinding3(unexpected3),
+    createAccelerationStructure: unwinding3(unexpected3),
+    createMicromap: unwinding3(unexpected3),
+    createFence: unwinding3(unexpected3),
+    waitForFences: unwinding6(unexpected6),
+    createHeap: unwinding3(unexpected3),
+    getTextureAllocationInfo: unwinding4(unexpected4),
+    getTextureRowAlignment: unwinding3(unexpected3),
+    isCooperativeMatrixSupported: unwinding3(device_is_cooperative_matrix_supported),
+    getCooperativeVectorProperties: unwinding3(unexpected3),
+    getCooperativeVectorMatrixSize: unwinding7(unexpected7),
+    convertCooperativeVectorMatrix: unwinding8(unexpected8),
+    reportHeaps: unwinding3(unexpected3),
+    setCudaContextCurrent: unwinding1(unexpected1),
+    pushCudaContext: unwinding1(unexpected1),
+    popCudaContext: unwinding1(unexpected1),
+});
+
+type DeviceObject = FakeObject<DeviceState>;
+
+unsafe extern "system" fn device_info(this: *mut IDevice) -> *const DeviceInfo {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let object = unsafe { DeviceObject::from_this(this) };
+    object.state.info.as_ptr().cast_const()
+}
+
+unsafe extern "system" fn device_has_feature(this: *mut IDevice, feature: Feature) -> bool {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let object = unsafe { DeviceObject::from_this(this) };
+    object.state.features.contains(&feature)
+}
+
+unsafe extern "system" fn device_has_capability(_: *mut IDevice, _: Capability) -> bool {
+    false
+}
+
+unsafe extern "system" fn device_is_cooperative_matrix_supported(
+    this: *mut IDevice,
+    desc: *const CooperativeMatrixDesc,
+    out: *mut bool,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let object = unsafe { DeviceObject::from_this(this) };
+    // SAFETY: the crate passes a live descriptor.
+    let product = NativeProduct::of(unsafe { &*desc });
+    object
+        .header
+        .log
+        .push(Event::query_product(object.header.name, product));
+    let (result, supported) = object.state.product_answer.get();
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe { out.write(supported) };
+    result
+}
+
+impl FakeDevice {
+    /// Creates a fake Vulkan device with one reference, which the caller
+    /// owns, that reports the features `features` and supports no product of
+    /// cooperative matrices.
+    pub(crate) fn create(log: &Log, name: &'static str, features: &[Feature]) -> NonNull<IDevice> {
+        FakeObject::create(
+            (&raw const DEVICE_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            DeviceState {
+                info: Cell::new(DeviceInfo {
+                    deviceType: DeviceType::Vulkan,
+                    ..DeviceInfo::default()
+                }),
+                features: features.to_vec(),
+                product_answer: Cell::new((SlangResult::SLANG_OK, false)),
+            },
+        )
+    }
+
+    /// Changes the information that the fake device `raw` reports with
+    /// `update`.
+    pub(crate) fn update_info(raw: NonNull<IDevice>, update: impl FnOnce(&mut DeviceInfo)) {
+        // SAFETY: the test passes a live fake device.
+        let object = unsafe { DeviceObject::from_this(raw.as_ptr()) };
+        let mut info = object.state.info.get();
+        update(&mut info);
+        object.state.info.set(info);
+    }
+
+    /// Makes the fake device `raw` answer every later query of a product of
+    /// cooperative matrices with `supported` and the result code `result`.
+    pub(crate) fn answer_products(raw: NonNull<IDevice>, result: SlangResult, supported: bool) {
+        // SAFETY: the test passes a live fake device.
+        let object = unsafe { DeviceObject::from_this(raw.as_ptr()) };
+        object.state.product_answer.set((result, supported));
+    }
+
+    /// Releases one reference of a fake device.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a live fake device, and the caller owns the reference that
+    /// this releases. Breaking either is undefined behaviour.
+    pub(crate) unsafe fn release_raw(raw: NonNull<IDevice>) {
+        // SAFETY: the caller guarantees both conditions of `release`.
+        unsafe { IDevice::release(raw.as_ptr()) };
     }
 }
 

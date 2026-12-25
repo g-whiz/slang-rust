@@ -698,6 +698,13 @@ impl Device {
     /// The list leaves out a combination with a component type that this
     /// crate does not know.
     ///
+    /// The list does not say in which shader stages the device supports
+    /// cooperative vectors, because slang-rhi does not report them. Their use
+    /// in another stage is not valid use of Vulkan. The driver reports the
+    /// stages in the field `cooperativeVectorSupportedStages` of the Vulkan
+    /// structure `VkPhysicalDeviceCooperativeVectorPropertiesNV`, which the
+    /// tool `vulkaninfo` prints.
+    ///
     /// # Examples
     ///
     /// This example checks for a product with a matrix of 16-bit

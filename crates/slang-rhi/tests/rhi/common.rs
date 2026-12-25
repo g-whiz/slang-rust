@@ -1,12 +1,12 @@
 //! Helpers of the tests on an adapter of the graphics API of the platform,
 //! Vulkan on Linux and Direct3D 12 on Windows, and of the tests of the CUDA
 //! and CPU device types: devices whose debug callback records every message,
-//! the device of a test of ray tracing, the device of a test of cooperative
-//! vectors, the CUDA device of a test, the linking of a program, buffers of
-//! `float` values and of other 4-byte values, a command buffer that the test
-//! submits later, a submission, a compute pass, and a ray tracing pass that run
-//! and wait, the kernel that doubles four values, and the check of empty
-//! dispatches.
+//! the device of a test of ray tracing, of the reordering of threads, of
+//! cooperative vectors, or of cooperative matrices, the CUDA device of a test,
+//! the linking of a program, buffers of `float` values and of other 4-byte
+//! values, a command buffer that the test submits later, a submission, a
+//! compute pass, and a ray tracing pass that run and wait, the kernel that
+//! doubles four values, and the check of empty dispatches.
 
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -208,6 +208,63 @@ pub(crate) fn cooperative_vector_device(test: &str) -> Option<(Device, Messages)
         "cooperative vector",
         REQUIRE_COOPERATIVE_VECTORS,
         |device| (!device.info().cooperative_vectors()).then_some("cooperative-vector"),
+    )
+}
+
+/// The environment variable that turns the skip of a test of cooperative
+/// matrices on a device without them into a failure, which no CI job sets.
+const REQUIRE_COOPERATIVE_MATRICES: &str = "SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES";
+
+/// Opens the device of the test `test`, which needs cooperative matrices, and
+/// returns it with the messages of its debug callback, or prints one line
+/// and returns `None` to skip the test when the device lacks them.
+///
+/// The test fails instead of skipping when
+/// `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES` is `1`, and it fails when no
+/// adapter is found or no device opens, as every test of an adapter does.
+pub(crate) fn cooperative_matrix_device(test: &str) -> Option<(Device, Messages)> {
+    platform_device(
+        test,
+        "cooperative matrix",
+        REQUIRE_COOPERATIVE_MATRICES,
+        |device| {
+            let support = device.info().cooperative_matrix_support();
+            (!support.cooperative_matrix()).then_some("cooperative-matrix")
+        },
+    )
+}
+
+/// Prints `line`, which says why a test of cooperative matrices skips, or
+/// fails the test with it when `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES` is
+/// `1`.
+pub(crate) fn skip_cooperative_matrices(line: &str) {
+    skip_or_fail(line, REQUIRE_COOPERATIVE_MATRICES);
+}
+
+/// The environment variable that turns the skip of a test of the reordering
+/// of threads on a device without it into a failure, which no CI job sets.
+#[cfg(not(windows))]
+const REQUIRE_REORDERING: &str = "SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING";
+
+/// Opens the device of the test `test`, which needs the reordering of the
+/// threads of a ray generation shader, and returns it with the messages of
+/// its debug callback, or prints one line and returns `None` to skip the test
+/// when the device lacks it.
+///
+/// The test fails instead of skipping when
+/// `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING` is `1`, and it fails when
+/// no adapter is found or no device opens, as every test of an adapter does.
+#[cfg(not(windows))]
+pub(crate) fn reordering_device(test: &str) -> Option<(Device, Messages)> {
+    platform_device(
+        test,
+        "shader execution reordering",
+        REQUIRE_REORDERING,
+        |device| {
+            let info = device.info();
+            (!info.ray_tracing() || !info.shader_execution_reordering())
+                .then_some("shader-execution-reordering")
+        },
     )
 }
 

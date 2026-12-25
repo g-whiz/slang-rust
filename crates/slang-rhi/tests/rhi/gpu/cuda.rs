@@ -21,7 +21,9 @@ use crate::common::{
     assert_empty_dispatches_run_nothing, compiled, cuda_device, float_buffer, link_entry,
     pipeline_entry, read, run, set_buffer, set_floats,
 };
-use crate::gpu::{address, compile_session, cooperative_vector, places, required, upload};
+use crate::gpu::{
+    address, compile_session, cooperative_matrix, cooperative_vector, places, required, upload,
+};
 
 /// A kernel that scales each value by a field of a constant buffer and adds
 /// a `uniform` parameter of its entry point.
@@ -87,6 +89,17 @@ fn a_cuda_device_refuses_every_call_of_cooperative_vectors() {
         return;
     };
     cooperative_vector::check_refusals(&device);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_cuda_device_supports_no_product_of_cooperative_matrices() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::a_cuda_device_supports_no_product_of_cooperative_matrices")
+    else {
+        return;
+    };
+    cooperative_matrix::check_no_support(&device);
     assert_eq!(messages.errors(), []);
 }
 

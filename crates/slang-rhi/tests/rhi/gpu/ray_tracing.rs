@@ -15,10 +15,14 @@
 //! tracing program that OptiX runs as well, with its tests, and the tests of
 //! OptiX share the program. The submodule `stale` holds the tests of command
 //! buffers that a program submits after it has changed a structure that they
-//! read, and the tests of OptiX share some of its checks.
+//! read, and the tests of OptiX share some of its checks. The submodule
+//! `reordering` holds the tests of ray generation shaders that reorder their
+//! threads.
 
 mod pipeline;
 pub(super) mod portable;
+#[cfg(not(windows))]
+mod reordering;
 pub(super) mod stale;
 
 use slang_rhi::{

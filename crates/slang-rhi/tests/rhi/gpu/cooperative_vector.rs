@@ -58,7 +58,7 @@ void computeMain()
 
 /// Returns the bytes of `values` as 16-bit floating-point numbers, each of
 /// which must be 0 or a normal number that this type holds exactly.
-fn halves(values: &[f32]) -> Vec<u8> {
+pub(super) fn halves(values: &[f32]) -> Vec<u8> {
     values
         .iter()
         .flat_map(|value| {

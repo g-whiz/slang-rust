@@ -797,6 +797,12 @@ impl Device {
     /// [`Device::cooperative_vector_properties`] does not list is not valid
     /// use of Vulkan. This method does not check it, and the driver can end
     /// the process.
+    /// The same holds for a program that uses cooperative vectors in a ray
+    /// tracing stage in which the driver does not support them, which slang-rhi
+    /// does not report, and for one that calls `ReorderThread` or uses a
+    /// `HitObject` of Slang on a device whose
+    /// [`DeviceInfo::shader_execution_reordering`](crate::DeviceInfo::shader_execution_reordering)
+    /// is false.
     ///
     /// # Examples
     ///

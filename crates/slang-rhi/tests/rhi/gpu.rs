@@ -24,6 +24,8 @@ mod address;
 #[cfg(test)]
 mod compile_session;
 #[cfg(test)]
+mod cooperative_matrix;
+#[cfg(test)]
 mod cooperative_vector;
 #[cfg(test)]
 #[cfg(feature = "cpu")]
@@ -66,6 +68,24 @@ fn a_device_of_the_default_type_opens_on_the_api_of_the_platform() {
     assert_eq!(device.info().device_type(), DEVICE_TYPE);
     assert_eq!(device.info().api_name(), API);
     assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn every_adapter_reports_wave_sizes_that_are_ordered_powers_of_two() {
+    let adapters = slang_rhi::adapters(DEVICE_TYPE).expect("slang-rhi lists the adapters");
+    assert!(!adapters.is_empty(), "slang-rhi finds no {API} adapter");
+    for adapter in &adapters {
+        let (options, messages) = options(false);
+        let device =
+            Device::new(&options.with_adapter(adapter)).expect("a device opens on the adapter");
+        let info = device.info();
+        let min = info.min_wave_size().expect("the device reports the size");
+        let max = info.max_wave_size().expect("the device reports the size");
+        eprintln!("{} runs waves of {min} to {max} threads", adapter.name());
+        assert!(min <= max, "{info:?}");
+        assert!(min.is_power_of_two() && max.is_power_of_two(), "{info:?}");
+        assert_eq!(messages.errors(), []);
+    }
 }
 
 #[test]

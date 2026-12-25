@@ -37,7 +37,10 @@
 //! then records a ray tracing pass with [`CommandEncoder::ray_tracing_pass`],
 //! in which it binds the pipeline with the table, binds the top-level
 //! structure and the other parameters by name, and dispatches rays. The
-//! example of [`Device::create_ray_tracing_pipeline`] traces a scene.
+//! example of [`Device::create_ray_tracing_pipeline`] traces a scene. A ray
+//! generation shader reorders its threads, so that similar hits run next to
+//! each other, on a device whose
+//! [`DeviceInfo::shader_execution_reordering`] is true.
 //!
 //! For cooperative vectors, vectors that a shader multiplies with a matrix of
 //! a buffer in one operation, a program checks
@@ -49,6 +52,13 @@
 //! [`CommandEncoder::convert_cooperative_vector_matrices`], and binds the
 //! buffer of the converted matrix to the shader like any other. On every other
 //! device, these calls return an error of kind [`ErrorKind::Unsupported`].
+//!
+//! For cooperative matrices, matrices that the threads of a compute shader
+//! hold and multiply together, a program checks
+//! [`DeviceInfo::cooperative_matrix_support`], and asks
+//! [`Device::supports_cooperative_matrix`] for each product of its shader
+//! before it creates the pipeline. The shader loads the matrices from ordinary
+//! buffers.
 //!
 //! For a shader that takes a pointer to a buffer, a program writes the address
 //! of the buffer with [`ShaderObject::set_buffer_address`], on every device
@@ -262,8 +272,9 @@
 //! # What the crate does not cover
 //!
 //! The crate wraps the compute path, the path of a draw, ray tracing with
-//! acceleration structures, ray queries, and ray tracing pipelines, and the
-//! matrices of cooperative vectors only. It has no surfaces or windows,
+//! acceleration structures, ray queries, and ray tracing pipelines, the
+//! matrices of cooperative vectors, and the question whether a device supports
+//! a product of cooperative matrices only. It has no surfaces or windows,
 //! fences, mapped buffers, indirect dispatches or draws, or queries other than
 //! that of the compacted size of an acceleration structure. Its only copy
 //! commands are the upload into a buffer, the copy of an acceleration
@@ -392,6 +403,16 @@
 //!   process when a pipeline is created. The offset of a matrix that a shader
 //!   passes must be a multiple of 64 bytes and that of a vector a multiple of
 //!   16. The product is otherwise undefined, and no message says so.
+//! - The crate does not check the shader stage that uses cooperative vectors.
+//!   A stage that the driver does not support is not valid use of Vulkan, and
+//!   slang-rhi does not report the stages, as
+//!   [`Device::cooperative_vector_properties`] states. A program that knows
+//!   them states them to a library on top of this crate with
+//!   [`CooperativeVectorStages`].
+//! - The crate does not read what a shader does with cooperative matrices. A
+//!   product for which [`Device::supports_cooperative_matrix`] returns false
+//!   is not valid use of Vulkan, and that method lists the conditions that its
+//!   answer does not cover.
 //! - On Vulkan, slang-rhi does not order a conversion of matrices in a command
 //!   encoder with the commands around it, as
 //!   [`CommandEncoder::convert_cooperative_vector_matrices`] states.
@@ -637,7 +658,9 @@ mod buffer;
 mod callback;
 mod command;
 mod compile_session;
+mod cooperative_matrix;
 mod cooperative_vector;
+mod cooperative_vector_stages;
 mod device;
 mod error;
 #[cfg(test)]
@@ -667,10 +690,15 @@ pub use buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
 pub use callback::{DebugMessage, DebugMessageSource, DebugMessageType};
 pub use command::{CommandBuffer, CommandEncoder, CommandQueue, ComputePassEncoder};
 pub use compile_session::{CompileSession, CompileSessionDesc};
+pub use cooperative_matrix::{
+    CooperativeMatrixComponentType, CooperativeMatrixDesc, CooperativeMatrixScope,
+    CooperativeMatrixSupport,
+};
 pub use cooperative_vector::{
     CooperativeVectorComponentType, CooperativeVectorConversionDesc, CooperativeVectorMatrixDesc,
     CooperativeVectorMatrixLayout, CooperativeVectorProperties,
 };
+pub use cooperative_vector_stages::{CooperativeVectorStageFlags, CooperativeVectorStages};
 pub use device::{Adapter, AdapterType, Device, DeviceDesc, DeviceInfo, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
 pub use program::{ComputePipeline, ShaderProgram};
