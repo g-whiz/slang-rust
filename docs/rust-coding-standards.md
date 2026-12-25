@@ -704,7 +704,9 @@ Reason: `Deref` changes method resolution implicitly, gives no subtyping, and ex
 
 **API-16.** Keep `Drop` infallible and non-blocking: release resources on a best-effort basis and ignore errors there. Provide a consuming `close(self)` that returns a `Result` for teardown whose errors matter, and an explicit method for a wait, such as a wait for the GPU to finish. Put cleanup that must `.await` in an explicit async method, because `Drop` cannot be async.
 
-Reason: a panic in `Drop` during unwinding aborts the process, and a destructor that blocks stalls the caller at an unpredictable point. [IR-8] [IR-13] [IR-88]
+One exception allows `Drop` to wait for the device: when releasing a native object while the device may still use it is undefined behaviour, and the native library does not defer the release. State the wait in the documentation of the type, offer an explicit method that waits, so that a caller can wait before the drop, and leak the object when the wait fails.
+
+Reason: a panic in `Drop` during unwinding aborts the process, and a destructor that blocks stalls the caller at an unpredictable point. In the exception, a release without the wait would let safe code cause undefined behaviour, which is worse than a stall. After a failed wait, nothing shows that the device has finished, so a leak is the sound choice. [IR-8] [IR-13] [IR-88]
 
 ## 6. Type-Driven Design
 
@@ -1576,7 +1578,7 @@ This appendix lists every judgement rule with a one-line summary. A review agent
 | API-13 | Generic path and string parameters only at the public edge, over a non-generic inner function. |
 | API-14 | Results are returned as values, not through out-parameters. |
 | API-15 | `Deref` only on smart pointers. |
-| API-16 | `Drop` never fails or blocks, with explicit `close` and wait methods. |
+| API-16 | `Drop` never fails or blocks, with explicit `close` and wait methods. It may wait for the device only where an earlier release is undefined behaviour and the native library does not defer it. |
 | TYPE-1 | Validation happens once, in the constructor of a newtype with a private field. |
 | TYPE-2 | Enums replace meaningful `bool` values and option strings, except in a `with_*` setter whose name states what `true` turns on. |
 | TYPE-3 | Interdependent fields are one enum, bounded values use bounded types, derived data is not stored. |

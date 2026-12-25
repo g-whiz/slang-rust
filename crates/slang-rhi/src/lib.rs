@@ -55,6 +55,11 @@
 //! but one of Direct3D 12, and orders the accesses through the address with
 //! [`CommandEncoder::global_barrier`].
 //!
+//! To wait for one submission instead of the whole queue, a program creates a
+//! [`Fence`], a counter that the queue raises, and submits with
+//! [`CommandQueue::submit_with`] and a [`SubmitDesc`] that names the fence and
+//! the value to signal.
+//!
 //! To work together with native code of another API, such as Vulkan or CUDA,
 //! or to show a texture in a window, a program uses the calls of the section
 //! [Interoperation and presentation](#interoperation-and-presentation).
@@ -266,8 +271,8 @@
 //! # What the crate does not cover
 //!
 //! The crate wraps the compute path, the path of a draw, ray tracing with
-//! acceleration structures, ray queries, and ray tracing pipelines, and the
-//! matrices of cooperative vectors only. It has no fences, mapped buffers,
+//! acceleration structures, ray queries, and ray tracing pipelines, the
+//! matrices of cooperative vectors, and fences only. It has no mapped buffers,
 //! indirect dispatches or draws, or queries other than that of the compacted
 //! size of an acceleration structure. Its only copy commands are the upload
 //! into a buffer, the copy of an acceleration structure, and the conversion of
@@ -399,6 +404,8 @@
 //! - On Vulkan, slang-rhi does not order a conversion of matrices in a command
 //!   encoder with the commands around it, as
 //!   [`CommandEncoder::convert_cooperative_vector_matrices`] states.
+//! - On Vulkan, a fence that a submission waits for does not hold back its
+//!   commands, as [`SubmitDesc::with_wait`] states.
 //! - A shader has to stay within the buffer whose address
 //!   [`ShaderObject::set_buffer_address`] wrote. The crate checks no access
 //!   through a pointer, and it does not recognize an address that a shader
@@ -493,7 +500,8 @@
 //! no render pipelines, render passes, or ray queries, and it offers
 //! acceleration structures and ray tracing pipelines only in a build with
 //! `optix`. A CPU device offers none of these and no textures or samplers
-//! either. A call that needs one returns an error of kind
+//! either. A CPU device offers fences, and a CUDA device does not. A call that
+//! needs what the device does not offer returns an error of kind
 //! [`ErrorKind::Unsupported`]. On the CPU device, every limit of
 //! [`DeviceInfo`] is `None` except the largest count of thread groups, and the
 //! crate does not check a limit that is `None`.
@@ -608,8 +616,8 @@
 //! buffers for the pointers of a shader, and cooperative vectors. It also
 //! gained native handles, shared handles to the memory of buffers and
 //! textures, buffers over native buffers, [`Texture::allocation_size`],
-//! [`Buffer::is_of`], [`Texture::is_of`], and surfaces that show a texture in a
-//! window.
+//! [`Buffer::is_of`], [`Texture::is_of`], surfaces that show a texture in a
+//! window, and fences.
 //!
 //! These changes stop a program that was written for the published release
 //! `0.2.0-alpha.1` from compiling:
@@ -691,6 +699,7 @@ mod device;
 mod error;
 #[cfg(test)]
 mod fake;
+mod fence;
 mod guard;
 mod instance;
 mod lookup;
@@ -724,6 +733,7 @@ pub use cooperative_vector::{
 };
 pub use device::{Adapter, AdapterType, Device, DeviceDesc, DeviceInfo, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
+pub use fence::{Fence, FenceDesc, SubmitDesc};
 pub use native::{NativeHandle, NativeHandleType, SharedHandle};
 pub use program::{ComputePipeline, ShaderProgram};
 pub use ray_tracing::{

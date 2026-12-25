@@ -377,7 +377,7 @@ ARCH-14. `slang-compiler` MUST NOT depend on wgpu or on any other graphics API c
 - A call that returns diagnostics returns them with its value on success and in the error on failure (Section 6.8 of that document).
 - Compiler options have typed setters for the options of its Section 7.2 and `unsafe` raw setters for every other option. A setting in the options of a session reaches every target, and an option that Slang reads only from the session is an error in the options of a target (Section 7 of that document).
 - A loaded module stays loaded for the life of its session, so hot reload creates a new session from the same global session and loads the module again (Section 8.5 of that document).
-- A user cannot give a session a custom file system. It is deferred with no milestone assigned (Section 15.22).
+- A user cannot give a session a custom file system. It is deferred with no milestone assigned (Section 15.23).
 
 When a C++ exception escapes Slang, which the recorded Slang does for types nested past its limit of 128 levels, `slang-compiler` aborts the process instead of returning an error. It writes a message on standard error unless the program builds with `panic = "abort"`. Rust offers no defined way to turn a foreign exception into an error, and a C++ shim that could would make every build need a C++ compiler (Section 11.6 of that document).
 
@@ -428,7 +428,7 @@ ARCH-17. `slango-macros` MUST generate code that calls the same core of `slango`
 
 ### 8.5. Shader Target
 
-The backend `wgpu` of `slango` compiles shaders to SPIR-V only, for compute and for rendering. Section 14.9 gives the reason for SPIR-V first. A shader target of that backend configurable per graphics API, such as MSL on macOS, is deferred with no milestone assigned (Section 15.22, Section 17, Q-23), for the reason that Section 1.5 of `docs/design/slango.md` states. The backend `rhi` of M10 compiles to the target that slang-rhi chooses for its device, SPIR-V on Vulkan and DXIL on D3D12 (SLO-37 of that design).
+The backend `wgpu` of `slango` compiles shaders to SPIR-V only, for compute and for rendering. Section 14.9 gives the reason for SPIR-V first. A shader target of that backend configurable per graphics API, such as MSL on macOS, is deferred with no milestone assigned (Section 15.23, Section 17, Q-23), for the reason that Section 1.5 of `docs/design/slango.md` states. The backend `rhi` of M10 compiles to the target that slang-rhi chooses for its device, SPIR-V on Vulkan and DXIL on D3D12 (SLO-37 of that design).
 
 wgpu's SPIR-V reader rejects some valid SPIR-V modules (Section 3.5 of `docs/design/slango.md`). wgpu offers a shader passthrough path, which runs SPIR-V (Section 3.2 of that document) and is reported to cover other targets (Section 16, A-11).
 
@@ -549,7 +549,7 @@ The workspace is published on crates.io in the releases of this table. The examp
 | Second | M11 | The eight crates of the first release, with the versions of `slango`, `slango-codegen`, and `slango-macros` that carry the feature `rhi`, and the new `slang-rhi-sys`, `slang-rhi`, and `slang-slint`, all at `0.2.0-alpha.1` (Section 9.10 of `docs/design/tooling.md`) | M10 has added the opt-in `rhi` backend to `slango` |
 | Third | None, after M18 | The eleven crates of the second release, at `1.0.0` (Section 9.11 of `docs/design/tooling.md`) | M14 to M18 are done, and no question of a review of the public API is open |
 
-The first release holds the crates whose shape the rework of M7 settles, together with `slango` and its two macro crates, whose default backend stays wgpu. `slang-slint` is not in it. A published version locks in its public API and its build behaviour, so every change that would break them comes before the release that publishes them (Section 15.23).
+The first release holds the crates whose shape the rework of M7 settles, together with `slango` and its two macro crates, whose default backend stays wgpu. `slang-slint` is not in it. A published version locks in its public API and its build behaviour, so every change that would break them comes before the release that publishes them (Section 15.24).
 
 The owner accepts one exception to that order, a breaking version 0.2 of `slango` if the `rhi` backend of M10 needs one (Section 15.11). M10 breaks the API of `slango`, so the second release raises the minor number of every crate, which marks a break below version 1.0 (Section 9.10.1 of `docs/design/tooling.md`).
 
@@ -626,7 +626,7 @@ The owner decided to add slang-rhi as a second backend of `slango` behind the op
 
 slang-rhi covers ray tracing pipelines, ray queries, mesh shading, and cooperative vectors on at least one of its device backends (Section 3.4 of `docs/design/slang-rhi-sys.md`). Its headers name no hull, domain, or geometry stage (Section 16, A-29). It is a submodule of the Slang tree that the Vulkan SDK does not ship, so every build that uses it builds slang-rhi from source with a C++ toolchain (Section 3.1 of `docs/design/slang-rhi-sys.md`).
 
-wgpu stays the default so that default builds stay fast and small unless the user opts in. A default build links the Slang of an installed Vulkan SDK and builds neither Slang nor slang-rhi from source (Section 15.10), while a user who needs the new pipeline kinds opts into the native build of slang-rhi. Because `rhi` adds a backend and leaves the default as it is, `slango` can ship in the first release before the slang-rhi crates exist (Section 15.23).
+wgpu stays the default so that default builds stay fast and small unless the user opts in. A default build links the Slang of an installed Vulkan SDK and builds neither Slang nor slang-rhi from source (Section 15.10), while a user who needs the new pipeline kinds opts into the native build of slang-rhi. Because `rhi` adds a backend and leaves the default as it is, `slango` can ship in the first release before the slang-rhi crates exist (Section 15.24).
 
 wgpu also stays because `slang-slint` needs it and a wgpu backend keeps compute kernels and vertex plus fragment pipelines free of unsafe code. The new pipeline kinds exist on the slang-rhi backend only, and the wgpu backend reports them as unsupported (Section 15.13).
 
@@ -727,7 +727,7 @@ Several milestones replace requirements of this document that the code satisfies
 
 ### 15.5. M2: `slang-compiler`
 
-- Deliverables: the safe API of Section 7 and example 1. The custom file system of Section 8 of `docs/design/slang-compiler.md` is not a deliverable (Section 15.22).
+- Deliverables: the safe API of Section 7 and example 1. The custom file system of Section 8 of `docs/design/slang-compiler.md` is not a deliverable (Section 15.23).
 - Depends on: M1.
 - Design document, which exists before any code of the milestone: `docs/design/slang-compiler.md`.
 - Exit criteria: every check passes, and example 1 runs headless in CI. `AGENTS.md`, `README.md`, and this document are updated.
@@ -1081,7 +1081,14 @@ Several milestones replace requirements of this document that the code satisfies
   The tests on a CUDA device run in the development container with `SLANG_RUST_REQUIRE_CUDA=1`, because no CI runner has one (ARCH-39).
 - Exit criteria: every check passes, including the tests that Section 10 of `docs/design/slango-macros.md` names for the ray tracing bindings, on lavapipe and on WARP in CI and on a CUDA device with OptiX in the development container. The example `path-tracer` uses the typed bindings. `AGENTS.md`, `README.md`, and this document are updated.
 
-### 15.22. Later Items
+### 15.22. M22: Commands and Synchronization
+
+- Deliverables: fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, the batch of `slango` on the backend `rhi` with completion, read-back, and timers, and the generated methods of `slango-macros` that record into a batch.
+- Depends on: M10, and M14 and M18 for the dispatch of rays in a batch.
+- Design document, which exists before any code of the milestone: Section 11.12 of `docs/design/slang-rhi.md`, with RHI-90 to RHI-99, Section 6.5 of `docs/design/slang-rhi-sys.md`, with RSYS-45, Sections 5.9, 6.10, 8.7, 9.16, and 13.14 of `docs/design/slango.md`, with SLO-120 to SLO-129, and Section 7.11 of `docs/design/slango-macros.md`, with SLM-55 and SLM-56.
+- Exit criteria: every check passes, including the tests of the backend `rhi` that Section 13.14 of `docs/design/slango.md` names as the exit criteria. `AGENTS.md`, `README.md`, and this document are updated.
+
+### 15.23. Later Items
 
 These items are not scheduled and have no design yet:
 
@@ -1091,7 +1098,7 @@ These items are not scheduled and have no design yet:
 
 Each one gets a design document when the owner schedules it.
 
-### 15.23. Order Rationale
+### 15.24. Order Rationale
 
 This subsection is non-normative. Up to M6, each milestone is the smallest step that the next one needs.
 
@@ -1113,7 +1120,7 @@ On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Sec
 
 - Deliverables: the native handles, shared handles, buffers from native handles, and surfaces of `slang-rhi`, the module `slango::rhi`, and the window of example 3 on the backend `rhi`.
 - Depends on: M10, and M15 for the CUDA device of its tests.
-- Design document, which exists before any code of the milestone: Section 11.16 of `docs/design/slang-rhi.md` with RHI-130 to RHI-139, Section 6.6 of `docs/design/slang-rhi-sys.md` with RSYS-65, and Section 6.10 of `docs/design/slango.md` with SLO-160 to SLO-162 and SLO-164.
+- Design document, which exists before any code of the milestone: Section 11.16 of `docs/design/slang-rhi.md` with RHI-130 to RHI-139, Section 6.6 of `docs/design/slang-rhi-sys.md` with RSYS-65, and Section 6.11 of `docs/design/slango.md` with SLO-160 to SLO-162 and SLO-164.
 - Code steps, in this order:
   1. The wrapper functions, the native and shared handles, and the buffers from native handles, with the test that exchanges memory with CUDA.
   2. The surfaces and the test of a window.
@@ -1153,7 +1160,7 @@ Each row is a question that this document leaves open. The design document in th
 | --- | --- | --- | --- |
 | Q-16 | Does each crate other than `slang-compiler`, `slango`, `slang-slint`, `slango-macros`, `slango-codegen`, `slang-rhi-sys`, and `slang-rhi` emit logs, and through which crate? | Each later crate's design document | The milestone of each later crate |
 | Q-19 | Which unsafe code would `slango` need for shader passthrough or another later feature, and why? | The design of the configurable shader target | The milestone of that target |
-| Q-23 | How is the shader target configured per backend? | The design of the configurable shader target | Deferred with no milestone assigned (Section 15.22) |
+| Q-23 | How is the shader target configured per backend? | The design of the configurable shader target | Deferred with no milestone assigned (Section 15.23) |
 | Q-24 | Can the windows of examples 3 and 4 be checked headless, and how? | A design document, written when a CI runner can show a window | Not scheduled |
 | Q-42 | Does the owner confirm the exception to ARCH-23 that RHI-139 of `docs/design/slang-rhi.md` makes, by which the test of a window skips unless `SLANG_RUST_REQUIRE_DISPLAY` holds `1`? | `docs/design/slang-rhi.md`, after a decision of the owner | M26 |
 

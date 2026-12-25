@@ -140,7 +140,7 @@ Section 10.4 of `docs/design/slang-rhi.md` lists what the tests of `slang-rhi` d
 
 The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, because an agent that builds on something absent produces code that cannot work. These do not exist:
 
-- The custom file system of `slang-compiler`, which is deferred with no milestone assigned (Section 15.22 of `docs/design/architecture.md`, Section 8 of `docs/design/slang-compiler.md`). A user who needs one reaches Slang's file system interface through `slang-compiler-sys`.
+- The custom file system of `slang-compiler`, which is deferred with no milestone assigned (Section 15.23 of `docs/design/architecture.md`, Section 8 of `docs/design/slang-compiler.md`). A user who needs one reaches Slang's file system interface through `slang-compiler-sys`.
 - Tests of the `hw_gpu` tier.
 - On the backend `rhi` of `slango`, a resource inside a structure that is not the element of a constant buffer or a parameter block, and a constant buffer whose element is not a structure (SOQ-11 of `docs/design/slango.md`, RHQ-11 of `docs/design/slang-rhi.md`).
 - slang-rhi on ARM64 Windows, which `slang-rhi-sys` refuses (RSYS-13 of `docs/design/slang-rhi-sys.md`), and on macOS, which waits for a newer metal-cpp in Slang's tree (Section 7.4 of that design).

@@ -1,7 +1,7 @@
 //! A fake of the interfaces `IAccelerationStructure`, `IBuffer`,
 //! `ICommandBuffer`, `ICommandEncoder`, `ICommandQueue`,
-//! `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`,
-//! `IRenderPipeline`, and `IShaderObject` of slang-rhi for the tests under
+//! `IComputePassEncoder`, `IDevice`, `IFence`, `IRayTracingPassEncoder`,
+//! `IRenderPassEncoder`, `IRenderPipeline`, and `IShaderObject` of slang-rhi for the tests under
 //! Miri.
 //!
 //! Each fake object is a `#[repr(C)]` struct whose first field points to a
@@ -22,13 +22,14 @@ use std::slice;
 use slang_compiler_sys::{ISlangUnknown, ISlangUnknownVtbl, SlangResult, SlangUUID};
 use slang_rhi_sys::{
     Binding, CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
-    CooperativeVectorMatrixLayout, DrawArguments, IAccelerationStructure,
+    CooperativeVectorMatrixLayout, DrawArguments, FenceDesc, IAccelerationStructure,
     IAccelerationStructureVtbl, IBuffer, IBufferVtbl, ICommandBuffer, ICommandBufferVtbl,
     ICommandEncoder, ICommandEncoderVtbl, ICommandQueue, ICommandQueueVtbl, IComputePassEncoder,
-    IComputePassEncoderVtbl, IComputePipeline, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl,
-    IRayTracingPassEncoder, IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder,
-    IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl,
-    IShaderObject, IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
+    IComputePassEncoderVtbl, IComputePipeline, IDevice, IDeviceVtbl, IFence, IFenceVtbl,
+    IPassEncoder, IPassEncoderVtbl, IPipelineVtbl, IRayTracingPassEncoder,
+    IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder, IRenderPassEncoderVtbl,
+    IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl, IShaderObject,
+    IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
 };
 
 /// One call that the crate made on a fake object.
@@ -110,7 +111,26 @@ pub(crate) enum Event {
         source: &'static str,
         matrices: Vec<(NativeMatrix, NativeMatrix)>,
     },
+    SubmitFences {
+        object: &'static str,
+        waits: Vec<FenceValue>,
+        signals: Vec<FenceValue>,
+    },
+    CreateFence {
+        object: &'static str,
+        initial_value: u64,
+        shared: bool,
+    },
+    WaitForFences {
+        object: &'static str,
+        fences: Vec<FenceValue>,
+        all: bool,
+        timeout: u64,
+    },
 }
+
+/// The name of a fake fence with the value that a call gave for it.
+pub(crate) type FenceValue = (&'static str, u64);
 
 /// The fields of the native descriptor of one matrix of a cooperative vector,
 /// which a test compares.
@@ -267,6 +287,40 @@ impl Event {
             matrices,
         }
     }
+
+    pub(crate) fn submit_fences(
+        object: &'static str,
+        waits: &[FenceValue],
+        signals: &[FenceValue],
+    ) -> Self {
+        Self::SubmitFences {
+            object,
+            waits: waits.to_vec(),
+            signals: signals.to_vec(),
+        }
+    }
+
+    pub(crate) fn create_fence(object: &'static str, initial_value: u64, shared: bool) -> Self {
+        Self::CreateFence {
+            object,
+            initial_value,
+            shared,
+        }
+    }
+
+    pub(crate) fn wait_for_fences(
+        object: &'static str,
+        fences: &[FenceValue],
+        all: bool,
+        timeout: u64,
+    ) -> Self {
+        Self::WaitForFences {
+            object,
+            fences: fences.to_vec(),
+            all,
+            timeout,
+        }
+    }
 }
 
 /// The record of the calls on the fake objects of one test, in order.
@@ -384,6 +438,8 @@ unwinding!(unwinding3, A, B, C);
 unwinding!(unwinding4, A, B, C, D);
 unwinding!(unwinding5, A, B, C, D, E);
 unwinding!(unwinding6, A, B, C, D, E, F);
+unwinding!(unwinding7, A, B, C, D, E, F, G);
+unwinding!(unwinding8, A, B, C, D, E, F, G, H);
 
 fn unexpected() -> ! {
     #[expect(
@@ -423,6 +479,31 @@ unsafe extern "system" fn unexpected6<A, B, C, D, E, F, R>(
     _: D,
     _: E,
     _: F,
+) -> R {
+    unexpected()
+}
+
+unsafe extern "system" fn unexpected7<A, B, C, D, E, F, G, R>(
+    _: A,
+    _: B,
+    _: C,
+    _: D,
+    _: E,
+    _: F,
+    _: G,
+) -> R {
+    unexpected()
+}
+
+unsafe extern "system" fn unexpected8<A, B, C, D, E, F, G, H, R>(
+    _: A,
+    _: B,
+    _: C,
+    _: D,
+    _: E,
+    _: F,
+    _: G,
+    _: H,
 ) -> R {
     unexpected()
 }
@@ -1151,6 +1232,7 @@ impl FakeEncoder {
 struct QueueState {
     in_flight: RefCell<Vec<NonNull<ICommandBuffer>>>,
     fail_submits: Cell<bool>,
+    fail_waits: Cell<bool>,
 }
 
 impl Drop for QueueState {
@@ -1171,7 +1253,7 @@ static QUEUE_VTABLE: Shared<ICommandQueueVtbl> = Shared(ICommandQueueVtbl {
     getType: unwinding1(unexpected1),
     createCommandEncoder: unwinding3(unexpected3),
     submit: unwinding2(queue_submit),
-    waitOnHost: unwinding1(unexpected1),
+    waitOnHost: unwinding1(queue_wait_on_host),
     getNativeHandle: unwinding2(unexpected2),
     getTimestampCalibration: unwinding2(unexpected2),
 });
@@ -1193,6 +1275,22 @@ unsafe extern "system" fn queue_submit(
     }
     // SAFETY: the crate passes a live descriptor.
     let desc = unsafe { &*desc };
+    // SAFETY: the crate passes `waitFenceCount` live fake fences and values.
+    let waits = unsafe { fence_values(desc.waitFenceCount, desc.waitFences, desc.waitFenceValues) };
+    // SAFETY: the crate passes `signalFenceCount` live fake fences and values.
+    let signals = unsafe {
+        fence_values(
+            desc.signalFenceCount,
+            desc.signalFences,
+            desc.signalFenceValues,
+        )
+    };
+    if !waits.is_empty() || !signals.is_empty() {
+        object
+            .header
+            .log
+            .push(Event::submit_fences(object.header.name, &waits, &signals));
+    }
     let count = usize::try_from(desc.commandBufferCount).unwrap_or(usize::MAX);
     let command_buffers = if count == 0 {
         &[][..]
@@ -1221,6 +1319,52 @@ unsafe extern "system" fn queue_submit(
     SlangResult::SLANG_OK
 }
 
+/// Returns the names of the fake fences of a native call with the values that
+/// the call gives for them.
+///
+/// # Safety
+///
+/// `fences` and `values` each point to `count` readable elements, unless
+/// `count` is 0, and each fence is a live fake fence. Breaking any of these is
+/// undefined behaviour.
+unsafe fn fence_values(
+    count: u32,
+    fences: *mut *mut IFence,
+    values: *const u64,
+) -> Vec<FenceValue> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let count = usize::try_from(count).expect("the count fits");
+    // SAFETY: the caller guarantees `count` readable pointers.
+    let fences = unsafe { slice::from_raw_parts(fences, count) };
+    // SAFETY: the caller guarantees `count` readable values.
+    let values = unsafe { slice::from_raw_parts(values, count) };
+    fences
+        .iter()
+        .zip(values)
+        .map(|(fence, value)| {
+            // SAFETY: the caller guarantees a live fake fence.
+            let header = unsafe { header(*fence) };
+            (header.name, *value)
+        })
+        .collect()
+}
+
+unsafe extern "system" fn queue_wait_on_host(this: *mut ICommandQueue) -> SlangResult {
+    // SAFETY: `QUEUE_VTABLE` belongs to a live fake queue only.
+    let object = unsafe { QueueObject::from_this(this) };
+    object
+        .header
+        .log
+        .push(Event::call(object.header.name, "waitOnHost"));
+    if object.state.fail_waits.get() {
+        SlangResult::SLANG_FAIL
+    } else {
+        SlangResult::SLANG_OK
+    }
+}
+
 impl FakeQueue {
     /// Creates a fake command queue with one reference, which the caller
     /// owns.
@@ -1239,6 +1383,14 @@ impl FakeQueue {
         // SAFETY: the test passes a live fake queue.
         let object = unsafe { QueueObject::from_this(raw.as_ptr()) };
         object.state.fail_submits.set(true);
+    }
+
+    /// Makes every later wait for the fake queue `raw` fail with
+    /// `SLANG_FAIL`.
+    pub(crate) fn answer_waits_with_failure(raw: NonNull<ICommandQueue>) {
+        // SAFETY: the test passes a live fake queue.
+        let object = unsafe { QueueObject::from_this(raw.as_ptr()) };
+        object.state.fail_waits.set(true);
     }
 
     /// Releases one reference of a fake queue.
@@ -1432,5 +1584,221 @@ impl FakeRenderPass {
     pub(crate) unsafe fn release_raw(raw: NonNull<IRenderPassEncoder>) {
         // SAFETY: the caller guarantees both conditions of `release`.
         unsafe { IRenderPassEncoder::release(raw.as_ptr()) };
+    }
+}
+
+/// The state of a fake fence: its value, and whether a read of the value or a
+/// wait for it fails.
+struct FenceState {
+    value: Cell<u64>,
+    fail_reads: Cell<bool>,
+}
+
+/// A fake `IFence`, whose value only the test changes.
+pub(crate) struct FakeFence;
+
+static FENCE_VTABLE: Shared<IFenceVtbl> = Shared(IFenceVtbl {
+    base: unknown_vtable::<FenceState>(),
+    getCurrentValue: unwinding2(fence_get_current_value),
+    setCurrentValue: unwinding2(unexpected2),
+    getNativeHandle: unwinding2(unexpected2),
+    getSharedHandle: unwinding2(unexpected2),
+});
+
+type FenceObject = FakeObject<FenceState>;
+
+unsafe extern "system" fn fence_get_current_value(
+    this: *mut IFence,
+    out_value: *mut u64,
+) -> SlangResult {
+    // SAFETY: `FENCE_VTABLE` belongs to a live fake fence only.
+    let object = unsafe { FenceObject::from_this(this) };
+    object
+        .header
+        .log
+        .push(Event::call(object.header.name, "getCurrentValue"));
+    if object.state.fail_reads.get() {
+        return SlangResult::SLANG_FAIL;
+    }
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe { out_value.write(object.state.value.get()) };
+    SlangResult::SLANG_OK
+}
+
+impl FakeFence {
+    /// Creates a fake fence at the value `value` with one reference, which
+    /// the caller owns.
+    pub(crate) fn create(log: &Log, name: &'static str, value: u64) -> NonNull<IFence> {
+        FakeObject::create(
+            (&raw const FENCE_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            FenceState {
+                value: Cell::new(value),
+                fail_reads: Cell::new(false),
+            },
+        )
+    }
+
+    /// Sets the value of the fake fence `raw`, as a device does when it has
+    /// run a submission.
+    pub(crate) fn set_value(raw: NonNull<IFence>, value: u64) {
+        // SAFETY: the test passes a live fake fence.
+        let object = unsafe { FenceObject::from_this(raw.as_ptr()) };
+        object.state.value.set(value);
+    }
+
+    /// Makes every later read of the value of the fake fence `raw`, and every
+    /// wait for it, fail with `SLANG_FAIL`.
+    pub(crate) fn answer_reads_with_failure(raw: NonNull<IFence>) {
+        // SAFETY: the test passes a live fake fence.
+        let object = unsafe { FenceObject::from_this(raw.as_ptr()) };
+        object.state.fail_reads.set(true);
+    }
+
+    /// Releases one reference of a fake fence.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a live fake fence, and the caller owns the reference that
+    /// this releases. Breaking either is undefined behaviour.
+    pub(crate) unsafe fn release_raw(raw: NonNull<IFence>) {
+        // SAFETY: the caller guarantees both conditions of `release`.
+        unsafe { IFence::release(raw.as_ptr()) };
+    }
+}
+
+/// A fake `IDevice`, which creates fake fences and waits for them only.
+pub(crate) struct FakeDevice;
+
+static DEVICE_VTABLE: Shared<IDeviceVtbl> = Shared(IDeviceVtbl {
+    base: unknown_vtable::<()>(),
+    getInfo: unwinding1(unexpected1),
+    getNativeDeviceHandles: unwinding2(unexpected2),
+    getFeatures: unwinding3(unexpected3),
+    hasFeature: unwinding2(unexpected2),
+    hasFeature_name: unwinding2(unexpected2),
+    getCapabilities: unwinding3(unexpected3),
+    hasCapability: unwinding2(unexpected2),
+    hasCapability_name: unwinding2(unexpected2),
+    getFormatSupport: unwinding3(unexpected3),
+    getSlangSession: unwinding2(unexpected2),
+    createResourceHeap: unwinding3(unexpected3),
+    getBufferMemoryRequirements: unwinding3(unexpected3),
+    getTextureMemoryRequirements: unwinding3(unexpected3),
+    isResourceHeapCompatible: unwinding4(unexpected4),
+    createTexture: unwinding4(unexpected4),
+    createTextureFromNativeHandle: ptr::null(),
+    createTextureFromSharedHandle: ptr::null(),
+    createBuffer: unwinding4(unexpected4),
+    createBufferFromNativeHandle: ptr::null(),
+    createBufferFromSharedHandle: ptr::null(),
+    mapBuffer: unwinding4(unexpected4),
+    unmapBuffer: unwinding2(unexpected2),
+    createSampler: unwinding3(unexpected3),
+    createTextureView: unwinding4(unexpected4),
+    createSurface: ptr::null(),
+    createInputLayout: unwinding3(unexpected3),
+    getQueue: unwinding3(unexpected3),
+    createShaderObject: unwinding5(unexpected5),
+    createShaderObjectFromTypeLayout: unwinding3(unexpected3),
+    createRootShaderObject: unwinding3(unexpected3),
+    createShaderTable: unwinding3(unexpected3),
+    createShaderProgram: unwinding4(unexpected4),
+    createRenderPipeline: unwinding3(unexpected3),
+    createComputePipeline: unwinding3(unexpected3),
+    createRayTracingPipeline: unwinding3(unexpected3),
+    getCompilationReportList: unwinding2(unexpected2),
+    readTexture: unwinding6(unexpected6),
+    readTexture_blob: unwinding6(unexpected6),
+    readBuffer: unwinding5(unexpected5),
+    readBuffer_blob: unwinding5(unexpected5),
+    createQueryPool: unwinding3(unexpected3),
+    getAccelerationStructureSizes: unwinding3(unexpected3),
+    getMicromapSizes: unwinding3(unexpected3),
+    getClusterOperationSizes: unwinding3(unexpected3),
+    createAccelerationStructure: unwinding3(unexpected3),
+    createMicromap: unwinding3(unexpected3),
+    createFence: unwinding3(device_create_fence),
+    waitForFences: unwinding6(device_wait_for_fences),
+    createHeap: unwinding3(unexpected3),
+    getTextureAllocationInfo: unwinding4(unexpected4),
+    getTextureRowAlignment: unwinding3(unexpected3),
+    isCooperativeMatrixSupported: unwinding3(unexpected3),
+    getCooperativeVectorProperties: unwinding3(unexpected3),
+    getCooperativeVectorMatrixSize: unwinding7(unexpected7),
+    convertCooperativeVectorMatrix: unwinding8(unexpected8),
+    reportHeaps: unwinding3(unexpected3),
+    setCudaContextCurrent: unwinding1(unexpected1),
+    pushCudaContext: unwinding1(unexpected1),
+    popCudaContext: unwinding1(unexpected1),
+});
+
+unsafe extern "system" fn device_create_fence(
+    this: *mut IDevice,
+    desc: *const FenceDesc,
+    out_fence: *mut *mut IFence,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let header = unsafe { header(this) };
+    // SAFETY: the crate passes a live descriptor.
+    let desc = unsafe { &*desc };
+    header.log.push(Event::create_fence(
+        header.name,
+        desc.initialValue,
+        desc.isShared,
+    ));
+    let fence = FakeFence::create(&header.log, "fence", desc.initialValue);
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe { out_fence.write(fence.as_ptr()) };
+    SlangResult::SLANG_OK
+}
+
+unsafe extern "system" fn device_wait_for_fences(
+    this: *mut IDevice,
+    count: u32,
+    fences: *mut *mut IFence,
+    values: *const u64,
+    all: bool,
+    timeout: u64,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let header = unsafe { header(this) };
+    // SAFETY: the crate passes `count` live fake fences and values.
+    let named = unsafe { fence_values(count, fences, values) };
+    header
+        .log
+        .push(Event::wait_for_fences(header.name, &named, all, timeout));
+    assert_eq!(count, 1, "the fake device waits for one fence");
+    // SAFETY: the crate passes one readable fence pointer.
+    let fence = unsafe { fences.read() };
+    // SAFETY: the crate passes a live fake fence.
+    let fence = unsafe { FenceObject::from_this(fence) };
+    // SAFETY: the crate passes one readable value.
+    let value = unsafe { values.read() };
+    if fence.state.fail_reads.get() {
+        SlangResult::SLANG_FAIL
+    } else if fence.state.value.get() >= value {
+        SlangResult::SLANG_OK
+    } else {
+        SlangResult::SLANG_E_TIME_OUT
+    }
+}
+
+impl FakeDevice {
+    /// Creates a fake device with one reference, which the caller owns.
+    pub(crate) fn create(log: &Log, name: &'static str) -> NonNull<IDevice> {
+        FakeObject::create((&raw const DEVICE_VTABLE).cast::<c_void>(), log, name, ())
+    }
+
+    /// Releases one reference of a fake device.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a live fake device, and the caller owns the reference that
+    /// this releases. Breaking either is undefined behaviour.
+    pub(crate) unsafe fn release_raw(raw: NonNull<IDevice>) {
+        // SAFETY: the caller guarantees both conditions of `release`.
+        unsafe { IDevice::release(raw.as_ptr()) };
     }
 }
