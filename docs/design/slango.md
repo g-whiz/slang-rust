@@ -54,7 +54,7 @@ For M16, it covers calls of plain Slang functions through generated kernels, ten
 
 For M17, it covers the optimizer, the binding of gradients to a kernel, cooperative vectors and `slang.neural` on the backend `rhi`, and example 9. The design is in Sections 3.15, 4.11, 5.8, 6.9, 7.13, 8.6, 9.14, 9.15, 13.12, and 13.13, and it changes the other sections where they name M17. The additions to `slang-rhi` are in Section 11.8 of `docs/design/slang-rhi.md`.
 
-For M25, it covers shader execution reordering, cooperative vectors in pipelines, and cooperative matrices in kernels. The design is in Sections 5.9, 6.10, 8.6, and 13.14, and it changes the other sections where they name M25. The additions to `slang-rhi` are in Section 11.15 of `docs/design/slang-rhi.md`.
+For M25, it covers shader execution reordering, cooperative vectors in pipelines, and cooperative matrices in kernels. The design is in Sections 5.9, 6.10, 8, 8.6, and 13.14, and it changes the other sections where they name M25. The additions to `slang-rhi` are in Section 11.15 of `docs/design/slang-rhi.md`.
 
 ### 1.5. Non-Goals
 
@@ -543,7 +543,7 @@ These facts concern layouts, each from `slangc -reflection-json` with `-matrix-l
 - For a structure whose fields are 32-bit scalars, vectors, arrays, and such structures, the std430 size equals the packed size exactly when std430 adds no padding, and then every offset is the same. A structure of the wrong layout therefore always has the wrong stride (inferred from the rules of both layouts).
 - On DXIL, the rows of a matrix in a uniform buffer are 16 bytes apart and the last row is not padded, so a global `float3x3` has a size of 44, a `float2x3` of 28, and a `float3x2` of 40. The rule of Section 3.4, that row `r` starts at the offset plus `r` times the extent divided by the number of rows, gives other offsets on DXIL. The scalar layout of SPIR-V meets the rule, with 36, 24, and 24.
 - `slang-compiler` already reports the row stride of a matrix: `TypeLayout::element_type_layout` of a matrix returns the layout of its row vector, whose `stride(ParameterCategory::Uniform)` is the row stride. In Slang's source, `slang-type-layout.cpp` sets the alignment of the row layout to the matrix alignment so that its stride is the row stride, and `spReflectionTypeLayout_GetElementTypeLayout` returns that row layout for a matrix (read). For global `float3x3`, `float2x3`, and `float3x2` values, the row stride was 16, 16, and 16 on SPIR-V with the default layout, 12, 12, and 8 on SPIR-V with the scalar layout, and 16, 16, and 16 on DXIL with the profile `sm_6_0` (run with `slang-compiler`). This confirmed the former assumption SOA-11 with no change of `slang-compiler`.
-- `Element` holds only 4-byte scalars and vectors of them (Section 8), whose stride is the same in every layout.
+- `Element` holds only scalars of 2 or 4 bytes and vectors of four scalars of 4 bytes (Section 8), whose stride is the same in every layout.
 - On DXIL with the profile `sm_6_0`, reflection reports the outer block of the `uniform` parameters of an entry point as a constant buffer and not as a `PushConstantBuffer`, and a resource reports its register class, `ShaderResource`, `UnorderedAccess`, `ConstantBuffer`, or `SamplerState`, with an index and a space, and no `DescriptorTableSlot` (run with `slango` in the `ffi` tests of the walk, 2026-11-18).
 - On DXIL, a `cbuffer Params` with the fields `float gain`, `float3x3`, `float2x3`, `float3x2`, and `uint[3]` has a size of 180, with the elements of the `uint[3]` 16 bytes apart. On SPIR-V with the scalar layout, the uniform blocks are packed as well, so the same fields start at the offsets 4, 40, 64, and 88 (run with `slango`, 2026-11-18).
 - With the two rules of Section 7.1 for DXIL, the walk records the same paths, kinds, and usage on SPIR-V with the scalar layout and on DXIL with `sm_6_0` as on the default layout, which `insta` snapshots in the `ffi` tests of the walk check on Linux (Section 13.7). On Vulkan, on the NVIDIA RTX 4070 and on lavapipe, and on D3D12 on WARP in CI run 44398417125 of 2026-11-18, the offset and size of each top-level field that `ShaderObject::offset_of` reports equal those of the walk for every kind of parameter of the compute `gpu` tests, including a constant buffer or `cbuffer` beside `uniform` parameters of the entry point. The three tests of the resources and blocks among the parameters of the entry point passed on Vulkan and on WARP in CI run 44407500494. This confirmed the former assumption SOA-10 for compute (Section 14).
@@ -791,7 +791,7 @@ SlangPy, read at the commit `1b8d1825` with its samples at the commit `61837588`
 
 ### 4.1. Package and Dependencies
 
-SLO-1. `slango` MUST depend on `slang-compiler` and on `bitflags`, which gives the set of flags `InstanceFlags` of an instance of a top-level acceleration structure (TYPE-8 of the coding standard, Section 5.6), and, as optional dependencies that only the feature `wgpu` enables (SLO-28), on wgpu of major version 30 with the feature `spirv` and on `pollster`, which blocks on wgpu's futures. As an optional dependency that only the feature `rhi` enables, it MUST depend on `slang-rhi` (SLO-33), and as one that only the feature `neural` enables, on `slang-src` (SLO-85). It MUST depend on no other crate. The list stays short because every dependency runs on every user's machine (DEP-2).
+SLO-1. `slango` MUST depend on `slang-compiler` and on `bitflags`, which gives the set of flags `InstanceFlags` of an instance of a top-level acceleration structure (TYPE-8 of the coding standard, Section 5.6), on `half` with its default features off, whose type `f16` is a buffer element (SLO-156), and, as optional dependencies that only the feature `wgpu` enables (SLO-28), on wgpu of major version 30 with the feature `spirv` and on `pollster`, which blocks on wgpu's futures. As an optional dependency that only the feature `rhi` enables, it MUST depend on `slang-rhi` (SLO-33), and as one that only the feature `neural` enables, on `slang-src` (SLO-85). It MUST depend on no other crate. The list stays short because every dependency runs on every user's machine (DEP-2).
 
 `slango` needs `pollster`, because wgpu 30 offers no blocking form of `Instance::request_adapter`, `Instance::enumerate_adapters`, or `Adapter::request_device`, so `slango` waits on them with `pollster::block_on`. Version 30 is the newest wgpu that the current Slint release supports (ARCH-19, Section 3.7).
 
@@ -867,6 +867,7 @@ These changes break users of a release:
 
 - Putting an existing item behind a new default feature removes the item from a dependent that already builds `slango` with `default-features = false`.
 - Adding `#[non_exhaustive]` to an existing type breaks every struct literal of it and every `match` on it without a wildcard arm. Every type that needs it has it (Section 5.5).
+- A move to an incompatible version of the re-exported crate `half` (SLO-156).
 
 These changes do not:
 
@@ -2549,8 +2550,21 @@ The sealed trait is `Element`, and it holds exactly these types, whose strides t
 | --- | --- | --- |
 | `f32`, `i32`, `u32` | `float`, `int`, `uint` | 4 |
 | `[f32; 4]`, `[i32; 4]`, `[u32; 4]` | `float4`, `int4`, `uint4` | 16 |
+| `half::f16` (SLO-156) | `half` | 2 |
 
 A further type joins `Element` only with the test of SLO-10. A call or a draw compares `T` with the element of its parameter as Section 9.3 states.
+
+SLO-156. `slango` MUST implement `BufferElement` and `Element` for `f16` of the crate `half` on both backends, because every floating-point product that passes the fixed-entry test of SLO-154 on the tested device takes `half` inputs (Section 11.15.1 of `docs/design/slang-rhi.md`), and no other `Element` holds a `half`. The crate root MUST re-export the crate as `slango::half`, as it re-exports `slang_compiler`, so that a program names the type through the version that `slango` uses.
+
+`f16` implements none of `Value`, `VertexElement`, and `TensorElement`. It binds to `StructuredBuffer<half>` and `RWStructuredBuffer<half>`. Vectors of `half` and the 8-bit integers have no element type.
+
+`half` is a public dependency, so a move to an incompatible version of it is a major release of `slango` (DEP-3 of the coding standard). Its version is above 1.0, as DEP-3 requires.
+
+`slango` uses it instead of a type of its own, because it replaces a conversion written by hand and the tests of that conversion (DEP-2), and because other crates use the same type. `naga` already depends on it, so only a build with `rhi` gains the crate. Its licence is `MIT OR Apache-2.0`, and its minimum supported Rust version is 1.81, below that of the workspace.
+
+On both backends, `Buffer::from_slice` and `Buffer::zeroed` MUST refuse an odd number of `f16` elements with `ErrorKind::InvalidArgument` before any native call. The message says that the size of a buffer has to be a multiple of 4 bytes and tells the caller to add an element. With silent padding instead, a shader that asks for the length of the buffer would see an element that the program did not give.
+
+When the backend or the device cannot bind such a buffer, `slango` MUST refuse it with a clear error before any native call, because the shader would need a feature that the device was not opened with. On the backend `wgpu`, `slango` requests no feature for `half` (Section 12), so a device that it opens there runs no kernel that reads such a buffer.
 
 `Element` is a subtrait of `BufferElement`, the sealed trait of everything that a `Buffer<T>` can hold (Section 8.2). Both have blanket implementations for every type that implements the hidden trait `slango::__private::StructElement`, which the structs that `slango-macros` generates implement (SLM-8 of `docs/design/slango-macros.md`). The traits stay sealed for users (API-8), because the hidden trait is not part of the API.
 
@@ -2609,7 +2623,7 @@ It does not check which device the view belongs to. A call, a draw, or a read th
 
 SLO-25. `slango` MUST provide a sealed trait `VertexElement` for `f32`, `i32`, and `u32` and the packed arrays of 2, 3, and 4 of each, because a vertex attribute reads packed vectors, such as `Float32x3`.
 
-These types have the packed strides 4, 8, 12, and 16 bytes. `Element` keeps its six types and their strides (Section 8). Both traits are subtraits of `BufferElement`, which holds every vertex element and every generated struct.
+These types have the packed strides 4, 8, 12, and 16 bytes. `Element` keeps its own types and their strides (Section 8). Both traits are subtraits of `BufferElement`, which holds every vertex element and every generated struct.
 
 The methods of `Buffer<T>` take the bound `BufferElement`. `Call::bind` has the bound `Element`, because only those types have the stride test of SLO-10, and `Draw::vertex` has the bound `VertexElement`. Every buffer has the usages `VERTEX` and `INDEX` (Section 8).
 
@@ -2625,7 +2639,7 @@ These usages give a buffer every use that a call and a draw make of it on the ba
 
 `Buffer::from_slice` passes the bytes of the slice as initial data, and `Buffer::zeroed` passes as many zero bytes. The shared `Buffer::zeroed` passes the stride of `T` to the backend as the element size, which the backend `wgpu` ignores. A failed read on either backend gives `ErrorKind::Backend` with the text "the backend read {} bytes, which are not {} elements of {} bytes". The creation checks the size against the largest buffer that the device allows, from the limits of `slang-rhi` (RHI-29 of `docs/design/slang-rhi.md`), and fails with `ErrorKind::InvalidArgument` as on the backend `wgpu`. That limit is the 2 GiB that slang-rhi assumes on both of its backends, not a value that the driver reports (RHI-29), so a buffer below it can still exceed what a device allows. Every other rule of Section 8 holds on both backends.
 
-Every element type of `Element` has the same stride under the layouts of the backend `rhi`, because a scalar of 4 bytes and a vector of four of them are packed in every layout of Section 3.11. The check of SLO-10 against reflection runs on both backends, so a difference shows as a failed test (Section 13.7).
+Every element type of `Element` has the same stride under the layouts of the backend `rhi`, because a scalar of 2 or 4 bytes and a vector of four scalars of 4 bytes are packed in every layout of Section 3.11. The check of SLO-10 against reflection runs on both backends, so a difference shows as a failed test (Section 13.7).
 
 A structure has the layout of the build's backend: std430 on the backend `wgpu`, and the packed layout that the scalar layout of SPIR-V and the layout of DXIL share on the backend `rhi` (Section 3.11). A build has one backend (SLO-29), so every structure in it has one layout. This rule answers the question of the layout of structures on the backend `rhi`, by the owner's decision 5 of Section 4.6:
 
@@ -2896,11 +2910,12 @@ Textures and samplers follow these further rules:
 The check of the element type of a bound buffer (SLM-5 of `docs/design/slango-macros.md`) reads the element type that Section 7.1 records, with these rules:
 
 - When the element of the parameter is a scalar or a vector of `bool`, `int`, `uint`, or `float`, the Rust element type of the buffer must have the same scalar type and number of components, such as `f32` for `float` or `[u32; 4]` for `uint4`. Otherwise the error names the parameter, the Slang type, such as `float`, and the Rust type, such as `u32`.
-- When the element of the parameter is a scalar or a vector of another scalar type, no Rust element type matches it, and the error names it with the name that Slang gives it.
+- When the element of the parameter is the scalar `half`, the Rust element type must be `half::f16` (SLO-156), with the same error otherwise.
+- When the element of the parameter is a vector of `half`, or a scalar or a vector of another scalar type, no Rust element type matches it, and the error names it with the name that Slang gives it.
 - When the element of the parameter is a structure, a matrix, or an array, the stride alone is checked, so a `Buffer<[f32; 4]>` binds to a `StructuredBuffer<float2x2>` and to a buffer of a structure of 16 bytes.
 - A buffer of a generated struct (Section 8) binds only to a structure, by its stride and by the path, the offset, and the Slang type of each field at every depth (SLM-26 of `docs/design/slango-macros.md`), on both backends. It does not bind to an element that is not a structure. The error names the parameter, the structure, the Rust struct, and the first field that differs, and SLM-26 lists its texts. A nested structure is compared by its fields and not by its name.
 
-A scalar or vector element matches exactly, and a structure by its stride alone, by the owner's decision. The exact check also covers `bool` and every scalar type that no `Element` has, such as `half`, `double`, and the 8-bit and 16-bit integers, because SLM-5 covers every scalar and vector and the exact check is the sounder choice.
+A scalar or vector element matches exactly, and a structure by its stride alone, by the owner's decision. The exact check also covers `bool` and every scalar type that no `Element` has, such as `double` and the 8-bit and 16-bit integers, because SLM-5 covers every scalar and vector and the exact check is the sounder choice.
 
 No `Buffer<T>` can therefore be bound to such a parameter, such as a `Buffer<u32>` to a `StructuredBuffer<bool>`. Matrices and arrays keep the check of the stride alone, as structures do, because SLM-5 requires the exact check only for scalars and vectors.
 
@@ -4104,9 +4119,11 @@ These tests are the acceptance tests of M25:
 
 - A ray tracing pipeline that reorders and one that does not render the same image, compared texel for texel. The image has hits of several materials and misses.
 - A closest-hit entry point evaluates a small network with cooperative vectors, on a device opened with the promise of `CooperativeVectorStageFlags::CLOSEST_HIT`. The test compares the result with a plain implementation in `f32`, within a tolerance that it states and derives from the precision of `half`.
-- A compute kernel multiplies two cooperative matrices. The test compares the result with the product computed on the CPU for equality, with inputs whose exact product the component type can hold.
+- A compute kernel multiplies two cooperative matrices of `half` with the size 16 by 8 by 16, as `m` by `n` by `k`, which it loads from buffers of `half::f16` (SLO-156). The tested GPU offers this size, and another device may not (Section 11.15.1 of `docs/design/slang-rhi.md`). The inputs are small integers, whose products and sums are exact in `half`, so the test compares the result with the product computed on the CPU for equality.
 
 The unit tests cover every refusal of SLO-152 to SLO-154, through pure functions that take the SPIR-V, the metadata, and the features and answers of a device. Those of the fixed-entry test cover a fixed size, a flexible size, and a triple size that overflows. Those of the thread group size cover a multiple of the largest wave size, another size, and an unknown wave size, and those of the version cover SPIR-V 1.5 and 1.6. They also check that the default options promise no stage.
+
+The unit tests of the element `half::f16` check that it has 2 bytes and is written and read little-endian, as the other elements are. No test covers its conversions, which the crate `half` tests itself. Other tests cover the refusals of SLO-156, among them that of an odd number of elements by `Buffer::from_slice` and by `Buffer::zeroed`, with its message.
 
 These `gpu` tests cover refusals on every device that reaches them:
 
@@ -4292,6 +4309,7 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A kernel uses a cooperative matrix that the device or `slango` does not support | `Unsupported` from `Module::kernel` (SLO-154) | Ask `Device::supports_cooperative_matrix` for each product, and use a fixed size of the driver and the subgroup scope without saturation |
 | The thread group size along x of a kernel with a cooperative matrix is not a multiple of the largest wave size, or the device does not report that size | `Unsupported` from `Module::kernel`, with both sizes in the message (SLO-154) | Choose a multiple of the wave size that the message names. Without a reported size, use another adapter |
 | The SPIR-V of a kernel with a cooperative matrix has a version before 1.6 | `Unsupported` from `Module::kernel` (SLO-154). Not expected with the recorded Slang, because `slangc` 2026.23.1 emitted SPIR-V 1.6 for such a kernel in a probe that only compiled it | Write the product without cooperative matrices, and report the message as a defect of `slango`, which has no option for the version |
+| A `Buffer<f16>` gets an odd number of elements | `InvalidArgument` from `Buffer::from_slice` and `Buffer::zeroed` (SLO-156) | Add an element, so that the size is a multiple of 4 bytes |
 | A kernel uses a pointer parameter on the backend `wgpu`, or declares one on D3D12, used or not | `Unsupported` from `Module::kernel` (Section 6.9) | Bind the buffer to a structured buffer instead, and on D3D12 keep a global pointer out of the module and of those that it imports |
 | A render pipeline, or a ray tracing pipeline on the backend `rhi`, has an entry point that uses a pointer parameter, or that declares one on D3D12, used or not | `UnsupportedParameter` when the pipeline is created (Section 6.9) | Bind the buffer to a structured buffer instead, and on D3D12 keep a global pointer out of the module and of those that it imports |
 | `Call::address` gets a buffer smaller than one value of the pointer | `InvalidArgument` from the dispatch, with both sizes in bytes (SLO-87) | Pass a buffer that holds at least one value of the type that the pointer points to |
@@ -4393,7 +4411,7 @@ This table lists every labelled requirement of this document with a one-line sum
 
 | Label | Section | Summary |
 | --- | --- | --- |
-| SLO-1 | 4.1 | Depend on `slang-compiler` and `bitflags`, under the feature `wgpu` on wgpu 30 with `spirv` and `pollster`, under the feature `rhi` on `slang-rhi`, under the feature `neural` on `slang-src`, and on no other crate. |
+| SLO-1 | 4.1 | Depend on `slang-compiler`, `bitflags`, and `half`, under the feature `wgpu` on wgpu 30 with `spirv` and `pollster`, under the feature `rhi` on `slang-rhi`, under the feature `neural` on `slang-src`, and on no other crate. |
 | SLO-2 | 4.1 | No unsafe code outside documentation examples and tests, and every shader of the backend `wgpu` through the validated path. |
 | SLO-3 | 5.1 | `Device`, `Module`, `Kernel`, and `Buffer<T>`, cheap to clone, holding their parents, created through options. |
 | SLO-4 | 6 | wgpu types appear only in the public module `slango::wgpu_30`. |
@@ -4487,3 +4505,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-153 | 6.10 | On Vulkan, a ray tracing entry point that reorders on a device without the feature becomes a rejected record of the kind `Unsupported`. |
 | SLO-154 | 6.10 | The load rejects a kernel whose cooperative matrices fail the fixed-entry test or another check, whose thread group size along x is no multiple of the largest wave size, or whose SPIR-V is earlier than 1.6, and every other entry point with a cooperative matrix. The public query runs the fixed-entry test. |
 | SLO-155 | 13.14 | Each `gpu` test of a shader feature takes its device through a helper that skips under ARCH-40, and the refusals never skip. |
+| SLO-156 | 8 | `f16` of the re-exported crate `half` is a buffer element for `half` on both backends. `slango` refuses an odd number of elements, and a buffer that the backend or the device cannot bind. |

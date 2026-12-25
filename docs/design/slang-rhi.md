@@ -1659,6 +1659,19 @@ Cooperative matrices:
 
 The NVIDIA RTX 4070 Laptop GPU with the driver 620.85.02 has all three features of this milestone. `vulkaninfo` shows the reordering hint `REORDER` and 14 shader stages with cooperative vectors there (run).
 
+A probe asked `isCooperativeMatrixSupported` on that GPU for products with the subgroup scope and dimensions from 8 to 64. These sizes, as `m` by `n` by `k`, pass the fixed-entry test of SLO-154 of `docs/design/slango.md` (run):
+
+| Component type of A and B | Component type of the result | Sizes |
+| --- | --- | --- |
+| `Float16` | `Float16` or `Float32` | 16 by 8 by 8, 16 by 8 by 16 |
+| `Int8` with `Int8` | `Int32` | 16 by 8 by 32 |
+| `Uint8` with `Uint8` | `Uint32` | 16 by 8 by 32 |
+| `Int8` with `Uint8`, `Uint8` with `Int8`, `Uint8` with `Uint8` | `Int32` | 16 by 8 by 32, 16 by 16 by 32 |
+
+These sizes are an example and no guarantee. Another device or driver can offer others, so a program asks the device for each product.
+
+No size of `Bfloat16` or of an 8-bit floating-point type passes, and the output of the probe lists no product with `Float32` inputs. For some products, the native query answers yes even for a dimension of 2^20. llvmpipe reports no cooperative matrices (run).
+
 slang-rhi does not report these facts of the driver:
 
 - The property `rayTracingInvocationReorderReorderingHint`, which says whether the hardware reorders (read).
@@ -1811,6 +1824,8 @@ These tests run on every device and never skip for lack of a feature:
 #### 11.15.6. What Is Left Out
 
 The crate offers none of the facts that Section 11.15.1 lists as not reported. A second binding to Vulkan could read them, but it would hold its own handles to the objects of slang-rhi and add unsafe code for these queries alone.
+
+An unsafe promise of the caller about the flexible sizes of cooperative matrices, like that of RHI-126 for the stages, is a later option and not part of M25. With it, `slango` could accept a product that only a flexible entry covers.
 
 ## 12. Crate Documentation
 

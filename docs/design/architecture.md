@@ -1112,7 +1112,7 @@ On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Sec
   - Cooperative vectors in the vertex, fragment, and ray tracing stages that a program promises in its own unsafe code when it opens the device. They stay refused by default.
   - Cooperative matrices in compute kernels, with a query for one combination.
 - Depends on: M14 and M17.
-- Design document, which exists before any code of the milestone: Section 11.15 of `docs/design/slang-rhi.md`, with RHI-120 to RHI-126, and Sections 5.9, 6.10, 8.6, and 13.14 of `docs/design/slango.md`, with SLO-150 to SLO-155.
+- Design document, which exists before any code of the milestone: Section 11.15 of `docs/design/slang-rhi.md`, with RHI-120 to RHI-126, and Sections 5.9, 6.10, 8, 8.6, and 13.14 of `docs/design/slango.md`, with SLO-150 to SLO-156.
 - Exit criteria: every check passes, and the three acceptance tests of Section 13.14 of `docs/design/slango.md` pass in the development container with `SLANG_RUST_REQUIRE_RAY_TRACING`, `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS`, `SLANG_RUST_REQUIRE_COOPERATIVE_MATRICES`, and `SLANG_RUST_REQUIRE_SHADER_EXECUTION_REORDERING` set to `1`. `AGENTS.md`, `README.md`, and this document are updated.
 
 ## 16. Assumptions to Confirm
