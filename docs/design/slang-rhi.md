@@ -1971,7 +1971,7 @@ impl CommandEncoder {
 
 RHI-98. Each `CommandEncoder` MUST count its open debug groups. `pop_debug_group` MUST fail with the kind `InvalidArgument`, before the native call, when the encoder has no open group, and `finish` MUST pop every group that is still open. Every command buffer is then balanced. Without the count, safe code could end a group that never began, which Vulkan forbids.
 
-`push_debug_group` and `insert_debug_marker` MUST fail with the kind `InvalidArgument`, before the native call, for a name with a NUL byte, because that call takes a C string.
+`push_debug_group` and `insert_debug_marker` MUST fail with the kind `InvalidArgument`, before the native call, for a name with a NUL byte or a colour value outside 0 to 1. The native call takes a C string, and the D3D12 backend converts each colour value to 8 bits, which is undefined behaviour for a value that does not fit.
 
 The crate has no form that takes a closure, unlike the passes. Such a form would lend out the encoder while the closure runs, and the `Batch` of `slango` owns its encoder and offers the closure itself (SLO-127 of `docs/design/slango.md`).
 
@@ -1997,7 +1997,7 @@ This table states what each device type offers:
 
 #### 11.12.7. Tests of the Commands
 
-The unit tests run under Miri. They cover each refusal of RHI-95 to RHI-97, the bytes of the three argument types, and the decision of `TimestampPool::read` and `Readback::read` for each state of a query. For RHI-98, they cover nested groups, a pop without an open group, the groups that `finish` pops, and a name with a NUL byte. They also cover a Vulkan device without `with_debug_labels`, on which no native label call is made and every check gives the same result.
+The unit tests run under Miri. They cover each refusal of RHI-95 to RHI-97, the bytes of the three argument types, and the decision of `TimestampPool::read` and `Readback::read` for each state of a query. For RHI-98, they cover nested groups, a pop without an open group, the groups that `finish` pops, a name with a NUL byte, and a colour value outside 0 to 1. They also cover a Vulkan device without `with_debug_labels`, on which no native label call is made and every check gives the same result.
 
 The `gpu` tests check computed values:
 
@@ -2125,7 +2125,7 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | A read-back of a buffer of another device or without `COPY_SOURCE`, of an empty range, or past the buffer, or a read into an output of another length | `ErrorKind::InvalidArgument` from `read_back` or `Readback::read` (RHI-97) | Create the buffer with `COPY_SOURCE`, and give a range inside it and an output of its size |
 | A read-back or a timestamp whose command buffer is never submitted | Not an error. `Readback::read` returns `false` and `TimestampPool::read` returns `None` forever | Submit the command buffer |
 | On Vulkan, a read-back that gives stale bytes (RKB-134) | Not detected. Deduced and never observed | Read the buffer with `Device::read_buffer` |
-| A name of a debug group or marker with a NUL byte | `ErrorKind::InvalidArgument` from `push_debug_group` or `insert_debug_marker` (RHI-98) | Remove the byte |
+| A name of a debug group or marker with a NUL byte, or a colour value outside 0 to 1 | `ErrorKind::InvalidArgument` from `push_debug_group` or `insert_debug_marker` (RHI-98) | Remove the byte, or keep the value in the range |
 | Debug groups and markers that no tool shows on Vulkan | Not reported. The device was opened without `with_debug_labels` (RHI-98) | Set the option |
 | `with_debug_labels` with a Vulkan loader that lacks `VK_EXT_debug_utils` | The error that slang-rhi reports, from `Device::new` (RHI-98) | Leave the option off |
 | A pop without an open debug group | `ErrorKind::InvalidArgument` from `pop_debug_group` (RHI-98) | Pop each group once, on the encoder that pushed it |
@@ -2308,5 +2308,5 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-95 | 11.12.2 | An indirect dispatch or draw checks the device, usage, offset, and range of its argument buffer, the bound pipeline, and for a draw its buffers and that none of them holds the arguments. It takes an `IndirectPromise`, whose unsafe constructor states the conditions that the crate cannot check. |
 | RHI-96 | 11.12.3 | A timestamp takes a slot that no timestamp of the pool has used, and `TimestampPool::read` returns the results without a wait, once every slot has one. |
 | RHI-97 | 11.12.4 | A `Readback` owns the buffer of its copy and a timestamp after it, and maps the buffer only when slang-rhi reports that the submission of that timestamp has finished. |
-| RHI-98 | 11.12.5 | Each encoder counts its open debug groups, refuses a pop without one, and pops those that are still open in `finish`. A name with a NUL byte is refused. On a Vulkan device without `with_debug_labels`, the checks stay and no native label call is made. |
+| RHI-98 | 11.12.5 | Each encoder counts its open debug groups, refuses a pop without one, and pops those that are still open in `finish`. A name with a NUL byte and a colour value outside 0 to 1 are refused. On a Vulkan device without `with_debug_labels`, the checks stay and no native label call is made. |
 | RHI-99 | 11.12.6 | An indirect dispatch fails with `Unsupported` on the CPU. |

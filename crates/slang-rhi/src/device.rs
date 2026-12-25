@@ -997,6 +997,7 @@ pub struct Device {
     session: Session,
     global_session: GlobalSession,
     info: DeviceInfo,
+    debug_labels: bool,
     #[cfg(feature = "optix")]
     optix: Option<OptixArgument>,
 }
@@ -1139,6 +1140,7 @@ impl Device {
             session,
             global_session,
             info,
+            debug_labels: desc.debug_labels,
             #[cfg(feature = "optix")]
             optix,
         })
@@ -1188,6 +1190,14 @@ impl Device {
     #[must_use]
     pub fn slang_session(&self) -> &Session {
         &self.session
+    }
+
+    /// Returns whether a debug group or marker may reach slang-rhi.
+    ///
+    /// On Vulkan, slang-rhi calls functions of `VK_EXT_debug_utils` for them,
+    /// which are valid only when the instance has the extension.
+    pub(crate) fn takes_debug_labels(&self) -> bool {
+        takes_debug_labels(self.info.device_type(), self.debug_labels)
     }
 
     pub(crate) fn as_ptr(&self) -> *mut IDevice {
@@ -1318,6 +1328,13 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         cooperative_vectors,
         timestamp_frequency: info.timestampFrequency,
     })
+}
+
+/// Returns whether a debug group or marker may reach slang-rhi on a device of
+/// the type `device_type`, opened with debug labels when `debug_labels` is
+/// true.
+fn takes_debug_labels(device_type: DeviceType, debug_labels: bool) -> bool {
+    debug_labels || device_type != DeviceType::Vulkan
 }
 
 /// Returns whether a device of the type `device_type` can offer acceleration
@@ -1467,12 +1484,21 @@ mod tests {
     use super::optix_argument;
     use super::{
         Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, name_from_array,
-        offers_ray_tracing, reported, reported_axes, within_limit,
+        offers_ray_tracing, reported, reported_axes, takes_debug_labels, within_limit,
     };
     use crate::ErrorKind;
     use crate::error::Operation;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
+
+    #[test]
+    fn only_a_vulkan_device_without_debug_labels_takes_none() {
+        assert!(!takes_debug_labels(DeviceType::Vulkan, false));
+        assert!(takes_debug_labels(DeviceType::Vulkan, true));
+        for device_type in [DeviceType::D3d12, DeviceType::Cuda, DeviceType::Cpu] {
+            assert!(takes_debug_labels(device_type, false), "{device_type:?}");
+        }
+    }
 
     #[test]
     fn a_limit_of_zero_is_not_reported() {

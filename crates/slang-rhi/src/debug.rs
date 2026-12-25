@@ -46,8 +46,7 @@ impl CommandEncoder {
     ///
     /// On Vulkan, the group reaches the debugger only on a device with
     /// [`DeviceDesc::with_debug_labels`](crate::DeviceDesc::with_debug_labels).
-    /// On
-    /// Direct3D 12, it does so only when slang-rhi finds the library
+    /// On Direct3D 12, it does so only when slang-rhi finds the library
     /// `WinPixEventRuntime.dll`. On a CUDA or CPU device, it has no effect.
     pub fn push_debug_group(&mut self, name: &str, colour: [f32; 3]) -> Result<()> {
         let label = Label::new(name, colour, Operation::PushDebugGroup)?;
@@ -72,6 +71,11 @@ impl CommandEncoder {
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when no group of the encoder is open.
+    ///
+    /// # Platform support
+    ///
+    /// On Vulkan, the call only checks and counts on a device without
+    /// [`DeviceDesc::with_debug_labels`](crate::DeviceDesc::with_debug_labels).
     pub fn pop_debug_group(&mut self) -> Result<()> {
         let (encoder, groups) = self.debug_groups_mut();
         // SAFETY: as in `push_debug_group`.
@@ -97,13 +101,13 @@ impl CommandEncoder {
     /// # Platform support
     ///
     /// The marker reaches the debugger where a group of
-    /// [`CommandEncoder::push_debug_group`] does.
+    /// [`CommandEncoder::push_debug_group`] does, which on Vulkan needs
+    /// [`DeviceDesc::with_debug_labels`](crate::DeviceDesc::with_debug_labels).
     pub fn insert_debug_marker(&mut self, name: &str, colour: [f32; 3]) -> Result<()> {
         let label = Label::new(name, colour, Operation::InsertDebugMarker)?;
-        // SAFETY: the encoder is live while `self` lives, it is not finished,
-        // because `finish` consumes `self`, and no pass of it is open, because
-        // every pass ends before its method returns or unwinds.
-        unsafe { insert_marker(self.as_non_null(), &label) };
+        let (encoder, groups) = self.debug_groups_mut();
+        // SAFETY: as in `push_debug_group`.
+        unsafe { groups.insert_marker(encoder, &label) };
         Ok(())
     }
 }
@@ -145,13 +149,23 @@ impl Label {
     }
 }
 
-/// The count of the debug groups that are open on one command encoder.
-#[derive(Debug, Default)]
+/// The count of the debug groups that are open on one command encoder, and
+/// whether its groups and markers reach slang-rhi.
+///
+/// The checks and the count are the same when they do not.
+#[derive(Debug)]
 pub(crate) struct DebugGroups {
     open: u64,
+    native: bool,
 }
 
 impl DebugGroups {
+    /// Returns the record of an encoder without open groups, whose groups and
+    /// markers reach slang-rhi when `native` is true.
+    pub(crate) fn new(native: bool) -> Self {
+        Self { open: 0, native }
+    }
+
     /// Begins a group on the encoder `encoder`.
     ///
     /// # Safety
@@ -160,14 +174,16 @@ impl DebugGroups {
     /// has no open pass, and `self` counts the groups of that encoder.
     /// Breaking either is undefined behaviour.
     unsafe fn push(&mut self, encoder: NonNull<ICommandEncoder>, label: &Label) {
-        let name = label.name.as_ptr();
-        let colour = &raw const label.colour;
-        guard::call("ICommandEncoder::pushDebugGroup", || {
-            // SAFETY: the caller guarantees the conditions on `encoder`.
-            // `name` is a live C string, which slang-rhi copies, and `colour`
-            // points to a live value.
-            unsafe { ICommandEncoder::pushDebugGroup(encoder.as_ptr(), name, colour) }
-        });
+        if self.native {
+            let name = label.name.as_ptr();
+            let colour = &raw const label.colour;
+            guard::call("ICommandEncoder::pushDebugGroup", || {
+                // SAFETY: the caller guarantees the conditions on `encoder`.
+                // `name` is a live C string, which slang-rhi copies, and
+                // `colour` points to a live value.
+                unsafe { ICommandEncoder::pushDebugGroup(encoder.as_ptr(), name, colour) }
+            });
+        }
         self.open += 1;
     }
 
@@ -184,11 +200,13 @@ impl DebugGroups {
                 "no debug group of the encoder is open",
             ));
         };
-        guard::call("ICommandEncoder::popDebugGroup", || {
-            // SAFETY: the caller guarantees the conditions on `encoder`, and a
-            // group is open on it by the check above.
-            unsafe { ICommandEncoder::popDebugGroup(encoder.as_ptr()) }
-        });
+        if self.native {
+            guard::call("ICommandEncoder::popDebugGroup", || {
+                // SAFETY: the caller guarantees the conditions on `encoder`,
+                // and a group is open on it by the check above.
+                unsafe { ICommandEncoder::popDebugGroup(encoder.as_ptr()) }
+            });
+        }
         self.open = open;
         Ok(())
     }
@@ -205,28 +223,30 @@ impl DebugGroups {
         }
         Ok(())
     }
-}
 
-/// Records a debug marker with the encoder `encoder`.
-///
-/// # Safety
-///
-/// `encoder` points to a live command encoder that is not finished and has no
-/// open pass. Breaking this is undefined behaviour.
-unsafe fn insert_marker(encoder: NonNull<ICommandEncoder>, label: &Label) {
-    let name = label.name.as_ptr();
-    let colour = &raw const label.colour;
-    guard::call("ICommandEncoder::insertDebugMarker", || {
-        // SAFETY: the caller guarantees the conditions on `encoder`. `name`
-        // is a live C string, which slang-rhi copies, and `colour` points to a
-        // live value.
-        unsafe { ICommandEncoder::insertDebugMarker(encoder.as_ptr(), name, colour) }
-    });
+    /// Records a debug marker with the encoder `encoder`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`DebugGroups::push`].
+    unsafe fn insert_marker(&self, encoder: NonNull<ICommandEncoder>, label: &Label) {
+        if !self.native {
+            return;
+        }
+        let name = label.name.as_ptr();
+        let colour = &raw const label.colour;
+        guard::call("ICommandEncoder::insertDebugMarker", || {
+            // SAFETY: the caller guarantees the conditions on `encoder`.
+            // `name` is a live C string, which slang-rhi copies, and `colour`
+            // points to a live value.
+            unsafe { ICommandEncoder::insertDebugMarker(encoder.as_ptr(), name, colour) }
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DebugGroups, Label, insert_marker};
+    use super::{DebugGroups, Label};
     use crate::ErrorKind;
     use crate::error::Operation;
     use crate::fake::{Event, FakeEncoder, Log};
@@ -249,7 +269,7 @@ mod tests {
     fn a_pop_needs_an_open_group_and_ends_one() {
         let log = Log::new();
         let encoder = FakeEncoder::create(&log, "encoder");
-        let mut groups = DebugGroups::default();
+        let mut groups = DebugGroups::new(true);
         // SAFETY: the fake encoder is live, has no open pass, and `groups`
         // counts its groups.
         unsafe { groups.push(encoder, &label("outer")) };
@@ -272,7 +292,7 @@ mod tests {
     fn pop_all_ends_only_the_groups_that_are_still_open() {
         let log = Log::new();
         let encoder = FakeEncoder::create(&log, "encoder");
-        let mut groups = DebugGroups::default();
+        let mut groups = DebugGroups::new(true);
         for name in ["first", "second", "third"] {
             // SAFETY: the fake encoder is live, has no open pass, and `groups`
             // counts its groups.
@@ -295,6 +315,32 @@ mod tests {
                 end(),
             ]
         );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeEncoder::release_raw(encoder) };
+    }
+
+    #[test]
+    fn without_labels_nothing_reaches_the_encoder_and_the_checks_stay() {
+        let log = Log::new();
+        let encoder = FakeEncoder::create(&log, "encoder");
+        let mut groups = DebugGroups::new(false);
+        for name in ["first", "second", "third"] {
+            // SAFETY: the fake encoder is live, has no open pass, and `groups`
+            // counts its groups.
+            unsafe { groups.push(encoder, &label(name)) };
+        }
+        // SAFETY: as above.
+        unsafe { groups.insert_marker(encoder, &label("marker")) };
+        // SAFETY: as above.
+        unsafe { groups.pop(encoder) }.expect("a group is open");
+        assert_eq!(groups.open, 2);
+        // SAFETY: as above.
+        unsafe { groups.pop_all(encoder) }.expect("the groups end");
+        // SAFETY: as above.
+        let error = unsafe { groups.pop(encoder) }.expect_err("no group is open");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.operation(), Operation::PopDebugGroup);
+        assert_eq!(log.events(), []);
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeEncoder::release_raw(encoder) };
     }
@@ -323,7 +369,7 @@ mod tests {
         let log = Log::new();
         let encoder = FakeEncoder::create(&log, "encoder");
         // SAFETY: the fake encoder is live and has no open pass.
-        unsafe { insert_marker(encoder, &label("marker")) };
+        unsafe { DebugGroups::new(true).insert_marker(encoder, &label("marker")) };
         assert_eq!(
             log.events(),
             [Event::label("encoder", "insertDebugMarker", "marker", RED)]

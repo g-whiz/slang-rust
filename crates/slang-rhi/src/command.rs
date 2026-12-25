@@ -282,7 +282,7 @@ impl CommandQueue {
             raw,
             device: self.device.clone(),
             recording: RefCell::default(),
-            debug_groups: DebugGroups::default(),
+            debug_groups: DebugGroups::new(self.device.takes_debug_labels()),
         })
     }
 
