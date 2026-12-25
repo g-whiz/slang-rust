@@ -17,6 +17,7 @@ use crate::guard;
 use crate::lookup::{AddressAt, ElementLayout, Pointee};
 use crate::owned::Owned;
 use crate::parameters::{ObjectRecord, Parameters, Record};
+use crate::ray_tracing::RayTracingPipelineFlags;
 use crate::sampler::Sampler;
 use crate::texture::{Texture, TextureUsage};
 
@@ -43,8 +44,12 @@ pub(crate) enum Pass<'p> {
         recording: &'p RefCell<Recording>,
     },
     /// A ray tracing pass, with the recording of its command encoder, which
-    /// keeps the acceleration structures that its shader objects bind.
-    RayTracing(&'p RefCell<Recording>),
+    /// keeps the acceleration structures that its shader objects bind, and
+    /// the flags of the pipeline that its objects belong to.
+    RayTracing {
+        recording: &'p RefCell<Recording>,
+        flags: RayTracingPipelineFlags,
+    },
 }
 
 impl<'p> Pass<'p> {
@@ -54,7 +59,17 @@ impl<'p> Pass<'p> {
         match self {
             Self::Compute { recording, .. }
             | Self::Render { recording, .. }
-            | Self::RayTracing(recording) => recording,
+            | Self::RayTracing { recording, .. } => recording,
+        }
+    }
+
+    /// Returns the flags of the ray tracing pipeline that traces the
+    /// structures that a shader object of the pass binds, or `None` in a pass
+    /// without one.
+    fn pipeline_flags(self) -> Option<RayTracingPipelineFlags> {
+        match self {
+            Self::RayTracing { flags, .. } => Some(flags),
+            Self::Compute { .. } | Self::Render { .. } => None,
         }
     }
 }
@@ -743,7 +758,7 @@ fn structure_recording(pass: Pass<'_>) -> Result<&RefCell<Recording>> {
             recording,
             ray_queries: true,
         }
-        | Pass::RayTracing(recording) => Ok(recording),
+        | Pass::RayTracing { recording, .. } => Ok(recording),
         Pass::Compute {
             ray_queries: false, ..
         } => Err(Error::unsupported(
@@ -901,6 +916,13 @@ impl ShaderObject<'_> {
             parameters,
             borrow: PhantomData,
         }
+    }
+
+    /// Returns the flags of the ray tracing pipeline of the object, or `None`
+    /// for an object of another pass.
+    #[cfg(test)]
+    pub(crate) fn pipeline_flags(&self) -> Option<RayTracingPipelineFlags> {
+        self.pass.pipeline_flags()
     }
 
     /// Returns the offset of a parameter of the object, which it finds by its
@@ -1744,7 +1766,9 @@ impl ShaderObject<'_> {
         });
         error::check(Operation::SetAccelerationStructure, result, None)?;
         self.parameters.set(&place);
-        recording.borrow_mut().retain(retained);
+        recording
+            .borrow_mut()
+            .retain(retained, self.pass.pipeline_flags());
         Ok(())
     }
 }
@@ -1774,7 +1798,7 @@ mod tests {
         texture_binding, uniform_range,
     };
     use crate::ErrorKind;
-    use crate::acceleration::{Recording, Retained};
+    use crate::acceleration::{Recording, Retained, StateProbe, check_reads};
     use crate::buffer::{BufferUsage, MemoryType, Region};
     use crate::device::DeviceType;
     use crate::error::Operation;
@@ -1782,6 +1806,7 @@ mod tests {
     use crate::lookup::{AddressAt, Pointee};
     use crate::owned::Owned;
     use crate::parameters::{Parameters, Record};
+    use crate::ray_tracing::RayTracingPipelineFlags;
     use crate::texture::TextureUsage;
 
     /// The pass of an object of a compute pass whose encoder holds
@@ -1791,6 +1816,12 @@ mod tests {
             recording,
             ray_queries: true,
         }
+    }
+
+    /// The pass of an object of a pipeline with the flags `flags`, whose
+    /// encoder holds `recording`.
+    fn ray_tracing(recording: &RefCell<Recording>, flags: RayTracingPipelineFlags) -> Pass<'_> {
+        Pass::RayTracing { recording, flags }
     }
 
     /// The offset of a parameter with 4 bytes of uniform data at `uniform`.
@@ -2196,7 +2227,7 @@ mod tests {
                     textures: &textures,
                     recording: &recording,
                 },
-                _ => Pass::RayTracing(&recording),
+                _ => ray_tracing(&recording, RayTracingPipelineFlags::empty()),
             };
             // SAFETY: the fake object lives until the test releases it below,
             // and nothing else uses it while the wrapper lives.
@@ -2722,7 +2753,8 @@ mod tests {
         let recording = RefCell::default();
         let found = structure_recording(compute(&recording)).expect("ray queries");
         assert!(std::ptr::eq(found, &raw const recording));
-        let found = structure_recording(Pass::RayTracing(&recording)).expect("a ray tracing pass");
+        let found = structure_recording(ray_tracing(&recording, RayTracingPipelineFlags::empty()))
+            .expect("a ray tracing pass");
         assert!(std::ptr::eq(found, &raw const recording));
         let error = structure_recording(Pass::Compute {
             recording: &recording,
@@ -2804,6 +2836,56 @@ mod tests {
                 Event::freed("structure"),
             ]
         );
+    }
+
+    #[test]
+    fn a_binding_records_the_flags_of_the_pipeline_and_a_compute_pass_records_none() {
+        type PassOf = fn(&RefCell<Recording>) -> Pass<'_>;
+
+        const SPHERES: RayTracingPipelineFlags = RayTracingPipelineFlags::SPHERES;
+        let probe = StateProbe::default();
+        probe.build_with(SPHERES, &[]).apply();
+        let passes: [(PassOf, bool); 3] = [
+            (compute, true),
+            (|recording| ray_tracing(recording, SPHERES), true),
+            (
+                |recording| ray_tracing(recording, RayTracingPipelineFlags::empty()),
+                false,
+            ),
+        ];
+        for (pass, accepted) in passes {
+            let log = Log::new();
+            let root = FakeShaderObject::create(&log, "root");
+            let raw = FakeAccelerationStructure::create(&log, "structure");
+            // SAFETY: the new fake structure carries one reference, which
+            // `adopt` takes.
+            let structure = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+            let recording = RefCell::default();
+            let parameters = Parameters::default();
+            let settings = Record::new(&parameters);
+            // SAFETY: the fake object lives until the test releases it below,
+            // and nothing else uses it while the wrapper lives.
+            let mut object = unsafe {
+                ShaderObject::borrowed(root, device(8), pass(&recording), settings.root())
+            };
+            object
+                .bind_structure(
+                    binding(1, 0),
+                    Some(kind_range(RangeKind::AccelerationStructure)),
+                    raw,
+                    &recording,
+                    probe.retained(structure),
+                )
+                .expect("the binding exists");
+            drop(object);
+            let recording = recording.into_inner();
+            let checked = check_reads(std::slice::from_ref(&recording));
+            assert_eq!(checked.is_ok(), accepted, "{checked:?}");
+            drop(recording);
+            // SAFETY: the test owns the reference of `create` and releases it
+            // once.
+            unsafe { FakeShaderObject::release_raw(root) };
+        }
     }
 
     #[test]

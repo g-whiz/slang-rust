@@ -676,7 +676,7 @@ pub use error::{Error, ErrorKind, Operation, Result};
 pub use program::{ComputePipeline, ShaderProgram};
 pub use ray_tracing::{
     HitGroupDesc, RayTracingPassEncoder, RayTracingPipeline, RayTracingPipelineDesc,
-    RayTracingSizes, ShaderTable, ShaderTableDesc,
+    RayTracingPipelineFlags, RayTracingSizes, ShaderTable, ShaderTableDesc,
 };
 pub use render_pass::{ColourLoadOp, DepthLoadOp, RenderPassDesc, RenderPassEncoder};
 pub use render_pipeline::{

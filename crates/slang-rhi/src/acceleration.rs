@@ -18,6 +18,7 @@ use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
 use crate::guard;
 use crate::owned::Owned;
+use crate::ray_tracing::RayTracingPipelineFlags;
 
 /// The size in bytes of one vertex that a build reads, three `f32` values.
 const VERTEX_SIZE: u32 = 12;
@@ -263,14 +264,29 @@ impl Shape {
             Self::Instances(_) => AccelerationStructureKind::TopLevel,
         }
     }
+
+    /// Returns the flags that a ray tracing pipeline needs to trace contents
+    /// of the shape, without those that the bottom-level structures of its
+    /// instances need.
+    ///
+    /// This is the one place that states the need of each kind of contents.
+    fn needed_flags(&self) -> RayTracingPipelineFlags {
+        match self {
+            Self::Triangles(_) | Self::Aabbs(_) | Self::Instances(_) => {
+                RayTracingPipelineFlags::empty()
+            }
+        }
+    }
 }
 
-/// The shape and the flags of the last build of a structure, and the handles
-/// of its instances where the instance records hold them.
+/// The shape and the flags of the last build of a structure, the flags that a
+/// ray tracing pipeline needs to trace the contents of that build itself, and
+/// the handles of its instances where the instance records hold them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Built {
     shape: Shape,
     flags: AccelerationStructureBuildFlags,
+    needed_flags: RayTracingPipelineFlags,
     handles: InstanceHandles,
 }
 
@@ -470,16 +486,43 @@ pub(crate) struct StateProbe(SharedState);
 impl StateProbe {
     /// Returns a recording of one build of the structure.
     pub(crate) fn recording(&self) -> Recording {
-        self.recording_from(None)
+        self.build_with(RayTracingPipelineFlags::empty(), &[])
+    }
+
+    /// Returns a recording of one build of the structure, whose contents need
+    /// the pipeline flags `needed_flags` themselves and name `structures`.
+    pub(crate) fn build_with(
+        &self,
+        needed_flags: RayTracingPipelineFlags,
+        structures: &[Retained],
+    ) -> Recording {
+        self.recording_from(None, needed_flags, structures)
     }
 
     /// Returns a recording of one update of the structure in place, which
     /// reads its contents.
     pub(crate) fn update_in_place(&self) -> Recording {
-        self.recording_from(Some(SourceRead::of(&self.0)))
+        self.recording_from(
+            Some(SourceRead::of(&self.0)),
+            RayTracingPipelineFlags::empty(),
+            &[],
+        )
     }
 
-    fn recording_from(&self, source: Option<SourceRead>) -> Recording {
+    /// Returns `structure` with the state of the probe.
+    pub(crate) fn retained(&self, structure: Owned<IAccelerationStructure>) -> Retained {
+        Retained {
+            structure,
+            state: Rc::clone(&self.0),
+        }
+    }
+
+    fn recording_from(
+        &self,
+        source: Option<SourceRead>,
+        needed_flags: RayTracingPipelineFlags,
+        structures: &[Retained],
+    ) -> Recording {
         let mut recording = Recording::default();
         recording.record(
             NonNull::dangling(),
@@ -488,9 +531,15 @@ impl StateProbe {
                 built: Built {
                     shape: Shape::Instances(1),
                     flags: AccelerationStructureBuildFlags::empty(),
+                    needed_flags,
                     handles: None,
                 },
-                bottom_levels: BottomLevels::Read(Vec::new()),
+                bottom_levels: BottomLevels::Read(
+                    structures
+                        .iter()
+                        .map(|structure| RecordLayout::Standard.named(structure.clone()))
+                        .collect(),
+                ),
                 query: None,
                 source,
             },
@@ -517,19 +566,27 @@ impl Retained {
     }
 }
 
+/// A structure that a shader object binds, with the number of structures that
+/// the command encoder wrote before the binding, and the flags of the ray
+/// tracing pipeline that traces it, or `None` for a ray query, which needs no
+/// flags.
+#[derive(Debug)]
+struct Binding {
+    written: usize,
+    structure: Retained,
+    pipeline_flags: Option<RayTracingPipelineFlags>,
+}
+
 /// What a command encoder records about acceleration structures: the
 /// structures that its builds and copies write, the changes of state that a
 /// submission of its command buffer applies, and the structures that its
 /// shader objects bind. It also keeps the buffers whose addresses the shader
 /// objects hold, because slang-rhi keeps no reference to such a buffer.
-///
-/// Each bound structure comes with the number of structures in `written` at
-/// its binding.
 #[derive(Debug, Default)]
 pub(crate) struct Recording {
     written: Vec<NonNull<IAccelerationStructure>>,
     updates: Vec<StateUpdate>,
-    retained: Vec<(usize, Retained)>,
+    retained: Vec<Binding>,
     addressed: Vec<Owned<IBuffer>>,
 }
 
@@ -538,8 +595,19 @@ impl Recording {
         self.addressed.push(buffer);
     }
 
-    pub(crate) fn retain(&mut self, retained: Retained) {
-        self.retained.push((self.written.len(), retained));
+    /// Keeps the structure `structure`, which a shader object binds for a ray
+    /// tracing pipeline of the flags `pipeline_flags`, or for ray queries when
+    /// it is `None`.
+    pub(crate) fn retain(
+        &mut self,
+        structure: Retained,
+        pipeline_flags: Option<RayTracingPipelineFlags>,
+    ) {
+        self.retained.push(Binding {
+            written: self.written.len(),
+            structure,
+            pipeline_flags,
+        });
     }
 
     fn writes(&self, structure: NonNull<IAccelerationStructure>) -> bool {
@@ -570,13 +638,14 @@ impl Recording {
 }
 
 /// The changes that the earlier commands of a submission make to one
-/// structure: their count, and the bottom-level structures that the last of
-/// them gives it.
+/// structure: their count, and the bottom-level structures and the needed
+/// pipeline flags of the contents that the last of them gives it.
 #[derive(Debug, Default)]
 struct Pending {
     count: u64,
     handles: u64,
     bottom_levels: Vec<BottomLevel>,
+    needed_flags: RayTracingPipelineFlags,
 }
 
 /// The changes that the earlier commands of a submission make, by the state
@@ -621,14 +690,55 @@ impl Changes {
     /// Returns whether the structure of `state` names a bottom-level
     /// structure that a command changed after the build that read it.
     fn is_stale(&self, state: &SharedState) -> bool {
-        let committed = state.borrow();
-        let bottom_levels = self
-            .0
+        self.bottom_levels(state, &state.borrow())
+            .iter()
+            .any(|bottom_level| {
+                self.generation(&bottom_level.structure.state) != bottom_level.generation
+            })
+    }
+
+    /// Returns the bottom-level structures that the structure of `state`,
+    /// whose contents before the submission are `committed`, names after the
+    /// earlier commands.
+    fn bottom_levels<'c>(
+        &'c self,
+        state: &SharedState,
+        committed: &'c StructureState,
+    ) -> &'c [BottomLevel] {
+        self.0
             .get(&Rc::as_ptr(state))
-            .map_or(&committed.bottom_levels, |pending| &pending.bottom_levels);
-        bottom_levels.iter().any(|bottom_level| {
-            self.generation(&bottom_level.structure.state) != bottom_level.generation
-        })
+            .map_or(&committed.bottom_levels, |pending| &pending.bottom_levels)
+    }
+
+    /// Returns the flags that a ray tracing pipeline needs to trace the
+    /// contents that the structure of `state` itself has after the earlier
+    /// commands.
+    fn own_flags(&self, state: &SharedState) -> RayTracingPipelineFlags {
+        self.0.get(&Rc::as_ptr(state)).map_or_else(
+            || {
+                let committed = state.borrow();
+                committed
+                    .built
+                    .as_ref()
+                    .map_or_else(RayTracingPipelineFlags::empty, |built| built.needed_flags)
+            },
+            |pending| pending.needed_flags,
+        )
+    }
+
+    /// Returns the flags that a ray tracing pipeline needs to trace the
+    /// structure of `state`, which is not stale: those of its own contents
+    /// and those of each bottom-level structure that it names.
+    ///
+    /// A bottom-level structure that a structure names and that has not
+    /// changed since still has the contents that the build read, so its
+    /// current flags are those that the trace needs.
+    fn needed_flags(&self, state: &SharedState) -> RayTracingPipelineFlags {
+        self.bottom_levels(state, &state.borrow())
+            .iter()
+            .fold(self.own_flags(state), |flags, bottom_level| {
+                flags | self.own_flags(&bottom_level.structure.state)
+            })
     }
 
     /// Adds the change that `update` makes.
@@ -641,6 +751,7 @@ impl Changes {
         pending.count = pending.count.wrapping_add(1);
         pending.handles = pending.handles.wrapping_add(update.new_handles());
         pending.bottom_levels = bottom_levels;
+        pending.needed_flags = update.built.needed_flags;
     }
 }
 
@@ -657,6 +768,10 @@ impl Changes {
 /// they name must have the contents that the build of the bound structure
 /// read.
 ///
+/// A ray tracing pipeline that traces a bound structure must also have every
+/// flag that the contents of the structure, and of the bottom-level
+/// structures that it names, need.
+///
 /// The changes that earlier commands of the submission make count as made,
 /// and those of later commands do not.
 pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
@@ -665,12 +780,16 @@ pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
     for recording in recordings {
         let mut bound = recording.retained.iter().peekable();
         for position in 0..=recording.updates.len() {
-            while let Some((_, bound)) = bound.next_if(|(written, _)| *written == position) {
-                if changes.is_stale(&bound.state) {
+            while let Some(bound) = bound.next_if(|bound| bound.written == position) {
+                let state = &bound.structure.state;
+                if changes.is_stale(state) {
                     return Err(Error::invalid(
                         operation,
                         "a bound top-level acceleration structure is stale, because a bottom-level structure that it names was built, updated, or copied into after the build or the update that read it, so update or rebuild the top-level structure before the trace",
                     ));
+                }
+                if let Some(pipeline_flags) = bound.pipeline_flags {
+                    check_pipeline_flags(pipeline_flags, changes.needed_flags(state))?;
                 }
             }
             let Some(update) = recording.updates.get(position) else {
@@ -694,6 +813,26 @@ pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Checks that a pipeline of the flags `present` has every flag of `needed`,
+/// which the contents of a structure that it traces need.
+fn check_pipeline_flags(
+    present: RayTracingPipelineFlags,
+    needed: RayTracingPipelineFlags,
+) -> Result<()> {
+    let missing = needed - present;
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            Operation::Submit,
+            format!(
+                "the contents of a bound acceleration structure need the ray tracing pipeline flags {}, which the pipeline that traces it does not have, so create the pipeline with them",
+                missing.names()
+            ),
+        ))
+    }
 }
 
 /// What the checks read of an acceleration structure.
@@ -732,6 +871,12 @@ struct StructureFacts {
 /// [`CommandQueue::submit`](crate::CommandQueue::submit) refuses a command
 /// buffer that traces a stale structure, so update or build the top-level
 /// structure after each change of a structure that it names.
+///
+/// [`CommandQueue::submit`](crate::CommandQueue::submit) also refuses a
+/// command buffer in which a ray tracing pipeline traces a structure whose
+/// contents, or those of a bottom-level structure that it names, need a flag
+/// that the pipeline lacks, as
+/// [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags) describes.
 ///
 /// An update and a copy are recorded for the contents that their source has
 /// then, so [`CommandQueue::submit`](crate::CommandQueue::submit) refuses a
@@ -3233,6 +3378,7 @@ impl CommandEncoder {
             StateUpdate {
                 state: Rc::clone(&build.destination.state),
                 built: Built {
+                    needed_flags: shape.needed_flags(),
                     shape,
                     flags: build.flags,
                     handles,
@@ -3353,10 +3499,10 @@ mod tests {
         AccelerationStructureGeometryFlags, AccelerationStructureInstanceFlags,
         AccelerationStructureKind, AccelerationStructureSizes, BottomLevel, BottomLevels,
         BuildFacts, Built, InputFacts, InstanceHandles, InstanceRecord, QueryTarget, RecordLayout,
-        Recording, Region, Retained, Shape, SharedState, SharedTarget, SourceRead, StateUpdate,
-        StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build, check_copy,
-        check_flags, check_handle, check_instance, check_reads, check_sizes, check_span, named_by,
-        optix_record, record_compacted_size, write_optix_record,
+        Recording, Region, Retained, Shape, SharedState, SharedTarget, SourceRead, StateProbe,
+        StateUpdate, StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build,
+        check_copy, check_flags, check_handle, check_instance, check_reads, check_sizes,
+        check_span, named_by, optix_record, record_compacted_size, write_optix_record,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType};
@@ -3364,6 +3510,7 @@ mod tests {
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeAccelerationStructure, Log};
     use crate::owned::Owned;
+    use crate::ray_tracing::RayTracingPipelineFlags;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
 
@@ -3415,6 +3562,7 @@ mod tests {
 
     fn built(shape: Shape, flags: AccelerationStructureBuildFlags) -> Built {
         Built {
+            needed_flags: shape.needed_flags(),
             shape,
             flags,
             handles: None,
@@ -4669,6 +4817,7 @@ mod tests {
             built: Built {
                 shape: Shape::Instances(1),
                 flags: AccelerationStructureBuildFlags::ALLOW_COMPACTION,
+                needed_flags: RayTracingPipelineFlags::empty(),
                 handles: None,
             },
             bottom_levels: read_by(RecordLayout::Standard, bottom_levels),
@@ -4769,7 +4918,7 @@ mod tests {
     /// Returns a recording of a pass that binds `structure`.
     fn bind(structure: &Retained) -> Recording {
         let mut recording = Recording::default();
-        recording.retain(structure.clone());
+        recording.retain(structure.clone(), Some(RayTracingPipelineFlags::empty()));
         recording
     }
 
@@ -4840,7 +4989,7 @@ mod tests {
         let mut before = bind(&top);
         write(&mut before);
         check_reads(std::slice::from_ref(&before)).expect("the write follows the binding");
-        before.retain(top.clone());
+        before.retain(top.clone(), None);
         assert_stale(&[before]);
     }
 
@@ -4866,6 +5015,106 @@ mod tests {
         assert_stale(&[bind(&copy)]);
         copied().apply();
         check_reads(&[bind(&copy)]).expect("the copy has the contents of the new build");
+    }
+
+    /// Returns a recording of a trace of `structure` by a pipeline of the
+    /// flags `flags`.
+    fn trace(structure: &Retained, flags: RayTracingPipelineFlags) -> Recording {
+        let mut recording = Recording::default();
+        recording.retain(structure.clone(), Some(flags));
+        recording
+    }
+
+    /// Checks that the submission of `recordings` is refused for exactly the
+    /// missing pipeline flags `missing`.
+    fn assert_lacks(recordings: &[Recording], missing: &str) {
+        let error = check_reads(recordings).expect_err("the pipeline lacks a flag");
+        assert_invalid_with(
+            &error,
+            Operation::Submit,
+            &format!("need the ray tracing pipeline flags {missing}, which"),
+        );
+    }
+
+    #[test]
+    fn check_reads_refuses_a_pipeline_without_a_flag_that_the_traced_contents_need() {
+        const NONE: RayTracingPipelineFlags = RayTracingPipelineFlags::empty();
+        const SPHERES: RayTracingPipelineFlags = RayTracingPipelineFlags::SPHERES;
+        const MICROMAPS: RayTracingPipelineFlags = RayTracingPipelineFlags::OPACITY_MICROMAPS;
+        let log = Log::new();
+        let (bottom, top) = (StateProbe::default(), StateProbe::default());
+        let bottom_level = bottom.retained(owned(&log, "bottom"));
+        let plain = kept(&log, "plain");
+        let top_level = top.retained(owned(&log, "top"));
+        let names = [plain, bottom_level.clone()];
+        let build_bottom = |flags| bottom.build_with(flags, &[]);
+        let build_top = |flags| top.build_with(flags, &names);
+
+        check_reads(&[build_top(NONE), trace(&top_level, NONE)]).expect("no contents need a flag");
+        assert_lacks(
+            &[
+                build_bottom(SPHERES),
+                build_top(NONE),
+                trace(&top_level, NONE),
+            ],
+            "SPHERES",
+        );
+        assert_lacks(
+            &[build_top(MICROMAPS), trace(&top_level, SPHERES)],
+            "OPACITY_MICROMAPS",
+        );
+        build_bottom(SPHERES).apply();
+        build_top(MICROMAPS).apply();
+        assert_lacks(&[trace(&top_level, NONE)], "SPHERES | OPACITY_MICROMAPS");
+        assert_lacks(&[trace(&top_level, MICROMAPS)], "SPHERES");
+        assert_lacks(&[trace(&top_level, SPHERES)], "OPACITY_MICROMAPS");
+        check_reads(&[trace(&top_level, SPHERES | MICROMAPS)]).expect("the pipeline has both");
+        check_reads(&[trace(&top_level, RayTracingPipelineFlags::all())])
+            .expect("the pipeline has more flags than the contents need");
+        let mut query = Recording::default();
+        query.retain(top_level.clone(), None);
+        check_reads(&[query]).expect("a ray query needs no flag");
+
+        check_reads(&[build_bottom(NONE), build_top(NONE), trace(&top_level, NONE)])
+            .expect("the same submission replaces the contents that need a flag");
+        assert_lacks(
+            &[trace(&top_level, SPHERES), build_top(NONE)],
+            "OPACITY_MICROMAPS",
+        );
+    }
+
+    #[test]
+    fn a_copy_needs_the_pipeline_flags_that_the_contents_of_its_source_need() {
+        const NONE: RayTracingPipelineFlags = RayTracingPipelineFlags::empty();
+        let log = Log::new();
+        let bottom = StateProbe::default();
+        let names = [bottom.retained(owned(&log, "bottom"))];
+        let (top, copy) = (StateProbe::default(), kept(&log, "copy"));
+        bottom
+            .build_with(RayTracingPipelineFlags::SPHERES, &[])
+            .apply();
+        top.build_with(RayTracingPipelineFlags::OPACITY_MICROMAPS, &names)
+            .apply();
+        let source = top.retained(owned(&log, "top")).state;
+        let read_source = |destination: &SharedState| {
+            let mut recording = Recording::default();
+            let state = source.borrow();
+            recording.record(
+                structure(64),
+                StateUpdate {
+                    built: state.built.clone().expect("the source is built"),
+                    bottom_levels: BottomLevels::Copied(state.bottom_levels.clone()),
+                    source: Some(SourceRead::of(&source)),
+                    ..update(destination, Vec::new(), None)
+                },
+            );
+            recording
+        };
+        let both = "SPHERES | OPACITY_MICROMAPS";
+        assert_lacks(&[read_source(&copy.state), trace(&copy, NONE)], both);
+        read_source(&copy.state).apply();
+        assert_lacks(&[trace(&copy, NONE)], both);
+        check_reads(&[trace(&copy, RayTracingPipelineFlags::all())]).expect("it has the flags");
     }
 
     #[test]
@@ -4958,6 +5207,7 @@ mod tests {
             Some(Built {
                 shape: Shape::Instances(1),
                 flags: AccelerationStructureBuildFlags::ALLOW_COMPACTION,
+                needed_flags: RayTracingPipelineFlags::empty(),
                 handles: None,
             })
         );
@@ -4986,10 +5236,13 @@ mod tests {
         });
         let top = owned(&log, "top");
         let mut recording = Recording::default();
-        recording.retain(Retained {
-            structure: top.clone(),
-            state: Rc::clone(&state),
-        });
+        recording.retain(
+            Retained {
+                structure: top.clone(),
+                state: Rc::clone(&state),
+            },
+            None,
+        );
         drop(top);
         drop(state);
         assert_eq!(

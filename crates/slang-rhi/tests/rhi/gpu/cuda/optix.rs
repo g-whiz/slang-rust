@@ -18,9 +18,9 @@ use crate::common::{
     pipeline_entry, read, record, record_rays, run, run_rays, set_buffer, shader_buffer,
 };
 use crate::gpu::ray_tracing::portable::{
-    assert_empty_dispatches_trace_nothing, assert_flag_hits, assert_scene_hits,
-    assert_unset_parameters_are_refused, flag_hits, pipeline_and_table, scene_hits, set_trace,
-    trace,
+    assert_each_pipeline_flag_needs_its_feature, assert_empty_dispatches_trace_nothing,
+    assert_flag_hits, assert_scene_hits, assert_unset_parameters_are_refused, flag_hits,
+    pipeline_and_table, scene_hits, set_trace, trace,
 };
 use crate::gpu::ray_tracing::stale::{
     RecordTrace, check_a_change_after_the_trace, check_a_changed_bottom_level_structure,
@@ -94,6 +94,17 @@ fn the_portable_pipeline_reads_the_record_of_each_instance_on_optix() {
         return;
     };
     assert_scene_hits(&scene_hits(&device));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_pipeline_flag_needs_its_feature_and_leaves_triangles_and_boxes_as_they_are_on_optix() {
+    let Some((device, messages)) = optix_device(
+        "gpu::cuda::optix::a_pipeline_flag_needs_its_feature_and_leaves_triangles_and_boxes_as_they_are_on_optix",
+    ) else {
+        return;
+    };
+    assert_each_pipeline_flag_needs_its_feature(&device);
     assert_eq!(messages.errors(), []);
 }
 

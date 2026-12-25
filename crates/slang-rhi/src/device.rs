@@ -592,6 +592,10 @@ impl fmt::Debug for DeviceDesc {
 ///
 /// See the example of [`Device::info`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each value is a feature that a device offers independently of the others"
+)]
 pub struct DeviceInfo {
     device_type: DeviceType,
     api_name: String,
@@ -606,6 +610,9 @@ pub struct DeviceInfo {
     acceleration_structures: bool,
     ray_tracing: bool,
     ray_queries: bool,
+    spheres: bool,
+    linear_swept_spheres: bool,
+    opacity_micromaps: bool,
     cooperative_vectors: CooperativeVectorSupport,
 }
 
@@ -835,6 +842,75 @@ impl DeviceInfo {
     #[must_use]
     pub fn ray_queries(&self) -> bool {
         self.ray_queries
+    }
+
+    /// Returns whether the device offers acceleration structures of spheres,
+    /// which
+    /// [`RayTracingPipelineFlags::SPHERES`](crate::RayTracingPipelineFlags::SPHERES)
+    /// needs.
+    ///
+    /// On Vulkan, the device offers them with the extension
+    /// `VK_NV_ray_tracing_linear_swept_spheres`, and on CUDA in a build with
+    /// the feature `optix` from OptiX 9.0. A Direct3D 12 device does not offer
+    /// them, because slang-rhi finds them there only through NVAPI, the driver
+    /// library of NVIDIA, which this crate builds slang-rhi without. A CPU
+    /// device does not offer them either.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags).
+    #[must_use]
+    pub fn spheres(&self) -> bool {
+        self.spheres
+    }
+
+    /// Returns whether the device offers acceleration structures of linear
+    /// swept spheres, which
+    /// [`RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES`](crate::RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES)
+    /// needs.
+    ///
+    /// The conditions on each graphics API are those of
+    /// [`DeviceInfo::spheres`], so a Direct3D 12 or CPU device does not offer
+    /// them. A Vulkan device reports the two features apart, so it can offer
+    /// one without the other.
+    ///
+    /// # Examples
+    ///
+    /// This example tells which of the two features a device offers. It needs
+    /// a GPU driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc};
+    ///
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
+    /// let info = device.info();
+    /// println!("spheres: {}", info.spheres());
+    /// println!("linear swept spheres: {}", info.linear_swept_spheres());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn linear_swept_spheres(&self) -> bool {
+        self.linear_swept_spheres
+    }
+
+    /// Returns whether the device offers opacity micromaps, which
+    /// [`RayTracingPipelineFlags::OPACITY_MICROMAPS`](crate::RayTracingPipelineFlags::OPACITY_MICROMAPS)
+    /// needs.
+    ///
+    /// On Vulkan, the device offers them with the extension
+    /// `VK_EXT_opacity_micromap`, on Direct3D 12 with the raytracing tier 1.2
+    /// or higher, and on CUDA in a build with the feature `optix`. A CPU
+    /// device does not offer them.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags).
+    #[must_use]
+    pub fn opacity_micromaps(&self) -> bool {
+        self.opacity_micromaps
     }
 
     /// Returns whether the device offers cooperative vectors, which
@@ -1251,6 +1327,9 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         acceleration_structures: traces(Feature::AccelerationStructure),
         ray_tracing: traces(Feature::RayTracing),
         ray_queries: traces(Feature::RayQuery),
+        spheres: traces(Feature::AccelerationStructureSpheres),
+        linear_swept_spheres: traces(Feature::AccelerationStructureLinearSweptSpheres),
+        opacity_micromaps: traces(Feature::OpacityMicromap),
         cooperative_vectors,
     })
 }
@@ -1517,6 +1596,9 @@ mod tests {
                 acceleration_structures: false,
                 ray_tracing: false,
                 ray_queries: false,
+                spheres: false,
+                linear_swept_spheres: false,
+                opacity_micromaps: false,
                 cooperative_vectors: cooperative_vector_support(device_type, feature, training),
             };
             assert_eq!(

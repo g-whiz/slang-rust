@@ -1,3 +1,5 @@
+mod flags;
+
 use std::cell::RefCell;
 use std::ffi::{CString, c_char};
 use std::marker::PhantomData;
@@ -16,6 +18,10 @@ use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::program::{EntryPointRecord, ShaderProgram, diagnostics};
 use crate::shader_object::{self, Pass, ShaderObject};
+
+use self::flags::check_flags;
+
+pub use self::flags::RayTracingPipelineFlags;
 
 /// The largest number of rays of one dispatch, the product of its three
 /// extents.
@@ -145,8 +151,9 @@ pub struct RayTracingSizes {
 }
 
 /// The description of a ray tracing pipeline: its hit groups, the largest
-/// size of a ray payload and of hit attributes, and the largest depth of
-/// recursion of its rays.
+/// size of a ray payload and of hit attributes, the largest depth of
+/// recursion of its rays, and the kinds of contents that it traces beyond
+/// triangles and boxes.
 ///
 /// Slang reports neither size, so the crate cannot check that the payload
 /// and attribute structures of the entry points fit them. A payload or
@@ -167,13 +174,14 @@ pub struct RayTracingPipelineDesc<'a> {
     hit_groups: &'a [HitGroupDesc<'a>],
     sizes: RayTracingSizes,
     max_recursion: u32,
+    flags: RayTracingPipelineFlags,
 }
 
 impl<'a> RayTracingPipelineDesc<'a> {
     /// Creates the description of a pipeline with the hit groups
     /// `hit_groups`, in their order, whose ray payloads and hit attributes
     /// take at most the bytes of `sizes`, with the largest depth of recursion
-    /// 1.
+    /// 1 and no flags.
     ///
     /// A size below the largest payload or attribute structure of the entry
     /// points is not valid use of the graphics API.
@@ -187,6 +195,7 @@ impl<'a> RayTracingPipelineDesc<'a> {
             hit_groups,
             sizes,
             max_recursion: 1,
+            flags: RayTracingPipelineFlags::empty(),
         }
     }
 
@@ -208,6 +217,36 @@ impl<'a> RayTracingPipelineDesc<'a> {
             max_recursion,
             ..self
         }
+    }
+
+    /// Returns a copy with the flags `flags`, which replace the earlier ones.
+    ///
+    /// A trace of a structure of spheres, of linear swept spheres, or of
+    /// triangles with opacity micromaps needs the flag of that kind, as
+    /// [`RayTracingPipelineFlags`] describes.
+    ///
+    /// # Examples
+    ///
+    /// This example describes a pipeline that traces triangles with opacity
+    /// micromaps:
+    ///
+    /// ```
+    /// use slang_rhi::{
+    ///     HitGroupDesc, RayTracingPipelineDesc, RayTracingPipelineFlags, RayTracingSizes,
+    /// };
+    ///
+    /// let hit_groups = [HitGroupDesc::new("triangles").with_closest_hit("hit")];
+    /// let sizes = RayTracingSizes {
+    ///     max_payload_size: 16,
+    ///     max_attribute_size: 8,
+    /// };
+    /// let desc = RayTracingPipelineDesc::new(&hit_groups, sizes)
+    ///     .with_flags(RayTracingPipelineFlags::OPACITY_MICROMAPS);
+    /// # let _ = desc;
+    /// ```
+    #[must_use]
+    pub fn with_flags(self, flags: RayTracingPipelineFlags) -> Self {
+        Self { flags, ..self }
     }
 }
 
@@ -319,6 +358,9 @@ pub struct RayTracingPipeline {
     /// The names of the hit groups of the pipeline, which a bind checks the
     /// hit groups of its shader table against.
     hit_groups: Vec<String>,
+    /// The flags of the pipeline, which a bind records with the structures
+    /// that it binds.
+    flags: RayTracingPipelineFlags,
     /// The parameters that a bind has to set.
     parameters: Rc<Parameters>,
 }
@@ -849,8 +891,8 @@ impl Device {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
-    /// call into slang-rhi, when the device offers no ray tracing pipelines.
-    /// Returns an error of kind
+    /// call into slang-rhi, when the device offers no ray tracing pipelines or
+    /// lacks the feature that a flag of `desc` needs. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when one of these does not hold:
     ///
@@ -864,6 +906,7 @@ impl Device {
     ///   place.
     /// - The largest payload size is a multiple of 4 of at least 4, and the
     ///   largest attribute size a multiple of 4 from 4 to 32.
+    /// - The flags of `desc` hold only defined flags.
     ///
     /// Returns an error of kind
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), with the messages of
@@ -876,6 +919,7 @@ impl Device {
     ) -> Result<RayTracingPipeline> {
         let operation = Operation::CreateRayTracingPipeline;
         check_feature(self.info().ray_tracing(), "RayTracing", operation)?;
+        check_flags(desc.flags, RayTracingPipelineFlags::offered_by(self.info()))?;
         check_device(
             program.device_ptr(),
             self.as_non_null(),
@@ -899,6 +943,7 @@ impl Device {
             maxRecursion: desc.max_recursion,
             maxRayPayloadSize: desc.sizes.max_payload_size,
             maxAttributeSizeInBytes: desc.sizes.max_attribute_size,
+            flags: desc.flags.to_raw(),
             ..slang_rhi_sys::RayTracingPipelineDesc::default()
         };
         let device = self.as_ptr();
@@ -929,6 +974,7 @@ impl Device {
                 .iter()
                 .map(|group| group.name.to_owned())
                 .collect(),
+            flags: desc.flags,
             parameters: program.required_parameters(operation)?,
         })
     }
@@ -1192,21 +1238,25 @@ impl RayTracingPassEncoder<'_> {
             &pipeline.hit_groups,
         )?;
         self.bind(
-            (pipeline.raw.as_ptr(), &pipeline.parameters),
+            (pipeline.raw.as_ptr(), pipeline.flags, &pipeline.parameters),
             table.raw.as_ptr(),
             table.ray_generation_count,
             f,
         )
     }
 
-    /// Binds the pipeline `pipeline` with the table `table` of
-    /// `ray_generation_count` ray generation records, both of the device of
+    /// Binds the pipeline `pipeline` of the flags `flags` with the table
+    /// `table` of `ray_generation_count` ray generation records, both of the device of
     /// the pass, which the caller keeps alive through the call, runs `f` with
     /// its root object, and marks the pass as bound only when `f` returns a
     /// value.
     fn bind<R, E: From<Error>>(
         &mut self,
-        (pipeline, parameters): (*mut IRayTracingPipeline, &Parameters),
+        (pipeline, flags, parameters): (
+            *mut IRayTracingPipeline,
+            RayTracingPipelineFlags,
+            &Parameters,
+        ),
         table: *mut IShaderTable,
         ray_generation_count: u32,
         f: impl FnOnce(&mut ShaderObject<'_>) -> std::result::Result<R, E>,
@@ -1228,7 +1278,10 @@ impl RayTracingPassEncoder<'_> {
             shader_object::set_parameters(
                 root,
                 self.device,
-                Pass::RayTracing(self.recording),
+                Pass::RayTracing {
+                    recording: self.recording,
+                    flags,
+                },
                 parameters,
                 Operation::BindRayTracingPipeline,
                 f,
@@ -1295,15 +1348,18 @@ mod tests {
     use slang_rhi_sys::IDevice;
 
     use super::{
-        HitGroupDesc, RayTracingPipelineDesc, RayTracingSizes, ShaderTableDesc, check_hit_groups,
-        check_payload_sizes, check_program_stages, check_rays, check_table, check_table_binding,
-        ray_extents, run_ray_tracing_pass,
+        HitGroupDesc, RayTracingPipelineDesc, RayTracingPipelineFlags, RayTracingSizes,
+        ShaderTableDesc, check_hit_groups, check_payload_sizes, check_program_stages, check_rays,
+        check_table, check_table_binding, ray_extents, run_ray_tracing_pass,
     };
     use crate::ErrorKind;
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeRayTracingPass, Log};
     use crate::parameters::Parameters;
     use crate::program::EntryPointRecord;
+
+    /// The flags of a pipeline that traces only triangles and boxes.
+    const NO_FLAGS: RayTracingPipelineFlags = RayTracingPipelineFlags::empty();
 
     /// The largest extents of a dispatch of rays of the tests.
     const EXTENTS: [u64; 3] = [10, 20, 30];
@@ -1370,6 +1426,38 @@ mod tests {
             (16, 8, 1)
         );
         assert_eq!(desc.with_max_recursion(31).max_recursion, 31);
+        assert_eq!(desc.flags, NO_FLAGS);
+        let flags = RayTracingPipelineFlags::SPHERES;
+        assert_eq!(desc.with_flags(flags).with_max_recursion(2).flags, flags);
+    }
+
+    #[test]
+    fn a_bind_gives_its_root_object_the_flags_of_the_pipeline() {
+        let log = Log::new();
+        let pass = FakeRayTracingPass::create(&log, "pass");
+        for flags in [NO_FLAGS, RayTracingPipelineFlags::SPHERES] {
+            // SAFETY: the fake pass lives until the test releases it below,
+            // nothing else uses it during the call, and it never reads the
+            // pipeline or the table pointer.
+            let found = unsafe {
+                run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
+                    pass.bind(
+                        (
+                            ptr::without_provenance_mut(64),
+                            flags,
+                            &Parameters::default(),
+                        ),
+                        ptr::without_provenance_mut(96),
+                        1,
+                        |root| crate::Result::Ok(root.pipeline_flags()),
+                    )
+                })
+            }
+            .expect("the bind succeeds");
+            assert_eq!(found, Some(flags));
+        }
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRayTracingPass::release_raw(pass) };
     }
 
     #[test]
@@ -1415,7 +1503,11 @@ mod tests {
         unsafe {
             run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
                 let value = pass.bind(
-                    (ptr::without_provenance_mut(64), &Parameters::default()),
+                    (
+                        ptr::without_provenance_mut(64),
+                        NO_FLAGS,
+                        &Parameters::default(),
+                    ),
                     ptr::without_provenance_mut(96),
                     2,
                     |_root| crate::Result::Ok(5),
@@ -1449,7 +1541,7 @@ mod tests {
                 let unrestricted = Parameters::default();
                 let mut bind = |parameters| {
                     pass.bind(
-                        (ptr::without_provenance_mut(64), parameters),
+                        (ptr::without_provenance_mut(64), NO_FLAGS, parameters),
                         ptr::without_provenance_mut(96),
                         1,
                         |_root| crate::Result::Ok(()),
@@ -1483,7 +1575,11 @@ mod tests {
         let errors = unsafe {
             run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
                 pass.bind(
-                    (ptr::without_provenance_mut(64), &Parameters::default()),
+                    (
+                        ptr::without_provenance_mut(64),
+                        NO_FLAGS,
+                        &Parameters::default(),
+                    ),
                     ptr::without_provenance_mut(96),
                     1,
                     |_root| crate::Result::Ok(()),
@@ -1533,7 +1629,11 @@ mod tests {
                     .dispatch_rays(0, [0, 1, 1])
                     .expect_err("nothing is bound");
                 pass.bind(
-                    (ptr::without_provenance_mut(64), &Parameters::default()),
+                    (
+                        ptr::without_provenance_mut(64),
+                        NO_FLAGS,
+                        &Parameters::default(),
+                    ),
                     ptr::without_provenance_mut(96),
                     1,
                     |_root| crate::Result::Ok(()),
@@ -1572,7 +1672,11 @@ mod tests {
         let result = unsafe {
             run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
                 pass.bind(
-                    (ptr::without_provenance_mut(64), &Parameters::default()),
+                    (
+                        ptr::without_provenance_mut(64),
+                        NO_FLAGS,
+                        &Parameters::default(),
+                    ),
                     ptr::without_provenance_mut(96),
                     1,
                     |_root| crate::Result::Ok(()),
@@ -1580,7 +1684,11 @@ mod tests {
                 FakeRayTracingPass::answer_binds_with_null(pass.raw);
                 let bind = pass
                     .bind(
-                        (ptr::without_provenance_mut(128), &Parameters::default()),
+                        (
+                            ptr::without_provenance_mut(128),
+                            NO_FLAGS,
+                            &Parameters::default(),
+                        ),
                         ptr::without_provenance_mut(160),
                         1,
                         |_root| crate::Result::Ok(()),
@@ -1613,11 +1721,14 @@ mod tests {
         // pipeline or the table pointer.
         let result = unsafe {
             run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
-                pass.bind((pipeline, &Parameters::default()), table, 1, |_root| {
-                    crate::Result::Ok(())
-                })?;
+                pass.bind(
+                    (pipeline, NO_FLAGS, &Parameters::default()),
+                    table,
+                    1,
+                    |_root| crate::Result::Ok(()),
+                )?;
                 let failure = pass.bind(
-                    (pipeline, &Parameters::default()),
+                    (pipeline, NO_FLAGS, &Parameters::default()),
                     table,
                     1,
                     |_root| -> crate::Result<()> {
@@ -1627,13 +1738,16 @@ mod tests {
                 assert_invalid(failure, Operation::SetData, "a failure");
                 let refused = pass.dispatch_rays(0, [1, 1, 1]);
                 assert_invalid(refused, Operation::DispatchRays, "no pipeline is bound");
-                pass.bind((pipeline, &Parameters::default()), table, 1, |_root| {
-                    crate::Result::Ok(())
-                })?;
+                pass.bind(
+                    (pipeline, NO_FLAGS, &Parameters::default()),
+                    table,
+                    1,
+                    |_root| crate::Result::Ok(()),
+                )?;
                 pass.dispatch_rays(0, [1, 1, 1])?;
                 catch_unwind(AssertUnwindSafe(|| {
                     pass.bind(
-                        (pipeline, &Parameters::default()),
+                        (pipeline, NO_FLAGS, &Parameters::default()),
                         table,
                         1,
                         |_root| -> crate::Result<()> {
