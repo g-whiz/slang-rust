@@ -27,7 +27,7 @@ default-members = [
 
 [workspace.package]
 authors = ["George Gianacopoulos <gpg.software@gmail.com>"]
-version = "1.0.0"
+version = "1.0.1-dev"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
@@ -44,17 +44,17 @@ pollster = "0.4.0"
 prettyplease = "0.2.37"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
-slang-bindgen = { path = "crates/slang-bindgen", version = "=1.0.0" }
-slang-compiler = { path = "crates/slang-compiler", version = "=1.0.0" }
-slang-compiler-sys = { path = "crates/slang-compiler-sys", version = "=1.0.0" }
-slang-glslang-sys = { path = "crates/slang-glslang-sys", version = "=1.0.0" }
-slang-rhi = { path = "crates/slang-rhi", version = "=1.0.0" }
-slang-rhi-sys = { path = "crates/slang-rhi-sys", version = "=1.0.0" }
-slang-slint = { path = "crates/slang-slint", version = "=1.0.0" }
-slang-src = { path = "crates/slang-src", version = "=1.0.0-slang.2026.23.1.0.g2cce5d213" }
-slango = { path = "crates/slango", version = "=1.0.0" }
-slango-codegen = { path = "crates/slango-codegen", version = "=1.0.0" }
-slango-macros = { path = "crates/slango-macros", version = "=1.0.0" }
+slang-bindgen = { path = "crates/slang-bindgen", version = "=1.0.1-dev" }
+slang-compiler = { path = "crates/slang-compiler", version = "=1.0.1-dev" }
+slang-compiler-sys = { path = "crates/slang-compiler-sys", version = "=1.0.1-dev" }
+slang-glslang-sys = { path = "crates/slang-glslang-sys", version = "=1.0.1-dev" }
+slang-rhi = { path = "crates/slang-rhi", version = "=1.0.1-dev" }
+slang-rhi-sys = { path = "crates/slang-rhi-sys", version = "=1.0.1-dev" }
+slang-slint = { path = "crates/slang-slint", version = "=1.0.1-dev" }
+slang-src = { path = "crates/slang-src", version = "=1.0.1-dev.slang.2026.23.1.0.g2cce5d213" }
+slango = { path = "crates/slango", version = "=1.0.1-dev" }
+slango-codegen = { path = "crates/slango-codegen", version = "=1.0.1-dev" }
+slango-macros = { path = "crates/slango-macros", version = "=1.0.1-dev" }
 slint = { version = ">=1.18, <1.20", default-features = false }
 syn = { version = "2.0.119", default-features = false }
 trybuild = "1.0.122"

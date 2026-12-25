@@ -1043,12 +1043,64 @@ fn slang_version_writes_every_part_of_a_build_tag_as_a_number() {
     }
 }
 
+fn recorded_identifiers() -> Option<String> {
+    slang_version(RECORDED_BUILD_TAG, RECORDED_COMMIT).map(|version| format!("slang.{version}"))
+}
+
+fn release_numbers(release: &str) -> Option<[u64; 3]> {
+    let numbers = release
+        .split('.')
+        .map(|number| is_number(number).then(|| number.parse().ok())?)
+        .collect::<Option<Vec<u64>>>()?;
+    numbers.try_into().ok()
+}
+
+fn check_documented_versions(
+    documentation: &str,
+    manifest: &str,
+    identifiers: &str,
+) -> Result<(), String> {
+    let (release, provisional) = manifest
+        .strip_suffix(identifiers)
+        .and_then(|rest| match rest.split_once('-')? {
+            (release, "") => Some((release_numbers(release)?, false)),
+            (release, "dev.") => Some((release_numbers(release)?, true)),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{manifest} is neither a release nor a provisional version"))?;
+    let mut documented = documentation
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | '+'))
+        .filter(|word| {
+            word.split_once("slang.")
+                .is_some_and(|(_, rest)| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .peekable();
+    let first = *documented
+        .peek()
+        .ok_or("the documentation names no version with Slang identifiers")?;
+    for version in documented {
+        if version != first {
+            return Err(format!("the documentation names {first} and {version}"));
+        }
+    }
+    let named = first
+        .strip_suffix(identifiers)
+        .and_then(|rest| rest.strip_suffix('-'))
+        .and_then(release_numbers)
+        .ok_or_else(|| format!("{first} is not a release that ends with {identifiers}"))?;
+    if provisional && named >= release {
+        return Err(format!("{first} is not a release before {manifest}"));
+    }
+    if !provisional && named != release {
+        return Err(format!("{first} is not the release {manifest}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn recorded_constants_match_the_version_of_the_manifest() {
     let pre = env!("CARGO_PKG_VERSION_PRE");
-    let Some(identifiers) = slang_version(RECORDED_BUILD_TAG, RECORDED_COMMIT)
-        .map(|version| format!("slang.{version}"))
-    else {
+    let Some(identifiers) = recorded_identifiers() else {
         panic!("{RECORDED_BUILD_TAG} is not a build tag that slang_version reads");
     };
     let release = pre
@@ -1068,10 +1120,54 @@ fn recorded_constants_match_the_version_of_the_manifest() {
 
 #[test]
 fn crate_documentation_names_the_recorded_commit_and_its_build_tag() {
+    let Some(identifiers) = recorded_identifiers() else {
+        panic!("{RECORDED_BUILD_TAG} is not a build tag that slang_version reads");
+    };
     let documentation = include_str!("../../src/lib.rs");
     assert!(documentation.contains(&format!("`{RECORDED_COMMIT}`")));
     assert!(documentation.contains(&format!("`{RECORDED_BUILD_TAG}`")));
-    assert!(documentation.contains(&format!("`{}`", env!("CARGO_PKG_VERSION"))));
+    assert_eq!(
+        check_documented_versions(documentation, env!("CARGO_PKG_VERSION"), &identifiers),
+        Ok(())
+    );
+}
+
+#[test]
+fn documented_versions_name_the_last_release_and_the_recorded_slang() {
+    let identifiers = "slang.2026.23.1.0.g2cce5d213";
+    let release = "`1.0.0-slang.2026.23.1.0.g2cce5d213`";
+    let stale = "`1.0.0-slang.2026.17.0.25.gc7954ebd1`";
+    let provisional = "`1.0.1-dev.slang.2026.23.1.0.g2cce5d213`";
+    let both = format!("{release} and {stale}");
+    let cases = [
+        (release, "1.0.0-", true),
+        (release, "1.0.1-dev.", true),
+        (release, "1.1.0-dev.", true),
+        (release, "2.0.0-dev.", true),
+        (release, "1.0.1-", false),
+        (release, "1.0.0-dev.", false),
+        (release, "0.9.0-dev.", false),
+        (release, "1.0.1-alpha.1.", false),
+        (release, "1.0.1-dev", false),
+        (stale, "1.0.0-", false),
+        (stale, "1.0.1-dev.", false),
+        (&both, "1.0.0-", false),
+        (&both, "1.0.1-dev.", false),
+        (provisional, "1.0.1-dev.", false),
+        (provisional, "1.0.2-dev.", false),
+        ("`1.0.0`", "1.0.0-", false),
+        ("`1.0.0`", "1.0.1-dev.", false),
+        ("", "1.0.1-dev.", false),
+    ];
+    for (documentation, prefix, accepted) in cases {
+        let manifest = format!("{prefix}{identifiers}");
+        let result = check_documented_versions(documentation, &manifest, identifiers);
+        assert_eq!(
+            result.is_ok(),
+            accepted,
+            "{documentation} with {manifest}: {result:?}"
+        );
+    }
 }
 
 #[test]

@@ -3671,7 +3671,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slang-bindgen"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "clang",
  "clang-sys",
@@ -3679,7 +3679,7 @@ dependencies = [
 
 [[package]]
 name = "slang-compiler"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "insta",
  "slang-compiler-sys",
@@ -3688,7 +3688,7 @@ dependencies = [
 
 [[package]]
 name = "slang-compiler-sys"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "find-msvc-tools",
  "slang-bindgen",
@@ -3697,7 +3697,7 @@ dependencies = [
 
 [[package]]
 name = "slang-glslang-sys"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "find-msvc-tools",
  "slang-compiler-sys",
@@ -3706,7 +3706,7 @@ dependencies = [
 
 [[package]]
 name = "slang-rhi"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "bitflags 2.13.2",
  "slang-compiler",
@@ -3716,7 +3716,7 @@ dependencies = [
 
 [[package]]
 name = "slang-rhi-sys"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "find-msvc-tools",
  "slang-bindgen",
@@ -3726,7 +3726,7 @@ dependencies = [
 
 [[package]]
 name = "slang-rust-examples"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "insta",
  "png",
@@ -3742,7 +3742,7 @@ dependencies = [
 
 [[package]]
 name = "slang-slint"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "slango",
  "slint",
@@ -3750,11 +3750,11 @@ dependencies = [
 
 [[package]]
 name = "slang-src"
-version = "1.0.0-slang.2026.23.1.0.g2cce5d213"
+version = "1.0.1-dev.slang.2026.23.1.0.g2cce5d213"
 
 [[package]]
 name = "slango"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "bitflags 2.13.2",
  "insta",
@@ -3767,7 +3767,7 @@ dependencies = [
 
 [[package]]
 name = "slango-codegen"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "insta",
  "prettyplease",
@@ -3779,7 +3779,7 @@ dependencies = [
 
 [[package]]
 name = "slango-macros"
-version = "1.0.0"
+version = "1.0.1-dev"
 dependencies = [
  "quote",
  "slango",
