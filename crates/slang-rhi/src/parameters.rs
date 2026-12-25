@@ -5,6 +5,8 @@ use slang_compiler::{BindingIndex, BindingSpace, LinkedProgram, Metadata, Parame
 
 use crate::device::DeviceType;
 use crate::error::{Error, Operation, Result};
+use crate::sampler::SamplerKind;
+use crate::texture_access::{TextureAccess, check_accesses, check_samplers};
 
 /// The index of the root object among the objects of a program. The objects of
 /// the entry points follow it in their order.
@@ -463,6 +465,15 @@ fn length(layout: TypeLayout<'_>, stride: u64) -> Option<u64> {
     }
 }
 
+/// The place of a texture or a sampler that a program bound: the index of its object, its
+/// binding range, and its position in the array of the range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BindingSlot {
+    object: usize,
+    range: u32,
+    element: u32,
+}
+
 /// The record of the parameters that a program has set since it bound a
 /// pipeline.
 #[derive(Debug)]
@@ -470,6 +481,12 @@ pub(crate) struct Record<'r> {
     parameters: &'r Parameters,
     /// Whether each of the required parameters is set, in their order.
     set: RefCell<Vec<bool>>,
+    /// The textures that are bound, each with its slot, or with `None` in an
+    /// object that the layout of the program does not name.
+    textures: RefCell<Vec<(Option<BindingSlot>, TextureAccess)>>,
+    /// The samplers that are bound, each with its slot, without those of an
+    /// object that the layout of the program does not name.
+    samplers: RefCell<Vec<(BindingSlot, SamplerKind)>>,
 }
 
 impl<'r> Record<'r> {
@@ -477,6 +494,8 @@ impl<'r> Record<'r> {
         Self {
             parameters,
             set: RefCell::new(vec![false; parameters.required.len()]),
+            textures: RefCell::new(Vec::new()),
+            samplers: RefCell::new(Vec::new()),
         }
     }
 
@@ -488,8 +507,9 @@ impl<'r> Record<'r> {
         }
     }
 
-    /// Checks that every required parameter is set, and otherwise returns an
-    /// error of `operation` that names the first one that is not.
+    /// Checks that every required parameter is set and that the bound textures
+    /// and samplers go together, and otherwise returns an error of `operation`, which names
+    /// the first parameter that is not set.
     pub(crate) fn check(&self, operation: Operation) -> Result<()> {
         let set = self.set.borrow();
         let missing = self
@@ -498,13 +518,26 @@ impl<'r> Record<'r> {
             .iter()
             .zip(set.iter())
             .find(|(_, set)| !**set);
-        match missing {
-            None => Ok(()),
-            Some((parameter, _)) => Err(Error::invalid(
+        if let Some((parameter, _)) = missing {
+            return Err(Error::invalid(
                 operation,
                 format!("the parameter {} is not set", parameter.name),
-            )),
+            ));
         }
+        let accesses: Vec<TextureAccess> = self
+            .textures
+            .borrow()
+            .iter()
+            .map(|(_, access)| *access)
+            .collect();
+        check_accesses(&accesses, operation)?;
+        let samplers: Vec<SamplerKind> = self
+            .samplers
+            .borrow()
+            .iter()
+            .map(|(_, kind)| *kind)
+            .collect();
+        check_samplers(&samplers, &accesses, operation)
     }
 }
 
@@ -521,6 +554,43 @@ impl ObjectRecord<'_> {
     /// Records that a resource is bound at `place`.
     pub(crate) fn set(self, place: &slang_rhi_sys::ShaderOffset) {
         self.set_key(self.record.parameters.storage.key_of(place));
+    }
+
+    /// Records that the texture of `access` is bound at `place`, in place of
+    /// one that was bound there before.
+    pub(crate) fn set_texture(self, place: &slang_rhi_sys::ShaderOffset, access: TextureAccess) {
+        self.set(place);
+        let slot = self.slot(place);
+        let mut textures = self.record.textures.borrow_mut();
+        match textures
+            .iter_mut()
+            .find(|(bound, _)| slot.is_some() && *bound == slot)
+        {
+            Some((_, bound)) => *bound = access,
+            None => textures.push((slot, access)),
+        }
+    }
+
+    /// Records that a sampler of the kind `kind` is bound at `place`, in place of
+    /// one that was bound there before.
+    pub(crate) fn set_sampler(self, place: &slang_rhi_sys::ShaderOffset, kind: SamplerKind) {
+        self.set(place);
+        let Some(slot) = self.slot(place) else { return };
+        let mut samplers = self.record.samplers.borrow_mut();
+        match samplers.iter_mut().find(|(bound, _)| *bound == slot) {
+            Some((_, bound)) => *bound = kind,
+            None => samplers.push((slot, kind)),
+        }
+    }
+
+    /// Returns the slot of the binding at `place`, or `None` in an object that
+    /// the layout of the program does not name.
+    fn slot(self, place: &slang_rhi_sys::ShaderOffset) -> Option<BindingSlot> {
+        self.object.map(|object| BindingSlot {
+            object,
+            range: place.bindingRangeIndex,
+            element: place.bindingArrayIndex,
+        })
     }
 
     /// Records that the pointer at the byte offset `offset` holds an address,
@@ -606,9 +676,13 @@ impl Parameters {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr::NonNull;
+
     use super::{Parameters, Record};
     use crate::ErrorKind;
     use crate::error::Operation;
+    use crate::sampler::SamplerKind;
+    use crate::texture_access::{Subresources, TextureAccess};
 
     /// The native offset at `byte` in the uniform data, of the binding
     /// `element` of the binding range `range`.
@@ -705,6 +779,83 @@ mod tests {
         assert_missing(&record, "root");
         record.root().set(&place(0, 0, 0));
         assert_missing(&record, "block.field");
+    }
+
+    #[test]
+    fn a_texture_that_another_one_replaces_takes_part_in_no_conflict() {
+        let access = |mip, writes| TextureAccess {
+            texture: NonNull::new(std::ptr::without_provenance_mut(64)).expect("non-zero"),
+            range: Subresources {
+                mip,
+                mip_count: 1,
+                layer: 0,
+                layer_count: 1,
+            },
+            writes,
+            filterable: false,
+            depth: false,
+        };
+        let parameters = Parameters::fake(false, &[], 1);
+        let record = Record::new(&parameters);
+        let conflicts = || {
+            let error = record.check(Operation::BindComputePipeline).err();
+            error.map(|error| assert_eq!(error.kind(), ErrorKind::InvalidArgument))
+        };
+        record.root().set_texture(&place(0, 0, 0), access(0, false));
+        record.root().set_texture(&place(0, 1, 0), access(1, true));
+        assert_eq!(conflicts(), None);
+        record.root().set_texture(&place(0, 1, 1), access(0, true));
+        assert_eq!(conflicts(), Some(()));
+        record.root().set_texture(&place(0, 1, 1), access(1, true));
+        assert_eq!(conflicts(), None);
+        let entry = record.root().entry_point(0);
+        entry.set_texture(&place(0, 0, 0), access(1, false));
+        assert_eq!(conflicts(), Some(()));
+        entry.set_texture(&place(0, 0, 0), access(0, false));
+        assert_eq!(conflicts(), None);
+        let unnamed = record.root().entry_point(1);
+        unnamed.set_texture(&place(0, 0, 0), access(1, false));
+        unnamed.set_texture(&place(0, 0, 0), access(0, false));
+        assert_eq!(conflicts(), Some(()));
+    }
+
+    #[test]
+    fn a_sampler_that_another_one_replaces_asks_nothing_of_the_textures() {
+        let texture = TextureAccess {
+            texture: NonNull::new(std::ptr::without_provenance_mut(64)).expect("non-zero"),
+            range: Subresources {
+                mip: 0,
+                mip_count: 1,
+                layer: 0,
+                layer_count: 1,
+            },
+            writes: false,
+            filterable: false,
+            depth: false,
+        };
+        let sampler = |linear| SamplerKind {
+            linear,
+            compares: false,
+        };
+        let parameters = Parameters::fake(false, &[], 1);
+        let record = Record::new(&parameters);
+        let refused = || record.check(Operation::BindComputePipeline).is_err();
+        record.root().set_sampler(&place(0, 1, 0), sampler(true));
+        assert!(!refused());
+        record.root().set_texture(&place(0, 0, 0), texture);
+        assert!(refused());
+        record.root().set_sampler(&place(0, 1, 0), sampler(false));
+        assert!(!refused());
+        record.root().set_sampler(&place(0, 1, 1), sampler(true));
+        assert!(refused());
+        record.root().set_texture(
+            &place(0, 0, 1),
+            TextureAccess {
+                filterable: true,
+                ..texture
+            },
+        );
+        assert!(!refused());
     }
 
     mod ffi {

@@ -795,7 +795,7 @@ Each row is a question that this document leaves open. The owner in the third co
 
 ## Appendix A. Requirement Summary
 
-This table lists every labelled requirement of this document with a one-line summary. The label RSYS-17 belonged to a requirement that this design removed, and it is not reused. The labels RSYS-23 to RSYS-34 are not used.
+This table lists every labelled requirement of this document with a one-line summary. The label RSYS-17 belonged to a requirement that this design removed, and it is not reused.
 
 | Label | Section | Summary |
 | --- | --- | --- |

@@ -1107,22 +1107,23 @@ M20 is additive to the released API, so it needs no place before a release.
 
 ### 15.24. M20: Textures
 
-- Deliverables: textures of `slang-rhi` and `slango` for a renderer. They cover 2D textures, 2D arrays, 3D textures, cubes, and cube arrays with mip levels, formats of high dynamic range and of integers, a query of format support, textures that a shader writes on the backend `rhi`, and samplers with anisotropy, a range of levels, and a comparison. `slango-macros` binds each of them.
+- Deliverables: textures of `slang-rhi` and `slango` for a renderer. They cover 2D textures, 2D arrays, 3D textures, cubes, and cube arrays with mip levels, formats of high dynamic range and of integers, a query of format support, textures that a shader writes on the backend `rhi`, and samplers with a range of levels, a comparison, and an anisotropy, which `slango` offers on the backend `wgpu` only. `slango-macros` binds each of them.
 - The design makes these choices, each stated with its reason in the section or rule that its item names:
   - Read-write textures exist on the backend `rhi` only (SLO-98 of `docs/design/slango.md`).
   - A dispatch cannot read and write the same mip level of the same layer through two parameters (RHI-64 of `docs/design/slang-rhi.md`).
+  - The shader answers for the pairs of samplers and textures that it uses, and a bind fails only when no pair can be valid (RHI-69 of that design).
   - No draw goes into a cube texture (RHI-60 and RHI-65 of that design), so `slango` does not generate the mip levels of a cube (SLO-93).
   - No crate offers a copy between textures. New textures get their contents as initial data, and a draw or a kernel computes the mip levels (Section 11.10.8 of `docs/design/slang-rhi.md`).
 - Code steps, in this order:
   1. The wrapper of `uploadTextureData` in `slang-rhi-sys` (RSYS-35 of `docs/design/slang-rhi-sys.md`).
-  2. The textures and samplers of `slang-rhi` (RHI-60 to RHI-68).
+  2. The textures and samplers of `slang-rhi` (RHI-60 to RHI-69).
   3. The textures and samplers of `slango` on both backends, with the encoding and the bindings of `slango-macros` (SLO-90 to SLO-99, SLM-45).
   4. The block-compressed formats, which the milestone can leave out.
 - Depends on: M10 for textures and M14 for the trace that binds them.
 - Design document, which exists before any code of the milestone: Section 11.10 of `docs/design/slang-rhi.md`, Section 6.5 of `docs/design/slang-rhi-sys.md`, Sections 8.1.1 to 8.1.6, 8.3, 9.3, and 13.14 of `docs/design/slango.md`, and Section 7.2 of `docs/design/slango-macros.md`.
 - Exit criteria:
   - Every check passes, including the `gpu` tests of Section 11.10.9 of `docs/design/slang-rhi.md` and of SLO-99, on lavapipe and on WARP in CI, and on the CUDA device in the development container with `SLANG_RUST_REQUIRE_CUDA=1`.
-  - The assumptions RHA-21 to RHA-24 of `docs/design/slang-rhi.md` and SOA-34 of `docs/design/slango.md` are settled.
+  - The assumptions RHA-31 to RHA-34 of `docs/design/slang-rhi.md` and SOA-44 of `docs/design/slango.md` are settled, and RHQ-38 of the first is answered.
   - The tests ran once by hand under the Khronos validation layer without an error, when the layer is installed.
   - `AGENTS.md`, `README.md`, and this document are updated.
 

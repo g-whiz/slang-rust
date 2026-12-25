@@ -10,8 +10,9 @@
 //! the OptiX headers of a device and ray tracing through OptiX.
 
 use slang_rhi::{
-    ColourLoadOp, CompileSessionDesc, DeviceType, ErrorKind, Format, Operation, RenderPassDesc,
-    RenderPipelineDesc, SamplerDesc, TextureDesc, TextureFilteringMode, TextureUsage,
+    ColourLoadOp, ComparisonFunc, CompileSessionDesc, DeviceType, ErrorKind, Format, Operation,
+    RenderPassDesc, RenderPipelineDesc, SamplerDesc, TextureDesc, TextureFilteringMode,
+    TextureUsage, TextureViewDesc,
 };
 
 #[cfg(feature = "optix")]
@@ -293,6 +294,90 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
         .read_texture(&texture, &mut out)
         .expect("slang-rhi reads the texture back");
     assert_eq!(out, pixels);
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_volume_an_array_and_a_cube_sample_on_cuda_and_unsupported_textures_are_refused() {
+    const SAMPLE: &str = r#"
+Texture3D<float> volume;
+Texture2DArray<float> layers;
+TextureCube<float> cube;
+SamplerState state;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    values[0] = volume.SampleLevel(state, float3(0.5, 0.5, 0.75), 0.0);
+    values[1] = layers.SampleLevel(state, float3(0.5, 0.5, 1.0), 0.0);
+    values[2] = cube.SampleLevel(state, float3(0.0, 0.0, -1.0), 0.0);
+}
+"#;
+    let Some((device, messages)) = cuda_device(
+        "gpu::cuda::a_volume_an_array_and_a_cube_sample_on_cuda_and_unsupported_textures_are_refused",
+    ) else {
+        return;
+    };
+    let usage =
+        TextureUsage::SHADER_RESOURCE | TextureUsage::COPY_SOURCE | TextureUsage::COPY_DESTINATION;
+    let format = Format::R32Float;
+    let faces = [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0].map(f32::to_le_bytes);
+    let slices: Vec<&[u8]> = faces.iter().map(<[u8; 4]>::as_slice).collect();
+    let volume = device
+        .create_texture(
+            &TextureDesc::new_3d([1, 1, 2], format, usage),
+            Some(faces[..2].as_flattened()),
+        )
+        .expect("slang-rhi creates the volume");
+    let layers = device
+        .create_texture_with_data(
+            &TextureDesc::new_2d_array([1, 1], 3, format, usage),
+            &slices[..3],
+        )
+        .expect("slang-rhi creates the array");
+    let cube = device
+        .create_texture_with_data(&TextureDesc::new_cube(1, format, usage), &slices)
+        .expect("slang-rhi creates the cube");
+    let sampler = device
+        .create_sampler(&SamplerDesc::new())
+        .expect("slang-rhi creates the sampler");
+    let pipeline = pipeline_entry(&device, "shapes", SAMPLE, "computeMain");
+    let values = float_buffer(&device, &[0.0; 3]);
+    run(&device, &pipeline, [1, 1, 1], |root| {
+        set_buffer(root, "values", &values)?;
+        root.set_texture(root.offset_of("volume")?, &volume)?;
+        root.set_texture(root.offset_of("layers")?, &layers)?;
+        root.set_texture(root.offset_of("cube")?, &cube)?;
+        root.set_sampler(root.offset_of("state")?, &sampler)
+    });
+    assert_eq!(read(&device, &values), [2.0, 2.0, 6.0]);
+
+    let refused = |result: slang_rhi::Result<()>, operation: Operation| {
+        let error = result.expect_err("CUDA does not offer it");
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+        assert_eq!(error.operation(), operation, "{error}");
+    };
+    for desc in [
+        TextureDesc::new([4, 4], format, usage | TextureUsage::UNORDERED_ACCESS),
+        TextureDesc::new([4, 4], format, usage).with_mip_count(2),
+        TextureDesc::new([4, 4], Format::R32Uint, usage),
+        TextureDesc::new([4, 4], Format::Bgra8Unorm, usage),
+        TextureDesc::new([4, 4], Format::R11G11B10Float, usage),
+    ] {
+        refused(
+            device.create_texture(&desc, None).map(drop),
+            Operation::CreateTexture,
+        );
+    }
+    let part = TextureViewDesc::new().with_layers(1..2);
+    refused(layers.view(&part).map(drop), Operation::CreateTextureView);
+    let compares = SamplerDesc::new().with_comparison(ComparisonFunc::Less);
+    refused(
+        device.create_sampler(&compares).map(drop),
+        Operation::CreateSampler,
+    );
     assert_eq!(messages.errors(), []);
 }
 

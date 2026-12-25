@@ -1382,7 +1382,7 @@ These things change for a program that already calls the macro. The crate docume
 
 ## Appendix A. Requirement Summary
 
-This table lists every labelled requirement of this document with a one-line summary. The labels SLM-35 to SLM-44 are not used.
+This table lists every labelled requirement of this document with a one-line summary.
 
 | Label | Section | Summary |
 | --- | --- | --- |
