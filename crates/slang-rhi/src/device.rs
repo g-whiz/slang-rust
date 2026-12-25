@@ -371,6 +371,7 @@ pub struct DeviceDesc {
     device_type: DeviceType,
     adapter: Option<Adapter>,
     validation: bool,
+    debug_labels: bool,
     callback: Option<Arc<Callback>>,
     #[cfg(feature = "optix")]
     optix_include_dir: Option<PathBuf>,
@@ -379,8 +380,8 @@ pub struct DeviceDesc {
 impl DeviceDesc {
     /// Creates the description of a device that compiles with
     /// `global_session`, with the device type [`DeviceType::Default`], no
-    /// adapter, which lets slang-rhi choose one, validation off, no debug
-    /// callback, and no directory of the OptiX headers.
+    /// adapter, which lets slang-rhi choose one, validation and debug labels
+    /// off, no debug callback, and no directory of the OptiX headers.
     ///
     /// The global session is the one through which the program loads and
     /// links its modules, because a shader program of the device takes only a
@@ -397,6 +398,7 @@ impl DeviceDesc {
             device_type: DeviceType::Default,
             adapter: None,
             validation: false,
+            debug_labels: false,
             callback: None,
             #[cfg(feature = "optix")]
             optix_include_dir: None,
@@ -469,6 +471,41 @@ impl DeviceDesc {
     #[must_use]
     pub fn with_validation(self, validation: bool) -> Self {
         Self { validation, ..self }
+    }
+
+    /// Returns the description with debug labels on or off, which are off by
+    /// default.
+    ///
+    /// With debug labels, a Vulkan device passes the groups and markers of
+    /// [`CommandEncoder::push_debug_group`](crate::CommandEncoder::push_debug_group)
+    /// and
+    /// [`CommandEncoder::insert_debug_marker`](crate::CommandEncoder::insert_debug_marker)
+    /// on to a graphics debugger. Without them, these calls are valid and have
+    /// no effect there. A device of another type ignores the setting.
+    ///
+    /// The setting needs the Vulkan instance extension `VK_EXT_debug_utils`.
+    /// When the Vulkan loader does not have it, [`Device::new`] fails.
+    ///
+    /// # Examples
+    ///
+    /// This example needs a GPU driver at run time, so it is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc};
+    ///
+    /// let desc = DeviceDesc::new(GlobalSession::new()?).with_debug_labels(true);
+    /// let device = Device::new(&desc)?;
+    /// # drop(device);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_debug_labels(self, debug_labels: bool) -> Self {
+        Self {
+            debug_labels,
+            ..self
+        }
     }
 
     /// Returns the description with the closure that receives every message of
@@ -578,6 +615,7 @@ impl fmt::Debug for DeviceDesc {
             .field("device_type", &self.device_type)
             .field("adapter", &self.adapter)
             .field("validation", &self.validation)
+            .field("debug_labels", &self.debug_labels)
             .field("debug_callback", &self.callback.is_some());
         #[cfg(feature = "optix")]
         debug.field("optix_include_dir", &self.optix_include_dir);
@@ -607,6 +645,7 @@ pub struct DeviceInfo {
     ray_tracing: bool,
     ray_queries: bool,
     cooperative_vectors: CooperativeVectorSupport,
+    timestamp_frequency: u64,
 }
 
 /// What a device offers of cooperative vectors.
@@ -888,6 +927,18 @@ impl DeviceInfo {
     pub fn cooperative_vector_training(&self) -> bool {
         self.cooperative_vectors == CooperativeVectorSupport::Training
     }
+
+    /// Returns the number of ticks of a timestamp of the device in one second,
+    /// as slang-rhi reports it, which is 0 when the device reports none.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`CommandEncoder::write_timestamp`](crate::CommandEncoder::write_timestamp).
+    #[must_use]
+    pub fn timestamp_frequency(&self) -> u64 {
+        self.timestamp_frequency
+    }
 }
 
 /// Copies a NUL-terminated string that slang-rhi returned, or returns an
@@ -1025,7 +1076,18 @@ impl Device {
             };
             #[cfg(feature = "optix")]
             let slang = with_entry(slang, optix_entry.as_ref());
+            let extensions = [c"VK_EXT_debug_utils".as_ptr()];
+            let vulkan = slang_rhi_sys::VulkanDeviceExtendedDesc {
+                instanceExtensionCount: 1,
+                instanceExtensions: extensions.as_ptr(),
+                ..slang_rhi_sys::VulkanDeviceExtendedDesc::default()
+            };
             let raw_desc = slang_rhi_sys::DeviceDesc {
+                next: if desc.debug_labels {
+                    (&raw const vulkan).cast()
+                } else {
+                    ptr::null()
+                },
                 deviceType: desc.device_type.to_raw(),
                 adapter,
                 slang,
@@ -1044,10 +1106,12 @@ impl Device {
                 // with a count of 1, whose strings live in `optix` through the
                 // call, in which Slang copies them, whose global session lives
                 // while `global_session` does, and which the device keeps a
-                // reference of, and whose debug callback object is never
-                // freed, and with serial compilation, so that slang-rhi calls
-                // Slang only on the thread of each call of this crate. `out`
-                // is a live out-pointer.
+                // reference of, whose debug callback object is never freed,
+                // whose chain is empty or the live `vulkan`, which names one
+                // static string in the live `extensions`, and with serial
+                // compilation, so that slang-rhi calls Slang only on the
+                // thread of each call of this crate. `out` is a live
+                // out-pointer.
                 unsafe { IRHI::createDevice(rhi.as_ptr(), &raw const raw_desc, &raw mut out) }
             });
             error::check(Operation::CreateDevice, result, None)?;
@@ -1252,6 +1316,7 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         ray_tracing: traces(Feature::RayTracing),
         ray_queries: traces(Feature::RayQuery),
         cooperative_vectors,
+        timestamp_frequency: info.timestampFrequency,
     })
 }
 
@@ -1518,6 +1583,7 @@ mod tests {
                 ray_tracing: false,
                 ray_queries: false,
                 cooperative_vectors: cooperative_vector_support(device_type, feature, training),
+                timestamp_frequency: 0,
             };
             assert_eq!(
                 [

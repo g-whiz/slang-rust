@@ -11,10 +11,12 @@ use slang_rhi_sys::{
 
 use crate::acceleration::{Recording, check_reads};
 use crate::buffer::{Buffer, BufferUsage, MemoryType, Region, check_range, check_region};
+use crate::debug::DebugGroups;
 use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
 use crate::fence::SubmitDesc;
 use crate::guard;
+use crate::indirect::{Command, IndirectPromise, check_arguments, record_dispatch};
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::program::ComputePipeline;
@@ -92,6 +94,7 @@ pub struct CommandEncoder {
     raw: Owned<ICommandEncoder>,
     device: Device,
     recording: RefCell<Recording>,
+    debug_groups: DebugGroups,
 }
 
 /// A command buffer, a recorded list of commands that a queue runs.
@@ -279,6 +282,7 @@ impl CommandQueue {
             raw,
             device: self.device.clone(),
             recording: RefCell::default(),
+            debug_groups: DebugGroups::default(),
         })
     }
 
@@ -476,6 +480,16 @@ impl CommandEncoder {
         self.raw.as_ptr()
     }
 
+    pub(crate) fn as_non_null(&self) -> NonNull<ICommandEncoder> {
+        self.raw.as_non_null()
+    }
+
+    /// Returns the native encoder with the count of the debug groups that are
+    /// open on it.
+    pub(crate) fn debug_groups_mut(&mut self) -> (NonNull<ICommandEncoder>, &mut DebugGroups) {
+        (self.raw.as_non_null(), &mut self.debug_groups)
+    }
+
     pub(crate) fn device(&self) -> &Device {
         &self.device
     }
@@ -656,6 +670,9 @@ impl CommandEncoder {
     /// Ends the recording and returns the command buffer that holds the
     /// recorded commands.
     ///
+    /// The call first ends every group of
+    /// [`CommandEncoder::push_debug_group`] that is still open.
+    ///
     /// # Examples
     ///
     /// See the example of the [crate documentation](crate).
@@ -663,8 +680,14 @@ impl CommandEncoder {
     /// # Errors
     ///
     /// Returns the error that slang-rhi reports for the end of the recording.
-    pub fn finish(self) -> Result<CommandBuffer> {
-        let encoder = self.raw.as_ptr();
+    pub fn finish(mut self) -> Result<CommandBuffer> {
+        let (encoder, groups) = self.debug_groups_mut();
+        // SAFETY: the encoder is live while `self` lives, it is not finished,
+        // because this method consumes `self`, no pass of it is open, because
+        // every pass ends before its method returns or unwinds, and `groups`
+        // counts its groups.
+        unsafe { groups.pop_all(encoder) }?;
+        let encoder = encoder.as_ptr();
         let desc = slang_rhi_sys::CommandBufferDesc::default();
         let mut out: *mut ICommandBuffer = ptr::null_mut();
         let result = guard::call("ICommandEncoder::finish", || {
@@ -792,9 +815,10 @@ pub(crate) unsafe fn wait_for_queue(queue: NonNull<ICommandQueue>) -> Result<()>
 }
 
 /// Submits the command buffers `command_buffers` to the queue `queue` with
-/// the fences of `fences`, after the wait of [`SubmitDesc::make_room`], records the submission in the fences, and
-/// releases the references of the crate to them after the call, so that no
-/// command buffer can be submitted again.
+/// the fences of `fences`, after the wait of [`SubmitDesc::make_room`],
+/// records the submission in the fences, and releases the references of the
+/// crate to the command buffers after the call, so that no command buffer can
+/// be submitted again.
 ///
 /// slang-rhi keeps its own reference to each command buffer until it has run.
 ///
@@ -1057,6 +1081,78 @@ impl ComputePassEncoder<'_> {
             // limit of the device.
             unsafe { IComputePassEncoder::dispatchCompute(pass, x, y, z) }
         });
+        Ok(())
+    }
+
+    /// Dispatches the bound pipeline with the number of thread groups that the
+    /// device reads from `arguments`, starting `offset` bytes into it.
+    ///
+    /// The buffer holds a
+    /// [`DispatchArguments`](crate::DispatchArguments) there when the device
+    /// reaches the dispatch, so an earlier pass can compute how much work the
+    /// dispatch does. slang-rhi orders the read after the writes of the
+    /// commands before the dispatch. `promise` states that the arguments are
+    /// valid, as [`IndirectPromise::new`] describes.
+    ///
+    /// # Examples
+    ///
+    /// This function runs `cull`, which writes the arguments of a dispatch of
+    /// `shade`:
+    ///
+    /// ```
+    /// use slang_rhi::{Buffer, CommandEncoder, ComputePipeline, IndirectPromise};
+    ///
+    /// fn record(
+    ///     encoder: &mut CommandEncoder,
+    ///     cull: &ComputePipeline,
+    ///     shade: &ComputePipeline,
+    ///     arguments: &Buffer,
+    ///     promise: IndirectPromise,
+    /// ) -> slang_rhi::Result<()> {
+    ///     encoder.compute_pass(|pass| {
+    ///         pass.bind_pipeline(cull, |root| {
+    ///             root.set_buffer(root.offset_of("arguments")?, arguments)
+    ///         })?;
+    ///         pass.dispatch([1, 1, 1])
+    ///     })?;
+    ///     encoder.compute_pass(|pass| {
+    ///         pass.bind_pipeline(shade, |_root| slang_rhi::Result::Ok(()))?;
+    ///         pass.dispatch_indirect(arguments, 0, promise)
+    ///     })
+    /// }
+    /// # let _ = record;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, when no pipeline is bound in the pass,
+    /// when the buffer belongs to another device or does not have the use
+    /// [`BufferUsage::INDIRECT_ARGUMENT`], when `offset` is not a multiple of
+    /// 4, or when the arguments end past the end of the buffer. Returns an
+    /// error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), also before
+    /// any call, on a device of the type
+    /// [`DeviceType::Cpu`](crate::DeviceType::Cpu).
+    pub fn dispatch_indirect(
+        &mut self,
+        arguments: &Buffer,
+        offset: u64,
+        promise: IndirectPromise,
+    ) -> Result<()> {
+        if !self.bound {
+            return Err(Error::invalid(
+                Operation::DispatchIndirect,
+                "no pipeline is bound in the pass",
+            ));
+        }
+        let region = Region::of(arguments);
+        let offset = check_arguments(&region, self.device, offset, Command::Dispatch)?;
+        error::check_device_type(arguments.device_type(), Operation::DispatchIndirect)?;
+        // SAFETY: the pass is live and open while `self` lives, a pipeline is
+        // bound in it, and the live buffer passed the check above.
+        unsafe { record_dispatch(self.raw, arguments.as_non_null(), offset, promise) };
         Ok(())
     }
 }

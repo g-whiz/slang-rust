@@ -49,6 +49,9 @@ bitflags::bitflags! {
         /// A shader reads and writes the buffer, such as a
         /// `RWStructuredBuffer` of a kernel.
         const UNORDERED_ACCESS = 1 << 4;
+        /// The buffer holds the arguments of an indirect command, such as
+        /// [`ComputePassEncoder::dispatch_indirect`](crate::ComputePassEncoder::dispatch_indirect).
+        const INDIRECT_ARGUMENT = 1 << 5;
         /// The buffer is the source of a copy, such as that of
         /// [`Device::read_buffer`].
         const COPY_SOURCE = 1 << 6;
@@ -765,6 +768,10 @@ mod tests {
                 slang_rhi_sys::BufferUsage::UnorderedAccess,
             ),
             (
+                BufferUsage::INDIRECT_ARGUMENT,
+                slang_rhi_sys::BufferUsage::IndirectArgument,
+            ),
+            (
                 BufferUsage::COPY_SOURCE,
                 slang_rhi_sys::BufferUsage::CopySource,
             ),
@@ -780,6 +787,6 @@ mod tests {
         for (flag, raw) in pairs {
             assert_eq!(i32::try_from(flag.bits()).ok(), Some(raw.0), "{flag:?}");
         }
-        assert_eq!(BufferUsage::all().bits().count_ones(), 7);
+        assert_eq!(BufferUsage::all().bits().count_ones(), 8);
     }
 }

@@ -11,6 +11,7 @@ use crate::buffer::{Buffer, BufferUsage, Region, check_region};
 use crate::command::{CommandEncoder, run_then_end};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
+use crate::indirect::{Command, IndirectPromise, PassUses, check_arguments, record_draw};
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::render_pipeline::{InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, StreamLayout};
@@ -501,6 +502,7 @@ pub struct RenderPassEncoder<'e> {
     vertex_buffers: Vec<PassBuffer>,
     index_buffer: Option<PassBuffer>,
     textures: TextureRecord,
+    uses: PassUses,
     recording: &'e RefCell<Recording>,
     encoder: PhantomData<&'e mut ()>,
 }
@@ -728,6 +730,7 @@ unsafe fn run_render_pass<R, E>(
         vertex_buffers: Vec::new(),
         index_buffer: None,
         textures: RefCell::new(Vec::new()),
+        uses: PassUses::default(),
         recording,
         encoder: PhantomData,
     };
@@ -984,6 +987,113 @@ impl RenderPassEncoder<'_> {
         self.record(None, instance_count, Some(index_count))
     }
 
+    /// Draws once with the bound pipeline, as a list of triangles, with the
+    /// arguments that the device reads from `arguments`, starting `offset`
+    /// bytes into it.
+    ///
+    /// The buffer holds a [`DrawArguments`](crate::DrawArguments) there when
+    /// the device reaches the draw, so a compute pass can compute what the
+    /// draw covers. `promise` states that the arguments are valid, as
+    /// [`IndirectPromise::new`] describes.
+    ///
+    /// # Examples
+    ///
+    /// This function draws the vertices that an earlier pass counted:
+    ///
+    /// ```
+    /// use slang_rhi::{Buffer, IndirectPromise, RenderPassEncoder, RenderPipeline};
+    ///
+    /// fn draw(
+    ///     pass: &mut RenderPassEncoder<'_>,
+    ///     pipeline: &RenderPipeline,
+    ///     vertices: &Buffer,
+    ///     arguments: &Buffer,
+    ///     promise: IndirectPromise,
+    /// ) -> slang_rhi::Result<()> {
+    ///     pass.bind_pipeline(pipeline, |_root| slang_rhi::Result::Ok(()))?;
+    ///     pass.set_vertex_buffers(&[vertices])?;
+    ///     pass.draw_indirect(arguments, 0, promise)
+    /// }
+    /// # let _ = draw;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, in the cases of
+    /// [`RenderPassEncoder::draw`], apart from the numbers of vertices and
+    /// instances, which the arguments decide, and when one of these holds:
+    ///
+    /// - The argument buffer belongs to another device or does not have the
+    ///   use [`BufferUsage::INDIRECT_ARGUMENT`].
+    /// - `offset` is not a multiple of 4, or the arguments end past the end of
+    ///   the buffer.
+    /// - The argument buffer is also a vertex buffer or the index buffer of a
+    ///   draw of the pass. After an indirect draw, a later draw of the pass
+    ///   also refuses the argument buffer as its vertex or index buffer.
+    pub fn draw_indirect(
+        &mut self,
+        arguments: &Buffer,
+        offset: u64,
+        promise: IndirectPromise,
+    ) -> Result<()> {
+        self.record_indirect(arguments, offset, false, promise)
+    }
+
+    /// Draws once with the bound pipeline and the index buffer, as a list of
+    /// triangles, with the arguments that the device reads from `arguments`,
+    /// starting `offset` bytes into it.
+    ///
+    /// The buffer holds a
+    /// [`DrawIndexedArguments`](crate::DrawIndexedArguments) there when the
+    /// device reaches the draw. `promise` states that the arguments are valid,
+    /// as [`IndirectPromise::new`] describes.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`RenderPassEncoder::draw_indirect`], which differs
+    /// only in the call and the missing index buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`RenderPassEncoder::draw_indirect`], and an
+    /// error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, when no index buffer is set.
+    pub fn draw_indexed_indirect(
+        &mut self,
+        arguments: &Buffer,
+        offset: u64,
+        promise: IndirectPromise,
+    ) -> Result<()> {
+        self.record_indirect(arguments, offset, true, promise)
+    }
+
+    /// Checks and records an indirect draw, with indices when `indexed` is
+    /// true.
+    fn record_indirect(
+        &mut self,
+        arguments: &Buffer,
+        offset: u64,
+        indexed: bool,
+        promise: IndirectPromise,
+    ) -> Result<()> {
+        let command = if indexed {
+            Command::DrawIndexed
+        } else {
+            Command::Draw
+        };
+        let offset = check_arguments(&Region::of(arguments), self.device, offset, command)?;
+        let raw = arguments.as_non_null();
+        self.prepare(None, 0, indexed.then_some(0), Some(raw))?;
+        // SAFETY: the pass is live and open while `self` lives, `prepare`
+        // checked the pipeline and set the render state with the buffers, and
+        // the live argument buffer passed its check above.
+        unsafe { record_draw(self.raw, raw, offset, indexed, promise) };
+        Ok(())
+    }
+
     /// Checks and records a draw of `vertex_count` vertices, or of
     /// `index_count` indices, and `instance_count` instances.
     fn record(
@@ -991,6 +1101,43 @@ impl RenderPassEncoder<'_> {
         vertex_count: Option<u32>,
         instance_count: u32,
         index_count: Option<u32>,
+    ) -> Result<()> {
+        self.prepare(vertex_count, instance_count, index_count, None)?;
+        let args = slang_rhi_sys::DrawArguments {
+            vertexCount: vertex_count.or(index_count).unwrap_or(0),
+            instanceCount: instance_count,
+            ..slang_rhi_sys::DrawArguments::default()
+        };
+        let pass = self.raw.as_ptr();
+        if index_count.is_some() {
+            guard::call("IRenderPassEncoder::drawIndexed", || {
+                // SAFETY: the pass is live and open, a pipeline whose formats
+                // equal those of the targets is bound, and the render state
+                // sets a vertex buffer for each stream and an index buffer
+                // that holds the indices by the checks of `prepare`.
+                unsafe { IRenderPassEncoder::drawIndexed(pass, &raw const args) }
+            });
+        } else {
+            guard::call("IRenderPassEncoder::draw", || {
+                // SAFETY: the pass is live and open, a pipeline whose formats
+                // equal those of the targets is bound, and the render state
+                // sets a vertex buffer for each stream that holds the
+                // vertices or instances by the checks of `prepare`.
+                unsafe { IRenderPassEncoder::draw(pass, &raw const args) }
+            });
+        }
+        Ok(())
+    }
+
+    /// Checks a draw of `vertex_count` vertices, or of `index_count` indices,
+    /// and `instance_count` instances, whose arguments lie in the buffer
+    /// `argument` when it is indirect, and sets the render state of the draw.
+    fn prepare(
+        &mut self,
+        vertex_count: Option<u32>,
+        instance_count: u32,
+        index_count: Option<u32>,
+        argument: Option<NonNull<IBuffer>>,
     ) -> Result<()> {
         let Some(pipeline) = &self.pipeline else {
             return Err(Error::invalid(
@@ -1029,11 +1176,8 @@ impl RenderPassEncoder<'_> {
             .as_ref()
             .map(|buffer| buffer.raw.as_non_null());
         let state = render_state(size, &vertex, index)?;
-        let args = slang_rhi_sys::DrawArguments {
-            vertexCount: vertex_count.or(index_count).unwrap_or(0),
-            instanceCount: instance_count,
-            ..slang_rhi_sys::DrawArguments::default()
-        };
+        let inputs: Vec<NonNull<IBuffer>> = vertex.iter().copied().chain(index).collect();
+        self.uses.add(&inputs, argument)?;
         let pass = self.raw.as_ptr();
         guard::call("IRenderPassEncoder::setRenderState", || {
             // SAFETY: the pass is live and open while `self` lives, and
@@ -1044,23 +1188,6 @@ impl RenderPassEncoder<'_> {
             // each buffer.
             unsafe { IRenderPassEncoder::setRenderState(pass, &raw const state) }
         });
-        if index_count.is_some() {
-            guard::call("IRenderPassEncoder::drawIndexed", || {
-                // SAFETY: the pass is live and open, a pipeline whose formats
-                // equal those of the targets is bound, and the render state
-                // sets a vertex buffer for each stream and an index buffer
-                // that holds the indices by the checks above.
-                unsafe { IRenderPassEncoder::drawIndexed(pass, &raw const args) }
-            });
-        } else {
-            guard::call("IRenderPassEncoder::draw", || {
-                // SAFETY: the pass is live and open, a pipeline whose formats
-                // equal those of the targets is bound, and the render state
-                // sets a vertex buffer for each stream that holds the
-                // vertices or instances by the checks above.
-                unsafe { IRenderPassEncoder::draw(pass, &raw const args) }
-            });
-        }
         Ok(())
     }
 }

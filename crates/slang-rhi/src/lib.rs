@@ -60,6 +60,20 @@
 //! [`CommandQueue::submit_with`] and a [`SubmitDesc`] that names the fence and
 //! the value to signal.
 //!
+//! These calls let the device work ahead of the host:
+//!
+//! - [`ComputePassEncoder::dispatch_indirect`],
+//!   [`RenderPassEncoder::draw_indirect`], and
+//!   [`RenderPassEncoder::draw_indexed_indirect`] read their arguments from a
+//!   buffer that an earlier pass can write.
+//! - [`CommandEncoder::read_back`] copies bytes for the host, which reads them
+//!   through a [`Readback`] without a wait.
+//! - [`CommandEncoder::write_timestamp`] writes the time of the device into a
+//!   [`TimestampPool`].
+//!
+//! [`CommandEncoder::push_debug_group`] names a part of a command buffer for a
+//! graphics debugger.
+//!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
 //! higher-level API that sets parameters by name and checks them. It runs on
@@ -268,12 +282,13 @@
 //!
 //! The crate wraps the compute path, the path of a draw, ray tracing with
 //! acceleration structures, ray queries, and ray tracing pipelines, the
-//! matrices of cooperative vectors, and fences only. It has no surfaces or
-//! windows, mapped buffers, indirect dispatches or draws, or queries other than
-//! that of the compacted size of an acceleration structure. Its only copy
-//! commands are the upload into a buffer, the copy of an acceleration
-//! structure, and the conversion of matrices, and it has no clear commands. A
-//! program that needs one of them calls the raw bindings of `slang-rhi-sys`
+//! matrices of cooperative vectors, fences, indirect dispatches and draws,
+//! timestamps, read-backs, and debug groups only. It has no surfaces or
+//! windows, mapped buffers, indirect dispatches of rays, or queries other than
+//! timestamps and that of the compacted size of an acceleration structure. Its
+//! only copy commands are the upload into a buffer, the read-back, the copy of
+//! an acceleration structure, and the conversion of matrices, and it has no
+//! clear commands. A program that needs one of them calls the raw bindings of `slang-rhi-sys`
 //! under their safety contract. These limits also apply:
 //!
 //! - A device opens only with [`DeviceType::Vulkan`] on Linux and
@@ -462,7 +477,8 @@
 //! no render pipelines, render passes, or ray queries, and it offers
 //! acceleration structures and ray tracing pipelines only in a build with
 //! `optix`. A CPU device offers none of these and no textures or samplers
-//! either. A CPU device offers fences, and a CUDA device does not. A call that
+//! either. A CPU device offers fences, and a CUDA device does not. A CUDA
+//! device offers indirect dispatches, and a CPU device does not. A call that
 //! needs what the device does not offer returns an error of kind
 //! [`ErrorKind::Unsupported`]. On the CPU device, every limit of
 //! [`DeviceInfo`] is `None` except the largest count of thread groups, and the
@@ -617,9 +633,9 @@
 //! - The limits of [`DeviceInfo`], such as [`DeviceInfo::max_buffer_size`],
 //!   are an `Option`, which is `None` for a limit that the device does not
 //!   report, instead of 0.
-//! - [`BufferUsage`] has no flags `CONSTANT_BUFFER` and `INDIRECT_ARGUMENT`,
-//!   and [`MemoryType`] has no variant `ReadBack`, because no call of the
-//!   crate uses such a buffer.
+//! - [`BufferUsage`] has no flag `CONSTANT_BUFFER`, and [`MemoryType`] has no
+//!   variant `ReadBack`, because no call of the crate uses such a buffer of a
+//!   program.
 //!
 //! Some calls refuse what that release accepted, with
 //! [`ErrorKind::InvalidArgument`]:
@@ -646,23 +662,27 @@ mod callback;
 mod command;
 mod compile_session;
 mod cooperative_vector;
+mod debug;
 mod device;
 mod error;
 #[cfg(test)]
 mod fake;
 mod fence;
 mod guard;
+mod indirect;
 mod instance;
 mod lookup;
 mod owned;
 mod parameters;
 mod program;
 mod ray_tracing;
+mod readback;
 mod render_pass;
 mod render_pipeline;
 mod sampler;
 mod shader_object;
 mod texture;
+mod timestamp;
 
 pub use acceleration::{
     AccelerationStructure, AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
@@ -683,11 +703,13 @@ pub use cooperative_vector::{
 pub use device::{Adapter, AdapterType, Device, DeviceDesc, DeviceInfo, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
 pub use fence::{Fence, FenceDesc, SubmitDesc};
+pub use indirect::{DispatchArguments, DrawArguments, DrawIndexedArguments, IndirectPromise};
 pub use program::{ComputePipeline, ShaderProgram};
 pub use ray_tracing::{
     HitGroupDesc, RayTracingPassEncoder, RayTracingPipeline, RayTracingPipelineDesc,
     RayTracingSizes, ShaderTable, ShaderTableDesc,
 };
+pub use readback::Readback;
 pub use render_pass::{ColourLoadOp, DepthLoadOp, RenderPassDesc, RenderPassEncoder};
 pub use render_pipeline::{
     Blend, CullMode, InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, RenderPipelineDesc,
@@ -697,6 +719,7 @@ pub use sampler::{Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringM
 pub use shader_object::{ShaderObject, ShaderOffset};
 pub use slang_compiler;
 pub use texture::{Format, Texture, TextureDesc, TextureUsage};
+pub use timestamp::TimestampPool;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

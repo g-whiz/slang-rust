@@ -32,7 +32,11 @@ mod cpu;
 #[cfg(feature = "cuda")]
 mod cuda;
 #[cfg(test)]
+mod debug;
+#[cfg(test)]
 mod fence;
+#[cfg(test)]
+mod indirect;
 #[cfg(test)]
 mod objects;
 #[cfg(test)]
@@ -40,9 +44,13 @@ mod places;
 #[cfg(test)]
 mod ray_tracing;
 #[cfg(test)]
+mod readback;
+#[cfg(test)]
 mod render;
 #[cfg(test)]
 mod required;
+#[cfg(test)]
+mod timestamp;
 #[cfg(test)]
 mod upload;
 
