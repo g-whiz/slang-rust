@@ -1091,8 +1091,12 @@ impl ComputePassEncoder<'_> {
     /// [`DispatchArguments`](crate::DispatchArguments) there when the device
     /// reaches the dispatch, so an earlier pass can compute how much work the
     /// dispatch does. slang-rhi orders the read after the writes of the
-    /// commands before the dispatch. `promise` states that the arguments are
-    /// valid, as [`IndirectPromise::new`] describes.
+    /// commands before the dispatch, except for writes through an address from
+    /// [`ShaderObject::set_buffer_address`]. Record a
+    /// [`CommandEncoder::global_barrier`] after a pass that makes such writes.
+    ///
+    /// `promise` states that the arguments are valid and that the shader does
+    /// not use their buffer, as [`IndirectPromise::new`] describes.
     ///
     /// # Examples
     ///

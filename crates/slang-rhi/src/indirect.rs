@@ -169,7 +169,8 @@ impl DrawIndexedArguments {
 }
 
 /// The promise of a program that the arguments of an indirect command are
-/// valid when the device reads them.
+/// valid when the device reads them, and that no shader uses their buffer in a
+/// way that [`IndirectPromise::new`] rules out.
 ///
 /// slang-rhi and this crate cannot check the arguments, because the device can
 /// write them after any check has run. Invalid ones are undefined behaviour,
@@ -190,13 +191,15 @@ impl DrawIndexedArguments {
 /// /// # Safety
 /// ///
 /// /// `arguments` holds valid arguments of a dispatch when the device reads
-/// /// them. Breaking this is undefined behaviour.
+/// /// them, and the shader that is bound in `pass` does not use the buffer.
+/// /// Breaking either is undefined behaviour.
 /// unsafe fn dispatch(
 ///     pass: &mut ComputePassEncoder<'_>,
 ///     arguments: &Buffer,
 /// ) -> slang_rhi::Result<()> {
-///     // SAFETY: the caller guarantees that the arguments are valid, and the
-///     // promise goes to no other command.
+///     // SAFETY: the caller guarantees that the arguments are valid and that
+///     // the shader does not use their buffer, and the promise goes to no other
+///     // command.
 ///     let promise = unsafe { IndirectPromise::new() };
 ///     pass.dispatch_indirect(arguments, 0, promise)
 /// }
@@ -215,18 +218,25 @@ impl IndirectPromise {
     ///
     /// # Safety
     ///
-    /// These conditions hold for each such command at the time when the device
-    /// reads its arguments:
+    /// These conditions hold for each such command. Those on the arguments hold
+    /// at the time when the device reads them:
     ///
     /// - For a dispatch, the number of thread groups along each axis is at most
     ///   that of
     ///   [`DeviceInfo::max_compute_dispatch_thread_groups`](crate::DeviceInfo::max_compute_dispatch_thread_groups).
+    ///   When that method returns `None`, the limit of the graphics API
+    ///   applies.
+    /// - For a dispatch, its shader neither reads nor writes the argument
+    ///   buffer, through a parameter or an address. slang-rhi moves the buffer
+    ///   into the state for arguments before the dispatch, so its next barrier
+    ///   does not cover an access of the shader. That is a data race on Vulkan
+    ///   and a wrong resource state on Direct3D 12.
     /// - For a draw, `start_instance_location` is 0.
     /// - For a draw, the vertices of each stream, the instances, and the
     ///   indices that the arguments name lie inside the buffers that are set in
     ///   the pass.
     /// - For a draw, no shader of the same render pass reads or writes the
-    ///   argument buffer through a parameter.
+    ///   argument buffer, through a parameter or an address.
     ///
     /// Breaking any of these is undefined behaviour.
     #[must_use]

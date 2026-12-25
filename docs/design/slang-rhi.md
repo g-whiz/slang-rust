@@ -236,11 +236,14 @@ The fences of Section 11.12.1 rely on these facts. They were read in the source 
 - On the CPU, a wait on the host for several fences stops its search at the first entry that it has already found signalled, so it never looks at the entries after it (`src/cpu/cpu-fence.cpp:71-81`). The CUDA backend does the same.
 - On Vulkan, `submit` waits for the fences of its descriptor at the stage `VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT` (`src/vulkan/vk-command.cpp:2132`, `:2148`), which is RKB-130 in Section 3.1.
 
-Sections 11.12.2 to 11.12.6 rely on these facts, which were read in the same way. Apart from the calls of the label functions with the extension off, nothing was run:
+Sections 11.12.2 to 11.12.6 rely on these facts, which were read in the same way. Apart from what a fact names as observed, nothing was run:
 
 - `drawIndirect`, `drawIndexedIndirect`, and `dispatchComputeIndirect` take a `BufferOffsetPair` by value (`include/slang-rhi.h:2741`, `:2746`, `:2763`), so the crate calls them through the wrapper functions of RSYS-45 of the sys design. slang-rhi has no indirect dispatch of rays.
 - The arguments are structures of 3, 4, and 5 fields of 32 bits (`include/slang-rhi-device.h:19-41`). All fields are `uint32_t`, apart from the signed `baseVertexLocation`.
 - On Vulkan, slang-rhi moves the argument buffer into the state `IndirectArgument` itself, for a dispatch in `cmdDispatchComputeIndirect` (`src/vulkan/vk-command.cpp:1082-1092`) and for a draw in the scan before the render pass (`:165-212`). Each indirect draw requires the state again inside the pass (`:946-1022`). When the argument buffer has another role in the same pass, that can record a barrier inside rendering, which Vulkan forbids.
+- For an indirect dispatch, slang-rhi moves the argument buffer into the state `IndirectArgument` after it has set the states of the bindings (`src/vulkan/vk-command.cpp:1042-1092`, `src/d3d12/d3d12-command.cpp:1075-1130`). When the shader of the dispatch also uses the buffer, the next barrier does not cover that access. By the reading, this is a data race on Vulkan and a wrong resource state on D3D12.
+
+  Observed on lavapipe in an API dump: the barrier after such a dispatch has only `DRAW_INDIRECT` and `INDIRECT_COMMAND_READ` as its source. No wrong value was seen. The Khronos validation layer reported nothing for the crate, but it reported the same barriers in a plain Vulkan program.
 - On Vulkan, a draw count above 1 needs the feature `multiDrawIndirect`, and a first instance other than 0 needs `drawIndirectFirstInstance`. slang-rhi reports neither.
 - On CUDA, `submit` reads the arguments of an indirect dispatch on the host while it executes the command buffer (`src/cuda/cuda-command.cpp:696-722`), and an error of CUDA there aborts the process. The indirect draws on CUDA and all three calls on the CPU only print a warning (`src/cpu/cpu-command.cpp:182`).
 - The command list keeps a reference to each argument buffer, both buffers of a copy, and each query pool (`src/command-list.cpp:27-28`, `:130-140`, `:170-172`, `:422-427`) until the submission has finished.
@@ -1884,14 +1887,17 @@ The last check exists because a second role of the argument buffer in one render
 
 The same holds for an argument buffer that a shader of the pass reads or writes through a parameter. The crate keeps no record of the buffers that the parameters of a pass name, so it cannot refuse that case, and the promise below covers it.
 
-The crate cannot check the values in the buffer, because the device can write them after any check has run. Safe code could write values that Vulkan forbids, so each of the three calls MUST take an `IndirectPromise` as its last parameter, and the only constructor of that type MUST be the unsafe function `IndirectPromise::new`. The `# Safety` section of `new` MUST demand these conditions for every command that receives the value or a copy of it, at the time when the device reads the arguments:
+The crate cannot check the values in the buffer, because the device can write them after any check has run. Safe code could write values that Vulkan forbids, so each of the three calls MUST take an `IndirectPromise` as its last parameter, and the only constructor of that type MUST be the unsafe function `IndirectPromise::new`. The `# Safety` section of `new` MUST demand these conditions for every command that receives the value or a copy of it. Those on the arguments hold at the time when the device reads them:
 
-- The counts of thread groups stay within the limits of a dispatch that `DeviceInfo` reports (`VUID-VkDispatchIndirectCommand-x-00417`, `-y-00418`, and `-z-00419`). On CUDA, a count above the limit aborts the process at `submit`.
+- The counts of thread groups stay within the limits of a dispatch that `DeviceInfo` reports (`VUID-VkDispatchIndirectCommand-x-00417`, `-y-00418`, and `-z-00419`), or within those of the graphics API when it reports none. On CUDA, a count above the limit aborts the process at `submit`.
+- For a dispatch, its shader neither reads nor writes the argument buffer, through a parameter or an address, because no barrier would cover that access (Section 3).
 - The first instance is 0. Vulkan requires this without the feature `drawIndirectFirstInstance` (`VUID-VkDrawIndirectCommand-firstInstance-00501`, `VUID-VkDrawIndexedIndirectCommand-firstInstance-00554`), and slang-rhi does not report the feature.
 - For a draw, the ranges of vertices, indices, and instances lie inside the buffers that are set, as the direct draws check them (RHI-27).
-- For a draw, no shader of the same render pass uses the argument buffer through a parameter.
+- For a draw, no shader of the same render pass reads or writes the argument buffer, through a parameter or an address. A write through an address would race with the read of the arguments.
 
 The three calls stay safe functions, because the caller of `new` has taken on every condition that they cannot check. Unsafe calls would force unsafe code into `slango`, which has none (SLO-2 of `docs/design/slango.md`). With the promise, `slango` passes on a value that its own caller made.
+
+slang-rhi does not order the read of the arguments, or the copy of a read-back (RHI-97), after a write through an address. The documentation of the three indirect calls and of `read_back` MUST state this and name `global_barrier` (RHI-55), because the device could otherwise read old bytes. For a draw, the barrier belongs before the render pass, because the encoder cannot record it inside one.
 
 A hidden compute pass that clamps the arguments would need no promise. It was rejected because it costs a dispatch for each command and a shader inside the crate. It can be added later as a safe method.
 
@@ -1925,7 +1931,9 @@ impl TimestampPool {
 
 RHI-96. `create_timestamp_pool` MUST fail with the kind `InvalidArgument` for a count of 0, which Vulkan forbids. `write_timestamp` MUST fail with `InvalidArgument`, before the native call, when the pool belongs to another device, when `index` is not below the count of the pool, or when a timestamp was already recorded for that slot in the life of the pool. `TimestampPool::read` MUST return `None` unless `getResultState` reports `Resolved` for every slot of the pool, and MUST call `getResult` only then, because that call waits for a pending query.
 
-A slot is written once, so a result can never come from an earlier use of the slot. The slot counts as used when the command is recorded. When the encoder or its command buffer is dropped without a submission, the slot has no result, and `read` returns `None` for that pool forever. A program that measures again creates another pool.
+A slot is written once, so a result can never come from an earlier use of the slot. The slot counts as used when the command is recorded. When the encoder or its command buffer is dropped without a submission, the slot has no result, and `read` returns `None` for that pool forever. The same can happen when the submission fails. A program that measures again creates another pool.
+
+A count whose memory cannot be allocated ends the process, which was observed with `u32::MAX` under a memory limit. The documentation of `create_timestamp_pool` MUST state this, because the caller gets no error.
 
 `write_timestamp` exists on the encoder only, and not inside a pass. On Vulkan, the device writes the timestamp once the commands before it have finished. It does not hold back the commands after it, so the ranges of two pairs of timestamps can overlap when no barrier separates their commands.
 
@@ -1953,7 +1961,7 @@ RHI-97. `read_back` MUST record a copy of the range into a new buffer in `ReadBa
 
 The private buffer has the usage `COPY_DESTINATION` only, because slang-rhi creates such memory on D3D12 without `CopySource` (Section 6.6). `read` maps it, copies it into `out`, unmaps it, and returns `true`, and it can be called again. The command list keeps the buffer and the pool until the submission has finished, so a `Readback` can be dropped at any time without a wait.
 
-A `Readback` whose command buffer is dropped or never submitted returns `false` forever. Its documentation MUST state this, because a loop that waits for `true` would not end.
+A `Readback` whose command buffer is dropped or never submitted returns `false` forever, and one whose submission failed can do so. Its documentation MUST state both, because a loop that waits for `true` would not end.
 
 On Vulkan, slang-rhi records no barrier to the host after the copy (RKB-134), and the documentation of `read` states this limit.
 
@@ -2119,11 +2127,12 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | On the CPU, a wait with a finite timeout of centuries that gives `false` for a value that the fence has reached (RKB-135) | Not detected | Use `Duration::MAX` or a shorter timeout |
 | A lookup of the queue or a wait for it that fails while a used fence is dropped | Not reported. The crate leaks the fence (RHI-93) | None in the program |
 | An indirect command with an argument buffer of another device, without `INDIRECT_ARGUMENT`, at an offset that is not a multiple of 4 or leaves no room for the arguments, or, for a draw, that is also a vertex or index buffer of the pass | `ErrorKind::InvalidArgument` from `dispatch_indirect`, `draw_indirect`, or `draw_indexed_indirect` (RHI-95) | Keep the arguments in a buffer of their own with the usage |
-| Arguments that break the contract of `IndirectPromise::new`, such as counts past the limits of the device | Not detected, and undefined behaviour (RHI-95). On CUDA, counts past the limit abort the process at `submit` | Bound the counts in the shader that writes them, and keep the arguments in a buffer of their own |
+| An indirect command that breaks the contract of `IndirectPromise::new`, such as one with counts past the limits of the device or with a shader that uses the argument buffer | Not detected, and undefined behaviour (RHI-95). On CUDA, counts past the limit abort the process at `submit` | Bound the counts in the shader that writes them, and keep the arguments in a buffer of their own |
 | An indirect dispatch on the CPU | `ErrorKind::Unsupported` from `dispatch_indirect` (RHI-99) | Read the counts on the host and call `dispatch` |
 | A timestamp in a slot that is already used, past the count of its pool, or in a pool of another device | `ErrorKind::InvalidArgument` from `write_timestamp` (RHI-96) | Give each timestamp a slot of its own, and create a new pool to measure again |
 | A read-back of a buffer of another device or without `COPY_SOURCE`, of an empty range, or past the buffer, or a read into an output of another length | `ErrorKind::InvalidArgument` from `read_back` or `Readback::read` (RHI-97) | Create the buffer with `COPY_SOURCE`, and give a range inside it and an output of its size |
-| A read-back or a timestamp whose command buffer is never submitted | Not an error. `Readback::read` returns `false` and `TimestampPool::read` returns `None` forever | Submit the command buffer |
+| A read-back or a timestamp whose command buffer is never submitted, or whose submission failed | Not an error of the read. `Readback::read` returns `false` and `TimestampPool::read` returns `None`, forever without a submission and possibly forever after a failed one | Submit the command buffer, and stop waiting when `submit` fails |
+| A timestamp pool whose memory cannot be allocated | The process ends (RHI-96) | Create a smaller pool |
 | On Vulkan, a read-back that gives stale bytes (RKB-134) | Not detected. Deduced and never observed | Read the buffer with `Device::read_buffer` |
 | A name of a debug group or marker with a NUL byte, or a colour value outside 0 to 1 | `ErrorKind::InvalidArgument` from `push_debug_group` or `insert_debug_marker` (RHI-98) | Remove the byte, or keep the value in the range |
 | Debug groups and markers that no tool shows on Vulkan | Not reported. The device was opened without `with_debug_labels` (RHI-98) | Set the option |

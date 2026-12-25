@@ -123,8 +123,8 @@ impl Label {
     /// Checks and converts a name and a colour for `operation`.
     ///
     /// The Direct3D 12 backend of slang-rhi converts each value of the colour
-    /// of a marker, scaled to 255, to an integer of 8 bits, which is undefined
-    /// behaviour in C++ for a value that does not fit.
+    /// of a group or a marker, scaled to 255, to an integer of 8 bits, which is
+    /// undefined behaviour in C++ for a value that does not fit.
     fn new(name: &str, colour: [f32; 3], operation: Operation) -> Result<Self> {
         let name = CString::new(name).map_err(|error| {
             Error::invalid(

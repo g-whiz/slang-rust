@@ -52,6 +52,9 @@ pub struct TimestampPool {
 impl Device {
     /// Creates a pool of `count` timestamps.
     ///
+    /// The host keeps a record of each timestamp. A count whose memory cannot
+    /// be allocated ends the process instead of returning an error.
+    ///
     /// # Examples
     ///
     /// See the example of [`CommandEncoder::write_timestamp`].
@@ -82,7 +85,7 @@ impl CommandEncoder {
     ///
     /// The slot counts as used once the call returns. When the encoder or its
     /// command buffer is dropped without a submission, the slot never gets a
-    /// result.
+    /// result. The same can happen when the submission fails.
     ///
     /// # Examples
     ///
@@ -149,8 +152,9 @@ impl TimestampPool {
     ///
     /// The call never waits for the device. It returns `None` forever when a
     /// slot was never written, or when the command buffer that writes it was
-    /// dropped without a submission, so a loop that waits for a result needs
-    /// an end of its own.
+    /// dropped without a submission, and it can do so when the submission
+    /// failed. A loop that waits for a result therefore needs an end of its
+    /// own.
     ///
     /// A timestamp is a count of ticks, of which
     /// [`DeviceInfo::timestamp_frequency`](crate::DeviceInfo::timestamp_frequency)

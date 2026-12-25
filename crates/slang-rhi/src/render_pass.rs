@@ -993,8 +993,14 @@ impl RenderPassEncoder<'_> {
     ///
     /// The buffer holds a [`DrawArguments`](crate::DrawArguments) there when
     /// the device reaches the draw, so a compute pass can compute what the
-    /// draw covers. `promise` states that the arguments are valid, as
-    /// [`IndirectPromise::new`] describes.
+    /// draw covers. slang-rhi orders the read after the writes of the commands
+    /// before the render pass, except for writes through an address from
+    /// [`ShaderObject::set_buffer_address`]. Record a
+    /// [`CommandEncoder::global_barrier`] between such writes and the render
+    /// pass, because the barrier cannot be recorded inside it.
+    ///
+    /// `promise` states that the arguments are valid and that no shader of the
+    /// render pass uses their buffer, as [`IndirectPromise::new`] describes.
     ///
     /// # Examples
     ///
@@ -1047,8 +1053,14 @@ impl RenderPassEncoder<'_> {
     ///
     /// The buffer holds a
     /// [`DrawIndexedArguments`](crate::DrawIndexedArguments) there when the
-    /// device reaches the draw. `promise` states that the arguments are valid,
-    /// as [`IndirectPromise::new`] describes.
+    /// device reaches the draw. slang-rhi orders the read after the writes of
+    /// the commands before the render pass, except for writes through an
+    /// address from [`ShaderObject::set_buffer_address`]. Record a
+    /// [`CommandEncoder::global_barrier`] between such writes and the render
+    /// pass, because the barrier cannot be recorded inside it.
+    ///
+    /// `promise` states that the arguments are valid and that no shader of the
+    /// render pass uses their buffer, as [`IndirectPromise::new`] describes.
     ///
     /// # Examples
     ///

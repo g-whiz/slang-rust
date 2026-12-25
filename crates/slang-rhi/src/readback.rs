@@ -55,8 +55,13 @@ impl CommandEncoder {
     /// [`Readback`].
     ///
     /// The copy holds the bytes that the buffer has at this place among the
-    /// commands of the encoder. The buffer needs the use
-    /// [`BufferUsage::COPY_SOURCE`].
+    /// commands of the encoder. The exception is a write through an address
+    /// from
+    /// [`ShaderObject::set_buffer_address`](crate::ShaderObject::set_buffer_address),
+    /// which slang-rhi does not order with the copy. Record a
+    /// [`CommandEncoder::global_barrier`] between the two.
+    ///
+    /// The buffer needs the use [`BufferUsage::COPY_SOURCE`].
     ///
     /// # Examples
     ///
@@ -129,8 +134,9 @@ impl Readback {
     ///
     /// The call never waits for the device, and it can be repeated after it
     /// returned `true`. It returns `false` forever when the command buffer of
-    /// the copy was dropped without a submission, so a loop that waits for
-    /// `true` needs an end of its own when that can happen.
+    /// the copy was dropped without a submission, and it can do so when the
+    /// submission failed. A loop that waits for `true` needs an end of its own
+    /// when either can happen.
     ///
     /// # Examples
     ///
