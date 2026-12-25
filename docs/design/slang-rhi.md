@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang.
+This document specifies `slang-rhi`, the safe Rust crate over the raw bindings of `slang-rhi-sys`, in the scope of milestone M9: the path of one compute dispatch. A program lists the adapters of a backend, opens a device with a global session of `slang-compiler`, creates a shader program from a linked Slang program of the device's session and a compute pipeline from it, creates buffers, encodes a compute pass that binds parameters by name and dispatches, submits the work, and reads a buffer back. The document defines the ownership of every object, the borrows that turn the unowned pointers of slang-rhi into lifetimes, the checks that keep a safe call within valid use of the graphics API, the errors, the threading rules that follow from slang-rhi documenting none, the guards around calls into native code, the tests, and the additions of M10. M10 adds what the backend `rhi` of `slango` needs, in two phases: sessions of their own that reproduce the device session, the objects of constant buffers and parameter blocks, and the limits of a device for compute, and then textures, samplers, render pipelines, render passes, and the reading of textures for rendering. M14 adds the ray tracing that `slango` needs: acceleration structures of triangles, boxes, and instances with their build, update, and compaction, ray tracing pipelines with hit groups, shader tables, the ray tracing pass, and the binding of a top-level structure for ray queries. M15 adds the opt-in device types CUDA, with ray tracing through OptiX, and the CPU, behind Cargo features, with the compile target of each, the directory of the OptiX headers as a device option, the reading of a limit that a device does not report, the refusal of what a device type does not offer, and the instance record of OptiX. M16 adds the upload of data into an existing buffer. M17 adds what the neural primitives of `slango` need: cooperative vectors with the conversion of their matrices, the address of a buffer as a shader parameter, and a compile session with the experimental features of Slang. M23 adds spheres, linear swept spheres, and opacity micromaps to acceleration structures, with the pipeline flags that a trace of them needs.
 
 ## 1. Introduction
 
@@ -28,7 +28,7 @@ The primary readers are the coding agents that implement the crate and the `rhi`
 
 ### 1.4. Scope
 
-This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, and of the cooperative vectors and device addresses of M17, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
+This document covers the crate and its dependencies, the ownership model, the public API of the compute path, of the rendering phase of M10, of the ray tracing of M14, of the CUDA and CPU device types of M15, of the upload into a buffer of M16, of the cooperative vectors and device addresses of M17, and of the spheres, swept spheres, and opacity micromaps of M23, errors, threading, the guards around calls into native code, the soundness invariants, the tests, the crate documentation, and the security and operational considerations.
 
 ### 1.5. Non-Goals
 
@@ -65,6 +65,8 @@ This document calls those files the writing guide, the coding standard, the arch
 - cooperative vector: A vector of a shader whose product with a matrix in a buffer the device computes with dedicated hardware. Its matrix is in one of four layouts, two of which, `InferencingOptimal` and `TrainingOptimal`, only the device knows.
 - debug callback: The object through which slang-rhi reports messages of its debug device, the validation layer, the driver, and Slang (Section 3.3 of the sys design).
 - debug device: The layer of slang-rhi that wraps a device when `DeviceDesc::enableValidation` is set and checks each call into slang-rhi against slang-rhi's own rules (`src/rhi.cpp:341-356`). It is not a validation layer of the graphics API.
+- linear swept sphere: The solid that a sphere covers when it moves along a segment while its radius changes linearly. It is a primitive for hair and curves.
+- opacity micromap: A GPU object that gives the opacity of small parts of a triangle, so that a ray can pass or hit a part without an any-hit entry point. Each of its entries covers one triangle, which the subdivision level `n` divides into 4^`n` micro-triangles. The 2-state format stores transparent or opaque for each micro-triangle, and the 4-state format can also store that the state is unknown, which leaves the decision to the any-hit entry point.
 - per-thread guard: The crate-private mark of this crate that records, for each thread, whether a call of the crate into slang-rhi is in progress on it (Section 8.2).
 - queue: The object of a device that executes command buffers.
 - root shader object: The shader object that holds the global parameters of the program of a bound pipeline.
@@ -223,7 +225,7 @@ Because of RKB-14, a program uses a scratch buffer for a second build only once 
 
 This is the one list of the known defects of the recorded slang-rhi. It has the columns of Section 3.12 of the `slang-compiler` design and follows the rules stated there, and every path in the column "Source" is in the slang-rhi tree.
 
-The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. The next defect takes RKB-27.
+The line numbers in the table are those of the recorded slang-rhi. The identifiers RKB-6, RKB-13, and RKB-16 belonged to defects that the recorded slang-rhi does not have. RKB-140 is out of sequence, so the next defect takes RKB-27.
 
 The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` requires for Slang. The checks of RHI-8, RHI-11, and RHI-20 are not guards, because a safe interface checks the bounds of an index and the valid use of the graphics API whatever slang-rhi does (Section 9.1).
 
@@ -252,6 +254,7 @@ The crate does not guard against these defects, as Hard Rule 14 of `AGENTS.md` r
 | RKB-24 | On Vulkan, slang-rhi records no barrier after an update in place, so a later read of the structure is not ordered with the write of the update. The smallest input is a structure built with `ALLOW_UPDATE`, an update of it in place, and a copy from it in a later submission | `ICommandEncoder::buildAccelerationStructure` with the same structure as source and destination, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-READ-AFTER-WRITE` for the copy on the NVIDIA RTX 4070 Laptop GPU on 2026-12-24, and nothing for a copy after a full rebuild. Loops of updates and ray queries gave the right pixels, and the layer reported nothing for a ray query. The crate does not guard against it, and its documentation recommends `CommandEncoder::global_barrier` after the update (Section 10.4) | `cmdBuildAccelerationStructure` requires the state `AccelerationStructureWrite` for the destination and then `AccelerationStructureRead` for the source (`src/vulkan/vk-command.cpp:1260-1264`), and commits both barriers before the build (`:1390`). For one buffer, the tracked state is then `AccelerationStructureRead`, which is also its default state (`src/vulkan/vk-device.cpp:2253`), so neither the end of the command buffer nor a later read adds a barrier (`src/state-tracking.h:53`, `:228-236`) | Not reported |
 | RKB-25 | On Vulkan, slang-rhi records no barrier between two builds of one command encoder into the same destination, so their writes are not ordered. The smallest input is two builds of one triangle into one bottom-level structure in one encoder, each with a scratch buffer of its own | `ICommandEncoder::buildAccelerationStructure`, through `CommandEncoder::build_acceleration_structure`, on Vulkan | The Khronos validation layer with synchronization validation reported `SYNC-HAZARD-WRITE-AFTER-WRITE` on the destination on 2026-12-24. The crate does not guard against it, and its documentation tells a program to record the two builds into two command buffers | Each build requires the state `AccelerationStructureWrite` for its destination (`src/vulkan/vk-command.cpp:1260`), and `StateTracking::setBufferState` adds a barrier only when the state changes or is `UnorderedAccess` (`src/state-tracking.h:53`) | Not reported |
 | RKB-26 | The bind of a pipeline aborts the process when the program has an array of resources without a length or with a link-time length. The smallest known inputs are a compute kernel with `StructuredBuffer<float> table[];`, and one with `extern static const int N = 2;` and `StructuredBuffer<float> table[N];`, each also with two `uniform float` parameters and one `RWStructuredBuffer<float>` | `IComputePassEncoder::bindPipeline`, through `ComputePass::bind_pipeline`, on a device of the type `Vulkan` or `Cpu` | Without a length, "Assertion failed: index < m_size" (`src/core/short_vector.h:187`), and with the link-time length, "Assertion failed: new_data != nullptr" (`src/core/short_vector.h:582`). Both observed on Vulkan on the NVIDIA adapter. On the CPU, the abort was observed for the array without a length and for a length that another module exports. Not run on CUDA or D3D12. The crate does not guard against it, and its documentation states the limit | Read in the source: Slang reports the binding count of the range as unbounded or unknown, which is -1 or -2, and the shader object layouts add it to their slot count without a check (`src/vulkan/vk-shader-object-layout.cpp:347`, `:362`, `src/cpu/cpu-shader-object-layout.cpp:26`, `:66`, `:70`) | Not reported |
+| RKB-140 | On Vulkan, a build of spheres with an index buffer uses the count of vertices as the count of primitives. By a reading, the smallest input is two vertices with an index buffer that holds one index | `ICommandEncoder::buildAccelerationStructure`, through the raw bindings of `slang-rhi-sys`, on Vulkan. The crate takes no indices for spheres (RHI-101) | Not observed. A reproduction needs a device with `VK_NV_ray_tracing_linear_swept_spheres`. By the reading, the build takes two spheres in place of one and reads past the indices | `primitiveCounts[i] = spheres.vertexCount` at `src/vulkan/vk-acceleration-structure.cpp:372`, although the backend passes the index buffer on at `:352-358` | Not reported |
 
 #### 3.1.1. Defects of the Platform
 
@@ -813,6 +816,8 @@ The upload of M16 adds the checks of RHI-49: the device, usage, and memory type 
 
 The cooperative vectors of M17 add the checks of RHI-52 and RHI-53, and device addresses those of RHI-54 and the refusal of addresses in `set_data` (RHI-11). The setters of resources and `object` take the place of a resource from the layout of their own object (RHI-11). The combinations of component types of a shader, its offsets into a matrix buffer, and its accesses through an address are not checked, and the documentation of the calls states this.
 
+The spheres, swept spheres, and opacity micromaps of M23 add the checks of RHI-100 to RHI-106, RHI-108, and RHI-109. RHI-102, RHI-104, and RHI-105 name what the crate documents and does not check.
+
 The crate does not check these conditions:
 
 - An unset element of an array on a Vulkan device without the feature `nullDescriptor` (RHQ-7).
@@ -853,13 +858,13 @@ The crate has unit tests in its modules and one integration-test binary, `tests/
 
 ### 10.2. The Fake for Miri
 
-RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, that no pipeline is bound after an error or a panic of the closure of a bind, the record of RHI-58, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, RHI-49, and RHI-52 to RHI-54, the return of an empty dispatch of compute and of rays after its checks and without a native call, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the ten interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`.
+RHI-16. The unit tests MUST test, under Miri, the owning interface pointer, the helper that runs the closures of RHI-9, RHI-27, and RHI-40 with a value, an error, and a panic of `f`, and that each of the three ends its pass, that no pipeline is bound after an error or a panic of the closure of a bind, the record of RHI-58, the per-thread guard and the collector, the bounds and usage checks of RHI-8, RHI-11, RHI-20, RHI-22, RHI-23 to RHI-28, RHI-49, and RHI-52 to RHI-54, the return of an empty dispatch of compute and of rays after its checks and without a native call, the choice of the target, profile, and macro of RHI-30, the building of `Binding`, the release after `submit`, and the mapping of result codes, against a fake of the twelve interfaces `IAccelerationStructure`, `IBuffer`, `IComputePassEncoder`, `IDevice`, `IMicromap`, `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, `IShaderObject`, `ICommandBuffer`, `ICommandEncoder`, and `ICommandQueue` built on the generated vtable structs, with its vtable functions defined `extern "system"`.
 
 TEST-7 of the coding standard asks for a fake of the interfaces, and the fake of `slang-compiler` is the model (SLC-25 of the `slang-compiler` design). The fake covers the interfaces whose counting and borrowing the unsafe code relies on. Its queue records the command buffers of each submission and holds a reference to each until it is freed, as slang-rhi does. Its shader object answers `getObject` from a list of objects keyed by binding range and array index, holds a reference to each, and writes null with `SLANG_OK` for a missing entry, as slang-rhi does. Its render pass records the binds, the render states, and the draws, shares its log with its root objects, and creates a new root object on each `bindPipeline`, as slang-rhi does (Section 3), so a unit test checks that a texture bound on a root object stays in the record of the pass after a rebind and that a draw then refuses it as a target. Its render pipeline exists because a bind holds an owned pipeline.
 
-The command encoder of the fake records uploads, conversions of matrices, and global barriers only and aborts the process on any other call. With it, a unit test shows that a refused upload reaches no native call, and that the offset and the bytes of an accepted one reach slang-rhi unchanged. Another shows that a conversion passes both buffers and every pair of matrices, and a third shows that a global barrier reaches the encoder.
+The command encoder of the fake records uploads, conversions of matrices, global barriers, and builds of acceleration structures and micromaps only and aborts the process on any other call. With it, a unit test shows that a refused upload reaches no native call, and that the offset and the bytes of an accepted one reach slang-rhi unchanged. Another shows that a conversion passes both buffers and every pair of matrices, and a third shows that a global barrier reaches the encoder.
 
-A fake of `IDevice` and `IRHI` would need a function for each of their many slots and would test only that the crate passes descriptors, which the `gpu` tests do on a real device. The bounds checks are pure functions over the numbers that the reflection calls return, so they run under Miri without the reflection of Slang (UNS-2).
+The fake of `IDevice` answers only `getMicromapSizes` and `createMicromap`. A full fake of `IDevice` and `IRHI` would need a function for each of their many slots and would test only that the crate passes descriptors, which the `gpu` tests do on a real device. The bounds checks are pure functions over the numbers that the reflection calls return, so they run under Miri without the reflection of Slang (UNS-2).
 
 The `Clone` of the handle types of Section 6.4 is tested at `Owned`, which each derived `Clone` calls. A unit test clones an `Owned` of the fakes of `IBuffer`, `ICommandQueue`, `IRenderPipeline`, and `IAccelerationStructure`, and checks that the clone adds a reference, that dropping the original releases one, and that the object is freed only when the clone drops. The handle types themselves hold a `Device`, which no fake provides, so two `gpu` tests of Section 10.3 cover their clones on a real device.
 
@@ -960,6 +965,10 @@ These are not verified:
 - The release of a pipeline on one thread while another thread dispatches, which the test of devices on two threads avoids on every adapter (WKB-1). The test also creates one pipeline on each thread, so it covers the concurrent creation of pipelines only once for each thread.
 - A rebind for which slang-rhi returns no root object on a real device, which was read in the source and not run.
 - A native submission that fails after some of its work has run. By a reading of the source, D3D12 signals its fence after it has executed the command lists (`src/d3d12/d3d12-command.cpp:2183-2195`), and CUDA executes the command buffers one after another (`src/cuda/cuda-command.cpp:1271-1314`), and either can then return an error. The crate leaves the states of its acceleration structures unchanged after every failed submission, so they can then differ from what the device holds.
+- Spheres and linear swept spheres on Vulkan or D3D12 hardware, where this project has not run them. No Vulkan adapter of the development container or of CI has the extension, and a D3D12 device of this crate never offers the features (Section 11.13.1).
+- Opacity micromaps on a D3D12 device with the ray tracing tier 1.2.
+- A device whose largest subdivision level of a micromap is below 12.
+- What a driver does with the values that the crate documents and does not check (RHI-102, RHI-104, and RHI-105).
 - A message of the debug callback from a thread of the driver.
 - That the SPIR-V that the device runs is optimized, beyond the absence of a message about `spirv-opt`.
 
@@ -979,7 +988,7 @@ In CI run 51537059915, all twelve tests of `gpu/ray_tracing/stale.rs` ran on WAR
 
 ## 11. Additions for M10 and M14 to M17
 
-Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, and Section 11.8 those of M17.
+Sections 11.1 to 11.4 hold the additions of M10, Section 11.5 those of M14, Section 11.6 those of M15, Section 11.7 the one of M16, Section 11.8 those of M17, and Section 11.13 those of M23.
 
 M10 adds to the crate what the backend `rhi` of `slango` needs (Sections 7.6 to 9.7 of `docs/design/slango.md`), in the two phases of the owner's decision 3 of Section 4.6 of that design. Every addition keeps the rule of RHI-20: the crate checks every condition of valid use that a safe call could break and that it can check, before the native call, because slang-rhi checks nothing without its debug device.
 
@@ -1163,7 +1172,7 @@ RHI-32. `Device::acceleration_structure_sizes(&self, inputs: &AccelerationStruct
 
 `AccelerationStructureBuildFlags` is a set of flags of `bitflags` with `ALLOW_UPDATE`, `ALLOW_COMPACTION`, `PREFER_FAST_TRACE`, `PREFER_FAST_BUILD`, and `MINIMIZE_MEMORY`, with the values of the header. `CreateMotion` is left out, because no backend of the crate builds motion, and D3D12 has none (Section 3). The crate refuses `PREFER_FAST_TRACE` together with `PREFER_FAST_BUILD` on every backend, because Vulkan makes the pair invalid (Section 3), and a bit outside `AccelerationStructureBuildFlags::all()`, in `acceleration_structure_sizes`, `create_acceleration_structure`, and every build.
 
-`AccelerationStructureBuildInputs<'a>` is a `#[non_exhaustive]` enumeration of `Triangles(&'a [AccelerationStructureBuildInputTriangles<'a>])`, `ProceduralPrimitives(&'a [AccelerationStructureBuildInputProceduralPrimitives<'a>])`, and `Instances { buffer: &'a InstanceBuffer, count: u32 }`, so the inputs of one build always have one type, as the header requires (`:1430`). Spheres and linear swept spheres stay out, because neither D3D12 nor the tested Vulkan adapters offer them.
+`AccelerationStructureBuildInputs<'a>` is a `#[non_exhaustive]` enumeration of `Triangles(&'a [AccelerationStructureBuildInputTriangles<'a>])`, `ProceduralPrimitives(&'a [AccelerationStructureBuildInputProceduralPrimitives<'a>])`, and `Instances { buffer: &'a InstanceBuffer, count: u32 }`, so the inputs of one build always have one type, as the header requires (`:1430`). M23 adds variants for spheres and linear swept spheres (Section 11.13.2).
 
 `AccelerationStructureBuildInputTriangles::new(vertices: &'a Buffer, vertex_count: u32)` takes vertices of three `f32` values with the stride 12 at the offset 0, and its builders `with_stride`, `with_offset`, `with_indices(indices: &'a Buffer, index_count: u32)` of 32-bit indices, and `with_flags(AccelerationStructureGeometryFlags)` change them. `AccelerationStructureBuildInputProceduralPrimitives::new(aabbs: &'a Buffer, count: u32)` takes boxes of six `f32` values with the stride 24 at the offset 0, with `with_stride`, `with_offset`, and `with_flags`. `AccelerationStructureGeometryFlags` has `OPAQUE` and `NO_DUPLICATE_ANY_HIT_INVOCATION`. The crate writes one motion step, no transform buffer, and the vertex format `RGB32Float`, the format that both graphics APIs must support for a build.
 
@@ -1630,6 +1639,190 @@ These tests need no cooperative vectors and never skip for lack of them:
 - The refusal of an address on D3D12, after which the pass stays usable.
 - A module marked `[ExperimentalModule]` that loads only in a session of RHI-56.
 
+### 11.13. Spheres, Swept Spheres, and Opacity Micromaps for M23
+
+M23 adds two kinds of geometry to the bottom-level structures of Section 11.5, spheres and linear swept spheres, and opacity micromaps for triangles. Every addition keeps the rule of RHI-20.
+
+#### 11.13.1. Facts
+
+This subsection is non-normative. Its line numbers are those of the recorded slang-rhi, and every fact is a reading of its source unless it says otherwise.
+
+These facts concern the devices:
+
+- The Vulkan backend reports `AccelerationStructureSpheres` and `AccelerationStructureLinearSweptSpheres` only from the extension `VK_NV_ray_tracing_linear_swept_spheres`, each from its own feature bit (`src/vulkan/vk-device.cpp:1038-1057`). It reports `OpacityMicromap` from `VK_EXT_opacity_micromap` on a device with synchronization 2 (`:989-1003`).
+- The D3D12 backend reports `OpacityMicromap` from the ray tracing tier 1.2 (`src/d3d12/d3d12-device.cpp:995-998`). It reports the two kinds of spheres only through NVAPI (`:1030`, `:1056-1077`), which the wrapper build turns off (Section 5.2 of the sys design), so a D3D12 device of this crate never has them. Without NVAPI, a build of either fails with `SLANG_E_NOT_AVAILABLE` (`src/d3d12/d3d12-acceleration-structure.cpp:258-260`).
+- The CUDA backend with OptiX always reports `OpacityMicromap`, and both kinds of spheres from OptiX 9.0 (`src/cuda/cuda-device.cpp:294-308`).
+- `vulkaninfo` on the NVIDIA RTX 4070 Laptop GPU with the driver 620.85.02 lists `VK_EXT_opacity_micromap`, with a largest subdivision level of 12 for both formats, and does not list `VK_NV_ray_tracing_linear_swept_spheres`. lavapipe lists neither.
+
+These facts concern the geometries:
+
+- OptiX refuses an index buffer for spheres (`src/cuda/optix-api-impl.cpp:453-456`).
+- For linear swept spheres, OptiX requires an index buffer, the chained end caps, and the successive mode (`:493-504`), and it never reads the format of the indices, so they are 32-bit (`:506-523`). Vulkan requires an index buffer in the successive mode (`VUID-VkAccelerationStructureGeometryLinearSweptSpheresDataNV-indexingMode-10427`) and radii of at least 0 (`VUID-VkAccelerationStructureGeometryLinearSweptSpheresDataNV-radiusData-10426`).
+- For both kinds, OptiX takes only positions of `RGB32Float` and radii of `R32Float` (`:445-452`, `:485-492`).
+- One Vulkan flag serves both pipeline flags of spheres (`src/vulkan/vk-utils.cpp:324-326`). OptiX loads one built-in intersection module for each flag, and a hit group selects it with the intersection name `__builtin_intersection__sphere` or `__builtin_intersection__linear_swept_spheres` (`src/cuda/optix-api-impl.cpp:949-982`, `:1010-1019`). On Vulkan and D3D12, the hit group names no intersection.
+
+These facts concern the micromaps:
+
+- `getMicromapSizes` and `createMicromap` of `IDevice` take their descriptors by reference (`include/slang-rhi.h:4103`, `:4118`). `ICommandEncoder::buildMicromap` takes the scratch as a `BufferOffsetPair` by value (`:2958`), so its slot is a placeholder of the bindings (RSYS-50 of the sys design).
+- A build of triangles reads its link from an `AccelerationStructureOpacityMicromapDesc` in the chain `next` of the input (`:1394-1395`, `:1622-1628`). The command list copies the link and its usage counts, and retains the micromap and the index buffer until the command buffer completes (`src/command-list.cpp:222-240`). The header requires that the micromap stays alive while a structure built with the link may be used (`include/slang-rhi.h:1609-1610`).
+- The debug device refuses a link without usage counts (`src/debug-layer/debug-helper-functions.cpp:331-337`).
+- slang-rhi offers no copy, compaction, or update of a micromap, and it does not report the largest subdivision level of a device. Vulkan guarantees a level of 3 only, while D3D12 and OptiX take 12 (`OPTIX_OPACITY_MICROMAP_MAX_SUBDIVISION_LEVEL`).
+- The deletion of a micromap is deferred as that of an acceleration structure is (`src/vulkan/vk-acceleration-structure.cpp:112-116`).
+- Every buffer that the crate creates starts its own allocation. The Vulkan backend binds it at the offset 0 of its own memory (`src/vulkan/vk-buffer.cpp:179`), the D3D12 backend creates a committed resource (`src/d3d12/d3d12-resource.cpp:135`), and the CUDA backend aligns it to 128 bytes (`src/cuda/cuda-buffer.cpp:93`), which is what OptiX requires of a micromap array. RHA-62 states what Vulkan and D3D12 need beyond this.
+
+#### 11.13.2. Spheres and Linear Swept Spheres
+
+RHI-100. `DeviceInfo` MUST offer `spheres`, `linear_swept_spheres`, and `opacity_micromaps`, read once by `Device::new` from the features `AccelerationStructureSpheres`, `AccelerationStructureLinearSweptSpheres`, and `OpacityMicromap`. Each use in this table MUST fail with the kind `Unsupported` before any native call when the device lacks the feature, because the use is then not valid use of the graphics API (RHI-31):
+
+| Feature | Uses that need it |
+| --- | --- |
+| `spheres` | Inputs of spheres, and `RayTracingPipelineFlags::SPHERES` |
+| `linear_swept_spheres` | Inputs of linear swept spheres, and `RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES` |
+| `opacity_micromaps` | Every call on a micromap, a link to one, `BufferUsage::MICROMAP_BUILD_INPUT`, `AccelerationStructureInstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE`, and `RayTracingPipelineFlags::OPACITY_MICROMAPS` |
+
+`Operation` gains one operation for each new call.
+
+RHI-101. `AccelerationStructureBuildInputs` MUST gain the variant `Spheres`, a slice of `AccelerationStructureBuildInputSpheres<'a>`, which `new(vertices: SphereVertices<'a>)` creates and `with_flags(AccelerationStructureGeometryFlags)` changes. `SphereVertices<'a>` is `Copy` and has these functions:
+
+- `new(positions: &'a Buffer, radii: &'a Buffer, count: u32)` takes positions of three `f32` values with the stride 12 and radii of one `f32` value with the stride 4, both at the offset 0. One buffer may hold both.
+- `with_position_layout(offset: u64, stride: u32)` and `with_radius_layout(offset: u64, stride: u32)` change them.
+
+The build MUST fail with `InvalidArgument` when a count is 0, an offset or a stride is not a multiple of 4, a stride is smaller than its element, a span leaves its buffer by the arithmetic of RHI-33, or a buffer lacks `ACCELERATION_STRUCTURE_BUILD_INPUT`. Otherwise, the device would read past a buffer.
+
+The input takes no indices, because OptiX refuses them and Vulkan builds the wrong number of spheres with them (RKB-140). They can be added later without a breaking change.
+
+RHI-102. `AccelerationStructureBuildInputs` MUST gain the variant `LinearSweptSpheres`, a slice of `AccelerationStructureBuildInputLinearSweptSpheres<'a>`, with these functions:
+
+- `new(vertices: SphereVertices<'a>, indices: &'a Buffer, index_count: u32, mode: LinearSweptSpheresIndexingMode)`.
+- `with_end_caps(LinearSweptSpheresEndCaps)`, which is `Chained` by default and can be `None`.
+- `with_flags(AccelerationStructureGeometryFlags)`.
+
+In the mode `List`, each pair of indices gives one segment, so the build MUST refuse an odd count with `InvalidArgument`, and the count of primitives is half the count of indices. In the mode `Successive`, each index `k` gives the segment from the vertex `k` to the vertex `k + 1`, and the count of primitives is the count of indices.
+
+The build MUST check the vertices as RHI-101 does, and that the index buffer has the usage and holds an index count above 0 of 32-bit indices at the offset 0. On a device of the type `Cuda`, it MUST refuse the mode `List` and the end caps `None` with `Unsupported` before any native call, because OptiX takes neither.
+
+The indices are always 32-bit and always present, so one form with the mode `Successive` and the default end caps is valid on every device type that offers the geometry.
+
+The crate reads neither the indices nor the radii. An index past the vertices, which includes `k + 1` in the mode `Successive`, and a negative radius are not valid use, and the documentation of both inputs MUST state this limit, as that of triangles does for their indices (RHI-33).
+
+For both kinds of geometry, the destination of a build is of the kind `BottomLevel`, and the shape that an update keeps (RHI-33) holds the counts, the flags, the mode, and the end caps.
+
+#### 11.13.3. Opacity Micromaps
+
+RHI-103. The crate MUST offer a micromap as a `Micromap`, which holds its `Device`, its size, and a state that its clones share, with these calls:
+
+- `Device::micromap_sizes(&self, desc: &MicromapBuildDesc<'_>) -> Result<MicromapSizes>` returns the size of the micromap and that of its scratch, after the checks of RHI-104 on the descriptor.
+- `Device::create_micromap(&self, size: u64) -> Result<Micromap>` refuses a size of 0 with `InvalidArgument`.
+- `CommandEncoder::build_micromap(&mut self, desc: &MicromapBuildDesc<'_>, micromap: &Micromap, scratch: &Buffer) -> Result<()>` records the build.
+
+`MicromapBuildDesc::new(data, triangles, usage)` takes these three values:
+
+- `data: &Buffer` holds the opacity values of the entries.
+- `triangles: &Buffer` holds one record of 8 bytes for each entry. `MicromapTriangle` has the fields `data_offset: u32`, `subdivision_level: u16`, and `format`, and `to_bytes() -> [u8; 8]` gives the record.
+- `usage: &[MicromapUsage]` is the histogram of the entries. `MicromapUsage` has the fields `count`, `subdivision_level`, and `format`, an `OpacityMicromapFormat` of `TwoState` or `FourState`.
+
+`with_flags` sets `MicromapBuildFlags`, which has `PREFER_FAST_TRACE` and `PREFER_FAST_BUILD`. The flag `AllowCompaction` of the header is left out, because slang-rhi offers no copy of a micromap.
+
+The descriptor takes no offsets into its two buffers. The graphics APIs require aligned addresses of both, and the offset 0 meets them (Section 11.13.1, RHA-62).
+
+RHI-104. `build_micromap` MUST check every condition of this list before the native call, and MUST fail with `InvalidArgument` when one does not hold:
+
+- Every object belongs to the device of the encoder. The two inputs have `MICROMAP_BUILD_INPUT`, and the scratch has `UNORDERED_ACCESS` and `DeviceLocal` memory and is neither input.
+- The flags hold no bit outside their `all()` and not both preferences.
+- The histogram is not empty, holds no pair of a level and a format twice, and has only counts above 0, whose sum does not overflow.
+- Each level is at most 12.
+- The buffer of the records holds 8 bytes for each entry of the histogram.
+- The micromap and the scratch have at least the sizes that `getMicromapSizes` reports for the descriptor.
+- No earlier call recorded a build of the micromap.
+
+A micromap is therefore built at most once. The recording marks it, so a second build is refused even when the program dropped the first command buffer, and the program creates another micromap. The micromap counts as built once a submitted command buffer has built it.
+
+A rebuild would change a micromap under the structures that link it, and the crate would have to track stale links as RHI-36 tracks stale structures. With one build, a link cannot go stale.
+
+The crate reads neither buffer. Its documentation MUST state that a record that disagrees with the histogram, or whose data leaves the data buffer, is not valid use of the graphics API.
+
+It MUST also state that a level above the limit of the device is not valid use, and which level Vulkan guarantees (Section 11.13.1). The crate cannot check that limit, because slang-rhi does not report it, and a bound at the guaranteed level would refuse levels that D3D12, OptiX, and the NVIDIA adapter of that section take. This follows the precedent of the maximum recursion (RHI-38). The entry REQ-44 of `docs/upstream-reports.md` asks slang-rhi to report the limit.
+
+RHI-105. `AccelerationStructureBuildInputTriangles::with_opacity_micromap(OpacityMicromapLink<'a>)` MUST link a micromap to a geometry of triangles. `OpacityMicromapLink<'a>` has these functions:
+
+- `new(micromap: &'a Micromap, usage: &'a [MicromapUsage])` gives a linear link, in which the triangle `i` uses the entry `base + i`.
+- `with_indices(indices: &'a Buffer)` gives an indexed link, with one 32-bit index for each triangle at the offset 0.
+- `with_base(base: u32)` sets the base, which is 0 by default.
+
+`usage` counts how often the triangles of the geometry use the entries of each level and format. `OpacityMicromapSpecialIndex::to_bits() -> u32` gives the four index values that name no entry: fully transparent, fully opaque, fully unknown transparent, and fully unknown opaque, which are -1 to -4.
+
+`acceleration_structure_sizes` and `build_acceleration_structure` MUST fail with `InvalidArgument` when one of these conditions does not hold:
+
+- The micromap is built and belongs to the device.
+- The usage meets the conditions of the histogram in RHI-104, and each of its pairs of a level and a format occurs in the histogram of the micromap.
+- For a linear link, the sum of the usage is the count of triangles, and the base plus that count is at most the count of entries.
+- For an indexed link, the sum of the usage is at most the count of triangles. Equal indices count each time, and special indices do not count. The index buffer has `ACCELERATION_STRUCTURE_BUILD_INPUT` and holds one index for each triangle.
+
+A link whose indices are all special has an empty usage, which the crate refuses, because the debug device of slang-rhi does. The crate does not read the indices, and its documentation MUST state that an index past the entries, or a usage that disagrees with the indices, is not valid use.
+
+RHI-106. From the submission of its build, the shared state of a bottom-level structure (RHI-32) MUST hold a clone of each micromap that its contents link, because the micromap must outlive the structure and slang-rhi does not ensure it (Section 11.13.1). A copy or a compaction MUST take the clones of its source. An update MUST link the same micromaps in the same way as the build, with the same usage and base, linear or indexed, or fail with `InvalidArgument`.
+
+A top-level structure keeps the micromaps alive as well, because it holds the shared state of its bottom-level structures (RHI-37).
+
+The crate leaves out the build flags `AllowOpacityMicromapUpdate` and `AllowDisableOpacityMicromaps` and the instance flag `DisableOpacityMicromaps`. That instance flag is valid only for a structure built with the second build flag, and a later rebuild can change the flags of a structure that an instance already names.
+
+RHI-107. The value that holds the raw inputs of a build MUST own each `AccelerationStructureOpacityMicromapDesc` and its usage counts in heap storage that lives until the native call returns, and `next` MUST point to that storage. Otherwise, a move of the inputs would leave the native call with a dangling pointer. The pointer is needed for the call only, because slang-rhi copies the descriptor and the counts (Section 11.13.1).
+
+#### 11.13.4. Pipelines and Traces
+
+RHI-108. `RayTracingPipelineDesc::with_flags(RayTracingPipelineFlags)` MUST set the geometry that a pipeline can trace beside triangles and boxes: `SPHERES`, `LINEAR_SWEPT_SPHERES`, and `OPACITY_MICROMAPS`, with no flag by default. `HitGroupDesc::with_built_in_intersection(BuiltInIntersection)` MUST mark a hit group for `Spheres` or `LinearSweptSpheres`. `create_ray_tracing_pipeline` MUST fail with `InvalidArgument` when a hit group names an intersection entry point and a built-in intersection, or when the descriptor lacks the flag of a built-in intersection.
+
+The crate passes OptiX the intersection name of Section 11.13.1, and a null name on every other device type, so one descriptor works on all of them. The hit group still needs an entry point of RHI-38, because a built-in intersection is not an entry point.
+
+RHI-109. `CommandQueue::submit` MUST refuse, with `InvalidArgument` and a message that names the missing flag, a ray tracing pass in which a bound top-level structure needs a flag that the pipeline bound with it lacks. It MUST then submit nothing and change no state.
+
+The shared state of a bottom-level structure records which of the three flags its contents need, a copy carries the record, and a top-level structure takes the records of the structures that it names together with the counts of RHI-37. The check runs at the submission, because a structure may change between its binding and the submission (RHI-36).
+
+A trace of geometry that the pipeline does not allow is not valid use of the graphics API. A ray query in a compute pass needs no flag.
+
+#### 11.13.5. Threading, Invariants, and the Fake
+
+`Micromap` implements `Clone` as the handles of Section 6.4 do. `Micromap`, `MicromapBuildDesc`, `OpacityMicromapLink`, `SphereVertices`, and the two inputs hold a native object or borrow one, so they are neither `Send` nor `Sync`. The flags, the enumerations, `MicromapSizes`, `MicromapUsage`, and `MicromapTriangle` are both (RHI-13).
+
+M23 adds these rows to the invariants of Section 9.2:
+
+| Invariant | Kept by |
+| --- | --- |
+| Every build of spheres, swept spheres, or a micromap stays within its destination, its scratch, and the buffers of its inputs, as far as the crate can check | RHI-101, RHI-102, and RHI-104 |
+| No structure links a micromap that is not built or that changes later | The single build of RHI-104 and the check of RHI-105 |
+| Every micromap lives while a structure that links it can be traced | The clones of RHI-106 and the deferred deletion of slang-rhi |
+| Every `next` pointer of a build points to live storage | RHI-107 |
+| No ray tracing pass traces geometry that its pipeline does not allow | RHI-109 |
+
+The fake of Section 10.2 records the raw build inputs of a call, so that a unit test can check each field. The C++ wrappers of both builds are native code that Miri cannot run (Section 11.5.1), so the unit tests MUST reach the builds of the fake without them.
+
+#### 11.13.6. Tests
+
+The unit tests run under Miri and cover these cases:
+
+- The encoding of each input against the fake: every offset, stride, mode, end cap, count, and flag, and the link with its base and its `next` pointer.
+- Every refusal of RHI-100 to RHI-105 and of RHI-108, and the refusal of RHI-106 for an update that links another micromap.
+- The clones of a micromap through a build, an update, a copy, and a drop of every handle.
+- The second build of a micromap, also after a drop of the first command buffer.
+- The check of RHI-109 for each flag.
+- The intersection names that OptiX gets, and the null name on the other device types.
+
+The `gpu` tests of micromaps on Vulkan compare each result with a computed value, through a ray query and through a ray tracing pipeline:
+
+- Entries in the 2-state format at the levels 0 and 1.
+- Unknown states of the 4-state format, which give candidates of a ray query and run the any-hit entry point.
+- The 2-state override by the instance flag and by the ray flag `RAY_FLAG_FORCE_OMM_2_STATE`.
+- The special indices.
+- An update, a compaction, and a drop of every handle before the trace.
+
+The `gpu` tests on a CUDA device with OptiX trace spheres and linear swept spheres. They check the hit distance, the index of the primitive, `IsSphereHit` or `IsLssHit`, and the position and the radius that the shader reads. They also trace a micromap, and check the refusal of a pipeline without the flag.
+
+On a Vulkan device without `VK_NV_ray_tracing_linear_swept_spheres`, a test checks the `Unsupported` errors and their text. The tests that trace spheres on Vulkan skip there.
+
+A further test compiles shaders with the intrinsics of spheres and swept spheres, and with their ray queries, to SPIR-V with `slang-compiler`, and checks the capabilities and the instructions of the module. It needs no device with the feature.
+
+A test that needs a feature of RHI-100 takes its device through the helper of RHI-41 and skips under ARCH-82 of the architecture design when the device lacks that feature.
+
 ## 12. Crate Documentation
 
 RHI-17. The crate-level documentation MUST state the compute path with a runnable example of the `gpu` tier marked `no_run`, that the crate always builds Slang and slang-rhi from source and what that build needs, the platforms of Section 7 of the sys design with the need of a program on Windows for `dxcompiler.dll`, that no type that holds a native object is `Send` or `Sync` and why, that the debug callback object of a device is never freed, that a panic in the debug callback or a C++ exception that escapes slang-rhi aborts the process, and a `# Features` section that names the Cargo features of the crate with their defaults. The methods of the compute path point to that example instead of repeating it.
@@ -1649,6 +1842,8 @@ From M15, the crate-level documentation also states for the CUDA and CPU device 
 From M16, the crate-level documentation also states the limit on overlapping uploads on Vulkan (RKB-20).
 
 From M17, the crate-level documentation also states the path of a cooperative vector from the list of combinations to a converted matrix, that only a Vulkan device with the feature offers these calls, and what the crate cannot check: the combinations that a shader uses, the offsets inside a shader, which MUST be multiples of 64 bytes for a matrix and of 16 for a vector, and the bounds of an access through a device address.
+
+From M23, the crate-level documentation also states the three features of RHI-100, the pipeline flags of RHI-108, that a micromap is built at most once, and what the crate does not check (RHI-102, RHI-104, and RHI-105). It MUST say on which device types this project has not run spheres and swept spheres (Section 10.4), so that a user does not take the feature as tested there.
 
 ## 13. Security Considerations
 
@@ -1786,6 +1981,11 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | An unset pointer that a shader reads on Vulkan | Not detected (RHI-58) | Set every pointer that the shader reads |
 | An unset element of an array on Vulkan or D3D12, where another element is set | Not detected. It reads zeros, on Vulkan only with the feature `nullDescriptor` (RHQ-7) | Set every element that the shader reads |
 | A buffer address for a parameter that is not a pointer or for a pointer in an array, at a misaligned offset, or without room for one value of the pointee | `ErrorKind::InvalidArgument` from `set_buffer_address` (RHI-54) | Declare the parameter as a pointer, and give an offset that is a multiple of the alignment of its values and leaves room for one |
+| Spheres, linear swept spheres, or an opacity micromap on a device without the feature | `ErrorKind::Unsupported` from the call that names it (RHI-100) | Use an adapter or a device type that offers the feature, which `DeviceInfo` reports |
+| The mode `List` or the end caps `None` for linear swept spheres on CUDA | `ErrorKind::Unsupported` from the call that takes the input (RHI-102) | Use the mode `Successive` and the default end caps |
+| A second build of a micromap, or a link to one that no submitted command buffer has built | `ErrorKind::InvalidArgument` (RHI-104, RHI-105) | Create another micromap, or submit the build before the link |
+| A trace of spheres, linear swept spheres, or a micromap with a pipeline without the matching flag | `ErrorKind::InvalidArgument` from `submit`, which submits nothing (RHI-109) | Set the flag with `RayTracingPipelineDesc::with_flags` |
+| A subdivision level of a micromap above the limit of the device | Not detected. The call reaches the driver, which is not valid use of the graphics API (RHI-104) | Keep the level within the limit of the device |
 
 ### 14.5. Logs
 
@@ -1804,6 +2004,7 @@ RHA-18, that a conversion of a matrix in a command encoder gives the bytes of th
 | Identifier | Assumption | What depends on it | Where it is confirmed |
 | --- | --- | --- | --- |
 | RHA-9 | The buffers that slang-rhi creates on a D3D12 device with ray tracing meet the alignment of a scratch buffer at the offset 0, which is 256 bytes. slang-rhi does not align a scratch buffer itself (Section 3). The Vulkan part of the assumption is confirmed (Section 3) | RHI-33 | The `gpu` tests of Section 11.5.2 on WARP in CI |
+| RHA-62 | A buffer at the offset 0 of its own allocation (Section 11.13.1) meets the alignment that Vulkan and D3D12 require of the data and the records of a micromap build, which is 256 bytes on Vulkan. slang-rhi does not align either address itself | RHI-103 | The `gpu` tests of micromaps of Section 11.13.6 on Vulkan under the Khronos validation layer, and a D3D12 device with the feature |
 
 RHA-1 to RHA-8 and RHA-10 to RHA-20 are retired, as the paragraphs before the table state. The next assumption takes RHA-21.
 
@@ -1827,6 +2028,7 @@ The owner's decision 7 of Section 4.8 of `docs/design/slango.md` answers RHQ-22,
 | RHQ-12 | Should the crate refuse a render pipeline on a Vulkan device without the feature `depthClamp`? slang-rhi enables depth clamping in every render pipeline, which is valid use of Vulkan only with that feature (RKB-9), and the crate does not check it. The NVIDIA RTX 4070 and lavapipe have the feature, and the D3D12 backend does not clamp | The owner of the project, by a decision | Not assigned |
 | RHQ-21 | Should the crate refuse a build whose indices reach past the vertex count of their geometry? It does not read the index buffer, so such a build reaches the driver, which is not valid use of either graphics API (RHI-33). The options are a read of the indices on the host before each build, which needs the buffer to be readable and costs a copy, a check in a compute kernel of the crate, or the documented limit, which the crate keeps now. `slango` checks the indices that it writes (Section 8.4 of `docs/design/slango.md`) | The owner of the project, by a decision | Not assigned |
 | RHQ-25 | Should the crate offer a path to an element of an array? Without one, a pointer in an array cannot be set, and on CUDA and the CPU neither can a plain value in an array of structures that also hold a resource (RHI-11). The options are an index in the path of `offset_of`, such as `s[1].g`, a method that takes an offset and an index, or the documented limit, which the crate keeps now. The recommendation is the index in the path, because it needs no new method, adds to the API without breaking it, and can give the uniform offset and the binding array index of the element together, as `ShaderCursor` does | The owner of the project, by a decision | Not assigned |
+| RHQ-66 | Does the owner accept the exception of ARCH-82 of the architecture design, by which a test of spheres, swept spheres, or opacity micromaps skips even when `SLANG_RUST_REQUIRE_RAY_TRACING` holds `1`? Without it, these tests fail wherever the variable is set, on the devices that ARCH-82 names | The owner of the project, by a decision | M23 |
 
 ## 17. References
 
@@ -1856,7 +2058,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-13 | 7 | Types that hold native objects are neither `Send` nor `Sync`, and value types are both, with assertion tests. |
 | RHI-14 | 7 | Every call through `IRHI` holds one crate-private lock, taken after the per-thread guard, and the crate never destroys the instance. |
 | RHI-15 | 8.1 | Every native call runs in the per-thread guard, the Slang call guard of `slang-compiler`, and the crate's abort guard, innermost. |
-| RHI-16 | 10.2 | Miri tests the counting, the closures of passes and binds, the record of required parameters, the guards, the checks, `Binding`, `submit`, and the result mapping against a fake of ten interfaces. |
+| RHI-16 | 10.2 | Miri tests the counting, the closures of passes and binds, the record of required parameters, the guards, the checks, `Binding`, `submit`, and the result mapping against a fake of twelve interfaces. |
 | RHI-17 | 12 | The crate documentation states the path, the build, the platforms, the threading, the leaked callback, the aborts, the features, the errors of a closure, unset parameters, and the changes since the last release. |
 | RHI-18 | 8.2 | A per-thread mark makes a reentrant call into slang-rhi panic before it starts. |
 | RHI-19 | 8.3 | A per-thread collector returns the messages of Slang with the call of the same thread that caused them. |
@@ -1899,3 +2101,13 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-56 | 11.8.4 | A `CompileSessionDesc` can turn on the experimental features of Slang for its session. |
 | RHI-57 | 11.8.5 | Each `gpu` test of cooperative vectors takes its device through one helper that skips without the feature under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
 | RHI-58 | 6.7 | A bind fails when its closure leaves a required parameter unset: every declared resource and pointer on the CPU and CUDA, and every used resource on Vulkan and D3D12. |
+| RHI-100 | 11.13.2 | `DeviceInfo` reports the features of spheres, linear swept spheres, and opacity micromaps, and each use without its feature fails with `Unsupported` before any native call. |
+| RHI-101 | 11.13.2 | A build takes spheres from checked spans of positions and radii, without indices. |
+| RHI-102 | 11.13.2 | A build takes linear swept spheres with 32-bit indices, a mode, and end caps, and refuses on CUDA what OptiX does not take. The indices and radii are documented and not checked. |
+| RHI-103 | 11.13.3 | `Micromap` with its sizes, its creation, and its build from a data buffer, a buffer of 8-byte records, and a histogram, all at the offset 0. |
+| RHI-104 | 11.13.3 | A build of a micromap checks its histogram, levels up to 12, buffers, sizes, and scratch, and each micromap is built at most once. The limit of the device on the level is documented and not checked. |
+| RHI-105 | 11.13.3 | A link gives each triangle an entry of a built micromap, linear or indexed, after checks of its usage, base, and index buffer. |
+| RHI-106 | 11.13.3 | The state of a structure keeps the micromaps that it links, a copy takes them, and an update links the same ones in the same way. |
+| RHI-107 | 11.13.3 | The raw inputs own the storage of each link that `next` points to. |
+| RHI-108 | 11.13.4 | A pipeline states by flags which of the new geometries it traces, and a hit group can name a built-in intersection, which only OptiX gets by name. |
+| RHI-109 | 11.13.4 | `submit` refuses a ray tracing pass whose bound structure needs a flag that its pipeline lacks. |

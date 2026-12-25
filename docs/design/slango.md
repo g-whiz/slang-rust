@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slango`, the high-level library for running Slang code on a GPU from Rust, as milestones M3 and M4 define it, with the compute kernel example and the windowed renderer example. `slango` calls the existing compute entry points of a Slang module on wgpu, with bindings built from Slang's reflection alone, and draws with existing vertex and fragment entry points into a texture. The design rests on the facts about Slang's SPIR-V on wgpu's validated shader path, loads a module into an owned layout snapshot that frees every Slang object, and uses no unsafe code. The wgpu backend sits behind a default Cargo feature, the functions that take or return a wgpu object sit behind an opt-in feature that is exempt from semantic versioning, and every public option struct and enumeration is non-exhaustive. For M10, it specifies a second backend: slang-rhi behind the opt-in Cargo feature `rhi`, which excludes the feature `wgpu`, so that each build has exactly one backend, at parity with wgpu for compute kernels and for vertex and fragment pipelines, with every public type that holds a GPU object neither `Send` nor `Sync`. For M14, it specifies ray tracing on the backend `rhi`: bottom-level structures of triangles and boxes, top-level structures of instances with their update and compaction, ray tracing pipelines whose hit groups a program names in a builder, the dispatch of rays with parameters set by name, ray queries from compute kernels, and the headless path tracer example, while the backend `wgpu` reports ray tracing as unsupported. For M15, it specifies the opt-in device types CUDA, with ray tracing through OptiX, and the CPU on the backend `rhi`, chosen through an option of the device, with the walk and the marshalling that their targets need and the calls that each type refuses. For M16, it specifies calls of plain Slang functions on both backends: a kernel that `slango` generates and caches for each signature, tensors with views, broadcasting, and reverse-mode gradients that accumulate without an optional device feature. For M17, it specifies the optimizer Adam on both backends, a setter that binds the gradient of a tensor to a kernel, half-precision matrices for cooperative vectors on the backend `rhi`, the opt-in Cargo feature `neural` with Slang's module `slang.neural`, and an example that fits a small network to a function.
+This document specifies `slango`, the high-level library for running Slang code on a GPU from Rust, as milestones M3 and M4 define it, with the compute kernel example and the windowed renderer example. `slango` calls the existing compute entry points of a Slang module on wgpu, with bindings built from Slang's reflection alone, and draws with existing vertex and fragment entry points into a texture. The design rests on the facts about Slang's SPIR-V on wgpu's validated shader path, loads a module into an owned layout snapshot that frees every Slang object, and uses no unsafe code. The wgpu backend sits behind a default Cargo feature, the functions that take or return a wgpu object sit behind an opt-in feature that is exempt from semantic versioning, and every public option struct and enumeration is non-exhaustive. For M10, it specifies a second backend: slang-rhi behind the opt-in Cargo feature `rhi`, which excludes the feature `wgpu`, so that each build has exactly one backend, at parity with wgpu for compute kernels and for vertex and fragment pipelines, with every public type that holds a GPU object neither `Send` nor `Sync`. For M14, it specifies ray tracing on the backend `rhi`: bottom-level structures of triangles and boxes, top-level structures of instances with their update and compaction, ray tracing pipelines whose hit groups a program names in a builder, the dispatch of rays with parameters set by name, ray queries from compute kernels, and the headless path tracer example, while the backend `wgpu` reports ray tracing as unsupported. For M15, it specifies the opt-in device types CUDA, with ray tracing through OptiX, and the CPU on the backend `rhi`, chosen through an option of the device, with the walk and the marshalling that their targets need and the calls that each type refuses. For M16, it specifies calls of plain Slang functions on both backends: a kernel that `slango` generates and caches for each signature, tensors with views, broadcasting, and reverse-mode gradients that accumulate without an optional device feature. For M17, it specifies the optimizer Adam on both backends, a setter that binds the gradient of a tensor to a kernel, half-precision matrices for cooperative vectors on the backend `rhi`, the opt-in Cargo feature `neural` with Slang's module `slang.neural`, and an example that fits a small network to a function. For M23, it specifies spheres, linear swept spheres, and opacity micromaps from host data on the backend `rhi`.
 
 ## 1. Introduction
 
@@ -46,13 +46,15 @@ For M8, it covers the Cargo feature `wgpu`, the module `slango::wgpu_30` with it
 
 For M10, it covers the backend `rhi`: the facts it relies on, the owner's decisions, the feature, the structure of a crate with one backend for each build, loading, buffers, textures, the call, the draw, errors, threading, the tests, and the migration of a program. The design of M10 is in Sections 3.11, 4.6, 4.7, 6.1 to 6.4, 7.6, 7.7, 8.3, 9.6, 9.7, 13.7, and 17.6, and it changes the other sections where they name M10. The additions to `slang-rhi` that the backend needs are in Section 11 of `docs/design/slang-rhi.md`.
 
-For M14, it covers ray tracing on the backend `rhi` and example 6, in Sections 3.12, 4.8, 5.6, 6.6, 7.8, 8.4, 9.8, 9.9, 13.8, and 13.9, and it changes the other sections where they name M14. The additions to `slang-rhi` are in Section 11.5 of `docs/design/slang-rhi.md`. M14 leaves out motion blur, spheres and swept spheres, shader records with local parameters, several shader tables for one pipeline, geometries from GPU buffers (SOQ-14), ray queries in render pipelines, and ray tracing on the backend `wgpu`.
+For M14, it covers ray tracing on the backend `rhi` and example 6, in Sections 3.12, 4.8, 5.6, 6.6, 7.8, 8.4, 9.8, 9.9, 13.8, and 13.9, and it changes the other sections where they name M14. The additions to `slang-rhi` are in Section 11.5 of `docs/design/slang-rhi.md`. M14 leaves out motion blur, spheres and swept spheres, which M23 adds, shader records with local parameters, several shader tables for one pipeline, geometries from GPU buffers (SOQ-14), ray queries in render pipelines, and ray tracing on the backend `wgpu`.
 
 For M15, it covers the CUDA and CPU device types, in Sections 3.13, 4.9, 6.7, 7.9, 9.10, and 13.10.
 
 For M16, it covers calls of plain Slang functions through generated kernels, tensors, broadcasting, and reverse-mode gradients on both backends, and the extension of the compute kernel example. The design is in Sections 3.14, 4.10, 5.7, 6.8, 7.10 to 7.12, 8.5, 9.11 to 9.13, 13.3, and 13.11, and it changes the other sections where they name M16.
 
 For M17, it covers the optimizer, the binding of gradients to a kernel, cooperative vectors and `slang.neural` on the backend `rhi`, and example 9. The design is in Sections 3.15, 4.11, 5.8, 6.9, 7.13, 8.6, 9.14, 9.15, 13.12, and 13.13, and it changes the other sections where they name M17. The additions to `slang-rhi` are in Section 11.8 of `docs/design/slang-rhi.md`.
+
+For M23, it covers spheres, linear swept spheres, and opacity micromaps on the backend `rhi`, in Section 8.7, and it changes the other sections where they name M23. The additions to `slang-rhi` are in Section 11.13 of `docs/design/slang-rhi.md`.
 
 ### 1.5. Non-Goals
 
@@ -143,7 +145,7 @@ Section 2.1 of `docs/design/architecture.md` defines adapter, buffer, compute di
 
 For M14, it adds these terms of ray tracing:
 
-- acceleration structure: A GPU object that holds geometry in a form that rays search fast. A bottom-level structure (BLAS) holds triangles or axis-aligned bounding boxes, and a top-level structure (TLAS) holds instances of bottom-level structures.
+- acceleration structure: A GPU object that holds geometry in a form that rays search fast. A bottom-level structure (BLAS) holds triangles, axis-aligned bounding boxes, spheres, or linear swept spheres, and a top-level structure (TLAS) holds instances of bottom-level structures.
 - axis-aligned bounding box (AABB): A box given by its two corners whose edges follow the axes, which stands for procedural geometry that an intersection entry point tests.
 - hit group: The closest-hit, any-hit, and intersection entry points that run for a hit on one kind of geometry, under one name.
 - instance of a top-level structure: One placement of a bottom-level structure in a top-level structure, with a transform, an identifier, a mask, and an offset of its hit group. It differs from the instance of a draw.
@@ -152,6 +154,8 @@ For M14, it adds these terms of ray tracing:
 - refit: An update of a structure with moved geometry and the same shape, which is faster than a build.
 - shader table: The table of a ray tracing pipeline that holds its ray generation, miss, hit group, and callable shaders in order, through which a trace selects the shader of each event.
 - compaction: A copy of a built structure into a smaller one of the size that a query reports.
+
+For M23, it uses the terms linear swept sphere and opacity micromap of Section 2.1 of `docs/design/slang-rhi.md`.
 
 For M16, it adds these terms of functions and tensors:
 
@@ -1202,7 +1206,7 @@ The types are these:
 
 | Type | Holds or means |
 | --- | --- |
-| `RayTracingSupport` | Whether the device builds acceleration structures, runs ray tracing pipelines, and runs ray queries, through `acceleration_structures`, `pipelines`, and `ray_queries`, each a `bool` that the method returns from `self`, because the type is `Copy`. On the backend `wgpu`, all three are `false` |
+| `RayTracingSupport` | Whether the device builds acceleration structures, runs ray tracing pipelines, and runs ray queries, through `acceleration_structures`, `pipelines`, and `ray_queries`, each a `bool` that the method returns from `self`, because the type is `Copy`. On the backend `wgpu`, all are `false` |
 | `BlasGeometry<'a>` | One geometry of a bottom-level structure, from host data: `triangles(vertices: &'a [[f32; 3]])` with `with_indices(&'a [u32])`, or `aabbs(boxes: &'a [Aabb])`, each with `with_opaque(bool)`, which is `true` by default. A geometry of boxes with indices is refused by SLO-48. It has `PartialEq` |
 | `Aabb` | An axis-aligned bounding box of two corners, `Aabb::new(min: [f32; 3], max: [f32; 3])`, with the layout of the box of slang-rhi |
 | `BlasOptions`, `TlasOptions` | The public fields `allow_update`, `allow_compaction`, and `preference`, a `BuildPreference` of `FastTrace`, the default, or `FastBuild`, each with its `with_` method, and `Default`. Both are `Clone` and not `Copy`, so that a later field of any type keeps the signatures that take them by reference |
@@ -1215,7 +1219,9 @@ The types are these:
 | `RayTracingPipeline` | A pipeline with its shader table, its merged layout snapshot, and the names of its entry points and hit groups |
 | `Trace<'p>` | The builder of a dispatch of rays, which sets parameters by name as a `Call` does (SLO-55) |
 
-`Blas`, `Tlas`, `RayTracingPipeline`, and `Trace` fall under SLO-17. `BlasGeometry` and `Instance` borrow host data or a `Blas`, so they are neither `Send` nor `Sync` either. `Aabb`, `InstanceFlags`, the options, `BuildPreference`, `HitGroup`, and `RayTracingSupport` hold no GPU object and are both.
+M23 adds `LinearSweptSpheresIndexing`, `LinearSweptSpheresEndCaps`, `OpacityMicromapEntry`, `OpacityMicromapIndex`, `RayTracingPipelineFlags`, and `BuiltInIntersection`, and new functions of `RayTracingSupport`, `BlasGeometry`, `InstanceFlags`, and `RayTracingPipelineBuilder` (Section 8.7).
+
+`Blas`, `Tlas`, `RayTracingPipeline`, and `Trace` fall under SLO-17. `Instance` borrows a `Blas`, so it is neither `Send` nor `Sync` either. `BlasGeometry` borrows host data only, and it, `Aabb`, `InstanceFlags`, the options, `BuildPreference`, `HitGroup`, `RayTracingSupport`, and the types of M23 hold no GPU object and are both.
 
 The options structs, `RayTracingSupport`, and `BuildPreference` are `#[non_exhaustive]` (SLO-32). `Aabb` has public fields `min` and `max` and is `#[non_exhaustive]` too, and `Aabb::new` creates one.
 
@@ -1627,13 +1633,13 @@ The backend `rhi` keeps no `slang_rhi::InstanceBuffer`, because a build of `slan
 
 Each backend defines the record of one instance, `InstanceRecord`, and the function `instance_record`, which the shared check of SLO-49 calls for each checked instance, so the shared module holds no field that only one backend reads. On the backend `rhi`, the record is the `slang_rhi::Instance` of the instance, and on the backend `wgpu`, it is a reference to the uninhabited structure of its `Blas`.
 
-On the backend `wgpu`, `Device::ray_tracing_support` returns three `false` values, and `Blas::new`, `Tlas::new`, and `RayTracingPipelineBuilder::build` run the shared checks of their arguments and then return `ErrorKind::Unsupported` with a message that says that ray tracing needs the backend `rhi`. wgpu 30 offers ray tracing only as an experimental feature (A-22 of the architecture design), which the owner's decision 3 of Section 15.17 of that design leaves out.
+On the backend `wgpu`, `Device::ray_tracing_support` returns `false` for every feature, and `Blas::new`, `Tlas::new`, and `RayTracingPipelineBuilder::build` run the shared checks of their arguments and then return `ErrorKind::Unsupported` with a message that says that ray tracing needs the backend `rhi`. wgpu 30 offers ray tracing only as an experimental feature (A-22 of the architecture design), which the owner's decision 3 of Section 15.17 of that design leaves out.
 
 The walk records an acceleration structure among the parameters of a kernel on both backends (SLO-51). The load of the backend `wgpu` keeps a kernel that uses one as a rejected kernel, of the kind `ErrorKind::Unsupported` with a message that names the kernel and the parameter, and creates every other kernel of the module. For the name of such a kernel, `Module::kernel` returns the error of the rejection, with the operation "find a kernel". A kernel that does not use the parameter loads, because Slang leaves an unused binding out of the SPIR-V. `Call::tlas` exists on the backend `wgpu`, but no `Tlas` exists there to pass to it.
 
 A module keeps a list of rejected kernels, which both backends fill and `Module::kernel` reads, so that a kernel that the backend or the device cannot run leaves the other kernels usable (SLO-8). The record of a rejected kernel holds a `Rejection`, the type that a rejected render entry point holds, so every rejection has one form (Section 7.1).
 
-On the backend `rhi`, `Device::ray_tracing_support` returns the features of RHI-31 of `docs/design/slang-rhi.md`, which `slango` reads from the `DeviceInfo` of its device. Each call that needs a feature that the device lacks returns `ErrorKind::Unsupported` before any call into `slang-rhi`, with a message that names the feature and the adapter, so that the kind and the text are those of `slango` and not of `slang-rhi`. The shared checks of the arguments run first, on both backends, so a call with bad arguments gives `InvalidArgument` whatever the device offers.
+On the backend `rhi`, `Device::ray_tracing_support` returns the features of RHI-31 and RHI-100 of `docs/design/slang-rhi.md`, which `slango` reads from the `DeviceInfo` of its device. Each call that needs a feature that the device lacks returns `ErrorKind::Unsupported` before any call into `slang-rhi`, with a message that names the feature and the adapter, so that the kind and the text are those of `slango` and not of `slang-rhi`. The shared checks of the arguments run first, on both backends, so a call with bad arguments gives `InvalidArgument` whatever the device offers.
 
 The load of a kernel that uses an acceleration structure on a device without `RayQuery` keeps the kernel as a rejected kernel, as the backend `wgpu` does, before `slang-rhi` creates its pipeline. Each call needs one feature:
 
@@ -1642,6 +1648,7 @@ The load of a kernel that uses an acceleration structure on a device without `Ra
 | `Blas::new`, `Tlas::new`, `Blas::update`, `Blas::compact`, `Tlas::update`, `Tlas::compact` | `acceleration_structures` |
 | `RayTracingPipelineBuilder::build` | `pipelines` |
 | The load of a kernel that uses an acceleration structure | `ray_queries` |
+| A call that uses spheres, linear swept spheres, or an opacity micromap | The feature of SLO-130 as well |
 
 A kernel that uses a ray query can also fail earlier, with `ErrorKind::Compile`, when Slang refuses to generate its code for a device without the capability, which SOA-14 states.
 
@@ -2053,7 +2060,7 @@ Both compiles of `precompile_file` collect the records, with every binding taken
 
 The module keeps every record, usable or not, in the shared list from which `RayTracingPipelineBuilder::build` reads, and the backend `rhi` keeps the Slang entry point and the places of each usable record beside it.
 
-SLO-53. `RayTracingPipeline::builder(module: &Module) -> RayTracingPipelineBuilder<'_>` MUST return a builder with these methods, each of which takes and returns the builder: `ray_generation(name: &str)`, `miss(name: &str)`, `callable(name: &str)`, `hit_group(group: HitGroup)`, `max_payload_size(bytes: u32)`, `max_attribute_size(bytes: u32)`, and `max_recursion(depth: u32)`, whose default is 1. `RayTracingPipelineBuilder::build(self) -> Result<RayTracingPipeline>` MUST check, before any call into `slang-rhi`, every condition of this list, and MUST fail when one does not hold, with `ErrorKind::NotFound` for a name that is no entry point of its stage and with `ErrorKind::InvalidArgument` for every other condition, with a message that names the entry point, the hit group, or the setter:
+SLO-53. `RayTracingPipeline::builder(module: &Module) -> RayTracingPipelineBuilder<'_>` MUST return a builder with these methods, each of which takes and returns the builder: `ray_generation(name: &str)`, `miss(name: &str)`, `callable(name: &str)`, `hit_group(group: HitGroup)`, `max_payload_size(bytes: u32)`, `max_attribute_size(bytes: u32)`, and `max_recursion(depth: u32)`, whose default is 1. M23 adds `flags` and `built_in_intersection` (Section 8.7.3). `RayTracingPipelineBuilder::build(self) -> Result<RayTracingPipeline>` MUST check, before any call into `slang-rhi`, every condition of this list, and MUST fail when one does not hold, with `ErrorKind::NotFound` for a name that is no entry point of its stage and with `ErrorKind::InvalidArgument` for every other condition, with a message that names the entry point, the hit group, or the setter:
 
 - The builder has at least one ray generation shader, and each name of each list is used once in that list.
 - Each name of a ray generation, miss, or callable shader is an entry point of the module of that stage, and each hit group has a name that no other hit group has and at least one entry point, each an entry point of the module of the stage of its place.
@@ -2067,7 +2074,7 @@ After the checks of the list, `build` MUST do these steps. It MUST fail as a who
 - Merge the global bindings of every named entry point by the key of the backend `rhi` (Section 6.1), with the conflict check and message of the merge of a render pipeline.
 - Create the pipeline in the session of the load. It composes the module with every named entry point, links the program, and creates the shader program, the ray tracing pipeline with the hit groups in the order of the builder (RHI-38), and the shader table of SLO-54 (RHI-39).
 
-The builder mirrors the hit group descriptor of slang-rhi, by the owner's decision 1 of Section 15.17 of the architecture design: `HitGroup::new(name: &str)` with `with_closest_hit(name: &str)`, `with_any_hit(name: &str)`, and `with_intersection(name: &str)`. A hit group of triangles names a closest-hit or any-hit entry point, and a hit group of boxes also names its intersection entry point, which the geometry decides and no check can see before a trace.
+The builder mirrors the hit group descriptor of slang-rhi, by the owner's decision 1 of Section 15.17 of the architecture design: `HitGroup::new(name: &str)` with `with_closest_hit(name: &str)`, `with_any_hit(name: &str)`, and `with_intersection(name: &str)`. A hit group of triangles names a closest-hit or any-hit entry point, a hit group of boxes also names its intersection entry point, and one of spheres or linear swept spheres takes a built-in intersection (SLO-137), which the geometry decides and no check can see before a trace.
 
 As built, `build` runs the checks in this order: the lists and the sizes, which need no record, then the feature of Section 6.6, then the names against the records, then the rejected records, and then the merge. The checks of SLO-53 add three conditions, each refused with `ErrorKind::InvalidArgument`. slang-rhi refuses the first two itself, so `slango` checks them first to give `InvalidArgument` rather than the kind `Backend` of a refusal of slang-rhi (SLO-42). slang-rhi does not detect the third:
 
@@ -2541,12 +2548,12 @@ On the backend `rhi`, a `Texture` is a two-dimensional texture of `slang-rhi` wi
 
 SLO-48. `Blas::new(device: &Device, geometries: &[BlasGeometry<'_>], options: &BlasOptions) -> Result<Blas>` MUST check, before any call into `slang-rhi`, every condition of this list, and MUST fail with `ErrorKind::InvalidArgument` naming the geometry when one does not hold:
 
-- The list is not empty, and its geometries are all triangles or all boxes.
+- The list is not empty, and its geometries have one kind: triangles, boxes, or one of the kinds of M23 (Section 8.7.1).
 - Each geometry of triangles has at least one vertex. With indices, its index count is above 0 and a multiple of 3, and each index is below its vertex count. Without indices, its vertex count is a multiple of 3.
 - Each geometry of boxes has at least one box and no indices, and no box has a `min` above its `max` on an axis.
 - Each count fits a `u32`.
 
-On the backend `rhi`, it MUST then create one buffer of `slang-rhi` for each list of vertices, indices, and boxes, with `ACCELERATION_STRUCTURE_BUILD_INPUT` and the data as initial data, ask for the sizes, create the structure and a scratch buffer of the build scratch size, record one build in one command encoder, submit it to the queue of the device, and return the `Blas`, which a later call can use at once, because every later call of `slango` runs on the same queue after it (RHI-33 of `docs/design/slang-rhi.md`).
+On the backend `rhi`, it MUST then create one buffer of `slang-rhi` for each list of a geometry, such as its vertices, indices, or boxes, with `ACCELERATION_STRUCTURE_BUILD_INPUT` and the data as initial data, ask for the sizes, create the structure and a scratch buffer of the build scratch size, record one build in one command encoder, submit it to the queue of the device, and return the `Blas`, which a later call can use at once, because every later call of `slango` runs on the same queue after it (RHI-33 of `docs/design/slang-rhi.md`).
 
 The check refuses indices on a geometry of boxes, because `with_indices` exists on every `BlasGeometry` and a geometry of boxes has no use for them, so they would otherwise pass unread.
 
@@ -2708,6 +2715,78 @@ These alternatives were rejected:
 - `half` parameters with an optimizer of their own, which SlangPy's sample wraps around an `f32` copy (Section 3.15), hold the same two copies and add an optimizer type.
 - A matrix type that is generic over its component type would offer types that no listed combination trains with.
 - A conversion on the host in each step would copy every weight and gradient through host memory.
+
+### 8.7. Spheres, Swept Spheres, and Opacity Micromaps
+
+This section is the design of M23 for the backend `rhi`. It adds to the types of Section 5.6 and to the calls of Section 8.4, and every signature exists on the backend `wgpu` too, where each call fails as Section 6.6 states. Section 11.13 of `docs/design/slang-rhi.md` holds the facts and the checks of `slang-rhi`.
+
+SLO-130. `RayTracingSupport` MUST gain the methods `spheres`, `linear_swept_spheres`, and `opacity_micromaps`. Each geometry, flag, and built-in intersection of this section MUST fail with `ErrorKind::Unsupported` when the device lacks its feature, in the order of checks that Section 6.6 gives.
+
+The crate documentation MUST state that this project has not run spheres or linear swept spheres on Vulkan or D3D12 hardware, so that a user does not take the feature as tested there (Section 10.4 of `docs/design/slang-rhi.md`).
+
+#### 8.7.1. Geometries
+
+SLO-131. `BlasGeometry::spheres(centres: &'a [[f32; 3]], radii: &'a [f32])` MUST describe one sphere for each centre. `Blas::new` MUST fail with `ErrorKind::InvalidArgument`, naming the geometry, when one of these conditions does not hold:
+
+- There is at least one centre, and the two slices have the same length.
+- Each centre is finite, and each radius is finite and at least 0.
+- The geometry has no indices, for the reason that SLO-48 gives for boxes.
+
+SLO-132. `BlasGeometry::linear_swept_spheres(vertices: &'a [[f32; 3]], radii: &'a [f32], indices: &'a [u32], mode: LinearSweptSpheresIndexing)` MUST describe the segments that the indices give in the mode `List` or `Successive` (RHI-102 of `docs/design/slang-rhi.md`). `with_end_caps(LinearSweptSpheresEndCaps)` sets the end caps, which are `Chained` by default and can be `None`.
+
+`Blas::new` MUST check the vertices and the radii as SLO-131 does, and MUST fail with `InvalidArgument` when there is no index, when an index is past the vertices, or when the count of a `List` is odd. In the mode `Successive`, the vertex after each index must exist too. On a device of the type `Cuda`, the mode `List` and the end caps `None` MUST fail with `Unsupported`, for the reason of RHI-102.
+
+`slango` reads every index and radius that it writes, so it refuses the values that `slang-rhi` documents and does not check.
+
+The shape of an update (SLO-50) also holds the count of spheres, and for linear swept spheres the indices, the mode, and the end caps. An update can move the centres and change the radii.
+
+#### 8.7.2. Opacity Micromaps
+
+SLO-133. `BlasGeometry::with_opacity_micromap(entries: &'a [OpacityMicromapEntry<'a>], indices: &'a [OpacityMicromapIndex])` MUST give each triangle of a geometry its opacity. An entry is `OpacityMicromapEntry::two_state(level: u32, bits: &'a [u8])` or `four_state(level: u32, bits: &'a [u8])`, whose bits hold 1 or 2 bits for each micro-triangle, packed from the least significant bit of each byte.
+
+An index is `OpacityMicromapIndex::Entry(u32)`, or one of `Transparent`, `Opaque`, `UnknownTransparent`, and `UnknownOpaque`, which give the whole triangle one state and need no entry.
+
+`Blas::new` MUST fail with `InvalidArgument`, naming the geometry, when one of these conditions does not hold:
+
+- The geometry holds triangles, and there is one index for each triangle.
+- Each level is at most 12, and the bits of an entry have exactly the size of its level, which is `4^level * b / 8` bytes for `b` bits for each micro-triangle, and at least 1 byte.
+- Each `Entry` names an entry of the list.
+- At least one index is an `Entry`. The message of this refusal tells the program to use an opaque geometry or to leave the geometry out, because `slang-rhi` takes no link without an entry (RHI-105).
+- The geometry is not opaque.
+
+`with_opacity_micromap` turns the opacity of the geometry off, so that its unknown micro-triangles reach the any-hit entry point. A later `with_opaque(true)` makes the geometry invalid, because the two settings contradict each other and SOA-74 leaves open which of them a device follows.
+
+`slango` MUST document that a level above the limit of the device is not valid use of the graphics API, and which level Vulkan guarantees (Section 11.13.1 of `docs/design/slang-rhi.md`). It cannot check the limit, for the reason of RHI-104.
+
+The micromap comes from host data and is no public GPU object. `BlasGeometry` is `Copy`, `PartialEq`, `Send`, and `Sync` in the release `1.0.0`, and a reference to a GPU object would take the last two away, which is a breaking change. A micromap that several structures share can be added later.
+
+SLO-134. `Blas::new` MUST compute the histogram, the usage counts, and the offset of each entry, aligned to the size of its data. It MUST build the micromap in a submission of its own before that of the structure, because a link needs a micromap that a submitted command buffer has built (RHI-105).
+
+`Blas::update` keeps the micromap of the build. It MUST fail with `InvalidArgument` when a geometry of the update names a micromap, and the `Blas` keeps what the backend needs to link the same one again (RHI-106). For the comparison of the opacity in SLO-50, a geometry that was built with a micromap counts as not opaque. `Blas::compact` returns a structure that keeps the micromap alive.
+
+SLO-135. `InstanceFlags` MUST gain `FORCE_OPACITY_MICROMAP_2_STATE`, with which a ray reads the unknown states of a 4-state micromap as transparent or opaque. `Tlas::new` and `Tlas::update` MUST fail with `Unsupported` for the flag on a device without opacity micromaps.
+
+#### 8.7.3. Pipelines and Traces
+
+SLO-136. `RayTracingPipelineBuilder::flags(flags: RayTracingPipelineFlags)` MUST state which geometry a pipeline can trace beside triangles and boxes, with the flags `SPHERES`, `LINEAR_SWEPT_SPHERES`, and `OPACITY_MICROMAPS` and none by default.
+
+SLO-137. `RayTracingPipelineBuilder::built_in_intersection(hit_group: &str, intersection: BuiltInIntersection)` MUST give the named hit group the intersection of `Spheres` or `LinearSweptSpheres`, which a hit group for such a geometry needs. `build` MUST fail with `InvalidArgument` when no hit group has the name, when the hit group names an intersection entry point, or when the builder lacks the matching flag.
+
+The setter is on the builder and takes a name, so `HitGroup` keeps its form. The same program works on every device type, because `slang-rhi` passes the built-in intersection to OptiX only (RHI-108).
+
+SLO-138. `Trace::dispatch` MUST fail with `ErrorKind::InvalidArgument`, naming the parameter and the missing flag, when a `Blas` of a bound `Tlas` holds geometry whose flag the pipeline lacks. `slango` checks this itself, because the refusal of `slang-rhi` would reach the program as `Backend` (RHI-109, SLO-42). A kernel with a ray query needs no flag.
+
+#### 8.7.4. Tests of the Geometries
+
+SLO-139. Every `gpu` test of M23 MUST take its device through the helper of SLO-56, which skips it under ARCH-82 of the architecture design when the device lacks the feature of SLO-130 that the test names.
+
+The tests cover these cases:
+
+- Unit tests of each refusal of SLO-131 to SLO-138, and of the offsets, the histogram, and the usage counts of a micromap.
+- On Vulkan, a micromap that a ray query and a pipeline read, an update and a compaction of its structure, the instance flag, and the special indices, each compared with computed values.
+- On a CUDA device with OptiX, spheres and linear swept spheres with their hit distances and primitive indices, a micromap, and the refusal of a trace without the flag.
+- On a Vulkan device without the extension of spheres, the `Unsupported` errors and their text. The tests that trace spheres on Vulkan skip there.
+- On the backend `wgpu`, `RayTracingSupport` and the `Unsupported` errors.
 
 ## 9. The Call
 
@@ -2892,7 +2971,7 @@ SLO-55. `RayTracingPipeline::trace(&self, ray_generation: &str) -> Trace<'_>` MU
 
 The setters of a `Trace` take `&mut self` and its dispatch takes `&self`, as those of a `Call` do (Section 9.1), so a dispatch of rays does not consume the trace, which can dispatch again with the same arguments.
 
-As built, the dispatch checks in this order: the name of the ray generation entry point, the arguments by `check_arguments` and `finish` of the module `call` on the merged bindings with no immediates, as a call does, and then the size. Because the checks run on the merged snapshot, a trace needs every global parameter that an entry point of the pipeline uses, also one that only another ray generation entry point reaches, and the documentation of `Trace::dispatch` says so. The graphics API binds the parameters of the whole pipeline, so the design keeps that rule rather than a set of parameters for each ray generation entry point. The errors name the subject "the ray tracing pipeline traced from" the ray generation entry point, with the operation "trace rays with a ray tracing pipeline".
+As built, the dispatch checks in this order: the name of the ray generation entry point, the arguments by `check_arguments` and `finish` of the module `call` on the merged bindings with no immediates, as a call does, and then the size. Because the checks run on the merged snapshot, a trace needs every global parameter that an entry point of the pipeline uses, also one that only another ray generation entry point reaches, and the documentation of `Trace::dispatch` says so. The graphics API binds the parameters of the whole pipeline, so the design keeps that rule rather than a set of parameters for each ray generation entry point. The flags of the pipeline are checked with the arguments (SLO-138). The errors name the subject "the ray tracing pipeline traced from" the ray generation entry point, with the operation "trace rays with a ray tracing pipeline".
 
 The check of the size is the shared function `check_rays`, which checks two bounds:
 
@@ -3978,6 +4057,7 @@ An identifier is never reused.
 | SOA-14 | On a device of the backend `rhi` without `RayQuery`, the load of a kernel that uses a ray query reaches the check of Section 6.6 and fails with `ErrorKind::Unsupported`, unless Slang refuses its code first for a missing capability of the device session, which gives `ErrorKind::Compile`. Which of the two a device without the feature gives is not known, because both adapters of the development container and the adapters of CI offer it | Section 6.6 | A device without `RayQuery`, if one becomes available. The documentation of the load names both kinds until then |
 | SOA-16 | A box of a `Blas` with a coordinate that is not a number is valid use of Vulkan and of D3D12. A reviewer recalls that Vulkan treats a box whose `minX` is not a number as an inactive primitive, and no specification text was read for it. The check of SLO-48 therefore lets such a box pass and refuses only a `min` above its `max` | SLO-48 | A reading of the Vulkan specification and of the D3D12 ray tracing specification on inactive primitives, by the change that first needs it. A rule that such a box breaks valid use makes SLO-48 refuse it |
 | SOA-24 | naga accepts, through the GLSL route, the derivative kernels that a user writes beyond the cases of Section 3.14 | Section 6.8 | Not confirmable in general. A rejected kernel gives `UnsupportedShader` with the text of naga |
+| SOA-74 | Which of the two a device follows when a geometry has the flag `OPAQUE` and a micromap is not known, because no specification text was read for it. `slango` refuses the combination, so no program depends on the answer | SLO-133 | A `gpu` test of `slang-rhi`, which accepts the combination, on Vulkan and on OptiX, if it is cheap to write. Otherwise, the change that first allows the combination in `slango` |
 
 SOA-7, SOA-8, SOA-9, SOA-10, SOA-11, SOA-12, SOA-17, SOA-18, SOA-19, SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, SOA-26, SOA-27, SOA-28, SOA-29, SOA-30, SOA-31, SOA-32, and SOA-33 are retired. Section 3.15 confirms SOA-28, SOA-29, SOA-30, SOA-31, SOA-32, and SOA-33, the last on the CPU device, the only device type on Windows that ran the module. Section 3.14 confirms SOA-20, SOA-21, SOA-22, SOA-23, SOA-25, and SOA-26. It corrects SOA-27, because the kind of a parent alone does not tell a member of an `extension` from a function of an included file, and Section 7.10 states the rule. Section 3.13 confirms SOA-17 and settles SOA-18 by the classification of each failure, and a run on CUDA refuted SOA-19 (Section 3.13). Section 3.11 confirms SOA-10 and SOA-12 for compute and for rendering, on Vulkan and on D3D12. The `gpu` tests of `slang-rhi` confirmed SOA-9, the conventions of a draw through slang-rhi on Vulkan and on D3D12, with depth clamping as their one difference (Section 3.11). The owner's decision 6 of Section 4.6 removed the loads in one device session that SOA-7 concerned, and a reflection of DXIL refuted SOA-8, which SLO-46 replaces (Section 3.11). A reading of Slang's source and a run with `slang-compiler` confirmed SOA-11, that `slang-compiler` reports the row stride of a matrix, with no change of that crate (Section 3.11).
 
@@ -4091,6 +4171,9 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A load on a CUDA or CPU device of a module whose kernel calls `TraceRayInline` directly, or on a CPU device of one whose ray generation entry point calls `TraceRay` | `Compile`, with the diagnostics of Slang (Section 3.13) | Load the module on a device of the type `Platform` with ray queries, or move the ray tracing into a module of its own |
 | A dispatch or a trace with a `Tlas` after a `Blas::update` of a structure that it names | `InvalidArgument`, naming the parameter (SLO-50) | Call `Tlas::update`, or build the `Tlas` again |
 | `Tlas::update` on CUDA with another `Blas` at a position | `Unsupported` (SLO-50) | Build the `Tlas` again |
+| Spheres, linear swept spheres, or an opacity micromap on a device without the feature, or linear swept spheres in the mode `List` or without end caps on CUDA | `Unsupported` (SLO-130, SLO-132) | Ask `Device::ray_tracing_support` first, and use the mode `Successive` with the default end caps |
+| A trace of spheres, linear swept spheres, or a micromap with a pipeline without the matching flag | `InvalidArgument`, naming the parameter and the flag (SLO-138) | Set the flag with `RayTracingPipelineBuilder::flags` |
+| A subdivision level of a micromap above the limit of the device | Not detected (SLO-133) | Keep the level within the limit that the driver reports |
 | A ray tracing pipeline on CUDA finds no OptiX headers | `Compile`, with the message of NVRTC (RHI-44 of `docs/design/slang-rhi.md`) | Set `optix_include_dir` to the `include` directory of the OptiX headers |
 | `optix_include_dir` set for a device type other than `Cuda` | `InvalidArgument` from `Device::new` (Section 6.7) | Leave the field `None` for other device types |
 | The Slang shared library is not on the library path | The program stops before `main`, as `slang-compiler-sys` describes | Run through the recipes, or set the library path |
@@ -4322,3 +4405,13 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-87 | 9.15 | `Call::address` writes the address of a buffer into a pointer parameter on Vulkan, CUDA, and the CPU, refuses a buffer smaller than one value of the pointee, keeps the buffer alive until the submission, and orders the pass with global barriers. |
 | SLO-88 | 13.12 | Example 9 fits a network to a function in a plain and a cooperative mode and fails when the loss stays above a bound. |
 | SLO-89 | 13.13 | Each `gpu` test of cooperative vectors takes its device through one helper that skips under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
+| SLO-130 | 8.7 | `RayTracingSupport` reports spheres, linear swept spheres, and opacity micromaps, and each use without its feature fails with `Unsupported`. |
+| SLO-131 | 8.7.1 | `BlasGeometry::spheres` takes centres and radii from host data, and `Blas::new` checks them. |
+| SLO-132 | 8.7.1 | `BlasGeometry::linear_swept_spheres` takes vertices, radii, indices, a mode, and end caps, and `Blas::new` checks them, with the limits of OptiX on CUDA. |
+| SLO-133 | 8.7.2 | `BlasGeometry::with_opacity_micromap` takes packed opacity values and one index for each triangle from host data, and the geometry is not opaque. |
+| SLO-134 | 8.7.2 | `Blas::new` builds the micromap before the structure, and an update keeps the micromap of the build. |
+| SLO-135 | 8.7.2 | `InstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE` makes an instance read a 4-state micromap as a 2-state one. |
+| SLO-136 | 8.7.3 | `RayTracingPipelineBuilder::flags` states which of the new geometries a pipeline traces. |
+| SLO-137 | 8.7.3 | `RayTracingPipelineBuilder::built_in_intersection` gives a hit group the intersection of spheres or linear swept spheres. |
+| SLO-138 | 8.7.3 | A trace fails with `InvalidArgument` when a `Blas` of a bound `Tlas` needs a flag that the pipeline lacks. |
+| SLO-139 | 8.7.4 | Each `gpu` test of M23 takes its device through the helper of SLO-56 and skips under ARCH-82 without the feature that it needs. |
