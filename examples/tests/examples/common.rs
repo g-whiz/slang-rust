@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use slango::{Device, DeviceOptions};
 
-#[cfg(feature = "wgpu")]
 use crate::frames::OPTIONS;
 
 /// Runs the example binary at `bin` with `args` in the directory of the
@@ -48,7 +47,6 @@ pub(crate) fn assert_prints_usage(bin: &str, first_line: &str) {
 
 /// Asserts that the usage of a windowed example ends with the options that
 /// both windowed examples share.
-#[cfg(feature = "wgpu")]
 pub(crate) fn assert_lists_the_windowed_options(bin: &str) {
     let output = run(bin, &["--help"]);
     let stdout = String::from_utf8(output.stdout).expect("the usage is UTF-8");
@@ -72,7 +70,6 @@ pub(crate) fn assert_fails_with(bin: &str, args: &[&str], message: &str) {
 
 /// Asserts that a windowed example rejects each wrong use of `--frames`
 /// and of its file argument, with `shader` as a valid file.
-#[cfg(feature = "wgpu")]
 pub(crate) fn assert_rejects_bad_arguments(bin: &str, shader: &str) {
     assert_fails_with(bin, &[shader, "--frames"], "--frames needs a number");
     for value in ["many", "-1", "2.5"] {

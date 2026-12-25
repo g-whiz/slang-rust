@@ -12,7 +12,7 @@ repository.workspace = true
 [features]
 default = ["wgpu"]
 optix = ["rhi", "slango/optix"]
-rhi = ["dep:png", "slango/rhi"]
+rhi = ["dep:png", "dep:winit", "slango/rhi"]
 vendored = [
     "slang-compiler/vendored",
     "slang-slint?/vendored",
@@ -52,11 +52,6 @@ required-features = ["rhi"]
 [[bin]]
 name = "shader-playground"
 path = "src/bin/shader-playground/main.rs"
-required-features = ["wgpu"]
-
-[[bin]]
-name = "windowed-renderer"
-path = "src/bin/windowed-renderer/main.rs"
 required-features = ["wgpu"]
 
 [[test]]

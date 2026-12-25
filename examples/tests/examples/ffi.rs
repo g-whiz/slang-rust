@@ -8,7 +8,6 @@ mod path_tracer;
 mod shader_playground;
 mod typed_kernel;
 mod watched;
-#[cfg(feature = "wgpu")]
 mod windowed_renderer;
 
 use std::fs;
