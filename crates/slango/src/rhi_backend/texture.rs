@@ -116,7 +116,7 @@ impl Texture {
             .intersects(TextureUsage::RENDER_TARGET | TextureUsage::DEPTH_STENCIL)
     }
 
-    pub(super) fn rhi_texture(&self) -> &slang_rhi::Texture {
+    pub(crate) fn rhi_texture(&self) -> &slang_rhi::Texture {
         &self.inner
     }
 }
@@ -161,3 +161,5 @@ fn too_large(operation: &'static str, size: [u32; 2]) -> Error {
         "the pixels of a texture of {width} by {height} pixels do not fit in the memory of the host"
     ))
 }
+
+mod interop;

@@ -97,7 +97,7 @@ impl<T: BufferElement> Buffer<T> {
             return Self::zeroed(device, 0);
         }
         let inner = backend::Buffer::from_elements(device.backend(), elements, size)?;
-        Ok(Self::created(device, inner, elements.len(), size))
+        Ok(Self::from_backend(device, inner, elements.len(), size))
     }
 
     /// Creates a buffer on the device that holds `len` elements whose bytes
@@ -126,10 +126,17 @@ impl<T: BufferElement> Buffer<T> {
     pub fn zeroed(device: &Device, len: usize) -> Result<Self> {
         let size = checked_size(device, len, T::STRIDE)?;
         let inner = backend::Buffer::zeroed(device.backend(), size, T::STRIDE)?;
-        Ok(Self::created(device, inner, len, size))
+        Ok(Self::from_backend(device, inner, len, size))
     }
 
-    fn created(device: &Device, inner: backend::Buffer, len: usize, size: u64) -> Self {
+    /// Wraps a backend buffer of `device` that holds `len` elements of `size`
+    /// bytes in all.
+    pub(crate) fn from_backend(
+        device: &Device,
+        inner: backend::Buffer,
+        len: usize,
+        size: u64,
+    ) -> Self {
         Self {
             device: device.clone(),
             inner,

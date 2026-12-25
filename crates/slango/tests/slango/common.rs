@@ -184,6 +184,22 @@ pub(crate) fn cuda_device(test: &str) -> Option<Device> {
     cuda_device_with(test, |_| {})
 }
 
+/// Returns the name of the first CUDA adapter that slang-rhi lists for the
+/// test `test`, or skips the test as [`cuda_device`] does.
+#[cfg(feature = "cuda")]
+pub(crate) fn cuda_adapter(test: &str) -> Option<String> {
+    let adapters = slang_rhi::adapters(slang_rhi::DeviceType::Cuda)
+        .expect("slang-rhi lists the CUDA adapters");
+    let name = adapters.first().map(|adapter| adapter.name().to_owned());
+    if name.is_none() {
+        skip_unless_required(
+            REQUIRE_CUDA,
+            &format!("slango CUDA test skipped: {test} found no CUDA adapter"),
+        );
+    }
+    name
+}
+
 /// Creates a device of the type `DeviceType::Cuda` for the test `test` as
 /// [`cuda_device`] does. It calls `configure` on the options only when
 /// slang-rhi lists a CUDA adapter.
@@ -192,15 +208,7 @@ pub(crate) fn cuda_device_with(
     test: &str,
     configure: impl FnOnce(&mut DeviceOptions),
 ) -> Option<Device> {
-    let adapters = slang_rhi::adapters(slang_rhi::DeviceType::Cuda)
-        .expect("slang-rhi lists the CUDA adapters");
-    if adapters.is_empty() {
-        skip_unless_required(
-            REQUIRE_CUDA,
-            &format!("slango CUDA test skipped: {test} found no CUDA adapter"),
-        );
-        return None;
-    }
+    cuda_adapter(test)?;
     Some(device_with(|options| {
         options.device_type = slango::DeviceType::Cuda;
         configure(options);

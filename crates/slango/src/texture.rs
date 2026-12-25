@@ -201,8 +201,9 @@ impl Texture {
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// texture has the depth format [`TextureFormat::Depth32Float`], or was
-    /// made from a wgpu texture view by `wgpu_30::texture_from_view` and its
-    /// wgpu texture lacks the usage `COPY_SRC`, and of kind
+    /// made from a wgpu texture view by `wgpu_30::texture_from_view` or from
+    /// a slang-rhi texture by `rhi::texture_from_rhi` and lacks the usage
+    /// `COPY_SRC` or `COPY_SOURCE`, and of kind
     /// [`ErrorKind::Backend`] when wgpu, or slang-rhi with the feature `rhi`,
     /// reports an error while it copies the texture or reads the copy.
     pub fn read(&self) -> Result<Vec<[u8; 4]>> {

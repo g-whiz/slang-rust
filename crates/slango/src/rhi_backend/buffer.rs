@@ -100,7 +100,7 @@ impl Buffer {
     }
 
     /// Returns the buffer of slang-rhi, which a buffer of length zero lacks.
-    pub(super) fn rhi_buffer(&self) -> Option<&slang_rhi::Buffer> {
+    pub(crate) fn rhi_buffer(&self) -> Option<&slang_rhi::Buffer> {
         self.inner.as_ref()
     }
 }
@@ -115,3 +115,5 @@ fn usages() -> BufferUsage {
         | BufferUsage::COPY_SOURCE
         | BufferUsage::COPY_DESTINATION
 }
+
+mod interop;

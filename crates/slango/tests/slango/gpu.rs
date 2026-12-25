@@ -38,6 +38,9 @@ mod precompiled;
 #[cfg(test)]
 mod ray_tracing;
 mod render;
+#[cfg(feature = "rhi")]
+#[cfg(test)]
+mod rhi;
 mod sample;
 mod texture;
 

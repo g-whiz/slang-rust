@@ -272,11 +272,11 @@ impl Device {
         &self.shared.global_session
     }
 
-    pub(super) fn rhi_device(&self) -> &slang_rhi::Device {
+    pub(crate) fn rhi_device(&self) -> &slang_rhi::Device {
         &self.shared.device
     }
 
-    pub(super) fn queue(&self) -> &CommandQueue {
+    pub(crate) fn queue(&self) -> &CommandQueue {
         &self.shared.queue
     }
 

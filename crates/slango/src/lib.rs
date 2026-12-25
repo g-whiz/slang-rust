@@ -527,6 +527,24 @@ wgpu. The example `windowed-renderer` does this with winit.
 "
 )]
 //!
+#![cfg_attr(
+    all(feature = "rhi", not(feature = "wgpu")),
+    doc = r"
+# Drawing into a window
+
+The crate draws into a texture and owns no window, surface, or frame
+loop. A program that draws into a window creates the window itself, and a
+[`Surface`](slang_rhi::Surface) for it on the slang-rhi device that
+[`rhi::device`] returns. In each frame, it draws into a [`Texture`] of the
+size of the window, and presents the texture that [`rhi::texture`] returns
+with [`Surface::present`](slang_rhi::Surface::present). It configures the
+surface again after the window changes its size and after
+[`PresentStatus::Outdated`](slang_rhi::PresentStatus::Outdated), and skips
+the frames of a window whose width or height is zero. The example
+`windowed-renderer` does this with winit.
+"
+)]
+//!
 //! # Features
 //!
 //! The crate needs exactly one backend, so a build with neither `wgpu` nor
@@ -545,8 +563,10 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   Direct3D 12 on Windows on x86-64. It excludes `wgpu`, so a program
 //!   turns the default features off to enable it, and it implies
 //!   `vendored`. It builds Slang and slang-rhi from source, and the build
-//!   stops on every other target. [Choosing a backend](#choosing-a-backend)
-//!   says what else follows from it.
+//!   stops on every other target. It adds the module `slango::rhi`, the
+//!   boundary to slang-rhi code of your own.
+//!   [Choosing a backend](#choosing-a-backend) says what else follows from
+//!   it.
 //! - `cuda`, off by default: implies `rhi` and adds `DeviceType::Cuda`,
 //!   which runs kernels through CUDA on an NVIDIA GPU.
 //! - `optix`, off by default: implies `cuda`, adds the field
@@ -715,15 +735,19 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! Every type, function, and check of the crate exists on both backends,
 //! apart from the module `wgpu_30`, which exists only with the feature
-//! `unstable-wgpu-30`.
+//! `unstable-wgpu-30`, and the module `rhi`, which exists only with the
+//! feature `rhi`.
 //! A program written for one backend compiles on the other, and the same
 //! program gives the same results, and the same error kinds and texts for
 //! bad arguments, on both, apart from these differences:
 //!
-//! - The module `wgpu_30` and its functions, the section on drawing into a
-//!   window, and the error kind [`ErrorKind::UnsupportedShader`] concern the
-//!   backend `wgpu` only. The backend `rhi` draws into textures only and
-//!   offers no window.
+//! - The module `wgpu_30` and its functions, and the error kind
+//!   [`ErrorKind::UnsupportedShader`], concern the backend `wgpu` only, and
+//!   the module `rhi` and its functions the backend `rhi` only.
+//! - A program draws into a window through a wgpu surface with the feature
+//!   `unstable-wgpu-30`, and through a surface of slang-rhi with the feature
+//!   `rhi`. The documentation of a build with one of these features describes
+//!   its way in the section "Drawing into a window".
 //! - The backend `rhi` hands the code that Slang generates to the driver
 //!   without the validation of wgpu, and without the checks of memory
 //!   accesses that wgpu adds to a shader. It therefore runs some kernels that
@@ -798,8 +822,8 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   backend `rhi` does not check one.
 //! - A message about a texture that cannot be sampled, drawn into, or read
 //!   names the usages of the backend. Only a texture that the function
-//!   `wgpu_30::texture_from_view` makes can lack one, so only the backend
-//!   `wgpu` gives such a message.
+//!   `wgpu_30::texture_from_view` or `rhi::texture_from_rhi` makes can lack
+//!   one.
 //!
 //! On the backend `rhi`, a load compiles the module for the graphics API of
 //! the device, SPIR-V on Vulkan and DXIL on Direct3D 12, and the module keeps
@@ -1218,6 +1242,8 @@ mod ray_tracing;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 mod render;
+#[cfg(all(feature = "rhi", not(feature = "wgpu")))]
+pub mod rhi;
 #[cfg(all(feature = "rhi", not(feature = "wgpu")))]
 mod rhi_backend;
 #[cfg(any(

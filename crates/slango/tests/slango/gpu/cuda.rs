@@ -35,6 +35,12 @@ use crate::common::{
 
 #[cfg(feature = "optix")]
 mod optix;
+#[cfg(target_os = "linux")]
+#[expect(
+    unsafe_code,
+    reason = "the test reads the exported memory through the CUDA driver API, which has no safe interface"
+)]
+mod shared;
 
 #[test]
 fn every_kind_of_parameter_reaches_a_kernel_on_cuda() {

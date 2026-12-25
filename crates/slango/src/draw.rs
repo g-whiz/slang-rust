@@ -370,7 +370,8 @@ impl<'a> Draw<'a> {
     /// The draw checks that the texture belongs to the device of the
     /// pipeline, has the colour format of the pipeline, and can be drawn
     /// into. A texture from `wgpu_30::texture_from_view`, such as the texture
-    /// of a frame of a window, is a target like any other.
+    /// of a frame of a window, or from `rhi::texture_from_rhi` is a target
+    /// like any other.
     ///
     /// # Examples
     ///
