@@ -351,10 +351,12 @@ impl LinkSession {
     ///
     /// A program sets a parameter by its name, so give the global parameters of
     /// the listed modules different names, or declare a shared one in one
-    /// module that the others import. Of two parameters with one name, only
-    /// one could be set, so an entry point that uses one of them cannot be
+    /// module that the others import. Of two global parameters with one name,
+    /// only one could be set, so an entry point that uses one of them cannot be
     /// used, and the call that looks it up returns an error. For this, an entry
-    /// point uses either all global `uniform` values or none.
+    /// point uses either all global `uniform` values or none. On a device of
+    /// the type `DeviceType::Cpu` or `DeviceType::Cuda`, each entry point counts
+    /// as using every parameter, so none of such a link can be used.
     ///
     /// The options name a type as Slang source outside its namespace does,
     /// such as `Stripes` or `user::Stripes`. Each listed module is searched on
@@ -441,8 +443,9 @@ impl LinkSession {
             .collect();
         let messages = Messages::default();
         let composition = Composition::of_parts(inner.session(), &parts, options, &messages)?;
+        let repeated = composition.repeated_globals(&parts)?;
         let mut loaded = backend::Module::link(device.backend(), inner, composition, messages)?;
-        loaded.refuse_ambiguous(&parts)?;
+        loaded.refuse_ambiguous(&repeated);
         Ok(device.module(loaded))
     }
 

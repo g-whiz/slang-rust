@@ -327,9 +327,11 @@ impl Device {
     /// takes the name of a module and searches for its file.
     ///
     /// A program sets a parameter by its name. When the module imports two
-    /// modules that each declare a global parameter of one name, only one of
-    /// the two can be set, and the load does not report it, so give them
-    /// different names.
+    /// modules that each declare a global parameter of one name, a kernel or a
+    /// ray tracing pipeline gets a value for only one of the two, without an
+    /// error, so give them different names.
+    /// [`RenderPipeline::new`](crate::RenderPipeline::new) refuses two
+    /// parameters with one path that its entry points use.
     ///
     /// The load then creates on the device everything that a dispatch of each
     /// kernel needs, so every error of the module surfaces here. Each load

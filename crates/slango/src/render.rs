@@ -129,7 +129,9 @@ impl RenderPipeline {
     /// - [`ErrorKind::NotFound`] when the module has no vertex entry point
     ///   named `vertex` or no fragment entry point named `fragment`.
     /// - [`ErrorKind::InvalidArgument`] when `instance_attributes` names no
-    ///   vertex attribute of the vertex entry point.
+    ///   vertex attribute of the vertex entry point, or when the entry points
+    ///   use two different parameters with one path, such as a parameter `p`
+    ///   of each of them. A global parameter that both use is one parameter.
     /// - [`ErrorKind::UnsupportedParameter`] when either entry point has a
     ///   parameter of a kind that this crate does not support, `uniform`
     ///   parameters of its own, which a render pipeline does not accept, or
@@ -638,6 +640,14 @@ fn snapshot<K: Ord + fmt::Display>(
         keys,
         names,
     )?;
+    if let Some(path) = layout::repeated_path(&bindings, None) {
+        return Err(names.error(
+            ErrorKind::InvalidArgument,
+            &format!(
+                "the entry points use two different parameters at the path `{path}`, and a program can set only one of them, so give one of them another name, or declare one global parameter that both entry points use"
+            ),
+        ));
+    }
     let snapshot = PipelineSnapshot {
         vertex: names.vertex.to_owned(),
         fragment: names.fragment.to_owned(),

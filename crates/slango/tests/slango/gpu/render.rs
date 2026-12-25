@@ -3,10 +3,10 @@ use std::error::Error as _;
 
 use slango::{
     AdapterSelection, Blend, Buffer, ColourFormat, CullMode, DepthFormat, Device, Error, ErrorKind,
-    RenderPipeline, RenderPipelineOptions,
+    RenderPipeline, RenderPipelineOptions, TextureFormat,
 };
 
-use crate::common::{device_on, load, shader};
+use crate::common::{device_on, load, pixel_at, read, shader, texture};
 
 mod conventions;
 mod draw;
@@ -533,4 +533,111 @@ fn one_module_creates_several_pipelines() -> slango::Result<()> {
     let second = RenderPipeline::new(&module, "vsMain", "fsMain", &options)?;
     assert_ne!(format!("{first:?}"), format!("{second:?}"));
     Ok(())
+}
+
+/// A vertex entry point for each form of a parameter `p` of its own, which
+/// passes the value to the red channel, and a fragment entry point for each,
+/// which writes its value to the green one.
+const STAGES: &str = r#"
+struct Params { float k; }
+struct Other { float other; }
+struct Varying { float4 position : SV_Position; float red : RED; }
+
+ConstantBuffer<Params> shared;
+
+Varying corner(uint index, float red)
+{
+    Varying output;
+    output.position = float4(index == 1 ? 3.0 : -1.0, index == 2 ? 3.0 : -1.0, 0.0, 1.0);
+    output.red = red;
+    return output;
+}
+
+[shader("vertex")]
+Varying vsNone(uint index : SV_VulkanVertexID) { return corner(index, 0.0); }
+[shader("vertex")]
+Varying vsBlock(uint index : SV_VulkanVertexID, uniform ConstantBuffer<Params> p) { return corner(index, p.k); }
+[shader("vertex")]
+Varying vsParameters(uint index : SV_VulkanVertexID, uniform ParameterBlock<Params> p) { return corner(index, p.k); }
+[shader("vertex")]
+Varying vsBuffer(uint index : SV_VulkanVertexID, uniform StructuredBuffer<float> p) { return corner(index, p[0]); }
+[shader("vertex")]
+Varying vsUnused(uint index : SV_VulkanVertexID, uniform ConstantBuffer<Params> p) { return corner(index, 0.0); }
+[shader("vertex")]
+Varying vsShared(uint index : SV_VulkanVertexID) { return corner(index, shared.k); }
+
+[shader("fragment")]
+float4 fsNone(Varying input) : SV_Target { return float4(input.red, 0.0, 0.0, 1.0); }
+[shader("fragment")]
+float4 fsBlock(Varying input, uniform ConstantBuffer<Params> p) : SV_Target { return float4(input.red, p.k, 0.0, 1.0); }
+[shader("fragment")]
+float4 fsParameters(Varying input, uniform ParameterBlock<Params> p) : SV_Target { return float4(input.red, p.k, 0.0, 1.0); }
+[shader("fragment")]
+float4 fsBuffer(Varying input, uniform StructuredBuffer<float> p) : SV_Target { return float4(input.red, p[0], 0.0, 1.0); }
+[shader("fragment")]
+float4 fsOther(Varying input, uniform ConstantBuffer<Other> p) : SV_Target { return float4(input.red, p.other, 0.0, 1.0); }
+[shader("fragment")]
+float4 fsShared(Varying input) : SV_Target { return float4(input.red, shared.k, 0.0, 1.0); }
+"#;
+
+#[test]
+fn entry_points_that_use_two_parameters_of_one_path_are_refused() {
+    let device = device_on(AdapterSelection::Default);
+    let module = load(&device, STAGES);
+    for (vertex, fragment, path) in [
+        ("vsBlock", "fsBlock", "p.k"),
+        ("vsParameters", "fsParameters", "p.k"),
+        ("vsBlock", "fsParameters", "p.k"),
+        ("vsParameters", "fsBlock", "p.k"),
+        ("vsBuffer", "fsBuffer", "p"),
+    ] {
+        let error =
+            RenderPipeline::new(&module, vertex, fragment, &RenderPipelineOptions::default())
+                .expect_err("one path stands for two parameters");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot create a render pipeline: for `{vertex}` and `{fragment}`, the entry points use two different parameters at the path `{path}`, and a program can set only one of them, so give one of them another name, or declare one global parameter that both entry points use"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_path_that_one_used_parameter_has_reaches_that_parameter() {
+    let device = device_on(AdapterSelection::Default);
+    let module = load(&device, STAGES);
+    let ones = Buffer::from_slice(&device, &[1.0_f32]).expect("the buffer");
+    for (vertex, fragment, values, buffer, expected) in [
+        ("vsBlock", "fsNone", &["p.k"][..], false, [255, 0]),
+        ("vsNone", "fsBlock", &["p.k"], false, [0, 255]),
+        ("vsUnused", "fsBlock", &["p.k"], false, [0, 255]),
+        ("vsUnused", "fsParameters", &["p.k"], false, [0, 255]),
+        ("vsShared", "fsShared", &["shared.k"], false, [255, 255]),
+        ("vsBlock", "fsOther", &["p.k", "p.other"], false, [255, 255]),
+        ("vsBuffer", "fsBlock", &["p.k"], true, [255, 255]),
+    ] {
+        let pipeline =
+            RenderPipeline::new(&module, vertex, fragment, &RenderPipelineOptions::default())
+                .unwrap_or_else(|error| panic!("{vertex} and {fragment}: {error:?}"));
+        let target = texture(&device, [4, 4], TextureFormat::Rgba8Unorm);
+        let mut draw = pipeline.draw();
+        for path in values {
+            draw.set(*path, 1.0_f32);
+        }
+        if buffer {
+            draw.bind("p", &ones);
+        }
+        draw.target(&target)
+            .clear([0.0, 0.0, 1.0, 1.0])
+            .submit(3)
+            .unwrap_or_else(|error| panic!("{vertex} and {fragment}: {error:?}"));
+        let [red, green] = expected;
+        assert_eq!(
+            pixel_at(&read(&target), 4, 1, 1),
+            [red, green, 0, 255],
+            "{vertex} and {fragment}"
+        );
+    }
 }

@@ -2035,8 +2035,11 @@ SLO-22. `RenderPipeline::new` MUST create both shader modules, the bind group la
 4. Each path of `instance_attributes` names a vertex attribute of the vertex entry point, otherwise `ErrorKind::InvalidArgument`.
 5. Each vertex attribute has a vertex format (Section 8.2), otherwise `ErrorKind::UnsupportedParameter`. The walk records only attributes that have one.
 6. The bindings of the two entry points merge, otherwise `ErrorKind::UnsupportedParameter`.
+7. No two different parameters that the entry points use have one path, otherwise `ErrorKind::InvalidArgument`.
 
 The pipeline merges the bindings of its two entry points, which share every global binding (Section 3.9), by a key that the backend chooses: set and binding on the backend `wgpu`, and set and binding with the scope and the parameter path on the backend `rhi` (Section 6.1). A key that both entry points report must describe the same parameter path and the same resource, or the merge fails. Each merged binding is visible to exactly the stages whose metadata reports it used.
+
+Check 7 covers linked and ordinary modules. For example, `RenderPipeline::new` refuses a vertex and a fragment entry point that each use a constant buffer `p` of their own with a field `k`, because a draw could set the value `p.k` of only one of them and the other stage would read zero. A global parameter that both stages use is one parameter after the merge, so it passes the check.
 
 A binding that neither stage uses gets no bind group layout entry, as Section 7.3 states for kernels. It stays known to the pipeline, so that a draw can accept and ignore an argument for it (Section 9.5). The bind group layouts cover the sets as Section 7.3 states for kernels.
 
@@ -2587,9 +2590,17 @@ SLO-95. `slango` MUST check the specializations, the global arguments, and the s
 
 The count includes each global parameter of an interface type, which `slango` does not support. Without an argument for it, the link fails with `InvalidArgument`, and with one it fails with `UnsupportedParameter`.
 
-In a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses at least one of two parameters with the same path, and the other entry points stay usable. Otherwise, a value set by that path could go to the parameter that the entry point does not use, and the call would succeed while the entry point reads zero from the other. `Device::load_module` does not make this check.
+In a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses at least one of several global parameters with one name, and for one that uses two parameters with one path. The other entry points stay usable. Without the rejection, a call could set only one of the parameters and succeed, while the entry point reads zero from another.
 
-The usage of a global `uniform` value is known only for the whole block of such values (Section 7.1). An entry point that uses one of them is therefore refused when any two of them share a path.
+`slango` counts the names of the global parameters in the reflection of the linked program, which includes those of imported modules. On both backends, the name decides and not the path, because slang-rhi finds a parameter by its name and would reach the first of two structures even for a field that only the second one has.
+
+The rule also refuses entry points that would lose no value:
+
+- The usage of a global `uniform` value is known only for the whole block of such values (Section 7.1). An entry point that uses one of them is therefore refused when any of them has a repeated name.
+- On the device types `Cuda` and `Cpu`, every parameter counts as used (SLO-61), so every entry point of a link with a repeated name is refused. This was observed on the CPU device. The CUDA case was read in the source and not observed.
+- An entry point with a resource `x` of its own is refused when the link has two global parameters named `x`, even if it uses neither.
+
+`Device::load_module` does not report a repeated global name, so a kernel or a ray tracing pipeline of an ordinary load gets a value for only one of the parameters, without an error. Section 7.5 states the check of a render pipeline.
 
 Each `Specialization` adds one entry point, under the name of the generic one or that of `with_name`. One hit shader can therefore appear in a ray tracing pipeline once for each material.
 
@@ -2911,6 +2922,7 @@ The builder `Call` follows these rules:
 - `set` and `bind` take `&mut self`, and `dispatch` and `dispatch_groups` take `&self`. A dispatch therefore does not consume the call, and the same call can dispatch again with the same arguments.
 - A later `set` or `bind` for a path replaces the earlier argument for that path, whichever setter gave it.
 - Every mistake in the arguments is reported by the dispatch, never by a setter (Section 9.3).
+- A path is looked up first among the used bindings, then among the `uniform` values of the entry point itself, and last among the unused bindings. Otherwise, an unused global parameter could receive the value that the program set for a parameter of the entry point with the same path.
 
 The setters `texture` and `sampler` record a `Texture` or a `Sampler` for a parameter path under the same rules, and are infallible too.
 
@@ -4348,7 +4360,9 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A link session gets a changed text under a name that it holds | `InvalidArgument` (SLO-92) | Use `load_as` with another name, or create a new session |
 | A changed include or import has no effect in a link session | Not reported (Section 7.14) | Create a new session |
 | A listed module has a global `type_param`, and the options give no type for it | `InvalidArgument` (SLO-95) | Name the type in `LinkOptions::with_global_arguments` |
-| A linked entry point uses one of two parameters with the same path, or a global `uniform` value while any two such values share a path | `InvalidArgument` from `Module::kernel` or when a pipeline is created (SLO-95) | Rename one of them, or declare a shared one in a module that the others import |
+| A linked entry point uses one of several global parameters with one name, or two parameters with one path | `InvalidArgument` from `Module::kernel` or when a pipeline is created (SLO-95) | Rename one of them, or declare a shared one in a module that the others import |
+| The vertex and the fragment entry point of a render pipeline use two different parameters with one path | `InvalidArgument` from `RenderPipeline::new` (Section 7.5) | Rename one of them, or declare one global parameter that both use |
+| A kernel or a ray tracing pipeline of an ordinary load reads zero from one of two global parameters with one name | Not reported (Section 7.15) | Rename one of them |
 | A module does not load after the correction of an error in an imported file or of an import of a module that does not exist | Not detected as such (Section 7.14) | Create a new session |
 | A kernel is generic and has no specialization | `InvalidArgument` from `Module::kernel` (SLO-96) | Link it with a `Specialization` |
 | A link names a type that no listed module declares, or one name for two types | `NotFound` or `InvalidArgument` (SLO-94) | List the module that declares the type, or put the types into namespaces |
@@ -4542,7 +4556,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-92 | 7.14 | A name that the session holds, also through an import, returns the same module for the same text and fails with `InvalidArgument` for another. |
 | SLO-93 | 7.15 | A link composes exactly the listed modules in their order, and refuses an empty list, a module of another session, and a module listed twice. |
 | SLO-94 | 7.15 | A type name is looked up in each listed module on its own, and two different types of one name are refused. |
-| SLO-95 | 7.15 | Specializations, global arguments, and entry point names are checked before code is generated, and a linked entry point that uses one of two parameters with the same path is a rejected record of the kind `InvalidArgument`. |
+| SLO-95 | 7.15 | Specializations, global arguments, and entry point names are checked before code is generated, and a linked entry point that uses one of several global parameters with one name, or two parameters with one path, is a rejected record of the kind `InvalidArgument`. |
 | SLO-96 | 7.15 | A generic entry point without a specialization is a rejected record of the kind `InvalidArgument` and fails no load or link. |
 | SLO-97 | 7.15 | Two type conformances to one interface with one explicit number are refused, and the documentation states what an unknown number does. |
 | SLO-98 | 7.16 | The walk reads the name override of an entry point, and only the backend `wgpu` sets `vulkan_use_entry_point_name`. |

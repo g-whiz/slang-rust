@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use slang_compiler::reflection::{Function, ProgramLayout, Type, TypeKind};
 use slang_compiler::{
     Component, ComponentType, Diagnostics, EntryPoint, LinkedProgram, Session, SpecializationArg,
@@ -8,8 +6,8 @@ use slang_compiler::{
 use super::{LINK, LinkOptions, Specialization, TypeConformance, invalid, not_found, quoted};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
-    self, Binding, CompiledRayTracing, CompiledRender, Messages, Rejection, RenderStage, Resource,
-    Role, UniformBlock, Usage,
+    self, Binding, CompiledRayTracing, CompiledRender, Messages, Rejection, RenderStage, Role,
+    UniformBlock, Usage,
 };
 use crate::module::{Loaded, RejectedKernel};
 
@@ -185,6 +183,36 @@ impl Composition {
         layout::link_components(&self.session, &components, messages)
     }
 
+    /// Returns each name that several global parameters of the linked modules
+    /// have, with the modules of `listed` that it comes from.
+    pub(crate) fn repeated_globals(&self, listed: &[Part<'_>]) -> Result<Vec<Repeated>> {
+        let program = self.link([], &Messages::default())?;
+        let target = self.session.target_index(0).map_err(Error::compile)?;
+        let layout = program.layout(target).map_err(Error::compile)?.into_value();
+        let mut names = global_names(layout)?;
+        names.sort_unstable();
+        let mut repeated: Vec<String> = names
+            .iter()
+            .zip(names.iter().skip(1))
+            .filter(|(name, next)| name == next)
+            .map(|(name, _)| name.clone())
+            .collect();
+        repeated.dedup();
+        repeated
+            .into_iter()
+            .map(|name| {
+                let mut modules = Vec::new();
+                for part in listed {
+                    let layout = part.module.layout(target).map_err(Error::compile)?;
+                    if global_names(layout.into_value())?.contains(&name) {
+                        modules.push(part.name.to_owned());
+                    }
+                }
+                Ok(Repeated { name, modules })
+            })
+            .collect()
+    }
+
     /// Returns the generic entry points that the composition leaves out.
     pub(crate) fn into_generic(self) -> Vec<GenericEntryPoint> {
         self.generic
@@ -237,133 +265,127 @@ impl Loaded {
         }
     }
 
-    /// Turns each entry point into a rejection that uses a parameter whose
-    /// path another of its parameters has, because a program can set only one
-    /// of the two. `listed` are the modules of the link.
-    pub(crate) fn refuse_ambiguous(&mut self, listed: &[Part<'_>]) -> Result<()> {
+    /// Turns each entry point into a rejection that uses a global parameter
+    /// whose name is among `repeated`, or two parameters at one path, because
+    /// a program can set only one of the two.
+    pub(crate) fn refuse_ambiguous(&mut self, repeated: &[Repeated]) {
         for (layout, kernel) in std::mem::take(&mut self.kernels) {
-            match ambiguous(&layout.bindings, layout.immediates.as_ref()) {
+            let immediates = layout.immediates.as_ref();
+            match ambiguity(
+                Role::Kernel,
+                &layout.name,
+                &layout.bindings,
+                immediates,
+                repeated,
+            ) {
                 None => self.kernels.push((layout, kernel)),
-                Some(path) => {
-                    let rejection = ambiguity(Role::Kernel, &layout.name, path, listed)?;
-                    self.rejected.push(RejectedKernel {
-                        name: layout.name,
-                        rejection,
-                    });
-                }
+                Some(rejection) => self.rejected.push(RejectedKernel {
+                    name: layout.name,
+                    rejection,
+                }),
             }
         }
         for record in &mut self.render {
             let Ok(usable) = &record.usable else {
                 continue;
             };
+            let role = match record.stage {
+                RenderStage::Vertex => Role::Vertex,
+                RenderStage::Fragment => Role::Fragment,
+            };
             let layout = &usable.layout;
-            if let Some(path) = ambiguous(&layout.bindings, layout.immediates.as_ref()) {
-                let role = match record.stage {
-                    RenderStage::Vertex => Role::Vertex,
-                    RenderStage::Fragment => Role::Fragment,
-                };
-                record.usable = Err(ambiguity(role, &record.name, path, listed)?);
+            let immediates = layout.immediates.as_ref();
+            if let Some(rejection) =
+                ambiguity(role, &record.name, &layout.bindings, immediates, repeated)
+            {
+                record.usable = Err(rejection);
             }
         }
         for record in &mut self.ray_tracing {
             let Ok(layout) = &record.usable else {
                 continue;
             };
-            if let Some(path) = ambiguous(&layout.bindings, None) {
-                let role = Role::RayTracing(record.stage);
-                record.usable = Err(ambiguity(role, &record.name, path, listed)?);
+            let role = Role::RayTracing(record.stage);
+            if let Some(rejection) = ambiguity(role, &record.name, &layout.bindings, None, repeated)
+            {
+                record.usable = Err(rejection);
             }
         }
-        Ok(())
     }
 }
 
-/// Returns the first path in alphabetical order that two parameters among
-/// `bindings` and `immediates` have and of which the entry point uses one, or
-/// `None` when there is none. The usage of a plain value is that of its block.
+/// A name that several global parameters of a linked program have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Repeated {
+    pub(crate) name: String,
+    /// The listed modules that have such a parameter, themselves or through
+    /// an import.
+    pub(crate) modules: Vec<String>,
+}
+
+/// Returns the rejection of the entry point `name` of the role `role` with
+/// the parameters `bindings` and `immediates`, or `None` when a program can
+/// set each parameter that it uses.
 ///
-/// The value of a constant buffer that holds no structure has the path of the
-/// buffer, and the two are one parameter.
-pub(super) fn ambiguous<'l>(
-    bindings: &'l [Binding],
-    immediates: Option<&'l UniformBlock>,
-) -> Option<&'l str> {
-    let mut parameters: BTreeMap<&str, (usize, bool)> = BTreeMap::new();
-    let mut add = |path: &'l str, used: bool| {
-        let (count, any_used) = parameters.entry(path).or_default();
-        *count += 1;
-        *any_used |= used;
-    };
-    for binding in bindings {
-        let used = binding.usage == Usage::Used;
-        if !binding.path.is_empty() {
-            add(&binding.path, used);
-        }
-        if let Resource::UniformBuffer(block) = &binding.resource {
-            for path in paths(block).filter(|path| *path != binding.path) {
-                add(path, used);
-            }
-        }
-    }
-    for path in immediates.into_iter().flat_map(paths) {
-        add(path, true);
-    }
-    parameters
-        .into_iter()
-        .find(|(_, (count, used))| *count > 1 && *used)
-        .map(|(path, _)| path)
-}
-
-fn paths(block: &UniformBlock) -> impl Iterator<Item = &str> {
-    let values = block.values.iter().map(|value| value.path.as_str());
-    let pointers = block.pointers.iter().map(|pointer| pointer.path.as_str());
-    values.chain(pointers)
-}
-
-/// Returns the rejection of the entry point `name` of the role `role`, which
-/// has two parameters at `path`. It names the modules of `listed` that have a
-/// global parameter of the first name of the path when there are several.
-fn ambiguity(role: Role, name: &str, path: &str, listed: &[Part<'_>]) -> Result<Rejection> {
-    let root = path.split(['.', '[']).next().unwrap_or(path);
-    let mut modules = Vec::new();
-    for part in listed {
-        if has_global(part.module, root)? {
-            modules.push(part.name);
-        }
-    }
-    let origin = if modules.len() > 1 {
+/// The name of a global parameter decides, not the paths of its fields: a
+/// backend can find a parameter by its name, and reaches the first one of two
+/// structures also for a field that only the second one has.
+pub(super) fn ambiguity(
+    role: Role,
+    name: &str,
+    bindings: &[Binding],
+    immediates: Option<&UniformBlock>,
+    repeated: &[Repeated],
+) -> Option<Rejection> {
+    let noun = role.noun();
+    let global = repeated.iter().find(|global| {
+        bindings
+            .iter()
+            .filter(|binding| binding.usage == Usage::Used)
+            .flat_map(Binding::settable_paths)
+            .any(|path| path.split(['.', '[']).next() == Some(global.name.as_str()))
+    });
+    let detail = if let Some(Repeated {
+        name: parameter,
+        modules,
+    }) = global
+    {
+        let origin = if modules.len() > 1 {
+            format!(
+                ", which come from the modules {} or their imports",
+                quoted(modules)
+            )
+        } else {
+            String::new()
+        };
         format!(
-            ", which come from the modules {} or their imports",
-            quoted(&modules)
+            "the {noun} `{name}` cannot be used, because the link has several global parameters named `{parameter}`{origin}, so give each of them a name of its own"
         )
     } else {
-        String::new()
+        let path = layout::repeated_path(bindings, immediates)?;
+        format!(
+            "the {noun} `{name}` uses two parameters at the path `{path}`, and a program can set only one of them, so give one of them another name"
+        )
     };
-    Ok(Rejection {
+    Some(Rejection {
         kind: ErrorKind::InvalidArgument,
-        detail: format!(
-            "the {} `{name}` has two parameters at the path `{path}`{origin}, and a program can set only one of them, so give one of them another name",
-            role.noun()
-        ),
+        detail,
         diagnostics: Diagnostics::default(),
     })
 }
 
-/// Returns whether `module` or a module that it imports has a global
-/// parameter named `name`.
-fn has_global(module: &slang_compiler::Module, name: &str) -> Result<bool> {
-    let target = module.session().target_index(0).map_err(Error::compile)?;
-    let layout = module.layout(target).map_err(Error::compile)?.into_value();
+/// Returns the names of the global parameters that `layout` reports.
+fn global_names(layout: ProgramLayout<'_>) -> Result<Vec<String>> {
+    let mut names = Vec::new();
     for parameter in layout.parameter_layouts() {
         let Some(variable) = parameter.variable() else {
             continue;
         };
-        if variable.name().map_err(Error::compile)? == Some(name) {
-            return Ok(true);
+        if let Some(name) = variable.name().map_err(Error::compile)? {
+            names.push(name.to_owned());
         }
     }
-    Ok(false)
+    Ok(names)
 }
 
 /// An entry point that a link can compile, with its name in the result and

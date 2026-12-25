@@ -1,7 +1,9 @@
-use super::compose::ambiguous;
+use super::compose::{Repeated, ambiguity};
 use super::{LinkOptions, Specialization, TypeConformance, quoted};
 use crate::ErrorKind;
-use crate::layout::{Binding, PlainValue, Pointer, Resource, Scalar, Shape, UniformBlock, Usage};
+use crate::layout::{
+    Binding, PlainValue, Pointer, Resource, Role, Scalar, Shape, UniformBlock, Usage, repeated_path,
+};
 
 fn conformance(ty: &str, interface: &str, id: u32) -> TypeConformance {
     TypeConformance::new(ty, interface).with_id(id)
@@ -92,46 +94,85 @@ fn binding(path: &str, usage: Usage, resource: Resource) -> Binding {
     }
 }
 
-#[test]
-fn a_path_of_two_parameters_is_ambiguous_when_one_of_them_is_used() {
-    let texture = |usage| binding("map", usage, Resource::SampledTexture);
-    let (used, unused) = (Usage::Used, Usage::Unused);
-    assert_eq!(ambiguous(&[texture(used)], None), None);
-    assert_eq!(ambiguous(&[texture(unused), texture(unused)], None), None);
-    for usages in [(used, unused), (unused, used), (used, used)] {
-        let bindings = [texture(usages.0), texture(usages.1)];
-        assert_eq!(ambiguous(&bindings, None), Some("map"));
-    }
+fn globals(usage: Usage, values: &[&str], pointers: &[&str]) -> Binding {
+    binding("", usage, Resource::UniformBuffer(block(values, pointers)))
 }
 
 #[test]
-fn plain_values_and_pointers_share_the_paths_of_the_other_parameters() {
-    let globals = |values: &[&str], pointers: &[&str]| {
-        let block = block(values, pointers);
-        binding("", Usage::Used, Resource::UniformBuffer(block))
-    };
-    let map = binding("map", Usage::Unused, Resource::SampledTexture);
-    assert_eq!(ambiguous(&[globals(&["a", "b.a"], &["c"])], None), None);
+fn a_path_repeats_only_when_two_used_parameters_have_it() {
+    let (used, unused) = (Usage::Used, Usage::Unused);
+    let texture = |usage| binding("map", usage, Resource::SampledTexture);
+    for usages in [(used, unused), (unused, used), (unused, unused)] {
+        assert_eq!(
+            repeated_path(&[texture(usages.0), texture(usages.1)], None),
+            None
+        );
+    }
     assert_eq!(
-        ambiguous(&[globals(&["b.a", "b.a"], &[])], None),
+        repeated_path(&[texture(used), texture(used)], None),
+        Some("map")
+    );
+    assert_eq!(
+        repeated_path(&[texture(used), globals(used, &["map"], &[])], None),
+        Some("map")
+    );
+    assert_eq!(
+        repeated_path(&[globals(used, &["a", "b.a"], &["c"])], None),
+        None
+    );
+    assert_eq!(
+        repeated_path(&[globals(used, &["b.a", "b.a"], &[])], None),
         Some("b.a")
     );
-    assert_eq!(ambiguous(&[globals(&["a"], &["a"])], None), Some("a"));
-    assert_eq!(ambiguous(&[map, globals(&["map"], &[])], None), Some("map"));
-    let immediates = block(&["a"], &[]);
-    assert_eq!(ambiguous(&[], Some(&immediates)), None);
     assert_eq!(
-        ambiguous(&[globals(&["a"], &[])], Some(&immediates)),
+        repeated_path(&[globals(used, &["a"], &["a"])], None),
+        Some("a")
+    );
+    let immediates = block(&["a"], &[]);
+    assert_eq!(repeated_path::<Binding>(&[], Some(&immediates)), None);
+    assert_eq!(
+        repeated_path(&[globals(used, &["a"], &[])], Some(&immediates)),
         Some("a")
     );
 }
 
 #[test]
-fn a_constant_buffer_of_one_value_is_one_parameter() {
-    let scale = || {
-        let resource = Resource::UniformBuffer(block(&["scale"], &[]));
-        binding("scale", Usage::Used, resource)
+fn the_name_of_a_block_is_no_path_that_a_program_sets() {
+    let of = |values: &[&str]| {
+        let resource = Resource::UniformBuffer(block(values, &[]));
+        binding("p", Usage::Used, resource)
     };
-    assert_eq!(ambiguous(&[scale()], None), None);
-    assert_eq!(ambiguous(&[scale(), scale()], None), Some("scale"));
+    let buffer = binding("p", Usage::Used, Resource::SampledTexture);
+    assert_eq!(repeated_path(&[of(&["p.a"]), of(&["p.b"])], None), None);
+    assert_eq!(repeated_path(&[of(&["p.a"]), buffer], None), None);
+    assert_eq!(repeated_path(&[of(&["p"])], None), None);
+    assert_eq!(
+        repeated_path(&[of(&["p.a"]), of(&["p.a"])], None),
+        Some("p.a")
+    );
+}
+
+#[test]
+fn a_repeated_global_name_refuses_each_entry_point_that_uses_it() {
+    let repeated = [Repeated {
+        name: "x".to_owned(),
+        modules: vec!["one".to_owned(), "two".to_owned()],
+    }];
+    let refused = |bindings: &[Binding]| {
+        ambiguity(Role::Kernel, "fill", bindings, None, &repeated)
+            .map(|rejection| (rejection.kind, rejection.detail))
+    };
+    let expected = Some((
+        ErrorKind::InvalidArgument,
+        "the kernel `fill` cannot be used, because the link has several global parameters named `x`, which come from the modules `one`, `two` or their imports, so give each of them a name of its own".to_owned(),
+    ));
+    let used = Usage::Used;
+    assert_eq!(refused(&[globals(used, &["x.a"], &[])]), expected);
+    assert_eq!(refused(&[globals(used, &["y", "x"], &[])]), expected);
+    assert_eq!(
+        refused(&[binding("x.map", used, Resource::SampledTexture)]),
+        expected
+    );
+    assert_eq!(refused(&[globals(Usage::Unused, &["x.a"], &[])]), None);
+    assert_eq!(refused(&[globals(used, &["xy", "y.x"], &[])]), None);
 }

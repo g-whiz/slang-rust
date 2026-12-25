@@ -504,7 +504,8 @@ fn a_kernel_with_two_uniforms_of_one_name_is_refused() {
             &error,
             ErrorKind::InvalidArgument,
             &[
-                &format!("the kernel `{name}` has two parameters at the path `x`"),
+                &format!("the kernel `{name}` cannot be used"),
+                "several global parameters named `x`",
                 "the modules `first`, `second`",
             ],
         );
@@ -526,13 +527,28 @@ fn a_kernel_with_two_resources_or_nested_values_of_one_name_is_refused() {
         "struct NestedENTRY { float inner; }\nuniform NestedENTRY x;",
         "x.inner",
     );
-    for (first, second, path) in [
-        (buffer, buffer, "x"),
-        (texture, texture, "x"),
-        (buffer, value, "x"),
-        (block, block, "x"),
-        (nested, nested, "x.inner"),
-        (block, nested, "x.inner"),
+    let other_block = (
+        "struct OtherENTRY { float other; }\nParameterBlock<OtherENTRY> x;",
+        "x.other",
+    );
+    let resources = (
+        "struct ResourcesENTRY { StructuredBuffer<float> items; }\nParameterBlock<ResourcesENTRY> x;",
+        "x.items[0]",
+    );
+    let other_nested = (
+        "struct OtherENTRY { float other; }\nuniform OtherENTRY x;",
+        "x.other",
+    );
+    for (first, second) in [
+        (buffer, buffer),
+        (texture, texture),
+        (buffer, value),
+        (block, block),
+        (nested, nested),
+        (block, nested),
+        (nested, other_nested),
+        (other_block, resources),
+        (block, value),
     ] {
         let session = session();
         let one = source(&session, "one", &same_name("one", first.0, first.1));
@@ -546,7 +562,8 @@ fn a_kernel_with_two_resources_or_nested_values_of_one_name_is_refused() {
                 &error,
                 ErrorKind::InvalidArgument,
                 &[
-                    &format!("the kernel `{name}` has two parameters at the path `{path}`"),
+                    &format!("the kernel `{name}` cannot be used"),
+                    "several global parameters named `x`",
                     "the modules `one`, `two`",
                 ],
             );
@@ -582,6 +599,35 @@ fn a_parameter_that_two_modules_import_is_one_parameter() {
             .dispatch([2, 1, 1])
             .expect("the kernel runs");
         assert_eq!(results.read().expect("the results"), [expected; 2]);
+    }
+}
+
+#[test]
+fn a_parameter_of_a_kernel_hides_an_unused_global_of_its_name() {
+    let session = session();
+    let shader = r#"
+uniform float x;
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void own(uint3 id : SV_DispatchThreadID, uniform float x) { results[id.x] = x; }
+"#;
+    let own = source(&session, "own", shader);
+    for module in [
+        link(&session, &[&own], &LinkOptions::new()),
+        load(session.device(), shader),
+    ] {
+        let results = Buffer::<f32>::zeroed(session.device(), 2).expect("the results");
+        module
+            .kernel("own")
+            .expect("the kernel uses one parameter of the name")
+            .call()
+            .set("x", 3.0_f32)
+            .bind("results", &results)
+            .dispatch([2, 1, 1])
+            .expect("the kernel runs");
+        assert_eq!(results.read().expect("the results"), [3.0; 2]);
     }
 }
 
@@ -773,7 +819,8 @@ float4 fsTinted() : SV_Target { return tint; }
         &error,
         ErrorKind::InvalidArgument,
         &[
-            "`fsTinted` has two parameters at the path `tint`",
+            "`fsTinted` cannot be used",
+            "several global parameters named `tint`",
             "the modules `paint`, `tinted`",
         ],
     );
@@ -1506,21 +1553,21 @@ public struct Glass : IMaterial { public float shade(float x) { return x + 0.5; 
     }
 
     #[test]
-    fn a_ray_tracing_entry_point_with_two_uniforms_of_one_name_is_refused() {
+    fn a_ray_tracing_entry_point_with_two_structures_of_one_name_is_refused() {
         let needs = [
             RayTracingFeature::AccelerationStructures,
             RayTracingFeature::Pipelines,
         ];
-        let test = "a_ray_tracing_entry_point_with_two_uniforms_of_one_name_is_refused";
+        let test = "a_ray_tracing_entry_point_with_two_structures_of_one_name_is_refused";
         let Some(device) = ray_tracing_device(test, &needs) else {
             return;
         };
         let session = LinkSession::new(&device).expect("a link session");
         let tracer = source(&session, "tracer", TRACER);
-        let hits = |name: &str, value: &str| {
+        let hits = |name: &str, parameter: &str, value: &str| {
             let shader = format!(
                 r#"
-uniform float shine;
+{parameter}
 
 [raypayload]
 struct Payload {{ float value : read(caller) : write(caller, closesthit, miss); }};
@@ -1534,8 +1581,16 @@ void {name}(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr
             );
             source(&session, name, &shader)
         };
-        let plain = hits("plain", "8.0");
-        let shiny = hits("shiny", "shine");
+        let plain = hits(
+            "plain",
+            "uniform Plain shine;\nstruct Plain { float rough; }",
+            "8.0",
+        );
+        let shiny = hits(
+            "shiny",
+            "uniform Shiny shine;\nstruct Shiny { float gloss; }",
+            "shine.gloss",
+        );
         let module = link(
             &session,
             &[&tracer, &plain, &shiny],
@@ -1556,7 +1611,8 @@ void {name}(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr
             &error,
             ErrorKind::InvalidArgument,
             &[
-                "`shiny` has two parameters at the path `shine`",
+                "`shiny` cannot be used",
+                "several global parameters named `shine`",
                 "the modules `plain`, `shiny`",
             ],
         );

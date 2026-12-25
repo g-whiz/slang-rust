@@ -65,6 +65,25 @@ impl AsRef<Self> for Binding {
     }
 }
 
+impl Binding {
+    /// Returns the paths at which a program can set the binding: those of the
+    /// plain values and the pointers of a block, or that of a resource.
+    pub(crate) fn settable_paths(&self) -> impl Iterator<Item = &str> {
+        let (block, resource) = match &self.resource {
+            Resource::UniformBuffer(block) => (Some(block), None),
+            Resource::StorageBuffer { .. }
+            | Resource::SampledTexture
+            | Resource::Sampler
+            | Resource::AccelerationStructure
+            | Resource::CooperativeVectorMatrix { .. } => (None, Some(self.path.as_str())),
+        };
+        block
+            .into_iter()
+            .flat_map(UniformBlock::paths)
+            .chain(resource)
+    }
+}
+
 /// Where a binding of a kernel sits among the parameters of its program,
 /// which the walk records beside the layout snapshot of the kernel for the
 /// backend that sets each parameter by its place.
@@ -176,6 +195,15 @@ pub(crate) struct UniformBlock {
     /// address of a buffer. Only a kernel of the backend rhi can use one, so
     /// the encoding of a module leaves them out.
     pub(crate) pointers: Vec<Pointer>,
+}
+
+impl UniformBlock {
+    /// Returns the paths of the plain values and then of the pointers.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        let values = self.values.iter().map(|value| value.path.as_str());
+        let pointers = self.pointers.iter().map(|pointer| pointer.path.as_str());
+        values.chain(pointers)
+    }
 }
 
 /// A pointer of a block of plain values.
@@ -524,6 +552,27 @@ fn used<P: AsRef<Binding>>(bindings: &[P], wanted: impl Fn(&Resource) -> bool) -
         .map(AsRef::as_ref)
         .find(|binding| binding.usage == Usage::Used && wanted(&binding.resource))
         .map(|binding| binding.path.as_str())
+}
+
+/// Returns the first path in alphabetical order at which a program can set
+/// two parameters among `bindings` and `immediates` that are both used, or
+/// `None` when there is none. The usage of a plain value is that of its block.
+pub(crate) fn repeated_path<'l, P: AsRef<Binding>>(
+    bindings: &'l [P],
+    immediates: Option<&'l UniformBlock>,
+) -> Option<&'l str> {
+    let mut paths: Vec<&str> = bindings
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|binding| binding.usage == Usage::Used)
+        .flat_map(Binding::settable_paths)
+        .chain(immediates.into_iter().flat_map(UniformBlock::paths))
+        .collect();
+    paths.sort_unstable();
+    paths
+        .iter()
+        .zip(paths.iter().skip(1))
+        .find_map(|(path, next)| (path == next).then_some(*path))
 }
 
 /// Returns the path of the first pointer among the blocks of `bindings` that
