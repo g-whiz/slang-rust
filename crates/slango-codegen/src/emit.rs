@@ -19,7 +19,7 @@ mod structs;
 mod types;
 
 /// The items of `Shader` whose names no method of a kernel may take.
-const SHADER_ITEMS: [&str; 2] = ["load", "module"];
+const SHADER_ITEMS: [&str; 4] = ["from_module", "link_modules", "load", "module"];
 
 /// The names that a later version is likely to give an item of `Shader`,
 /// which are taken already so that the item breaks no shader then.
@@ -128,6 +128,36 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
             #[must_use]
             pub fn module(&self) -> &::slango::Module {
                 &self.module
+            }
+        }
+
+        ::slango::__private::rhi_only! {
+            impl Shader {
+                /// Loads the Slang modules of the bindings into `session`: each
+                /// module that the Slang file imports, and the module of the
+                /// file as the last.
+                ///
+                /// Link them with the modules of a user, and pass the result to
+                /// [`Shader::from_module`].
+                ///
+                /// # Errors
+                ///
+                /// Returns a [`slango::Error`] for the reasons that
+                /// [`slango::LinkSession::load_from_source`] gives.
+                pub fn link_modules(
+                    session: &::slango::LinkSession,
+                ) -> ::slango::Result<::std::vec::Vec<::slango::LinkModule>> {
+                    ::slango::__private::load_link_modules(session, &Self::EMBEDDED)
+                }
+
+                /// Returns the bindings of `module`, the result of a link that
+                /// lists the modules of [`Shader::link_modules`].
+                ///
+                /// The method of a kernel that `module` does not have fails.
+                #[must_use]
+                pub fn from_module(module: ::slango::Module) -> Self {
+                    Self { module }
+                }
             }
         }
     })

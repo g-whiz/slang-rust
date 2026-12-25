@@ -270,10 +270,16 @@ impl LinkSession {
 
     /// Loads a Slang module from source text under the name `name`.
     ///
-    /// It works as [`LinkSession::load`] does. The source has no directory, so
-    /// Slang searches for a file that it imports only in
-    /// [`DeviceOptions::search_paths`](crate::DeviceOptions::search_paths). A
-    /// module that is loaded later can import this one by its name.
+    /// It works as [`LinkSession::load`] does, and a module that is loaded
+    /// later can import this one by its name. For an `import` of the source,
+    /// Slang takes the module of the session with the imported name. When there
+    /// is none, it searches for a file in the working directory of the process,
+    /// because the source has no directory, and then in
+    /// [`DeviceOptions::search_paths`](crate::DeviceOptions::search_paths).
+    ///
+    /// A stray file in the working directory can therefore replace a module
+    /// that the session does not hold. To avoid that, load the imported module
+    /// first, or give [`LinkSession::load`] the absolute path of a file.
     ///
     /// # Examples
     ///
@@ -289,6 +295,20 @@ impl LinkSession {
             return self.load_text(name, &self.new_path(Path::new(&path)), source);
         }
         self.load_text(name, &path, source)
+    }
+
+    /// Loads the modules that generated code embeds, each after the modules
+    /// that it imports.
+    #[cfg(feature = "rhi")]
+    pub(crate) fn load_embedded(
+        &self,
+        embedded: &backend::Embedded<'_>,
+    ) -> Result<Vec<LinkModule>> {
+        embedded
+            .sources
+            .iter()
+            .map(|source| self.load_text(source.name, source.path, source.text))
+            .collect()
     }
 
     /// Links modules of this session, and prepares each of their compute

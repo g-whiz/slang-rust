@@ -6,6 +6,8 @@
 //! the same shaders.
 
 #[cfg(feature = "rhi")]
+mod linking;
+#[cfg(feature = "rhi")]
 mod ray_tracing;
 
 use slango::Buffer;

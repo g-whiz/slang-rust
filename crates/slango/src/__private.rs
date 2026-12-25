@@ -284,5 +284,29 @@ pub fn load_embedded(device: &Device, embedded: &Embedded<'_>) -> Result<Module>
     device.load_embedded(embedded)
 }
 
+/// Loads the modules that generated code embeds into `session`, and returns
+/// them in the order of the sources, so that the module itself is the last.
+///
+/// The generated code calls this from its `Shader::link_modules`, which exists
+/// with the feature `rhi` only.
+///
+/// # Examples
+///
+/// The code that the macro `shader!` of `slango-macros` generates passes its
+/// constant `EMBEDDED` to this function.
+///
+/// # Errors
+///
+/// Returns an [`Error`](crate::Error) of the kinds that
+/// [`LinkSession::load_from_source`](crate::LinkSession::load_from_source)
+/// returns.
+#[cfg(feature = "rhi")]
+pub fn load_link_modules(
+    session: &crate::LinkSession,
+    embedded: &Embedded<'_>,
+) -> Result<Vec<crate::LinkModule>> {
+    session.load_embedded(embedded)
+}
+
 #[cfg(test)]
 mod tests;

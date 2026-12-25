@@ -228,9 +228,11 @@ pub struct DeviceOptions {
     /// The directories in which Slang searches for the files that a module
     /// imports or includes, in their order, which are none by default.
     ///
-    /// [`Device::load_module`] searches the directory of the file first, and
+    /// [`Device::load_module`] searches the directory of the file first.
     /// [`Device::load_module_from_source`], whose source has no directory,
-    /// searches only these. The paths also apply when a call of a
+    /// searches the working directory of the process first, so a stray file
+    /// there can replace a module of these directories. To avoid that, load a
+    /// file by its absolute path. The paths also apply when a call of a
     /// [`Function`](crate::Function) of the module compiles it again. The
     /// working directory of the load resolves a relative path. A module that
     /// the macro `shader!` of the crate `slango-macros` compiled holds what it

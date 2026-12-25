@@ -253,6 +253,15 @@
 //!   compile error. Make the included file a module and `import` it, or use
 //!   the feature `wgpu`, with which such a file works. The macro does not
 //!   report a file that is both included and imported.
+//! - With the feature `wgpu` of `slango`, `Shader` takes no module of a user,
+//!   because the crate embeds compiled code. Load the Slang file at run time
+//!   into a [`slango::LinkSession`](../slango/struct.LinkSession.html) instead.
+//! - A type or a constant that the Slang file declares as `extern` and a
+//!   kernel uses needs a default, such as `extern struct Tint : ITint =
+//!   Plain;`, because the macro compiles the file without the module that
+//!   exports it.
+//! - A generic entry point gets no item, because it has no code until a link
+//!   gives it its types. Reach its specialization through `Shader::module`.
 //! - The method, the kernel struct, and the arguments struct of a kernel that
 //!   uses an acceleration structure, and every item for ray tracing
 //!   pipelines, exist only with the feature `rhi` of `slango`. With the
@@ -523,7 +532,12 @@ const EXPECTED_PATH: &str =
 /// - `Shader`, with `Shader::load`, which loads the module on a
 ///   [`slango::Device`](../slango/struct.Device.html) from what the crate
 ///   embeds, and `Shader::module`, which returns the
-///   [`slango::Module`](../slango/struct.Module.html).
+///   [`slango::Module`](../slango/struct.Module.html). With the feature `rhi`
+///   of `slango` only, `Shader::link_modules` loads the Slang file and the
+///   modules that it imports into a
+///   [`slango::LinkSession`](../slango/struct.LinkSession.html), and
+///   `Shader::from_module` returns the `Shader` of the result of a link with
+///   the modules of a user.
 /// - For each compute entry point, a kernel struct whose name is the name of
 ///   the entry point in upper camel case, such as `Saxpy` for `saxpy`, and
 ///   a method of `Shader` that returns it, whose name is the name in snake

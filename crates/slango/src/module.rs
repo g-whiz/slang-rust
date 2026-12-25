@@ -403,8 +403,10 @@ impl Device {
     ///
     /// It works as [`Device::load_module`] does, with `name` as the name of
     /// the module. The source has no directory, so Slang searches for a file
-    /// that it imports only in
-    /// [`DeviceOptions::search_paths`](crate::DeviceOptions::search_paths).
+    /// that it imports in the working directory of the process and then in
+    /// [`DeviceOptions::search_paths`](crate::DeviceOptions::search_paths). A
+    /// stray file in the working directory can therefore replace a module. To
+    /// avoid that, give [`Device::load_module`] the absolute path of a file.
     ///
     /// # Examples
     ///

@@ -192,6 +192,17 @@ fn a_file_with_only_ray_tracing_entry_points_gives_the_items_of_its_pipelines() 
 }
 
 #[test]
+fn a_generic_entry_point_gets_no_item() {
+    let bindings = bindings("generic_entry_points.slang");
+    for name in ["CastRays", "HitPlain", "fn clear_results"] {
+        assert!(bindings.contains(name), "{name}\n{bindings}");
+    }
+    for name in ["HitMaterial", "ShadeMaterial", "shade_material"] {
+        assert!(!bindings.contains(name), "{name}\n{bindings}");
+    }
+}
+
+#[test]
 fn the_shader_of_the_path_tracer_gives_its_kernel_and_the_items_of_its_pipelines() {
     insta::assert_snapshot!(bindings(
         "../../../../../examples/shaders/path-tracer.slang"

@@ -685,6 +685,30 @@ fn a_method_of_a_kernel_takes_part_in_the_search_for_conflicts() {
 }
 
 #[test]
+fn the_methods_of_a_link_exist_on_the_backend_rhi_only_and_take_their_names() {
+    let text = format(&precompiled(vec![saxpy()]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for signature in ["pub fn link_modules(", "pub fn from_module("] {
+        assert!(rhi.contains(signature), "{signature}\n{text}");
+        assert!(!outside.contains(signature), "{signature}\n{text}");
+        assert!(!wgpu_form(&text).contains(signature), "{signature}\n{text}");
+    }
+    for (name, rust_name) in [
+        ("linkModules", "link_modules"),
+        ("from_module", "from_module"),
+    ] {
+        let (kind, detail) = error(&precompiled(vec![kernel(name, Vec::new())]));
+        assert_eq!(kind, ErrorKind::NameConflict, "{detail}");
+        assert!(
+            detail.contains(&format!(
+                "the kernel `{name}` both become the Rust name `{rust_name}`"
+            )),
+            "{detail}"
+        );
+    }
+}
+
+#[test]
 fn the_documentation_of_shader_names_the_method_of_each_kernel() {
     let text = format(&precompiled(vec![
         saxpy(),
