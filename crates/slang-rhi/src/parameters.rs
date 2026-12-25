@@ -5,8 +5,8 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use slang_compiler::reflection::{
-    LayoutSize, ProgramLayout, ResourceAccess, ResourceBaseShape, ScalarType, Type, TypeKind,
-    TypeLayout, Variable, VariableLayout,
+    LayoutSize, ProgramLayout, ResourceAccess, ResourceBaseShape, ResourceShape, ScalarType, Type,
+    TypeKind, TypeLayout, Variable, VariableLayout,
 };
 use slang_compiler::{BindingIndex, BindingSpace, LinkedProgram, Metadata, ParameterCategory};
 use slang_compiler_sys::TypeReflection;
@@ -14,8 +14,12 @@ use slang_compiler_sys::TypeReflection;
 use crate::buffer_handles::{Element, HANDLE_SIZE, Slot};
 use crate::device::DeviceType;
 use crate::error::{Error, Operation, Result};
+use crate::format::TexelKind;
 use crate::resource_table::{DescriptorHandleKind, HandleType, HeapUse};
+use crate::sampler::SamplerKind;
 use crate::shader_object::TextureType;
+use crate::texture::TextureDimension;
+use crate::texture_access::{TextureAccess, check_accesses, check_samplers};
 
 /// The index of the root object among the objects of a program. The objects of
 /// the entry points follow it in their order.
@@ -260,6 +264,22 @@ fn node_of(ty: Type<'_>) -> slang_compiler::Result<Node<Type<'_>>> {
     })
 }
 
+/// Returns the shape of the textures of `shape`, or `None` for a shape that
+/// this crate does not create.
+fn dimension(shape: ResourceShape) -> Option<TextureDimension> {
+    if shape.is_multisample() || shape.is_shadow() || shape.is_feedback() {
+        return None;
+    }
+    match (shape.base().ok()?, shape.is_array()) {
+        (ResourceBaseShape::Texture2d, false) => Some(TextureDimension::D2),
+        (ResourceBaseShape::Texture2d, true) => Some(TextureDimension::D2Array),
+        (ResourceBaseShape::Texture3d, false) => Some(TextureDimension::D3),
+        (ResourceBaseShape::TextureCube, false) => Some(TextureDimension::Cube),
+        (ResourceBaseShape::TextureCube, true) => Some(TextureDimension::CubeArray),
+        _ => None,
+    }
+}
+
 /// Returns the type of the handle of a resource of the type `ty`.
 fn resource_type(ty: Type<'_>) -> slang_compiler::Result<HandleType> {
     let of = |kind| HandleType::Resource {
@@ -307,17 +327,16 @@ fn resource_type(ty: Type<'_>) -> slang_compiler::Result<HandleType> {
                 DescriptorHandleKind::ReadWriteTexture
             },
             texture: Some(TextureType {
-                plain_2d: base == Some(ResourceBaseShape::Texture2d)
-                    && !shape.is_array()
-                    && !shape.is_multisample()
-                    && !shape.is_shadow()
-                    && !shape.is_feedback(),
-                float: ty.resource_result_type().is_some_and(|result| {
-                    matches!(
-                        result.scalar_type(),
-                        Ok(ScalarType::Float16 | ScalarType::Float32)
-                    )
-                }),
+                dimension: dimension(shape),
+                kind: ty
+                    .resource_result_type()
+                    .and_then(|result| match result.scalar_type() {
+                        Ok(ScalarType::Float16 | ScalarType::Float32) => Some(TexelKind::Float),
+                        Ok(ScalarType::Uint32) => Some(TexelKind::Uint),
+                        Ok(ScalarType::Int32) => Some(TexelKind::Sint),
+                        _ => None,
+                    }),
+                ..TextureType::UNKNOWN
             }),
         },
         _ => HandleType::Other,
@@ -962,6 +981,15 @@ fn length(layout: TypeLayout<'_>, stride: u64) -> Option<u64> {
     }
 }
 
+/// The place of a texture or a sampler that a program bound: the index of its object, its
+/// binding range, and its position in the array of the range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BindingSlot {
+    object: usize,
+    range: u32,
+    element: u32,
+}
+
 /// The record of the parameters that a program has set since it bound a
 /// pipeline.
 #[derive(Debug)]
@@ -971,6 +999,12 @@ pub(crate) struct Record<'r> {
     set: RefCell<Vec<bool>>,
     /// Whether each of the handles is set, in their order.
     set_handles: RefCell<Vec<bool>>,
+    /// The textures that are bound, each with its slot, or with `None` in an
+    /// object that the layout of the program does not name.
+    textures: RefCell<Vec<(Option<BindingSlot>, TextureAccess)>>,
+    /// The samplers that are bound, each with its slot, without those of an
+    /// object that the layout of the program does not name.
+    samplers: RefCell<Vec<(BindingSlot, SamplerKind)>>,
 }
 
 impl<'r> Record<'r> {
@@ -979,6 +1013,8 @@ impl<'r> Record<'r> {
             parameters,
             set: RefCell::new(vec![false; parameters.required.len()]),
             set_handles: RefCell::new(vec![false; parameters.handles.len()]),
+            textures: RefCell::new(Vec::new()),
+            samplers: RefCell::new(Vec::new()),
         }
     }
 
@@ -990,8 +1026,9 @@ impl<'r> Record<'r> {
         }
     }
 
-    /// Checks that every required parameter is set, and otherwise returns an
-    /// error of `operation` that names the first one that is not.
+    /// Checks that every required parameter is set and that the bound textures
+    /// and samplers go together, and otherwise returns an error of `operation`, which names
+    /// the first parameter that is not set.
     pub(crate) fn check(&self, operation: Operation) -> Result<()> {
         let unset = |set: &RefCell<Vec<bool>>| set.borrow().iter().position(|set| !*set);
         let required = unset(&self.set)
@@ -1009,15 +1046,28 @@ impl<'r> Record<'r> {
                 format!("the parameter {name} is not set"),
             ));
         }
-        match (&self.parameters.unchecked, self.parameters.heap) {
-            (Some(name), HeapUse::Reads) => Err(Error::invalid(
+        if let (Some(name), HeapUse::Reads) = (&self.parameters.unchecked, self.parameters.heap) {
+            return Err(Error::invalid(
                 operation,
                 format!(
                     "shaders can read handles through the parameter {name} from memory that the crate does not check, such as that behind a pointer, so keep handles in parameters and in structured buffers"
                 ),
-            )),
-            _ => Ok(()),
+            ));
         }
+        let accesses: Vec<TextureAccess> = self
+            .textures
+            .borrow()
+            .iter()
+            .map(|(_, access)| *access)
+            .collect();
+        check_accesses(&accesses, operation)?;
+        let samplers: Vec<SamplerKind> = self
+            .samplers
+            .borrow()
+            .iter()
+            .map(|(_, kind)| *kind)
+            .collect();
+        check_samplers(&samplers, &accesses, operation)
     }
 }
 
@@ -1034,6 +1084,43 @@ impl ObjectRecord<'_> {
     /// Records that a resource is bound at `place`.
     pub(crate) fn set(self, place: &slang_rhi_sys::ShaderOffset) {
         self.set_key(self.record.parameters.storage.key_of(place));
+    }
+
+    /// Records that the texture of `access` is bound at `place`, in place of
+    /// one that was bound there before.
+    pub(crate) fn set_texture(self, place: &slang_rhi_sys::ShaderOffset, access: TextureAccess) {
+        self.set(place);
+        let slot = self.slot(place);
+        let mut textures = self.record.textures.borrow_mut();
+        match textures
+            .iter_mut()
+            .find(|(bound, _)| slot.is_some() && *bound == slot)
+        {
+            Some((_, bound)) => *bound = access,
+            None => textures.push((slot, access)),
+        }
+    }
+
+    /// Records that a sampler of the kind `kind` is bound at `place`, in place of
+    /// one that was bound there before.
+    pub(crate) fn set_sampler(self, place: &slang_rhi_sys::ShaderOffset, kind: SamplerKind) {
+        self.set(place);
+        let Some(slot) = self.slot(place) else { return };
+        let mut samplers = self.record.samplers.borrow_mut();
+        match samplers.iter_mut().find(|(bound, _)| *bound == slot) {
+            Some((_, bound)) => *bound = kind,
+            None => samplers.push((slot, kind)),
+        }
+    }
+
+    /// Returns the slot of the binding at `place`, or `None` in an object that
+    /// the layout of the program does not name.
+    fn slot(self, place: &slang_rhi_sys::ShaderOffset) -> Option<BindingSlot> {
+        self.object.map(|object| BindingSlot {
+            object,
+            range: place.bindingRangeIndex,
+            element: place.bindingArrayIndex,
+        })
     }
 
     /// Records that the pointer at the byte offset `offset` holds an address,
@@ -1225,10 +1312,14 @@ impl Parameters {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr::NonNull;
+
     use super::{Elements, Handle, Node, Parameters, Record, reads_stored_handles};
     use crate::ErrorKind;
     use crate::error::Operation;
     use crate::resource_table::{DescriptorHandleKind, HandleType, HeapUse};
+    use crate::sampler::SamplerKind;
+    use crate::texture_access::{Subresources, TextureAccess};
 
     /// The native offset at `byte` in the uniform data, of the binding
     /// `element` of the binding range `range`.
@@ -1480,6 +1571,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_texture_that_another_one_replaces_takes_part_in_no_conflict() {
+        let access = |mip, writes| TextureAccess {
+            texture: NonNull::new(std::ptr::without_provenance_mut(64)).expect("non-zero"),
+            range: Subresources {
+                mip,
+                mip_count: 1,
+                layer: 0,
+                layer_count: 1,
+            },
+            writes,
+            filterable: false,
+            depth: false,
+        };
+        let parameters = Parameters::fake(false, &[], 1);
+        let record = Record::new(&parameters);
+        let conflicts = || {
+            let error = record.check(Operation::BindComputePipeline).err();
+            error.map(|error| assert_eq!(error.kind(), ErrorKind::InvalidArgument))
+        };
+        record.root().set_texture(&place(0, 0, 0), access(0, false));
+        record.root().set_texture(&place(0, 1, 0), access(1, true));
+        assert_eq!(conflicts(), None);
+        record.root().set_texture(&place(0, 1, 1), access(0, true));
+        assert_eq!(conflicts(), Some(()));
+        record.root().set_texture(&place(0, 1, 1), access(1, true));
+        assert_eq!(conflicts(), None);
+        let entry = record.root().entry_point(0);
+        entry.set_texture(&place(0, 0, 0), access(1, false));
+        assert_eq!(conflicts(), Some(()));
+        entry.set_texture(&place(0, 0, 0), access(0, false));
+        assert_eq!(conflicts(), None);
+        let unnamed = record.root().entry_point(1);
+        unnamed.set_texture(&place(0, 0, 0), access(1, false));
+        unnamed.set_texture(&place(0, 0, 0), access(0, false));
+        assert_eq!(conflicts(), Some(()));
+    }
+
+    #[test]
+    fn a_sampler_that_another_one_replaces_asks_nothing_of_the_textures() {
+        let texture = TextureAccess {
+            texture: NonNull::new(std::ptr::without_provenance_mut(64)).expect("non-zero"),
+            range: Subresources {
+                mip: 0,
+                mip_count: 1,
+                layer: 0,
+                layer_count: 1,
+            },
+            writes: false,
+            filterable: false,
+            depth: false,
+        };
+        let sampler = |linear| SamplerKind {
+            linear,
+            compares: false,
+        };
+        let parameters = Parameters::fake(false, &[], 1);
+        let record = Record::new(&parameters);
+        let refused = || record.check(Operation::BindComputePipeline).is_err();
+        record.root().set_sampler(&place(0, 1, 0), sampler(true));
+        assert!(!refused());
+        record.root().set_texture(&place(0, 0, 0), texture);
+        assert!(refused());
+        record.root().set_sampler(&place(0, 1, 0), sampler(false));
+        assert!(!refused());
+        record.root().set_sampler(&place(0, 1, 1), sampler(true));
+        assert!(refused());
+        record.root().set_texture(
+            &place(0, 0, 1),
+            TextureAccess {
+                filterable: true,
+                ..texture
+            },
+        );
+        assert!(!refused());
+    }
+
     mod ffi {
         use slang_compiler::{
             CompileTarget, Component, GlobalSession, LinkedProgram, Session, Target,
@@ -1487,9 +1655,11 @@ mod tests {
 
         use crate::buffer_handles::{Element, Slot};
         use crate::device::DeviceType;
+        use crate::format::TexelKind;
         use crate::parameters::Parameters;
         use crate::resource_table::{DescriptorHandleKind, HandleType, HeapUse};
         use crate::shader_object::TextureType;
+        use crate::texture::TextureDimension;
 
         /// A kernel that uses its parameters `used`, `block.used`,
         /// `block.inner.used`, `second.used`, and `table`, and none of the
@@ -1654,9 +1824,13 @@ void computeMain(uniform DescriptorHandle<StructuredBuffer<float>> argument)
                 kind,
                 texture: None,
             };
-            let image = |kind, plain_2d, float| HandleType::Resource {
+            let image = |kind, dimension, texels| HandleType::Resource {
                 kind,
-                texture: Some(TextureType { plain_2d, float }),
+                texture: Some(TextureType {
+                    dimension: Some(dimension),
+                    kind: Some(texels),
+                    ..TextureType::UNKNOWN
+                }),
             };
             let types: Vec<_> = declared
                 .handles
@@ -1668,12 +1842,25 @@ void computeMain(uniform DescriptorHandle<StructuredBuffer<float>> argument)
             assert_eq!(
                 types,
                 [
-                    ("`colour`", image(texture, true, true)),
-                    ("`numbers`", image(texture, true, false)),
-                    ("`layers`", image(texture, false, true)),
+                    (
+                        "`colour`",
+                        image(texture, TextureDimension::D2, TexelKind::Float)
+                    ),
+                    (
+                        "`numbers`",
+                        image(texture, TextureDimension::D2, TexelKind::Uint)
+                    ),
+                    (
+                        "`layers`",
+                        image(texture, TextureDimension::D2Array, TexelKind::Float)
+                    ),
                     (
                         "`written`",
-                        image(DescriptorHandleKind::ReadWriteTexture, true, true)
+                        image(
+                            DescriptorHandleKind::ReadWriteTexture,
+                            TextureDimension::D2,
+                            TexelKind::Float
+                        )
                     ),
                     ("`bytes`", of(DescriptorHandleKind::Buffer)),
                     ("`sampler`", of(DescriptorHandleKind::Sampler)),
@@ -1740,8 +1927,9 @@ void computeMain() { results[0] = 1.0; }
                 ty: HandleType::Resource {
                     kind: DescriptorHandleKind::Texture,
                     texture: Some(TextureType {
-                        plain_2d: true,
-                        float: true,
+                        dimension: Some(TextureDimension::D2),
+                        kind: Some(TexelKind::Float),
+                        ..TextureType::UNKNOWN
                     }),
                 },
                 element: None,

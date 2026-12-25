@@ -6,7 +6,7 @@ use std::rc::Rc;
 use slang_compiler_sys::SlangResult;
 use slang_rhi_sys::{
     BufferRange, DescriptorHandleAccess, DescriptorHandleType, IAccelerationStructure, IBuffer,
-    ICommandEncoder, ISampler, ITexture, ITextureView, ResourceState, SubresourceRange,
+    ICommandEncoder, ISampler, ITexture, ITextureView, ResourceState,
 };
 
 use crate::acceleration::{AccelerationStructure, Recording, Retained};
@@ -15,11 +15,13 @@ use crate::buffer_handles::HandleRecord;
 use crate::command::{CommandEncoder, record_global_barrier};
 use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, ErrorKind, Operation, Result, check_device, check_feature};
+use crate::format::Format;
 use crate::guard;
 use crate::owned::Owned;
 use crate::sampler::Sampler;
 use crate::shader_object::{Pass, TextureType};
-use crate::texture::{Texture, TextureUsage};
+use crate::texture::{Texture, TextureDimension, TextureUsage};
+use crate::texture_access::Subresources;
 
 /// The largest number of samplers in the entries of resource tables on
 /// Direct3D 12, half of its descriptor heap of samplers, which leaves the other
@@ -311,7 +313,7 @@ pub struct DescriptorHandle {
     /// The position of the entry in its table.
     index: usize,
     /// What the texture is, for a handle of a texture.
-    texture: Option<TextureType>,
+    texture: Option<Texels>,
     /// The address of the device.
     device: Address,
 }
@@ -401,12 +403,61 @@ impl DescriptorHandle {
                 ),
             ));
         }
-        if texture != self.texture {
+        match (texture, self.texture) {
+            (Some(declared), Some(texels)) => texels.check(declared, name, operation),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The shape and the format of the texture of a handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Texels {
+    dimension: TextureDimension,
+    format: Format,
+}
+
+impl Texels {
+    fn of(texture: &Texture) -> Self {
+        Self {
+            dimension: texture.dimension(),
+            format: texture.format(),
+        }
+    }
+
+    /// Checks that a texture of the type `declared`, which an error of
+    /// `operation` calls the parameter `name`, has the shape and the kind of
+    /// elements of this one.
+    fn check(self, declared: TextureType, name: &str, operation: Operation) -> Result<()> {
+        if declared.dimension != Some(self.dimension) {
             return Err(Error::invalid(
                 operation,
-                format!(
-                    "the parameter {name} takes the handle of a texture of another shape or with elements of another type"
-                ),
+                match declared.dimension {
+                    Some(dimension) => format!(
+                        "the parameter {name} takes the handle of a texture of the shape {dimension:?}, and the texture has the shape {:?}",
+                        self.dimension
+                    ),
+                    None => format!(
+                        "the parameter {name} takes the handle of a texture of a shape that this crate does not create"
+                    ),
+                },
+            ));
+        }
+        let kind = self.format.kind();
+        if declared.kind != Some(kind) {
+            return Err(Error::invalid(
+                operation,
+                match declared.kind {
+                    Some(declared) => format!(
+                        "the parameter {name} takes the handle of a texture whose elements are {}, and a shader reads the format {:?} as {}",
+                        declared.phrase(),
+                        self.format,
+                        kind.phrase()
+                    ),
+                    None => format!(
+                        "the parameter {name} takes the handle of a texture whose elements are neither floating-point numbers of 16 or 32 bits nor integers of 32 bits"
+                    ),
+                },
             ));
         }
         Ok(())
@@ -470,28 +521,13 @@ impl Access {
     }
 }
 
-/// Every subresource of a texture.
-const WHOLE: SubresourceRange = SubresourceRange {
-    layer: 0,
-    layerCount: slang_rhi_sys::kAllLayers,
-    mip: 0,
-    mipCount: slang_rhi_sys::kAllMips,
-};
-
-/// The type of every texture of the crate, a two-dimensional one whose
-/// elements a shader reads as floating-point numbers.
-const TEXTURE: TextureType = TextureType {
-    plain_2d: true,
-    float: true,
-};
-
 /// The resource of an entry with a counted reference to it.
 #[derive(Clone, Debug)]
 enum Resource {
     /// A buffer with what the crate knows about the handles in it.
     Buffer(Owned<IBuffer>, Access, HandleRecord),
     /// A texture with the subresources that the entry covers.
-    Texture(Owned<ITexture>, SubresourceRange, Access),
+    Texture(Owned<ITexture>, Subresources, Access),
     Sampler(#[expect(dead_code, reason = "the reference keeps the sampler alive")] Owned<ISampler>),
     AccelerationStructure(Retained),
 }
@@ -752,9 +788,10 @@ impl ResourceTable {
     }
 
     /// Adds a texture that shaders read, and returns its handle, for a
-    /// `DescriptorHandle<Texture2D<T>>`.
+    /// `DescriptorHandle<T>` whose `T` is the type of a read-only parameter
+    /// that takes the texture, such as a `Texture2D` or a `TextureCube`.
     ///
-    /// The handle covers every mip level of the texture.
+    /// The handle covers every mip level and every layer of the texture.
     ///
     /// # Examples
     ///
@@ -783,14 +820,14 @@ impl ResourceTable {
                 "the texture lacks the usage SHADER_RESOURCE",
             ));
         }
-        let view = texture.view();
+        let view = texture.default_view();
         self.table.add(
             (
                 address_of(texture.as_non_null()),
                 DescriptorHandleKind::Texture,
             ),
-            Some(TEXTURE),
-            || Resource::Texture(texture.owned(), WHOLE, Access::ReadOnly),
+            Some(Texels::of(texture)),
+            || Resource::Texture(texture.owned(), texture.subresources(), Access::ReadOnly),
             |out| {
                 guard::call("ITextureView::getDescriptorHandle", || {
                     // SAFETY: the view is live while `texture` lives and
@@ -996,7 +1033,7 @@ impl Table {
     fn add(
         &mut self,
         key: (Address, DescriptorHandleKind),
-        texture: Option<TextureType>,
+        texture: Option<Texels>,
         resource: impl FnOnce() -> Resource,
         issue: impl FnOnce(&mut slang_rhi_sys::DescriptorHandle) -> slang_rhi_sys::Result,
     ) -> Result<DescriptorHandle> {
@@ -1063,7 +1100,7 @@ pub(crate) struct Attachments(Vec<Attachment>);
 #[derive(Clone, Copy, Debug)]
 enum Transition {
     Buffer(NonNull<IBuffer>, ResourceState),
-    Texture(NonNull<ITexture>, SubresourceRange, ResourceState),
+    Texture(NonNull<ITexture>, Subresources, ResourceState),
 }
 
 impl Attachments {
@@ -1214,24 +1251,27 @@ impl Attachments {
     /// which a pass writes.
     fn check_targets(
         &self,
-        targets: &[(NonNull<ITexture>, SubresourceRange)],
+        targets: &[(NonNull<ITexture>, Subresources)],
         operation: Operation,
     ) -> Result<()> {
-        let covered = self.entries().any(|resource| match resource {
-            Resource::Texture(texture, range, _) => targets.iter().any(|(target, written)| {
-                *target == texture.as_non_null() && overlap(range, written)
-            }),
+        let covered = self.entries().find_map(|resource| match resource {
+            Resource::Texture(texture, range, _) => targets
+                .iter()
+                .filter(|(target, _)| *target == texture.as_non_null())
+                .find_map(|(_, written)| range.shared(*written)),
             Resource::Buffer(..) | Resource::Sampler(_) | Resource::AccelerationStructure(_) => {
-                false
+                None
             }
         });
-        if covered {
-            return Err(Error::invalid(
+        match covered {
+            None => Ok(()),
+            Some((mip, layer)) => Err(Error::invalid(
                 operation,
-                "a target of the pass is an entry of an attached resource table",
-            ));
+                format!(
+                    "a target of the pass is the mip level {mip} of the layer {layer} of a texture that is an entry of an attached resource table"
+                ),
+            )),
         }
-        Ok(())
     }
 
     /// Returns the commands that bring every entry into its state.
@@ -1250,26 +1290,6 @@ impl Attachments {
     }
 }
 
-/// Returns whether two ranges of subresources of one texture have a
-/// subresource, one layer of one mip level, in common.
-fn overlap(one: &SubresourceRange, other: &SubresourceRange) -> bool {
-    let meet = |(start, count): (u32, u32), (other_start, other_count): (u32, u32)| {
-        start < other_start.saturating_add(other_count) && other_start < start.saturating_add(count)
-    };
-    meet((one.mip, one.mipCount), (other.mip, other.mipCount))
-        && meet((one.layer, one.layerCount), (other.layer, other.layerCount))
-}
-
-/// The targets of a render pass, whole textures.
-pub(crate) fn whole(
-    targets: impl IntoIterator<Item = NonNull<ITexture>>,
-) -> Vec<(NonNull<ITexture>, SubresourceRange)> {
-    targets
-        .into_iter()
-        .map(|texture| (texture, WHOLE))
-        .collect()
-}
-
 /// Prepares the entries of the attached tables for a pass that `operation`
 /// begins and that writes `targets`: checks that the pass can use them, keeps
 /// their acceleration structures at the place of the pass among the commands,
@@ -1282,7 +1302,7 @@ pub(crate) fn whole(
 pub(crate) unsafe fn prepare_pass(
     encoder: NonNull<ICommandEncoder>,
     recording: &RefCell<Recording>,
-    targets: &[(NonNull<ITexture>, SubresourceRange)],
+    targets: &[(NonNull<ITexture>, Subresources)],
     operation: Operation,
 ) -> Result<()> {
     let mut recording = recording.borrow_mut();
@@ -1327,6 +1347,7 @@ unsafe fn record_transition(encoder: NonNull<ICommandEncoder>, transition: Trans
             });
         }
         Transition::Texture(texture, range, state) => {
+            let range = range.to_raw();
             guard::call("ICommandEncoder::setTextureState", || {
                 // SAFETY: the caller guarantees each condition of the call,
                 // and `range` is a live range of subresources of the texture.
@@ -1512,12 +1533,11 @@ mod tests {
     use std::ptr::NonNull;
 
     use slang_compiler_sys::SlangResult;
-    use slang_rhi_sys::{ITexture, ResourceState, SubresourceRange};
+    use slang_rhi_sys::{ITexture, ResourceState};
 
     use super::{
         Access, Attachments, BindlessLimits, DescriptorHandle, DescriptorHandleKind, HandleType,
-        HeapUse, Resource, TEXTURE, Table, Transition, WHOLE, check_heap_use, overlap,
-        prepare_pass, whole,
+        HeapUse, Resource, Table, Texels, Transition, check_heap_use, prepare_pass,
     };
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained};
@@ -1525,9 +1545,23 @@ mod tests {
     use crate::device::DeviceType;
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeAccelerationStructure, FakeBuffer, FakeEncoder, Log};
+    use crate::format::{Format, TexelKind};
     use crate::owned::Owned;
     use crate::shader_object::{Pass, TextureRecord, TextureType};
+    use crate::texture::TextureDimension;
+    use crate::texture_access::Subresources;
 
+    /// The whole of a texture with one mip level and one layer.
+    const WHOLE: Subresources = Subresources {
+        mip: 0,
+        mip_count: 1,
+        layer: 0,
+        layer_count: 1,
+    };
+    const TEXELS: Texels = Texels {
+        dimension: TextureDimension::D2,
+        format: Format::Rgba8Unorm,
+    };
     const LIMITS: BindlessLimits = BindlessLimits::new();
     /// The address that the tests give their device.
     const DEVICE: usize = 8;
@@ -1570,7 +1604,7 @@ mod tests {
     fn add_texture(
         table: &mut Table,
         texture: &Owned<ITexture>,
-        range: SubresourceRange,
+        range: Subresources,
     ) -> DescriptorHandle {
         table
             .add(
@@ -1578,7 +1612,7 @@ mod tests {
                     super::address_of(texture.as_non_null()),
                     DescriptorHandleKind::Texture,
                 ),
-                Some(TEXTURE),
+                Some(TEXELS),
                 || Resource::Texture(texture.clone(), range, Access::ReadOnly),
                 |out| {
                     out.value = 3;
@@ -1906,12 +1940,7 @@ mod tests {
     fn the_state_of_a_texture_covers_the_subresources_of_its_entry() {
         let log = Log::new();
         let image = texture(&log, "texture");
-        let range = SubresourceRange {
-            layer: 1,
-            layerCount: 2,
-            mip: 3,
-            mipCount: 4,
-        };
+        let range = range([3, 4], [1, 2]);
         let mut table = Table::new((DEVICE, 0), LIMITS);
         add_texture(&mut table, &image, range);
         let transitions: Vec<Transition> = attached(&[&table]).transitions().collect();
@@ -1920,39 +1949,15 @@ mod tests {
         };
         assert_eq!(raw, image.as_non_null());
         assert_eq!(state, ResourceState::ShaderResource);
-        assert_eq!(
-            [
-                covered.layer,
-                covered.layerCount,
-                covered.mip,
-                covered.mipCount
-            ],
-            [1, 2, 3, 4]
-        );
+        assert_eq!(covered, range);
     }
 
-    fn range(mips: [u32; 2], layers: [u32; 2]) -> SubresourceRange {
-        SubresourceRange {
-            layer: layers[0],
-            layerCount: layers[1],
+    fn range(mips: [u32; 2], layers: [u32; 2]) -> Subresources {
+        Subresources {
             mip: mips[0],
-            mipCount: mips[1],
-        }
-    }
-
-    #[test]
-    fn ranges_overlap_only_when_they_share_a_layer_of_a_mip_level() {
-        let one = range([1, 2], [4, 2]);
-        for (other, expected) in [
-            (WHOLE, true),
-            (range([2, 1], [5, 1]), true),
-            (range([0, 1], [4, 2]), false),
-            (range([3, u32::MAX], [4, 2]), false),
-            (range([1, 2], [6, u32::MAX]), false),
-            (range([1, 2], [0, 4]), false),
-        ] {
-            assert_eq!(overlap(&one, &other), expected, "{other:?}");
-            assert_eq!(overlap(&other, &one), expected, "{other:?}");
+            mip_count: mips[1],
+            layer: layers[0],
+            layer_count: layers[1],
         }
     }
 
@@ -1961,25 +1966,28 @@ mod tests {
         let log = Log::new();
         let (image, other) = (texture(&log, "texture"), texture(&log, "other"));
         let mut table = Table::new((DEVICE, 0), LIMITS);
-        add_texture(&mut table, &image, range([0, 1], [0, 1]));
+        add_texture(&mut table, &image, range([0, 2], [0, 2]));
         let attachments = attached(&[&table]);
         let operation = Operation::BeginRenderPass;
         attachments
-            .check_targets(&whole([other.as_non_null()]), operation)
+            .check_targets(&[(other.as_non_null(), WHOLE)], operation)
             .expect("no entry is the target");
-        for written in [range([1, 1], [0, 1]), range([0, 1], [1, 1])] {
+        for written in [range([2, 1], [0, 1]), range([0, 1], [2, 1])] {
             attachments
                 .check_targets(&[(image.as_non_null(), written)], operation)
                 .expect("the entry covers other subresources");
         }
         assert_error(
             attachments.check_targets(
-                &whole([other.as_non_null(), image.as_non_null()]),
+                &[
+                    (other.as_non_null(), WHOLE),
+                    (image.as_non_null(), range([1, 1], [1, 4])),
+                ],
                 operation,
             ),
             operation,
             ErrorKind::InvalidArgument,
-            "a target of the pass is an entry",
+            "the mip level 1 of the layer 1 of a texture that is an entry",
         );
     }
 
@@ -2094,35 +2102,60 @@ mod tests {
         let mut table = Table::new((DEVICE, 0), LIMITS);
         let handle = add_texture(&mut table, &texture(&log, "texture"), WHOLE);
         let of = |kind, texture| HandleType::Resource { kind, texture };
+        let declared = TextureType {
+            dimension: Some(TextureDimension::D2),
+            kind: Some(TexelKind::Float),
+            ..TextureType::UNKNOWN
+        };
         let kind = DescriptorHandleKind::Texture;
         handle
-            .check_type(of(kind, Some(TEXTURE)), "`t`", operation)
+            .check_type(of(kind, Some(declared)), "`t`", operation)
             .expect("the parameter takes the texture");
         for (declared, text) in [
             (HandleType::Other, "of a type that no resource table holds"),
             (
-                of(DescriptorHandleKind::ReadWriteTexture, Some(TEXTURE)),
+                of(DescriptorHandleKind::ReadWriteTexture, Some(declared)),
                 "`t` takes the handle of a read-write texture, and the handle is one of a read-only texture",
             ),
             (
                 of(
                     kind,
                     Some(TextureType {
-                        plain_2d: false,
-                        ..TEXTURE
+                        dimension: Some(TextureDimension::Cube),
+                        ..declared
                     }),
                 ),
-                "of another shape",
+                "of the shape Cube, and the texture has the shape D2",
             ),
             (
                 of(
                     kind,
                     Some(TextureType {
-                        float: false,
-                        ..TEXTURE
+                        dimension: None,
+                        ..declared
                     }),
                 ),
-                "of another shape",
+                "of a shape that this crate does not create",
+            ),
+            (
+                of(
+                    kind,
+                    Some(TextureType {
+                        kind: Some(TexelKind::Uint),
+                        ..declared
+                    }),
+                ),
+                "are unsigned integers, and a shader reads the format Rgba8Unorm as floating-point numbers",
+            ),
+            (
+                of(
+                    kind,
+                    Some(TextureType {
+                        kind: None,
+                        ..declared
+                    }),
+                ),
+                "neither floating-point numbers of 16 or 32 bits nor integers of 32 bits",
             ),
         ] {
             assert_error(

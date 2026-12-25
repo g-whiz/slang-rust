@@ -992,6 +992,8 @@ The rule set `SLANG_RHI` names two methods for M14 and two for M21, so the wrapp
 - `slang_rhi_sys_ICommandEncoder_setTextureState`, for M21, takes `const SubresourceRange* subresourceRange`.
 - `slang_rhi_sys_IBuffer_getDescriptorHandle`, for M21, takes `const BufferRange* range`. The method returns its handle through a pointer already, so `outHandle` stays as declared.
 
+For M20, a rule of its own also names `rhi::ICommandEncoder::uploadTextureData` (RSYS-35 of `docs/design/slang-rhi-sys.md`).
+
 Every other placeholder stays without a call until a later milestone names it.
 
 The generator writes each C++ type of a wrapper from the canonical spelling that libclang reports for the parameters and the result of the method, such as `unsigned int` for `uint32_t` and `const rhi::AccelerationStructureBuildDesc &` for the reference, so the wrapper names no typedef of the headers. The parameter `self` is a pointer to `const` for a `const` method. A parameter keeps its name in the header, or `arg<n>` when it has none, with a trailing underscore when the name would be `self` or `out`. In the Rust declaration and the thunk, the interface pointer is `this`, and the out-parameter is `out` with a trailing underscore when the method has a parameter of that name. The thunk of a derived interface calls the wrapper of its base with the interface pointer cast to the base, as an inherited thunk calls the vtable of its base. The translation unit starts with an `#include` of the main header of the rule set, and `generate_slang_rhi` returns this translation unit even for a rule set that wraps no method.
