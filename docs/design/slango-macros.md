@@ -1104,7 +1104,7 @@ A constant with a suggested payload size was rejected, because reflection report
 
 ### 7.11. Bindless Resources
 
-This section adds the descriptor handles of M21 to the generated code. It relies on SOA-54 of `docs/design/slango.md`, that reflection shows a `DescriptorHandle` as such.
+This section adds the descriptor handles of M21 to the generated code. The generator MUST find a handle by its declared type, as SLO-115 of `docs/design/slango.md` states, because the type of the layout shows a plain `uint2`.
 
 SLM-50. The generator MUST map a `DescriptorHandle` to the handle type of Section 8.7 of `docs/design/slango.md`, for a parameter of a kernel or of the ray tracing entry points and for the element of a structured buffer:
 
@@ -1123,7 +1123,7 @@ SLM-51. A generated struct MUST accept a handle as a field at any depth, and MAY
 
 A handle in Rust holds more than its native value (SLO-113 of that design), so it is larger than the 8 bytes that the shader reads. These rules of Section 7.3 therefore change for a struct that holds a handle:
 
-- The struct has no padding for its gaps, and no assertion compares its size and offsets with the layout. `write_bytes` and `read_bytes` place each field at its reflected offset, and the check of SLM-26 compares these offsets at the call.
+- The struct has no padding for its gaps, and no assertion compares its size and offsets with the layout. `write_bytes` and `read_bytes` place each field at its reflected offset, and the check of SLM-26 compares these offsets at the call. The generated code MUST take the alignment of a handle as 4 (SLO-113 of that design), because its offset need not be a multiple of 8.
 - The struct does not implement `Default`, because a handle of zeros would name a descriptor that no table issued.
 
 SLM-52. The arguments struct of a kernel whose code uses the bindless heap MUST have the field `resources: &'a slango::ResourceTable`, and so MUST `RayTracingArgs` when a ray tracing entry point uses it. The generated dispatch MUST pass it to `resources`, so that a program cannot forget the table that such a kernel needs (SLO-116 of that design). A parameter whose Rust name is also `resources` is then a name conflict (SLM-19).
@@ -1138,7 +1138,7 @@ The encoded snapshot MUST hold such a kernel, so that the load on the backend `w
 
 These tests cover the section:
 
-- Unit tests of `slango-codegen` for each row of SLM-50, a kernel that ignores a handle and gets no field for it, a struct with a handle, the field `resources` and its conflict, and the place inside `rhi_only!`.
+- Unit tests of `slango-codegen` for each row of SLM-50, a kernel that ignores a handle and gets no field for it, a struct with a handle at an offset that is not a multiple of 8, a plain `uint2` that does not become a handle, the field `resources` and its conflict, and the place inside `rhi_only!`.
 - A snapshot of a shader with handles.
 - `gpu` tests of the examples package on the backend `rhi`, which run a kernel and a dispatch of rays with handles through the typed bindings, with the helper of SLO-119 of `docs/design/slango.md`.
 

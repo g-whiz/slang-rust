@@ -1116,11 +1116,11 @@ On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Sec
   - `gpu` tests of `slang-rhi` and `slango` in which one dispatch samples at least 300 different small textures, chosen for each pixel by an index buffer, and every value is checked.
   - `gpu` tests of both crates that read several buffers of different lengths through handles in a compute shader and in a closest-hit shader. The tests of the closest-hit shader also skip as the tests of ray tracing do (ARCH-38).
   - `gpu` tests of a texture that an earlier pass of the same encoder draws into and a later one reads by its handle, of a program that drops every resource and the table right after the submission, of each refusal, and of small limits that run out.
-  - `gpu` tests of a view of one mip read by its handle, of a read-write view written by its handle and read back, of a conflict on one mip that is refused, and of a view dropped right after the submission, whose descriptor is not reused before a wait.
+  - `gpu` tests of a view of one mip level read by its handle, of a read-write view written by its handle and read back, of a read and a write of disjoint mip levels in one dispatch, of a conflict on one mip level of one layer that is refused, and of a view dropped right after the submission, whose descriptor is not reused before a wait.
   - A printed line and a skip on a device without bindless resources, and a failure there with `SLANG_RUST_REQUIRE_BINDLESS=1` (ARCH-62).
-  - Tests under Miri with the fake of `slang-rhi` that cover the references kept until the submission, the states recorded for each pass, the conflicts, the checks of a handle, and the limits.
+  - Tests under Miri with the fake of `slang-rhi` that cover the references kept until the submission, the states recorded for each pass, the conflicts, the disjoint layers of one mip level that are accepted, the checks of a handle, and the limits.
 
-  RHA-41 and RHA-42 of `docs/design/slang-rhi.md` and SOA-54 of `docs/design/slango.md` are settled. `AGENTS.md`, `README.md`, and this document are updated.
+  RHA-42 of `docs/design/slang-rhi.md` is settled. `AGENTS.md`, `README.md`, and this document are updated.
 
 ## 16. Assumptions to Confirm
 
