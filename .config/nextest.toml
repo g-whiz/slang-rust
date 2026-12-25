@@ -40,6 +40,13 @@ success-output = "final"
 filter = "package(slang-rhi-sys) & test(/^gpu::bindless::/)"
 success-output = "final"
 
+# A test of the resource tables of slang-rhi passes as a skip on a device
+# without bindless resources, and this keeps the line that says so in the log,
+# together with the adapter of a test that ran.
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::resource_table::/)"
+success-output = "final"
+
 # A test of ray tracing of slang-rhi that finds no ray tracing on its device
 # passes as a skip, and this keeps the line that says so in the log, together
 # with the adapter of a test that ran.

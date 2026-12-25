@@ -1016,7 +1016,7 @@ A `Blob` reads the pointer and the size of its bytes from Slang once, when it is
 
 `Metadata` offers `is_parameter_location_used(&self, category: ParameterCategory, space: BindingSpace, index: BindingIndex) -> Result<bool>`, whose `space` and `index` are a binding space and a binding number (SLC-12). For Vulkan, a caller passes `ParameterCategory::DescriptorTableSlot` with the descriptor set as the binding space.
 
-`BindingSpace` and `BindingIndex` are `Copy` newtypes over `u64` with `const fn new` and `const fn get`, which the crate root re-exports, so that a caller cannot swap the two numbers (TYPE-8). Of the sub-interfaces that metadata reaches through `castAs`, the crate wraps only the metadata of cooperative types, and leaves the others out (Section 12).
+`BindingSpace` and `BindingIndex` are `Copy` newtypes over `u64` with `const fn new` and `const fn get`, which the crate root re-exports, so that a caller cannot swap the two numbers (TYPE-8). Of the sub-interfaces that metadata reaches through `castAs`, the crate wraps only the metadata of cooperative types (SLC-39) and the bindless metadata (SLC-65), and leaves the others out (Section 12).
 
 SLC-39. `Metadata::cooperative_types(&self) -> Option<CooperativeTypes<'_>>` MUST call the generated thunk of `castAs` with the UUID of `ICooperativeTypesMetadata` from the trait `Interface` (COM-4), inside `abort_on_exception`, and return `None` for null. `CooperativeTypes<'m>` MUST borrow the `Metadata` and hold the pointer without a reference, and MUST be neither `Send` nor `Sync`. Its methods `matrix_types`, `matrix_combinations`, `vector_types`, and `vector_combinations` MUST each read the count, call the function by position for each position below it, convert each result code through the one mapping of SLC-11, and return `Result<Vec<_>>` of the records below.
 
@@ -1032,6 +1032,12 @@ The records are `Copy` passive records with public fields, `#[non_exhaustive]`, 
 - `CooperativeVectorCombination` with `input_type`, `input_interpretation`, `matrix_interpretation`, `bias_interpretation`, and `result_type` as `reflection::ScalarType`, `input_packing_factor: u32`, and `transpose: bool` (header `slang.h:5309`).
 
 `Scope` and `CooperativeMatrixUse` mirror `SlangScope` and `SlangCooperativeMatrixUse` (header `slang.h:932`, `:941`) under SLC-14. `Scope` keeps its variant `None`, which Slang returns. The lists are empty for a target that lowers cooperative types to arrays (Section 3.9).
+
+SLC-65. `Metadata::uses_bindless_resource_heap(&self) -> Option<bool>` MUST call the generated thunk of `castAs` with the UUID of `IBindlessResourceMetadata` from the trait `Interface` (COM-4), and return `None` for null, because the metadata then does not report the use of the heap. Otherwise, it MUST return the result of `usesBindlessResourceHeap` (header `slang.h:4955`). Each of the two calls MUST run inside `abort_on_exception`.
+
+The interface pointer carries no reference, as for SLC-39, and the method does not return it, so no value has to borrow the `Metadata`. The result describes the code after lowering and optimization, so a declared `DescriptorHandle<T>` that the code never uses does not count.
+
+The documentation of the method MUST state that `true` does not always mean that the program has to bind a heap, because a target can lower a handle to a native handle or an address, as SPIR-V does for an acceleration structure (Section 11.11.1 of `docs/design/slang-rhi.md`).
 
 ### 6.8. Diagnostics on Success
 
@@ -1888,7 +1894,7 @@ This section answers Q-15 of the architecture design. This table lists the Slang
 | `ISlangWriter`, `ISlangProfiler`, `ISlangClonable`, `ISlangMutableFileSystem`, `getResultAsFileSystem` | No modern method takes a writer, and the result file system is documented as work in progress |
 | `parseCommandLineArguments`, `getSessionDescDigest` | Return a descriptor that points into a hidden allocation, and the builders replace them |
 | `IModule::writeToFile` and the setters that change the global session for downstream compilers and language preludes | Write files or change shared state, and `serialize` covers `writeToFile` |
-| Coverage, synthetic-resource, and bindless metadata | New interfaces reached through uncounted `castAs`, not needed for compute kernels. The metadata of cooperative types is wrapped (SLC-39) |
+| Coverage and synthetic-resource metadata | New interfaces reached through uncounted `castAs`, not needed for compute kernels. The metadata of cooperative types and the bindless metadata are wrapped (SLC-39, SLC-65) |
 | `getEntryPointHash`, `renameEntryPoint`, `ISession::getTypeLayout`, `getContainerType`, `getDynamicType`, `getDeclSourceLocation`, `loadModuleInfoFromIRBlob`, `isBinaryModuleUpToDate` | Not needed by the example or by `slango`, and each can be added later without a breaking change |
 | The C++ wrapper classes of reflection | Inline C++, not part of the bindings (Section 3.9) |
 | The reflection families of Section 9.5 | Not needed to print parameters or to bind the parameters of compute kernels |
@@ -1950,6 +1956,7 @@ Unit tests that need no Slang cover these cases:
 - On the fake, `layout` with its diagnostics, its check of the target before any call, and its panic on a reentrant call.
 - The conversions of `Scope` and `CooperativeMatrixUse`, each with an unlisted value as `Unrecognized`.
 - SLC-39 on the fake: the four lists read through the interface that `castAs` returns, with the calls in the log, `None` for metadata without the interface, a failing record with its result code and the operation `QueryMetadata`, an unlisted value in a record as `Unrecognized`, and a read while the guard is raised, which panics before it calls the fake.
+- SLC-65 on the fake: both answers read through the interface that `castAs` returns, with the calls in the log, and `None` for metadata without the interface.
 - SLC-41 on the fake: `with_slang_call_guard` returns the value of its closure, defers a release until the outermost of two nested calls returns, lowers the guard when the closure unwinds, and makes a method called inside it panic before it calls the fake.
 
 These tests also run under Miri, except those in `guard::tests::ffi`.
@@ -2028,6 +2035,7 @@ The additions of Sections 6.7, 9.6, and 9.7 get `ffi` tests in `ffi/reflection.r
 - A module with an overloaded function, a generic function with a type parameter, a constraint, and a value parameter, a function marked `[Differentiable]`, and a function with a user attribute with arguments. The tests find each by name, also inside a type, list the overloads, read the attributes and the modifiers, walk the generic container, and specialize with argument types, including types that match no overload, which give `None`.
 - A type or a parameter of another session, and a parameter that does not belong to the generic, which fail with kind `InvalidArgument` before any call.
 - The metadata of a program that uses `CoopVec` for SPIR-V, whose cooperative vector types the test reads, and the metadata of a program without cooperative types, whose lists are empty (Section 3.9).
+- The target metadata and the entry point metadata of three programs for SPIR-V, which report the use of the bindless heap for a program that reads a buffer through a handle, and no use for one that only declares the handle and for one without a handle (SLC-65).
 - The declarations of SLC-44: the outermost parent of a function of the module, of a file that it includes, and of a namespace and a structure in it equals `Module::decl`, also in a file with a `module` declaration of another name. That of a function of an imported module and of the core module differs. The kinds of the parents are checked, and an overloaded handle gives `None`.
 - The equality and the hash of the handles of Section 9.1: equal for one declaration and one specialization reached by each of the routes named there, and different for other declarations, other arguments, and another session.
 - `session` of each wrapper of SLC-40 returns the session that created it, and a method of the crate called inside `with_slang_call_guard` panics without calling Slang, which a unit test on the fake also shows under Miri.
@@ -2081,7 +2089,7 @@ The fake objects model these behaviours:
 - It also models `specialize` that fails with or without an output, a composite of one input that returns that input, code and metadata with null diagnostics or with diagnostics on success, `SLANG_E_NOT_AVAILABLE` with diagnostics, and a failed code generation that still writes a blob.
 - A fake `IModule`, `IEntryPoint`, `IComponentType`, or `IMetadata` reads its session at every call, so a session freed too early is a use after free under Miri.
 - A fake blob can hold an owning pointer until it is freed, so that a release can cause another release.
-- A fake `IMetadata` logs each `castAs`. One that a test creates with records of cooperative types answers the UUID of `ICooperativeTypesMetadata` with a `#[repr(C)]` interface that lives inside the metadata object and has no reference count of its own, as Slang's does (Section 3.9), and returns null for any other UUID. Every other fake metadata returns null.
+- A fake `IMetadata` logs each `castAs`. One that a test creates with records of cooperative types answers the UUID of `ICooperativeTypesMetadata` with a `#[repr(C)]` interface that lives inside the metadata object and has no reference count of its own, as Slang's does (Section 3.9), and returns null for any other UUID. One that a test creates with an answer for the bindless heap does the same for the UUID of `IBindlessResourceMetadata`. Every other fake metadata returns null.
 
 `ITypeConformance` has no fake object, because a `Type` needs reflection functions, which Miri cannot run.
 
@@ -2420,3 +2428,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLC-42 | 6.10 | `CompileTarget` offers `Ptx` and `ShaderHostCallable`, documented with the downstream compiler that each needs. |
 | SLC-43 | 7.2 | `CompilerOptions::downstream_args` adds the option `DownstreamArgs` with the name of a downstream compiler and its arguments, one per item and each followed by a newline, and a newline in an argument fails with `InvalidArgument`. |
 | SLC-44 | 9.6 | The handle `Decl` gives the declaration of a function or a module, its parent, and its kind, and compares by identity. |
+| SLC-65 | 6.7 | `Metadata::uses_bindless_resource_heap` reports through `castAs` whether the generated code uses the bindless heap, or `None` when the metadata does not report it. |
