@@ -24,6 +24,7 @@ fn record(name: &str, stage: RenderStage, attributes: Vec<Attribute>) -> Compile
         stage,
         usable: Ok(UsableRender {
             layout: RenderLayout {
+                uses_heap: false,
                 bindings: Vec::new(),
                 immediates: None,
                 attributes,

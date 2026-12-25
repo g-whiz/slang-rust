@@ -135,6 +135,7 @@ fn the_layout_snapshot_is_send_and_sync() {
 
 fn empty_layout() -> RenderLayout {
     RenderLayout {
+        uses_heap: false,
         bindings: Vec::new(),
         immediates: None,
         attributes: Vec::new(),

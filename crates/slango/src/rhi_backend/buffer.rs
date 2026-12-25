@@ -1,7 +1,11 @@
-use slang_rhi::{BufferDesc, BufferUsage};
+use std::fmt;
+use std::num::TryFromIntError;
+
+use slang_rhi::{BufferDesc, BufferUsage, DescriptorHandle};
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
+use crate::buffer::byte_count;
 use crate::error::{Error, ErrorKind, Result};
 use crate::marshal::{BufferElement, bytes_of};
 
@@ -42,18 +46,27 @@ impl Buffer {
     }
 
     fn create(device: &Device, size: u64, element_size: usize, bytes: &[u8]) -> Result<Self> {
-        let element_size = u32::try_from(element_size).map_err(|error| {
-            Error::new(ErrorKind::InvalidArgument, CREATE)
-                .with_detail(format!(
-                    "the elements have a size of {element_size} bytes, more than a buffer of slang-rhi takes"
-                ))
-                .with_source(error)
-        })?;
-        let desc = BufferDesc::new(size, usages()).with_element_size(element_size);
+        let desc = desc(size, element_size)?;
         let inner = device
             .rhi_device()
             .create_buffer(&desc, Some(bytes))
             .map_err(|error| from_rhi(CREATE, Call::Other, error))?;
+        Ok(Self { inner: Some(inner) })
+    }
+
+    /// Creates a buffer that holds `bytes`, which are elements of `stride`
+    /// bytes, with `handles` at their offsets.
+    pub(crate) fn with_handles(
+        device: &Device,
+        bytes: &[u8],
+        stride: u64,
+        handles: &[(u64, DescriptorHandle)],
+    ) -> Result<Self> {
+        let desc = desc(byte_count(bytes.len()), stride)?;
+        let inner = device
+            .rhi_device()
+            .create_buffer_with_handles(&desc, bytes, stride, handles)
+            .map_err(|error| from_rhi(CREATE, Call::Handles, error))?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -91,7 +104,7 @@ impl Buffer {
         let Some(inner) = &self.inner else {
             return Ok(());
         };
-        device.submit(operation, |encoder| {
+        device.submit(operation, Call::Other, |encoder| {
             for (offset, bytes) in runs {
                 encoder.upload_buffer(inner, offset, bytes)?;
             }
@@ -99,10 +112,44 @@ impl Buffer {
         })
     }
 
+    /// Replaces every byte of the buffer by `bytes`, as
+    /// [`Buffer::with_handles`] takes them.
+    pub(crate) fn write_with_handles(
+        &self,
+        device: &Device,
+        operation: &'static str,
+        bytes: &[u8],
+        stride: u64,
+        handles: &[(u64, DescriptorHandle)],
+    ) -> Result<()> {
+        let Some(inner) = &self.inner else {
+            return Ok(());
+        };
+        device.submit(operation, Call::Handles, |encoder| {
+            encoder.upload_buffer_with_handles(inner, 0, bytes, stride, handles)
+        })
+    }
+
     /// Returns the buffer of slang-rhi, which a buffer of length zero lacks.
     pub(super) fn rhi_buffer(&self) -> Option<&slang_rhi::Buffer> {
         self.inner.as_ref()
     }
+}
+
+/// Returns the description of a buffer of `size` bytes for elements of
+/// `element_size` bytes.
+fn desc<N: TryInto<u32, Error = TryFromIntError> + Copy + fmt::Display>(
+    size: u64,
+    element_size: N,
+) -> Result<BufferDesc> {
+    let element_size = element_size.try_into().map_err(|error| {
+        Error::new(ErrorKind::InvalidArgument, CREATE)
+            .with_detail(format!(
+                "the elements have a size of {element_size} bytes, more than a buffer of slang-rhi takes"
+            ))
+            .with_source(error)
+    })?;
+    Ok(BufferDesc::new(size, usages()).with_element_size(element_size))
 }
 
 /// Returns the uses of every buffer, which cover every use that a call and a

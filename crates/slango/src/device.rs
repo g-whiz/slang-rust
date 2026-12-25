@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
+use crate::resource_table::BindlessLimits;
 
 const CREATE: &str = "create a device";
 
@@ -236,6 +237,10 @@ pub struct DeviceOptions {
     /// the macro `shader!` of the crate `slango-macros` compiled holds what it
     /// imports, so the paths do not apply to it.
     pub search_paths: Vec<PathBuf>,
+    /// The numbers of descriptors that the device reserves for the entries of
+    /// its [`ResourceTable`](crate::ResourceTable)s, or `None`, the default,
+    /// for those of [`BindlessLimits::new`].
+    pub bindless_limits: Option<BindlessLimits>,
     /// The directory of the OptiX headers, which holds `optix.h`, for a
     /// device of the type `DeviceType::Cuda`, or `None`, the default, for the
     /// directories that Slang searches itself.
@@ -349,6 +354,31 @@ impl DeviceOptions {
     #[must_use]
     pub fn with_search_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.search_paths.push(path.into());
+        self
+    }
+
+    /// Returns a copy whose device reserves the numbers of descriptors of
+    /// `limits` for the entries of its resource tables.
+    ///
+    /// The five counts are at least 1 each and give at most 262144 together.
+    /// On Direct3D 12, the count of samplers is at most 1024. On a device for
+    /// which [`Device::supports_bindless`] returns `false`, the limits have no
+    /// effect.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`BindlessLimits`].
+    ///
+    /// # Errors
+    ///
+    /// The method always succeeds. [`Device::new`] fails with
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) for
+    /// counts outside these ranges, and with
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for any
+    /// limits with the feature `wgpu`, which has no resource tables.
+    #[must_use]
+    pub fn with_bindless_limits(mut self, limits: BindlessLimits) -> Self {
+        self.bindless_limits = Some(limits);
         self
     }
 

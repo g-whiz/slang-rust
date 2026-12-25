@@ -1,7 +1,8 @@
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{BoundIndex, BoundTarget, BoundVertex, Count, DrawPlan, Targets, plan_draw};
-use crate::call::{Argument, Bound, BoundSampler, BoundTexture, Entry, Plan, Source};
+use crate::call::{Argument, Attached, Bound, BoundSampler, BoundTexture, Entry, Plan, Source};
 use crate::error::ErrorKind;
 use crate::layout::{
     Access, Attribute, Binding, ElementType, PlainValue, Resource, Scalar, Shape, UniformBlock,
@@ -11,6 +12,7 @@ use crate::marshal::{BufferElementType, Value, marshal};
 use crate::render::{
     PipelineBinding, PipelineSnapshot, RenderPipelineOptions, Stages, StepMode, VertexInput,
 };
+use crate::resource_table::Contents;
 use crate::texture::{DepthFormat, TextureFormat};
 
 type Arg = Argument<(), (), (), (), ()>;
@@ -69,6 +71,7 @@ fn snapshot(depth_format: Option<DepthFormat>) -> PipelineSnapshot {
         ..RenderPipelineOptions::default()
     };
     PipelineSnapshot {
+        uses_heap: false,
         vertex: "vsMain".to_owned(),
         fragment: "fsMain".to_owned(),
         bindings: vec![
@@ -101,6 +104,7 @@ fn snapshot(depth_format: Option<DepthFormat>) -> PipelineSnapshot {
                         },
                     ],
                     pointers: Vec::new(),
+                    handles: Vec::new(),
                 }),
             ),
             binding("image", 1, Stages::FRAGMENT, Resource::SampledTexture),
@@ -212,6 +216,7 @@ fn vertices() -> Vec<(&'static str, BoundVertex<()>)> {
 
 fn target(format: TextureFormat, size: [u32; 2]) -> BoundTarget<()> {
     BoundTarget {
+        identity: 0,
         handle: (),
         format,
         size,
@@ -239,6 +244,7 @@ struct Case {
     clear_depth: Option<f32>,
     count: Count,
     instances: u32,
+    table: Contents,
 }
 
 impl Case {
@@ -252,6 +258,7 @@ impl Case {
             clear_depth: None,
             count: Count::Vertices(3),
             instances: 2,
+            table: Contents::default(),
         }
     }
 
@@ -280,6 +287,10 @@ impl Case {
         plan_draw(
             &self.snapshot,
             &self.arguments,
+            &[Attached {
+                contents: &self.table,
+                on_device: true,
+            }],
             &self.vertices,
             &Targets {
                 colour: self.target.as_ref(),
@@ -319,6 +330,8 @@ fn a_complete_draw_binds_the_used_bindings_and_each_used_attribute_at_its_slot()
         plan,
         DrawPlan {
             plan: Plan {
+                handles: Vec::new(),
+                uses_heap: false,
                 entries: vec![
                     Entry {
                         binding: 0,
@@ -1051,4 +1064,40 @@ fn an_index_buffer_bound_to_a_read_only_parameter_is_valid() {
     rebind(&mut case, "samples", index);
     case.plan()
         .expect("an index buffer may also be read as a parameter");
+}
+
+#[test]
+fn a_target_that_is_an_entry_of_a_table_is_rejected() {
+    for what in ["colour", "depth"] {
+        let mut case = Case::with_depth();
+        let entry = Rc::new(());
+        let identity = Rc::as_ptr(&entry).addr();
+        case.table.textures.push(entry);
+        case.plan().expect("no target is an entry");
+        let target = match what {
+            "colour" => &mut case.target,
+            _ => &mut case.depth,
+        };
+        target.as_mut().expect("the target").identity = identity;
+        let (kind, text) = case.rejected();
+        assert_eq!(kind, ErrorKind::InvalidArgument);
+        assert!(text.contains(&format!("the {what} target")), "{text}");
+        assert!(text.contains("the mip level 0"), "{text}");
+    }
+}
+
+#[test]
+fn a_vertex_buffer_that_is_an_entry_that_shaders_write_is_rejected() {
+    let mut case = Case::new();
+    let entry = Rc::new(());
+    case.vertices[1].1.identity = Rc::as_ptr(&entry).addr();
+    case.table.buffers = vec![(Access::ReadOnly, Rc::clone(&entry))];
+    case.plan().expect("both only read the buffer");
+    case.table.buffers = vec![(Access::ReadWrite, entry)];
+    let (kind, text) = case.rejected();
+    assert_eq!(kind, ErrorKind::InvalidArgument);
+    assert!(
+        text.contains("the vertex buffer of the attribute `input.position`"),
+        "{text}"
+    );
 }

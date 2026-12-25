@@ -4,8 +4,9 @@ use crate::__private::ENCODING_VERSION;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
     self, Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
-    FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
-    SCALAR_SIZE, Scalar, Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
+    FieldType, Handle, HandleType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage,
+    Resource, SCALAR_SIZE, Scalar, Shape, Structure, UniformBlock, UniformStructure, UsableRender,
+    Usage,
 };
 
 /// The bytes with which every encoded snapshot starts, before its version.
@@ -106,6 +107,10 @@ impl Writer {
         self.bytes.push(value);
     }
 
+    fn bool(&mut self, value: bool) {
+        self.u8(value.into());
+    }
+
     fn u32(&mut self, value: u32) {
         self.bytes.extend_from_slice(&value.to_le_bytes());
     }
@@ -150,6 +155,7 @@ impl Writer {
             bindings,
             immediates,
             structures,
+            uses_heap,
         } = layout;
         self.str(name);
         for size in thread_group_size {
@@ -162,6 +168,7 @@ impl Writer {
             writer.str(path);
             writer.str(name);
         });
+        self.bool(*uses_heap);
         self.words(spirv);
     }
 
@@ -182,11 +189,13 @@ impl Writer {
                     bindings,
                     immediates,
                     attributes,
+                    uses_heap,
                 } = layout;
                 self.u8(0);
                 self.bindings(bindings);
                 self.immediates(immediates.as_ref());
                 self.list(attributes, Self::attribute);
+                self.bool(*uses_heap);
                 self.words(spirv);
             }
             Err(Rejection {
@@ -250,12 +259,9 @@ impl Writer {
                 element,
             } => {
                 self.u8(0);
-                self.u8(match access {
-                    Access::ReadOnly => 0,
-                    Access::ReadWrite => 1,
-                });
+                self.access(*access);
                 self.u64(*stride);
-                self.element(element);
+                self.element(element, 0);
             }
             Resource::UniformBuffer(block) => {
                 self.u8(1);
@@ -268,7 +274,7 @@ impl Writer {
         }
     }
 
-    fn element(&mut self, element: &ElementType) {
+    fn element(&mut self, element: &ElementType, depth: u32) {
         match element {
             ElementType::Plain { scalar, components } => {
                 self.u8(0);
@@ -281,10 +287,47 @@ impl Writer {
             }
             ElementType::Structure(structure) => {
                 self.u8(2);
-                self.structure(structure, 0);
+                self.structure(structure, depth);
             }
             ElementType::Composite => self.u8(3),
+            ElementType::Handle(handle) => {
+                self.u8(4);
+                self.handle(handle, depth);
+            }
         }
+    }
+
+    fn handle(&mut self, handle: &HandleType, depth: u32) {
+        if depth >= MAX_DEPTH {
+            self.overflow = true;
+            return;
+        }
+        match handle {
+            HandleType::Buffer {
+                access,
+                stride,
+                element,
+            } => {
+                self.u8(0);
+                self.access(*access);
+                self.u64(*stride);
+                self.element(element, depth.saturating_add(1));
+            }
+            HandleType::Texture => self.u8(1),
+            HandleType::Sampler => self.u8(2),
+            HandleType::AccelerationStructure => self.u8(3),
+            HandleType::Other { name } => {
+                self.u8(4);
+                self.str(name);
+            }
+        }
+    }
+
+    fn access(&mut self, access: Access) {
+        self.u8(match access {
+            Access::ReadOnly => 0,
+            Access::ReadWrite => 1,
+        });
     }
 
     fn structure(&mut self, structure: &Structure, depth: u32) {
@@ -313,6 +356,10 @@ impl Writer {
                     writer.u8(2);
                     writer.str(name);
                 }
+                FieldType::Handle(handle) => {
+                    writer.u8(3);
+                    writer.handle(handle, depth.saturating_add(1));
+                }
             }
         });
     }
@@ -332,6 +379,7 @@ impl Writer {
             size,
             values,
             pointers: _,
+            handles,
         } = block;
         self.u64(*size);
         self.list(values, |writer, value| {
@@ -348,6 +396,11 @@ impl Writer {
             writer.u64(*size);
             writer.plain_scalar(*scalar, *scalar_size);
             writer.shape(shape, 0);
+        });
+        self.list(handles, |writer, handle| {
+            let Handle { path, ty } = handle;
+            writer.str(path);
+            writer.handle(ty, 0);
         });
     }
 
@@ -449,6 +502,14 @@ impl<'a> Reader<'a> {
         self.array::<1>().map(u8::from_le_bytes)
     }
 
+    fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
     fn u32(&mut self) -> Option<u32> {
         self.array().map(u32::from_le_bytes)
     }
@@ -498,6 +559,7 @@ impl<'a> Reader<'a> {
                 name: reader.string()?,
             })
         })?;
+        let uses_heap = self.bool()?;
         let spirv = self.words()?;
         Some(CompiledKernel {
             layout: KernelLayout {
@@ -506,6 +568,7 @@ impl<'a> Reader<'a> {
                 bindings,
                 immediates,
                 structures,
+                uses_heap,
             },
             spirv,
             cooperative_vectors: false,
@@ -528,12 +591,14 @@ impl<'a> Reader<'a> {
                     _ => return None,
                 };
                 let attributes = self.list(Self::attribute)?;
+                let uses_heap = self.bool()?;
                 let spirv = self.words()?;
                 Ok(UsableRender {
                     layout: RenderLayout {
                         bindings,
                         immediates,
                         attributes,
+                        uses_heap,
                     },
                     spirv,
                 })
@@ -574,13 +639,9 @@ impl<'a> Reader<'a> {
         let usage = self.usage()?;
         let resource = match self.u8()? {
             0 => {
-                let access = match self.u8()? {
-                    0 => Access::ReadOnly,
-                    1 => Access::ReadWrite,
-                    _ => return None,
-                };
+                let access = self.access()?;
                 let stride = self.u64()?;
-                let element = self.element()?;
+                let element = self.element(0)?;
                 Resource::StorageBuffer {
                     access,
                     stride,
@@ -602,7 +663,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn element(&mut self) -> Option<ElementType> {
+    fn element(&mut self, depth: u32) -> Option<ElementType> {
         Some(match self.u8()? {
             0 => ElementType::Plain {
                 scalar: self.scalar()?,
@@ -611,8 +672,37 @@ impl<'a> Reader<'a> {
             1 => ElementType::OtherPlain {
                 name: self.string()?,
             },
-            2 => ElementType::Structure(self.structure(0)?),
+            2 => ElementType::Structure(self.structure(depth)?),
             3 => ElementType::Composite,
+            4 => ElementType::Handle(self.handle(depth)?),
+            _ => return None,
+        })
+    }
+
+    fn handle(&mut self, depth: u32) -> Option<HandleType> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        Some(match self.u8()? {
+            0 => HandleType::Buffer {
+                access: self.access()?,
+                stride: self.u64()?,
+                element: Box::new(self.element(depth.saturating_add(1))?),
+            },
+            1 => HandleType::Texture,
+            2 => HandleType::Sampler,
+            3 => HandleType::AccelerationStructure,
+            4 => HandleType::Other {
+                name: self.string()?,
+            },
+            _ => return None,
+        })
+    }
+
+    fn access(&mut self) -> Option<Access> {
+        Some(match self.u8()? {
+            0 => Access::ReadOnly,
+            1 => Access::ReadWrite,
             _ => return None,
         })
     }
@@ -635,6 +725,7 @@ impl<'a> Reader<'a> {
                 2 => FieldType::Other {
                     name: reader.string()?,
                 },
+                3 => FieldType::Handle(reader.handle(depth.saturating_add(1))?),
                 _ => return None,
             };
             Some(Field { name, offset, ty })
@@ -658,10 +749,17 @@ impl<'a> Reader<'a> {
                 shape: reader.shape(0)?,
             })
         })?;
+        let handles = self.list(|reader| {
+            Some(Handle {
+                path: reader.string()?,
+                ty: reader.handle(0)?,
+            })
+        })?;
         Some(UniformBlock {
             size,
             values,
             pointers: Vec::new(),
+            handles,
         })
     }
 

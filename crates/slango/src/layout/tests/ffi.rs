@@ -3,8 +3,9 @@ use std::fmt::Write as _;
 
 use super::super::{
     Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
-    FieldType, KernelLayout, Messages, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
-    Scalar, Shape, Source, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
+    FieldType, Handle, HandleType, KernelLayout, Messages, PlainValue, Rejection, RenderLayout,
+    RenderStage, Resource, Scalar, Shape, Source, Structure, UniformBlock, UniformStructure,
+    UsableRender, Usage,
 };
 use crate::{ErrorKind, Result};
 
@@ -64,6 +65,24 @@ fn element_type(element: &ElementType) -> String {
         ElementType::OtherPlain { name } => format!("other `{name}`"),
         ElementType::Structure(structure) => self::structure(structure),
         ElementType::Composite => "composite".to_owned(),
+        ElementType::Handle(ty) => handle(ty),
+    }
+}
+
+fn handle(ty: &HandleType) -> String {
+    match ty {
+        HandleType::Buffer {
+            access,
+            stride,
+            element,
+        } => format!(
+            "handle of buffer {access:?}, stride {stride}, element {}",
+            element_type(element)
+        ),
+        HandleType::Texture => "handle of texture".to_owned(),
+        HandleType::Sampler => "handle of sampler".to_owned(),
+        HandleType::AccelerationStructure => "handle of acceleration structure".to_owned(),
+        HandleType::Other { name } => format!("other handle `{name}`"),
     }
 }
 
@@ -78,6 +97,7 @@ fn structure(structure: &Structure) -> String {
                 }
                 FieldType::Structure(inner) => self::structure(inner),
                 FieldType::Other { name } => format!("other `{name}`"),
+                FieldType::Handle(ty) => handle(ty),
             };
             format!("+{offset} {name}: {ty}")
         })
@@ -91,6 +111,7 @@ fn render_block(out: &mut String, block: &UniformBlock) {
         size,
         values,
         pointers,
+        handles,
     } = block;
     writeln!(out, "    size {size}").expect("writing to a string");
     for value in values {
@@ -116,6 +137,9 @@ fn render_block(out: &mut String, block: &UniformBlock) {
     }
     for pointer in pointers {
         writeln!(out, "    pointer `{}`", pointer.path).expect("writing to a string");
+    }
+    for Handle { path, ty } in handles {
+        writeln!(out, "    `{path}`: {}", handle(ty)).expect("writing to a string");
     }
 }
 
@@ -184,6 +208,7 @@ fn render(kernels: &[KernelLayout]) -> String {
             bindings,
             immediates,
             structures,
+            uses_heap,
         } = kernel;
         writeln!(out, "kernel `{name}` thread group {thread_group_size:?}")
             .expect("writing to a string");
@@ -191,8 +216,15 @@ fn render(kernels: &[KernelLayout]) -> String {
         for UniformStructure { path, name } in structures {
             writeln!(out, "  structure `{path}`: {name}").expect("writing to a string");
         }
+        render_heap(&mut out, *uses_heap);
     }
     out
+}
+
+fn render_heap(out: &mut String, uses_heap: bool) {
+    if uses_heap {
+        writeln!(out, "  uses the bindless heap").expect("writing to a string");
+    }
 }
 
 fn render_entry_points(records: &[CompiledRender]) -> String {
@@ -211,10 +243,12 @@ fn render_entry_points(records: &[CompiledRender]) -> String {
                         bindings,
                         immediates,
                         attributes,
+                        uses_heap,
                     },
                 spirv: _,
             }) => {
                 render_bindings(&mut out, bindings, immediates.as_ref());
+                render_heap(&mut out, *uses_heap);
                 for attribute in attributes {
                     let Attribute {
                         path,

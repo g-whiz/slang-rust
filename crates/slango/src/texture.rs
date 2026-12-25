@@ -1,5 +1,6 @@
 use std::fmt;
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 use crate::Device;
 use crate::backend;
@@ -55,6 +56,7 @@ pub struct Texture {
     inner: backend::Texture,
     size: [u32; 2],
     format: TextureFormat,
+    identity: Rc<()>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -159,6 +161,7 @@ impl Texture {
             inner,
             size,
             format,
+            identity: Rc::new(()),
             thread_bound: PhantomData,
         }
     }
@@ -223,6 +226,17 @@ impl Texture {
     /// Returns whether the texture was created on `device` or a clone of it,
     /// and not on another [`Device`], even one built from the same wgpu
     /// device.
+    /// Returns a number that this texture and its clones share and that no
+    /// other texture that is alive at the same time has.
+    pub(crate) fn identity(&self) -> usize {
+        Rc::as_ptr(&self.identity).addr()
+    }
+
+    /// Returns the allocation whose address is the identity of the texture.
+    pub(crate) fn shared_identity(&self) -> &Rc<()> {
+        &self.identity
+    }
+
     pub(crate) fn is_on(&self, device: &Device) -> bool {
         self.device == *device
     }

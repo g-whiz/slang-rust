@@ -12,12 +12,19 @@ use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::kernel::Kernel;
 use crate::layout::{
-    Access, Binding, ElementType, KernelLayout, PlainValue, Resource, Scalar, UniformBlock, Usage,
+    Access, Binding, ElementType, HandleType, KernelLayout, PlainValue, Resource, Scalar,
+    UniformBlock, Usage,
 };
 use crate::marshal::{self, BufferElementType, Element, Marshalled, Value};
+use crate::resource_table::{ResourceHandle, ResourceTable};
 use crate::sampler::Sampler;
 use crate::tensor::Tensor;
 use crate::texture::{Texture, TextureFormat};
+
+mod heap;
+
+pub(crate) use heap::{Attached, Given, Heap, attach, attached};
+use heap::{check_entries, check_handle, check_ray_queries, check_tables, require_handles};
 
 const CALL: &str = "call a kernel";
 const DRAW: &str = "draw with a render pipeline";
@@ -47,6 +54,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 ///   as `uniform float* values;`.
 /// - [`Call::cooperative_vector_matrix`] binds a [`CooperativeVectorMatrix`]
 ///   to a `ByteAddressBuffer` or `RWByteAddressBuffer`.
+/// - [`Call::handle`] gives a handle of a [`ResourceTable`] to a
+///   `DescriptorHandle`, and [`Call::resources`] attaches the table.
 ///
 /// Every setter always succeeds, and a later setter for the same path
 /// replaces the earlier one. [`Call::dispatch`] or [`Call::dispatch_groups`]
@@ -55,8 +64,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 /// so it can run the kernel again with the same arguments.
 ///
 /// A call borrows its kernel, the buffers, the tensors, the textures, the
-/// samplers, the acceleration structures, and the cooperative vector matrices.
-/// A setter takes the path as text that the call borrows, such as a literal,
+/// samplers, the acceleration structures, the cooperative vector matrices, and
+/// the resource tables. A setter takes the path as text that the call borrows, such as a literal,
 /// or as a `String`, such as one that a loop builds with [`format!`].
 ///
 /// A call is neither [`Send`] nor [`Sync`], because the kernel that it
@@ -111,6 +120,7 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 pub struct Call<'a> {
     kernel: &'a Kernel,
     arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
+    tables: Vec<&'a ResourceTable>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -139,6 +149,7 @@ pub(crate) enum Argument<B, V, S, A, M> {
     /// The buffer whose address a pointer takes.
     Address(Bound<B>),
     CooperativeVectorMatrix(BoundMatrix<M>),
+    Handle(ResourceHandle),
 }
 
 impl<B, V, S, A, M> Argument<B, V, S, A, M> {
@@ -156,6 +167,7 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
                 sampleable: bound.sampleable,
                 on_device: bound.on_device,
             }),
+            Self::Handle(handle) => Argument::Handle(*handle),
             Self::Sampler(bound) => Argument::Sampler(BoundSampler {
                 handle: (),
                 on_device: bound.on_device,
@@ -188,7 +200,8 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
             | Self::Texture(_)
             | Self::Sampler(_)
             | Self::Tlas(_)
-            | Self::Address(_) => None,
+            | Self::Address(_)
+            | Self::Handle(_) => None,
         }
     }
 }
@@ -282,16 +295,21 @@ pub(crate) struct Plan {
     /// The addresses of buffers, in the order of the arguments, which are
     /// written after the bytes of the block that holds each.
     pub(crate) addresses: Vec<Address>,
+    /// The handles, in the order of the arguments, which are written as the
+    /// addresses are.
+    pub(crate) handles: Vec<Address>,
+    /// Whether the code reads the bindless heap.
+    pub(crate) uses_heap: bool,
 }
 
-/// One pointer of a used block of a [`Plan`], which takes the address of the
-/// buffer of an argument.
+/// One pointer or handle of a block of a [`Plan`], which takes the address of
+/// the buffer of an argument or the handle of one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Address {
-    /// The index of the uniform buffer that holds the pointer among the
+    /// The index of the uniform buffer that holds the parameter among the
     /// bindings of the kernel, or `None` for the immediates.
     pub(crate) binding: Option<usize>,
-    /// The index of the argument, whose path is that of the pointer.
+    /// The index of the argument, whose path is that of the parameter.
     pub(crate) argument: usize,
 }
 
@@ -367,6 +385,7 @@ impl Kernel {
         Call {
             kernel: self,
             arguments: Vec::new(),
+            tables: Vec::new(),
             thread_bound: PhantomData,
         }
     }
@@ -704,6 +723,75 @@ impl<'a> Call<'a> {
         self
     }
 
+    /// Attaches a resource table, whose entries the kernel reaches through
+    /// handles.
+    ///
+    /// A kernel that reaches a resource through a handle needs the table that
+    /// issued it. A call can have several tables. Each use of the method adds
+    /// one, and adding a table again changes nothing. A table can be dropped
+    /// after the dispatch, with every resource in it, although the GPU may
+    /// still run the kernel.
+    ///
+    /// The dispatch checks the handles that the program gives. Each handle
+    /// that [`Call::handle`] sets, and each one in a buffer that the kernel
+    /// reaches, comes from an attached table and has the type that the shader
+    /// declares. This crate knows the handles of a buffer from
+    /// [`Buffer::from_slice`] and [`Buffer::write`], so a kernel cannot read
+    /// handles from a buffer that [`Buffer::zeroed`] created and only a shader
+    /// filled. It cannot read handles through a pointer either.
+    ///
+    /// Nothing checks what the shader does with the handles. A shader that
+    /// breaks one of these rules has undefined behaviour on the GPU, as one
+    /// that leaves a buffer through a pointer has:
+    ///
+    /// - An index into a buffer of handles stays within the buffer.
+    /// - A handle that differs between the threads of one dispatch, the pixels
+    ///   of one draw, or the rays of one trace is marked with `nonuniform`, as
+    ///   in `nonuniform(images[id.x]).Load(texel)`.
+    /// - A handle that the shader builds from numbers, or writes into a buffer
+    ///   from which a shader reads it, names an entry of an attached table, of
+    ///   the declared type, in every call that reads it.
+    /// - A sampler fits the texture that it samples when the shader reaches
+    ///   either through a handle.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ResourceTable`].
+    pub fn resources(&mut self, table: &'a ResourceTable) -> &mut Self {
+        attach(&mut self.tables, table);
+        self
+    }
+
+    /// Gives a handle of a [`ResourceTable`] to the `DescriptorHandle`
+    /// parameter at a parameter path.
+    ///
+    /// The dispatch checks that the handle has the type of the parameter, such
+    /// as a [`TextureHandle`](crate::TextureHandle) for a
+    /// `DescriptorHandle<Texture2D>`, and that [`Call::resources`] attached the
+    /// table that issued it. [`Call::set`] cannot set such a parameter. When
+    /// the kernel reaches a resource through any handle, every handle among
+    /// its parameters needs a value, also one that the kernel does not use.
+    ///
+    /// No call sets an array of handles. Declare a
+    /// `StructuredBuffer<DescriptorHandle<T>>` instead, and bind a buffer of
+    /// the handles to it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ResourceTable::add_texture`].
+    pub fn handle(
+        &mut self,
+        path: impl Into<Cow<'a, str>>,
+        handle: impl Into<ResourceHandle>,
+    ) -> &mut Self {
+        insert(
+            &mut self.arguments,
+            path.into(),
+            Argument::Handle(handle.into()),
+        );
+        self
+    }
+
     /// Runs the kernel on at least as many threads as `elements` gives
     /// along each of the three axes.
     ///
@@ -746,7 +834,18 @@ impl<'a> Call<'a> {
     ///   the device allows for a storage buffer, which only a build with the
     ///   feature `wgpu` checks, a texture has the depth format or cannot be
     ///   sampled, or the number of thread groups along an axis
-    ///   exceeds the limit of the device.
+    ///   exceeds the limit of the device. It also returns this kind for the
+    ///   misuse of a [`ResourceTable`]: a kernel that reaches a resource
+    ///   through a handle has no table or has a handle among its parameters
+    ///   without a value, a handle has another type than its parameter, was
+    ///   read back from a buffer, or comes from a table that the call lacks, a
+    ///   buffer that the kernel reaches holds such a handle or none, a table
+    ///   belongs to another device or holds an acceleration structure that is
+    ///   stale, or a buffer is an entry of a table and is used in another way
+    ///   by the same call while a shader writes it in either.
+    /// - [`ErrorKind::Unsupported`] when the kernel reaches a resource through
+    ///   a handle, a table of the call holds an acceleration structure, and
+    ///   the device has no ray queries.
     /// - [`ErrorKind::UnsupportedParameter`] when the reflected layout of a
     ///   plain value does not hold the value.
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
@@ -801,40 +900,49 @@ impl<'a> Call<'a> {
         run(
             Subject::Kernel(&kernel.layout.name),
             kernel,
-            &self.arguments,
+            Given {
+                arguments: &self.arguments,
+                tables: &self.tables,
+            },
             groups,
         )
     }
 }
 
-/// Checks `arguments` against the parameters of `kernel` and dispatches
+/// Checks `given` against the parameters of `kernel` and dispatches
 /// `groups` thread groups of it, for `subject`.
 pub(crate) fn run(
     subject: Subject<'_>,
     kernel: &Kernel,
-    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+    given: Given<'_, '_>,
     groups: [u32; 3],
 ) -> Result<()> {
-    let plan = plan(subject, &kernel.layout, arguments)?;
+    let tables = attached(given.tables, &kernel.device);
+    let plan = plan(subject, &kernel.layout, given.arguments, &tables)?;
+    let heap = Heap {
+        uses: plan.uses_heap,
+        tables: &tables,
+    };
+    check_ray_queries(subject, heap, &kernel.device)?;
     let max_size = kernel.device.backend().max_storage_buffer_size();
-    check_storage_sizes(subject, &plan, arguments, max_size)?;
-    submit(subject, kernel, &plan, arguments, groups)
+    check_storage_sizes(subject, &plan, given.arguments, max_size)?;
+    submit(subject, kernel, &plan, given, groups)
 }
 
 /// Dispatches `groups` thread groups of `kernel` for `subject` with
-/// `arguments`, which `plan` planned.
+/// `given`, which `plan` planned.
 pub(crate) fn submit(
     subject: Subject<'_>,
     kernel: &Kernel,
     plan: &Plan,
-    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+    given: Given<'_, '_>,
     groups: [u32; 3],
 ) -> Result<()> {
     let device = kernel.device.backend();
     check_workgroups(subject, groups, device.max_workgroups())?;
     kernel
         .inner
-        .dispatch(device, subject, &kernel.layout, plan, arguments, groups)
+        .dispatch(device, subject, &kernel.layout, plan, given, groups)
 }
 
 /// Records `argument` for `path`, in place of an earlier argument for the
@@ -1094,6 +1202,7 @@ pub(crate) struct Parameters<'l, P> {
     pub(crate) subject: Subject<'l>,
     pub(crate) bindings: &'l [P],
     pub(crate) immediates: Option<&'l UniformBlock>,
+    pub(crate) heap: Heap<'l>,
 }
 
 impl<P> Clone for Parameters<'_, P> {
@@ -1107,11 +1216,19 @@ impl<P> Copy for Parameters<'_, P> {}
 impl<'l> Parameters<'l, Binding> {
     /// Returns the parameters of the kernel of `layout`, which runs for
     /// `subject`.
-    fn of_kernel(subject: Subject<'l>, layout: &'l KernelLayout) -> Self {
+    fn of_kernel(
+        subject: Subject<'l>,
+        layout: &'l KernelLayout,
+        tables: &'l [Attached<'l>],
+    ) -> Self {
         Self {
             subject,
             bindings: &layout.bindings,
             immediates: layout.immediates.as_ref(),
+            heap: Heap {
+                uses: layout.uses_heap,
+                tables,
+            },
         }
     }
 }
@@ -1138,19 +1255,23 @@ enum Target<'l> {
     /// A pointer of the uniform buffer at this index of the bindings, or of
     /// the immediates for `None`, and the size in bytes of one of its values.
     Pointer(Option<usize>, u64),
+    /// A handle of the uniform buffer at this index of the bindings, or of the
+    /// immediates for `None`.
+    Handle(Option<usize>, &'l HandleType),
 }
 
 /// The state of the checks after each given argument passed: the bytes of
 /// each binding, which are empty for a binding that is no uniform buffer, and
 /// of the immediates, the argument that gives each binding, the paths of
-/// the plain values and the pointers that the arguments set, and the
-/// addresses for those pointers.
+/// the plain values, the pointers, and the handles that the arguments set,
+/// and the addresses and the handles for them.
 pub(crate) struct Checked<'p> {
     blocks: Vec<Vec<u8>>,
     immediates: Vec<u8>,
     given: Vec<Option<usize>>,
     set: HashSet<&'p str>,
     addresses: Vec<Address>,
+    handles: Vec<Address>,
 }
 
 /// A use of a buffer that the work only reads.
@@ -1172,8 +1293,9 @@ pub(crate) fn plan<N: AsRef<str>, B, V, S, A, M>(
     subject: Subject<'_>,
     layout: &KernelLayout,
     arguments: &Arguments<N, B, V, S, A, M>,
+    tables: &[Attached<'_>],
 ) -> Result<Plan> {
-    let parameters = Parameters::of_kernel(subject, layout);
+    let parameters = Parameters::of_kernel(subject, layout, tables);
     let checked = check_arguments(parameters, arguments)?;
     finish(parameters, arguments, checked, &[])
 }
@@ -1194,7 +1316,8 @@ fn zeroed_blocks<P: AsRef<Binding>>(bindings: &[P]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Checks each given argument, in the order of the arguments.
+/// Checks the tables of the call and then each given argument, in the order
+/// of the arguments.
 ///
 /// It fails with [`ErrorKind::InvalidArgument`] on the first argument whose
 /// path names no parameter, whose kind differs from that of its parameter,
@@ -1204,17 +1327,20 @@ fn zeroed_blocks<P: AsRef<Binding>>(bindings: &[P]) -> Vec<Vec<u8>> {
 /// have the layout that the access of its parameter needs, whose buffer is
 /// empty, has another stride, or has elements of another scalar or vector
 /// type, or whose texture cannot be sampled. An argument for a parameter that
-/// is not used gets the same checks.
+/// is not used gets the same checks. A handle fails when its type is not that
+/// of its parameter, or when no table of the call issued it.
 pub(crate) fn check_arguments<'p, P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, M>(
     parameters: Parameters<'_, P>,
     arguments: &'p Arguments<N, B, V, S, A, M>,
 ) -> Result<Checked<'p>> {
     let subject = parameters.subject;
+    check_tables(subject, parameters.heap)?;
     let mut blocks = zeroed_blocks(parameters.bindings);
     let mut immediates = parameters.immediates.map_or_default(zeroed);
     let mut given: Vec<Option<usize>> = vec![None; parameters.bindings.len()];
     let mut set: HashSet<&str> = HashSet::new();
     let mut addresses = Vec::new();
+    let mut handles = Vec::new();
     for (index, (path, argument)) in arguments.iter().enumerate() {
         let path = path.as_ref();
         let target = find(parameters, path).ok_or_else(|| unknown_path(parameters, path))?;
@@ -1231,21 +1357,21 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, 
                     }
                     _ => return refuse("a buffer"),
                 }
-                binding
+                Some(binding)
             }
             Target::Texture(binding) => {
                 let Argument::Texture(bound) = argument else {
                     return refuse("a texture");
                 };
                 check_texture(subject, path, bound)?;
-                binding
+                Some(binding)
             }
             Target::Sampler(binding) => {
                 let Argument::Sampler(bound) = argument else {
                     return refuse("a sampler");
                 };
                 check_on_device(subject, path, "sampler", bound.on_device)?;
-                binding
+                Some(binding)
             }
             Target::Tlas(binding) => {
                 let Argument::Tlas(bound) = argument else {
@@ -1253,47 +1379,51 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, 
                 };
                 check_on_device(subject, path, "acceleration structure", bound.on_device)?;
                 check_not_stale(subject, path, &bound.updates)?;
-                binding
+                Some(binding)
             }
             Target::CooperativeVectorMatrix(binding, access) => {
                 let Argument::CooperativeVectorMatrix(bound) = argument else {
                     return refuse("a cooperative vector matrix");
                 };
                 check_matrix(subject, path, access, bound)?;
-                binding
+                Some(binding)
             }
             Target::Uniform(binding, plain) => {
                 let Argument::Value(value) = argument else {
                     return refuse("a plain value");
                 };
                 write(subject, path, value, plain, &mut blocks[binding])?;
-                set.insert(path);
-                continue;
+                None
             }
             Target::Immediate(plain) => {
                 let Argument::Value(value) = argument else {
                     return refuse("a plain value");
                 };
                 write(subject, path, value, plain, &mut immediates)?;
-                set.insert(path);
-                continue;
+                None
             }
             Target::Pointer(binding, pointee_size) => {
-                let Argument::Address(bound) = argument else {
-                    return refuse("a pointer");
-                };
-                check_on_device(subject, path, "buffer", bound.on_device)?;
-                check_not_empty(subject, path, bound)?;
-                check_holds_one_value(subject, path, bound, pointee_size)?;
+                check_address(subject, path, pointee_size, argument)?;
                 addresses.push(Address {
                     binding,
                     argument: index,
                 });
-                set.insert(path);
-                continue;
+                None
+            }
+            Target::Handle(binding, declared) => {
+                check_handle(subject, path, declared, argument, parameters.heap)?;
+                handles.push(Address {
+                    binding,
+                    argument: index,
+                });
+                None
             }
         };
-        given[binding] = Some(index);
+        if let Some(binding) = binding {
+            given[binding] = Some(index);
+        } else {
+            set.insert(path);
+        }
     }
     Ok(Checked {
         blocks,
@@ -1301,7 +1431,24 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, 
         given,
         set,
         addresses,
+        handles,
     })
+}
+
+/// Checks the argument `argument` for the pointer at `path`, whose pointee
+/// has `pointee_size` bytes.
+fn check_address<B, V, S, A, M>(
+    subject: Subject<'_>,
+    path: &str,
+    pointee_size: u64,
+    argument: &Argument<B, V, S, A, M>,
+) -> Result<()> {
+    let Argument::Address(bound) = argument else {
+        return Err(mismatch(subject, path, "a pointer", argument));
+    };
+    check_on_device(subject, path, "buffer", bound.on_device)?;
+    check_not_empty(subject, path, bound)?;
+    check_holds_one_value(subject, path, bound, pointee_size)
 }
 
 /// Fails on the first parameter, in the order of the bindings and then the
@@ -1324,6 +1471,7 @@ pub(crate) fn finish<P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, M>(
         given,
         set,
         mut addresses,
+        handles,
     } = checked;
     addresses.retain(|address| {
         address
@@ -1331,8 +1479,10 @@ pub(crate) fn finish<P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, M>(
             .is_none_or(|binding| parameters.bindings[binding].as_ref().usage == Usage::Used)
     });
     require_arguments(parameters, &given, &set)?;
+    require_handles(parameters, &set)?;
     check_shared_buffers(parameters, arguments, &given, reads)?;
     check_addressed_buffers(parameters, arguments, &given, &addresses)?;
+    check_entries(parameters, arguments, &given, &addresses, reads)?;
     let entries = parameters
         .bindings
         .iter()
@@ -1350,6 +1500,8 @@ pub(crate) fn finish<P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, M>(
         entries,
         immediates,
         addresses,
+        handles,
+        uses_heap: parameters.heap.uses,
     })
 }
 
@@ -1532,6 +1684,9 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
                 if let Some(pointer) = block.pointers.iter().find(|pointer| pointer.path == path) {
                     return Some(Target::Pointer(Some(index), pointer.pointee_size));
                 }
+                if let Some(handle) = block.handles.iter().find(|handle| handle.path == path) {
+                    return Some(Target::Handle(Some(index), &handle.ty));
+                }
             }
         }
     }
@@ -1542,6 +1697,9 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
         .find(|pointer| pointer.path == path)
     {
         return Some(Target::Pointer(None, pointer.pointee_size));
+    }
+    if let Some(handle) = immediates.handles.iter().find(|handle| handle.path == path) {
+        return Some(Target::Handle(None, &handle.ty));
     }
     immediates
         .values
@@ -1555,7 +1713,9 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
 fn known_paths<P: AsRef<Binding>>(parameters: Parameters<'_, P>) -> Vec<&str> {
     fn of_block(block: &UniformBlock) -> impl Iterator<Item = &str> {
         let values = block.values.iter().map(|plain| &*plain.path);
-        values.chain(block.pointers.iter().map(|pointer| &*pointer.path))
+        let pointers = block.pointers.iter().map(|pointer| &*pointer.path);
+        let handles = block.handles.iter().map(|handle| &*handle.path);
+        values.chain(pointers).chain(handles)
     }
     let mut paths = Vec::new();
     for binding in parameters.bindings.iter().map(AsRef::as_ref) {
@@ -1760,6 +1920,7 @@ pub(crate) fn mismatch<B, V, S, A, M>(
         Argument::Tlas(_) => "binds an acceleration structure to it",
         Argument::Address(_) => "gives the address of a buffer for it",
         Argument::CooperativeVectorMatrix(_) => "binds a cooperative vector matrix to it",
+        Argument::Handle(_) => "gives a descriptor handle for it",
     };
     subject.invalid(format!(
         "the parameter `{path}` of {subject} is {parameter}, and the {} {given}",

@@ -21,6 +21,7 @@ fn block(paths: &[&str]) -> UniformBlock {
             })
             .collect(),
         pointers: Vec::new(),
+        handles: Vec::new(),
     }
 }
 
@@ -121,6 +122,7 @@ fn storage() -> Resource {
 
 fn kernel(bindings: Vec<Binding>) -> KernelLayout {
     KernelLayout {
+        uses_heap: false,
         name: "main".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings,
@@ -212,13 +214,13 @@ fn an_unused_parameter_that_cannot_be_addressed_is_accepted() {
 #[test]
 fn a_failure_of_the_writer_is_a_backend_error_of_its_subject() {
     let subject = Subject::RayTracing("rayGen");
-    let missing = Failure::Missing("scene".to_owned()).into_error(subject);
+    let missing = Failure::Missing("scene".to_owned()).into_error(subject, false);
     assert_eq!(missing.kind(), ErrorKind::Backend);
     assert_eq!(
         missing.to_string(),
         "cannot trace rays with a ray tracing pipeline: slang-rhi finds no parameter at the path `scene`, of the ray tracing pipeline traced from `rayGen`"
     );
-    let mismatch = Failure::Mismatch("the bytes do not fit".to_owned()).into_error(subject);
+    let mismatch = Failure::Mismatch("the bytes do not fit".to_owned()).into_error(subject, false);
     assert_eq!(mismatch.kind(), ErrorKind::Backend);
     assert_eq!(
         mismatch.to_string(),

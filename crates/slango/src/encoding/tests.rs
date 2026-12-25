@@ -5,8 +5,8 @@ use crate::__private::ENCODING_VERSION;
 use crate::error::{Error, ErrorKind};
 use crate::layout::{
     Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
-    FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource, Scalar,
-    Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
+    FieldType, Handle, HandleType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage,
+    Resource, Scalar, Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
 };
 
 const SCALARS: [Scalar; 4] = [Scalar::Bool, Scalar::Int32, Scalar::Uint32, Scalar::Float32];
@@ -70,6 +70,40 @@ fn value(path: &str, offset: u64, scalar: Scalar, shape: Shape) -> PlainValue {
 }
 
 /// Every scalar type with every shape, as the values of one block.
+/// Every type of a handle, with each access to a buffer and with elements
+/// that hold a handle themselves.
+fn handle_types() -> Vec<HandleType> {
+    let buffer = |access, element| HandleType::Buffer {
+        access,
+        stride: 8,
+        element: Box::new(element),
+    };
+    vec![
+        HandleType::Texture,
+        HandleType::Sampler,
+        HandleType::AccelerationStructure,
+        HandleType::Other {
+            name: "DescriptorHandle<SamplerComparisonState>".to_owned(),
+        },
+        buffer(
+            Access::ReadOnly,
+            ElementType::Plain {
+                scalar: Scalar::Float32,
+                components: 2,
+            },
+        ),
+        buffer(
+            Access::ReadWrite,
+            ElementType::Structure(Structure {
+                name: "Node".to_owned(),
+                size: 8,
+                fields: vec![field("image", 0, FieldType::Handle(HandleType::Texture))],
+            }),
+        ),
+        buffer(Access::ReadOnly, ElementType::Handle(HandleType::Sampler)),
+    ]
+}
+
 fn full_block() -> UniformBlock {
     let mut values = Vec::new();
     for (index, scalar) in SCALARS.into_iter().enumerate() {
@@ -95,6 +129,13 @@ fn full_block() -> UniformBlock {
         size: 1024,
         values,
         pointers: Vec::new(),
+        handles: (0_u32..)
+            .zip(handle_types())
+            .map(|(index, ty)| Handle {
+                path: format!("params.h{index}"),
+                ty,
+            })
+            .collect(),
     }
 }
 
@@ -103,6 +144,7 @@ fn empty_block() -> UniformBlock {
         size: 0,
         values: Vec::new(),
         pointers: Vec::new(),
+        handles: Vec::new(),
     }
 }
 
@@ -160,9 +202,14 @@ fn structure() -> Structure {
             name: "half".to_owned(),
         },
     ));
+    fields.extend(
+        (0_u64..)
+            .zip(handle_types())
+            .map(|(index, ty)| field(&format!("h{index}"), 116 + index * 8, FieldType::Handle(ty))),
+    );
     Structure {
         name: "Particle".to_owned(),
-        size: 128,
+        size: 176,
         fields,
     }
 }
@@ -178,6 +225,7 @@ fn elements() -> Vec<ElementType> {
     });
     elements.push(ElementType::Structure(structure()));
     elements.push(ElementType::Composite);
+    elements.extend(handle_types().into_iter().map(ElementType::Handle));
     elements
 }
 
@@ -225,6 +273,7 @@ fn bindings() -> Vec<Binding> {
 fn kernel(name: &str, bindings: Vec<Binding>, immediates: Option<UniformBlock>) -> CompiledKernel {
     CompiledKernel {
         layout: KernelLayout {
+            uses_heap: name == "scale",
             name: name.to_owned(),
             thread_group_size: [64, 1, u32::MAX],
             bindings,
@@ -268,6 +317,7 @@ fn usable(name: &str, stage: RenderStage, attributes: Vec<Attribute>) -> Compile
         stage,
         usable: Ok(UsableRender {
             layout: RenderLayout {
+                uses_heap: stage == RenderStage::Fragment,
                 bindings: bindings(),
                 immediates: Some(full_block()),
                 attributes,
@@ -364,6 +414,7 @@ fn small() -> Compiled {
                     ),
                 ],
                 pointers: Vec::new(),
+                handles: Vec::new(),
             }),
         ),
     ];
@@ -371,6 +422,7 @@ fn small() -> Compiled {
         size: 4,
         values: vec![value("n", 0, Scalar::Uint32, Shape::Scalar)],
         pointers: Vec::new(),
+        handles: Vec::new(),
     };
     Compiled {
         kernels: vec![kernel("k", bindings, Some(immediates))],
@@ -389,11 +441,13 @@ fn small_render() -> Compiled {
             stage: RenderStage::Vertex,
             usable: Ok(UsableRender {
                 layout: RenderLayout {
+                    uses_heap: false,
                     bindings: vec![binding("t", 0, Usage::Used, Resource::SampledTexture)],
                     immediates: Some(UniformBlock {
                         size: 4,
                         values: vec![value("n", 0, Scalar::Uint32, Shape::Scalar)],
                         pointers: Vec::new(),
+                        handles: Vec::new(),
                     }),
                     attributes: vec![Attribute {
                         path: "p".to_owned(),
@@ -522,18 +576,18 @@ fn the_encoding_starts_with_the_magic_bytes_and_the_little_endian_version() {
 
 /// The encoding of [`small`] in hexadecimal, 32 bytes to a line.
 const SMALL_ENCODING: [&str; 12] = [
-    "736c616e676f00530400000001000000010000006b4000000001000000ffffff",
+    "736c616e676f00530500000001000000010000006b4000000001000000ffffff",
     "ff02000000090000007061727469636c65730000000000000000000001100000",
     "0000000000020100000050100000000000000001000000010000007000000000",
     "0000000000030302000000000000000800000000000000010200000000000000",
     "010000000100000001012c000000000000000200000001000000660000000000",
     "00000004000000000000000300010000006d1000000000000000140000000000",
-    "0000030202000000030000001000000000000000010400000000000000010000",
-    "00010000006e0000000000000000040000000000000002000200000006000000",
-    "706172616d7306000000506172616d730c000000706172616d732e696e6e6572",
-    "05000000496e6e657204000000030223070006010000000000ffffffff010000",
-    "0001000000720101042400000074686520706172616d6574657220607060206f",
-    "66206072602069732072656a656374656400000000",
+    "0000030202000000030000001000000000000000000000000104000000000000",
+    "0001000000010000006e00000000000000000400000000000000020000000000",
+    "0200000006000000706172616d7306000000506172616d730c00000070617261",
+    "6d732e696e6e657205000000496e6e6572000400000003022307000601000000",
+    "0000ffffffff0100000001000000720101042400000074686520706172616d65",
+    "74657220607060206f66206072602069732072656a656374656400000000",
 ];
 
 #[test]
@@ -736,10 +790,39 @@ fn with_value_shape(shape: Shape) -> Compiled {
                 size: 4,
                 values: vec![value("v", 0, Scalar::Float32, shape)],
                 pointers: Vec::new(),
+                handles: Vec::new(),
             }),
         )],
         render: Vec::new(),
     }
+}
+
+/// The type of a handle whose elements hold handles, `depth` types deep.
+fn nested_handle(depth: u32) -> HandleType {
+    (1..depth).fold(HandleType::Sampler, |inner, _| HandleType::Buffer {
+        access: Access::ReadOnly,
+        stride: 8,
+        element: Box::new(ElementType::Handle(inner)),
+    })
+}
+
+#[test]
+fn a_handle_nested_up_to_the_deepest_level_round_trips_and_a_deeper_one_does_not_encode() {
+    let with = |depth| {
+        let mut block = empty_block();
+        block.handles.push(Handle {
+            path: "nested".to_owned(),
+            ty: nested_handle(depth),
+        });
+        Compiled {
+            kernels: vec![kernel("nested", Vec::new(), Some(block))],
+            render: Vec::new(),
+        }
+    };
+    let deepest = with(MAX_DEPTH);
+    assert_eq!(round_trip(&deepest), deepest);
+    let error = encode(&with(MAX_DEPTH + 1)).expect_err("the handle is too deep");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter);
 }
 
 fn with_element(structure: Structure) -> Compiled {

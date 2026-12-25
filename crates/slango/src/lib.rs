@@ -42,12 +42,13 @@
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
 //! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], a
-//! [`RayTracingPipeline`], a [`RayTracingPipelineBuilder`], an [`Adam`], a
-//! [`Call`], a [`Draw`], a [`Trace`], and a [`FunctionCall`] hold GPU objects,
-//! so none of them is [`Send`] or [`Sync`], and each stays on the thread that
-//! created its [`Device`]. A program sends results to other threads as plain
-//! data. An [`Error`], an [`ErrorKind`], the options structs, and the
-//! enumerations are [`Send`] and [`Sync`].
+//! [`RayTracingPipeline`], a [`RayTracingPipelineBuilder`], a
+//! [`ResourceTable`], an [`Adam`], a [`Call`], a [`Draw`], a [`Trace`], and a
+//! [`FunctionCall`] hold GPU objects, so none of them is [`Send`] or
+//! [`Sync`], and each stays on the thread that created its [`Device`]. A
+//! program sends results to other threads as plain data. An [`Error`], an
+//! [`ErrorKind`], the options structs, the enumerations, and the handles of a
+//! table are [`Send`] and [`Sync`].
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
@@ -434,6 +435,28 @@
 //! - On a Direct3D 12, CPU, or CUDA device, cooperative vectors without a
 //!   product become plain vectors. The kernels that use them run there, and
 //!   on Direct3D 12 also the render and ray tracing pipelines.
+//!
+//! # Bindless resources
+//!
+//! A shader can pick a buffer, a texture, a sampler, or an acceleration
+//! structure while it runs, such as the texture of the material that a ray
+//! hits. A program adds the resources to a [`ResourceTable`], which returns a
+//! small handle for each, and the shader declares each as a
+//! `DescriptorHandle<T>`:
+//!
+//! - A [`Buffer`] holds handles, such as a `Buffer<TextureHandle>`, or structs
+//!   that `slango-macros` generates with handles as fields.
+//! - [`Call::handle`], [`Draw::handle`], and [`Trace::handle`] set one handle
+//!   among the parameters.
+//! - [`Call::resources`], [`Draw::resources`], and [`Trace::resources`] attach
+//!   the table.
+//!
+//! The crate checks the handles that the program writes, and
+//! [`Call::resources`] lists what the shader has to keep to. The tables need
+//! the feature `rhi` and a device for which [`Device::supports_bindless`]
+//! returns `true`. Elsewhere, [`ResourceTable::new`] and [`Module::kernel`] for
+//! a kernel that reaches a resource through a handle fail with
+//! [`ErrorKind::Unsupported`].
 //!
 //! # Limits
 //!
@@ -1218,6 +1241,11 @@ mod ray_tracing;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 mod render;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+mod resource_table;
 #[cfg(all(feature = "rhi", not(feature = "wgpu")))]
 mod rhi_backend;
 #[cfg(any(
@@ -1320,6 +1348,14 @@ pub use ray_tracing::{HitGroup, RayTracingPipeline, RayTracingPipelineBuilder, T
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use render::{Blend, CullMode, RenderPipeline, RenderPipelineOptions};
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use resource_table::{
+    BindlessLimits, BufferHandle, ResourceHandle, ResourceTable, RwBufferHandle, SamplerHandle,
+    TextureHandle, TlasHandle,
+};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

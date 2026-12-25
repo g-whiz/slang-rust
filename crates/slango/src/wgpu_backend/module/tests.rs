@@ -25,6 +25,7 @@ fn a_kernel_is_rejected_for_the_storage_buffers_that_it_uses_over_the_limit() {
         },
     };
     let mut layout = KernelLayout {
+        uses_heap: false,
         name: "sum".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings: vec![

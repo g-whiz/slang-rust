@@ -6,9 +6,10 @@ use slang_compiler::{
 
 use super::super::interface::describe;
 use super::super::{
-    Access, ElementType, FieldType, Interface, KernelInterface, Parameter, ParameterKind,
-    Precompiled, RayTracingEntryPoint, RayTracingInterface, RayTracingStage, Scalar, Shape,
-    Structure, UniformStructure, ValueType, precompile_file, slang_type, slang_value_type,
+    Access, ElementType, FieldType, HandleType, Interface, KernelInterface, Parameter,
+    ParameterKind, Precompiled, RayTracingEntryPoint, RayTracingInterface, RayTracingStage, Scalar,
+    Shape, Structure, UniformStructure, ValueType, precompile_file, slang_handle_type, slang_type,
+    slang_value_type,
 };
 use crate::encoding::decode;
 use crate::error::{ErrorKind, Result};
@@ -90,6 +91,7 @@ fn the_description_of_a_kernel_names_each_parameter_with_its_kind_and_type() {
     assert_eq!(
         interface.kernels,
         [KernelInterface {
+            uses_bindless: false,
             name: "scale".to_owned(),
             thread_group_size: [64, 1, 1],
             parameters: vec![
@@ -98,6 +100,7 @@ fn the_description_of_a_kernel_names_each_parameter_with_its_kind_and_type() {
                 parameter(
                     "data",
                     ParameterKind::Buffer {
+                        used: true,
                         access: Access::ReadWrite,
                         element: ElementType::Plain {
                             scalar: Scalar::Float32,
@@ -128,6 +131,7 @@ fn element_structures(name: &str) -> (Structure, Structure) {
                 ..
             } => Some((structure, packed)),
             ParameterKind::Value(_)
+            | ParameterKind::Handle(_)
             | ParameterKind::Buffer { .. }
             | ParameterKind::Texture
             | ParameterKind::Sampler
@@ -212,6 +216,7 @@ fn element_text(element: &ElementType) -> String {
         ElementType::OtherPlain { name } => name.clone(),
         ElementType::Structure(structure) => structure_text(structure),
         ElementType::Composite => "composite".to_owned(),
+        ElementType::Handle(handle) => slang_handle_type(handle),
     }
 }
 
@@ -224,6 +229,7 @@ fn structure_text(structure: &Structure) -> String {
                 FieldType::Value(value) => slang_value_type(value),
                 FieldType::Structure(inner) => structure_text(inner),
                 FieldType::Other { name } => name.clone(),
+                FieldType::Handle(handle) => slang_handle_type(handle),
             };
             format!("{ty} {}", field.name)
         })
@@ -239,6 +245,7 @@ fn parameter_texts(parameters: &[Parameter]) -> Vec<String> {
         .map(|parameter| {
             let kind = match &parameter.kind {
                 ParameterKind::Value(value) => slang_value_type(value),
+                ParameterKind::Handle(handle) => slang_handle_type(handle),
                 ParameterKind::Buffer {
                     access, element, ..
                 } => format!("{access:?} buffer of {}", element_text(element)),
@@ -268,7 +275,7 @@ fn stages(interface: &Interface) -> Vec<(&str, RayTracingStage)> {
         .ray_tracing
         .entry_points
         .iter()
-        .map(|RayTracingEntryPoint { name, stage }| (name.as_str(), *stage))
+        .map(|RayTracingEntryPoint { name, stage, .. }| (name.as_str(), *stage))
         .collect()
 }
 
@@ -582,6 +589,7 @@ fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_genera
             interface.ray_tracing,
             RayTracingInterface {
                 entry_points: vec![RayTracingEntryPoint {
+                    uses_bindless: false,
                     name: "missFirst".to_owned(),
                     stage: RayTracingStage::Miss,
                 }],
@@ -711,4 +719,83 @@ void run(uint3 id : SV_DispatchThreadID, uniform float* values) { values[id.x] =
             "{error}"
         );
     }
+}
+
+#[test]
+fn the_description_names_each_handle_with_the_type_and_both_layouts_of_its_elements() {
+    let interface = precompile("handles.slang").interface;
+    let [shade, ignore] = &interface.kernels[..] else {
+        panic!("two kernels in {interface:#?}");
+    };
+    assert_eq!((shade.name.as_str(), shade.uses_bindless), ("shade", true));
+    assert_eq!(
+        (ignore.name.as_str(), ignore.uses_bindless),
+        ("ignore", false)
+    );
+    let mut texts = parameter_texts(&shade.parameters);
+    texts.sort();
+    assert_eq!(
+        texts,
+        [
+            "comparison: DescriptorHandle<SamplerComparisonState>",
+            "counters: DescriptorHandle<RWStructuredBuffer<uint>>",
+            "images: DescriptorHandle<Texture2D<vector<float,4>>>[2]",
+            "materials: ReadOnly buffer of Material { uint count, DescriptorHandle<StructuredBuffer<float4>> values, DescriptorHandle<Texture2D> image, float3 tint }",
+            "nodes: DescriptorHandle<StructuredBuffer<Node>>",
+            "others: DescriptorHandle<StructuredBuffer<Material>>",
+            "output: ReadWrite buffer of float",
+            "settings.filter: DescriptorHandle<SamplerState>",
+            "settings.scale: float",
+        ]
+    );
+    assert!(
+        shade
+            .structures
+            .contains(&uniform_structure("settings", "Settings"))
+    );
+    let kind = |path: &str| {
+        shade
+            .parameters
+            .iter()
+            .find(|parameter| parameter.path == path)
+            .map(|parameter| &parameter.kind)
+    };
+    let Some(ParameterKind::Buffer {
+        element: ElementType::Structure(bound),
+        packed: Some(bound_packed),
+        used: true,
+        ..
+    }) = kind("materials")
+    else {
+        panic!("{:#?}", kind("materials"));
+    };
+    let Some(ParameterKind::Handle(HandleType::Buffer {
+        element, packed, ..
+    })) = kind("others")
+    else {
+        panic!("{:#?}", kind("others"));
+    };
+    assert_eq!(**element, ElementType::Structure(bound.clone()));
+    assert_eq!(packed.as_ref(), Some(bound_packed));
+    assert_eq!(
+        (bound_packed.size, fields(bound_packed)),
+        (
+            32,
+            vec![("count", 0), ("values", 4), ("image", 12), ("tint", 20)]
+        )
+    );
+    let Some(ParameterKind::Handle(HandleType::Buffer { element, .. })) = kind("nodes") else {
+        panic!("{:#?}", kind("nodes"));
+    };
+    let ElementType::Structure(node) = &**element else {
+        panic!("{element:#?}");
+    };
+    assert_eq!(node.name, "Node");
+    assert!(
+        matches!(
+            node.fields.first().map(|field| &field.ty),
+            Some(FieldType::Handle(HandleType::Other { .. }))
+        ),
+        "{node:#?}"
+    );
 }

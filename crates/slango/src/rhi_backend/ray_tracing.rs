@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::rc::Rc;
 
 use slang_rhi::{
@@ -11,7 +10,7 @@ use super::error::{Call, from_rhi};
 use super::kernel::{Failure, Scope, mismatch, submit_work, unaddressable, write};
 use super::module::{Module, RayTracingEntryPoint};
 use super::render::BindingKey;
-use crate::call::{CallArgument, Plan, Subject};
+use crate::call::{Given, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Binding, Messages, RayTracingLayout, RayTracingStage};
 use crate::ray_tracing::{CREATE, HitGroup, RayTracingSnapshot};
@@ -58,6 +57,15 @@ impl RayTracingPipeline {
             .map(|((stage, name), layout)| Ok((entry_point(module, *stage, name)?, *layout)))
             .collect::<Result<Vec<_>>>()?;
         check_addressable(&entries)?;
+        if snapshot.uses_heap
+            && let Some(lack) = device.lacks_bindless()
+        {
+            return Err(
+                Error::new(ErrorKind::Unsupported, CREATE).with_detail(format!(
+                    "an entry point of the pipeline reaches a resource through a handle, and {lack}"
+                )),
+            );
+        }
         let session = module.compile_session();
         let linked = layout::link_program(
             session.session(),
@@ -162,7 +170,7 @@ impl RayTracingPipeline {
         subject: Subject<'_>,
         bindings: &[Binding],
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         ray_generation: usize,
         size: [u32; 3],
     ) -> Result<()> {
@@ -174,10 +182,17 @@ impl RayTracingPipeline {
                 ),
             )
         })?;
-        submit_work(device, subject, |encoder| {
+        submit_work(device, subject, plan, given.tables, |encoder| {
             encoder.ray_tracing_pass(|pass| {
                 pass.bind_pipeline(&self.objects.pipeline, &self.objects.table, |root| {
-                    write(root, bindings, &self.objects.scopes, plan, arguments, None)
+                    write(
+                        root,
+                        bindings,
+                        &self.objects.scopes,
+                        plan,
+                        given.arguments,
+                        None,
+                    )
                 })?;
                 pass.dispatch_rays(index, size).map_err(Failure::from)
             })

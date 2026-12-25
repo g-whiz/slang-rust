@@ -1,6 +1,7 @@
 use std::sync::mpsc;
 
 use super::device::{Device, scoped};
+use super::resource_table::DescriptorHandle;
 use crate::buffer::byte_count;
 use crate::error::{Error, ErrorKind, Result};
 use crate::marshal::{BufferElement, bytes_of};
@@ -63,6 +64,17 @@ impl Buffer {
         Ok(Self { inner })
     }
 
+    /// Creates an empty buffer, because no table of the backend issues a
+    /// handle, so no elements that hold one exist.
+    pub(crate) fn with_handles(
+        device: &Device,
+        _bytes: &[u8],
+        _stride: u64,
+        _handles: &[(u64, DescriptorHandle)],
+    ) -> Result<Self> {
+        Self::zeroed(device, 0, 0)
+    }
+
     /// Copies `size` bytes at `offset` of the buffer back from the GPU, with
     /// the padding that [`Buffer::from_elements`] adds when the size is not a
     /// multiple of the alignment of a copy.
@@ -102,6 +114,19 @@ impl Buffer {
                 .with_detail("the wgpu device is lost".to_owned())),
             (None, Some(())) => Ok(()),
         }
+    }
+
+    /// Replaces the bytes of the buffer by `bytes`, which are empty, because
+    /// no elements that hold a handle exist.
+    pub(crate) fn write_with_handles(
+        &self,
+        device: &Device,
+        operation: &'static str,
+        bytes: &[u8],
+        _stride: u64,
+        _handles: &[(u64, DescriptorHandle)],
+    ) -> Result<()> {
+        self.write(device, operation, std::iter::once((0, bytes)))
     }
 
     pub(super) fn wgpu_buffer(&self) -> &::wgpu::Buffer {

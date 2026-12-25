@@ -37,6 +37,13 @@ impl Device {
     }
 
     pub(crate) fn new(options: &DeviceOptions) -> Result<Self> {
+        if options.bindless_limits.is_some() {
+            return Err(
+                Error::new(ErrorKind::Unsupported, "request a device").with_detail(
+                    "the option `bindless_limits` needs the feature `rhi` of slango".to_owned(),
+                ),
+            );
+        }
         let adapter = select_adapter(&instance(), &options.adapter)?;
         request_device(&adapter)
     }

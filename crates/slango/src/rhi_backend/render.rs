@@ -147,6 +147,14 @@ impl RenderPipeline {
             [(vertex_record, vertex), (fragment_record, fragment)],
             names,
         )?;
+        if snapshot.uses_heap
+            && let Some(lack) = device.lacks_bindless()
+        {
+            return Err(names.error(
+                ErrorKind::Unsupported,
+                &format!("an entry point reaches a resource through a handle, and {lack}"),
+            ));
+        }
         let scopes = keys.iter().map(scope).collect();
         let (streams, buffers) = streams(&snapshot.inputs, &semantics, names)?;
         let session = module.compile_session();
@@ -199,13 +207,14 @@ impl RenderPipeline {
         subject: Subject<'_>,
         recording: &Recording<'_, '_>,
     ) -> Result<()> {
-        let rejected = |error| rejected(subject, error);
+        let rejected = |error| rejected(subject, recording.plan.plan.uses_heap, error);
         let mismatch = |text: String| mismatch(subject, &text);
         let Recording {
             label: _label,
             bindings,
             plan,
             arguments,
+            tables,
             vertices,
             target,
             clear,
@@ -242,7 +251,7 @@ impl RenderPipeline {
             })?),
             None => None,
         };
-        submit_work(device, subject, |encoder| {
+        submit_work(device, subject, &plan.plan, tables, |encoder| {
             encoder.render_pass(&pass, |pass| {
                 pass.bind_pipeline(&self.objects.pipeline, |root| {
                     write(

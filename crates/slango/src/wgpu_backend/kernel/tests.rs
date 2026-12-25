@@ -28,12 +28,14 @@ fn uniform(set: u32, index: u32, usage: Usage, size: u64) -> Binding {
             size,
             values: Vec::new(),
             pointers: Vec::new(),
+            handles: Vec::new(),
         }),
     }
 }
 
 fn kernel(bindings: Vec<Binding>) -> KernelLayout {
     KernelLayout {
+        uses_heap: false,
         name: "run".to_owned(),
         thread_group_size: [64, 1, 1],
         bindings,

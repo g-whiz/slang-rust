@@ -65,6 +65,11 @@ pub struct RayTracingEntryPoint {
     pub name: String,
     /// The stage of a ray tracing pipeline that runs the entry point.
     pub stage: RayTracingStage,
+    /// Whether the compiled code of the entry point reaches a resource through
+    /// a `DescriptorHandle`, so that a trace needs a
+    /// [`ResourceTable`](crate::ResourceTable). It is `false` for an entry
+    /// point that a program cannot use.
+    pub uses_bindless: bool,
 }
 
 /// The stage of a [`RayTracingEntryPoint`].
@@ -133,6 +138,10 @@ pub struct KernelInterface {
     /// the walk of its parameters, an outer structure before the structures
     /// inside it.
     pub structures: Vec<UniformStructure>,
+    /// Whether the compiled code of the kernel reaches a resource through a
+    /// `DescriptorHandle`, so that a call needs a
+    /// [`ResourceTable`](crate::ResourceTable).
+    pub uses_bindless: bool,
 }
 
 /// One parameter of a kernel, or of the ray tracing entry points of a module,
@@ -174,7 +183,14 @@ pub enum ParameterKind {
         /// `slango` with the feature `rhi` gives it, the scalar layout of
         /// SPIR-V, when the elements are a structure, and `None` otherwise.
         packed: Option<Structure>,
+        /// Whether the compiled code of the kernel uses the buffer. It is
+        /// always `true` for a parameter of the ray tracing entry points,
+        /// whose use of a buffer is not known.
+        used: bool,
     },
+    /// A `DescriptorHandle`, which [`Call::handle`](crate::Call::handle)
+    /// gives, or an array of them, which no call can set.
+    Handle(HandleType),
     /// A `Texture2D` with `float` results, which
     /// [`Call::texture`](crate::Call::texture) binds.
     Texture,
@@ -186,7 +202,7 @@ pub enum ParameterKind {
     AccelerationStructure {
         /// Whether the compiled code of the kernel uses the structure. It is
         /// always `true` for a parameter of the ray tracing entry points,
-        /// whose code is not compiled for the description.
+        /// whose use of a structure is not known.
         used: bool,
     },
     /// A `ByteAddressBuffer` or `RWByteAddressBuffer`, which
@@ -337,6 +353,47 @@ pub enum ElementType {
     /// A matrix, an array, or another type that is neither a scalar, a
     /// vector, nor a structure.
     Composite,
+    /// A `DescriptorHandle`.
+    Handle(HandleType),
+}
+
+/// The type of a `DescriptorHandle`, by the type of the resource that it
+/// names.
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the module has no stability promise, and the generator matches every variant"
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandleType {
+    /// A `StructuredBuffer` or an `RWStructuredBuffer`, which a
+    /// [`BufferHandle`](crate::BufferHandle) or an
+    /// [`RwBufferHandle`](crate::RwBufferHandle) names.
+    Buffer {
+        /// Whether the shader can write the buffer.
+        access: Access,
+        /// The type of the elements of the buffer, as for
+        /// [`ParameterKind::Buffer`].
+        element: Box<ElementType>,
+        /// The structure of the elements with the packed layout, as for
+        /// [`ParameterKind::Buffer`].
+        packed: Option<Structure>,
+    },
+    /// A `Texture2D` with `float` results, which a
+    /// [`TextureHandle`](crate::TextureHandle) names.
+    Texture,
+    /// A `SamplerState`, which a [`SamplerHandle`](crate::SamplerHandle)
+    /// names.
+    Sampler,
+    /// A `RaytracingAccelerationStructure`, which a
+    /// [`TlasHandle`](crate::TlasHandle) names.
+    AccelerationStructure,
+    /// Any other resource, a buffer whose elements lead back to it, or an
+    /// array that holds handles, none of which a handle of Rust names.
+    Other {
+        /// The name that Slang gives the whole type, such as
+        /// `DescriptorHandle<SamplerComparisonState>`.
+        name: String,
+    },
 }
 
 /// A Slang structure that is the element of a structured buffer, or a field
@@ -382,6 +439,8 @@ pub enum FieldType {
     Value(ValueType),
     /// A structure inside the structure.
     Structure(Structure),
+    /// A `DescriptorHandle`.
+    Handle(HandleType),
     /// Any other type, such as a `half` or an array of structures.
     Other {
         /// The name that Slang gives the type.
@@ -395,7 +454,7 @@ pub enum FieldType {
 ///
 /// The element of a constant buffer or a parameter block, such as `Params` of
 /// `ConstantBuffer<Params> params;`, is such a structure when it has a name in
-/// the source and holds plain values only, also in the structures inside it.
+/// the source and holds plain values and handles only, also in the structures inside it.
 /// The fields of any other element, such as those of a `cbuffer`, are
 /// parameters of no structure, with the name of the buffer as the first part
 /// of their paths.
@@ -459,6 +518,7 @@ fn ray_tracing(
         .map(|record| RayTracingEntryPoint {
             name: record.name.clone(),
             stage: ray_tracing_stage(record.stage),
+            uses_bindless: record.usable.as_ref().is_ok_and(|layout| layout.uses_heap),
         })
         .collect();
     let mut parameters = Vec::new();
@@ -506,15 +566,17 @@ fn kernel(kernel: &CompiledKernel, packed: &[ElementStructure]) -> KernelInterfa
         bindings,
         immediates,
         structures,
+        uses_heap,
     } = &kernel.layout;
     let mut parameters: Vec<Parameter> =
         bindings.iter().flat_map(|at| binding(at, packed)).collect();
-    parameters.extend(immediates.iter().flat_map(values));
+    parameters.extend(immediates.iter().flat_map(|block| values(block, packed)));
     KernelInterface {
         name: name.clone(),
         thread_group_size: *thread_group_size,
         parameters,
         structures: uniform_structures(structures),
+        uses_bindless: *uses_heap,
     }
 }
 
@@ -540,17 +602,15 @@ fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
         Resource::StorageBuffer {
             access, element, ..
         } => parameter(ParameterKind::Buffer {
-            access: match access {
-                layout::Access::ReadOnly => Access::ReadOnly,
-                layout::Access::ReadWrite => Access::ReadWrite,
+            access: self::access(*access),
+            element: element_type(element, &binding.path, packed),
+            packed: match element {
+                layout::ElementType::Structure(_) => packed_structure(&binding.path, packed),
+                _ => None,
             },
-            element: element_type(element),
-            packed: packed
-                .iter()
-                .find(|(path, _)| *path == binding.path)
-                .map(|(_, structure)| self::structure(structure)),
+            used: binding.usage == Usage::Used,
         }),
-        Resource::UniformBuffer(block) => values(block),
+        Resource::UniformBuffer(block) => values(block, packed),
         Resource::SampledTexture => parameter(ParameterKind::Texture),
         Resource::Sampler => parameter(ParameterKind::Sampler),
         Resource::CooperativeVectorMatrix { .. } => {
@@ -565,7 +625,7 @@ fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
     }
 }
 
-fn values(block: &layout::UniformBlock) -> Vec<Parameter> {
+fn values(block: &layout::UniformBlock, packed: &[ElementStructure]) -> Vec<Parameter> {
     block
         .values
         .iter()
@@ -573,7 +633,84 @@ fn values(block: &layout::UniformBlock) -> Vec<Parameter> {
             path: value.path.clone(),
             kind: ParameterKind::Value(value_type(value.scalar, &value.shape)),
         })
+        .chain(block.handles.iter().map(|handle| Parameter {
+            path: handle.path.clone(),
+            kind: ParameterKind::Handle(handle_type(&handle.ty, &handle.path, packed)),
+        }))
         .collect()
+}
+
+fn access(access: layout::Access) -> Access {
+    match access {
+        layout::Access::ReadOnly => Access::ReadOnly,
+        layout::Access::ReadWrite => Access::ReadWrite,
+    }
+}
+
+/// Returns the description of the structure of `packed` that is the element
+/// of the buffer at `path`.
+fn packed_structure(path: &str, packed: &[ElementStructure]) -> Option<Structure> {
+    let (_, found) = packed.iter().find(|(given, _)| given == path)?;
+    Some(structure(found, path, packed))
+}
+
+/// Returns the description of the handle `handle` at `path`, where `packed`
+/// holds the packed layouts of the structures of the buffers.
+fn handle_type(handle: &layout::HandleType, path: &str, packed: &[ElementStructure]) -> HandleType {
+    match handle {
+        layout::HandleType::Buffer {
+            access, element, ..
+        } => HandleType::Buffer {
+            access: self::access(*access),
+            element: Box::new(element_type(element, path, packed)),
+            packed: match &**element {
+                layout::ElementType::Structure(_) => packed_structure(path, packed),
+                _ => None,
+            },
+        },
+        layout::HandleType::Texture => HandleType::Texture,
+        layout::HandleType::Sampler => HandleType::Sampler,
+        layout::HandleType::AccelerationStructure => HandleType::AccelerationStructure,
+        layout::HandleType::Other { name } => HandleType::Other { name: name.clone() },
+    }
+}
+
+/// Returns the name of the Slang type of a handle, such as
+/// `DescriptorHandle<StructuredBuffer<float4>>` or
+/// `DescriptorHandle<Texture2D>`, in which a structure has its Slang name.
+#[must_use]
+pub fn slang_handle_type(handle: &HandleType) -> String {
+    fn element_name(element: &ElementType) -> String {
+        match element {
+            ElementType::Plain { scalar, components } => slang_type(*scalar, *components),
+            ElementType::OtherPlain { name } => name.clone(),
+            ElementType::Structure(structure) => structure.name.clone(),
+            ElementType::Composite => "matrix or array".to_owned(),
+            ElementType::Handle(handle) => slang_handle_type(handle),
+        }
+    }
+    let resource = match handle {
+        HandleType::Buffer {
+            access, element, ..
+        } => {
+            let element = element_name(element);
+            match access {
+                Access::ReadOnly => format!("StructuredBuffer<{element}>"),
+                Access::ReadWrite => format!("RWStructuredBuffer<{element}>"),
+            }
+        }
+        HandleType::Texture => "Texture2D".to_owned(),
+        HandleType::Sampler => "SamplerState".to_owned(),
+        HandleType::AccelerationStructure => "RaytracingAccelerationStructure".to_owned(),
+        HandleType::Other { name } => return name.clone(),
+    };
+    format!("DescriptorHandle<{resource}>")
+}
+
+/// Returns the name of the Slang type of `handle` as [`slang_handle_type`]
+/// gives it.
+pub(crate) fn slang_layout_handle(handle: &layout::HandleType) -> String {
+    slang_handle_type(&handle_type(handle, "", &[]))
 }
 
 fn value_type(scalar: layout::Scalar, shape: &layout::Shape) -> ValueType {
@@ -621,19 +758,28 @@ fn shape(shape: &layout::Shape) -> Shape {
     }
 }
 
-fn element_type(element: &layout::ElementType) -> ElementType {
+fn element_type(
+    element: &layout::ElementType,
+    path: &str,
+    packed: &[ElementStructure],
+) -> ElementType {
     match element {
         layout::ElementType::Plain { scalar, components } => ElementType::Plain {
             scalar: self::scalar(*scalar),
             components: *components,
         },
         layout::ElementType::OtherPlain { name } => ElementType::OtherPlain { name: name.clone() },
-        layout::ElementType::Structure(inner) => ElementType::Structure(structure(inner)),
+        layout::ElementType::Structure(inner) => {
+            ElementType::Structure(structure(inner, path, packed))
+        }
         layout::ElementType::Composite => ElementType::Composite,
+        layout::ElementType::Handle(handle) => {
+            ElementType::Handle(handle_type(handle, path, packed))
+        }
     }
 }
 
-fn structure(structure: &layout::Structure) -> Structure {
+fn structure(structure: &layout::Structure, path: &str, packed: &[ElementStructure]) -> Structure {
     Structure {
         name: structure.name.clone(),
         size: structure.size,
@@ -647,9 +793,16 @@ fn structure(structure: &layout::Structure) -> Structure {
                     layout::FieldType::Plain { scalar, shape } => {
                         FieldType::Value(value_type(*scalar, shape))
                     }
-                    layout::FieldType::Structure(inner) => {
-                        FieldType::Structure(self::structure(inner))
-                    }
+                    layout::FieldType::Structure(inner) => FieldType::Structure(self::structure(
+                        inner,
+                        &layout::join(path, &field.name),
+                        packed,
+                    )),
+                    layout::FieldType::Handle(handle) => FieldType::Handle(handle_type(
+                        handle,
+                        &layout::join(path, &field.name),
+                        packed,
+                    )),
                     layout::FieldType::Other { name } => FieldType::Other { name: name.clone() },
                 },
             })

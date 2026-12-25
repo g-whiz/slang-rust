@@ -288,8 +288,13 @@ pub enum ErrorKind {
     /// target, or count that does not fit a draw,
     /// a buffer or texture of a size that the device does not allow,
     /// a kernel or a call with more or larger storage buffers than it allows,
-    /// a texture that cannot be read, or a wgpu texture view that cannot serve
-    /// as a texture. Correct the call.
+    /// a texture that cannot be read, a wgpu texture view that cannot serve
+    /// as a texture, or a handle that comes from no
+    /// [`ResourceTable`](crate::ResourceTable) of the call. Correct the call.
+    ///
+    /// With the feature `rhi`, the source error is the error of slang-rhi when
+    /// slang-rhi found the mistake, such as a handle of a missing table inside
+    /// a buffer.
     InvalidArgument,
     /// wgpu, or slang-rhi with the feature `rhi`, reported an error, such as
     /// a validation error or a lack of memory, while this crate created a
@@ -339,6 +344,17 @@ pub enum ErrorKind {
     ///   [`CooperativeVectorMatrix::zeroed`](crate::CooperativeVectorMatrix::zeroed),
     ///   and `Module::kernel` and `FunctionCall::run` in the cases that the
     ///   documentation of `Module::kernel` lists.
+    /// - Bindless resources, always with the feature `wgpu`, and with the
+    ///   feature `rhi` on a device for which
+    ///   [`Device::supports_bindless`](crate::Device::supports_bindless)
+    ///   returns `false`. This covers
+    ///   [`ResourceTable::new`](crate::ResourceTable::new), and `Module::kernel`,
+    ///   `FunctionCall::run`, and the creation of a pipeline for shaders that
+    ///   reach a resource through a handle. The one exception is a render
+    ///   pipeline with the feature `wgpu`, which fails with
+    ///   [`ErrorKind::UnsupportedParameter`]. The option
+    ///   [`DeviceOptions::bindless_limits`](crate::DeviceOptions::bindless_limits)
+    ///   needs the feature `rhi` too.
     /// - Render pipelines on a CUDA or CPU device, and textures and samplers on
     ///   a CPU device.
     /// - The option `DeviceOptions::neural` for a device of Direct3D 12.

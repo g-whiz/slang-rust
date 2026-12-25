@@ -10,13 +10,14 @@ use crate::acceleration::Tlas;
 use crate::backend;
 use crate::buffer::Buffer;
 use crate::call::{
-    Argument, CallArgument, Parameters, Subject, buffer_argument, check_arguments, finish, insert,
-    sampler_argument, texture_argument, tlas_argument,
+    Argument, CallArgument, Given, Heap, Parameters, Subject, attach, attached, buffer_argument,
+    check_arguments, finish, insert, sampler_argument, texture_argument, tlas_argument,
 };
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Binding, CompiledRayTracing, RayTracingLayout, RayTracingStage};
 use crate::marshal::{self, Element, Value};
 use crate::render::merge_keyed;
+use crate::resource_table::{ResourceHandle, ResourceTable};
 use crate::sampler::Sampler;
 use crate::texture::Texture;
 
@@ -411,7 +412,11 @@ impl RayTracingPipelineBuilder<'_> {
     ///   of the stage of its place.
     /// - [`ErrorKind::Unsupported`] with the feature `wgpu`, after the
     ///   checks of the lists and the sizes, and with the feature `rhi` when
-    ///   the device offers no ray tracing pipelines.
+    ///   the device offers no ray tracing pipelines, or when an entry point
+    ///   reaches a resource through a handle of a
+    ///   [`ResourceTable`](crate::ResourceTable) and
+    ///   [`Device::supports_bindless`](crate::Device::supports_bindless)
+    ///   returns `false`.
     /// - [`ErrorKind::UnsupportedParameter`] when a named entry point has a
     ///   `uniform` parameter of its own or uses a buffer of the shader record,
     ///   which the shader table does not write, or a push-constant buffer,
@@ -497,6 +502,8 @@ pub(crate) struct RayTracingSnapshot {
     /// The bindings of the entry points, ordered by the keys of the
     /// backend, each used when one entry point uses it.
     pub(crate) bindings: Vec<Binding>,
+    /// Whether an entry point reads the bindless heap.
+    pub(crate) uses_heap: bool,
 }
 
 /// The checked sizes and the recursion of a ray tracing pipeline.
@@ -565,6 +572,7 @@ impl RayTracingPipeline {
                 .collect(),
             limits,
             bindings: merged.into_iter().map(|(binding, _, _)| binding).collect(),
+            uses_heap: layouts.iter().any(|layout| layout.uses_heap),
         };
         let inner = backend::RayTracingPipeline::create(
             device.backend(),
@@ -593,6 +601,7 @@ impl RayTracingPipeline {
             pipeline: self,
             ray_generation: ray_generation.to_owned(),
             arguments: Vec::new(),
+            tables: Vec::new(),
             thread_bound: PhantomData,
         }
     }
@@ -627,7 +636,8 @@ impl fmt::Debug for RayTracingPipeline {
 /// that an entry point of the pipeline uses by its parameter path, as for a
 /// [`Call`](crate::Call): [`Trace::set`] sets a plain value, [`Trace::bind`]
 /// binds a [`Buffer`], [`Trace::texture`] a [`Texture`], [`Trace::sampler`] a
-/// [`Sampler`], and [`Trace::tlas`] a [`Tlas`]. Every setter always succeeds,
+/// [`Sampler`], [`Trace::tlas`] a [`Tlas`], and [`Trace::handle`] a handle of
+/// a [`ResourceTable`] that [`Trace::resources`] attaches. Every setter always succeeds,
 /// and a later setter for the same path replaces the earlier one.
 /// [`Trace::dispatch`] then checks every argument before any work reaches the
 /// GPU, and dispatches the rays. A trace keeps its arguments, so it can
@@ -657,6 +667,7 @@ pub struct Trace<'a> {
     pipeline: &'a RayTracingPipeline,
     ray_generation: String,
     arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
+    tables: Vec<&'a ResourceTable>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -746,6 +757,39 @@ impl<'a> Trace<'a> {
         self
     }
 
+    /// Attaches a resource table, whose entries the shaders reach through
+    /// handles, as [`Call::resources`](crate::Call::resources) describes.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ResourceTable`], whose
+    /// [`Call::resources`](crate::Call::resources) works the same way.
+    pub fn resources(&mut self, table: &'a ResourceTable) -> &mut Self {
+        attach(&mut self.tables, table);
+        self
+    }
+
+    /// Gives a handle of a [`ResourceTable`] to the `DescriptorHandle`
+    /// parameter at a parameter path, as [`Call::handle`](crate::Call::handle)
+    /// describes.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ResourceTable::add_texture`], whose
+    /// [`Call::handle`](crate::Call::handle) works the same way.
+    pub fn handle(
+        &mut self,
+        path: impl Into<Cow<'a, str>>,
+        handle: impl Into<ResourceHandle>,
+    ) -> &mut Self {
+        insert(
+            &mut self.arguments,
+            path.into(),
+            Argument::Handle(handle.into()),
+        );
+        self
+    }
+
     /// Dispatches `size` rays along the x, y, and z axes from the ray
     /// generation entry point of the trace, which runs once for each ray.
     ///
@@ -783,10 +827,15 @@ impl<'a> Trace<'a> {
         let snapshot = &self.pipeline.snapshot;
         let subject = Subject::RayTracing(&self.ray_generation);
         let index = ray_generation_index(&self.ray_generation, &snapshot.ray_generation)?;
+        let tables = attached(&self.tables, &self.pipeline.device);
         let parameters = Parameters {
             subject,
             bindings: snapshot.bindings.as_slice(),
             immediates: None,
+            heap: Heap {
+                uses: snapshot.uses_heap,
+                tables: &tables,
+            },
         };
         let checked = check_arguments(parameters, &self.arguments)?;
         let plan = finish(parameters, &self.arguments, checked, &[])?;
@@ -798,7 +847,10 @@ impl<'a> Trace<'a> {
             subject,
             &snapshot.bindings,
             &plan,
-            &self.arguments,
+            Given {
+                arguments: &self.arguments,
+                tables: &self.tables,
+            },
             index,
             size,
         )

@@ -66,6 +66,20 @@ impl RenderPipeline {
         snapshot: &PipelineSnapshot,
         _keys: &[BindingKey],
     ) -> Result<Self> {
+        for (record, stage, name) in [
+            (vertex_record, RenderStage::Vertex, names.vertex),
+            (fragment_record, RenderStage::Fragment, names.fragment),
+        ] {
+            if record.layout.uses_heap {
+                return Err(names.error(
+                    ErrorKind::UnsupportedParameter,
+                    &format!(
+                        "the {} entry point `{name}` reaches a resource through a handle, and bindless resources need the feature `rhi` of slango",
+                        stage_word(stage)
+                    ),
+                ));
+            }
+        }
         let wgpu_device = device.wgpu_device();
         let vertex_module = shader_module(wgpu_device, vertex_record, names, RenderStage::Vertex)?;
         let fragment_module =

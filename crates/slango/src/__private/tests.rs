@@ -400,7 +400,7 @@ fn storage(path: &str, access: layout::Access, element: layout::ElementType) -> 
         path: path.to_owned(),
         set: 0,
         index: 1,
-        usage: Usage::Unused,
+        usage: Usage::Used,
         resource: layout::Resource::StorageBuffer {
             access,
             stride: 16,
@@ -473,6 +473,7 @@ fn compilation() -> Compilation {
             ),
         ],
         pointers: Vec::new(),
+        handles: Vec::new(),
     };
     let immediates = layout::UniformBlock {
         size: 8,
@@ -486,9 +487,11 @@ fn compilation() -> Compilation {
             },
         )],
         pointers: Vec::new(),
+        handles: Vec::new(),
     };
     let kernel = CompiledKernel {
         layout: KernelLayout {
+            uses_heap: false,
             name: "advance".to_owned(),
             thread_group_size: [8, 4, 1],
             bindings: vec![
@@ -639,12 +642,14 @@ fn the_description_of_a_compilation_lists_each_parameter_of_each_kernel_with_its
     let mut packed_element = element.clone();
     packed_element.size = 14;
     let buffer = |access, element| ParameterKind::Buffer {
+        used: true,
         access,
         element,
         packed: None,
     };
     let expected = Interface {
         kernels: vec![KernelInterface {
+            uses_bindless: false,
             name: "advance".to_owned(),
             thread_group_size: [8, 4, 1],
             parameters: vec![
@@ -662,6 +667,7 @@ fn the_description_of_a_compilation_lists_each_parameter_of_each_kernel_with_its
                 parameter(
                     "particles",
                     ParameterKind::Buffer {
+                        used: true,
                         access: Access::ReadWrite,
                         element: ElementType::Structure(element),
                         packed: Some(packed_element),
@@ -762,6 +768,7 @@ fn every_scalar_type_keeps_its_meaning_in_the_description() {
             [parameter(
                 "data",
                 ParameterKind::Buffer {
+                    used: true,
                     access: Access::ReadOnly,
                     element: ElementType::Plain {
                         scalar: expected,

@@ -145,7 +145,7 @@ impl Structure {
         let query = rhi
             .create_compacted_size_query()
             .map_err(|error| failed(COMPACT, error))?;
-        device.submit(COMPACT, |encoder| {
+        device.submit(COMPACT, Call::Other, |encoder| {
             encoder.copy_acceleration_structure(&structure, &self.structure, mode)
         })?;
         Ok(Self {
@@ -303,7 +303,7 @@ fn record(
     if let Some(query) = &destination.query {
         build = build.with_compacted_size_query(query);
     }
-    device.submit(operation, |encoder| {
+    device.submit(operation, Call::Other, |encoder| {
         encoder.build_acceleration_structure(&build)
     })
 }

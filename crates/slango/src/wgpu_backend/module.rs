@@ -256,8 +256,8 @@ impl Module {
 }
 
 /// Returns the rejection of a kernel of `layout` that uses an acceleration
-/// structure, a pointer, or cooperative vectors, which `cooperative_vectors`
-/// tells of its code, or more than `max_storage_buffers` storage buffers, or
+/// structure, a pointer, a handle, or cooperative vectors, which
+/// `cooperative_vectors` tells of its code, or more than `max_storage_buffers` storage buffers, or
 /// `None` for a kernel that wgpu can run on the device with that limit.
 fn rejection(
     layout: &KernelLayout,
@@ -276,6 +276,10 @@ fn rejection(
     } else if let Some(uses) = layout::cooperative_use(&layout.bindings, cooperative_vectors) {
         format!(
             "the kernel `{name}` {uses}, and cooperative vectors need the feature `rhi` of slango"
+        )
+    } else if layout.uses_heap {
+        format!(
+            "the kernel `{name}` reaches a resource through a handle, and bindless resources need the feature `rhi` of slango"
         )
     } else {
         let excess = call::excess_storage_buffers(

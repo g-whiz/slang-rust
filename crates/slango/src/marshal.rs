@@ -1,12 +1,18 @@
-use crate::__private::{StructElement, StructField, StructFieldType, slang_layout_type};
+use crate::__private::{
+    StructElement, StructField, StructFieldType, slang_layout_handle, slang_layout_type,
+};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{ElementType, FieldType, PlainValue, Scalar, Shape, Structure};
+use crate::layout::{
+    Access, ElementType, FieldType, HandleType, PlainValue, Scalar, Shape, Structure,
+};
+use crate::resource_table::ResourceHandle;
 
 const SET: &str = "set a plain value";
 
-mod sealed {
+pub(crate) mod sealed {
     use crate::__private::StructField;
     use crate::layout::Scalar;
+    use crate::resource_table::ResourceHandle;
 
     /// The Slang type of a plain value in Rust: the scalar type and the
     /// lengths of its nested arrays, from the outermost to the innermost,
@@ -39,6 +45,26 @@ mod sealed {
             name: &'static str,
             fields: &'static [StructField],
         },
+        Handle(HandleValueType),
+    }
+
+    /// The type of a handle of a resource table.
+    #[expect(
+        unnameable_types,
+        reason = "it appears only in the methods of the supertrait that seals `BufferElement`"
+    )]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum HandleValueType {
+        /// The handle of a buffer, with the type and the stride of its
+        /// elements.
+        Buffer {
+            read_write: bool,
+            element: Box<BufferElementType>,
+            stride: usize,
+        },
+        Texture,
+        Sampler,
+        AccelerationStructure,
     }
 
     #[expect(
@@ -63,6 +89,10 @@ mod sealed {
         fn write_bytes(&self, out: &mut Vec<u8>);
 
         fn read_bytes(bytes: &[u8]) -> Option<Self>;
+
+        /// Appends each handle that the element holds, with `_base` plus its
+        /// offset in the element.
+        fn handles(&self, _base: usize, _out: &mut Vec<(usize, ResourceHandle)>) {}
     }
 
     #[expect(
@@ -84,7 +114,7 @@ mod sealed {
     pub trait SealedTensorElement {}
 }
 
-pub(crate) use sealed::{BufferElementType, PlainType, SealedBufferElement};
+pub(crate) use sealed::{BufferElementType, HandleValueType, PlainType, SealedBufferElement};
 
 /// A Rust value that a kernel or a draw can receive as a plain value of
 /// Slang: a scalar, a vector, a matrix, or an array of fixed length.
@@ -148,6 +178,7 @@ pub trait Value: sealed::SealedValue + Copy {}
 /// | `[f32; 4]`, `[i32; 4]`, `[u32; 4]` | yes | yes |
 /// | Arrays of 2 or 3 of these scalars | no | yes |
 /// | A struct that `slango-macros` generates | yes | no |
+/// | A handle, such as [`TextureHandle`](crate::TextureHandle) | yes | no |
 ///
 /// [`Element`] marks the elements of a structured buffer, and
 /// [`VertexElement`] those of a vertex attribute. The arrays of 2 and 3
@@ -175,7 +206,7 @@ pub trait Value: sealed::SealedValue + Copy {}
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an element of a buffer",
     label = "not an element of a `Buffer`",
-    note = "the elements are `f32`, `i32`, `u32`, arrays of 2, 3, or 4 of them, and the structs that `slango-macros` generates"
+    note = "the elements are `f32`, `i32`, `u32`, arrays of 2, 3, or 4 of them, the structs that `slango-macros` generates, and the handles of a `ResourceTable`"
 )]
 pub trait BufferElement: SealedBufferElement + Copy + Send + Sync + 'static {}
 
@@ -206,8 +237,10 @@ pub trait VertexElement: BufferElement + sealed::SealedVertexElement {}
 ///
 /// The elements are [`f32`], [`i32`], and [`u32`], which stand for `float`,
 /// `int`, and `uint`, `[f32; 4]`, `[i32; 4]`, and `[u32; 4]`, which stand for
-/// `float4`, `int4`, and `uint4`, and the structs that `slango-macros`
-/// generates.
+/// `float4`, `int4`, and `uint4`, the structs that `slango-macros` generates,
+/// and the handles of a [`ResourceTable`](crate::ResourceTable), such as
+/// [`TextureHandle`](crate::TextureHandle), which stand for a
+/// `DescriptorHandle`.
 ///
 /// This trait is sealed, so code outside this crate cannot implement it. The
 /// code that `slango-macros` generates implements it for its structs through
@@ -220,7 +253,7 @@ pub trait VertexElement: BufferElement + sealed::SealedVertexElement {}
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an element of a structured buffer",
     label = "not an element of a structured buffer",
-    note = "the elements are `f32`, `i32`, `u32`, arrays of 4 of them, and the structs that `slango-macros` generates",
+    note = "the elements are `f32`, `i32`, `u32`, arrays of 4 of them, the structs that `slango-macros` generates, and the handles of a `ResourceTable`",
     note = "a buffer of arrays of 2 or 3 numbers only serves as a vertex buffer, so use `[f32; 4]` with a `float4` in Slang, or a generated struct"
 )]
 pub trait Element: BufferElement + sealed::SealedElement {}
@@ -638,6 +671,10 @@ impl<T: StructElement> SealedBufferElement for T {
     fn read_bytes(bytes: &[u8]) -> Option<Self> {
         <T as StructElement>::read_bytes(bytes)
     }
+
+    fn handles(&self, base: usize, out: &mut Vec<(usize, ResourceHandle)>) {
+        StructElement::handles(self, base, out);
+    }
 }
 
 impl<T: StructElement> BufferElement for T {}
@@ -679,6 +716,26 @@ pub(crate) fn bytes_of<T: BufferElement>(elements: &[T]) -> Vec<u8> {
         element.write_bytes(&mut bytes);
     }
     bytes
+}
+
+/// Returns whether an element of the type `ty` holds a handle.
+pub(crate) fn holds_handles(ty: &BufferElementType) -> bool {
+    match ty {
+        BufferElementType::Plain(_) => false,
+        BufferElementType::Structure { fields, .. } => fields
+            .iter()
+            .any(|field| matches!(field.ty, StructFieldType::Handle(_))),
+        BufferElementType::Handle(_) => true,
+    }
+}
+
+/// Returns each handle that `elements` hold, with its offset in their bytes.
+pub(crate) fn handles_of<T: BufferElement>(elements: &[T]) -> Vec<(usize, ResourceHandle)> {
+    let mut handles = Vec::new();
+    for (index, element) in elements.iter().enumerate() {
+        element.handles(index * T::STRIDE, &mut handles);
+    }
+    handles
 }
 
 /// A value converted for a kernel: its Slang type and its scalars as bytes,
@@ -772,9 +829,10 @@ fn outside(path: &str, what: &str) -> Error {
 /// A scalar or a vector of `bool`, `int`, `uint`, or `float` matches only
 /// the Rust type of the same scalar type and number of components. A scalar
 /// or a vector of another scalar type, such as `half2`, matches no Rust
-/// type. A structure or any other element type matches every Rust type here,
-/// because the check of the stride covers it, and [`field_mismatch`] then
-/// checks a generated struct field by field.
+/// type. A handle matches only the Rust handle of the same resource type. A
+/// structure without a handle, or any other element type, matches every other
+/// Rust type here, because the check of the stride covers it, and
+/// [`field_mismatch`] then checks a generated struct field by field.
 pub(crate) fn element_mismatch(ty: &BufferElementType, element: &ElementType) -> Option<String> {
     match element {
         ElementType::Plain { scalar, components } => {
@@ -789,12 +847,78 @@ pub(crate) fn element_mismatch(ty: &BufferElementType, element: &ElementType) ->
                 BufferElementType::Plain(ty) => {
                     ty.scalar == *scalar && shape_matches(&shape, &ty.dims)
                 }
-                BufferElementType::Structure { .. } => false,
+                BufferElementType::Structure { .. } | BufferElementType::Handle(_) => false,
             };
             (!same).then(|| slang_layout_type(*scalar, &shape))
         }
         ElementType::OtherPlain { name } => Some(name.clone()),
-        ElementType::Structure(_) | ElementType::Composite => None,
+        ElementType::Handle(declared) => {
+            let same =
+                matches!(ty, BufferElementType::Handle(given) if handle_matches(given, declared));
+            (!same).then(|| slang_layout_handle(declared))
+        }
+        ElementType::Structure(structure) => {
+            let differs = match ty {
+                BufferElementType::Plain(_) => has_handle(structure),
+                BufferElementType::Structure { .. } => false,
+                BufferElementType::Handle(_) => true,
+            };
+            differs.then(|| structure.name.clone())
+        }
+        ElementType::Composite => {
+            matches!(ty, BufferElementType::Handle(_)).then(|| "matrix or array".to_owned())
+        }
+    }
+}
+
+/// Returns whether a field of `structure`, or of a structure inside it, is a
+/// handle.
+fn has_handle(structure: &Structure) -> bool {
+    structure.fields.iter().any(|field| match &field.ty {
+        FieldType::Handle(_) => true,
+        FieldType::Structure(inner) => has_handle(inner),
+        FieldType::Plain { .. } | FieldType::Other { .. } => false,
+    })
+}
+
+/// Returns whether a handle of the Rust type `given` is one of the Slang type
+/// `declared`.
+///
+/// The elements of a buffer compare as those of a bound buffer do.
+pub(crate) fn handle_matches(given: &HandleValueType, declared: &HandleType) -> bool {
+    match (given, declared) {
+        (
+            HandleValueType::Buffer {
+                read_write,
+                element: given,
+                stride: given_stride,
+            },
+            HandleType::Buffer {
+                access,
+                stride,
+                element,
+            },
+        ) => {
+            *read_write == (*access == Access::ReadWrite)
+                && u64::try_from(*given_stride).is_ok_and(|given| given == *stride)
+                && element_mismatch(given, element).is_none()
+                && match &**given {
+                    BufferElementType::Structure { name, fields } => {
+                        field_mismatch(name, fields, element).is_none()
+                    }
+                    BufferElementType::Plain(_) | BufferElementType::Handle(_) => true,
+                }
+        }
+        (HandleValueType::Texture, HandleType::Texture)
+        | (HandleValueType::Sampler, HandleType::Sampler)
+        | (HandleValueType::AccelerationStructure, HandleType::AccelerationStructure) => true,
+        (
+            HandleValueType::Buffer { .. }
+            | HandleValueType::Texture
+            | HandleValueType::Sampler
+            | HandleValueType::AccelerationStructure,
+            _,
+        ) => false,
     }
 }
 
@@ -806,7 +930,8 @@ pub(crate) fn element_mismatch(ty: &BufferElementType, element: &ElementType) ->
 /// the difference is the first field of either, in the order of the offsets,
 /// whose path, offset, or type the other does not have. A plain field
 /// matches only a field of the same Slang type, which has the same scalar
-/// type, number of components, and array lengths, and a structure matches a
+/// type, number of components, and array lengths, a handle matches only a
+/// handle of the same Slang type, and a structure matches a
 /// structure of any name, whose own fields follow it.
 pub(crate) fn field_mismatch(
     name: &str,
@@ -831,7 +956,8 @@ pub(crate) fn field_mismatch(
                 ));
             }
             let same = match (&field.ty, given.ty) {
-                (Leaf::Plain(reflected), StructFieldType::Plain(given)) => reflected == given,
+                (Leaf::Plain(reflected), StructFieldType::Plain(given))
+                | (Leaf::Handle(reflected), StructFieldType::Handle(given)) => reflected == given,
                 (Leaf::Structure(_), StructFieldType::Structure(_)) => true,
                 _ => false,
             };
@@ -870,6 +996,8 @@ enum Leaf {
     Plain(String),
     /// A structure, with its Slang name.
     Structure(String),
+    /// A handle, with the name of its Slang type.
+    Handle(String),
     /// Any other type, which no generated struct holds, with its Slang name.
     Other(String),
 }
@@ -877,7 +1005,9 @@ enum Leaf {
 impl Leaf {
     fn describe(&self) -> String {
         match self {
-            Self::Plain(name) | Self::Other(name) => format!("the Slang type `{name}`"),
+            Self::Plain(name) | Self::Handle(name) | Self::Other(name) => {
+                format!("the Slang type `{name}`")
+            }
             Self::Structure(name) => format!("the structure `{name}`"),
         }
     }
@@ -885,7 +1015,9 @@ impl Leaf {
 
 fn describe_given(ty: StructFieldType) -> String {
     match ty {
-        StructFieldType::Plain(name) => format!("the Slang type `{name}`"),
+        StructFieldType::Plain(name) | StructFieldType::Handle(name) => {
+            format!("the Slang type `{name}`")
+        }
         StructFieldType::Structure(name) => format!("the structure `{name}`"),
     }
 }
@@ -904,6 +1036,7 @@ fn flatten(structure: &Structure, prefix: &str, base: u64, out: &mut Vec<Flat>) 
         let ty = match &field.ty {
             FieldType::Plain { scalar, shape } => Leaf::Plain(slang_layout_type(*scalar, shape)),
             FieldType::Structure(inner) => Leaf::Structure(inner.name.clone()),
+            FieldType::Handle(handle) => Leaf::Handle(slang_layout_handle(handle)),
             FieldType::Other { name } => Leaf::Other(name.clone()),
         };
         out.push(Flat {
@@ -996,6 +1129,29 @@ pub(crate) fn rust_type_name(ty: &BufferElementType) -> String {
     match ty {
         BufferElementType::Plain(ty) => plain_type_name(ty),
         BufferElementType::Structure { name, .. } => (*name).to_owned(),
+        BufferElementType::Handle(ty) => handle_type_name(ty),
+    }
+}
+
+/// Returns the name of the Rust type of a handle, such as
+/// `BufferHandle<f32>`.
+pub(crate) fn handle_type_name(ty: &HandleValueType) -> String {
+    match ty {
+        HandleValueType::Buffer {
+            read_write,
+            element,
+            ..
+        } => {
+            let name = if *read_write {
+                "RwBufferHandle"
+            } else {
+                "BufferHandle"
+            };
+            format!("{name}<{}>", rust_type_name(element))
+        }
+        HandleValueType::Texture => "TextureHandle".to_owned(),
+        HandleValueType::Sampler => "SamplerHandle".to_owned(),
+        HandleValueType::AccelerationStructure => "TlasHandle".to_owned(),
     }
 }
 

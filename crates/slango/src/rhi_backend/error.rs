@@ -9,6 +9,11 @@ use crate::error::{Error, ErrorKind};
 pub(super) enum Call {
     /// The creation of the device of slang-rhi.
     NewDevice,
+    /// A call that takes handles or an entry of a resource table: the
+    /// addition of an entry, the creation or the write of a buffer that holds
+    /// handles, or the work of shaders that reach resources through handles.
+    /// slang-rhi checks there what this crate does not.
+    Handles,
     /// Any other call.
     Other,
 }
@@ -37,17 +42,22 @@ fn messages(error: &slang_rhi::Error) -> Diagnostics {
 /// Slang, or to compile for the device, is [`ErrorKind::Compile`], what
 /// slang-rhi or the device does not support is [`ErrorKind::Unsupported`],
 /// and every other failure is [`ErrorKind::Backend`], because the crate
-/// checks every argument before it calls slang-rhi.
+/// checks every argument before it calls slang-rhi. The exception is a call
+/// that takes handles, for which slang-rhi checks what a buffer of handles
+/// holds, so its refusal of an argument is [`ErrorKind::InvalidArgument`].
 pub(super) fn from_rhi(operation: &'static str, call: Call, error: slang_rhi::Error) -> Error {
     let kind = match (call, error.kind()) {
         (Call::NewDevice, slang_rhi::ErrorKind::NoDevice) => ErrorKind::NoAdapter,
-        (Call::NewDevice, slang_rhi::ErrorKind::InvalidArgument) => ErrorKind::InvalidArgument,
-        (Call::NewDevice, _) => ErrorKind::DeviceRequest,
-        (Call::Other, slang_rhi::ErrorKind::Compile | slang_rhi::ErrorKind::Slang) => {
-            ErrorKind::Compile
+        (Call::NewDevice | Call::Handles, slang_rhi::ErrorKind::InvalidArgument) => {
+            ErrorKind::InvalidArgument
         }
-        (Call::Other, slang_rhi::ErrorKind::Unsupported) => ErrorKind::Unsupported,
-        (Call::Other, _) => ErrorKind::Backend,
+        (Call::NewDevice, _) => ErrorKind::DeviceRequest,
+        (
+            Call::Handles | Call::Other,
+            slang_rhi::ErrorKind::Compile | slang_rhi::ErrorKind::Slang,
+        ) => ErrorKind::Compile,
+        (Call::Handles | Call::Other, slang_rhi::ErrorKind::Unsupported) => ErrorKind::Unsupported,
+        (Call::Handles | Call::Other, _) => ErrorKind::Backend,
     };
     let failure = Error::new(kind, operation);
     let messages = messages(&error);

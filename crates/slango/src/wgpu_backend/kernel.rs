@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::device::{Device, scoped};
 use super::submit::bind_groups;
-use crate::call::{CallArgument, Plan, Subject};
+use crate::call::{Given, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Access, Binding, KernelLayout, Resource, Usage};
 
@@ -89,11 +89,11 @@ impl Kernel {
         subject: Subject<'_>,
         layout: &KernelLayout,
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         groups: [u32; 3],
     ) -> Result<()> {
         let ((), error) = scoped(device.wgpu_device(), || {
-            self.submit(device, layout, plan, arguments, groups);
+            self.submit(device, layout, plan, given, groups);
         });
         match error {
             Some(error) => Err(Error::new(ErrorKind::Backend, subject.operation())
@@ -108,7 +108,7 @@ impl Kernel {
         device: &Device,
         layout: &KernelLayout,
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         groups: [u32; 3],
     ) {
         let name = layout.name.as_str();
@@ -119,7 +119,7 @@ impl Kernel {
             &layout.bindings,
             plan,
             &self.bind_group_layouts,
-            arguments,
+            given.arguments,
         );
         let mut encoder = wgpu_device
             .create_command_encoder(&::wgpu::CommandEncoderDescriptor { label: Some(name) });

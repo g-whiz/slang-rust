@@ -6,9 +6,10 @@ use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, S
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use crate::call::{Address, Argument, Bound, CallArgument, Plan, Source, Subject};
+use crate::call::{Address, Argument, Bound, CallArgument, Given, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Binding, KernelLayout, Messages, Place, Resource, UniformBlock, Usage};
+use crate::resource_table::ResourceTable;
 
 const LOAD: &str = "load a Slang module";
 
@@ -53,21 +54,29 @@ impl From<slang_rhi::Error> for Failure {
 
 impl Failure {
     /// Returns the error of the work of `subject` for this failure.
-    pub(super) fn into_error(self, subject: Subject<'_>) -> Error {
+    /// `uses_heap` tells whether the shaders reach resources through handles.
+    fn into_error(self, subject: Subject<'_>, uses_heap: bool) -> Error {
         match self {
             Self::Missing(path) => mismatch(
                 subject,
                 &format!("slang-rhi finds no parameter at the path `{path}`"),
             ),
             Self::Mismatch(text) => mismatch(subject, &text),
-            Self::Rhi(error) => rejected(subject, error),
+            Self::Rhi(error) => rejected(subject, uses_heap, error),
         }
     }
 }
 
-/// Returns the error of the work of `subject` for an error of slang-rhi.
-pub(super) fn rejected(subject: Subject<'_>, error: slang_rhi::Error) -> Error {
-    from_rhi(subject.operation(), Call::Other, error).with_detail(format!(
+/// Returns the error of the work of `subject` for an error of slang-rhi,
+/// which, for shaders that reach resources through handles as `uses_heap`
+/// tells, also checks the handles in the buffers.
+pub(super) fn rejected(subject: Subject<'_>, uses_heap: bool, error: slang_rhi::Error) -> Error {
+    let call = if uses_heap {
+        Call::Handles
+    } else {
+        Call::Other
+    };
+    from_rhi(subject.operation(), call, error).with_detail(format!(
         "slang-rhi rejected the {} of {subject}",
         subject.request()
     ))
@@ -149,11 +158,11 @@ impl Kernel {
         subject: Subject<'_>,
         layout: &KernelLayout,
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         groups: [u32; 3],
     ) -> Result<()> {
         let has_addresses = !plan.addresses.is_empty();
-        submit_work(device, subject, |encoder| {
+        submit_work(device, subject, plan, given.tables, |encoder| {
             if has_addresses {
                 encoder.global_barrier();
             }
@@ -164,15 +173,8 @@ impl Kernel {
                         &layout.bindings,
                         &self.objects.scopes,
                         plan,
-                        arguments,
+                        given.arguments,
                         layout.immediates.as_ref(),
-                    )?;
-                    write_addresses(
-                        root,
-                        &layout.bindings,
-                        &self.objects.scopes,
-                        &plan.addresses,
-                        arguments,
                     )
                 })?;
                 pass.dispatch(groups).map_err(Failure::from)
@@ -186,7 +188,7 @@ impl Kernel {
 }
 
 /// Records the work of `subject` with `record` in a command encoder of the
-/// queue of `device` and submits it.
+/// queue of `device` with `tables` attached, and submits it.
 ///
 /// `record` records one pass. A failure that it returns ends the work without
 /// a submission as an error of `subject`, and so does every error of
@@ -194,11 +196,18 @@ impl Kernel {
 pub(super) fn submit_work(
     device: &Device,
     subject: Subject<'_>,
+    plan: &Plan,
+    tables: &[&ResourceTable],
     record: impl FnOnce(&mut CommandEncoder) -> std::result::Result<(), Failure>,
 ) -> Result<()> {
-    let rejected = |error| rejected(subject, error);
+    let rejected = |error| rejected(subject, plan.uses_heap, error);
     let mut encoder = device.queue().create_command_encoder().map_err(rejected)?;
-    record(&mut encoder).map_err(|failure| failure.into_error(subject))?;
+    for table in tables {
+        encoder
+            .attach_resource_table(table.backend().rhi_table())
+            .map_err(rejected)?;
+    }
+    record(&mut encoder).map_err(|failure| failure.into_error(subject, plan.uses_heap))?;
     let commands = encoder.finish().map_err(rejected)?;
     device.queue().submit([commands]).map_err(rejected)
 }
@@ -240,7 +249,9 @@ pub(super) fn unaddressable<'b>(
                 || block
                     .pointers
                     .iter()
-                    .any(|pointer| pointer.path == binding.path))
+                    .map(|pointer| &pointer.path)
+                    .chain(block.handles.iter().map(|handle| &handle.path))
+                    .any(|path| *path == binding.path))
         {
             return Some((
                 &binding.path,
@@ -251,7 +262,7 @@ pub(super) fn unaddressable<'b>(
     None
 }
 
-/// Writes each used binding of `plan` into the root object `root` of a
+/// Writes each used binding, address, and handle of `plan` into the root object `root` of a
 /// pipeline whose bindings are `bindings`, or into the object of an entry
 /// point for a binding whose scope in `scopes` is that entry point, and the
 /// immediates of the block `immediates` into the object of the first entry
@@ -288,31 +299,31 @@ pub(super) fn write<P: AsRef<Binding>>(
         let mut entry_point = root.entry_point(0)?;
         write_values(&mut entry_point, "", block, &plan.immediates)?;
     }
-    Ok(())
+    write_fields(root, bindings, scopes, &plan.addresses, arguments)?;
+    write_fields(root, bindings, scopes, &plan.handles, arguments)
 }
 
-/// Writes the address of the buffer of each of `addresses` into its pointer,
-/// which sits in a block of `bindings` in the scope of `scopes`, or in the
-/// immediates of the first entry point.
-fn write_addresses(
+/// Writes the address of the buffer or the handle of the argument of each of
+/// `fields` into its parameter, which sits in a block of `bindings` in the
+/// scope of `scopes`, or in the immediates of the first entry point.
+fn write_fields<P: AsRef<Binding>>(
     root: &mut ShaderObject<'_>,
-    bindings: &[Binding],
+    bindings: &[P],
     scopes: &[Scope],
-    addresses: &[Address],
+    fields: &[Address],
     arguments: &[(Cow<'_, str>, CallArgument<'_>)],
 ) -> std::result::Result<(), Failure> {
-    for address in addresses {
-        let Some((path, Argument::Address(bound))) = arguments.get(address.argument) else {
+    for address in fields {
+        let Some((path, argument)) = arguments.get(address.argument) else {
             return Err(Failure::Mismatch(format!(
-                "the call has no address at the position {} of its arguments",
+                "the call has no argument at the position {}",
                 address.argument
             )));
         };
-        let buffer = rhi_buffer(bound, path)?;
         let (block, scope) = match address.binding {
             None => ("", Some(0)),
             Some(index) => match (bindings.get(index), scopes.get(index)) {
-                (Some(binding), Some(scope)) => (binding.path.as_str(), *scope),
+                (Some(binding), Some(scope)) => (binding.as_ref().path.as_str(), *scope),
                 _ => return Err(Failure::Missing(path.to_string())),
             },
         };
@@ -322,7 +333,27 @@ fn write_addresses(
                 let offset = object
                     .find_offset(field)?
                     .ok_or_else(|| Failure::Missing(path.to_string()))?;
-                Ok(object.set_buffer_address(offset, buffer, 0)?)
+                match argument {
+                    Argument::Address(bound) => {
+                        object.set_buffer_address(offset, rhi_buffer(bound, path)?, 0)?;
+                    }
+                    Argument::Handle(handle) => {
+                        let handle = handle.backend().ok_or_else(|| {
+                            Failure::Mismatch(format!(
+                                "the handle for the parameter `{path}` names no resource table"
+                            ))
+                        })?;
+                        object.set_descriptor_handle(offset, handle)?;
+                    }
+                    Argument::Value(_)
+                    | Argument::Buffer(_)
+                    | Argument::Texture(_)
+                    | Argument::Sampler(_)
+                    | Argument::Tlas(_)
+                    | Argument::Gradient(_)
+                    | Argument::CooperativeVectorMatrix(_) => {}
+                }
+                Ok(())
             })
         };
         match scope {
@@ -406,7 +437,10 @@ fn bind(
             Argument::CooperativeVectorMatrix(bound) => {
                 object.set_buffer(offset, bound.handle.rhi_buffer())?;
             }
-            Argument::Value(_) | Argument::Gradient(Err(_)) | Argument::Address(_) => {}
+            Argument::Value(_)
+            | Argument::Gradient(Err(_))
+            | Argument::Address(_)
+            | Argument::Handle(_) => {}
         }
         Ok(())
     })
@@ -473,8 +507,8 @@ fn write_values(
 /// path of a value that does not start with `prefix`.
 ///
 /// A write fills a top-level field as a whole, apart from a structure with a
-/// pointer inside, whose plain values each get a write of their own, because
-/// slang-rhi takes no bytes that cover a pointer.
+/// pointer or a handle inside, whose plain values each get a write of their
+/// own, because slang-rhi takes no bytes that cover a pointer or a handle.
 fn written_fields<'b>(
     prefix: &str,
     block: &'b UniformBlock,
@@ -485,10 +519,15 @@ fn written_fields<'b>(
             return Err(value.path.clone());
         };
         let top = path.split('.').next().unwrap_or(path);
-        let holds_a_pointer = block.pointers.iter().any(|pointer| {
-            relative(prefix, &pointer.path).and_then(|path| path.split('.').next()) == Some(top)
+        let mut separate = block
+            .pointers
+            .iter()
+            .map(|pointer| &pointer.path)
+            .chain(block.handles.iter().map(|handle| &handle.path));
+        let is_split = separate.any(|separate| {
+            relative(prefix, separate).and_then(|path| path.split('.').next()) == Some(top)
         });
-        let field = if holds_a_pointer { path } else { top };
+        let field = if is_split { path } else { top };
         if !fields.contains(&field) {
             fields.push(field);
         }

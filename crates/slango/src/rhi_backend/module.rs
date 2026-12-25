@@ -256,7 +256,11 @@ impl Module {
     ) -> Result<(KernelLayout, Kernel)> {
         let generated = Generated::new(&self.objects.module, name, text)?;
         let (layout, places, code, _) = generated.walk(usage_source(device))?;
-        if let Some(rejection) = cooperative::rejection(device, &layout, code.as_ref())? {
+        let rejection = match heap_rejection(device, &layout) {
+            Some(rejection) => Some(rejection),
+            None => cooperative::rejection(device, &layout, code.as_ref())?,
+        };
+        if let Some(rejection) = rejection {
             return Err(rejection.error(LOAD));
         }
         let kernel = Kernel::from_program(
@@ -322,6 +326,7 @@ fn create_kernels(
     for (index, (snapshot, places, code, pointer)) in kernels {
         let rejection = match ray_query_rejection(device, &snapshot)
             .or_else(|| pointer_rejection(device, &snapshot.name, pointer.as_deref()))
+            .or_else(|| heap_rejection(device, &snapshot))
         {
             Some(rejection) => Some(rejection),
             None => cooperative::rejection(device, &snapshot, code.as_ref())?,
@@ -416,6 +421,21 @@ fn pointer_rejection(device: &Device, name: &str, pointer: Option<&str>) -> Opti
         kind: ErrorKind::Unsupported,
         detail: format!(
             "the kernel `{name}` declares the pointer `{path}`, and Slang compiles no pointers for Direct3D 12"
+        ),
+        diagnostics: Diagnostics::default(),
+    })
+}
+
+/// Returns the rejection of a kernel of `layout` that reaches a resource
+/// through a handle on a device without bindless resources, or `None` for a
+/// kernel that the device can run.
+fn heap_rejection(device: &Device, layout: &KernelLayout) -> Option<Rejection> {
+    let lack = device.lacks_bindless().filter(|_| layout.uses_heap)?;
+    Some(Rejection {
+        kind: ErrorKind::Unsupported,
+        detail: format!(
+            "the kernel `{}` reaches a resource through a handle, and {lack}",
+            layout.name
         ),
         diagnostics: Diagnostics::default(),
     })
