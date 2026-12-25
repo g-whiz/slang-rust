@@ -14,6 +14,7 @@ use common::{
     queue, submit_and_wait,
 };
 
+mod bindless;
 mod common;
 mod ray_query;
 

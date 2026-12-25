@@ -994,11 +994,17 @@ struct Handle
 {
     uint64_t value;
 };
+enum class Access
+{
+    Read,
+    ReadWrite,
+};
 struct IEncoder : public IRoot
 {
     TEST_UUID
     virtual void build(const Range& desc, Range scratch, uint32_t count) = 0;
     virtual Handle handle() const = 0;
+    virtual SlangResult describe(Access access, Range range, Handle* outHandle) = 0;
     virtual void clear(Range range, float values[4]) = 0;
     virtual void finish() = 0;
 };
@@ -1008,6 +1014,7 @@ struct IEncoder : public IRoot
 const WRAPPED_PLACEHOLDERS: &[NameRule] = &[
     name_rule("rhi::IEncoder::build"),
     name_rule("rhi::IEncoder::handle"),
+    name_rule("rhi::IEncoder::describe"),
     name_rule("rhi::IEncoder::clear"),
 ];
 
@@ -1018,6 +1025,7 @@ fn generate_slang_rhi_writes_a_wrapper_function_with_a_thunk_for_each_wrapped_pl
         wrapped: &[
             name_rule("rhi::IEncoder::build"),
             name_rule("rhi::IEncoder::handle"),
+            name_rule("rhi::IEncoder::describe"),
         ],
         ..NO_EXTRA
     });
@@ -1032,6 +1040,7 @@ fn generate_slang_rhi_writes_a_wrapper_function_with_a_thunk_for_each_wrapped_pl
     pub base: ::slang_compiler_sys::IRootVtbl,
     pub build: *const ::core::ffi::c_void,
     pub handle: *const ::core::ffi::c_void,
+    pub describe: *const ::core::ffi::c_void,
     pub clear: *const ::core::ffi::c_void,
     pub finish: unsafe extern \"system-unwind\" fn(this: *mut IEncoder),
 }",
@@ -1050,16 +1059,24 @@ fn generate_slang_rhi_writes_a_wrapper_function_with_a_thunk_for_each_wrapped_pl
     );
     assert_contains(
         &generated.bindings,
+        "    pub unsafe fn describe(this: *mut Self, access: Access, range: *const Range, outHandle: *mut Handle) -> ::slang_compiler_sys::SlangResult {
+        unsafe { slang_rhi_sys_IEncoder_describe(this, access, range, outHandle) }
+    }",
+    );
+    assert_contains(
+        &generated.bindings,
         "unsafe extern \"C-unwind\" {
     pub fn slang_rhi_sys_IEncoder_build(this: *mut IEncoder, desc: *const Range, scratch: *const Range, count: u32);
     pub fn slang_rhi_sys_IEncoder_handle(this: *mut IEncoder, out: *mut Handle);
+    pub fn slang_rhi_sys_IEncoder_describe(this: *mut IEncoder, access: Access, range: *const Range, outHandle: *mut Handle) -> ::slang_compiler_sys::SlangResult;
 }",
     );
     assert!(!generated.bindings.contains("fn clear("));
     assert_contains(
         &generated.symbols,
         "    (\"slang_rhi_sys_IEncoder_build\", slang_rhi_sys::slang_rhi_sys_IEncoder_build as *const ()),
-    (\"slang_rhi_sys_IEncoder_handle\", slang_rhi_sys::slang_rhi_sys_IEncoder_handle as *const ()),",
+    (\"slang_rhi_sys_IEncoder_handle\", slang_rhi_sys::slang_rhi_sys_IEncoder_handle as *const ()),
+    (\"slang_rhi_sys_IEncoder_describe\", slang_rhi_sys::slang_rhi_sys_IEncoder_describe as *const ()),",
     );
     assert_eq!(
         generated.wrappers,
@@ -1073,6 +1090,11 @@ extern \"C\" void slang_rhi_sys_IEncoder_build(rhi::IEncoder* self, const rhi::R
 extern \"C\" void slang_rhi_sys_IEncoder_handle(const rhi::IEncoder* self, rhi::Handle* out) noexcept
 {
     *out = self->handle();
+}
+
+extern \"C\" int slang_rhi_sys_IEncoder_describe(rhi::IEncoder* self, rhi::Access access, const rhi::Range* range, rhi::Handle * outHandle) noexcept
+{
+    return self->describe(access, *range, outHandle);
 }
 
 "
