@@ -873,6 +873,8 @@ pub(crate) const SLANG_RHI: RuleSet = RuleSet {
         called_callback("rhi::ITaskPool::submitTask::payloadDeleter"),
     ],
     wrapped: &[
+        wrapped("rhi::IDevice::createSurface"),
+        wrapped("rhi::IDevice::createBufferFromNativeHandle"),
         wrapped("rhi::ICommandEncoder::buildAccelerationStructure"),
         wrapped("rhi::IAccelerationStructure::getHandle"),
     ],
