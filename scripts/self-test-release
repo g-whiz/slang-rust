@@ -124,7 +124,12 @@ cat >"${stubs}/git" <<'EOF'
 set -euo pipefail
 printf 'git %s\n' "$*" >>"${STUB_LOG}"
 case "$1 ${3:-}" in
-    "status "*) printf '%s' "${STUB_GIT_STATUS:-}" ;;
+    "status "*)
+        if [[ -n "${STUB_GIT_REAL_STATUS:-}" ]]; then
+            exec /usr/bin/git "$@"
+        fi
+        printf '%s' "${STUB_GIT_STATUS:-}"
+        ;;
     "fetch "*) exit "${STUB_GIT_FETCH_STATUS:-0}" ;;
     "rev-parse HEAD") printf '%s\n' "${STUB_HEAD}" ;;
     "rev-parse refs/remotes/origin/main") printf '%s\n' "${STUB_MAIN}" ;;
@@ -210,10 +215,15 @@ if [[ ! -x /usr/bin/date ]]; then
     printf 'self-test-release: /usr/bin/date does not exist, so the stub of date cannot pass its calls on\n' >&2
     exit 2
 fi
+if [[ ! -x /usr/bin/git ]]; then
+    printf 'self-test-release: /usr/bin/git does not exist, so the cases that read the status of a real repository cannot run\n' >&2
+    exit 2
+fi
 if [[ "$(type -ap cargo)" != "${stubs}/cargo" ]]; then
     printf 'self-test-release: a program named cargo other than the stub is on PATH, so the cases do not run\n' >&2
     exit 2
 fi
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
 unset GITHUB_ACTIONS CARGO_REGISTRY_TOKEN CARGO_TARGET_DIR STUB_NOW STUB_RETRY_AFTER
 
 site="https://example.invalid/docs"
@@ -374,12 +384,22 @@ record "${head_commit}" "a b"
 CARGO_REGISTRY_TOKEN=fake-token-for-the-stub expect "publish other packages than the dry run" 1 "recorded the packages 'a b', not 'b'" "" "${scripts}/publish" b
 expect_no_call "publish other packages than the dry run" '^cargo '
 
+slang_identifiers="slang.2026.23.1.0.g2cce5d213"
+
+version_of() {
+    if [[ "$1" == slang-src ]]; then
+        printf '%s\n' "$2-${slang_identifiers}"
+    else
+        printf '%s\n' "$2"
+    fi
+}
+
 publish_case() {
     new_case
     record "${head_commit}" "$*"
     local entries=() name
     for name in "$@"; do
-        entries+=("${name}|0.1.0|MIT OR Apache-2.0||null")
+        entries+=("${name}|$(version_of "${name}" 0.1.0)|MIT OR Apache-2.0||null")
     done
     metadata "${entries[@]}"
 }
@@ -387,7 +407,7 @@ publish_case() {
 published_before() {
     local name
     for name in "$@"; do
-        web "${api}/${name}/0.1.0" 200
+        web "${api}/${name}/$(version_of "${name}" 0.1.0)" 200
         web "${api}/${name}" 200
     done
 }
@@ -452,7 +472,7 @@ published_before "${partial_names[@]:0:5}"
 CARGO_REGISTRY_TOKEN=fake-token-for-the-stub expect "publish after a partial publish" 0 "3 published in this run, 5 already there" "cargo publish --no-verify -p slango-macros" "${scripts}/publish" "${partial_names[@]}"
 for name in "${partial_names[@]:0:5}"; do
     expect_no_call "publish after a partial publish skips ${name}" "^cargo publish --no-verify -p ${name}\$"
-    check_output "publish after a partial publish names ${name}" "${name} 0.1.0 is already on crates.io and is skipped"
+    check_output "publish after a partial publish names ${name}" "${name} $(version_of "${name}" 0.1.0) is already on crates.io and is skipped"
 done
 expect_order "publish after a partial publish publishes in order" "cargo publish --no-verify -p slango" "cargo publish --no-verify -p slango-codegen"
 expect_no_call "publish after a partial publish waits for no rate limit" '^sleep [0-9]{2,}$'
@@ -492,6 +512,21 @@ publish_case a c
 metadata "a|0.1.0|MIT OR Apache-2.0||null"
 CARGO_REGISTRY_TOKEN=fake-token-for-the-stub expect "publish of a package that is not a member" 1 "c is not a member of the workspace" "" "${scripts}/publish" a c
 expect_no_call "publish of a package that is not a member" '^cargo publish'
+
+while IFS='|' read -r name version; do
+    publish_case a "${name}"
+    metadata "a|0.1.0|MIT OR Apache-2.0||null" "${name}|${version}|MIT OR Apache-2.0||null"
+    CARGO_REGISTRY_TOKEN=fake-token-for-the-stub expect "publish of ${name} ${version}" 1 "${name} ${version} does not have the version of a release" "" "${scripts}/publish" a "${name}"
+    expect_no_call "publish of ${name} ${version}" '^(curl|cargo publish)'
+done <<EOF
+b|1.0.1-dev
+b|1.0.1-alpha.1
+b|1.0
+b|1.0.1-${slang_identifiers}
+slang-src|1.0.1-dev.${slang_identifiers}
+slang-src|1.0.1
+slang-src|1.0.1-slang.2026.23.1.g2cce5d213
+EOF
 
 expect_empty_tmp() {
     if [[ -n "$(ls -A "${case_dir}/tmp")" ]]; then
@@ -590,7 +625,7 @@ new_case
 CARGO_REGISTRY_TOKEN=fake-token-for-the-stub expect "yank" 0 "" "cargo yank --version 0.1.0 a" "${scripts}/yank" a 0.1.0
 
 shared_versions() {
-    metadata "a|$1|MIT OR Apache-2.0||null" "slang-src|0.1.0-slang.1|Apache-2.0 WITH LLVM-exception||null" "b|$2|MIT OR Apache-2.0||null"
+    metadata "a|$1|MIT OR Apache-2.0||null" "slang-src|${3:-0.1.0-${slang_identifiers}}|Apache-2.0 WITH LLVM-exception||null" "b|$2|MIT OR Apache-2.0||null"
 }
 
 new_case
@@ -613,6 +648,36 @@ printf 'notes\n' >"${case_dir}/notes"
 STUB_MAIN="${other_commit}" expect "tag-release behind origin/main" 1 "differs from origin/main" "" "${scripts}/tag-release" "${case_dir}/notes" a slang-src b
 expect_no_call "tag-release behind origin/main" '^(git tag|git push|gh )'
 
+for change in " M Cargo.toml" "?? new-file"; do
+    new_case
+    shared_versions 0.1.0 0.1.0
+    printf 'notes\n' >"${case_dir}/notes"
+    STUB_GIT_STATUS="${change}" expect "tag-release with the status '${change}'" 1 "uncommitted changes or untracked files" "git status --porcelain --untracked-files=normal" "${scripts}/tag-release" "${case_dir}/notes" a slang-src b
+    expect_no_call "tag-release with the status '${change}'" '^(cargo|git fetch|git tag|git push|gh )'
+done
+
+tag_in_repository() {
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    mkdir -p "$1"
+    cp "${scripts}/../.gitignore" "$1/.gitignore"
+    /usr/bin/git -C "$1" init --quiet
+    /usr/bin/git -C "$1" add .gitignore
+    /usr/bin/git -C "$1" -c user.name=test -c user.email=test@example.invalid commit --quiet --message test
+    mkdir -p "$1/$(dirname "$2")"
+    printf 'notes\n' >"$1/$2"
+    cd "$1"
+    STUB_GIT_REAL_STATUS=1 "${scripts}/tag-release" "$2" a slang-src b
+}
+
+new_case
+shared_versions 0.1.0 0.1.0
+expect "tag-release with ignored notes" 0 "" "gh release create v0.1.0 --verify-tag --title v0.1.0 --notes-file .code-review/notes.md" tag_in_repository "${case_dir}/repository" .code-review/notes.md
+
+new_case
+shared_versions 0.1.0 0.1.0
+expect "tag-release with untracked notes" 1 "uncommitted changes or untracked files" "" tag_in_repository "${case_dir}/repository" notes.md
+expect_no_call "tag-release with untracked notes" '^(git tag|git push|gh )'
+
 new_case
 shared_versions 0.1.0 0.2.0
 printf 'notes\n' >"${case_dir}/notes"
@@ -631,12 +696,18 @@ expect "tag-release" 0 "" "git tag --annotate --message v0.3.1 v0.3.1 ${head_com
 check_call "tag-release pushes" "git push origin refs/tags/v0.3.1"
 check_call "tag-release creates the release" "gh release create v0.3.1 --verify-tag --title v0.3.1 --notes-file ${case_dir}/notes"
 
-new_case
-shared_versions 0.3.1-alpha.2 0.3.1-alpha.2
-printf 'notes\n' >"${case_dir}/notes"
-expect "tag-release of a pre-release" 0 "" "git tag --annotate --message v0.3.1-alpha.2 v0.3.1-alpha.2 ${head_commit}" "${scripts}/tag-release" "${case_dir}/notes" a slang-src b
-check_call "tag-release of a pre-release pushes" "git push origin refs/tags/v0.3.1-alpha.2"
-check_call "tag-release of a pre-release marks the release" "gh release create v0.3.1-alpha.2 --verify-tag --title v0.3.1-alpha.2 --notes-file ${case_dir}/notes --prerelease"
+while IFS='|' read -r version slang_src_version refused; do
+    new_case
+    shared_versions "${version}" "${version}" "${slang_src_version}"
+    printf 'notes\n' >"${case_dir}/notes"
+    expect "tag-release of ${version} with slang-src ${slang_src_version}" 1 "${refused} does not have the version of a release" "" "${scripts}/tag-release" "${case_dir}/notes" a slang-src b
+    expect_no_call "tag-release of ${version} with slang-src ${slang_src_version}" '^(git tag|git push|gh )'
+done <<EOF
+1.0.1-dev|1.0.1-dev.${slang_identifiers}|a 1.0.1-dev
+1.0.1-alpha.1|1.0.1-${slang_identifiers}|a 1.0.1-alpha.1
+1.0.1|1.0.1-dev.${slang_identifiers}|slang-src 1.0.1-dev.${slang_identifiers}
+1.0.1|1.0.1|slang-src 1.0.1
+EOF
 
 good_package() {
     metadata "a|0.1.0|MIT OR Apache-2.0|${site}/a/|null" "ex|0.1.0|MIT OR Apache-2.0||[]"
@@ -857,7 +928,7 @@ release_selection=""
 release_entries=()
 for name in "${release_names[@]}"; do
     release_selection="${release_selection} -p ${name}"
-    release_entries+=("${name}|0.4.2|MIT OR Apache-2.0||null")
+    release_entries+=("${name}|$(version_of "${name}" 0.4.2)|MIT OR Apache-2.0||null")
 done
 
 new_case

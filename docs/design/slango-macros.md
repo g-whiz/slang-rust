@@ -276,7 +276,7 @@ SLM-2. `slango-codegen` MUST require `slango` with an exact version, `=x.y.z`, a
 
 Each requirement also carries the path, as TOOL-25 of `docs/design/tooling.md` requires. The exact requirement on `slango-codegen` is its entry in `[workspace.dependencies]`, because only `slango-macros` inherits it.
 
-The requirement on `slango` does not come from `[workspace.dependencies]`, although that entry is exact as well (TOOL-37 of `docs/design/tooling.md`), because SLM-2 needs an exact requirement whatever the version policy of the workspace is. So `slango-codegen` declares `slango = { path = "../slango", version = "=1.0.0", features = ["wgpu"] }` in its own manifest, with a comment that gives the reason. This is the exception to DEP-2 that the coding standard states.
+The requirement on `slango` does not come from `[workspace.dependencies]`, although that entry is exact as well (TOOL-37 of `docs/design/tooling.md`), because SLM-2 needs an exact requirement whatever the version policy of the workspace is. So `slango-codegen` declares `slango = { path = "../slango", version = "=<version>", features = ["wgpu"] }` in its own manifest, where `<version>` is the version of the workspace. A comment there gives the reason. This requirement is the exception to DEP-2 that the coding standard states.
 
 With an exact requirement, Cargo resolves the `slango` of the user's crate to the same version, because two semver-compatible versions of a crate cannot coexist in one build graph (inferred, SLMA-3). In the workspace, `cargo tree -i slango -e normal,dev` shows one node of `slango` that serves every member (run). That covers path dependencies with one version only, so the case of a registry with several versions stays open.
 

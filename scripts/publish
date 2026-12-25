@@ -12,13 +12,16 @@ usage() {
         "and the packages that the last successful publish-dry-run recorded in" \
         "target/publish-dry-run.commit. Runs from the root of the workspace." \
         "" \
-        "It then reads the version of each package with cargo metadata and asks the" \
-        "crates.io API, without the token, with a generic user agent, and one second" \
-        "after the previous request, whether crates.io holds that version, or the crate" \
-        "without that version, or not the crate. It refuses when a package is not a" \
-        "member or when crates.io cannot answer, before it publishes anything. It skips" \
-        "every version that crates.io holds, so a rerun after a partial publish" \
-        "completes the release with the same command." \
+        "It then reads the version of each package with cargo metadata and refuses," \
+        "before any request to crates.io, when a package is not a member or when its" \
+        "version, such as the provisional 1.0.1-dev, is not that of a release. A release" \
+        "has the version <major>.<minor>.<patch>, which slang-src follows with" \
+        "-slang.<major>.<minor>.<patch>.<count>.g<hash>. It then asks the crates.io" \
+        "API, without the token, with a generic user agent, and one second after the" \
+        "previous request, whether crates.io holds that version, or the crate without" \
+        "that version, or not the crate. It refuses when crates.io cannot answer," \
+        "before it publishes anything. It skips every version that crates.io holds, so" \
+        "a rerun after a partial publish completes the release with the same command." \
         "" \
         "It publishes the other packages one at a time in the given order, with one run" \
         "of cargo publish each, whose output it shows and reads. crates.io allows a" \
@@ -129,6 +132,10 @@ fetch() {
         --retry 3 --user-agent "${user_agent}" --output "$2" --write-out '%{http_code}' "$1"
 }
 
+number='(0|[1-9][0-9]*)'
+release_form="^${number}\\.${number}\\.${number}\$"
+slang_src_form="^${number}\\.${number}\\.${number}-slang\\.(${number}\\.){4}g[0-9a-f]{9}\$"
+
 names=()
 versions=()
 kinds=()
@@ -137,6 +144,19 @@ for name in "$@"; do
     if [[ -z "${version}" ]]; then
         refuse "${name} is not a member of the workspace, so nothing was published"
     fi
+    form="${release_form}"
+    if [[ "${name}" == slang-src ]]; then
+        form="${slang_src_form}"
+    fi
+    if [[ ! "${version}" =~ ${form} ]]; then
+        refuse "${name} ${version} does not have the version of a release, so nothing was published"
+    fi
+    names+=("${name}")
+    versions+=("${version}")
+done
+for index in "${!names[@]}"; do
+    name="${names[index]}"
+    version="${versions[index]}"
     if ! status="$(fetch "${api}/${name}/${version}" "${work}/answer.json")"; then
         refuse "cannot reach ${api}/${name}/${version}, so nothing was published"
     fi
@@ -158,8 +178,6 @@ for name in "$@"; do
             refuse "${api}/${name}/${version} answered with HTTP status ${status}, so nothing was published"
             ;;
     esac
-    names+=("${name}")
-    versions+=("${version}")
     kinds+=("${kind}")
     case "${kind}" in
         existing) printf 'publish: %s %s is already on crates.io and is skipped\n' "${name}" "${version}" ;;

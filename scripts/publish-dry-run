@@ -7,7 +7,8 @@ usage() {
         "compiles each of them in the order of their dependencies, as if the others" \
         "were published, and uploads nothing. On success, it writes the commit of HEAD" \
         "and the given packages to target/publish-dry-run.commit, which the recipe" \
-        "publish compares before it publishes. Runs from the root of the workspace." \
+        "publish compares before it publishes. It accepts a provisional version, such" \
+        "as 1.0.1-dev, which publish refuses. Runs from the root of the workspace." \
         "Exits with the status of cargo when the dry run fails, 1 when HEAD cannot be" \
         "read, and 2 on a usage error or when a tool is missing."
 }

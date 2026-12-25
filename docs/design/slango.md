@@ -988,7 +988,7 @@ The section "Choosing a backend" of the crate-level documentation states the res
 - The consequences of the exclusion above, among them that `slang-slint` cannot sit in a program on `rhi`.
 - That every public item apart from `slango::wgpu_30` exists on both backends, and each difference of Section 6.5 in plain words, including the defect RKB-2 of `docs/design/slang-rhi.md` on D3D12 of Section 6.4.
 
-The crate-level documentation has one section of changes for each published release that a program can come from. "Changes from 0.1.0-alpha.1" states every row of the table of Section 17.6, which the release `0.2.0-alpha.1` carries. "Changes from 0.2.0-alpha.1" states what came after that release, which the second table of that section and the paragraphs after it hold. It does not name the version that carries these changes, because the release procedure chooses it (TOOL-37 of `docs/design/tooling.md`).
+The crate-level documentation has one section of changes for each published release that a program can come from. "Changes from 0.1.0-alpha.1" states every row of the table of Section 17.6, which the release `0.2.0-alpha.1` carries. "Changes from 0.2.0-alpha.1" states what the release `1.0.0` changed, which the second table of that section and the paragraphs after it hold.
 
 ### 4.8. Owner Decisions for M14
 
@@ -4375,7 +4375,7 @@ Each `Adam::new` loads one small module, which on the backend `wgpu` includes a 
 
 ### 17.6. Migration from a Published Release
 
-This section is non-normative. The first table lists the changes of M10 that break a program written for version 0.1, which the release `0.2.0-alpha.1` carries. The second table and the paragraphs after it state what a program written for `0.2.0-alpha.1` meets. The release procedure chooses the version that carries them (TOOL-37 of `docs/design/tooling.md`). Section 4.7 names the section of the crate documentation that states each part.
+This section is non-normative. The first table lists the changes of M10 that break a program written for version 0.1, which the release `0.2.0-alpha.1` carries. The second table and the paragraphs after it state what a program written for `0.2.0-alpha.1` meets in the release `1.0.0`. Section 4.7 names the section of the crate documentation that states each part.
 
 | Change | What a program does |
 | --- | --- |

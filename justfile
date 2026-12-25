@@ -447,7 +447,7 @@ publish-dry-run *packages:
     fi
     scripts/publish-dry-run "$@"
 
-# Publish the given packages, or every release package when none are given, to crates.io without a verification build, only by the owner with CARGO_REGISTRY_TOKEN set for this one run, and only at the commit of origin/main whose dry run recorded the same packages. It skips every version that crates.io already holds, so a rerun completes a partial publish, publishes one package at a time, and waits as the rate limits of crates.io require, which can take ten minutes for each new crate past the fifth
+# Publish the given packages, or every release package when none are given, to crates.io without a verification build, only by the owner with CARGO_REGISTRY_TOKEN set for this one run, and only at the commit of origin/main whose dry run recorded the same packages. It refuses a provisional version. It skips every version that crates.io already holds, so a rerun completes a partial publish, publishes one package at a time, and waits as the rate limits of crates.io require, which can take ten minutes for each new crate past the fifth
 [group('release')]
 [unix]
 publish *packages:
@@ -459,7 +459,7 @@ publish *packages:
     fi
     scripts/publish "$@"
 
-# Create and push the tag v<version> on HEAD, which must equal origin/main, and create its GitHub release, marked as a pre-release when the version holds a hyphen, with the release notes in the file NOTES, which deploys the hosted documentation. Only with the owner's go-ahead
+# Create and push the tag v<version> on HEAD, which must equal origin/main, and create its GitHub release with the release notes in the file NOTES, which deploys the hosted documentation. It refuses a provisional version. Only with the owner's go-ahead
 [group('release')]
 [no-cd]
 tag-release NOTES:
