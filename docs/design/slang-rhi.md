@@ -401,6 +401,8 @@ The crate calls the generated thunks of `slang-rhi-sys` and the reflection funct
 
 The private modules are `owned`, `guard`, `callback`, and `lookup` for the four abstractions, and `instance`, `device`, `buffer`, `program`, `command`, and `shader_object` for the wrappers. The private module `parameters` holds the check of RHI-58 and no unsafe code. A thunk call depends on the invariant of the wrapper that makes it, such as the open pass of a `ComputePassEncoder`, so it sits with that wrapper, as in `slang-compiler`. Moving every thunk call into one module would separate each call from the fields that its safety rests on.
 
+From M23, the public API also has unsafe functions, for inputs from raw buffers whose contents the crate cannot read (Section 11.13).
+
 `ffi_unwind_calls` carries an exception on each direct call of a C function, each inside the abort guard, as in `slang-compiler` (Section 4.4 of the coding standard).
 
 ## 5. Ownership
@@ -816,7 +818,7 @@ The upload of M16 adds the checks of RHI-49: the device, usage, and memory type 
 
 The cooperative vectors of M17 add the checks of RHI-52 and RHI-53, and device addresses those of RHI-54 and the refusal of addresses in `set_data` (RHI-11). The setters of resources and `object` take the place of a resource from the layout of their own object (RHI-11). The combinations of component types of a shader, its offsets into a matrix buffer, and its accesses through an address are not checked, and the documentation of the calls states this.
 
-The spheres, swept spheres, and opacity micromaps of M23 add the checks of RHI-100 to RHI-106, RHI-108, and RHI-109. RHI-102, RHI-104, and RHI-105 name what the crate documents and does not check.
+The spheres, swept spheres, and opacity micromaps of M23 add the checks of RHI-100 to RHI-106, RHI-108, and RHI-109. Unsafe functions take the contents that the crate cannot read (Section 11.13), and RHI-108 names the one condition that stays unchecked.
 
 The crate does not check these conditions:
 
@@ -968,7 +970,7 @@ These are not verified:
 - Spheres and linear swept spheres on Vulkan or D3D12 hardware, where this project has not run them. No Vulkan adapter of the development container or of CI has the extension, and a D3D12 device of this crate never offers the features (Section 11.13.1).
 - Opacity micromaps on a D3D12 device with the ray tracing tier 1.2.
 - A device whose largest subdivision level of a micromap is below 12.
-- What a driver does with the values that the crate documents and does not check (RHI-102, RHI-104, and RHI-105).
+- What a driver does when contents break the promise of an unsafe function of Section 11.13, or when a ray reaches a geometry through the undetected hit group of RHI-108.
 - A message of the debug callback from a thread of the driver.
 - That the SPIR-V that the device runs is optimized, beyond the absence of a message about `spirv-opt`.
 
@@ -1643,6 +1645,13 @@ These tests need no cooperative vectors and never skip for lack of them:
 
 M23 adds two kinds of geometry to the bottom-level structures of Section 11.5, spheres and linear swept spheres, and opacity micromaps for triangles. Every addition keeps the rule of RHI-20.
 
+UNS-3 of the coding standard requires a safe function to be sound for every input. The crate cannot read the contents of a raw buffer, and `slango` holds no unsafe code (SLO-2 of `docs/design/slango.md`). Each input whose contents could break valid use therefore has two paths:
+
+- An `unsafe fn` takes raw buffers. Its `# Safety` section states what their contents must hold, from the call that records the use until the device has finished it.
+- The safe `from_data` takes a data type, which checks host data and writes it into private buffers that nothing else can write. `slango` uses only this one.
+
+The functions that size, build, and link stay safe. An error of a data type names the element that it refuses, so that `slango` can pass it on.
+
 #### 11.13.1. Facts
 
 This subsection is non-normative. Its line numbers are those of the recorded slang-rhi, and every fact is a reading of its source unless it says otherwise.
@@ -1682,18 +1691,23 @@ RHI-100. `DeviceInfo` MUST offer `spheres`, `linear_swept_spheres`, and `opacity
 
 `Operation` gains one operation for each new call.
 
-RHI-101. `AccelerationStructureBuildInputs` MUST gain the variant `Spheres`, a slice of `AccelerationStructureBuildInputSpheres<'a>`, which `new(vertices: SphereVertices<'a>)` creates and `with_flags(AccelerationStructureGeometryFlags)` changes. `SphereVertices<'a>` is `Copy` and has these functions:
+RHI-101. `AccelerationStructureBuildInputs` MUST gain the variant `Spheres`, a slice of `AccelerationStructureBuildInputSpheres<'a>`, which `new(vertices: SphereVertices<'a>)` or `from_data(&'a SphereData)` creates and `with_flags(AccelerationStructureGeometryFlags)` changes. `SphereVertices<'a>` is `Copy` and has these functions:
 
-- `new(positions: &'a Buffer, radii: &'a Buffer, count: u32)` takes positions of three `f32` values with the stride 12 and radii of one `f32` value with the stride 4, both at the offset 0. One buffer may hold both.
-- `with_position_layout(offset: u64, stride: u32)` and `with_radius_layout(offset: u64, stride: u32)` change them.
+- `unsafe fn new(positions: &'a Buffer, radii: &'a Buffer, count: u32)` takes positions of three `f32` values with the stride 12 and radii of one `f32` value with the stride 4, both at the offset 0. One buffer may hold both.
+- `unsafe fn with_position_layout(offset: u64, stride: u32)` and `unsafe fn with_radius_layout(offset: u64, stride: u32)` change them.
 
 The build MUST fail with `InvalidArgument` when a count is 0, an offset or a stride is not a multiple of 4, a stride is smaller than its element, a span leaves its buffer by the arithmetic of RHI-33, or a buffer lacks `ACCELERATION_STRUCTURE_BUILD_INPUT`. Otherwise, the device would read past a buffer.
+
+The caller of `SphereVertices::new` promises that every position is finite and that every radius is finite and not negative. The caller of a layout function makes the same promise for the new layout, because the device then reads other bytes.
+
+`SphereData::new(device: &Device, positions: &[[f32; 3]], radii: &[f32]) -> Result<SphereData>` MUST check these values, and that the two slices have the same length and are not empty, and MUST fail with `InvalidArgument` otherwise.
 
 The input takes no indices, because OptiX refuses them and Vulkan builds the wrong number of spheres with them (RKB-140). They can be added later without a breaking change.
 
 RHI-102. `AccelerationStructureBuildInputs` MUST gain the variant `LinearSweptSpheres`, a slice of `AccelerationStructureBuildInputLinearSweptSpheres<'a>`, with these functions:
 
-- `new(vertices: SphereVertices<'a>, indices: &'a Buffer, index_count: u32, mode: LinearSweptSpheresIndexingMode)`.
+- `unsafe fn new(vertices: SphereVertices<'a>, indices: &'a Buffer, index_count: u32, mode: LinearSweptSpheresIndexingMode)`.
+- `from_data(&'a LinearSweptSpheresData)`.
 - `with_end_caps(LinearSweptSpheresEndCaps)`, which is `Chained` by default and can be `None`.
 - `with_flags(AccelerationStructureGeometryFlags)`.
 
@@ -1703,7 +1717,9 @@ The build MUST check the vertices as RHI-101 does, and that the index buffer has
 
 The indices are always 32-bit and always present, so one form with the mode `Successive` and the default end caps is valid on every device type that offers the geometry.
 
-The crate reads neither the indices nor the radii. An index past the vertices, which includes `k + 1` in the mode `Successive`, and a negative radius are not valid use, and the documentation of both inputs MUST state this limit, as that of triangles does for their indices (RHI-33).
+The caller of `new` promises that every index is below the vertex count, and in the mode `Successive` that `k + 1` is too.
+
+`LinearSweptSpheresData::new(device: &Device, positions: &[[f32; 3]], radii: &[f32], indices: &[u32], mode: LinearSweptSpheresIndexingMode) -> Result<LinearSweptSpheresData>` MUST check the vertices as `SphereData` does, the count of indices as the build does, and that each index keeps this promise, and MUST fail with `InvalidArgument` otherwise.
 
 For both kinds of geometry, the destination of a build is of the kind `BottomLevel`, and the shape that an update keeps (RHI-33) holds the counts, the flags, the mode, and the end caps.
 
@@ -1715,7 +1731,7 @@ RHI-103. The crate MUST offer a micromap as a `Micromap`, which holds its `Devic
 - `Device::create_micromap(&self, size: u64) -> Result<Micromap>` refuses a size of 0 with `InvalidArgument`.
 - `CommandEncoder::build_micromap(&mut self, desc: &MicromapBuildDesc<'_>, micromap: &Micromap, scratch: &Buffer) -> Result<()>` records the build.
 
-`MicromapBuildDesc::new(data, triangles, usage)` takes these three values:
+A `MicromapBuildDesc` comes from `from_data(&MicromapData)` (RHI-104) or from `unsafe fn new(data, triangles, usage)`, which takes these three values:
 
 - `data: &Buffer` holds the opacity values of the entries.
 - `triangles: &Buffer` holds one record of 8 bytes for each entry. `MicromapTriangle` has the fields `data_offset: u32`, `subdivision_level: u16`, and `format`, and `to_bytes() -> [u8; 8]` gives the record.
@@ -1739,15 +1755,21 @@ A micromap is therefore built at most once. The recording marks it, so a second 
 
 A rebuild would change a micromap under the structures that link it, and the crate would have to track stale links as RHI-36 tracks stale structures. With one build, a link cannot go stale.
 
-The crate reads neither buffer. Its documentation MUST state that a record that disagrees with the histogram, or whose data leaves the data buffer, is not valid use of the graphics API.
+The caller of `MicromapBuildDesc::new` promises these conditions:
 
-It MUST also state that a level above the limit of the device is not valid use, and which level Vulkan guarantees (Section 11.13.1). The crate cannot check that limit, because slang-rhi does not report it, and a bound at the guaranteed level would refuse levels that D3D12, OptiX, and the NVIDIA adapter of that section take. This follows the precedent of the maximum recursion (RHI-38). The entry REQ-44 of `docs/upstream-reports.md` asks slang-rhi to report the limit.
+- The records agree with the histogram.
+- The data of each record lies inside the data buffer, at an offset with the alignment that its format needs.
+- Each level is within the limit of the device.
+
+`MicromapData::new(device: &Device, entries: &[MicromapEntry]) -> Result<MicromapData>` MUST lay out the data and compute the records and the histogram. A `MicromapEntry` holds a level, a format, and the packed bits. The bits have exactly `4^level * b / 8` bytes for `b` bits for each micro-triangle, and at least 1 byte, and any other length MUST fail with `InvalidArgument`.
+
+`MicromapData::new` MUST fail with `Unsupported` for a level above 3 on Vulkan, or above 12 on D3D12 and CUDA. slang-rhi does not report the limit of the device, so the safe path stops at the level that every device of the type takes (Section 11.13.1). The entry REQ-44 of `docs/upstream-reports.md` asks slang-rhi to report the limit, and the bound can be raised later without a breaking change.
 
 RHI-105. `AccelerationStructureBuildInputTriangles::with_opacity_micromap(OpacityMicromapLink<'a>)` MUST link a micromap to a geometry of triangles. `OpacityMicromapLink<'a>` has these functions:
 
-- `new(micromap: &'a Micromap, usage: &'a [MicromapUsage])` gives a linear link, in which the triangle `i` uses the entry `base + i`.
-- `with_indices(indices: &'a Buffer)` gives an indexed link, with one 32-bit index for each triangle at the offset 0.
-- `with_base(base: u32)` sets the base, which is 0 by default.
+- `unsafe fn new(micromap: &'a Micromap, usage: &'a [MicromapUsage], base: u32)` gives a linear link, in which the triangle `i` uses the entry `base + i`. No function changes the base later, because the usage holds for one base only.
+- `unsafe fn with_indices(indices: &'a Buffer)` gives an indexed link, with one 32-bit index for each triangle at the offset 0.
+- `from_data(micromap: &'a Micromap, data: &'a OpacityMicromapLinkData) -> Result<Self>` gives the link that the data describes.
 
 `usage` counts how often the triangles of the geometry use the entries of each level and format. `OpacityMicromapSpecialIndex::to_bits() -> u32` gives the four index values that name no entry: fully transparent, fully opaque, fully unknown transparent, and fully unknown opaque, which are -1 to -4.
 
@@ -1757,8 +1779,18 @@ RHI-105. `AccelerationStructureBuildInputTriangles::with_opacity_micromap(Opacit
 - The usage meets the conditions of the histogram in RHI-104, and each of its pairs of a level and a format occurs in the histogram of the micromap.
 - For a linear link, the sum of the usage is the count of triangles, and the base plus that count is at most the count of entries.
 - For an indexed link, the sum of the usage is at most the count of triangles. Equal indices count each time, and special indices do not count. The index buffer has `ACCELERATION_STRUCTURE_BUILD_INPUT` and holds one index for each triangle.
+- For a link from `OpacityMicromapLinkData`, the count of triangles of the data is that of the geometry.
 
-A link whose indices are all special has an empty usage, which the crate refuses, because the debug device of slang-rhi does. The crate does not read the indices, and its documentation MUST state that an index past the entries, or a usage that disagrees with the indices, is not valid use.
+A link whose indices are all special has an empty usage, which the crate refuses, because the debug device of slang-rhi does.
+
+The caller of `new` promises that the usage is the histogram of the entries that the triangles name. The caller of `with_indices` promises that each value is a special index or, with the base, names an entry of the micromap, and that the usage of the link is the histogram of the entries that the indices name.
+
+`OpacityMicromapLinkData` has two constructors. Both MUST compute the usage, and MUST fail with `InvalidArgument` when a triangle would name an entry past those of the `MicromapData`:
+
+- `linear(data: &MicromapData, base: u32, triangle_count: u32) -> Result<OpacityMicromapLinkData>` gives the triangle `i` the entry `base + i`.
+- `indexed(device: &Device, data: &MicromapData, indices: &[OpacityMicromapIndex]) -> Result<OpacityMicromapLinkData>` takes one index for each triangle, which is an entry or a special index.
+
+A micromap keeps the identity of the `MicromapData` that it was built from. `OpacityMicromapLink::from_data` MUST fail with `InvalidArgument` for a micromap that was not built from the `MicromapData` of the link data, because the checked indices and usage hold for that data only.
 
 RHI-106. From the submission of its build, the shared state of a bottom-level structure (RHI-32) MUST hold a clone of each micromap that its contents link, because the micromap must outlive the structure and slang-rhi does not ensure it (Section 11.13.1). A copy or a compaction MUST take the clones of its source. An update MUST link the same micromaps in the same way as the build, with the same usage and base, linear or indexed, or fail with `InvalidArgument`.
 
@@ -1774,6 +1806,8 @@ RHI-108. `RayTracingPipelineDesc::with_flags(RayTracingPipelineFlags)` MUST set 
 
 The crate passes OptiX the intersection name of Section 11.13.1, and a null name on every other device type, so one descriptor works on all of them. The hit group still needs an entry point of RHI-38, because a built-in intersection is not an entry point.
 
+The shader chooses the hit group that a ray reaches. The crate therefore does not detect a sphere or a swept sphere that a ray reaches through a hit group without the matching built-in intersection, just as it does not detect a box that a ray reaches through a hit group without an intersection entry point. This is the one exception of M23 to UNS-3, and the documentation of `with_built_in_intersection` MUST state it.
+
 RHI-109. `CommandQueue::submit` MUST refuse, with `InvalidArgument` and a message that names the missing flag, a ray tracing pass in which a bound top-level structure needs a flag that the pipeline bound with it lacks. It MUST then submit nothing and change no state.
 
 The shared state of a bottom-level structure records which of the three flags its contents need, a copy carries the record, and a top-level structure takes the records of the structures that it names together with the counts of RHI-37. The check runs at the submission, because a structure may change between its binding and the submission (RHI-36).
@@ -1782,13 +1816,13 @@ A trace of geometry that the pipeline does not allow is not valid use of the gra
 
 #### 11.13.5. Threading, Invariants, and the Fake
 
-`Micromap` implements `Clone` as the handles of Section 6.4 do. `Micromap`, `MicromapBuildDesc`, `OpacityMicromapLink`, `SphereVertices`, and the two inputs hold a native object or borrow one, so they are neither `Send` nor `Sync`. The flags, the enumerations, `MicromapSizes`, `MicromapUsage`, and `MicromapTriangle` are both (RHI-13).
+`Micromap` implements `Clone` as the handles of Section 6.4 do. `Micromap`, `MicromapBuildDesc`, `OpacityMicromapLink`, `SphereVertices`, the two inputs, and the four data types hold a native object or borrow one, so they are neither `Send` nor `Sync`. The flags, the enumerations, `MicromapSizes`, `MicromapUsage`, and `MicromapTriangle` are both (RHI-13).
 
 M23 adds these rows to the invariants of Section 9.2:
 
 | Invariant | Kept by |
 | --- | --- |
-| Every build of spheres, swept spheres, or a micromap stays within its destination, its scratch, and the buffers of its inputs, as far as the crate can check | RHI-101, RHI-102, and RHI-104 |
+| Every build of spheres, swept spheres, or a micromap stays within its destination, its scratch, and the buffers of its inputs, and reads only contents that valid use allows | The checks and the data types of RHI-101, RHI-102, RHI-104, and RHI-105, or the promise of the caller of an unsafe function |
 | No structure links a micromap that is not built or that changes later | The single build of RHI-104 and the check of RHI-105 |
 | Every micromap lives while a structure that links it can be traced | The clones of RHI-106 and the deferred deletion of slang-rhi |
 | Every `next` pointer of a build points to live storage | RHI-107 |
@@ -1802,6 +1836,7 @@ The unit tests run under Miri and cover these cases:
 
 - The encoding of each input against the fake: every offset, stride, mode, end cap, count, and flag, and the link with its base and its `next` pointer.
 - Every refusal of RHI-100 to RHI-105 and of RHI-108, and the refusal of RHI-106 for an update that links another micromap.
+- The data, records, histogram, and usage that the data types compute, the bound on the level for each device type, and a link to a micromap that was built from other data.
 - The clones of a micromap through a build, an update, a copy, and a drop of every handle.
 - The second build of a micromap, also after a drop of the first command buffer.
 - The check of RHI-109 for each flag.
@@ -1843,7 +1878,7 @@ From M16, the crate-level documentation also states the limit on overlapping upl
 
 From M17, the crate-level documentation also states the path of a cooperative vector from the list of combinations to a converted matrix, that only a Vulkan device with the feature offers these calls, and what the crate cannot check: the combinations that a shader uses, the offsets inside a shader, which MUST be multiples of 64 bytes for a matrix and of 16 for a vector, and the bounds of an access through a device address.
 
-From M23, the crate-level documentation also states the three features of RHI-100, the pipeline flags of RHI-108, that a micromap is built at most once, and what the crate does not check (RHI-102, RHI-104, and RHI-105). It MUST say on which device types this project has not run spheres and swept spheres (Section 10.4), so that a user does not take the feature as tested there.
+From M23, the crate-level documentation also states the three features of RHI-100, the pipeline flags of RHI-108, that a micromap is built at most once, the safe path from host data with its bound on the level (RHI-104), and the hit group that the crate cannot check (RHI-108). It MUST say on which device types this project has not run spheres and swept spheres (Section 10.4), so that a user does not take the feature as tested there.
 
 ## 13. Security Considerations
 
@@ -1985,7 +2020,8 @@ The crate builds where `slang-rhi-sys` builds, which is Linux with the GNU C lib
 | The mode `List` or the end caps `None` for linear swept spheres on CUDA | `ErrorKind::Unsupported` from the call that takes the input (RHI-102) | Use the mode `Successive` and the default end caps |
 | A second build of a micromap, or a link to one that no submitted command buffer has built | `ErrorKind::InvalidArgument` (RHI-104, RHI-105) | Create another micromap, or submit the build before the link |
 | A trace of spheres, linear swept spheres, or a micromap with a pipeline without the matching flag | `ErrorKind::InvalidArgument` from `submit`, which submits nothing (RHI-109) | Set the flag with `RayTracingPipelineDesc::with_flags` |
-| A subdivision level of a micromap above the limit of the device | Not detected. The call reaches the driver, which is not valid use of the graphics API (RHI-104) | Keep the level within the limit of the device |
+| A subdivision level of a micromap above the bound of the device type | `ErrorKind::Unsupported` from `MicromapData::new` (RHI-104) | Use a lower level, or the unsafe `MicromapBuildDesc::new` for a level up to 12 that the device is known to take |
+| A sphere or a swept sphere that a ray reaches through a hit group without the matching built-in intersection | Not detected (RHI-108) | Match the hit groups of the shader table to the geometry |
 
 ### 14.5. Logs
 
@@ -2102,11 +2138,11 @@ This table lists every labelled requirement of this document with a one-line sum
 | RHI-57 | 11.8.5 | Each `gpu` test of cooperative vectors takes its device through one helper that skips without the feature under ARCH-40 unless `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` is `1`. |
 | RHI-58 | 6.7 | A bind fails when its closure leaves a required parameter unset: every declared resource and pointer on the CPU and CUDA, and every used resource on Vulkan and D3D12. |
 | RHI-100 | 11.13.2 | `DeviceInfo` reports the features of spheres, linear swept spheres, and opacity micromaps, and each use without its feature fails with `Unsupported` before any native call. |
-| RHI-101 | 11.13.2 | A build takes spheres from checked spans of positions and radii, without indices. |
-| RHI-102 | 11.13.2 | A build takes linear swept spheres with 32-bit indices, a mode, and end caps, and refuses on CUDA what OptiX does not take. The indices and radii are documented and not checked. |
+| RHI-101 | 11.13.2 | A build takes spheres without indices, from `SphereData`, which checks host data, or through an unsafe constructor from spans of raw buffers. |
+| RHI-102 | 11.13.2 | A build takes linear swept spheres with 32-bit indices, a mode, and end caps, from `LinearSweptSpheresData` or through an unsafe constructor, and refuses on CUDA what OptiX does not take. |
 | RHI-103 | 11.13.3 | `Micromap` with its sizes, its creation, and its build from a data buffer, a buffer of 8-byte records, and a histogram, all at the offset 0. |
-| RHI-104 | 11.13.3 | A build of a micromap checks its histogram, levels up to 12, buffers, sizes, and scratch, and each micromap is built at most once. The limit of the device on the level is documented and not checked. |
-| RHI-105 | 11.13.3 | A link gives each triangle an entry of a built micromap, linear or indexed, after checks of its usage, base, and index buffer. |
+| RHI-104 | 11.13.3 | A build of a micromap checks its histogram, levels up to 12, buffers, sizes, and scratch, and each micromap is built at most once. `MicromapData` computes the inputs from host data, with levels up to a bound for each device type. |
+| RHI-105 | 11.13.3 | A link gives each triangle an entry of a built micromap, linear or indexed, after checks of its usage, base, and index buffer. `OpacityMicromapLinkData` checks the entries of a linear or an indexed link, and fits only a micromap of its own data and a geometry with its count of triangles. |
 | RHI-106 | 11.13.3 | The state of a structure keeps the micromaps that it links, a copy takes them, and an update links the same ones in the same way. |
 | RHI-107 | 11.13.3 | The raw inputs own the storage of each link that `next` points to. |
 | RHI-108 | 11.13.4 | A pipeline states by flags which of the new geometries it traces, and a hit group can name a built-in intersection, which only OptiX gets by name. |
