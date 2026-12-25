@@ -4134,7 +4134,7 @@ The `gpu` tests of linking run on the device of the build and compare the values
 - A second equal link, which returns the same kernels, and an earlier linked module that still runs after a later load that failed.
 - `Device::load_module` on a module with a generic entry point, whose other kernels run.
 
-Each refusal of Sections 7.14 to 7.16 has a test of its kind and text. A test of a faulty user module checks that the error names the module and holds the diagnostics of Slang. No test covers KB-21 to KB-23 of `docs/design/slang-compiler.md` (Hard Rule 14 of `AGENTS.md`).
+Each refusal of Sections 7.14 to 7.16 has a test of its kind and text. A test of a faulty user module checks that the error names the module and holds the diagnostics of Slang. No test covers KB-21 to KB-25 of `docs/design/slang-compiler.md` (Hard Rule 14 of `AGENTS.md`).
 
 ## 14. Assumptions to Confirm
 
@@ -4212,7 +4212,7 @@ The safety of the GPU's memory accesses rests on naga's validation and on the bo
 
 These attacks are out of scope, because a program that loads them has already chosen to run them: a malicious shader, a shader that reaches a defect of Slang, naga, wgpu, or a driver, and a kernel that never finishes, which blocks `Buffer::read`.
 
-A user module of a link session is trusted in the same way, although the user of the program and not its author chose it. It runs with the rights of every other shader, it can replace each `extern` symbol of the program, and some inputs abort the process (KB-21 of `docs/design/slang-compiler.md`). A program that accepts modules from others warns its user or runs them in a process of their own.
+A user module of a link session is trusted in the same way, although the user of the program and not its author chose it. It runs with the rights of every other shader, it can replace each `extern` symbol of the program, and some inputs abort or crash the process (KB-21, KB-24, and KB-25 of `docs/design/slang-compiler.md`). A program that accepts modules from others warns its user or runs them in a process of their own.
 
 Rendering adds textures, samplers, and vertex and index buffers, whose sizes and formats the draw checks (SLO-26). The draw does not read the values of an index buffer, so an index past the end of a vertex buffer reaches the backend, and what a vertex fetch then reads rests on wgpu and the driver (SOA-6).
 
