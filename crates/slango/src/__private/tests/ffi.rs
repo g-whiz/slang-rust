@@ -573,6 +573,57 @@ void missBiased(inout Payload payload, uniform float bias) { payload.value = bia
 }
 
 #[test]
+fn a_generic_entry_point_is_left_out_of_a_module_with_a_ray_generation_entry_point() {
+    let precompiled = precompile_text(
+        r#"
+interface IMaterial { float shade(); }
+
+RWStructuredBuffer<float> results;
+
+[raypayload]
+struct Payload { float value : read(caller) : write(caller, closesthit, miss); };
+
+[shader("raygeneration")]
+void castRays() { results[DispatchRaysIndex().x] = 1.0; }
+
+[shader("closesthit")]
+void hit<M : IMaterial>(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    M material = {};
+    payload.value = material.shade();
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void shade<M : IMaterial>() { M material = {}; results[0] = material.shade(); }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void clear() { results[0] = 0.0; }
+"#,
+    )
+    .expect("the module precompiles");
+    let interface = precompiled.interface;
+    assert_eq!(
+        stages(&interface),
+        [("castRays", RayTracingStage::RayGeneration)]
+    );
+    let kernels: Vec<&str> = interface
+        .kernels
+        .iter()
+        .map(|kernel| kernel.name.as_str())
+        .collect();
+    assert_eq!(kernels, ["clear"]);
+    let snapshot = decode(&precompiled.encoded).expect("the encoded snapshot decodes");
+    let kernels: Vec<&str> = snapshot
+        .kernels
+        .iter()
+        .map(|kernel| kernel.layout.name.as_str())
+        .collect();
+    assert_eq!(kernels, ["clear"]);
+}
+
+#[test]
 fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_generation_entry_point() {
     for refusal in &REFUSALS {
         let interface = precompile_text(&refusal.source(""))
@@ -638,6 +689,7 @@ fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
         assert_eq!(record.usable, first.usable, "{}", record.name);
     }
     let compilation = Compilation {
+        generic: Vec::new(),
         compiled: Compiled {
             kernels: Vec::new(),
             render: Vec::new(),

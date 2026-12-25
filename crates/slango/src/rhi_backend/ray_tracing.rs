@@ -13,7 +13,7 @@ use super::module::{Module, RayTracingEntryPoint};
 use super::render::BindingKey;
 use crate::call::{CallArgument, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, Binding, Messages, RayTracingLayout, RayTracingStage};
+use crate::layout::{Binding, Messages, RayTracingLayout, RayTracingStage};
 use crate::ray_tracing::{CREATE, HitGroup, RayTracingSnapshot};
 
 /// The shader program, ray tracing pipeline, and shader table of slang-rhi
@@ -41,7 +41,7 @@ impl RayTracingPipeline {
 
     /// Checks that slang-rhi can address the parameters of the entry points
     /// of `snapshot`, whose layouts are `layouts` in the same order, then
-    /// composes and links `module` with them in the session of its load, and
+    /// links the composition of `module` with them in its session, and
     /// creates the shader program, the ray tracing pipeline with the hit
     /// groups of `snapshot` in their order, and the shader table of the lists
     /// of `snapshot` in their order.
@@ -59,10 +59,8 @@ impl RayTracingPipeline {
             .collect::<Result<Vec<_>>>()?;
         check_addressable(&entries)?;
         let session = module.compile_session();
-        let linked = layout::link_program(
-            session.session(),
-            &[module.slang_module()],
-            entries.iter().map(|(entry, _)| &entry.entry_point),
+        let linked = module.composition().link(
+            entries.iter().map(|(entry, _)| entry.index),
             &Messages::default(),
         )?;
         let failed = |error| {

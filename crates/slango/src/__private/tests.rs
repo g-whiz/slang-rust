@@ -531,6 +531,7 @@ fn compilation() -> Compilation {
         cooperative_vectors: false,
     };
     Compilation {
+        generic: Vec::new(),
         compiled: Compiled {
             kernels: vec![kernel],
             render: vec![layout::CompiledRender {

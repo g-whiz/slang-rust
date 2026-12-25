@@ -43,18 +43,19 @@
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
 //! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], a
 //! [`RayTracingPipeline`], a [`RayTracingPipelineBuilder`], an [`Adam`], a
-//! [`Call`], a [`Draw`], a [`Trace`], and a [`FunctionCall`] hold GPU objects,
-//! so none of them is [`Send`] or [`Sync`], and each stays on the thread that
+//! [`Call`], a [`Draw`], a [`Trace`], a [`FunctionCall`], a [`LinkSession`], and
+//! a [`LinkModule`] hold GPU objects or objects of the Slang compiler, so none
+//! of them is [`Send`] or [`Sync`], and each stays on the thread that
 //! created its [`Device`]. A program sends results to other threads as plain
 //! data. An [`Error`], an [`ErrorKind`], the options structs, and the
 //! enumerations are [`Send`] and [`Sync`].
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
-//! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], and a
-//! [`RayTracingPipeline`] are cheap to clone. With the feature `wgpu`, the
-//! crate loads every shader through wgpu's validated path. It contains no
-//! unsafe code.
+//! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], a
+//! [`RayTracingPipeline`], a [`LinkSession`], and a [`LinkModule`] are cheap to
+//! clone. With the feature `wgpu`, the crate loads every shader through wgpu's
+//! validated path. It contains no unsafe code.
 //!
 //! # Examples
 //!
@@ -357,6 +358,21 @@
 //!   with a compare-exchange loop of its own. This follows from the source of
 //!   naga, the shader translator inside wgpu, and was not observed. No way
 //!   around it is known with that feature.
+//!
+//! # Linking user modules
+//!
+//! A program whose users write Slang code of their own, such as the material
+//! of a renderer, combines that code with its shaders through a
+//! [`LinkSession`]. The session loads each file as a [`LinkModule`], and
+//! [`LinkSession::link`] makes an ordinary [`Module`] of the ones that it
+//! lists. [`LinkOptions`] gives the types for generic entry points and the
+//! types between which a shader chooses at run time. A type or a constant that
+//! a shader declares as `extern` and a user's file defines as `export` needs
+//! no option.
+//!
+//! The session keeps its loaded modules, so a link with one more file does not
+//! compile the shaders of the program again. The example of [`LinkSession`]
+//! links a kernel with a type of another module.
 //!
 //! # Training a neural network
 //!
@@ -1202,6 +1218,11 @@ mod layout;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod link;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod marshal;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1300,6 +1321,11 @@ pub use function::{Function, FunctionCall};
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use kernel::Kernel;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use link::{LinkModule, LinkOptions, LinkSession, Specialization, TypeConformance};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

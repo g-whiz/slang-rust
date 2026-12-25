@@ -16,7 +16,7 @@ pub(crate) use cooperative::CooperativeVectorMatrix;
 pub(crate) use device::Device;
 pub(crate) use kernel::Kernel;
 pub use module::Embedded;
-pub(crate) use module::Module;
+pub(crate) use module::{LinkSession, Module};
 pub(crate) use ray_tracing::RayTracingPipeline;
 pub(crate) use render::RenderPipeline;
 pub(crate) use sampler::Sampler;

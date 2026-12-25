@@ -138,7 +138,7 @@ pub(super) fn check_updates_of_compacted_structures(device: &Device, check: impl
 /// The transform that moves by `x` along the x axis and by `z` along the z
 /// axis.
 #[cfg(feature = "rhi")]
-fn moved(x: f32, z: f32) -> [[f32; 4]; 3] {
+pub(super) fn moved(x: f32, z: f32) -> [[f32; 4]; 3] {
     [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, z]]
 }
 

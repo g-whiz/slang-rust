@@ -17,7 +17,7 @@ use crate::backend;
 use crate::call::Subject;
 use crate::draw::{BoundVertex, DrawPlan, Recording};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, Binding, Messages, Place, RenderStage, Scalar, Semantic, UsableRender};
+use crate::layout::{Binding, Messages, Place, RenderStage, Scalar, Semantic, UsableRender};
 use crate::render::{
     BindingKeys, Blend, CullMode, Names, PipelineSnapshot, SlotKey, StepMode, VertexInput,
     stage_word,
@@ -127,8 +127,8 @@ impl RenderPipeline {
     }
 
     /// Checks the semantics, the streams, and the parameters of both entry
-    /// points of `module` for slang-rhi, then composes and links the module
-    /// with both in the session of its load and creates the shader program
+    /// points of `module` for slang-rhi, then links the composition of the
+    /// module with both in its session and creates the shader program
     /// and the render pipeline of slang-rhi.
     pub(crate) fn create(
         device: &Device,
@@ -150,12 +150,9 @@ impl RenderPipeline {
         let scopes = keys.iter().map(scope).collect();
         let (streams, buffers) = streams(&snapshot.inputs, &semantics, names)?;
         let session = module.compile_session();
-        let linked = layout::link_program(
-            session.session(),
-            &[module.slang_module()],
-            [&vertex.entry_point, &fragment.entry_point],
-            &Messages::default(),
-        )?;
+        let linked = module
+            .composition()
+            .link([vertex.index, fragment.index], &Messages::default())?;
         let failed = |error| {
             from_rhi(CREATE, Call::Other, error).with_detail(format!(
                 "for `{}` and `{}`, slang-rhi cannot create the render pipeline",

@@ -14,6 +14,7 @@ use slang_compiler::{
 };
 
 use crate::error::{Error, ErrorKind, Result};
+use crate::link::{Composition, GenericEntryPoint};
 
 const LOAD: &str = "load a Slang module";
 
@@ -593,6 +594,16 @@ pub(crate) struct Compilation {
     /// The entry points of the ray tracing stages, in the order of the
     /// module, which is empty when the compilation did not collect them.
     pub(crate) ray_tracing: Vec<CompiledRayTracing>,
+    /// The generic entry points of the module, for which Slang generates no
+    /// code.
+    #[cfg_attr(
+        feature = "rhi",
+        expect(
+            dead_code,
+            reason = "only the load of the backend wgpu reads the snapshot of a compilation, and the backend rhi takes them from its composition"
+        )
+    )]
+    pub(crate) generic: Vec<GenericEntryPoint>,
     pub(crate) dependencies: Vec<String>,
     pub(crate) modules: Vec<SessionModule>,
 }
@@ -647,8 +658,8 @@ pub(crate) struct Source<'a> {
 
 /// The entry point that a walk describes, which the messages of its
 /// rejections name.
-#[derive(Clone, Copy)]
-enum Role {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
     Kernel,
     Vertex,
     Fragment,
@@ -656,7 +667,7 @@ enum Role {
 }
 
 impl Role {
-    fn noun(self) -> &'static str {
+    pub(crate) fn noun(self) -> &'static str {
         match self {
             Self::Kernel => "kernel",
             Self::Vertex => "vertex entry point",
@@ -691,14 +702,34 @@ pub(crate) fn compile(
     messages: &Messages,
 ) -> Result<Compilation> {
     let Linked {
+        composition,
         program,
         target,
         dependencies,
         modules,
     } = link(source, Target::new(CompileTarget::Spirv), None, messages)?;
+    let (compiled, ray_tracing) = compile_program(&program, target, ray_tracing, messages)?;
+    Ok(Compilation {
+        compiled,
+        ray_tracing,
+        generic: composition.into_generic(),
+        dependencies,
+        modules,
+    })
+}
+
+/// Returns the snapshot of `program`, a program of a session for SPIR-V, and
+/// the records of its entry points of ray tracing stages, as [`compile`]
+/// does for the program of a source.
+pub(crate) fn compile_program(
+    program: &LinkedProgram,
+    target: TargetIndex,
+    ray_tracing: Option<RayTracingRecords>,
+    messages: &Messages,
+) -> Result<(Compiled, Vec<CompiledRayTracing>)> {
     let mut traced = Vec::new();
     let (kernels, render) = walk_program(
-        &program,
+        program,
         target,
         UsageSource::Metadata,
         |at, (layout, _, code, _)| {
@@ -716,12 +747,7 @@ pub(crate) fn compile(
         ray_tracing.map(|RayTracingRecords| (UsageSource::AllUsed, &mut traced)),
         messages,
     )?;
-    Ok(Compilation {
-        compiled: Compiled { kernels, render },
-        ray_tracing: records(traced),
-        dependencies,
-        modules,
-    })
+    Ok((Compiled { kernels, render }, records(traced)))
 }
 
 /// The structure that is the element of one structured buffer, with the
@@ -801,10 +827,11 @@ pub(crate) struct LinkedEntryPoint<'p> {
     messages: &'p Messages,
 }
 
-/// A module linked with all its entry points, with the one target of its
-/// session, the paths of the files that Slang read, and the modules of
-/// the session.
+/// A module linked with all its entry points that are not generic, with the
+/// one target of its session, the paths of the files that Slang read, and the
+/// modules of the session.
 struct Linked {
+    composition: Composition,
     program: LinkedProgram,
     target: TargetIndex,
     dependencies: Vec<String>,
@@ -812,7 +839,8 @@ struct Linked {
 }
 
 /// Compiles the module of `source` as [`load_module`] does and links it with
-/// all its entry points. `messages` keeps the messages of Slang.
+/// all its entry points that are not generic. `messages` keeps the messages
+/// of Slang.
 fn link(
     source: &Source<'_>,
     target: Target,
@@ -823,12 +851,8 @@ fn link(
     let module = load_module(&global, source, target, matrix_layout, messages)?;
     let session = module.session();
     let target = session.target_index(0).map_err(Error::compile)?;
-    let entry_points = module
-        .entry_points()
-        .map_err(Error::compile)?
-        .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
-        .map_err(Error::compile)?;
-    let program = link_program(session, &[&module], &entry_points, messages)?;
+    let composition = Composition::of_module(&module)?;
+    let program = composition.link_all(messages)?;
     let dependencies = dependencies(&module)?;
     let modules = session
         .loaded_modules()
@@ -836,6 +860,7 @@ fn link(
         .map(|loaded| session_module(&loaded))
         .collect::<Result<Vec<_>>>()?;
     Ok(Linked {
+        composition,
         program,
         target,
         dependencies,
@@ -857,7 +882,17 @@ pub(crate) fn link_program<'e>(
         .map(Component::Module)
         .chain(entry_points.into_iter().map(Component::EntryPoint))
         .collect();
-    let composed = messages.keep(session.compose(&components).map_err(Error::compile)?);
+    link_components(session, &components, messages)
+}
+
+/// Composes `components`, which all belong to `session`, and links the
+/// program. `messages` keeps the messages of Slang.
+pub(crate) fn link_components(
+    session: &Session,
+    components: &[Component<'_>],
+    messages: &Messages,
+) -> Result<LinkedProgram> {
+    let composed = messages.keep(session.compose(components).map_err(Error::compile)?);
     Ok(messages.keep(composed.link().map_err(Error::compile)?))
 }
 
@@ -871,19 +906,31 @@ pub(crate) fn load_module(
     matrix_layout: Option<MatrixLayoutMode>,
     messages: &Messages,
 ) -> Result<slang_compiler::Module> {
+    let session = session(global, target, matrix_layout, source.search_paths)?;
+    let loaded = session
+        .load_module_from_source(source.name, source.path, source.text)
+        .map_err(Error::compile)?;
+    Ok(messages.keep(loaded))
+}
+
+/// Creates a session from `global` with `target`, the search paths, and, when
+/// given, the matrix layout `matrix_layout`, whose SPIR-V keeps the names of
+/// the entry points.
+pub(crate) fn session(
+    global: &GlobalSession,
+    target: Target,
+    matrix_layout: Option<MatrixLayoutMode>,
+    search_paths: &[PathBuf],
+) -> Result<Session> {
     let options = CompilerOptions::new().vulkan_use_entry_point_name(Toggle::On);
     let mut builder = Session::builder(global).target(target).options(options);
     if let Some(matrix_layout) = matrix_layout {
         builder = builder.matrix_layout_mode(matrix_layout);
     }
-    for search_path in source.search_paths {
+    for search_path in search_paths {
         builder = builder.search_path(search_path);
     }
-    let session = builder.build().map_err(Error::compile)?;
-    let loaded = session
-        .load_module_from_source(source.name, source.path, source.text)
-        .map_err(Error::compile)?;
-    Ok(messages.keep(loaded))
+    builder.build().map_err(Error::compile)
 }
 
 /// Returns the record of one module that a session holds.
@@ -910,7 +957,7 @@ fn session_module(module: &slang_compiler::Module) -> Result<SessionModule> {
 
 /// Returns the role of an entry point by its stage, or `None` for a stage
 /// that the load ignores.
-fn role_of(entry_point: EntryPointLayout<'_>) -> Result<Option<Role>> {
+pub(crate) fn role_of(entry_point: EntryPointLayout<'_>) -> Result<Option<Role>> {
     Ok(match entry_point.stage().map_err(Error::compile)? {
         Some(Stage::Compute) => Some(Role::Kernel),
         Some(Stage::Vertex) => Some(Role::Vertex),
@@ -925,11 +972,15 @@ fn role_of(entry_point: EntryPointLayout<'_>) -> Result<Option<Role>> {
     })
 }
 
-/// Returns the name of an entry point, or `None` for a vertex or fragment
-/// entry point whose name Slang cannot report, which the load skips, and
-/// fails for such a kernel.
+/// Returns the name of an entry point, the new one when it was renamed, or
+/// `None` for a vertex or fragment entry point whose name Slang cannot
+/// report, which the load skips, and fails for such a kernel.
 fn entry_point_name(entry_point: EntryPointLayout<'_>, role: Role) -> Result<Option<String>> {
-    let name = entry_point.name().map_err(Error::compile);
+    let name = match entry_point.name_override() {
+        Ok(None) => entry_point.name(),
+        name => name,
+    }
+    .map_err(Error::compile);
     if !matches!(role, Role::Kernel) {
         return Ok(name.ok().flatten().map(str::to_owned));
     }
@@ -1102,8 +1153,8 @@ fn kernel_layout(
     Ok((layout, places, code, pointer))
 }
 
-/// Walks each entry point of `program`, a module linked with all its entry
-/// points in the order of the module, for the target `target` of its
+/// Walks each entry point of `program`, such as a module linked with all its
+/// entry points in the order of the module, for the target `target` of its
 /// session, and returns what `kernel` makes of each kernel and its walk and
 /// what `render` makes of each vertex and fragment entry point, its name, and
 /// its stage, in the order of the module.
@@ -1351,7 +1402,7 @@ fn entry_point_spirv(at: &LinkedEntryPoint<'_>, name: &str) -> Result<Vec<u32>> 
 }
 
 /// Returns the paths of the files that Slang read to compile `module`.
-fn dependencies(module: &slang_compiler::Module) -> Result<Vec<String>> {
+pub(crate) fn dependencies(module: &slang_compiler::Module) -> Result<Vec<String>> {
     module
         .dependency_file_paths()
         .map_err(Error::compile)?

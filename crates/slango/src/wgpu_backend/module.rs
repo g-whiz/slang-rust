@@ -3,7 +3,8 @@ use std::path::{self, Path, PathBuf};
 use std::rc::Rc;
 
 use slang_compiler::{
-    CompileTarget, CompilerOptions, Diagnostics, GlobalSession, LinkedProgram, Target, Toggle,
+    CompileTarget, CompilerOptions, Diagnostics, GlobalSession, LinkedProgram, Session, Target,
+    Toggle,
 };
 
 use super::device::Device;
@@ -13,9 +14,10 @@ use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FIND, FunctionModule, Generated, Mode, get_or_try_init};
 use crate::layout::{
-    self, Binding, Compiled, CompiledKernel, KernelLayout, Messages, Rejection, Resource, Source,
-    Usage, UsageSource,
+    self, Binding, Compilation, Compiled, CompiledKernel, KernelLayout, Messages, Rejection,
+    Resource, Source, Usage, UsageSource,
 };
+use crate::link::{Composition, no_functions};
 use crate::module::{Loaded, Origin, RejectedKernel};
 
 /// A module that generated code embeds for the backend wgpu: its layout
@@ -44,9 +46,9 @@ pub(crate) struct Module {
 /// lookup, so that a program that looks up no function keeps no Slang
 /// object.
 struct Functions {
-    /// The source of the module, or `None` for an embedded snapshot, which
-    /// holds none.
-    source: Option<OwnedSource>,
+    /// The source of the module, or what returns the error of a module
+    /// without one, which is an embedded snapshot or the result of a link.
+    source: std::result::Result<OwnedSource, fn() -> Error>,
     module: OnceCell<slang_compiler::Module>,
     linked: OnceCell<LinkedProgram>,
     /// The module compiled once more at the first derivative, in the session
@@ -121,23 +123,63 @@ impl OwnedSource {
     }
 }
 
+/// The Slang session of a [`crate::LinkSession`], with the settings of a
+/// load.
+pub(crate) struct LinkSession {
+    session: Session,
+}
+
+impl LinkSession {
+    pub(crate) fn new(_device: &Device, search_paths: &[PathBuf]) -> Result<Self> {
+        let global = GlobalSession::new().map_err(Error::compile)?;
+        let target = Target::new(CompileTarget::Spirv);
+        Ok(Self {
+            session: layout::session(&global, target, None, search_paths)?,
+        })
+    }
+
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
+}
+
 impl Module {
+    /// Compiles `composition`, whose modules belong to `session`, to SPIR-V
+    /// and creates every kernel of it on the device. `messages` holds the
+    /// messages of Slang for the composition.
+    pub(crate) fn link(
+        device: &Device,
+        session: &LinkSession,
+        composition: Composition,
+        messages: Messages,
+    ) -> Result<Loaded> {
+        let program = composition.link_all(&messages)?;
+        let target = session.session.target_index(0).map_err(Error::compile)?;
+        let (compiled, _) = layout::compile_program(&program, target, None, &messages)?;
+        let mut loaded = Self::load_compiled(device, compiled, Err(no_functions))?;
+        loaded.leave_out(composition.into_generic(), false);
+        loaded.diagnostics = messages.into_diagnostics();
+        Ok(loaded)
+    }
+
     /// Compiles the module of `source` to SPIR-V and creates every kernel of
     /// it on the device.
     pub(crate) fn load(device: &Device, source: &Source<'_>, _origin: Origin) -> Result<Loaded> {
         let messages = Messages::default();
-        let compiled = layout::compile(source, None, &messages)?.compiled;
+        let Compilation {
+            compiled, generic, ..
+        } = layout::compile(source, None, &messages)?;
         let source = OwnedSource::new(source);
-        Ok(Loaded {
-            diagnostics: messages.into_diagnostics(),
-            ..Self::load_compiled(device, compiled, Some(source))?
-        })
+        let mut loaded = Self::load_compiled(device, compiled, Ok(source))?;
+        loaded.leave_out(generic, false);
+        loaded.diagnostics = messages.into_diagnostics();
+        Ok(loaded)
     }
 
     /// Decodes the encoded snapshot of an embedded module and creates every
     /// kernel of it on the device, with no call into Slang.
     pub(crate) fn load_embedded(device: &Device, embedded: &Embedded<'_>) -> Result<Loaded> {
-        Self::load_compiled(device, encoding::decode(embedded.encoded)?, None)
+        Self::load_compiled(device, encoding::decode(embedded.encoded)?, Err(no_source))
     }
 
     /// Creates every kernel of the snapshot of a compilation on the device,
@@ -150,7 +192,7 @@ impl Module {
     fn load_compiled(
         device: &Device,
         compiled: Compiled,
-        source: Option<OwnedSource>,
+        source: std::result::Result<OwnedSource, fn() -> Error>,
     ) -> Result<Loaded> {
         let mut kernels = Vec::new();
         let mut rejected = Vec::new();
@@ -197,9 +239,7 @@ impl Module {
             linked,
             ..
         } = &*self.functions;
-        let Some(source) = source else {
-            return Err(no_source());
-        };
+        let source = source.as_ref().map_err(|error| error())?;
         let module = get_or_try_init(module, || {
             let global = GlobalSession::new().map_err(Error::compile)?;
             source.compile(&global, CompilerOptions::default())
@@ -221,7 +261,7 @@ impl Module {
             derivatives,
             ..
         } = &*self.functions;
-        let source = source.as_ref().ok_or_else(no_source)?;
+        let source = source.as_ref().map_err(|error| error())?;
         get_or_try_init(derivatives, || {
             let options = CompilerOptions::new().emit_spirv_directly(Toggle::Off);
             source.compile(module.session().global_session(), options)

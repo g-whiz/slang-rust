@@ -23,8 +23,10 @@ const FIND: &str = "find a kernel";
 /// `rhi`, its entry points of ray tracing stages.
 ///
 /// Load a module with [`Device::load_module`] or
-/// [`Device::load_module_from_source`], then get its kernels by name with
-/// [`Module::kernel`] or go through all of them with [`Module::kernels`],
+/// [`Device::load_module_from_source`], or link one from several Slang
+/// modules with [`LinkSession::link`](crate::LinkSession::link), then get its
+/// kernels by name with [`Module::kernel`] or go through all of them with
+/// [`Module::kernels`],
 /// create a [`RenderPipeline`](crate::RenderPipeline) from a vertex and a
 /// fragment entry point with
 /// [`RenderPipeline::new`](crate::RenderPipeline::new), and create a
@@ -145,7 +147,9 @@ impl Module {
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::NotFound`] when no compute
     /// entry point of the module has the name, and of kind
-    /// [`ErrorKind::InvalidArgument`] when the kernel uses more storage
+    /// [`ErrorKind::InvalidArgument`] when the kernel is generic and has no
+    /// types, which a [`Specialization`](crate::Specialization) of a link
+    /// gives it, or when the kernel uses more storage
     /// buffers, which are its `StructuredBuffer` and `RWStructuredBuffer`
     /// parameters, than the device allows, which only a build with the feature
     /// `wgpu` checks. The kind is [`ErrorKind::Unsupported`] in the cases
@@ -451,7 +455,7 @@ impl Device {
 
     /// Wraps what the backend created for one load as a module of this
     /// device.
-    fn module(&self, loaded: Loaded) -> Module {
+    pub(crate) fn module(&self, loaded: Loaded) -> Module {
         let Loaded {
             module,
             kernels,
