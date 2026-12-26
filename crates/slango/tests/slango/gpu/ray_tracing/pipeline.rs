@@ -616,7 +616,7 @@ fn a_trace_refuses_bad_arguments_and_sizes_before_any_work_reaches_the_device() 
 
 /// A ray generation entry point that samples the pixel of `image` at the
 /// centre of the pixel of each ray with `nearest`, and writes it.
-const SAMPLE: &str = r#"
+pub(in crate::gpu) const SAMPLE: &str = r#"
 Texture2D<float4> image;
 SamplerState nearest;
 RWStructuredBuffer<float4> output;

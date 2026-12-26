@@ -1402,6 +1402,7 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr::NonNull;
 
+    use slang_compiler_sys::SlangImageFormat;
     use slang_rhi_sys::{IBuffer, IDevice, ITexture};
 
     use super::{
@@ -1419,7 +1420,9 @@ mod tests {
     use crate::parameters::Parameters;
     use crate::render_pipeline::{InputSlotClass, StreamLayout};
     use crate::shader_object::tests::{PLAIN_2D, bound_texture};
-    use crate::shader_object::{BindingRange, BoundTexture, RangeKind, ShaderObject, ShaderOffset};
+    use crate::shader_object::{
+        BindingRange, BoundTexture, RangeKind, ShaderObject, ShaderOffset, TextureType,
+    };
     use crate::texture::{TextureDimension, TextureUsage};
     use crate::texture_access::{PassTextures, Subresources, TextureAccess};
 
@@ -2339,5 +2342,251 @@ mod tests {
         assert_eq!(error.operation(), Operation::Draw);
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeRenderPass::release_raw(pass) };
+    }
+
+    /// A pass on fakes with an index buffer, in which a test binds textures and
+    /// prepares indirect draws of both kinds.
+    struct IndirectPass<'p, 'e> {
+        pass: &'p mut RenderPassEncoder<'e>,
+        log: &'p Log,
+        view: NonNull<IBuffer>,
+        arguments: NonNull<IBuffer>,
+    }
+
+    impl IndirectPass<'_, '_> {
+        /// Binds a pipeline with `textures`, one for each binding range.
+        fn bind(&mut self, textures: &[(RangeKind, BoundTexture)]) -> crate::Result<()> {
+            let view = self.view.cast();
+            self.pass
+                .bind(bound(self.log, &[]), &Parameters::default(), |root| {
+                    for (index, (kind, texture)) in (0..).zip(textures) {
+                        root.bind_texture(
+                            ShaderOffset::new(0, 0, index, 1),
+                            Some(BindingRange {
+                                binding_count: 1,
+                                kind: *kind,
+                                uniform_offset: Some(0),
+                            }),
+                            BoundTexture { view, ..*texture },
+                            &|| Some(String::from("image")),
+                        )?;
+                    }
+                    Ok(())
+                })
+        }
+
+        /// Prepares an indirect draw of each kind and returns the number of
+        /// render states that reached the native pass.
+        fn draw(&mut self, check: impl Fn(crate::Result<()>, Operation)) -> usize {
+            let states = || {
+                let events = self.log.events();
+                events
+                    .iter()
+                    .filter(|event| matches!(event, Event::RenderState { .. }))
+                    .count()
+            };
+            let before = states();
+            let region = Region {
+                device: device(8),
+                size: 20,
+                usage: BufferUsage::INDIRECT_ARGUMENT,
+                memory: MemoryType::DeviceLocal,
+            };
+            // SAFETY: the promise reaches only the fake pass, and no device
+            // reads the arguments.
+            let promise = unsafe { IndirectPromise::new() };
+            for (kind, operation) in [
+                (DrawKind::Vertices, Operation::DrawIndirect),
+                (DrawKind::Indices, Operation::DrawIndexedIndirect),
+            ] {
+                let source = (self.arguments, &region);
+                let result = self.pass.prepare_indirect(source, 0, promise, kind);
+                check(result.map(drop), operation);
+            }
+            states() - before
+        }
+
+        fn assert_draws(&mut self) {
+            let states = self.draw(|result, operation| {
+                result.unwrap_or_else(|error| panic!("{operation:?}: {error}"));
+            });
+            assert_eq!(states, 2);
+        }
+
+        /// Checks that both kinds are refused with `text` before any native
+        /// call.
+        fn assert_draws_refused(&mut self, text: &str) {
+            let states = self.draw(|result, operation| assert_refused(result, operation, text));
+            assert_eq!(states, 0);
+        }
+    }
+
+    fn assert_refused(result: crate::Result<()>, operation: Operation, text: &str) {
+        let error = result.expect_err(text);
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+        assert_eq!(error.operation(), operation, "{error}");
+        assert!(error.to_string().contains(text), "{error}");
+    }
+
+    fn with_indirect_pass(f: impl FnOnce(&mut IndirectPass<'_, '_>)) {
+        let log = Log::new();
+        let raw = FakeRenderPass::create(&log, "pass");
+        let view = FakeBuffer::create(&log, "view");
+        let arguments = FakeBuffer::create(&log, "arguments");
+        with_pass(raw, |pass| {
+            pass.index_buffer = Some(pass_buffer(&log, "indices", 0));
+            f(&mut IndirectPass {
+                pass,
+                log: &log,
+                view,
+                arguments,
+            });
+            Ok(())
+        })
+        .expect("the closure returns a value");
+        // SAFETY: the test owns the reference of `create` of each fake and
+        // releases each once. The pass releases its root object, which
+        // releases the view, when the pass is freed.
+        unsafe { FakeRenderPass::release_raw(raw) };
+        // SAFETY: as above.
+        unsafe { FakeBuffer::release_raw(view) };
+        // SAFETY: as above.
+        unsafe { FakeBuffer::release_raw(arguments) };
+    }
+
+    /// Checks that a bind of `textures` fails with `operation` and `text`, and
+    /// that no indirect draw then runs with the pipeline of the bind before it.
+    fn assert_bind_refused(
+        textures: &[(RangeKind, BoundTexture)],
+        operation: Operation,
+        text: &str,
+    ) {
+        with_indirect_pass(|pass| {
+            pass.bind(&[]).expect("no texture");
+            pass.assert_draws();
+            assert_refused(pass.bind(textures), operation, text);
+            pass.assert_draws_refused("no pipeline is bound in the pass");
+        });
+    }
+
+    const READ: RangeKind = RangeKind::ReadOnlyTexture(PLAIN_2D);
+    const WRITE: RangeKind = RangeKind::MutableTexture(PLAIN_2D);
+
+    fn read_texture() -> BoundTexture {
+        bound_texture(TextureUsage::SHADER_RESOURCE)
+    }
+
+    fn written_texture() -> BoundTexture {
+        bound_texture(TextureUsage::UNORDERED_ACCESS)
+    }
+
+    #[test]
+    fn an_indirect_draw_is_refused_after_a_bind_of_a_texture_of_another_shape_or_kind() {
+        let array = BoundTexture {
+            dimension: TextureDimension::D2Array,
+            ..read_texture()
+        };
+        let integers = BoundTexture {
+            format: Format::R32Uint,
+            ..read_texture()
+        };
+        for (texture, text) in [
+            (array, "the texture has the shape D2Array"),
+            (integers, "a shader reads the format R32Uint as"),
+        ] {
+            assert_bind_refused(&[(READ, texture)], Operation::SetTexture, text);
+        }
+    }
+
+    #[test]
+    fn an_indirect_draw_is_refused_after_a_bind_of_a_texture_that_no_shader_can_write() {
+        let cube = BoundTexture {
+            dimension: TextureDimension::Cube,
+            ..written_texture()
+        };
+        let levels = BoundTexture {
+            range: Subresources {
+                mip_count: 2,
+                ..WHOLE
+            },
+            ..written_texture()
+        };
+        let writes_cube = RangeKind::MutableTexture(TextureType {
+            dimension: Some(TextureDimension::Cube),
+            ..PLAIN_2D
+        });
+        for (kind, texture, text) in [
+            (WRITE, read_texture(), "needs the use UNORDERED_ACCESS"),
+            (writes_cube, cube, "a cube that a shader writes"),
+            (WRITE, levels, "bind a view of one"),
+        ] {
+            assert_bind_refused(&[(kind, texture)], Operation::SetTexture, text);
+        }
+    }
+
+    #[test]
+    fn an_indirect_draw_is_refused_after_a_bind_of_a_texture_of_another_declared_format() {
+        let rgba16f = RangeKind::MutableTexture(TextureType {
+            declared: Some(SlangImageFormat::SLANG_IMAGE_FORMAT_rgba16f),
+            ..PLAIN_2D
+        });
+        assert_bind_refused(
+            &[(rgba16f, written_texture())],
+            Operation::SetTexture,
+            "the parameter `image` has another format than the texture, whose format is Rgba8Unorm",
+        );
+    }
+
+    #[test]
+    fn an_indirect_draw_is_refused_after_a_bind_that_reads_and_writes_one_subresource() {
+        assert_bind_refused(
+            &[(READ, read_texture()), (WRITE, written_texture())],
+            Operation::BindRenderPipeline,
+            "take the mip level 0 of the layer 0 of one texture",
+        );
+    }
+
+    #[test]
+    fn an_indirect_draw_refuses_the_mip_level_and_layer_of_its_target_and_no_other() {
+        let part = |mip, layer| BoundTexture {
+            texture: texture(64),
+            range: Subresources {
+                mip,
+                layer,
+                ..WHOLE
+            },
+            ..read_texture()
+        };
+        with_indirect_pass(|pass| {
+            for (mip, layer) in [(1, 0), (0, 1)] {
+                pass.bind(&[(READ, part(mip, layer))])
+                    .expect("another subresource");
+                pass.assert_draws();
+            }
+            pass.bind(&[(READ, part(0, 0))]).expect("one access");
+            pass.assert_draws_refused(
+                "the mip level 0 of the layer 0 of a texture that a shader object of the pass binds is also a target of the pass",
+            );
+        });
+    }
+
+    #[test]
+    fn an_indirect_draw_refuses_a_subresource_that_one_bind_reads_and_another_writes() {
+        let part = |texture: BoundTexture, mip| BoundTexture {
+            texture: self::texture(256),
+            range: Subresources { mip, ..WHOLE },
+            ..texture
+        };
+        with_indirect_pass(|pass| {
+            pass.bind(&[(READ, part(read_texture(), 2))])
+                .expect("one access");
+            pass.assert_draws();
+            pass.bind(&[(WRITE, part(written_texture(), 1))])
+                .expect("one access");
+            pass.assert_draws();
+            pass.bind(&[(WRITE, part(written_texture(), 2))])
+                .expect("one access");
+            pass.assert_draws_refused("take the mip level 2 of the layer 0 of one texture");
+        });
     }
 }

@@ -177,8 +177,8 @@ impl Kernel {
     }
 
     /// Records one compute pass with one dispatch of `groups`, its counts of
-    /// thread groups, with the arguments of `plan` written into the shader objects of the
-    /// pipeline.
+    /// thread groups, with the arguments of `plan` written into the shader
+    /// objects of the pipeline.
     ///
     /// With an address among them, a global barrier before and after the pass
     /// orders the accesses through it, which slang-rhi does not see.

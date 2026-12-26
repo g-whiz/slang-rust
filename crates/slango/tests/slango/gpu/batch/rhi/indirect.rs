@@ -43,13 +43,13 @@ uniform uint first;
 void plan() { arguments[0] = { 3, 1, first, 0 }; }
 "#;
 
-/// Returns the promise for one command of this module.
+/// Returns the promise for one command of a test of batches.
 #[expect(
     unsafe_code,
     reason = "only a promise of the program makes an indirect command, and a test has no other way to one"
 )]
-fn promise() -> IndirectPromise {
-    // SAFETY: every argument buffer of this module that reaches a command
+pub(super) fn promise() -> IndirectPromise {
+    // SAFETY: every argument buffer of these tests that reaches a command
     // holds counts within the limits of every device and the first instance 0,
     // no shader of such a command uses the buffer, and each command gets a
     // promise of its own.

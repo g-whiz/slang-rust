@@ -1899,7 +1899,7 @@ A parameter that has no format, such as one with `float4` elements and no declar
 
 #### 11.10.4. Conflicts of Access
 
-RHI-64. After the closure of a bind has set its parameters, `bind_pipeline` of each of the three passes MUST fail with the kind `InvalidArgument` when a read-only and a read-write parameter hold a common subresource, which is one mip level of one layer of a texture, because the subresource would have to be in two states. In a render pass, `draw` and `draw_indexed` MUST fail with the same kind when two parameters of any successful binds of the pass conflict in this way. The message MUST name the mip level and the layer.
+RHI-64. After the closure of a bind has set its parameters, `bind_pipeline` of each of the three passes MUST fail with the kind `InvalidArgument` when a read-only and a read-write parameter hold a common subresource, which is one mip level of one layer of a texture, because the subresource would have to be in two states. In a render pass, `draw`, `draw_indexed`, `draw_indirect`, and `draw_indexed_indirect` MUST fail with the same kind when two parameters of any successful binds of the pass conflict in this way. The message MUST name the mip level and the layer.
 
 One bind may read some mip levels or layers of a texture and write others, which is valid use of the graphics API. A kernel computes one mip level from the level before it in this way. Two read-write parameters may hold the same subresource, because both need the same state.
 
@@ -2391,9 +2391,14 @@ The unit tests run under Miri. They cover the checks of the argument buffer and 
 
 For RHI-98, they cover nested groups, a pop without an open group, the pops of `finish`, which come before the native finish, a name with a NUL byte, and a colour value outside 0 to 1. They also cover a Vulkan device without `with_debug_labels`, on which no native label call is made and every check gives the same result.
 
+For textures, the unit tests run both kinds of indirect draw on fakes. A draw after a bind that fails for a texture of another shape, numeric kind, usage, or format, or for a conflict of access, is refused and does not use the pipeline of the bind before it. A draw is also refused when its target is bound as a parameter, or when one bind reads a subresource that another bind writes. Binds of another mip level or layer than that of the target are accepted.
+
 The `gpu` tests check computed values:
 
 - A pass writes `DispatchArguments`, and the next pass runs with them. The same runs for each of the two draws, checked by pixels.
+- A dispatch writes a texture, and a direct draw of the same command buffer samples the new texels.
+- An indirect draw into one mip level of a texture leaves the other level unchanged.
+- An indirect dispatch is refused after a bind that fails for one of the reasons that the unit tests cover, or for a sampler that suits no texture. The dispatch before that bind still runs.
 - Two submissions are in flight, each with a `Readback`, and both hold the right bytes when they are read in the reverse order. `is_ready` and `read` return `false` for a command buffer that was dropped.
 - Two timestamps around a dispatch are in order, a slot refuses a second timestamp, and `read` returns `None` before the submission.
 - `read` returns `None` after the submission for two pools of two slots, one with only its first slot written and one with only its last.

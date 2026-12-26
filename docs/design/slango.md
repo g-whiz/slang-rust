@@ -3678,6 +3678,8 @@ The read-back of a buffer without elements is the one exception. It MUST record 
 
 Every other `Readback`, and every `GpuTimer`, of a batch that was never submitted returns `None` forever, and one of a batch whose submission failed can do so. The documentation of both types MUST state this, because a loop that waits for a result would not end.
 
+A batch cannot read back a mip level of a texture, which is left for later. A program submits the batch and then calls `Texture::read_level`, which waits for the GPU.
+
 SLO-126. `Batch::time` MUST write one timestamp before it runs `f` and one after `f` succeeds, and MUST return the value of `f` with a `GpuTimer`. When `f` fails, `time` MUST return that error, and what `f` has recorded stays in the batch. `time` creates the pool of the timestamps before it records anything, so the batch stays usable when the creation fails.
 
 `f` receives the batch itself, so it can swap it for another one with `std::mem::swap`. `time` MUST then fail with `ErrorKind::InvalidArgument`, because the two timestamps would belong to different submissions.
@@ -4497,6 +4499,14 @@ These cases have `gpu` tests as well:
 - A chain of kernels in one batch that each write the buffer that the one before wrote.
 - Nested debug groups whose closure returns a value, fails, panics, or leaves another batch in place, which fails with `InvalidArgument`. Every batch can still be submitted and computes the right values.
 - The read-back of a buffer without elements, which gives an empty vector although the batch is never submitted.
+
+These cases concern textures. Each runs with direct and with indirect commands, apart from the trace, which has no indirect form:
+
+- A kernel writes a texture twice in one batch, and the call or the draw after each write samples the texels of that write.
+- A draw into one mip level fills it and leaves the other levels unchanged.
+- The program drops its handles of the textures before `submit`, and the commands still compute the right values.
+- A call or a draw that `slango` refuses with `InvalidArgument` (SLO-95, SLO-96), or a draw into a target of another shape or with several levels, leaves the batch usable. So does a trace with a texture of another shape.
+- A texture of another format than its parameter takes, and a draw that samples its own target, are refused by `slang-rhi`. The first gives `InvalidArgument` and the second `Backend`, and every later call on the batch fails with `Backend` (SLO-122).
 
 The tests of the CUDA and CPU devices cover their columns in the table of SLO-129. On the backend `wgpu`, a test checks that `Device::batch` returns `Unsupported`.
 

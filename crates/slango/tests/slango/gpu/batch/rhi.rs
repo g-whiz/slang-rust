@@ -1,6 +1,7 @@
 pub(in crate::gpu) mod group;
 pub(in crate::gpu) mod indirect;
 pub(in crate::gpu) mod readback;
+mod texture;
 pub(in crate::gpu) mod timer;
 
 use std::time::Duration;
@@ -44,6 +45,10 @@ RWStructuredBuffer<uint> target;
 [numthreads(4, 1, 1)]
 void copy(uint3 id : SV_DispatchThreadID) { target[id.x] = source[id.x] + 1; }
 "#;
+
+/// A part of the error of every call with a batch after slang-rhi failed while
+/// a command was recorded.
+const POISONED: &str = "slang-rhi failed while an earlier command of the batch was recorded";
 
 fn device() -> Device {
     device_on(AdapterSelection::Default)
@@ -367,7 +372,6 @@ fn recorded_draws_keep_the_pixels_of_the_draws_before_them() -> Result<()> {
 
 #[test]
 fn a_failure_of_slang_rhi_makes_every_later_call_on_the_batch_fail() -> Result<()> {
-    const POISONED: &str = "slang-rhi failed while an earlier command of the batch was recorded";
     let device = device();
     let kernel = kernel(&device, STEP, "advance");
     let data = Buffer::<u32>::zeroed(&device, 4)?;

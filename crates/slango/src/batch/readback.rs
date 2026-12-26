@@ -50,6 +50,10 @@ impl Batch {
     /// through an address that [`Call::address`](crate::Call::address) gave,
     /// and nothing that a later command writes.
     ///
+    /// A batch cannot read back a mip level of a texture. Submit the batch, and
+    /// then call [`Texture::read_level`](crate::Texture::read_level), which
+    /// waits for the GPU.
+    ///
     /// # Examples
     ///
     /// This example runs a kernel and does other work on the host until its
