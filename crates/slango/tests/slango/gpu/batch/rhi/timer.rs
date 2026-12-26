@@ -107,12 +107,16 @@ fn a_timed_closure_that_leaves_another_batch_is_refused() -> Result<()> {
     let mut batch = device.batch()?;
     let failure: Result<((), _)> = batch.time(|batch| {
         *batch = device.batch()?;
-        Err(kernel.call().dispatch([4, 1, 1]).expect_err("no arguments"))
+        Err(kernel
+            .call()
+            .bind("data", &data)
+            .dispatch([4, 1, 1])
+            .expect_err("no step"))
     });
     assert_refused(
         failure,
         ErrorKind::InvalidArgument,
-        "of the kernel `advance` is not set",
+        "the parameter `step` of the kernel `advance` is not set",
     );
     Ok(())
 }
