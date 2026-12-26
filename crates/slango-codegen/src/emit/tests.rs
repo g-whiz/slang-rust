@@ -87,7 +87,7 @@ fn saxpy() -> KernelInterface {
 const SAXPY: &str = r#"const _: &str = ::core::include_str!("/tmp/shaders/saxpy.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 4,
+        ::slango::__private::ENCODING_VERSION == 5,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
     impl Shader {
@@ -273,14 +273,35 @@ fn textures_and_samplers_are_borrowed_and_given_by_their_own_calls() {
     let text = format(&precompiled(vec![kernel(
         "sample",
         vec![
-            parameter("image", ParameterKind::Texture),
-            parameter("linear", ParameterKind::Sampler),
+            parameter(
+                "image",
+                ParameterKind::Texture {
+                    access: Access::ReadOnly,
+                    name: "Texture2D".to_owned(),
+                    scalar: Scalar::Float32,
+                },
+            ),
+            parameter(
+                "target",
+                ParameterKind::Texture {
+                    access: Access::ReadWrite,
+                    name: "RWTexture3D".to_owned(),
+                    scalar: Scalar::Uint32,
+                },
+            ),
+            parameter("linear", ParameterKind::Sampler { compares: false }),
+            parameter("nearer", ParameterKind::Sampler { compares: true }),
         ],
     )]));
     for line in [
         "pub struct SampleArgs<'a> {",
         "pub image: &'a ::slango::Texture,",
+        "The texture bound to the parameter `image`, a `Texture2D` with elements of `float`, which the kernel reads.",
+        "The texture bound to the parameter `target`, a `RWTexture3D` with elements of `uint`, which the kernel reads and writes.",
+        "pub target: &'a ::slango::Texture,",
         "pub linear: &'a ::slango::Sampler,",
+        "The sampler bound to the parameter `linear`, which states how the kernel reads a texture. The parameter is a `SamplerState`, which needs a sampler without a comparison.",
+        "The sampler bound to the parameter `nearer`, which states how the kernel reads a texture. The parameter is a `SamplerComparisonState`, which needs a sampler with a comparison.",
         ".texture(\"image\", args.image)",
         ".sampler(\"linear\", args.linear)",
     ] {

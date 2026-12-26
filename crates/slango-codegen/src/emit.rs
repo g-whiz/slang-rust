@@ -648,18 +648,38 @@ fn argument(owner: Owner<'_>, parameter: &Parameter, scope: &mut Scope) -> Resul
                 true,
             )
         }
-        ParameterKind::Texture => (
-            quote!(&'a ::slango::Texture),
-            format!(" The texture bound to the parameter `{path}`, which {reader} samples."),
-            true,
-        ),
-        ParameterKind::Sampler => (
-            quote!(&'a ::slango::Sampler),
-            format!(
-                " The sampler bound to the parameter `{path}`, which states how {reader} reads a texture."
-            ),
-            true,
-        ),
+        ParameterKind::Texture {
+            access,
+            name,
+            scalar,
+        } => {
+            let access = match access {
+                Access::ReadOnly => "reads",
+                Access::ReadWrite => "reads and writes",
+            };
+            let scalar = slang_type(*scalar, 1);
+            (
+                quote!(&'a ::slango::Texture),
+                format!(
+                    " The texture bound to the parameter `{path}`, a `{name}` with elements of `{scalar}`, which {reader} {access}."
+                ),
+                true,
+            )
+        }
+        ParameterKind::Sampler { compares } => {
+            let sampler = if *compares {
+                "a `SamplerComparisonState`, which needs a sampler with a comparison"
+            } else {
+                "a `SamplerState`, which needs a sampler without a comparison"
+            };
+            (
+                quote!(&'a ::slango::Sampler),
+                format!(
+                    " The sampler bound to the parameter `{path}`, which states how {reader} reads a texture. The parameter is {sampler}."
+                ),
+                true,
+            )
+        }
         ParameterKind::AccelerationStructure { .. } => (
             quote!(&'a ::slango::Tlas),
             format!(
@@ -689,8 +709,8 @@ fn call_method(kind: &ParameterKind) -> &'static str {
     match kind {
         ParameterKind::Value(_) => "set",
         ParameterKind::Buffer { .. } => "bind",
-        ParameterKind::Texture => "texture",
-        ParameterKind::Sampler => "sampler",
+        ParameterKind::Texture { .. } => "texture",
+        ParameterKind::Sampler { .. } => "sampler",
         ParameterKind::AccelerationStructure { .. } => "tlas",
         ParameterKind::UnusedCooperativeMatrix => "cooperative_vector_matrix",
     }

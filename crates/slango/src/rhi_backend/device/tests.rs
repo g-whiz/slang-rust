@@ -76,3 +76,18 @@ fn the_module_slang_neural_is_refused_on_direct3d_12_only_when_the_options_ask_f
         .expect("the module");
     assert_eq!(source.name, "slang/neural");
 }
+
+#[test]
+fn only_a_cpu_device_refuses_indirect_dispatches() {
+    let refusal = |device_type| refuse(device_type, Offer::IndirectDispatch, "call a kernel");
+    assert!(refusal(DeviceType::Platform).is_ok());
+    #[cfg(feature = "cuda")]
+    assert!(refusal(DeviceType::Cuda).is_ok());
+    #[cfg(feature = "cpu")]
+    assert_eq!(
+        refusal(DeviceType::Cpu)
+            .expect_err("the CPU has no indirect dispatches")
+            .to_string(),
+        "cannot call a kernel: a device of the type CPU offers no indirect dispatches"
+    );
+}

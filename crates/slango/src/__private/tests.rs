@@ -14,6 +14,7 @@ use crate::layout::{
     Usage,
 };
 use crate::marshal::{self, BufferElementType, SealedBufferElement};
+use crate::texture::{TexelKind, TextureShape, TextureType};
 
 mod ffi;
 
@@ -454,6 +455,14 @@ fn particle() -> layout::Structure {
     }
 }
 
+fn texture(shape: TextureShape, kind: TexelKind, access: layout::Access) -> layout::Resource {
+    layout::Resource::Texture(TextureType {
+        shape,
+        kind,
+        access,
+    })
+}
+
 /// A compilation of one kernel with a parameter of each kind, and of a
 /// render entry point, which the description leaves out.
 fn compilation() -> Compilation {
@@ -518,8 +527,8 @@ fn compilation() -> Compilation {
                     layout::Access::ReadOnly,
                     layout::ElementType::Composite,
                 ),
-                resource("image", layout::Resource::SampledTexture),
-                resource("nearest", layout::Resource::Sampler),
+                resource("image", layout::Resource::FLOAT_TEXTURE),
+                resource("nearest", layout::Resource::PLAIN_SAMPLER),
             ],
             immediates: Some(immediates),
             structures: vec![layout::UniformStructure {
@@ -687,8 +696,15 @@ fn the_description_of_a_compilation_lists_each_parameter_of_each_kernel_with_its
                     ),
                 ),
                 parameter("matrices", buffer(Access::ReadOnly, ElementType::Composite)),
-                parameter("image", ParameterKind::Texture),
-                parameter("nearest", ParameterKind::Sampler),
+                parameter(
+                    "image",
+                    ParameterKind::Texture {
+                        access: Access::ReadOnly,
+                        name: "Texture2D".to_owned(),
+                        scalar: Scalar::Float32,
+                    },
+                ),
+                parameter("nearest", ParameterKind::Sampler { compares: false }),
                 parameter(
                     "offsets",
                     value(
@@ -728,6 +744,52 @@ fn the_description_of_a_compilation_lists_each_parameter_of_each_kernel_with_its
         describe(&compilation(), &packed()).expect("the description"),
         expected
     );
+}
+
+#[test]
+fn a_texture_keeps_its_type_and_a_sampler_its_comparison_in_the_description() {
+    let mut compilation = compilation();
+    let [kernel] = compilation.compiled.kernels.as_mut_slice() else {
+        panic!("one kernel");
+    };
+    kernel.layout.bindings = vec![
+        resource(
+            "volume",
+            texture(TextureShape::D3, TexelKind::Uint, layout::Access::ReadWrite),
+        ),
+        resource(
+            "layers",
+            texture(
+                TextureShape::D2Array,
+                TexelKind::Sint,
+                layout::Access::ReadOnly,
+            ),
+        ),
+        resource("nearer", layout::Resource::Sampler { compares: true }),
+    ];
+    kernel.layout.immediates = None;
+    kernel.layout.structures = Vec::new();
+    let interface = describe(&compilation, &packed()).expect("the description");
+    let expected = [
+        parameter(
+            "volume",
+            ParameterKind::Texture {
+                access: Access::ReadWrite,
+                name: "RWTexture3D".to_owned(),
+                scalar: Scalar::Uint32,
+            },
+        ),
+        parameter(
+            "layers",
+            ParameterKind::Texture {
+                access: Access::ReadOnly,
+                name: "Texture2DArray".to_owned(),
+                scalar: Scalar::Int32,
+            },
+        ),
+        parameter("nearer", ParameterKind::Sampler { compares: true }),
+    ];
+    assert_eq!(interface.kernels[0].parameters, expected);
 }
 
 #[test]

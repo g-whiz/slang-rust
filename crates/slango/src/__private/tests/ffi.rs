@@ -129,8 +129,8 @@ fn element_structures(name: &str) -> (Structure, Structure) {
             } => Some((structure, packed)),
             ParameterKind::Value(_)
             | ParameterKind::Buffer { .. }
-            | ParameterKind::Texture
-            | ParameterKind::Sampler
+            | ParameterKind::Texture { .. }
+            | ParameterKind::Sampler { .. }
             | ParameterKind::AccelerationStructure { .. }
             | ParameterKind::UnusedCooperativeMatrix => None,
         })
@@ -242,8 +242,8 @@ fn parameter_texts(parameters: &[Parameter]) -> Vec<String> {
                 ParameterKind::Buffer {
                     access, element, ..
                 } => format!("{access:?} buffer of {}", element_text(element)),
-                ParameterKind::Texture => "texture".to_owned(),
-                ParameterKind::Sampler => "sampler".to_owned(),
+                ParameterKind::Texture { .. } => "texture".to_owned(),
+                ParameterKind::Sampler { .. } => "sampler".to_owned(),
                 ParameterKind::AccelerationStructure { used } => {
                     format!("acceleration structure, used: {used}")
                 }

@@ -511,15 +511,28 @@ fn a_texture_or_sampler_of_another_device_is_rejected() -> slango::Result<()> {
 }
 
 #[test]
-fn a_depth_texture_is_rejected() -> slango::Result<()> {
+fn a_depth_texture_is_read_with_rhi_and_an_invalid_argument_with_wgpu() -> slango::Result<()> {
     let fixture = fixture()?;
     let depth = Texture::zeroed(&fixture.device, [3, 2], TextureFormat::Depth32Float)?;
     let mut call = fixture.call_without("image");
     call.texture("image", &depth);
-    fixture.assert_rejected(
-        &call,
-        "the texture bound to the parameter `image` of the kernel `texels` has the depth format Depth32Float, which a kernel cannot sample",
-    )
+    #[cfg(feature = "rhi")]
+    {
+        call.dispatch([6, 1, 1])?;
+        assert_eq!(fixture.output.read()?, [[0, 0, 0, 255]; 6]);
+    }
+    #[cfg(feature = "wgpu")]
+    {
+        let error = call.dispatch([6, 1, 1]).expect_err("no comparison");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+        assert!(
+            error.to_string().contains(
+                "the parameter `image` of the kernel `texels` has the depth format Depth32Float"
+            ),
+            "{error}"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(feature = "unstable-wgpu-30")]

@@ -6,12 +6,14 @@ use slang_rhi::{
     Adapter, AdapterType, BufferDesc, BufferUsage, CommandEncoder, CommandQueue, DeviceInfo,
 };
 
+use super::batch::Timeline;
 use super::cooperative::Product;
 use super::error::{Call, from_rhi};
 use crate::__private::EmbeddedSource;
 use crate::device::{AdapterSelection, DeviceOptions, DeviceType, no_adapter_detail};
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::get_or_try_init;
+use crate::texture::TextureLimits;
 
 const FIND_ADAPTER: &str = "find a GPU adapter";
 const REQUEST: &str = "request a device";
@@ -57,6 +59,8 @@ struct Shared {
     /// The products with cooperative vectors that the device lists, once a
     /// load has compared the products of a kernel with them.
     products: OnceCell<Vec<Product>>,
+    /// The fence that the submitted batches signal.
+    timeline: Timeline,
 }
 
 /// The module `slang.neural` as one text. Slang finds the module of the
@@ -105,6 +109,7 @@ impl Device {
             Some(adapter) => desc.with_adapter(adapter),
             None => desc.with_device_type(device_type),
         };
+        let desc = desc.with_debug_labels(options.debug_labels);
         #[cfg(feature = "optix")]
         let desc = match &options.optix_include_dir {
             Some(dir) => desc.with_optix_include_dir(dir),
@@ -124,6 +129,7 @@ impl Device {
                 global_session,
                 neural,
                 products: OnceCell::new(),
+                timeline: Timeline::default(),
             }),
         })
     }
@@ -145,11 +151,17 @@ impl Device {
         self.info().max_buffer_size().unwrap_or(u64::MAX)
     }
 
-    /// Returns the largest width or height of a two-dimensional texture that
-    /// the device allows, or the largest number when the device reports
-    /// none.
-    pub(crate) fn max_texture_dimension(&self) -> u32 {
-        self.info().max_texture_dimension_2d().unwrap_or(u32::MAX)
+    /// Returns the largest number of texels of each shape along one axis, and
+    /// of layers, that the device allows, or the largest number for
+    /// each one that the device does not report.
+    pub(crate) fn texture_limits(&self) -> TextureLimits {
+        let info = self.info();
+        TextureLimits {
+            dimension_2d: info.max_texture_dimension_2d().unwrap_or(u32::MAX),
+            dimension_3d: info.max_texture_dimension_3d().unwrap_or(u32::MAX),
+            dimension_cube: info.max_texture_dimension_cube().unwrap_or(u32::MAX),
+            layers: info.max_texture_layers().unwrap_or(u32::MAX),
+        }
     }
 
     /// Returns the largest number of storage buffers that the device binds
@@ -223,6 +235,13 @@ impl Device {
         refuse(self.shared.device_type, Offer::Textures, operation)
     }
 
+    /// Fails with [`ErrorKind::Unsupported`] before any call into slang-rhi
+    /// when the device type of the device has no indirect dispatches, one of
+    /// which `operation` makes.
+    pub(super) fn check_indirect_dispatch(&self, operation: &'static str) -> Result<()> {
+        refuse(self.shared.device_type, Offer::IndirectDispatch, operation)
+    }
+
     /// Returns the device type with which the device was created.
     pub(super) fn device_type(&self) -> DeviceType {
         self.shared.device_type
@@ -274,6 +293,10 @@ impl Device {
 
     pub(super) fn rhi_device(&self) -> &slang_rhi::Device {
         &self.shared.device
+    }
+
+    pub(super) fn timeline(&self) -> &Timeline {
+        &self.shared.timeline
     }
 
     pub(super) fn queue(&self) -> &CommandQueue {
@@ -351,6 +374,9 @@ enum Offer {
     Rendering,
     /// Textures and samplers, which the CPU does not offer.
     Textures,
+    /// Dispatches whose arguments the device reads from a buffer, which the CPU
+    /// does not offer.
+    IndirectDispatch,
 }
 
 /// Fails with [`ErrorKind::Unsupported`] and a detail that names the device
@@ -372,11 +398,13 @@ fn lacks(device_type: DeviceType, offer: Offer) -> Option<(&'static str, &'stati
         #[cfg(feature = "cuda")]
         (DeviceType::Cuda, Offer::Rendering) => Some(("CUDA", "render pipelines")),
         #[cfg(feature = "cuda")]
-        (DeviceType::Cuda, Offer::Textures) => None,
+        (DeviceType::Cuda, Offer::Textures | Offer::IndirectDispatch) => None,
         #[cfg(feature = "cpu")]
         (DeviceType::Cpu, Offer::Rendering) => Some(("CPU", "render pipelines")),
         #[cfg(feature = "cpu")]
         (DeviceType::Cpu, Offer::Textures) => Some(("CPU", "textures or samplers")),
+        #[cfg(feature = "cpu")]
+        (DeviceType::Cpu, Offer::IndirectDispatch) => Some(("CPU", "indirect dispatches")),
     }
 }
 

@@ -4,6 +4,8 @@ slango runs [Slang](https://shader-slang.org) compute kernels and render pipelin
 
 It also [trains small neural networks](https://g-whiz.github.io/slang-rust/slango/#training-a-neural-network) with the optimizer Adam on both backends. With the feature `rhi`, a kernel can use [cooperative vectors](https://g-whiz.github.io/slang-rust/slango/#cooperative-vectors) on a Vulkan device that offers them, and the feature `neural` adds [Slang's module of neural network layers](https://g-whiz.github.io/slang-rust/slango/#slangs-neural-module).
 
+With the backend `rhi`, a program can also submit several commands in one [batch](https://g-whiz.github.io/slang-rust/slango/#batches), let the GPU decide how much work a command does, read results back without blocking, and measure GPU time.
+
 The crate builds on [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md), which a program uses instead to compile or reflect shaders without a GPU, and [slango-macros](https://github.com/g-whiz/slang-rust/blob/main/crates/slango-macros/README.md) generates typed bindings to its kernels and ray tracing pipelines while a crate builds.
 
 > [!NOTE]

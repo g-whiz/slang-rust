@@ -105,13 +105,14 @@ impl Buffer {
     }
 }
 
-/// Returns the uses of every buffer, which cover every use that a call and a
-/// draw make of it.
+/// Returns the uses of every buffer, which cover every use that a call, a
+/// draw, and an indirect command make of it.
 fn usages() -> BufferUsage {
     BufferUsage::SHADER_RESOURCE
         | BufferUsage::UNORDERED_ACCESS
         | BufferUsage::VERTEX_BUFFER
         | BufferUsage::INDEX_BUFFER
+        | BufferUsage::INDIRECT_ARGUMENT
         | BufferUsage::COPY_SOURCE
         | BufferUsage::COPY_DESTINATION
 }

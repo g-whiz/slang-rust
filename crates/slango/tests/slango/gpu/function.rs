@@ -776,18 +776,18 @@ fn a_later_use_of_a_setter_replaces_the_earlier_argument() -> slango::Result<()>
 #[test]
 fn a_function_with_a_global_that_no_call_can_give_fails_at_its_call() -> slango::Result<()> {
     let device = device_on(AdapterSelection::Default);
-    let volume = load(
+    let line = load(
         &device,
-        "Texture3D<float4> volume;\nfloat4 look(uint3 at) { return volume[at]; }",
+        "Texture1D<float4> line;\nfloat4 look(uint at) { return line[at]; }",
     );
-    let error = volume
+    let error = line
         .function("look")?
         .call()
-        .set("at", [0_u32; 3])
+        .set("at", 0_u32)
         .run()
         .expect_err("no kernel can have the texture");
     assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
-    assert!(error.to_string().contains("`volume`"), "{error}");
+    assert!(error.to_string().contains("`line`"), "{error}");
     Ok(())
 }
 

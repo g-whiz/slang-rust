@@ -161,6 +161,8 @@ impl Module {
     /// - The kernel uses a pointer, such as `uniform float* values;`, and the
     ///   build has the feature `wgpu`, or the kernel or its module declares
     ///   one on Direct3D 12.
+    /// - The kernel uses a texture that a shader writes, such as a
+    ///   `RWTexture2D`, and the build has the feature `wgpu`.
     /// - The kernel uses cooperative vectors, a `ByteAddressBuffer`, or an
     ///   `RWByteAddressBuffer`, and the build has the feature `wgpu`, or the
     ///   device offers no cooperative vectors. A CUDA or CPU device refuses

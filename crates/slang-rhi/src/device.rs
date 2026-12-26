@@ -1,6 +1,6 @@
 #[cfg(feature = "optix")]
 use std::ffi::CString;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
 #[cfg(feature = "optix")]
 use std::path::{Path, PathBuf};
@@ -18,7 +18,8 @@ use slang_compiler_sys::{
 use slang_rhi_sys::{Capability, Feature, IAdapter, IDevice, IRHI};
 
 use crate::callback::{self, Callback, DebugMessage};
-use crate::error::{self, Error, Operation, Result};
+use crate::compile_session::has_feature;
+use crate::error::{self, Error, Operation, Result, check_feature};
 use crate::guard;
 use crate::instance;
 use crate::owned::Owned;
@@ -371,6 +372,7 @@ pub struct DeviceDesc {
     device_type: DeviceType,
     adapter: Option<Adapter>,
     validation: bool,
+    debug_labels: bool,
     callback: Option<Arc<Callback>>,
     #[cfg(feature = "optix")]
     optix_include_dir: Option<PathBuf>,
@@ -379,8 +381,8 @@ pub struct DeviceDesc {
 impl DeviceDesc {
     /// Creates the description of a device that compiles with
     /// `global_session`, with the device type [`DeviceType::Default`], no
-    /// adapter, which lets slang-rhi choose one, validation off, no debug
-    /// callback, and no directory of the OptiX headers.
+    /// adapter, which lets slang-rhi choose one, validation and debug labels
+    /// off, no debug callback, and no directory of the OptiX headers.
     ///
     /// The global session is the one through which the program loads and
     /// links its modules, because a shader program of the device takes only a
@@ -397,6 +399,7 @@ impl DeviceDesc {
             device_type: DeviceType::Default,
             adapter: None,
             validation: false,
+            debug_labels: false,
             callback: None,
             #[cfg(feature = "optix")]
             optix_include_dir: None,
@@ -469,6 +472,41 @@ impl DeviceDesc {
     #[must_use]
     pub fn with_validation(self, validation: bool) -> Self {
         Self { validation, ..self }
+    }
+
+    /// Returns the description with debug labels on or off, which are off by
+    /// default.
+    ///
+    /// With debug labels, a Vulkan device passes the groups and markers of
+    /// [`CommandEncoder::push_debug_group`](crate::CommandEncoder::push_debug_group)
+    /// and
+    /// [`CommandEncoder::insert_debug_marker`](crate::CommandEncoder::insert_debug_marker)
+    /// on to a graphics debugger. Without them, these calls are valid and have
+    /// no effect there. A device of another type ignores the setting.
+    ///
+    /// The setting needs the Vulkan instance extension `VK_EXT_debug_utils`.
+    /// When the Vulkan loader does not have it, [`Device::new`] fails.
+    ///
+    /// # Examples
+    ///
+    /// This example needs a GPU driver at run time, so it is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc};
+    ///
+    /// let desc = DeviceDesc::new(GlobalSession::new()?).with_debug_labels(true);
+    /// let device = Device::new(&desc)?;
+    /// # drop(device);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_debug_labels(self, debug_labels: bool) -> Self {
+        Self {
+            debug_labels,
+            ..self
+        }
     }
 
     /// Returns the description with the closure that receives every message of
@@ -578,6 +616,7 @@ impl fmt::Debug for DeviceDesc {
             .field("device_type", &self.device_type)
             .field("adapter", &self.adapter)
             .field("validation", &self.validation)
+            .field("debug_labels", &self.debug_labels)
             .field("debug_callback", &self.callback.is_some());
         #[cfg(feature = "optix")]
         debug.field("optix_include_dir", &self.optix_include_dir);
@@ -600,13 +639,24 @@ pub struct DeviceInfo {
     max_compute_thread_group_size: [u32; 3],
     max_compute_threads_per_group: u32,
     max_buffer_size: u64,
-    max_texture_dimension_2d: u32,
+    texture_limits: TextureLimits,
     max_vertex_streams: u32,
     max_vertex_input_elements: u32,
     acceleration_structures: bool,
     ray_tracing: bool,
     ray_queries: bool,
     cooperative_vectors: CooperativeVectorSupport,
+    timestamp_frequency: u64,
+}
+
+/// The largest sizes in texels along an axis of each shape of texture and the
+/// largest number of layers, each 0 when the device does not report it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct TextureLimits {
+    pub(crate) dimension_2d: u32,
+    pub(crate) dimension_3d: u32,
+    pub(crate) dimension_cube: u32,
+    pub(crate) layers: u32,
 }
 
 /// What a device offers of cooperative vectors.
@@ -736,7 +786,56 @@ impl DeviceInfo {
     /// See the example of [`Device::info`].
     #[must_use]
     pub fn max_texture_dimension_2d(&self) -> Option<u32> {
-        reported(self.max_texture_dimension_2d)
+        reported(self.texture_limits.dimension_2d)
+    }
+
+    /// Returns the largest width, height, and depth in texels of a
+    /// three-dimensional texture,
+    /// which [`Device::create_texture`] checks.
+    ///
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. It is
+    /// `None` when the device does not report it, as on the CPU, and the
+    /// crate then checks nothing against it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::info`].
+    #[must_use]
+    pub fn max_texture_dimension_3d(&self) -> Option<u32> {
+        reported(self.texture_limits.dimension_3d)
+    }
+
+    /// Returns the largest width and height in texels of the faces of a cube,
+    /// which [`Device::create_texture`] checks.
+    ///
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. It is
+    /// `None` when the device does not report it, as on the CPU, and the
+    /// crate then checks nothing against it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::info`].
+    #[must_use]
+    pub fn max_texture_dimension_cube(&self) -> Option<u32> {
+        reported(self.texture_limits.dimension_cube)
+    }
+
+    /// Returns the largest number of layers of a texture, six for each cube,
+    /// which [`Device::create_texture`] checks.
+    ///
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. It is
+    /// `None` when the device does not report it, as on the CPU, and the
+    /// crate then checks nothing against it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::info`].
+    #[must_use]
+    pub fn max_texture_layers(&self) -> Option<u32> {
+        reported(self.texture_limits.layers)
     }
 
     /// Returns the largest number of vertex buffers that one draw reads,
@@ -888,6 +987,18 @@ impl DeviceInfo {
     pub fn cooperative_vector_training(&self) -> bool {
         self.cooperative_vectors == CooperativeVectorSupport::Training
     }
+
+    /// Returns the number of ticks of a timestamp of the device in one second,
+    /// as slang-rhi reports it, which is 0 when the device reports none.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`CommandEncoder::write_timestamp`](crate::CommandEncoder::write_timestamp).
+    #[must_use]
+    pub fn timestamp_frequency(&self) -> u64 {
+        self.timestamp_frequency
+    }
 }
 
 /// Copies a NUL-terminated string that slang-rhi returned, or returns an
@@ -946,6 +1057,8 @@ pub struct Device {
     session: Session,
     global_session: GlobalSession,
     info: DeviceInfo,
+    debug_labels: bool,
+    timestamps: bool,
     #[cfg(feature = "optix")]
     optix: Option<OptixArgument>,
 }
@@ -1025,7 +1138,10 @@ impl Device {
             };
             #[cfg(feature = "optix")]
             let slang = with_entry(slang, optix_entry.as_ref());
+            let extensions = [c"VK_EXT_debug_utils".as_ptr()];
+            let vulkan = with_extensions(&extensions);
             let raw_desc = slang_rhi_sys::DeviceDesc {
+                next: device_chain(&vulkan, desc.debug_labels),
                 deviceType: desc.device_type.to_raw(),
                 adapter,
                 slang,
@@ -1044,10 +1160,12 @@ impl Device {
                 // with a count of 1, whose strings live in `optix` through the
                 // call, in which Slang copies them, whose global session lives
                 // while `global_session` does, and which the device keeps a
-                // reference of, and whose debug callback object is never
-                // freed, and with serial compilation, so that slang-rhi calls
-                // Slang only on the thread of each call of this crate. `out`
-                // is a live out-pointer.
+                // reference of, whose debug callback object is never freed,
+                // whose chain is empty or the live `vulkan`, which names one
+                // static string in the live `extensions`, and with serial
+                // compilation, so that slang-rhi calls Slang only on the
+                // thread of each call of this crate. `out` is a live
+                // out-pointer.
                 unsafe { IRHI::createDevice(rhi.as_ptr(), &raw const raw_desc, &raw mut out) }
             });
             error::check(Operation::CreateDevice, result, None)?;
@@ -1057,6 +1175,7 @@ impl Device {
         })?;
         let device = raw.as_ptr();
         let info = read_info(&raw)?;
+        let timestamps = has_feature(raw.as_non_null(), Feature::TimestampQuery);
         let mut session: *mut ISession = ptr::null_mut();
         let result = guard::call("IDevice::getSlangSession", || {
             // SAFETY: `device` is live, and `session` is a live out-pointer.
@@ -1075,6 +1194,8 @@ impl Device {
             session,
             global_session,
             info,
+            debug_labels: desc.debug_labels,
+            timestamps,
             #[cfg(feature = "optix")]
             optix,
         })
@@ -1126,6 +1247,20 @@ impl Device {
         &self.session
     }
 
+    /// Returns whether a debug group or marker may reach slang-rhi.
+    ///
+    /// On Vulkan, slang-rhi calls functions of `VK_EXT_debug_utils` for them,
+    /// which are valid only when the instance has the extension.
+    pub(crate) fn takes_debug_labels(&self) -> bool {
+        takes_debug_labels(self.info.device_type(), self.debug_labels)
+    }
+
+    /// Checks that slang-rhi reports timestamps for the device, which
+    /// `operation` needs.
+    pub(crate) fn check_timestamps(&self, operation: Operation) -> Result<()> {
+        check_feature(self.timestamps, "TimestampQuery", operation)
+    }
+
     pub(crate) fn as_ptr(&self) -> *mut IDevice {
         self.raw.as_ptr()
     }
@@ -1145,10 +1280,8 @@ impl Device {
         self.info.max_compute_dispatch_thread_groups
     }
 
-    /// Returns the largest width and height of a texture, or 0 when the
-    /// device does not report it.
-    pub(crate) fn max_texture_size(&self) -> u32 {
-        self.info.max_texture_dimension_2d
+    pub(crate) fn texture_limits(&self) -> TextureLimits {
+        self.info.texture_limits
     }
 
     /// Returns the largest numbers of vertex streams and of input elements,
@@ -1220,12 +1353,7 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
     let limits = &info.limits;
     let device_type = DeviceType::from_raw(info.deviceType, Operation::CreateDevice)?;
     let ray_tracing_offered = offers_ray_tracing(device_type, cfg!(feature = "optix"));
-    let has_feature = |feature: Feature| {
-        guard::call("IDevice::hasFeature", || {
-            // SAFETY: `device` is live while `raw` lives.
-            unsafe { IDevice::hasFeature(device, feature) }
-        })
-    };
+    let has_feature = |feature: Feature| has_feature(raw.as_non_null(), feature);
     let traces = |feature: Feature| ray_tracing_offered && has_feature(feature);
     let cooperative_vectors = cooperative_vector_support(
         device_type,
@@ -1245,14 +1373,51 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         max_compute_thread_group_size: limits.maxComputeThreadGroupSize,
         max_compute_threads_per_group: limits.maxComputeThreadsPerGroup,
         max_buffer_size: limits.maxBufferSize,
-        max_texture_dimension_2d: limits.maxTextureDimension2D,
+        texture_limits: TextureLimits {
+            dimension_2d: limits.maxTextureDimension2D,
+            dimension_3d: limits.maxTextureDimension3D,
+            dimension_cube: limits.maxTextureDimensionCube,
+            layers: limits.maxTextureLayers,
+        },
         max_vertex_streams: limits.maxVertexStreams,
         max_vertex_input_elements: limits.maxVertexInputElements,
         acceleration_structures: traces(Feature::AccelerationStructure),
         ray_tracing: traces(Feature::RayTracing),
         ray_queries: traces(Feature::RayQuery),
         cooperative_vectors,
+        timestamp_frequency: info.timestampFrequency,
     })
+}
+
+/// Returns the extended description of a Vulkan device whose instance has the
+/// extension that `extensions` names.
+fn with_extensions(extensions: &[*const c_char; 1]) -> slang_rhi_sys::VulkanDeviceExtendedDesc {
+    slang_rhi_sys::VulkanDeviceExtendedDesc {
+        instanceExtensionCount: 1,
+        instanceExtensions: extensions.as_ptr(),
+        ..slang_rhi_sys::VulkanDeviceExtendedDesc::default()
+    }
+}
+
+/// Returns the chain of the description of a device, which holds `labels`, the
+/// extension of debug labels, when `debug_labels` is true, and nothing
+/// otherwise.
+fn device_chain(
+    labels: &slang_rhi_sys::VulkanDeviceExtendedDesc,
+    debug_labels: bool,
+) -> *const c_void {
+    if debug_labels {
+        ptr::from_ref(labels).cast()
+    } else {
+        ptr::null()
+    }
+}
+
+/// Returns whether a debug group or marker may reach slang-rhi on a device of
+/// the type `device_type`, opened with debug labels when `debug_labels` is
+/// true.
+fn takes_debug_labels(device_type: DeviceType, debug_labels: bool) -> bool {
+    debug_labels || device_type != DeviceType::Vulkan
 }
 
 /// Returns whether a device of the type `device_type` can offer acceleration
@@ -1392,6 +1557,7 @@ mod tests {
     use std::ffi::c_char;
     #[cfg(feature = "optix")]
     use std::path::Path;
+    use std::ptr;
 
     #[cfg(feature = "optix")]
     use slang_compiler::CompilerOptions;
@@ -1401,13 +1567,33 @@ mod tests {
     #[cfg(feature = "optix")]
     use super::optix_argument;
     use super::{
-        Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, name_from_array,
-        offers_ray_tracing, reported, reported_axes, within_limit,
+        Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, device_chain,
+        name_from_array, offers_ray_tracing, reported, reported_axes, takes_debug_labels,
+        with_extensions, within_limit,
     };
     use crate::ErrorKind;
     use crate::error::Operation;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
+
+    #[test]
+    fn the_chain_of_a_device_holds_the_extension_only_with_debug_labels() {
+        let extensions = [c"VK_EXT_debug_utils".as_ptr()];
+        let vulkan = with_extensions(&extensions);
+        assert_eq!(vulkan.instanceExtensionCount, 1);
+        assert_eq!(vulkan.instanceExtensions, extensions.as_ptr());
+        assert!(device_chain(&vulkan, false).is_null());
+        assert_eq!(device_chain(&vulkan, true), ptr::from_ref(&vulkan).cast());
+    }
+
+    #[test]
+    fn only_a_vulkan_device_without_debug_labels_takes_none() {
+        assert!(!takes_debug_labels(DeviceType::Vulkan, false));
+        assert!(takes_debug_labels(DeviceType::Vulkan, true));
+        for device_type in [DeviceType::D3d12, DeviceType::Cuda, DeviceType::Cpu] {
+            assert!(takes_debug_labels(device_type, false), "{device_type:?}");
+        }
+    }
 
     #[test]
     fn a_limit_of_zero_is_not_reported() {
@@ -1511,13 +1697,14 @@ mod tests {
                 max_compute_thread_group_size: [0; 3],
                 max_compute_threads_per_group: 0,
                 max_buffer_size: 0,
-                max_texture_dimension_2d: 0,
+                texture_limits: super::TextureLimits::default(),
                 max_vertex_streams: 0,
                 max_vertex_input_elements: 0,
                 acceleration_structures: false,
                 ray_tracing: false,
                 ray_queries: false,
                 cooperative_vectors: cooperative_vector_support(device_type, feature, training),
+                timestamp_frequency: 0,
             };
             assert_eq!(
                 [

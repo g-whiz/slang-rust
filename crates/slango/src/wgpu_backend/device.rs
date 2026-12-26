@@ -2,8 +2,16 @@ use std::sync::Arc;
 
 use crate::device::{AdapterSelection, DeviceOptions, DeviceType, no_adapter_detail};
 use crate::error::{Error, ErrorKind, Result};
+use crate::texture::TextureLimits;
 
 const FIND_ADAPTER: &str = "find a GPU adapter";
+
+/// The features with which a device filters, blends, and draws into more
+/// formats of floating-point numbers, which a device has when its adapter
+/// offers them.
+const FORMAT_FEATURES: ::wgpu::Features = ::wgpu::Features::FLOAT32_FILTERABLE
+    .union(::wgpu::Features::FLOAT32_BLENDABLE)
+    .union(::wgpu::Features::RG11B10UFLOAT_RENDERABLE);
 
 /// The wgpu device of a [`crate::Device`] with the queue through which it
 /// submits work.
@@ -77,10 +85,16 @@ impl Device {
         self.handle.limits().max_buffer_size
     }
 
-    /// Returns the largest width or height of a two-dimensional texture that
-    /// the device allows.
-    pub(crate) fn max_texture_dimension(&self) -> u32 {
-        self.handle.limits().max_texture_dimension_2d
+    /// Returns the largest number of texels of each shape along one axis, and
+    /// of layers, that the device allows.
+    pub(crate) fn texture_limits(&self) -> TextureLimits {
+        let limits = self.handle.limits();
+        TextureLimits {
+            dimension_2d: limits.max_texture_dimension_2d,
+            dimension_3d: limits.max_texture_dimension_3d,
+            dimension_cube: limits.max_texture_dimension_2d,
+            layers: limits.max_texture_array_layers,
+        }
     }
 
     /// Returns the largest number of storage buffers that the device binds
@@ -203,12 +217,12 @@ fn request_adapter(
 }
 
 fn request_device(adapter: &::wgpu::Adapter) -> Result<Device> {
-    let required_features = adapter.features() & ::wgpu::Features::IMMEDIATES;
+    let required_features = adapter.features() & (::wgpu::Features::IMMEDIATES | FORMAT_FEATURES);
     let offered = adapter.limits();
-    let max_immediate_size = if required_features.is_empty() {
-        0
-    } else {
+    let max_immediate_size = if required_features.contains(::wgpu::Features::IMMEDIATES) {
         offered.max_immediate_size
+    } else {
+        0
     };
     let descriptor = ::wgpu::DeviceDescriptor {
         label: Some("slango"),

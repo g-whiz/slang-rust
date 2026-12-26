@@ -79,7 +79,7 @@ fn globals(usage: Usage, values: &[&str], pointers: &[&str]) -> Binding {
 #[test]
 fn a_path_repeats_only_when_two_used_parameters_have_it() {
     let (used, unused) = (Usage::Used, Usage::Unused);
-    let texture = |usage| binding("map", usage, Resource::SampledTexture);
+    let texture = |usage| binding("map", usage, Resource::FLOAT_TEXTURE);
     for usages in [(used, unused), (unused, used), (unused, unused)] {
         assert_eq!(
             repeated_path(&[texture(usages.0), texture(usages.1)], None),
@@ -120,7 +120,7 @@ fn the_name_of_a_block_is_no_path_that_a_program_sets() {
         let resource = Resource::UniformBuffer(block(values, &[]));
         binding("p", Usage::Used, resource)
     };
-    let buffer = binding("p", Usage::Used, Resource::SampledTexture);
+    let buffer = binding("p", Usage::Used, Resource::FLOAT_TEXTURE);
     assert_eq!(repeated_path(&[of(&["p.a"]), of(&["p.b"])], None), None);
     assert_eq!(repeated_path(&[of(&["p.a"]), buffer], None), None);
     assert_eq!(repeated_path(&[of(&["p"])], None), None);
@@ -148,7 +148,7 @@ fn a_repeated_global_name_refuses_each_entry_point_that_uses_it() {
     assert_eq!(refused(&[globals(used, &["x.a"], &[])]), expected);
     assert_eq!(refused(&[globals(used, &["y", "x"], &[])]), expected);
     assert_eq!(
-        refused(&[binding("x.map", used, Resource::SampledTexture)]),
+        refused(&[binding("x.map", used, Resource::FLOAT_TEXTURE)]),
         expected
     );
     assert_eq!(refused(&[globals(Usage::Unused, &["x.a"], &[])]), None);
@@ -159,8 +159,8 @@ fn a_repeated_global_name_refuses_each_entry_point_that_uses_it() {
 fn two_parameters_at_one_path_refuse_an_entry_point_without_a_repeated_global() {
     let refused = |usage| {
         let bindings = [
-            binding("map", Usage::Used, Resource::SampledTexture),
-            binding("map", usage, Resource::Sampler),
+            binding("map", Usage::Used, Resource::FLOAT_TEXTURE),
+            binding("map", usage, Resource::PLAIN_SAMPLER),
         ];
         ambiguity(Role::Fragment, "paint", &bindings, None, &[])
             .map(|rejection| (rejection.kind, rejection.detail))

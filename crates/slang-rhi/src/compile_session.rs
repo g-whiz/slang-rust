@@ -255,7 +255,7 @@ fn session_target(
 }
 
 /// Returns whether the device reports `feature`.
-fn has_feature(device: NonNull<IDevice>, feature: Feature) -> bool {
+pub(crate) fn has_feature(device: NonNull<IDevice>, feature: Feature) -> bool {
     guard::call("IDevice::hasFeature", || {
         // SAFETY: `device` is live while the `Device` that the caller
         // borrows lives, and `feature` is a value of the enumeration.

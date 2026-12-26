@@ -9,8 +9,9 @@ Most programs start with the crate slango and use it to do these things:
 - Run compute kernels and draw with render pipelines.
 - Call plain Slang functions over tensors, compute their gradients, and train small neural networks.
 - Trace rays, and run compute kernels on CUDA or on the central processing unit (CPU).
+- Submit several commands in one batch, let the GPU decide how much work a command does, read results back without blocking, measure GPU time, and name commands for a graphics debugger.
 
-slango uses [wgpu](https://wgpu.rs) by default. With its feature `rhi`, it uses [slang-rhi](https://github.com/shader-slang/slang-rhi), the render hardware interface of Slang, instead. Ray tracing needs `rhi`, and CUDA and the CPU need further features, which turn `rhi` on.
+slango uses [wgpu](https://wgpu.rs) by default. With its feature `rhi`, it uses [slang-rhi](https://github.com/shader-slang/slang-rhi), the render hardware interface of Slang, instead. Ray tracing and batches need `rhi`, and CUDA and the CPU need further features, which turn `rhi` on.
 
 Other crates generate typed Rust bindings to a Slang file, compile shaders without a GPU, and show what a shader draws in a [Slint](https://slint.dev) user interface.
 
@@ -28,7 +29,7 @@ All crates share one version and require each other at exactly that version. If 
 | [slango-macros](https://github.com/g-whiz/slang-rust/blob/main/crates/slango-macros/README.md) | Generate typed Rust bindings to a Slang file while your crate builds, for use with slango. | [slango_macros](https://g-whiz.github.io/slang-rust/slango_macros/) |
 | [slang-compiler](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler/README.md) | Compile Slang shaders and reflect their parameters, with no GPU. | [slang_compiler](https://g-whiz.github.io/slang-rust/slang_compiler/) |
 | [slang-slint](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-slint/README.md) | Show what slango draws through wgpu in a Slint user interface. | [slang_slint](https://g-whiz.github.io/slang-rust/slang_slint/) |
-| [slang-rhi](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-rhi/README.md) | Call slang-rhi through a safe API where slango does not offer enough control. | [slang_rhi](https://g-whiz.github.io/slang-rust/slang_rhi/) |
+| [slang-rhi](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-rhi/README.md) | Call slang-rhi through a safe API where slango does not offer enough control, such as over the fences of a submission. | [slang_rhi](https://g-whiz.github.io/slang-rust/slang_rhi/) |
 | [slango-codegen](https://github.com/g-whiz/slang-rust/blob/main/crates/slango-codegen/README.md) | Generate the typed bindings of slango-macros outside a macro call, such as to print them. | [slango_codegen](https://g-whiz.github.io/slang-rust/slango_codegen/) |
 | [slang-compiler-sys](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-compiler-sys/README.md) | Call the raw Slang API where slang-compiler has no safe wrapper. | [slang_compiler_sys](https://g-whiz.github.io/slang-rust/slang_compiler_sys/) |
 | [slang-rhi-sys](https://github.com/g-whiz/slang-rust/blob/main/crates/slang-rhi-sys/README.md) | Call the raw slang-rhi API where slang-rhi has no safe wrapper. | [slang_rhi_sys](https://g-whiz.github.io/slang-rust/slang_rhi_sys/) |

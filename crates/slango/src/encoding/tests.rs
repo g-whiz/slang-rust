@@ -8,6 +8,7 @@ use crate::layout::{
     FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource, Scalar,
     Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
 };
+use crate::texture::{TexelKind, TextureShape, TextureType};
 
 const SCALARS: [Scalar; 4] = [Scalar::Bool, Scalar::Int32, Scalar::Uint32, Scalar::Float32];
 
@@ -206,8 +207,26 @@ fn bindings() -> Vec<Binding> {
     }
     resources.push(Resource::UniformBuffer(full_block()));
     resources.push(Resource::UniformBuffer(empty_block()));
-    resources.push(Resource::SampledTexture);
-    resources.push(Resource::Sampler);
+    for shape in [
+        TextureShape::D2,
+        TextureShape::D2Array,
+        TextureShape::D3,
+        TextureShape::Cube,
+        TextureShape::CubeArray,
+    ] {
+        for kind in [TexelKind::Float, TexelKind::Sint, TexelKind::Uint] {
+            for access in [Access::ReadOnly, Access::ReadWrite] {
+                resources.push(Resource::Texture(TextureType {
+                    shape,
+                    kind,
+                    access,
+                }));
+            }
+        }
+    }
+    for compares in [false, true] {
+        resources.push(Resource::Sampler { compares });
+    }
     resources.push(Resource::AccelerationStructure);
     (0_u32..)
         .zip(resources)
@@ -318,6 +337,14 @@ fn full() -> Compiled {
     }
 }
 
+/// A `RWTexture2DArray<uint>`, of another shape, kind, and access than the first
+/// variant of each.
+const WRITTEN_LAYERS: Resource = Resource::Texture(TextureType {
+    shape: TextureShape::D2Array,
+    kind: TexelKind::Uint,
+    access: Access::ReadWrite,
+});
+
 /// A small snapshot with one storage buffer of a structure, one uniform
 /// buffer, immediates, and one rejected render record, for the tests that
 /// decode every variation of its bytes.
@@ -366,6 +393,8 @@ fn small() -> Compiled {
                 pointers: Vec::new(),
             }),
         ),
+        binding("w", 2, Usage::Used, WRITTEN_LAYERS),
+        binding("c", 3, Usage::Used, Resource::Sampler { compares: true }),
     ];
     let immediates = UniformBlock {
         size: 4,
@@ -378,7 +407,7 @@ fn small() -> Compiled {
     }
 }
 
-/// A small snapshot with one usable render record that has a binding,
+/// A small snapshot with one usable render record that has two bindings,
 /// immediates, and one attribute, for the tests that decode every variation
 /// of its bytes.
 fn small_render() -> Compiled {
@@ -389,7 +418,10 @@ fn small_render() -> Compiled {
             stage: RenderStage::Vertex,
             usable: Ok(UsableRender {
                 layout: RenderLayout {
-                    bindings: vec![binding("t", 0, Usage::Used, Resource::SampledTexture)],
+                    bindings: vec![
+                        binding("t", 0, Usage::Used, Resource::FLOAT_TEXTURE),
+                        binding("s", 1, Usage::Used, Resource::Sampler { compares: true }),
+                    ],
                     immediates: Some(UniformBlock {
                         size: 4,
                         values: vec![value("n", 0, Scalar::Uint32, Shape::Scalar)],
@@ -521,19 +553,20 @@ fn the_encoding_starts_with_the_magic_bytes_and_the_little_endian_version() {
 }
 
 /// The encoding of [`small`] in hexadecimal, 32 bytes to a line.
-const SMALL_ENCODING: [&str; 12] = [
-    "736c616e676f00530400000001000000010000006b4000000001000000ffffff",
-    "ff02000000090000007061727469636c65730000000000000000000001100000",
+const SMALL_ENCODING: [&str; 13] = [
+    "736c616e676f00530500000001000000010000006b4000000001000000ffffff",
+    "ff04000000090000007061727469636c65730000000000000000000001100000",
     "0000000000020100000050100000000000000001000000010000007000000000",
     "0000000000030302000000000000000800000000000000010200000000000000",
     "010000000100000001012c000000000000000200000001000000660000000000",
     "00000004000000000000000300010000006d1000000000000000140000000000",
-    "0000030202000000030000001000000000000000010400000000000000010000",
-    "00010000006e0000000000000000040000000000000002000200000006000000",
-    "706172616d7306000000506172616d730c000000706172616d732e696e6e6572",
-    "05000000496e6e657204000000030223070006010000000000ffffffff010000",
-    "0001000000720101042400000074686520706172616d6574657220607060206f",
-    "66206072602069732072656a656374656400000000",
+    "0000030202000000030000001000000000000000010000007702000000020000",
+    "0000020102010100000063000000000300000000030101040000000000000001",
+    "000000010000006e000000000000000004000000000000000200020000000600",
+    "0000706172616d7306000000506172616d730c000000706172616d732e696e6e",
+    "657205000000496e6e657204000000030223070006010000000000ffffffff01",
+    "00000001000000720101042400000074686520706172616d6574657220607060",
+    "206f66206072602069732072656a656374656400000000",
 ];
 
 #[test]
@@ -652,7 +685,7 @@ fn a_count_beyond_the_bytes_left_is_rejected_before_any_allocation() {
 }
 
 fn with_set(set: u32) -> Compiled {
-    let mut binding = binding("b", 0, Usage::Used, Resource::Sampler);
+    let mut binding = binding("b", 0, Usage::Used, Resource::PLAIN_SAMPLER);
     binding.set = set;
     Compiled {
         kernels: vec![kernel("k", vec![binding], None)],

@@ -1,8 +1,8 @@
 //! A fake of the interfaces `IAccelerationStructure`, `IBuffer`,
 //! `ICommandBuffer`, `ICommandEncoder`, `ICommandQueue`,
-//! `IComputePassEncoder`, `IRayTracingPassEncoder`, `IRenderPassEncoder`,
-//! `IRenderPipeline`, and `IShaderObject` of slang-rhi for the tests under
-//! Miri.
+//! `IComputePassEncoder`, `IDevice`, `IFence`, `IQueryPool`,
+//! `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, and
+//! `IShaderObject` of slang-rhi for the tests under Miri.
 //!
 //! Each fake object is a `#[repr(C)]` struct whose first field points to a
 //! static instance of the generated vtable struct of its interface, so a
@@ -13,7 +13,7 @@
 //! process.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 use std::io::Write as _;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
@@ -21,14 +21,16 @@ use std::slice;
 
 use slang_compiler_sys::{ISlangUnknown, ISlangUnknownVtbl, SlangResult, SlangUUID};
 use slang_rhi_sys::{
-    Binding, CooperativeVectorComponentType, CooperativeVectorMatrixDesc,
-    CooperativeVectorMatrixLayout, DrawArguments, IAccelerationStructure,
-    IAccelerationStructureVtbl, IBuffer, IBufferVtbl, ICommandBuffer, ICommandBufferVtbl,
-    ICommandEncoder, ICommandEncoderVtbl, ICommandQueue, ICommandQueueVtbl, IComputePassEncoder,
-    IComputePassEncoderVtbl, IComputePipeline, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl,
-    IRayTracingPassEncoder, IRayTracingPassEncoderVtbl, IRayTracingPipeline, IRenderPassEncoder,
-    IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource, IResourceVtbl,
-    IShaderObject, IShaderObjectVtbl, IShaderTable, RenderState, ShaderOffset, SubmitDesc,
+    Binding, BufferDesc, BufferUsage, CommandBufferDesc, CooperativeVectorComponentType,
+    CooperativeVectorMatrixDesc, CooperativeVectorMatrixLayout, CpuAccessMode, DrawArguments,
+    FenceDesc, IAccelerationStructure, IAccelerationStructureVtbl, IBuffer, IBufferVtbl,
+    ICommandBuffer, ICommandBufferVtbl, ICommandEncoder, ICommandEncoderVtbl, ICommandQueue,
+    ICommandQueueVtbl, IComputePassEncoder, IComputePassEncoderVtbl, IComputePipeline, IDevice,
+    IDeviceVtbl, IFence, IFenceVtbl, IPassEncoder, IPassEncoderVtbl, IPipelineVtbl, IQueryPool,
+    IQueryPoolVtbl, IRayTracingPassEncoder, IRayTracingPassEncoderVtbl, IRayTracingPipeline,
+    IRenderPassEncoder, IRenderPassEncoderVtbl, IRenderPipeline, IRenderPipelineVtbl, IResource,
+    IResourceVtbl, IShaderObject, IShaderObjectVtbl, IShaderTable, MarkerColor, MemoryType,
+    QueryPoolDesc, QueryResultState, QueryType, RenderState, ShaderOffset, SubmitDesc,
 };
 
 /// One call that the crate made on a fake object.
@@ -110,7 +112,63 @@ pub(crate) enum Event {
         source: &'static str,
         matrices: Vec<(NativeMatrix, NativeMatrix)>,
     },
+    SubmitFences {
+        object: &'static str,
+        waits: Vec<FenceValue>,
+        signals: Vec<FenceValue>,
+    },
+    CreateFence {
+        object: &'static str,
+        initial_value: u64,
+        shared: bool,
+    },
+    WaitForFences {
+        object: &'static str,
+        fences: Vec<FenceValue>,
+        all: bool,
+        timeout: u64,
+    },
+    CreateBuffer {
+        object: &'static str,
+        size: u64,
+        memory: MemoryType,
+        usage: BufferUsage,
+    },
+    CreateQueryPool {
+        object: &'static str,
+        query_type: QueryType,
+        count: u32,
+    },
+    Query {
+        object: &'static str,
+        method: &'static str,
+        index: u32,
+        count: u32,
+    },
+    CopyBuffer {
+        object: &'static str,
+        destination: BufferOffset,
+        source: BufferOffset,
+        size: usize,
+    },
+    WriteTimestamp {
+        object: &'static str,
+        pool: &'static str,
+        index: u32,
+    },
+    Label {
+        object: &'static str,
+        method: &'static str,
+        name: String,
+        colour: [u32; 3],
+    },
 }
+
+/// The name of a fake buffer with the offset that a call gave for it.
+pub(crate) type BufferOffset = (&'static str, usize);
+
+/// The name of a fake fence with the value that a call gave for it.
+pub(crate) type FenceValue = (&'static str, u64);
 
 /// The fields of the native descriptor of one matrix of a cooperative vector,
 /// which a test compares.
@@ -267,6 +325,116 @@ impl Event {
             matrices,
         }
     }
+
+    pub(crate) fn submit_fences(
+        object: &'static str,
+        waits: &[FenceValue],
+        signals: &[FenceValue],
+    ) -> Self {
+        Self::SubmitFences {
+            object,
+            waits: waits.to_vec(),
+            signals: signals.to_vec(),
+        }
+    }
+
+    pub(crate) fn create_fence(object: &'static str, initial_value: u64, shared: bool) -> Self {
+        Self::CreateFence {
+            object,
+            initial_value,
+            shared,
+        }
+    }
+
+    pub(crate) fn wait_for_fences(
+        object: &'static str,
+        fences: &[FenceValue],
+        all: bool,
+        timeout: u64,
+    ) -> Self {
+        Self::WaitForFences {
+            object,
+            fences: fences.to_vec(),
+            all,
+            timeout,
+        }
+    }
+
+    pub(crate) fn create_buffer(
+        object: &'static str,
+        size: u64,
+        memory: MemoryType,
+        usage: BufferUsage,
+    ) -> Self {
+        Self::CreateBuffer {
+            object,
+            size,
+            memory,
+            usage,
+        }
+    }
+
+    pub(crate) fn create_query_pool(
+        object: &'static str,
+        query_type: QueryType,
+        count: u32,
+    ) -> Self {
+        Self::CreateQueryPool {
+            object,
+            query_type,
+            count,
+        }
+    }
+
+    pub(crate) fn query(
+        object: &'static str,
+        method: &'static str,
+        index: u32,
+        count: u32,
+    ) -> Self {
+        Self::Query {
+            object,
+            method,
+            index,
+            count,
+        }
+    }
+
+    pub(crate) fn copy_buffer(
+        object: &'static str,
+        destination: BufferOffset,
+        source: BufferOffset,
+        size: usize,
+    ) -> Self {
+        Self::CopyBuffer {
+            object,
+            destination,
+            source,
+            size,
+        }
+    }
+
+    pub(crate) fn write_timestamp(object: &'static str, pool: &'static str, index: u32) -> Self {
+        Self::WriteTimestamp {
+            object,
+            pool,
+            index,
+        }
+    }
+
+    pub(crate) fn label(
+        object: &'static str,
+        method: &'static str,
+        name: &str,
+        colour: [f32; 3],
+    ) -> Self {
+        Self::Label {
+            object,
+            method,
+            name: String::from(name),
+            colour: colour.map(f32::to_bits),
+        }
+    }
 }
 
 /// The record of the calls on the fake objects of one test, in order.
@@ -384,6 +552,8 @@ unwinding!(unwinding3, A, B, C);
 unwinding!(unwinding4, A, B, C, D);
 unwinding!(unwinding5, A, B, C, D, E);
 unwinding!(unwinding6, A, B, C, D, E, F);
+unwinding!(unwinding7, A, B, C, D, E, F, G);
+unwinding!(unwinding8, A, B, C, D, E, F, G, H);
 
 fn unexpected() -> ! {
     #[expect(
@@ -423,6 +593,31 @@ unsafe extern "system" fn unexpected6<A, B, C, D, E, F, R>(
     _: D,
     _: E,
     _: F,
+) -> R {
+    unexpected()
+}
+
+unsafe extern "system" fn unexpected7<A, B, C, D, E, F, G, R>(
+    _: A,
+    _: B,
+    _: C,
+    _: D,
+    _: E,
+    _: F,
+    _: G,
+) -> R {
+    unexpected()
+}
+
+unsafe extern "system" fn unexpected8<A, B, C, D, E, F, G, H, R>(
+    _: A,
+    _: B,
+    _: C,
+    _: D,
+    _: E,
+    _: F,
+    _: G,
+    _: H,
 ) -> R {
     unexpected()
 }
@@ -995,14 +1190,17 @@ impl FakeCommandBuffer {
     }
 }
 
-/// The state of a fake command encoder: whether an upload fails.
+/// The state of a fake command encoder: whether an upload fails, and what
+/// `finish` answers.
 #[derive(Default)]
 struct EncoderState {
     fail_uploads: Cell<bool>,
+    finish_answer: Cell<Answer>,
 }
 
-/// A fake `ICommandEncoder`, which records uploads, conversions of matrices,
-/// and global barriers only.
+/// A fake `ICommandEncoder`, which records uploads, copies of buffers,
+/// conversions of matrices, global barriers, timestamps, and debug groups and
+/// markers, and finishes only.
 pub(crate) struct FakeEncoder;
 
 static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl {
@@ -1011,7 +1209,7 @@ static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl 
     beginRenderPass: unwinding2(unexpected2),
     beginComputePass: unwinding1(unexpected1),
     beginRayTracingPass: unwinding1(unexpected1),
-    copyBuffer: unwinding6(unexpected6),
+    copyBuffer: unwinding6(encoder_copy_buffer),
     copyTexture: ptr::null(),
     copyTextureToBuffer: ptr::null(),
     copyBufferToTexture: ptr::null(),
@@ -1033,12 +1231,12 @@ static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl 
     setTextureState: ptr::null(),
     globalBarrier: unwinding1(encoder_global_barrier),
     aliasResources: unwinding5(unexpected5),
-    pushDebugGroup: unwinding3(unexpected3),
-    popDebugGroup: unwinding1(unexpected1),
-    insertDebugMarker: unwinding3(unexpected3),
-    writeTimestamp: unwinding3(unexpected3),
+    pushDebugGroup: unwinding3(encoder_push_debug_group),
+    popDebugGroup: unwinding1(encoder_pop_debug_group),
+    insertDebugMarker: unwinding3(encoder_insert_debug_marker),
+    writeTimestamp: unwinding3(encoder_write_timestamp),
     executeCallback: unwinding2(unexpected2),
-    finish: unwinding3(unexpected3),
+    finish: unwinding3(encoder_finish),
     getNativeHandle: unwinding2(unexpected2),
 });
 
@@ -1112,6 +1310,115 @@ unsafe extern "system" fn encoder_global_barrier(this: *mut ICommandEncoder) {
     header.log.push(Event::call(header.name, "globalBarrier"));
 }
 
+unsafe extern "system" fn encoder_copy_buffer(
+    this: *mut ICommandEncoder,
+    destination: *mut IBuffer,
+    destination_offset: usize,
+    source: *mut IBuffer,
+    source_offset: usize,
+    size: usize,
+) {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
+    let encoder = unsafe { header(this) };
+    // SAFETY: the crate passes a live fake buffer.
+    let destination = unsafe { header(destination) }.name;
+    // SAFETY: as above.
+    let source = unsafe { header(source) }.name;
+    encoder.log.push(Event::copy_buffer(
+        encoder.name,
+        (destination, destination_offset),
+        (source, source_offset),
+        size,
+    ));
+}
+
+unsafe extern "system" fn encoder_write_timestamp(
+    this: *mut ICommandEncoder,
+    pool: *mut IQueryPool,
+    index: u32,
+) {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
+    let encoder = unsafe { header(this) };
+    // SAFETY: the crate passes a live fake query pool.
+    let pool = unsafe { header(pool) }.name;
+    encoder
+        .log
+        .push(Event::write_timestamp(encoder.name, pool, index));
+}
+
+unsafe extern "system" fn encoder_finish(
+    this: *mut ICommandEncoder,
+    _desc: *const CommandBufferDesc,
+    out_command_buffer: *mut *mut ICommandBuffer,
+) -> SlangResult {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
+    let object = unsafe { EncoderObject::from_this(this) };
+    let header = &object.header;
+    header.log.push(Event::call(header.name, "finish"));
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe {
+        object
+            .state
+            .finish_answer
+            .get()
+            .give(out_command_buffer, || {
+                FakeCommandBuffer::create(&header.log, "commands").as_ptr()
+            })
+    }
+}
+
+/// Records the call `method` of the fake encoder `this` with a name and a
+/// colour.
+///
+/// # Safety
+///
+/// `this` points to a live fake encoder, `name` to a C string, and `colour` to
+/// a live value. Breaking any of these is undefined behaviour.
+unsafe fn record_label(
+    this: *mut ICommandEncoder,
+    method: &'static str,
+    name: *const c_char,
+    colour: *const MarkerColor,
+) {
+    // SAFETY: the caller guarantees that `this` points to a live fake encoder.
+    let encoder = unsafe { header(this) };
+    // SAFETY: the caller guarantees that `name` points to a C string.
+    let name = unsafe { CStr::from_ptr(name) };
+    // SAFETY: the caller guarantees that `colour` points to a live value.
+    let MarkerColor { r, g, b } = unsafe { *colour };
+    encoder.log.push(Event::label(
+        encoder.name,
+        method,
+        &name.to_string_lossy(),
+        [r, g, b],
+    ));
+}
+
+unsafe extern "system" fn encoder_push_debug_group(
+    this: *mut ICommandEncoder,
+    name: *const c_char,
+    colour: *const MarkerColor,
+) {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only, and the
+    // crate passes a C string and a live colour.
+    unsafe { record_label(this, "pushDebugGroup", name, colour) };
+}
+
+unsafe extern "system" fn encoder_insert_debug_marker(
+    this: *mut ICommandEncoder,
+    name: *const c_char,
+    colour: *const MarkerColor,
+) {
+    // SAFETY: as in `encoder_push_debug_group`.
+    unsafe { record_label(this, "insertDebugMarker", name, colour) };
+}
+
+unsafe extern "system" fn encoder_pop_debug_group(this: *mut ICommandEncoder) {
+    // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
+    let header = unsafe { header(this) };
+    header.log.push(Event::call(header.name, "popDebugGroup"));
+}
+
 impl FakeEncoder {
     /// Creates a fake command encoder with one reference, which the caller
     /// owns.
@@ -1130,6 +1437,22 @@ impl FakeEncoder {
         // SAFETY: the test passes a live fake encoder.
         let object = unsafe { EncoderObject::from_this(raw.as_ptr()) };
         object.state.fail_uploads.set(true);
+    }
+
+    /// Makes every later `finish` of the fake encoder `raw` succeed with a
+    /// null command buffer.
+    pub(crate) fn answer_finish_with_null(raw: NonNull<ICommandEncoder>) {
+        // SAFETY: the test passes a live fake encoder.
+        let object = unsafe { EncoderObject::from_this(raw.as_ptr()) };
+        object.state.finish_answer.set(Answer::Null);
+    }
+
+    /// Makes every later `finish` of the fake encoder `raw` fail with
+    /// `SLANG_FAIL`.
+    pub(crate) fn answer_finish_with_failure(raw: NonNull<ICommandEncoder>) {
+        // SAFETY: the test passes a live fake encoder.
+        let object = unsafe { EncoderObject::from_this(raw.as_ptr()) };
+        object.state.finish_answer.set(Answer::Failure);
     }
 
     /// Releases one reference of a fake command encoder.
@@ -1151,6 +1474,7 @@ impl FakeEncoder {
 struct QueueState {
     in_flight: RefCell<Vec<NonNull<ICommandBuffer>>>,
     fail_submits: Cell<bool>,
+    fail_waits: Cell<bool>,
 }
 
 impl Drop for QueueState {
@@ -1171,7 +1495,7 @@ static QUEUE_VTABLE: Shared<ICommandQueueVtbl> = Shared(ICommandQueueVtbl {
     getType: unwinding1(unexpected1),
     createCommandEncoder: unwinding3(unexpected3),
     submit: unwinding2(queue_submit),
-    waitOnHost: unwinding1(unexpected1),
+    waitOnHost: unwinding1(queue_wait_on_host),
     getNativeHandle: unwinding2(unexpected2),
     getTimestampCalibration: unwinding2(unexpected2),
 });
@@ -1193,6 +1517,22 @@ unsafe extern "system" fn queue_submit(
     }
     // SAFETY: the crate passes a live descriptor.
     let desc = unsafe { &*desc };
+    // SAFETY: the crate passes `waitFenceCount` live fake fences and values.
+    let waits = unsafe { fence_values(desc.waitFenceCount, desc.waitFences, desc.waitFenceValues) };
+    // SAFETY: the crate passes `signalFenceCount` live fake fences and values.
+    let signals = unsafe {
+        fence_values(
+            desc.signalFenceCount,
+            desc.signalFences,
+            desc.signalFenceValues,
+        )
+    };
+    if !waits.is_empty() || !signals.is_empty() {
+        object
+            .header
+            .log
+            .push(Event::submit_fences(object.header.name, &waits, &signals));
+    }
     let count = usize::try_from(desc.commandBufferCount).unwrap_or(usize::MAX);
     let command_buffers = if count == 0 {
         &[][..]
@@ -1221,6 +1561,52 @@ unsafe extern "system" fn queue_submit(
     SlangResult::SLANG_OK
 }
 
+/// Returns the names of the fake fences of a native call with the values that
+/// the call gives for them.
+///
+/// # Safety
+///
+/// `fences` and `values` each point to `count` readable elements, unless
+/// `count` is 0, and each fence is a live fake fence. Breaking any of these is
+/// undefined behaviour.
+unsafe fn fence_values(
+    count: u32,
+    fences: *mut *mut IFence,
+    values: *const u64,
+) -> Vec<FenceValue> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let count = usize::try_from(count).expect("the count fits");
+    // SAFETY: the caller guarantees `count` readable pointers.
+    let fences = unsafe { slice::from_raw_parts(fences, count) };
+    // SAFETY: the caller guarantees `count` readable values.
+    let values = unsafe { slice::from_raw_parts(values, count) };
+    fences
+        .iter()
+        .zip(values)
+        .map(|(fence, value)| {
+            // SAFETY: the caller guarantees a live fake fence.
+            let header = unsafe { header(*fence) };
+            (header.name, *value)
+        })
+        .collect()
+}
+
+unsafe extern "system" fn queue_wait_on_host(this: *mut ICommandQueue) -> SlangResult {
+    // SAFETY: `QUEUE_VTABLE` belongs to a live fake queue only.
+    let object = unsafe { QueueObject::from_this(this) };
+    object
+        .header
+        .log
+        .push(Event::call(object.header.name, "waitOnHost"));
+    if object.state.fail_waits.get() {
+        SlangResult::SLANG_FAIL
+    } else {
+        SlangResult::SLANG_OK
+    }
+}
+
 impl FakeQueue {
     /// Creates a fake command queue with one reference, which the caller
     /// owns.
@@ -1239,6 +1625,14 @@ impl FakeQueue {
         // SAFETY: the test passes a live fake queue.
         let object = unsafe { QueueObject::from_this(raw.as_ptr()) };
         object.state.fail_submits.set(true);
+    }
+
+    /// Makes every later wait for the fake queue `raw` fail with
+    /// `SLANG_FAIL`.
+    pub(crate) fn answer_waits_with_failure(raw: NonNull<ICommandQueue>) {
+        // SAFETY: the test passes a live fake queue.
+        let object = unsafe { QueueObject::from_this(raw.as_ptr()) };
+        object.state.fail_waits.set(true);
     }
 
     /// Releases one reference of a fake queue.
@@ -1432,5 +1826,537 @@ impl FakeRenderPass {
     pub(crate) unsafe fn release_raw(raw: NonNull<IRenderPassEncoder>) {
         // SAFETY: the caller guarantees both conditions of `release`.
         unsafe { IRenderPassEncoder::release(raw.as_ptr()) };
+    }
+}
+
+/// The state of a fake fence: its value, the value that a wait gives it, if
+/// any, and whether a read of the value or a wait for it fails.
+struct FenceState {
+    value: Cell<u64>,
+    value_in_wait: Cell<Option<u64>>,
+    fail_reads: Cell<bool>,
+}
+
+/// A fake `IFence`, whose value only the test changes.
+pub(crate) struct FakeFence;
+
+static FENCE_VTABLE: Shared<IFenceVtbl> = Shared(IFenceVtbl {
+    base: unknown_vtable::<FenceState>(),
+    getCurrentValue: unwinding2(fence_get_current_value),
+    setCurrentValue: unwinding2(unexpected2),
+    getNativeHandle: unwinding2(unexpected2),
+    getSharedHandle: unwinding2(unexpected2),
+});
+
+type FenceObject = FakeObject<FenceState>;
+
+unsafe extern "system" fn fence_get_current_value(
+    this: *mut IFence,
+    out_value: *mut u64,
+) -> SlangResult {
+    // SAFETY: `FENCE_VTABLE` belongs to a live fake fence only.
+    let object = unsafe { FenceObject::from_this(this) };
+    object
+        .header
+        .log
+        .push(Event::call(object.header.name, "getCurrentValue"));
+    if object.state.fail_reads.get() {
+        return SlangResult::SLANG_FAIL;
+    }
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe { out_value.write(object.state.value.get()) };
+    SlangResult::SLANG_OK
+}
+
+impl FakeFence {
+    /// Creates a fake fence at the value `value` with one reference, which
+    /// the caller owns.
+    pub(crate) fn create(log: &Log, name: &'static str, value: u64) -> NonNull<IFence> {
+        FakeObject::create(
+            (&raw const FENCE_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            FenceState {
+                value: Cell::new(value),
+                value_in_wait: Cell::new(None),
+                fail_reads: Cell::new(false),
+            },
+        )
+    }
+
+    /// Sets the value of the fake fence `raw`, as a device does when it has
+    /// run a submission.
+    pub(crate) fn set_value(raw: NonNull<IFence>, value: u64) {
+        // SAFETY: the test passes a live fake fence.
+        let object = unsafe { FenceObject::from_this(raw.as_ptr()) };
+        object.state.value.set(value);
+    }
+
+    /// Makes the next wait for the fake fence `raw` give it the value `value`,
+    /// as a device does that changes the fence while the host waits.
+    pub(crate) fn set_value_in_wait(raw: NonNull<IFence>, value: u64) {
+        // SAFETY: the test passes a live fake fence.
+        let object = unsafe { FenceObject::from_this(raw.as_ptr()) };
+        object.state.value_in_wait.set(Some(value));
+    }
+
+    /// Makes every later read of the value of the fake fence `raw`, and every
+    /// wait for it, fail with `SLANG_FAIL`.
+    pub(crate) fn answer_reads_with_failure(raw: NonNull<IFence>) {
+        // SAFETY: the test passes a live fake fence.
+        let object = unsafe { FenceObject::from_this(raw.as_ptr()) };
+        object.state.fail_reads.set(true);
+    }
+
+    /// Releases one reference of a fake fence.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a live fake fence, and the caller owns the reference that
+    /// this releases. Breaking either is undefined behaviour.
+    pub(crate) unsafe fn release_raw(raw: NonNull<IFence>) {
+        // SAFETY: the caller guarantees both conditions of `release`.
+        unsafe { IFence::release(raw.as_ptr()) };
+    }
+}
+
+/// The state of a fake query pool: how many slots it has and what it answers
+/// for their results.
+struct QueryPoolState {
+    count: u32,
+    state: Cell<QueryResultState>,
+    fail_states: Cell<bool>,
+    fail_results: Cell<bool>,
+    results: RefCell<Vec<u64>>,
+}
+
+/// A fake `IQueryPool`, whose state and results only the test changes.
+pub(crate) struct FakeQueryPool;
+
+static QUERY_POOL_VTABLE: Shared<IQueryPoolVtbl> = Shared(IQueryPoolVtbl {
+    base: unknown_vtable::<QueryPoolState>(),
+    getDesc: unwinding1(unexpected1),
+    getResultState: unwinding4(query_pool_get_result_state),
+    getResult: unwinding4(query_pool_get_result),
+    reset: unwinding1(unexpected1),
+    reset_range: unwinding3(unexpected3),
+});
+
+type QueryPoolObject = FakeObject<QueryPoolState>;
+
+unsafe extern "system" fn query_pool_get_result_state(
+    this: *mut IQueryPool,
+    index: u32,
+    count: u32,
+    out_state: *mut QueryResultState,
+) -> SlangResult {
+    // SAFETY: `QUERY_POOL_VTABLE` belongs to a live fake query pool only.
+    let object = unsafe { QueryPoolObject::from_this(this) };
+    object.header.log.push(Event::query(
+        object.header.name,
+        "getResultState",
+        index,
+        count,
+    ));
+    assert_eq!(
+        (index, count),
+        (0, object.state.count),
+        "the crate reads the state of every slot at once"
+    );
+    if object.state.fail_states.get() {
+        return SlangResult::SLANG_FAIL;
+    }
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe { out_state.write(object.state.state.get()) };
+    SlangResult::SLANG_OK
+}
+
+unsafe extern "system" fn query_pool_get_result(
+    this: *mut IQueryPool,
+    index: u32,
+    count: u32,
+    out_data: *mut u64,
+) -> SlangResult {
+    // SAFETY: `QUERY_POOL_VTABLE` belongs to a live fake query pool only.
+    let object = unsafe { QueryPoolObject::from_this(this) };
+    object
+        .header
+        .log
+        .push(Event::query(object.header.name, "getResult", index, count));
+    if object.state.fail_results.get() {
+        return SlangResult::SLANG_FAIL;
+    }
+    let results = object.state.results.borrow();
+    assert_eq!(index, 0, "the crate reads every result at once");
+    assert_eq!(usize::try_from(count).ok(), Some(results.len()));
+    // SAFETY: the crate passes one writable `u64` for each of the `count`
+    // results.
+    unsafe { ptr::copy_nonoverlapping(results.as_ptr(), out_data, results.len()) };
+    SlangResult::SLANG_OK
+}
+
+impl FakeQueryPool {
+    fn create(log: &Log, name: &'static str, count: u32) -> NonNull<IQueryPool> {
+        FakeObject::create(
+            (&raw const QUERY_POOL_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            QueryPoolState {
+                count,
+                state: Cell::new(QueryResultState::Reset),
+                fail_states: Cell::new(false),
+                fail_results: Cell::new(false),
+                results: RefCell::default(),
+            },
+        )
+    }
+
+    /// Sets the state that the fake pool `raw` answers for its slots.
+    pub(crate) fn set_state(raw: NonNull<IQueryPool>, state: QueryResultState) {
+        // SAFETY: the test passes a live fake query pool.
+        let object = unsafe { QueryPoolObject::from_this(raw.as_ptr()) };
+        object.state.state.set(state);
+    }
+
+    /// Sets the results of all slots of the fake pool `raw`.
+    pub(crate) fn set_results(raw: NonNull<IQueryPool>, results: &[u64]) {
+        // SAFETY: the test passes a live fake query pool.
+        let object = unsafe { QueryPoolObject::from_this(raw.as_ptr()) };
+        *object.state.results.borrow_mut() = results.to_vec();
+    }
+
+    /// Makes every later read of the state of the fake pool `raw` fail with
+    /// `SLANG_FAIL`.
+    pub(crate) fn answer_states_with_failure(raw: NonNull<IQueryPool>) {
+        // SAFETY: the test passes a live fake query pool.
+        let object = unsafe { QueryPoolObject::from_this(raw.as_ptr()) };
+        object.state.fail_states.set(true);
+    }
+
+    /// Makes every later read of the results of the fake pool `raw` fail with
+    /// `SLANG_FAIL`.
+    pub(crate) fn answer_results_with_failure(raw: NonNull<IQueryPool>) {
+        // SAFETY: the test passes a live fake query pool.
+        let object = unsafe { QueryPoolObject::from_this(raw.as_ptr()) };
+        object.state.fail_results.set(true);
+    }
+}
+
+/// What a fake device or encoder answers when the crate asks for a pointer to
+/// mapped memory or to a new object.
+#[derive(Clone, Copy, Debug, Default)]
+enum Answer {
+    #[default]
+    Pointer,
+    Null,
+    Failure,
+}
+
+impl Answer {
+    /// Writes the pointer that `make` returns, or null, to `out`, or fails.
+    ///
+    /// # Safety
+    ///
+    /// `out` is a live out-pointer. Breaking this is undefined behaviour.
+    unsafe fn give<T>(self, out: *mut *mut T, make: impl FnOnce() -> *mut T) -> SlangResult {
+        let pointer = match self {
+            Self::Pointer => make(),
+            Self::Null => ptr::null_mut(),
+            Self::Failure => return SlangResult::SLANG_FAIL,
+        };
+        // SAFETY: the caller guarantees that `out` is live.
+        unsafe { out.write(pointer) };
+        SlangResult::SLANG_OK
+    }
+}
+
+/// The state of a fake device: the bytes of every mapped buffer, what a map
+/// and a creation answer, and whether an unmap fails.
+#[derive(Default)]
+struct DeviceState {
+    mapped: RefCell<Vec<u8>>,
+    map_answer: Cell<Answer>,
+    creation_answer: Cell<Answer>,
+    fail_unmaps: Cell<bool>,
+}
+
+/// A fake `IDevice`, which creates fake buffers, query pools, and fences, maps
+/// buffers, and waits for fences only.
+pub(crate) struct FakeDevice;
+
+static DEVICE_VTABLE: Shared<IDeviceVtbl> = Shared(IDeviceVtbl {
+    base: unknown_vtable::<DeviceState>(),
+    getInfo: unwinding1(unexpected1),
+    getNativeDeviceHandles: unwinding2(unexpected2),
+    getFeatures: unwinding3(unexpected3),
+    hasFeature: unwinding2(unexpected2),
+    hasFeature_name: unwinding2(unexpected2),
+    getCapabilities: unwinding3(unexpected3),
+    hasCapability: unwinding2(unexpected2),
+    hasCapability_name: unwinding2(unexpected2),
+    getFormatSupport: unwinding3(unexpected3),
+    getSlangSession: unwinding2(unexpected2),
+    createResourceHeap: unwinding3(unexpected3),
+    getBufferMemoryRequirements: unwinding3(unexpected3),
+    getTextureMemoryRequirements: unwinding3(unexpected3),
+    isResourceHeapCompatible: unwinding4(unexpected4),
+    createTexture: unwinding4(unexpected4),
+    createTextureFromNativeHandle: ptr::null(),
+    createTextureFromSharedHandle: ptr::null(),
+    createBuffer: unwinding4(device_create_buffer),
+    createBufferFromNativeHandle: ptr::null(),
+    createBufferFromSharedHandle: ptr::null(),
+    mapBuffer: unwinding4(device_map_buffer),
+    unmapBuffer: unwinding2(device_unmap_buffer),
+    createSampler: unwinding3(unexpected3),
+    createTextureView: unwinding4(unexpected4),
+    createSurface: ptr::null(),
+    createInputLayout: unwinding3(unexpected3),
+    getQueue: unwinding3(unexpected3),
+    createShaderObject: unwinding5(unexpected5),
+    createShaderObjectFromTypeLayout: unwinding3(unexpected3),
+    createRootShaderObject: unwinding3(unexpected3),
+    createShaderTable: unwinding3(unexpected3),
+    createShaderProgram: unwinding4(unexpected4),
+    createRenderPipeline: unwinding3(unexpected3),
+    createComputePipeline: unwinding3(unexpected3),
+    createRayTracingPipeline: unwinding3(unexpected3),
+    getCompilationReportList: unwinding2(unexpected2),
+    readTexture: unwinding6(unexpected6),
+    readTexture_blob: unwinding6(unexpected6),
+    readBuffer: unwinding5(unexpected5),
+    readBuffer_blob: unwinding5(unexpected5),
+    createQueryPool: unwinding3(device_create_query_pool),
+    getAccelerationStructureSizes: unwinding3(unexpected3),
+    getMicromapSizes: unwinding3(unexpected3),
+    getClusterOperationSizes: unwinding3(unexpected3),
+    createAccelerationStructure: unwinding3(unexpected3),
+    createMicromap: unwinding3(unexpected3),
+    createFence: unwinding3(device_create_fence),
+    waitForFences: unwinding6(device_wait_for_fences),
+    createHeap: unwinding3(unexpected3),
+    getTextureAllocationInfo: unwinding4(unexpected4),
+    getTextureRowAlignment: unwinding3(unexpected3),
+    isCooperativeMatrixSupported: unwinding3(unexpected3),
+    getCooperativeVectorProperties: unwinding3(unexpected3),
+    getCooperativeVectorMatrixSize: unwinding7(unexpected7),
+    convertCooperativeVectorMatrix: unwinding8(unexpected8),
+    reportHeaps: unwinding3(unexpected3),
+    setCudaContextCurrent: unwinding1(unexpected1),
+    pushCudaContext: unwinding1(unexpected1),
+    popCudaContext: unwinding1(unexpected1),
+});
+
+type DeviceObject = FakeObject<DeviceState>;
+
+unsafe extern "system" fn device_create_buffer(
+    this: *mut IDevice,
+    desc: *const BufferDesc,
+    _data: *const c_void,
+    out_buffer: *mut *mut IBuffer,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let object = unsafe { DeviceObject::from_this(this) };
+    let header = &object.header;
+    // SAFETY: the crate passes a live descriptor.
+    let desc = unsafe { &*desc };
+    header.log.push(Event::create_buffer(
+        header.name,
+        desc.size,
+        desc.memoryType,
+        desc.usage,
+    ));
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe {
+        object.state.creation_answer.get().give(out_buffer, || {
+            FakeBuffer::create(&header.log, "created").as_ptr()
+        })
+    }
+}
+
+unsafe extern "system" fn device_create_query_pool(
+    this: *mut IDevice,
+    desc: *const QueryPoolDesc,
+    out_pool: *mut *mut IQueryPool,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let object = unsafe { DeviceObject::from_this(this) };
+    let header = &object.header;
+    // SAFETY: the crate passes a live descriptor.
+    let desc = unsafe { &*desc };
+    header.log.push(Event::create_query_pool(
+        header.name,
+        desc.r#type,
+        desc.count,
+    ));
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe {
+        object.state.creation_answer.get().give(out_pool, || {
+            FakeQueryPool::create(&header.log, "pool", desc.count).as_ptr()
+        })
+    }
+}
+
+unsafe extern "system" fn device_map_buffer(
+    this: *mut IDevice,
+    _buffer: *mut IBuffer,
+    mode: CpuAccessMode,
+    out_data: *mut *mut c_void,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let object = unsafe { DeviceObject::from_this(this) };
+    assert_eq!(mode, CpuAccessMode::Read);
+    object
+        .header
+        .log
+        .push(Event::call(object.header.name, "mapBuffer"));
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe {
+        object.state.map_answer.get().give(out_data, || {
+            object.state.mapped.borrow_mut().as_mut_ptr().cast()
+        })
+    }
+}
+
+unsafe extern "system" fn device_unmap_buffer(
+    this: *mut IDevice,
+    _buffer: *mut IBuffer,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let object = unsafe { DeviceObject::from_this(this) };
+    object
+        .header
+        .log
+        .push(Event::call(object.header.name, "unmapBuffer"));
+    if object.state.fail_unmaps.get() {
+        SlangResult::SLANG_FAIL
+    } else {
+        SlangResult::SLANG_OK
+    }
+}
+
+unsafe extern "system" fn device_create_fence(
+    this: *mut IDevice,
+    desc: *const FenceDesc,
+    out_fence: *mut *mut IFence,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let object = unsafe { DeviceObject::from_this(this) };
+    let header = &object.header;
+    // SAFETY: the crate passes a live descriptor.
+    let desc = unsafe { &*desc };
+    header.log.push(Event::create_fence(
+        header.name,
+        desc.initialValue,
+        desc.isShared,
+    ));
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe {
+        object.state.creation_answer.get().give(out_fence, || {
+            FakeFence::create(&header.log, "fence", desc.initialValue).as_ptr()
+        })
+    }
+}
+
+unsafe extern "system" fn device_wait_for_fences(
+    this: *mut IDevice,
+    count: u32,
+    fences: *mut *mut IFence,
+    values: *const u64,
+    all: bool,
+    timeout: u64,
+) -> SlangResult {
+    // SAFETY: `DEVICE_VTABLE` belongs to a live fake device only.
+    let header = unsafe { header(this) };
+    // SAFETY: the crate passes `count` live fake fences and values.
+    let named = unsafe { fence_values(count, fences, values) };
+    header
+        .log
+        .push(Event::wait_for_fences(header.name, &named, all, timeout));
+    assert_eq!(count, 1, "the fake device waits for one fence");
+    // SAFETY: the crate passes one readable fence pointer.
+    let fence = unsafe { fences.read() };
+    // SAFETY: the crate passes a live fake fence.
+    let fence = unsafe { FenceObject::from_this(fence) };
+    // SAFETY: the crate passes one readable value.
+    let value = unsafe { values.read() };
+    if let Some(value) = fence.state.value_in_wait.take() {
+        fence.state.value.set(value);
+    }
+    if fence.state.fail_reads.get() {
+        SlangResult::SLANG_FAIL
+    } else if fence.state.value.get() >= value {
+        SlangResult::SLANG_OK
+    } else {
+        SlangResult::SLANG_E_TIME_OUT
+    }
+}
+
+impl FakeDevice {
+    /// Creates a fake device with one reference, which the caller owns.
+    pub(crate) fn create(log: &Log, name: &'static str) -> NonNull<IDevice> {
+        FakeObject::create(
+            (&raw const DEVICE_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            DeviceState::default(),
+        )
+    }
+
+    /// Sets the bytes of every buffer that the fake device `raw` maps.
+    pub(crate) fn set_mapped(raw: NonNull<IDevice>, bytes: &[u8]) {
+        // SAFETY: the test passes a live fake device.
+        let object = unsafe { DeviceObject::from_this(raw.as_ptr()) };
+        *object.state.mapped.borrow_mut() = bytes.to_vec();
+    }
+
+    /// Makes every later map of the fake device `raw` succeed with a null
+    /// pointer.
+    pub(crate) fn answer_maps_with_null(raw: NonNull<IDevice>) {
+        // SAFETY: the test passes a live fake device.
+        let object = unsafe { DeviceObject::from_this(raw.as_ptr()) };
+        object.state.map_answer.set(Answer::Null);
+    }
+
+    /// Makes every later map of the fake device `raw` fail with `SLANG_FAIL`.
+    pub(crate) fn answer_maps_with_failure(raw: NonNull<IDevice>) {
+        // SAFETY: the test passes a live fake device.
+        let object = unsafe { DeviceObject::from_this(raw.as_ptr()) };
+        object.state.map_answer.set(Answer::Failure);
+    }
+
+    /// Makes every later unmap of the fake device `raw` fail with
+    /// `SLANG_FAIL`.
+    pub(crate) fn answer_unmaps_with_failure(raw: NonNull<IDevice>) {
+        // SAFETY: the test passes a live fake device.
+        let object = unsafe { DeviceObject::from_this(raw.as_ptr()) };
+        object.state.fail_unmaps.set(true);
+    }
+
+    /// Makes every later creation of an object of the fake device `raw`
+    /// succeed with a null pointer.
+    pub(crate) fn answer_creations_with_null(raw: NonNull<IDevice>) {
+        // SAFETY: the test passes a live fake device.
+        let object = unsafe { DeviceObject::from_this(raw.as_ptr()) };
+        object.state.creation_answer.set(Answer::Null);
+    }
+
+    /// Makes every later creation of an object of the fake device `raw` fail
+    /// with `SLANG_FAIL`.
+    pub(crate) fn answer_creations_with_failure(raw: NonNull<IDevice>) {
+        // SAFETY: the test passes a live fake device.
+        let object = unsafe { DeviceObject::from_this(raw.as_ptr()) };
+        object.state.creation_answer.set(Answer::Failure);
+    }
+
+    /// Releases one reference of a fake device.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a live fake device, and the caller owns the reference that
+    /// this releases. Breaking either is undefined behaviour.
+    pub(crate) unsafe fn release_raw(raw: NonNull<IDevice>) {
+        // SAFETY: the caller guarantees both conditions of `release`.
+        unsafe { IDevice::release(raw.as_ptr()) };
     }
 }

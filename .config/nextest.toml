@@ -56,9 +56,11 @@ success-output = "final"
 
 # A test of the CUDA device of slang-rhi that finds no CUDA adapter passes as
 # a skip, and this keeps the line that says so in the log, together with the
-# adapter of a test that ran.
+# adapter of a test that ran. The modules of fences, indirect commands,
+# timestamps, read-back, and debug groups hold such tests too, with cuda in
+# their names.
 [[profile.default.overrides]]
-filter = "package(slang-rhi) & test(/^gpu::cuda::/)"
+filter = "package(slang-rhi) & test(/^gpu::(cuda::|(fence|indirect|timestamp|readback|debug)::.*cuda)/)"
 success-output = "final"
 
 # The test of the used parameters of DXIL passes as a skip where Slang finds no

@@ -1,7 +1,7 @@
 use super::super::to_wgpu;
 use super::{check_wrappable, from_wgpu};
 use crate::error::ErrorKind;
-use crate::texture::TextureFormat;
+use crate::texture::tests::FORMATS;
 
 #[test]
 fn only_a_single_sample_two_dimensional_texture_of_one_mip_level_and_layer_is_wrappable() {
@@ -41,18 +41,12 @@ fn only_a_single_sample_two_dimensional_texture_of_one_mip_level_and_layer_is_wr
 
 #[test]
 fn the_wgpu_format_of_each_format_maps_back_to_it_and_every_other_to_none() {
-    for format in [
-        TextureFormat::Rgba8Unorm,
-        TextureFormat::Rgba8UnormSrgb,
-        TextureFormat::Bgra8Unorm,
-        TextureFormat::Bgra8UnormSrgb,
-        TextureFormat::Depth32Float,
-    ] {
+    for format in FORMATS {
         assert_eq!(from_wgpu(to_wgpu(format)), Some(format));
     }
     for other in [
-        wgpu::TextureFormat::R8Unorm,
-        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureFormat::R8Snorm,
+        wgpu::TextureFormat::Rgb10a2Unorm,
         wgpu::TextureFormat::Depth24Plus,
     ] {
         assert_eq!(from_wgpu(other), None);

@@ -43,9 +43,10 @@
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
 //! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], a
 //! [`RayTracingPipeline`], a [`RayTracingPipelineBuilder`], an [`Adam`], a
-//! [`Call`], a [`Draw`], a [`Trace`], a [`FunctionCall`], a [`LinkSession`], and
-//! a [`LinkModule`] hold GPU objects or objects of the Slang compiler, so none
-//! of them is [`Send`] or [`Sync`], and each stays on the thread that
+//! [`Call`], a [`Draw`], a [`Trace`], a [`FunctionCall`], a [`Batch`], a
+//! [`Submission`], a [`Readback`], a [`GpuTimer`], a [`LinkSession`], and a
+//! [`LinkModule`] hold GPU objects or objects of the Slang compiler, so none of
+//! them is [`Send`] or [`Sync`], and each stays on the thread that
 //! created its [`Device`]. A program sends results to other threads as plain
 //! data. An [`Error`], an [`ErrorKind`], the options structs, and the
 //! enumerations are [`Send`] and [`Sync`].
@@ -202,11 +203,31 @@
 //!
 //! - `StructuredBuffer<T>` and `RWStructuredBuffer<T>`, to which a call binds
 //!   a [`Buffer`] of the matching [`Element`] type.
-//! - `Texture2D` with a `float` result, such as `Texture2D<float4>`, to which
-//!   a call binds a [`Texture`], and `SamplerState`, to which a call binds a
-//!   [`Sampler`]. A kernel has no derivatives, so it samples a texture with
-//!   an explicit level of detail, such as `image.SampleLevel(sampler, uv,
-//!   0)`, or reads a pixel with `image.Load`.
+//! - `Texture2D`, `Texture2DArray`, `Texture3D`, `TextureCube`, and
+//!   `TextureCubeArray`, whose elements are `float`, `int`, or `uint` or
+//!   vectors of them, to which a call binds a [`Texture`] of the shape and the
+//!   numbers of the parameter. A kernel has no derivatives, so it samples a
+//!   texture with an explicit level of detail, such as
+//!   `image.SampleLevel(sampler, uv, 0)`, or reads a pixel with `image.Load`.
+//!   With the feature `rhi`, a parameter whose elements are integers names the
+//!   format of a texture that has fewer than 32 bits for each channel, such as
+//!   `[format("rgba8ui")] Texture2D<uint4>` for [`TextureFormat::Rgba8Uint`],
+//!   because Slang otherwise gives it a format of 32 bits, and Vulkan leaves
+//!   the values that a shader reads undefined. With the feature `wgpu`, a
+//!   kernel that uses a `Texture2DArray` in one of two ways does not load, as
+//!   [Functions and gradients](#functions-and-gradients) describes.
+//! - `RWTexture2D`, `RWTexture2DArray`, and `RWTexture3D` of the same elements,
+//!   to which a call binds one mip level of a [`Texture`] that
+//!   [`TextureOptions::with_storage`] lets a shader write. They need the feature
+//!   `rhi`. An attribute such as `[format("rgba16f")]` lets the parameter take
+//!   that format only. Without it, a parameter of `float` elements takes every
+//!   floating-point format. Slang gives a format to integers with 1, 2, or 4
+//!   components and to elements with the modifier `unorm` or `snorm`:
+//!   `RWTexture2D<uint4>` takes [`TextureFormat::Rgba32Uint`] only, and
+//!   `RWTexture2D<unorm float4>` takes [`TextureFormat::Rgba8Unorm`] only.
+//! - `SamplerState` and `SamplerComparisonState`, to which a call binds a
+//!   [`Sampler`]. [`SamplerOptions`] states which textures a shader may sample
+//!   with it.
 //! - Plain values of the types `bool`, `int`, `uint`, and `float`, as
 //!   scalars, vectors, matrices, arrays of fixed length, and structures of
 //!   them, declared as `uniform` globals, as `uniform` parameters of the
@@ -249,8 +270,8 @@
 //!   [Choosing a backend](#choosing-a-backend) describes.
 //!
 //! The load of a module fails with [`ErrorKind::UnsupportedParameter`] when a
-//! kernel has any other parameter, such as a storage texture, a `Sampler2D`, a
-//! `SamplerComparisonState`, a `double`, or an array of structures. The
+//! kernel has any other parameter, such as a `Texture1D`, a `Texture2DMS`, a
+//! `Sampler2D`, an array of textures, a `double`, or an array of structures. The
 //! creation of a render pipeline fails with the same kind when one of its
 //! entry points has such a parameter or `uniform` parameters of its own. With
 //! the feature `wgpu`, the load fails with [`ErrorKind::Unsupported`] when a
@@ -358,6 +379,15 @@
 //!   with a compare-exchange loop of its own. This follows from the source of
 //!   naga, the shader translator inside wgpu, and was not observed. No way
 //!   around it is known with that feature.
+//! - With the feature `wgpu`, naga panics while a module loads when a kernel
+//!   reads a pixel of a `Texture2DArray` at constant coordinates, such as
+//!   `image.Load(int4(0, 0, 0, 0))` or `image[uint3(0, 0, 0)]`. Build the
+//!   coordinate from an `int2` value instead, as in
+//!   `image.Load(int4(p, 0, 0))` with a `uniform int2 p`, or in
+//!   `image.Load(int4(int2(id.xy), 0, 0))` with the thread index `id`.
+//! - With the feature `wgpu`, the load of a module fails with
+//!   [`ErrorKind::UnsupportedShader`] when a kernel calls `GetDimensions` on a
+//!   `Texture2DArray`. Pass the sizes as `uniform` values instead.
 //!
 //! # Linking user modules
 //!
@@ -475,8 +505,15 @@
 //!   feature `wgpu`, those that it uses, 8 by default, and with the feature
 //!   `rhi`, all that it declares.
 //! - Every pipeline draws a list of triangles with one sample per pixel. The
-//!   crate offers no multisampling, no storage textures, and no texture
-//!   arrays.
+//!   crate offers no multisampling.
+//! - A draw draws into one mip level of a two-dimensional texture, and not into
+//!   a layer of an array, a cube, or a three-dimensional texture. A copy of a
+//!   level through [`Texture::read_level`] and [`Texture::write_level`] moves
+//!   a drawn image into one.
+//! - A call that binds one mip level of a texture both to a parameter that
+//!   shaders only read and to one that they write fails with
+//!   [`ErrorKind::InvalidArgument`], also when the shader reads one layer and
+//!   writes another, because a handle to a level covers all of its layers.
 //! - In a structure that inherits from another one, a field of the base has
 //!   the name `$base` in its path, such as `t.$base.x` for `uniform S t;`. With
 //!   the feature `rhi`, a correct call crashes the process inside Slang when
@@ -527,6 +564,60 @@
 //! structure carries the attribute `[raypayload]`, as
 //! [`RayTracingPipelineBuilder::max_payload_size`] describes. The example
 //! `path-tracer` traces one scene in both ways.
+//!
+//! # Batches
+//!
+//! A [`Batch`] submits several commands to the GPU at once, in the order in
+//! which the program recorded them. Batches need the feature `rhi`. With the
+//! feature `wgpu`, [`Device::batch`] fails with [`ErrorKind::Unsupported`].
+//!
+//! [`Call::record`], [`Draw::record`], and [`Trace::record`] add a command to
+//! a batch where [`Call::dispatch`], [`Draw::submit`], and
+//! [`Trace::dispatch`] submit it alone. A batch also offers these calls:
+//!
+//! - [`Batch::read_back`] copies a buffer, and [`Readback::try_read`] returns
+//!   the elements once the GPU has finished, without waiting for it.
+//! - [`Batch::time`] measures the time that the GPU takes for some of the
+//!   commands.
+//! - [`Batch::debug_group`] names some of the commands for a graphics
+//!   debugger. On Vulkan, the names need [`DeviceOptions::debug_labels`].
+//!
+//! [`Batch::submit`] returns a [`Submission`], which tells whether the GPU has
+//! finished and can wait for it, except on a CUDA device.
+//!
+//! This example runs two kernels in one batch, does other work on the host
+//! until the result is there, and prints the time of the first kernel. It is
+//! compiled but not run:
+//!
+//! ```no_run
+//! use slango::{Buffer, Kernel, Result};
+//!
+//! fn run(blur: &Kernel, sharpen: &Kernel, image: &Buffer<f32>, work: fn()) -> Result<Vec<f32>> {
+//!     let mut batch = image.device().batch()?;
+//!     let ((), timer) = batch.time(|batch| {
+//!         blur.call().bind("image", image).record(batch, [64, 64, 1])
+//!     })?;
+//!     sharpen.call().bind("image", image).record(&mut batch, [64, 64, 1])?;
+//!     let readback = batch.read_back(image)?;
+//!     batch.submit()?;
+//!     loop {
+//!         if let (Some(pixels), Some(time)) = (readback.try_read()?, timer.nanoseconds()?) {
+//!             println!("blur took {time} ns");
+//!             return Ok(pixels);
+//!         }
+//!         work();
+//!     }
+//! }
+//! # let _ = run;
+//! ```
+//!
+//! With the feature `rhi`, the GPU can also decide how much work a command
+//! does. An indirect dispatch or draw, such as `Call::record_indirect`, reads
+//! its counts from a buffer of [`DispatchArguments`], [`DrawArguments`], or
+//! [`DrawIndexedArguments`] when it runs, so an earlier command can write
+//! them. The crate cannot check these counts, so the program promises that
+//! they are valid with the unsafe function `IndirectPromise::new`, whose
+//! documentation lists the conditions.
 //!
 #![cfg_attr(
     all(feature = "unstable-wgpu-30", not(feature = "rhi")),
@@ -731,10 +822,11 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! Every type, function, and check of the crate exists on both backends,
 //! apart from the module `wgpu_30`, which exists only with the feature
-//! `unstable-wgpu-30`.
-//! A program written for one backend compiles on the other, and the same
-//! program gives the same results, and the same error kinds and texts for
-//! bad arguments, on both, apart from these differences:
+//! `unstable-wgpu-30`, and `IndirectPromise` with the indirect dispatches and
+//! draws, which exist only with the feature `rhi`. A program without these
+//! compiles on both backends, and the same program gives the same results, and
+//! the same error kinds and texts for bad arguments, on both, apart from these
+//! differences:
 //!
 //! - The module `wgpu_30` and its functions, the section on drawing into a
 //!   window, and the error kind [`ErrorKind::UnsupportedShader`] concern the
@@ -793,6 +885,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - Cooperative vectors need the backend `rhi`, and there a Vulkan device
 //!   that offers them, as [Cooperative vectors](#cooperative-vectors)
 //!   describes.
+//! - Batches need the backend `rhi`, as [Batches](#batches) describes.
 //! - Ray tracing needs the backend `rhi`, and there a device that offers it,
 //!   as [`Device::ray_tracing_support`] reports. On the backend `wgpu`, every
 //!   build of a [`Blas`] or of a [`RayTracingPipeline`] fails with
@@ -812,10 +905,23 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   one, and a [`FunctionCall`] that needs more or larger ones fail with
 //!   [`ErrorKind::InvalidArgument`]. slang-rhi reports no such limit, so the
 //!   backend `rhi` does not check one.
-//! - A message about a texture that cannot be sampled, drawn into, or read
-//!   names the usages of the backend. Only a texture that the function
-//!   `wgpu_30::texture_from_view` makes can lack one, so only the backend
-//!   `wgpu` gives such a message.
+//! - On the backend `wgpu`, no shader writes a texture: [`Texture::new`] fails
+//!   with [`ErrorKind::Unsupported`] for a texture with storage, and so does
+//!   [`Module::kernel`] for a kernel that uses a parameter such as a
+//!   `RWTexture2D`. A render pipeline that uses one fails with
+//!   [`ErrorKind::UnsupportedParameter`].
+//! - On the backend `wgpu`, a kernel or a render pipeline reads a texture of a
+//!   depth format only when it uses a `SamplerComparisonState`, and a texture
+//!   of 32-bit floating-point numbers only when it uses one or when the device
+//!   can filter the format. A call or a draw fails otherwise, with
+//!   [`ErrorKind::InvalidArgument`] for the depth format and with
+//!   [`ErrorKind::Unsupported`] for the other one. The backend `rhi` has no such
+//!   limit.
+//! - An anisotropy above 1 of a [`Sampler`] needs the backend `wgpu`.
+//! - A message about a texture that cannot be sampled, drawn into, read, or
+//!   written names the usages of the backend. A texture that the function
+//!   `wgpu_30::texture_from_view` makes can lack each of them, and a texture
+//!   that this crate makes can lack only the usage of a target.
 //!
 //! On the backend `rhi`, a load compiles the module for the graphics API of
 //! the device, SPIR-V on Vulkan and DXIL on Direct3D 12, and the module keeps
@@ -930,6 +1036,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! also meets the differences of [Choosing a backend](#choosing-a-backend).
 //!
 //! # Changes from 0.2.0-alpha.1
+//!
+//! This section describes the release `1.0.0`. The section
+//! [Changes from 1.0.0](#changes-from-100) lists what came after it.
 //!
 //! These changes of the API stop the build of a program that was written for
 //! the published release `0.2.0-alpha.1` of this crate and uses what they
@@ -1065,6 +1174,42 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - Pointer parameters of a kernel, through [`Call::address`], and the
 //!   feature `neural`, as [Slang's neural module](#slangs-neural-module)
 //!   describes.
+//!
+//! # Changes from 1.0.0
+//!
+//! A program that was written for `1.0.0` needs no change. The crate gained
+//! these parts for textures:
+//!
+//! - Shapes and mip levels: [`Texture::new`] and [`Texture::from_data`] take
+//!   [`TextureOptions`] with a [`TextureShape`]. [`Texture::level`] returns a
+//!   handle to one mip level, and [`Texture::generate_mip_levels`],
+//!   [`Texture::write_level`], and [`Texture::read_level`] fill and read the
+//!   levels.
+//! - More formats of [`TextureFormat`] and [`ColourFormat`], among them
+//!   floating-point and integer ones. [`Device::format_support`] reports what
+//!   the device does with a format, as a [`FormatSupport`].
+//! - Textures that a shader writes, with the feature `rhi` only, through
+//!   [`TextureOptions::with_storage`].
+//! - Samplers with a filter between mip levels, a range of levels, a
+//!   comparison, and an anisotropy, through [`SamplerOptions`].
+//!
+//! It also gained these parts, which [Batches](#batches) describes:
+//!
+//! - Batches: [`Device::batch`] creates a [`Batch`], and [`Batch::submit`]
+//!   returns a [`Submission`]. [`Call::record`], [`Call::record_groups`],
+//!   [`Draw::record`], [`Draw::record_indexed`], and [`Trace::record`] add a
+//!   command to a batch.
+//! - Indirect commands, with the feature `rhi` only: `Call::record_indirect`,
+//!   `Call::dispatch_indirect`, `Draw::record_indirect`,
+//!   `Draw::record_indexed_indirect`, `Draw::submit_indirect`, and
+//!   `Draw::submit_indexed_indirect` take an `IndirectPromise`. A buffer of
+//!   [`DispatchArguments`], [`DrawArguments`], or [`DrawIndexedArguments`]
+//!   holds their arguments.
+//! - Read-backs: [`Batch::read_back`] returns a [`Readback`].
+//! - Timers: [`Batch::time`] returns a [`GpuTimer`].
+//! - Debug groups: [`Batch::debug_group`] names commands of a batch, and
+//!   [`DeviceOptions::debug_labels`], which
+//!   [`DeviceOptions::with_debug_labels`] sets, turns the names on for Vulkan.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1161,6 +1306,11 @@ mod adam;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod batch;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod buffer;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1204,6 +1354,11 @@ mod error;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 mod function;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+mod indirect;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
@@ -1283,6 +1438,11 @@ pub use adam::{Adam, AdamOptions};
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+pub use batch::{Batch, GpuTimer, Readback, Submission};
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 pub use buffer::Buffer;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1320,6 +1480,11 @@ pub use function::{Function, FunctionCall};
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+pub use indirect::{DispatchArguments, DrawArguments, DrawIndexedArguments};
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 pub use kernel::Kernel;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1350,7 +1515,7 @@ pub use render::{Blend, CullMode, RenderPipeline, RenderPipelineOptions};
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use sampler::{AddressMode, FilterMode, Sampler, SamplerOptions};
+pub use sampler::{AddressMode, CompareFunction, FilterMode, Sampler, SamplerOptions};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
@@ -1360,9 +1525,14 @@ pub use tensor::Tensor;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use texture::{ColourFormat, DepthFormat, Texture, TextureFormat};
+pub use texture::{
+    ColourFormat, DepthFormat, FormatSupport, Texture, TextureElement, TextureFormat,
+    TextureOptions, TextureShape,
+};
 
 pub use slang_compiler;
+#[cfg(all(feature = "rhi", not(feature = "wgpu")))]
+pub use slang_rhi::IndirectPromise;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

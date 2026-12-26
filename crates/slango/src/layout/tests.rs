@@ -291,7 +291,7 @@ fn binding(path: &str, usage: Usage, resource: Resource) -> Binding {
 #[test]
 fn only_a_used_acceleration_structure_is_found() {
     let bindings = [
-        binding("image", Usage::Used, Resource::SampledTexture),
+        binding("image", Usage::Used, Resource::FLOAT_TEXTURE),
         binding("spare", Usage::Unused, Resource::AccelerationStructure),
         binding("scene", Usage::Used, Resource::AccelerationStructure),
         binding("other", Usage::Used, Resource::AccelerationStructure),

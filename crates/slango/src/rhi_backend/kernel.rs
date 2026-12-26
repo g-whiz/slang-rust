@@ -4,11 +4,14 @@ use std::rc::Rc;
 use slang_compiler::LinkedProgram;
 use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, ShaderProgram};
 
+use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use crate::call::{Address, Argument, Bound, CallArgument, Plan, Source, Subject};
+use super::indirect::Counts;
+use crate::call::{Address, Argument, Bound, CallArgument, Dispatch, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Binding, KernelLayout, Place, Resource, UniformBlock, Usage};
+use crate::texture::TextureFormat;
 
 const LOAD: &str = "load a Slang module";
 
@@ -37,6 +40,11 @@ pub(super) type Scope = Option<usize>;
 pub(super) enum Failure {
     /// slang-rhi failed.
     Rhi(slang_rhi::Error),
+    /// slang-rhi refused the texture of this format for the parameter at the
+    /// path, such as
+    /// one of another format than the parameter declares or Slang derives for
+    /// it.
+    Texture(String, TextureFormat, slang_rhi::Error),
     /// The shader objects hold no parameter at the path, although the layout
     /// snapshot, which comes from the same program, holds one.
     Missing(String),
@@ -60,13 +68,22 @@ impl Failure {
                 &format!("slang-rhi finds no parameter at the path `{path}`"),
             ),
             Self::Mismatch(text) => mismatch(subject, &text),
-            Self::Rhi(error) => rejected(subject, error),
+            Self::Texture(path, format, error)
+                if error.kind() == slang_rhi::ErrorKind::InvalidArgument =>
+            {
+                Error::new(ErrorKind::InvalidArgument, subject.operation())
+                    .with_detail(format!(
+                        "the texture of the format {format:?} bound to the parameter `{path}` of {subject} does not suit it, so bind a texture of the format of the parameter, or add `[format(\"...\")]` with the format of the texture to its declaration"
+                    ))
+                    .with_source(error)
+            }
+            Self::Rhi(error) | Self::Texture(_, _, error) => rejected(subject, error),
         }
     }
 }
 
 /// Returns the error of the work of `subject` for an error of slang-rhi.
-pub(super) fn rejected(subject: Subject<'_>, error: slang_rhi::Error) -> Error {
+fn rejected(subject: Subject<'_>, error: slang_rhi::Error) -> Error {
     from_rhi(subject.operation(), Call::Other, error).with_detail(format!(
         "slang-rhi rejected the {} of {subject}",
         subject.request()
@@ -76,7 +93,7 @@ pub(super) fn rejected(subject: Subject<'_>, error: slang_rhi::Error) -> Error {
 /// Returns the error of kind [`ErrorKind::Backend`] of the work of `subject`
 /// for a difference, which `text` describes, between what the work holds
 /// and what slang-rhi holds.
-pub(super) fn mismatch(subject: Subject<'_>, text: &str) -> Error {
+fn mismatch(subject: Subject<'_>, text: &str) -> Error {
     Error::new(ErrorKind::Backend, subject.operation()).with_detail(format!("{text}, of {subject}"))
 }
 
@@ -115,60 +132,112 @@ impl Kernel {
         })
     }
 
-    /// Records one dispatch for `subject` of `groups` thread groups with the arguments of
-    /// `plan` written into the shader objects of the pipeline, and submits
-    /// it.
-    ///
-    /// With an address among them, a global barrier before and after the pass
-    /// orders the accesses through it, which slang-rhi does not see.
+    /// Records each of `dispatches` for `subject` in a pass of its own, as
+    /// [`Kernel::record_pass`] does, and submits them together.
     pub(crate) fn dispatch(
         &self,
         device: &Device,
+        subject: Subject<'_>,
+        layout: &KernelLayout,
+        dispatches: &[Dispatch<'_, '_>],
+    ) -> Result<()> {
+        submit_work(device, subject, |encoder| {
+            dispatches.iter().try_for_each(|dispatch| {
+                self.record_pass(
+                    encoder,
+                    layout,
+                    dispatch.plan,
+                    dispatch.arguments,
+                    Counts::Given(dispatch.groups),
+                )
+            })
+        })
+    }
+
+    /// Records one compute pass with one dispatch of `groups`, its counts of
+    /// thread groups, with the arguments of `plan` written into the shader
+    /// objects of the pipeline.
+    ///
+    /// With an address among them, a global barrier before and after the pass
+    /// orders the accesses through it, which slang-rhi does not see.
+    pub(super) fn record_pass(
+        &self,
+        encoder: &mut CommandEncoder,
+        layout: &KernelLayout,
+        plan: &Plan,
+        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        groups: Counts<'_, [u32; 3]>,
+    ) -> std::result::Result<(), Failure> {
+        let has_addresses = !plan.addresses.is_empty();
+        if has_addresses {
+            encoder.global_barrier();
+        }
+        encoder.compute_pass(|pass| {
+            pass.bind_pipeline(&self.objects.pipeline, |root| {
+                write(
+                    root,
+                    &layout.bindings,
+                    &self.objects.scopes,
+                    plan,
+                    arguments,
+                    layout.immediates.as_ref(),
+                )?;
+                write_addresses(
+                    root,
+                    &layout.bindings,
+                    &self.objects.scopes,
+                    &plan.addresses,
+                    arguments,
+                )
+            })?;
+            match groups {
+                Counts::Given(groups) => pass.dispatch(groups),
+                Counts::Read(arguments) => {
+                    pass.dispatch_indirect(arguments.buffer, arguments.offset, arguments.promise)
+                }
+            }
+            .map_err(Failure::from)
+        })?;
+        if has_addresses {
+            encoder.global_barrier();
+        }
+        Ok(())
+    }
+}
+
+impl Batch {
+    /// Records what [`Kernel::dispatch`] submits.
+    pub(crate) fn dispatch(
+        &mut self,
+        kernel: &Kernel,
         subject: Subject<'_>,
         layout: &KernelLayout,
         plan: &Plan,
         arguments: &[(Cow<'_, str>, CallArgument<'_>)],
         groups: [u32; 3],
     ) -> Result<()> {
-        let has_addresses = !plan.addresses.is_empty();
-        submit_work(device, subject, |encoder| {
-            if has_addresses {
-                encoder.global_barrier();
-            }
-            encoder.compute_pass(|pass| {
-                pass.bind_pipeline(&self.objects.pipeline, |root| {
-                    write(
-                        root,
-                        &layout.bindings,
-                        &self.objects.scopes,
-                        plan,
-                        arguments,
-                        layout.immediates.as_ref(),
-                    )?;
-                    write_addresses(
-                        root,
-                        &layout.bindings,
-                        &self.objects.scopes,
-                        &plan.addresses,
-                        arguments,
-                    )
-                })?;
-                pass.dispatch(groups).map_err(Failure::from)
-            })?;
-            if has_addresses {
-                encoder.global_barrier();
-            }
-            Ok(())
+        self.record(subject, |_device, encoder| {
+            kernel.record_pass(encoder, layout, plan, arguments, Counts::Given(groups))
         })
     }
 }
 
-/// Records the work of `subject` with `record` in a command encoder of the
-/// queue of `device` and submits it.
+/// Records the work of `subject` with `record` in `encoder`.
 ///
-/// `record` records one pass. A failure that it returns ends the work without
-/// a submission as an error of `subject`, and so does every error of
-/// slang-rhi.
+/// A failure that `record` returns becomes an error of `subject`, after which
+/// `encoder` can hold a part of the work.
+pub(super) fn record_work(
+    encoder: &mut CommandEncoder,
+    subject: Subject<'_>,
+    record: impl FnOnce(&mut CommandEncoder) -> std::result::Result<(), Failure>,
+) -> Result<()> {
+    record(encoder).map_err(|failure| failure.into_error(subject))
+}
+
+/// Records the work of `subject` with `record`, as [`record_work`] does, in a
+/// command encoder of its own of the queue of `device`, and submits it.
+///
+/// A failure of `record` or of slang-rhi ends the work without a submission.
 pub(super) fn submit_work(
     device: &Device,
     subject: Subject<'_>,
@@ -176,7 +245,7 @@ pub(super) fn submit_work(
 ) -> Result<()> {
     let rejected = |error| rejected(subject, error);
     let mut encoder = device.queue().create_command_encoder().map_err(rejected)?;
-    record(&mut encoder).map_err(|failure| failure.into_error(subject))?;
+    record_work(&mut encoder, subject, record)?;
     let commands = encoder.finish().map_err(rejected)?;
     device.queue().submit([commands]).map_err(rejected)
 }
@@ -376,7 +445,11 @@ fn bind(
             Argument::Buffer(bound) | Argument::Gradient(Ok(bound)) => {
                 object.set_buffer(offset, rhi_buffer(bound, path)?)?;
             }
-            Argument::Texture(bound) => object.set_texture(offset, bound.handle.rhi_texture())?,
+            Argument::Texture(bound) => match bound.handle.rhi_view() {
+                Some(view) => object.set_texture_view(offset, view),
+                None => object.set_texture(offset, bound.handle.rhi_texture()),
+            }
+            .map_err(|error| Failure::Texture(path.to_owned(), bound.facts.format, error))?,
             Argument::Sampler(bound) => object.set_sampler(offset, bound.handle.rhi_sampler())?,
             Argument::Tlas(bound) => {
                 object.set_acceleration_structure(offset, bound.handle.rhi_structure())?;

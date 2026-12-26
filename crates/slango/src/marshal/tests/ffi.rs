@@ -26,8 +26,8 @@ fn stride_of(kernel: &layout::KernelLayout, path: &str) -> u64 {
             Resource::StorageBuffer { stride, .. } if binding.path == path => Some(*stride),
             Resource::StorageBuffer { .. }
             | Resource::UniformBuffer(_)
-            | Resource::SampledTexture
-            | Resource::Sampler
+            | Resource::Texture(_)
+            | Resource::Sampler { .. }
             | Resource::AccelerationStructure
             | Resource::CooperativeVectorMatrix { .. } => None,
         })

@@ -11,7 +11,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
     self, Attribute, Binding, CompiledRender, RenderStage, Scalar, UsableRender, Usage,
 };
-use crate::texture::{ColourFormat, DepthFormat};
+use crate::texture::{ColourFormat, DepthFormat, FormatSupport, TextureFormat};
 
 const CREATE: &str = "create a render pipeline";
 
@@ -148,6 +148,8 @@ impl RenderPipeline {
     ///   together, such as when the outputs of the vertex entry point do not
     ///   match the inputs of the fragment entry point. The source error
     ///   carries the text of wgpu.
+    /// - [`ErrorKind::Unsupported`] when the device cannot draw into the colour
+    ///   format, or cannot blend with it for [`Blend::Alpha`].
     /// - [`ErrorKind::Backend`] when the backend reports another error while
     ///   it creates the pipeline.
     ///
@@ -176,6 +178,15 @@ impl RenderPipeline {
         let names = Names { vertex, fragment };
         let (vertex_record, fragment_record) = select(&module.render, names)?;
         device.backend().check_rendering(CREATE)?;
+        let format = TextureFormat::from(options.colour_format);
+        let support = if format.is_universal() {
+            FormatSupport::RENDER_TARGET | FormatSupport::BLEND
+        } else {
+            device.backend().format_support(CREATE, format)?
+        };
+        if let Some(problem) = target_problem(format, options.blend, support) {
+            return Err(names.error(ErrorKind::Unsupported, &problem));
+        }
         let keys = backend::RenderPipeline::binding_keys(
             &module.inner,
             vertex_record,
@@ -192,12 +203,21 @@ impl RenderPipeline {
             &snapshot,
             &keys,
         )?;
-        Ok(Self {
-            snapshot: Arc::new(snapshot),
+        Ok(Self::from_parts(device, Arc::new(snapshot), inner))
+    }
+
+    /// Wraps a pipeline of the backend that `device` created for `snapshot`.
+    pub(crate) fn from_parts(
+        device: &Device,
+        snapshot: Arc<PipelineSnapshot>,
+        inner: backend::RenderPipeline,
+    ) -> Self {
+        Self {
+            snapshot,
             device: device.clone(),
             inner,
             thread_bound: PhantomData,
-        })
+        }
     }
 
     /// Returns the device that the pipeline belongs to.
@@ -632,6 +652,15 @@ fn snapshot<K: Ord + fmt::Display>(
                 ),
             ));
         }
+        if let Some(path) = backend::unsupported_storage_texture(&record.layout.bindings) {
+            return Err(names.error(
+                ErrorKind::UnsupportedParameter,
+                &format!(
+                    "the {} entry point `{name}` uses the read-write texture `{path}`, and a texture that a shader writes needs the feature `rhi` of slango",
+                    stage_word(stage)
+                ),
+            ));
+        }
     }
     let inputs = vertex_inputs(&vertex.layout.attributes, names, options)?;
     let (bindings, keys) = merge_bindings(
@@ -656,6 +685,21 @@ fn snapshot<K: Ord + fmt::Display>(
         options: options.clone(),
     };
     Ok((snapshot, keys))
+}
+
+/// Returns why a pipeline cannot draw with `blend` into a texture of `format`
+/// on a device that supports `support` of it, or `None` when it can.
+fn target_problem(format: TextureFormat, blend: Blend, support: FormatSupport) -> Option<String> {
+    let drawn = if !format.is_drawable(support) {
+        "draw into"
+    } else if blend == Blend::Alpha && !support.contains(FormatSupport::BLEND) {
+        "blend"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "the device cannot {drawn} a colour target of the format {format:?}"
+    ))
 }
 
 /// Merges the bindings of the two entry points into one binding for each

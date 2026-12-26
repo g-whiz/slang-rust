@@ -7,12 +7,15 @@ use std::path::PathBuf;
 use slango::__private::{StructElement, StructField, StructFieldType};
 use slango::{
     AdapterSelection, Buffer, Error, ErrorKind, LinkModule, LinkOptions, LinkSession, Module,
-    RenderPipeline, RenderPipelineOptions, Specialization, TextureFormat, TypeConformance,
+    RenderPipeline, RenderPipelineOptions, Specialization, Texture, TextureFormat, TypeConformance,
 };
 
 use crate::common::{
     BLUE, FLAT, GREEN_PIXEL, RED, Triangles, device_on, load, pixel_at, read, texture,
 };
+
+#[cfg(feature = "rhi")]
+use super::batch::rhi::indirect::promise;
 
 /// A module that evaluates a texture chosen at link time by each of the three
 /// ways of a link: the type `Chosen` that another module exports, the type
@@ -1683,6 +1686,149 @@ fn a_generic_kernel_without_types_is_named_by_its_error() {
         .kernel("evalGeneric")
         .expect_err("the link gives no types");
     assert_error(&error, ErrorKind::InvalidArgument, &expected);
+}
+
+/// A module that changes each texel of a texture by a type of another module.
+const PICTURE: &str = r#"
+public interface IFilter { float4 change(float4 texel); }
+
+public extern struct Filter : IFilter;
+
+Texture2D<float4> picture;
+RWStructuredBuffer<float4> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void filterPicture(uint3 id : SV_DispatchThreadID)
+{
+    Filter filter = {};
+    results[id.x] = filter.change(picture.Load(int3(int2(id.xy), 0)));
+}
+"#;
+
+#[test]
+fn a_linked_kernel_reads_a_texture() {
+    let session = session();
+    let picture = source(&session, "picture", PICTURE);
+    let user = source(
+        &session,
+        "user",
+        "import picture;\nexport public struct Filter : IFilter { public float4 change(float4 texel) { return texel.zyxw * 2.0; } }\n",
+    );
+    let module = link(&session, &[&picture, &user], &LinkOptions::new());
+    let texels = [[255, 0, 0, 255], [0, 255, 255, 0]];
+    let image = Texture::from_pixels(
+        session.device(),
+        [2, 1],
+        slango::ColourFormat::Rgba8Unorm,
+        &texels,
+    )
+    .expect("the texture");
+    let results = Buffer::<[f32; 4]>::zeroed(session.device(), 2).expect("the results");
+    let kernel = module.kernel("filterPicture").expect("the kernel");
+    kernel
+        .call()
+        .texture("picture", &image)
+        .bind("results", &results)
+        .dispatch([2, 1, 1])
+        .expect("the kernel runs");
+    assert_eq!(
+        results.read().expect("the results"),
+        [[0.0, 0.0, 2.0, 2.0], [2.0, 2.0, 0.0, 0.0]]
+    );
+}
+
+/// A module that declares the read-write texture of [`PAINTER`].
+const CANVAS: &str = "[format(\"rgba8\")] public RWTexture2D<float4> canvas;\n";
+
+const PAINTER: &str = r#"
+import canvas;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void paintCanvas(uint3 id : SV_DispatchThreadID) { canvas[id.xy] = float4(0.0, 1.0, 0.0, 1.0); }
+"#;
+
+fn link_painter(session: &LinkSession) -> Module {
+    let textures = source(session, "textures", TEXTURES);
+    let canvas = source(session, "canvas", CANVAS);
+    let painter = source(session, "painter", PAINTER);
+    link(
+        session,
+        &[&textures, &canvas, &painter],
+        &LinkOptions::new(),
+    )
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_linked_kernel_that_writes_a_texture_is_unsupported_and_the_others_run() {
+    let module = link_painter(&session());
+    let error = module
+        .kernel("paintCanvas")
+        .expect_err("the backend has no texture that a shader writes");
+    assert_error(&error, ErrorKind::Unsupported, &["`canvas`", "`rhi`"]);
+    assert_eq!(run(&module, "evalLinked"), [100.0; 4]);
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_linked_kernel_writes_a_texture_only_of_its_declared_format() {
+    let session = session();
+    let module = link_painter(&session);
+    let kernel = module.kernel("paintCanvas").expect("the kernel");
+    let paint = |format| {
+        let options = slango::TextureOptions::new_2d([2, 1], format).with_storage();
+        let image = Texture::new(session.device(), &options).expect("the texture");
+        kernel
+            .call()
+            .texture("canvas", &image)
+            .dispatch([2, 1, 1])
+            .map(|()| image)
+    };
+    let image = paint(TextureFormat::Rgba8Unorm).expect("the format of the parameter");
+    assert_eq!(image.read().expect("the pixels"), [GREEN_PIXEL; 2]);
+    let error = paint(TextureFormat::Rgba16Float).expect_err("another format");
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &["`canvas`", "Rgba16Float", "[format(\"...\")]"],
+    );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn kernels_of_two_links_run_in_one_batch_directly_and_indirectly() -> slango::Result<()> {
+    let session = session();
+    let device = session.device();
+    let textures = source(&session, "textures", TEXTURES);
+    let exported = source(&session, "exported", EXPORTED);
+    let first = link(&session, &[&textures], &LinkOptions::new());
+    let second = link(&session, &[&textures, &exported], &LinkOptions::new());
+    let (plain, squared) = (first.kernel("evalLinked")?, second.kernel("evalLinked")?);
+    let thread_groups = [4, 1, 1];
+    let arguments = Buffer::from_slice(device, &[slango::DispatchArguments { thread_groups }])?;
+    let results = Buffer::<f32>::zeroed(device, 4)?;
+    let indirect = Buffer::<f32>::zeroed(device, 4)?;
+    let mut batch = device.batch()?;
+    plain
+        .call()
+        .bind("results", &results)
+        .record(&mut batch, [4, 1, 1])?;
+    squared
+        .call()
+        .bind("results", &results)
+        .record(&mut batch, [2, 1, 1])?;
+    squared.call().bind("results", &indirect).record_indirect(
+        &mut batch,
+        &arguments,
+        0,
+        promise(),
+    )?;
+    batch.submit()?;
+    assert_eq!(results.read()?, [0.0, 1.0, 100.0, 100.0]);
+    assert_eq!(indirect.read()?, [0.0, 1.0, 4.0, 9.0]);
+    Ok(())
 }
 
 #[test]

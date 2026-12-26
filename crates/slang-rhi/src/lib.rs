@@ -25,6 +25,14 @@
 //! with [`Device::read_texture`]. The example of
 //! [`CommandEncoder::render_pass`] draws a triangle.
 //!
+//! A compute kernel writes a texture through a parameter such as a
+//! `RWTexture2D`. A program asks [`Device::format_support`] whether the device
+//! supports that use of a format, creates the texture with
+//! [`TextureUsage::UNORDERED_ACCESS`], and binds it with
+//! [`ShaderObject::set_texture`], or one of its mip levels with
+//! [`ShaderObject::set_texture_view`]. [`TextureDesc`] describes textures of
+//! other shapes and with several mip levels.
+//!
 //! For the ray queries of a compute kernel, a program builds acceleration
 //! structures with [`CommandEncoder::build_acceleration_structure`] on a
 //! device whose [`DeviceInfo`] reports them, and binds a top-level structure
@@ -54,6 +62,33 @@
 //! of the buffer with [`ShaderObject::set_buffer_address`], on every device
 //! but one of Direct3D 12, and orders the accesses through the address with
 //! [`CommandEncoder::global_barrier`].
+//!
+//! To wait for one submission instead of the whole queue, a program creates a
+//! [`Fence`], a counter that the queue raises, and submits with
+//! [`CommandQueue::submit_with`] and a [`SubmitDesc`] that names the fence and
+//! the value to signal. [`Fence::wait`] then waits on the host for a value,
+//! and [`Fence::current_value`] returns at once the value that the fence has
+//! reached.
+//!
+//! These calls let the device work ahead of the host:
+//!
+//! - [`ComputePassEncoder::dispatch_indirect`],
+//!   [`RenderPassEncoder::draw_indirect`], and
+//!   [`RenderPassEncoder::draw_indexed_indirect`] read their arguments from a
+//!   buffer that an earlier pass can write. Each takes an [`IndirectPromise`]
+//!   from an unsafe constructor, with which the program promises that the
+//!   arguments are valid when the device reads them and that no shader uses
+//!   their buffer in a way that conflicts with that read.
+//!   [`IndirectPromise::new`] states the full conditions.
+//! - [`CommandEncoder::read_back`] copies bytes for the host, which reads them
+//!   through a [`Readback`] without a wait.
+//! - [`CommandEncoder::write_timestamp`] writes the time of the device into a
+//!   [`TimestampPool`]. [`TimestampPool::read`] does not wait, and returns the
+//!   results once every slot has one.
+//!
+//! [`CommandEncoder::push_debug_group`] names a part of a command buffer for a
+//! graphics debugger. On Vulkan, the names reach a tool only on a device that
+//! was opened with [`DeviceDesc::with_debug_labels`].
 //!
 //! Everything that concerns Slang, the shader compiler, such as loading and
 //! linking modules, goes through `slang-compiler`. Use `slango` for a
@@ -262,14 +297,16 @@
 //! # What the crate does not cover
 //!
 //! The crate wraps the compute path, the path of a draw, ray tracing with
-//! acceleration structures, ray queries, and ray tracing pipelines, and the
-//! matrices of cooperative vectors only. It has no surfaces or windows,
-//! fences, mapped buffers, indirect dispatches or draws, or queries other than
-//! that of the compacted size of an acceleration structure. Its only copy
-//! commands are the upload into a buffer, the copy of an acceleration
-//! structure, and the conversion of matrices, and it has no clear commands. A
-//! program that needs one of them calls the raw bindings of `slang-rhi-sys`
-//! under their safety contract. These limits also apply:
+//! acceleration structures, ray queries, and ray tracing pipelines, the
+//! matrices of cooperative vectors, fences, indirect dispatches and draws,
+//! timestamps, read-backs, and debug groups only. It has no surfaces or
+//! windows, mapped buffers, indirect dispatches of rays, or queries other than
+//! timestamps and that of the compacted size of an acceleration structure. Its
+//! only copy commands are the uploads into a buffer and into a texture, the
+//! read-back of a buffer, the copy of an acceleration structure, and the
+//! conversion of matrices, and it has no clear commands. A program that needs
+//! one of them calls the raw bindings of `slang-rhi-sys` under their safety
+//! contract. These limits also apply:
 //!
 //! - A device opens only with [`DeviceType::Vulkan`] on Linux and
 //!   [`DeviceType::D3d12`] on Windows, or with [`DeviceType::Default`], which
@@ -280,13 +317,25 @@
 //! - The crate creates no buffer with a format, so a parameter takes only a
 //!   raw buffer, such as a `StructuredBuffer`, a `RWStructuredBuffer`, or a
 //!   `ByteAddressBuffer`, and not a typed buffer such as `RWBuffer<float>`.
-//! - A texture is two-dimensional with one mip level, one layer, and one
-//!   sample, of one of the formats of [`Format`]. A shader reads it through a
-//!   parameter such as a `Texture2D` and a separate `SamplerState`. A texture
-//!   that a shader writes, such as a `RWTexture2D`, and a texture combined
-//!   with a sampler, such as a `Sampler2D`, are refused.
+//! - A texture has one of the shapes of [`TextureDimension`], one of the formats
+//!   of [`Format`], and one sample for each texel. It has no other format or
+//!   shape in a view. A texture combined with a sampler, such as a `Sampler2D`,
+//!   is refused. A rasterizer-ordered texture, such as a
+//!   `RasterizerOrderedTexture2D`, binds as a read-write texture, which no test
+//!   of the crate covers.
+//! - A cube, a three-dimensional texture, and a texture of integers are no
+//!   target of a render pass, and no shader writes a cube.
+//! - The crate does not generate the mip levels of a texture. A kernel or a
+//!   draw can compute each level from the one before it.
+//! - On Vulkan and D3D12, slang-rhi changes the state of every later layer of a
+//!   mip level together with the state of a layer. A bind that reads one layer
+//!   and writes an earlier layer of the same mip level is therefore not handled
+//!   correctly, and the crate does not refuse it. Bind different mip levels or
+//!   textures instead.
+//! - On Vulkan, slang-rhi orders no two uploads into one layer of one mip level
+//!   that follow each other, as [`CommandEncoder::upload_texture`] states.
 //! - On Vulkan, a texture created without initial data has undefined
-//!   contents until a render pass clears or draws into it. A texture of
+//!   contents until a render pass, a shader, or an upload writes it. A texture of
 //!   [`Format::D32Float`] takes no initial data, so a render pass with that
 //!   texture as its only target clears it.
 //! - A render pipeline draws lists of triangles into one colour target and
@@ -294,10 +343,11 @@
 //!   vertex stream holds one attribute at the start of each element and
 //!   names the semantic of its input, because Direct3D 12 matches inputs by
 //!   semantic.
-//! - A draw refuses a texture that a shader object of its pass binds and
-//!   that is also a target of the pass. The crate does not read the values of
-//!   an index buffer, so an index past the end of a vertex buffer reaches the
-//!   device, which reads zeros or values from within the buffer for it.
+//! - A draw refuses a texture that a shader object of its pass binds with a
+//!   mip level and a layer that is also a target of the pass. The crate does
+//!   not read the values of an index buffer, so an index past the end of a
+//!   vertex buffer reaches the device, which reads zeros or values from within
+//!   the buffer for it.
 //! - On Vulkan, slang-rhi clamps the depth of a fragment outside the range
 //!   from 0 to 1 instead of clipping the triangle, as Direct3D 12 does.
 //! - On Direct3D 12, slang-rhi fails to create a compute or render pipeline
@@ -330,8 +380,11 @@
 //!   [`ShaderObject::set_data`] at the offset of `t`, and the contents of a
 //!   `ConstantBuffer<S>` cannot be set.
 //! - On Vulkan, slang-rhi binds an array of `ConstantBuffer` parameters, such
-//!   as `ConstantBuffer<Params> constants[3];`, as if it had one element, so
-//!   every element after the first holds wrong values in the kernel.
+//!   as `ConstantBuffer<Params> constants[3];`, as if it had one element. Any
+//!   element can then hold wrong values in the shader, and the process can
+//!   crash when the elements hold textures. The same holds for such an array
+//!   inside a structure, a constant buffer, or a parameter block, and for an
+//!   array of structures that hold a `ConstantBuffer`.
 //! - On Vulkan, an array of arrays of a resource, such as
 //!   `RWStructuredBuffer<float> table[2][2];` or `Texture2D images[2][2];`,
 //!   gives wrong values without an error or crashes the process, because Slang
@@ -350,8 +403,10 @@
 //!   point, and both no specialization parameter left.
 //! - A parameter that the crate cannot set keeps a program from binding, as
 //!   [Unset parameters](#unset-parameters) states. These are such parameters:
-//!   - A typed buffer, an `RWTexture2D`, and a comparison sampler, on every
+//!   - A typed buffer, a texture combined with a sampler, and a texture of a
+//!     shape that the crate does not create, such as a `Texture2DMS`, on every
 //!     device type.
+//!   - A texture that a shader writes, and a comparison sampler, on CUDA.
 //!   - A pointer in an array on the CPU and on CUDA.
 //!   - A resource in an array of structures that each hold several resources,
 //!     on every device type.
@@ -386,6 +441,8 @@
 //! - On Vulkan, slang-rhi orders no two uploads into one buffer that follow
 //!   each other in one command buffer, so give such uploads ranges that do
 //!   not overlap. The crate does not refuse an overlap.
+//! - On Vulkan, slang-rhi does not synchronize two render passes into the same
+//!   target, as [`CommandEncoder::render_pass`] states.
 //! - The crate does not read what a shader does with cooperative vectors. A
 //!   combination of component types that
 //!   [`Device::cooperative_vector_properties`] does not list can end the
@@ -395,6 +452,8 @@
 //! - On Vulkan, slang-rhi does not order a conversion of matrices in a command
 //!   encoder with the commands around it, as
 //!   [`CommandEncoder::convert_cooperative_vector_matrices`] states.
+//! - On Vulkan, a fence that a submission waits for is not guaranteed to hold
+//!   back its commands, as [`SubmitDesc::with_wait`] states.
 //! - A shader has to stay within the buffer whose address
 //!   [`ShaderObject::set_buffer_address`] wrote. The crate checks no access
 //!   through a pointer, and it does not recognize an address that a shader
@@ -455,10 +514,17 @@
 //! no render pipelines, render passes, or ray queries, and it offers
 //! acceleration structures and ray tracing pipelines only in a build with
 //! `optix`. A CPU device offers none of these and no textures or samplers
-//! either. A call that needs one returns an error of kind
+//! either. A CPU device offers fences, and a CUDA device does not. A CUDA
+//! device offers indirect dispatches, and a CPU device does not. A call that
+//! needs what the device does not offer returns an error of kind
 //! [`ErrorKind::Unsupported`]. On the CPU device, every limit of
 //! [`DeviceInfo`] is `None` except the largest count of thread groups, and the
 //! crate does not check a limit that is `None`.
+//!
+//! Timestamps and read-backs work on every device type. On a device for which
+//! slang-rhi reports no support of timestamps, both fail with the kind
+//! [`ErrorKind::Unsupported`]. CUDA and CPU devices accept debug groups and
+//! markers without effect.
 //!
 //! On CUDA and the CPU, a resource, such as a buffer, takes bytes of the
 //! uniform data, which hold its address or handle. [`ShaderObject::set_data`]
@@ -473,6 +539,11 @@
 //! an array of its own for the plain values, beside the array that holds the
 //! resources, such as `uniform float g[2];` beside
 //! `RWStructuredBuffer<float> a[2];`.
+//!
+//! A texture on CUDA has one mip level, only the formats that
+//! [`Device::format_support`] reports, and no use of a shader that writes it. A
+//! view covers the whole texture, and samplers have no effect, as
+//! [`ShaderObject::set_sampler`] states.
 //!
 //! CUDA limits the uniform data of a program. The global `uniform` parameters
 //! take at most 65536 bytes, above which the creation of the pipeline fails
@@ -558,6 +629,10 @@
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
+//! This section describes the release `1.0.0`. The section
+//! [Changes from 1.0.0](#changes-from-100) lists what came after it, such as
+//! the flag `INDIRECT_ARGUMENT`, which `1.0.0` lacks.
+//!
 //! The crate gained ray tracing, the CUDA and CPU devices behind the features
 //! `cuda`, `optix`, and `cpu`, uploads into an existing buffer, addresses of
 //! buffers for the pointers of a shader, and cooperative vectors.
@@ -626,6 +701,59 @@
 //!
 //! On Linux, the build no longer needs the development headers of Xlib, the C
 //! library of the X Window System.
+//!
+//! # Changes from 1.0.0
+//!
+//! The crate gained these calls. A program that was written for `1.0.0` needs
+//! no change:
+//!
+//! - Textures: [`TextureDesc`] describes textures of every shape of
+//!   [`TextureDimension`] with several mip levels, and [`Format`] has more
+//!   formats, whose support [`Device::format_support`] returns.
+//!   [`Device::create_texture_with_data`] creates a texture from the data of
+//!   each mip level and layer, [`CommandEncoder::upload_texture`] uploads one
+//!   of them, and [`Device::read_texture_level`] reads one back.
+//!   [`Texture::view`] returns a [`TextureView`] of a part of a texture, which
+//!   [`ShaderObject::set_texture_view`] and [`RenderPassDesc::colour_view`]
+//!   take. A shader writes a texture with the new usage
+//!   [`TextureUsage::UNORDERED_ACCESS`].
+//! - Samplers: [`SamplerDesc::with_comparison`] compares with a
+//!   [`ComparisonFunc`], and [`SamplerDesc::with_level_range`] limits the mip
+//!   levels.
+//! - Fences: [`Device::create_fence`] creates a [`Fence`] from a
+//!   [`FenceDesc`], and [`CommandQueue::submit_with`] submits with the fences
+//!   of a [`SubmitDesc`].
+//! - Indirect commands: [`ComputePassEncoder::dispatch_indirect`],
+//!   [`RenderPassEncoder::draw_indirect`], and
+//!   [`RenderPassEncoder::draw_indexed_indirect`] take an
+//!   [`IndirectPromise`] and read their arguments from a buffer with the new
+//!   usage [`BufferUsage::INDIRECT_ARGUMENT`]. [`DispatchArguments`],
+//!   [`DrawArguments`], and [`DrawIndexedArguments`] give the bytes of these
+//!   arguments.
+//! - Timestamps: [`Device::create_timestamp_pool`] creates a
+//!   [`TimestampPool`], [`CommandEncoder::write_timestamp`] writes into it,
+//!   and [`DeviceInfo::timestamp_frequency`] gives the ticks in one second.
+//! - Read-backs: [`CommandEncoder::read_back`] returns a [`Readback`].
+//!   [`Readback::is_ready`] says whether the copy has arrived, and
+//!   [`Readback::read`] copies its bytes.
+//! - Debug groups: [`CommandEncoder::push_debug_group`],
+//!   [`CommandEncoder::pop_debug_group`], and
+//!   [`CommandEncoder::insert_debug_marker`] name parts of a command buffer,
+//!   and [`DeviceDesc::with_debug_labels`] turns the names on for Vulkan.
+//!
+//! [`Operation`] gained a variant for each new call that reports errors of
+//! its own:
+//!
+//! - Textures: `CreateTextureView`, `GetFormatSupport`, and `UploadTexture`.
+//! - Fences: `CreateFence`, `GetFenceValue`, and `WaitForFence`. An error of
+//!   [`CommandQueue::submit_with`] reports [`Operation::Submit`].
+//! - Indirect commands: `DispatchIndirect`, `DrawIndirect`, and
+//!   `DrawIndexedIndirect`.
+//! - Timestamps: `CreateTimestampPool`, `WriteTimestamp`, and
+//!   `ReadTimestamps`.
+//! - Read-backs: `RecordReadback` and `ReadReadback`.
+//! - Debug groups: `PushDebugGroup`, `PopDebugGroup`, and
+//!   `InsertDebugMarker`.
 
 #![expect(
     unsafe_code,
@@ -638,22 +766,32 @@ mod callback;
 mod command;
 mod compile_session;
 mod cooperative_vector;
+mod debug;
 mod device;
 mod error;
 #[cfg(test)]
 mod fake;
+mod fence;
+mod format;
 mod guard;
+mod indirect;
 mod instance;
 mod lookup;
 mod owned;
 mod parameters;
 mod program;
+mod query;
 mod ray_tracing;
+mod readback;
 mod render_pass;
 mod render_pipeline;
 mod sampler;
 mod shader_object;
 mod texture;
+mod texture_access;
+mod texture_upload;
+mod texture_view;
+mod timestamp;
 
 pub use acceleration::{
     AccelerationStructure, AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
@@ -673,20 +811,28 @@ pub use cooperative_vector::{
 };
 pub use device::{Adapter, AdapterType, Device, DeviceDesc, DeviceInfo, DeviceType, adapters};
 pub use error::{Error, ErrorKind, Operation, Result};
+pub use fence::{Fence, FenceDesc, SubmitDesc};
+pub use format::{Format, FormatSupport};
+pub use indirect::{DispatchArguments, DrawArguments, DrawIndexedArguments, IndirectPromise};
 pub use program::{ComputePipeline, ShaderProgram};
 pub use ray_tracing::{
     HitGroupDesc, RayTracingPassEncoder, RayTracingPipeline, RayTracingPipelineDesc,
     RayTracingSizes, ShaderTable, ShaderTableDesc,
 };
+pub use readback::Readback;
 pub use render_pass::{ColourLoadOp, DepthLoadOp, RenderPassDesc, RenderPassEncoder};
 pub use render_pipeline::{
     Blend, CullMode, InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, RenderPipelineDesc,
     VertexFormat, VertexStreamDesc,
 };
-pub use sampler::{Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode};
+pub use sampler::{
+    ComparisonFunc, Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode,
+};
 pub use shader_object::{ShaderObject, ShaderOffset};
 pub use slang_compiler;
-pub use texture::{Format, Texture, TextureDesc, TextureUsage};
+pub use texture::{Texture, TextureDesc, TextureDimension, TextureUsage};
+pub use texture_view::{TextureView, TextureViewDesc};
+pub use timestamp::TimestampPool;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

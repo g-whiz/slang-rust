@@ -129,6 +129,16 @@ impl<T: BufferElement> Buffer<T> {
         Ok(Self::created(device, inner, len, size))
     }
 
+    /// Returns the buffer `inner` of `device`, which holds `len` elements.
+    pub(crate) fn from_backend(
+        device: &Device,
+        inner: backend::Buffer,
+        len: usize,
+    ) -> Result<Self> {
+        let size = checked_size(device, len, T::STRIDE)?;
+        Ok(Self::created(device, inner, len, size))
+    }
+
     fn created(device: &Device, inner: backend::Buffer, len: usize, size: u64) -> Self {
         Self {
             device: device.clone(),
@@ -172,19 +182,7 @@ impl<T: BufferElement> Buffer<T> {
             byte_count(range.start * T::STRIDE),
             byte_count(range.len() * T::STRIDE),
         )?;
-        let elements = bytes
-            .chunks_exact(T::STRIDE)
-            .map(T::read_bytes)
-            .collect::<Option<Vec<T>>>()
-            .filter(|elements| elements.len() == range.len());
-        elements.ok_or_else(|| {
-            Error::new(ErrorKind::Backend, READ).with_detail(format!(
-                "the backend read {} bytes, which are not {} elements of {} bytes",
-                bytes.len(),
-                range.len(),
-                T::STRIDE
-            ))
-        })
+        decode(READ, &bytes, range.len())
     }
 
     /// Replaces every element of the buffer by those of `elements`, in place.
@@ -339,6 +337,27 @@ impl<T> fmt::Debug for Buffer<T> {
             .field("len", &self.len)
             .finish_non_exhaustive()
     }
+}
+
+/// Returns the `len` elements whose bytes the backend read from a buffer for
+/// `operation`.
+pub(crate) fn decode<T: BufferElement>(
+    operation: &'static str,
+    bytes: &[u8],
+    len: usize,
+) -> Result<Vec<T>> {
+    bytes
+        .chunks_exact(T::STRIDE)
+        .map(T::read_bytes)
+        .collect::<Option<Vec<T>>>()
+        .filter(|elements| elements.len() == len)
+        .ok_or_else(|| {
+            Error::new(ErrorKind::Backend, operation).with_detail(format!(
+                "the backend read {} bytes, which are not {len} elements of {} bytes",
+                bytes.len(),
+                T::STRIDE
+            ))
+        })
 }
 
 /// Returns a number of bytes on the host as the type of the graphics

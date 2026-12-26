@@ -2,13 +2,14 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use slang_rhi::{
-    HitGroupDesc, RayTracingPipelineDesc, RayTracingSizes, ShaderProgram, ShaderTable,
-    ShaderTableDesc,
+    CommandEncoder, HitGroupDesc, RayTracingPipelineDesc, RayTracingSizes, ShaderProgram,
+    ShaderTable, ShaderTableDesc,
 };
 
+use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use super::kernel::{Failure, Scope, mismatch, submit_work, unaddressable, write};
+use super::kernel::{Failure, Scope, submit_work, unaddressable, write};
 use super::module::{Module, RayTracingEntryPoint};
 use super::render::BindingKey;
 use crate::call::{CallArgument, Plan, Subject};
@@ -145,11 +146,8 @@ impl RayTracingPipeline {
         ]
     }
 
-    /// Records one ray tracing pass with one dispatch of `size` rays of the
-    /// trace `subject` from the ray generation record at the position
-    /// `ray_generation` of the shader table, with the arguments of `plan`
-    /// written into the root object of the pipeline, whose bindings are
-    /// `bindings`, and submits it.
+    /// Records one dispatch of `size` rays of the trace `subject`, as
+    /// [`RayTracingPipeline::record_pass`] does, and submits it.
     #[expect(
         clippy::too_many_arguments,
         reason = "a trace hands the backend the checked parts of its dispatch, as a call does"
@@ -164,21 +162,56 @@ impl RayTracingPipeline {
         ray_generation: usize,
         size: [u32; 3],
     ) -> Result<()> {
-        let index = u32::try_from(ray_generation).map_err(|_overflow| {
-            mismatch(
-                subject,
-                &format!(
-                    "the ray generation record {ray_generation} is past the records that slang-rhi addresses"
-                ),
-            )
-        })?;
         submit_work(device, subject, |encoder| {
-            encoder.ray_tracing_pass(|pass| {
-                pass.bind_pipeline(&self.objects.pipeline, &self.objects.table, |root| {
-                    write(root, bindings, &self.objects.scopes, plan, arguments, None)
-                })?;
-                pass.dispatch_rays(index, size).map_err(Failure::from)
-            })
+            self.record_pass(encoder, bindings, plan, arguments, ray_generation, size)
+        })
+    }
+
+    /// Records one ray tracing pass with one dispatch of `size` rays from the
+    /// ray generation record at the position `ray_generation` of the shader
+    /// table, with the arguments of `plan` written into the root object of the
+    /// pipeline, whose bindings are `bindings`.
+    fn record_pass(
+        &self,
+        encoder: &mut CommandEncoder,
+        bindings: &[Binding],
+        plan: &Plan,
+        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        ray_generation: usize,
+        size: [u32; 3],
+    ) -> std::result::Result<(), Failure> {
+        let index = u32::try_from(ray_generation).map_err(|_overflow| {
+            Failure::Mismatch(format!(
+                "the ray generation record {ray_generation} is past the records that slang-rhi addresses"
+            ))
+        })?;
+        encoder.ray_tracing_pass(|pass| {
+            pass.bind_pipeline(&self.objects.pipeline, &self.objects.table, |root| {
+                write(root, bindings, &self.objects.scopes, plan, arguments, None)
+            })?;
+            pass.dispatch_rays(index, size).map_err(Failure::from)
+        })
+    }
+}
+
+impl Batch {
+    /// Records what [`RayTracingPipeline::trace`] submits.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a trace hands the backend the checked parts of its dispatch, as a call does"
+    )]
+    pub(crate) fn trace(
+        &mut self,
+        pipeline: &RayTracingPipeline,
+        subject: Subject<'_>,
+        bindings: &[Binding],
+        plan: &Plan,
+        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        ray_generation: usize,
+        size: [u32; 3],
+    ) -> Result<()> {
+        self.record(subject, |_device, encoder| {
+            pipeline.record_pass(encoder, bindings, plan, arguments, ray_generation, size)
         })
     }
 }

@@ -5,7 +5,7 @@ expression: "bindings(\"resources.slang\")"
 const _: &str = ::core::include_str!("<shaders>/resources.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 4,
+        ::slango::__private::ENCODING_VERSION == 5,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
     impl Shader {
@@ -81,9 +81,9 @@ pub struct ShadeImageArgs<'a> {
     pub enabled: bool,
     /// The value of the parameter `settings`, whose fields the call sets one by one.
     pub settings: Settings,
-    /// The texture bound to the parameter `image`, which the kernel samples.
+    /// The texture bound to the parameter `image`, a `Texture2D` with elements of `float`, which the kernel reads.
     pub image: &'a ::slango::Texture,
-    /// The sampler bound to the parameter `linearSampler`, which states how the kernel reads a texture.
+    /// The sampler bound to the parameter `linearSampler`, which states how the kernel reads a texture. The parameter is a `SamplerState`, which needs a sampler without a comparison.
     pub linear_sampler: &'a ::slango::Sampler,
     /// The buffer bound to the parameter `offsets`, which the kernel reads.
     pub offsets: &'a ::slango::Buffer<[i32; 4]>,
@@ -196,9 +196,9 @@ pub struct ClearOutputArgs<'a> {
     pub enabled: bool,
     /// The value of the parameter `settings`, whose fields the call sets one by one.
     pub settings: Settings,
-    /// The texture bound to the parameter `image`, which the kernel samples.
+    /// The texture bound to the parameter `image`, a `Texture2D` with elements of `float`, which the kernel reads.
     pub image: &'a ::slango::Texture,
-    /// The sampler bound to the parameter `linearSampler`, which states how the kernel reads a texture.
+    /// The sampler bound to the parameter `linearSampler`, which states how the kernel reads a texture. The parameter is a `SamplerState`, which needs a sampler without a comparison.
     pub linear_sampler: &'a ::slango::Sampler,
     /// The buffer bound to the parameter `offsets`, which the kernel reads.
     pub offsets: &'a ::slango::Buffer<[i32; 4]>,

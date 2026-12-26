@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 use std::ops::Range;
 use std::ptr::{self, NonNull};
 
+use slang_compiler_sys::SlangImageFormat;
 use slang_rhi_sys::{
     Binding, Binding_anon0, BindingType, BufferRange, IAccelerationStructure, IBuffer, IDevice,
     IResource, ISampler, IShaderObject, ITexture, ITextureView,
@@ -13,17 +14,19 @@ use crate::acceleration::{AccelerationStructure, Recording, Retained};
 use crate::buffer::{Buffer, BufferUsage, Region, check_region};
 use crate::device::DeviceType;
 use crate::error::{self, Error, Operation, Result};
+use crate::format::{Format, TexelKind};
 use crate::guard;
 use crate::lookup::{AddressAt, ElementLayout, Pointee};
 use crate::owned::Owned;
 use crate::parameters::{ObjectRecord, Parameters, Record};
-use crate::sampler::Sampler;
-use crate::texture::{Texture, TextureUsage};
+use crate::sampler::{Sampler, SamplerKind};
+use crate::texture::{Texture, TextureDimension, TextureUsage};
+use crate::texture_access::{PassTextures, Subresources, TextureAccess};
+use crate::texture_view::TextureView;
 
-/// The record of the textures that `set_texture` bound on the shader objects
-/// of one render pass, which the pass compares with its targets before each
-/// draw.
-pub(crate) type TextureRecord = RefCell<Vec<NonNull<ITexture>>>;
+/// The record of the textures that the successful binds of one render pass left
+/// bound on their shader objects. Each draw reports the conflicts between them.
+pub(crate) type TextureRecord = RefCell<PassTextures>;
 
 /// The pass that a shader object belongs to, with what the pass records of
 /// the bindings of its shader objects.
@@ -36,8 +39,8 @@ pub(crate) enum Pass<'p> {
         recording: &'p RefCell<Recording>,
         ray_queries: bool,
     },
-    /// A render pass, with the record of the textures that its shader objects
-    /// bound and the recording of its command encoder.
+    /// A render pass, with the record of the textures that its binds left bound
+    /// and the recording of its command encoder.
     Render {
         textures: &'p TextureRecord,
         recording: &'p RefCell<Recording>,
@@ -262,8 +265,9 @@ pub(crate) enum RangeKind {
     /// A texture that shaders only read, such as a `Texture2D`, of this
     /// type.
     ReadOnlyTexture(TextureType),
-    /// A texture that shaders write, such as a `RWTexture2D`.
-    MutableTexture,
+    /// A texture that shaders read and write, such as a `RWTexture2D`, of
+    /// this type.
+    MutableTexture(TextureType),
     /// A sampler, such as a `SamplerState`, or with `comparison` a
     /// `SamplerComparisonState`.
     Sampler {
@@ -283,12 +287,30 @@ pub(crate) enum RangeKind {
 /// it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextureType {
-    /// Whether the texture is two-dimensional, without array layers, several
-    /// samples, or any other flag of its shape.
-    pub(crate) plain_2d: bool,
-    /// Whether the elements that a shader reads from the texture are
-    /// floating-point numbers.
-    pub(crate) float: bool,
+    /// The shape of the textures, or `None` for a shape that this crate does
+    /// not create, such as one with several samples.
+    pub(crate) dimension: Option<TextureDimension>,
+    /// The kind of the elements that a shader reads from the texture, or
+    /// `None` for elements that no format of this crate gives.
+    pub(crate) kind: Option<TexelKind>,
+    /// The format that the code of the shader gives the texture, from a
+    /// declaration or from elements that are `unorm` or `snorm`, or the
+    /// unknown format when it gives none, or `None` when the reflection does
+    /// not tell.
+    ///
+    /// The lookup asks for it only for a texture that a shader writes and for
+    /// one whose elements are integers, because no check uses the format of
+    /// another one. It gives the unknown format for the others.
+    pub(crate) declared: Option<SlangImageFormat>,
+}
+
+impl TextureType {
+    /// The type of a parameter that takes no texture of this crate.
+    pub(crate) const UNKNOWN: Self = Self {
+        dimension: None,
+        kind: None,
+        declared: Some(SlangImageFormat::SLANG_IMAGE_FORMAT_unknown),
+    };
 }
 
 /// What the layout of a shader object says about one binding range.
@@ -559,7 +581,7 @@ fn check_buffer_binding(
             offset.binding_range_index
         )),
         RangeKind::ReadOnlyTexture(_)
-        | RangeKind::MutableTexture
+        | RangeKind::MutableTexture(_)
         | RangeKind::Sampler { .. }
         | RangeKind::CombinedTextureSampler
         | RangeKind::AccelerationStructure
@@ -586,7 +608,7 @@ fn check_object(
         | RangeKind::MutableBuffer
         | RangeKind::TypedBuffer
         | RangeKind::ReadOnlyTexture(_)
-        | RangeKind::MutableTexture
+        | RangeKind::MutableTexture(_)
         | RangeKind::Sampler { .. }
         | RangeKind::CombinedTextureSampler
         | RangeKind::AccelerationStructure
@@ -616,35 +638,38 @@ fn buffer_binding(buffer: NonNull<IBuffer>) -> Binding {
     }
 }
 
-/// Returns the native offset of the binding that `offset` names, after the
-/// checks that it is an existing binding of a range that takes a
-/// texture that shaders only read, and that a texture with the uses `usage`
-/// can be read by a shader, where `range` is the range at its binding range
-/// index, or `None` when the object has no range there.
+/// Returns the native offset of the binding that `offset` names and whether
+/// the shader can write the texture through it, after the checks that it is an
+/// existing binding of a range that takes a texture, and that `texture` suits
+/// the type and the access of that range, where `range` is the range at its
+/// binding range index, or `None` when the object has no range there.
 fn check_texture_binding(
     offset: ShaderOffset,
     range: Option<BindingRange>,
-    usage: TextureUsage,
-) -> Result<slang_rhi_sys::ShaderOffset> {
+    texture: &BoundTexture,
+    name: &dyn Fn() -> Option<String>,
+) -> Result<(slang_rhi_sys::ShaderOffset, bool)> {
     let invalid = |detail: String| Err(Error::invalid(Operation::SetTexture, detail));
     let (kind, place) = existing_range(offset, range, Operation::SetTexture)?;
     match kind {
-        RangeKind::ReadOnlyTexture(texture) if !texture.plain_2d => invalid(format!(
-            "the binding range {} is a texture of another shape than a two-dimensional texture without array layers or several samples, the only shape that this crate creates",
-            offset.binding_range_index
-        )),
-        RangeKind::ReadOnlyTexture(texture) if !texture.float => invalid(format!(
-            "the binding range {} is a texture whose elements are not floating-point numbers, while a shader reads every format that this crate creates as floating-point numbers",
-            offset.binding_range_index
-        )),
-        RangeKind::ReadOnlyTexture(_) if usage.contains(TextureUsage::SHADER_RESOURCE) => Ok(place),
-        RangeKind::ReadOnlyTexture(_) => invalid(String::from(
-            "a texture that a shader reads needs the use SHADER_RESOURCE",
-        )),
-        RangeKind::MutableTexture => invalid(format!(
-            "the binding range {} is a texture that a shader writes, which this crate does not bind",
-            offset.binding_range_index
-        )),
+        RangeKind::ReadOnlyTexture(declared) => {
+            check_texture_type(offset, declared, texture)?;
+            if !texture.usage.contains(TextureUsage::SHADER_RESOURCE) {
+                return invalid(String::from(
+                    "a texture that a shader reads needs the use SHADER_RESOURCE",
+                ));
+            }
+            if texture.format.is_integer() {
+                check_declared_format(declared.declared, texture.format, name)?;
+            }
+            Ok((place, false))
+        }
+        RangeKind::MutableTexture(declared) => {
+            check_texture_type(offset, declared, texture)?;
+            check_mutable_texture(offset, texture)?;
+            check_declared_format(declared.declared, texture.format, name)?;
+            Ok((place, true))
+        }
         RangeKind::CombinedTextureSampler => invalid(format!(
             "the binding range {} is a texture combined with a sampler, which this crate does not bind",
             offset.binding_range_index
@@ -662,21 +687,137 @@ fn check_texture_binding(
     }
 }
 
+/// Checks that `texture` has the shape and the kind of elements of `declared`,
+/// the type of the parameter at `offset`.
+fn check_texture_type(
+    offset: ShaderOffset,
+    declared: TextureType,
+    texture: &BoundTexture,
+) -> Result<()> {
+    let index = offset.binding_range_index;
+    if declared.dimension != Some(texture.dimension) {
+        return Err(Error::invalid(
+            Operation::SetTexture,
+            match declared.dimension {
+                Some(dimension) => format!(
+                    "the binding range {index} takes a texture of the shape {dimension:?}, and the texture has the shape {:?}",
+                    texture.dimension
+                ),
+                None => format!(
+                    "the binding range {index} takes a texture of a shape that this crate does not create"
+                ),
+            },
+        ));
+    }
+    let kind = texture.format.kind();
+    if declared.kind != Some(kind) {
+        return Err(Error::invalid(
+            Operation::SetTexture,
+            match declared.kind {
+                Some(declared) => format!(
+                    "the binding range {index} takes a texture whose elements are {}, and a shader reads the format {:?} as {}",
+                    declared.phrase(),
+                    texture.format,
+                    kind.phrase()
+                ),
+                None => format!(
+                    "the binding range {index} takes a texture whose elements are neither floating-point numbers of 16 or 32 bits nor integers of 32 bits"
+                ),
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// Checks that a shader can write `texture`, whose shape and kind of elements
+/// suit the parameter at `offset`, through that parameter.
+///
+/// Every backend writes one mip level through such a parameter.
+fn check_mutable_texture(offset: ShaderOffset, texture: &BoundTexture) -> Result<()> {
+    let index = offset.binding_range_index;
+    let invalid = |detail: String| Err(Error::invalid(Operation::SetTexture, detail));
+    if !texture.usage.contains(TextureUsage::UNORDERED_ACCESS) {
+        return invalid(String::from(
+            "a texture that a shader writes needs the use UNORDERED_ACCESS",
+        ));
+    }
+    if texture.dimension.is_cube() {
+        return invalid(format!(
+            "the binding range {index} takes a cube that a shader writes, which this crate does not bind"
+        ));
+    }
+    if texture.range.mip_count != 1 {
+        return invalid(format!(
+            "a shader writes one mip level of a texture, and the binding covers {}, so bind a view of one",
+            texture.range.mip_count
+        ));
+    }
+    Ok(())
+}
+
+/// Checks that the format `declared`, which the code of the shader gives a
+/// texture, is the format `bound` of the texture, where `None`
+/// means that the reflection does not tell it, and the unknown format that the
+/// shader takes any. The name of the parameter is that of `name`, which only an
+/// error asks for.
+fn check_declared_format(
+    declared: Option<SlangImageFormat>,
+    bound: Format,
+    name: &dyn Fn() -> Option<String>,
+) -> Result<()> {
+    let wanted = bound.image_format();
+    let problem = match declared {
+        Some(SlangImageFormat::SLANG_IMAGE_FORMAT_unknown) => return Ok(()),
+        Some(_) if declared == wanted => return Ok(()),
+        Some(_) => "has another format than",
+        None => "has a format that the reflection of Slang does not tell, and",
+    };
+    let parameter = name().map_or_else(
+        || String::from("a parameter without a name"),
+        |name| format!("the parameter `{name}`"),
+    );
+    let advice = bound.attribute().map_or_else(String::new, |attribute| {
+        let place = if declared.is_some() {
+            "declare the parameter"
+        } else {
+            "make the parameter a field of a structure and declare it"
+        };
+        format!(", so {place} with [format(\"{attribute}\")]")
+    });
+    let texture = if declared.is_some() {
+        format!("the texture, whose format is {bound:?}")
+    } else {
+        format!("the texture has the format {bound:?}")
+    };
+    Err(Error::invalid(
+        Operation::SetTexture,
+        format!("{parameter} {problem} {texture}{advice}"),
+    ))
+}
+
 /// Returns the native offset of the binding that `offset` names, after the
 /// checks that it is an existing binding of a range that takes a
-/// sampler, where `range` is the range at its binding range index, or `None`
-/// when the object has no range there.
+/// sampler, which compares when `compares` holds, where `range` is the range
+/// at its binding range index, or `None` when the object has no range there.
 fn check_sampler_binding(
     offset: ShaderOffset,
     range: Option<BindingRange>,
+    compares: bool,
 ) -> Result<slang_rhi_sys::ShaderOffset> {
     let (kind, place) = existing_range(offset, range, Operation::SetSampler)?;
     match kind {
-        RangeKind::Sampler { comparison: false } => Ok(place),
+        RangeKind::Sampler { comparison } if comparison == compares => Ok(place),
         RangeKind::Sampler { comparison: true } => Err(Error::invalid(
             Operation::SetSampler,
             format!(
-                "the binding range {} is a comparison sampler, which this crate does not create",
+                "the binding range {} takes a comparison sampler, and the sampler does not compare",
+                offset.binding_range_index
+            ),
+        )),
+        RangeKind::Sampler { comparison: false } => Err(Error::invalid(
+            Operation::SetSampler,
+            format!(
+                "the binding range {} takes a sampler that does not compare, and the sampler compares",
                 offset.binding_range_index
             ),
         )),
@@ -692,7 +833,7 @@ fn check_sampler_binding(
         | RangeKind::TypedBuffer
         | RangeKind::SubObject
         | RangeKind::ReadOnlyTexture(_)
-        | RangeKind::MutableTexture
+        | RangeKind::MutableTexture(_)
         | RangeKind::AccelerationStructure
         | RangeKind::Other => Err(Error::invalid(
             Operation::SetSampler,
@@ -720,7 +861,7 @@ fn check_structure_binding(
         | RangeKind::TypedBuffer
         | RangeKind::SubObject
         | RangeKind::ReadOnlyTexture(_)
-        | RangeKind::MutableTexture
+        | RangeKind::MutableTexture(_)
         | RangeKind::Sampler { .. }
         | RangeKind::CombinedTextureSampler
         | RangeKind::Other => Err(Error::invalid(
@@ -847,7 +988,8 @@ pub struct ShaderObject<'p> {
 
 /// Runs `f` with the root shader object `root`, which slang-rhi returned for
 /// the bind `operation`, and returns the value of `f` once every parameter of
-/// `parameters` is set.
+/// `parameters` is set. In a render pass, it then adds the textures that stayed
+/// bound to the record of the pass.
 ///
 /// `f` gets the object by a reference whose lifetimes it cannot name, so it
 /// cannot keep the object.
@@ -872,7 +1014,10 @@ pub(crate) unsafe fn set_parameters<R, E: From<Error>>(
     // function returns, and the object does not outlive it.
     let mut root = unsafe { ShaderObject::borrowed(root, device, pass, record.root()) };
     let value = f(&mut root)?;
-    record.check(operation)?;
+    let accesses = record.check(operation)?;
+    if let Pass::Render { textures, .. } = pass {
+        textures.borrow_mut().extend(&accesses);
+    }
     Ok(value)
 }
 
@@ -1196,26 +1341,64 @@ impl ShaderObject<'_> {
         )
     }
 
-    /// Binds the default view of `texture`, which covers the whole texture,
-    /// at `offset`.
+    /// Binds every mip level and every layer of `texture` at `offset`.
     ///
     /// The shader object keeps its own reference to the view, so the texture
     /// stays alive while the shader object or a command buffer that uses it
-    /// needs it. The parameter is a texture that shaders only read, such as a
-    /// `Texture2D`, and the texture needs the use
-    /// [`TextureUsage::SHADER_RESOURCE`](crate::TextureUsage::SHADER_RESOURCE).
-    /// A texture that a shader writes, such as a `RWTexture2D`, and a texture
-    /// combined with a sampler, such as a `Sampler2D`, are refused. So is a
-    /// parameter of another shape than the two-dimensional textures without
-    /// array layers or several samples that this crate creates, such as a
-    /// `Texture3D`, a `TextureCube`, a `Texture2DArray`, or a `Texture2DMS`,
-    /// and a parameter whose elements are not floating-point numbers, such as
-    /// a `Texture2D<uint4>`, because a shader reads every format that this
-    /// crate creates as floating-point numbers.
+    /// needs it. [`ShaderObject::set_texture_view`] binds a part of a texture.
     ///
-    /// In a render pass, a draw refuses a texture that this method bound
-    /// during the pass and that is also a target of the pass, because no
-    /// graphics API lets a pass read the texture that it draws into.
+    /// The parameter and the texture suit each other in these ways:
+    ///
+    /// - The parameter has the shape of the texture, as [`TextureDimension`]
+    ///   names it. A parameter with several samples, such as a `Texture2DMS`,
+    ///   takes no texture of this crate.
+    /// - The elements of the parameter are floating-point numbers of 16 or 32
+    ///   bits, unsigned integers of 32 bits, or signed integers of 32 bits, as
+    ///   the format of the texture gives them to a shader.
+    /// - A texture that shaders only read, such as a `Texture2D`, needs the use
+    ///   [`TextureUsage::SHADER_RESOURCE`].
+    /// - A texture that shaders read and write, such as a `RWTexture2D`, needs
+    ///   the use [`TextureUsage::UNORDERED_ACCESS`] and one mip level.
+    /// - When a parameter that shaders write, or one of integers that they only
+    ///   read, declares a format, such as with `[format("rgba16f")]` or as an
+    ///   argument of its type, the texture has that format. A parameter with
+    ///   `[format("unknown")]` declares none.
+    ///
+    /// Slang gives a format to some parameters that declare none, and the texture
+    /// then has that format too:
+    ///
+    /// | Elements without `[format(...)]` | The parameter takes |
+    /// | --- | --- |
+    /// | `half` and integers of 32 bits, with 1, 2, or 4 components | The format of those elements only, such as [`Format::Rgba32Uint`] for a `RWTexture2D<uint4>` or a `Texture2D<uint4>` |
+    /// | Integers of 8, 16, or 64 bits | No texture of this crate |
+    /// | `unorm` and `snorm` | The format of 8 bits for each component only, such as [`Format::Rgba8Unorm`] for a `RWTexture2D<unorm float4>` |
+    /// | `float`, `half3`, `uint3`, `int3`, and elements that are a parameter of a generic structure | Any format of the kind of the elements |
+    ///
+    /// To use a texture of another format, declare that format, such as with
+    /// `[format("r32ui")]` for a [`Format::R32Uint`]. The error of a format that
+    /// does not suit names the parameter and the attribute that fits the texture.
+    /// The shader of a parameter that it writes and that has no format needs a
+    /// Vulkan device that reads and writes images without a format.
+    ///
+    /// The crate does not refuse a texture of another format for a parameter of
+    /// `half`, `unorm`, or `snorm` elements that shaders only read, such as a
+    /// [`Format::Rgba8Unorm`] for a `Texture2D<half4>`. Vulkan leaves the values
+    /// that the shader reads undefined there. Declare the format of the texture,
+    /// or read it through `float` elements. For `half` elements,
+    /// `[format("unknown")]` works too, but `unorm` and `snorm` elements keep their
+    /// format with it.
+    ///
+    /// A texture combined with a sampler, such as a `Sampler2D`, is refused.
+    ///
+    /// The bind of the pipeline fails when a read-only and a read-write
+    /// parameter take one mip level of one layer of a texture, because the
+    /// texture would have to be in two states. In a render pass, a draw refuses
+    /// the same between the textures of all the successful binds of the pass,
+    /// including those before the last one, because no state changes inside a
+    /// pass. A texture that a later call replaced in the same bind does not
+    /// count, nor does one of a bind that failed. The draw also refuses a
+    /// texture of such a bind that shares a mip level of a layer with a target
+    /// of the pass, because no graphics API lets a pass read what it draws into.
     ///
     /// # Examples
     ///
@@ -1244,36 +1427,74 @@ impl ShaderObject<'_> {
     /// device, when the parameter has no binding range or is a structure of
     /// several resources, when the object has no binding range at the binding
     /// range index of `offset` or that range has no binding at its array
-    /// index, when the range does not take a texture that shaders only read,
-    /// when it takes a texture of another shape or with elements that are
-    /// not floating-point numbers, or when the texture lacks the use
-    /// [`TextureUsage::SHADER_RESOURCE`](crate::TextureUsage::SHADER_RESOURCE).
+    /// index, when the range does not take a texture, or when the parameter and
+    /// the texture do not suit each other as listed above.
+    ///
+    /// The kind is also `InvalidArgument` for a block whose element is itself a
+    /// read-write texture, a read-only texture of integers, or an array of
+    /// either, such as a `ParameterBlock<RWTexture2D<float4>>`, because the
+    /// reflection of Slang does not tell the format of that texture. To avoid
+    /// this error, declare a structure that has the texture as a field, and use
+    /// it as the element of the block.
+    ///
     /// Returns an error of kind [`ErrorKind::Failed`](crate::ErrorKind::Failed)
     /// when slang-rhi returns no layout for the object, and the error that
     /// slang-rhi reports for the binding.
     pub fn set_texture(&mut self, offset: ShaderOffset, texture: &Texture) -> Result<()> {
-        let range = self
-            .element_layout(Operation::SetTexture)?
-            .binding_range(offset.binding_range_index, offset.binding_array_index);
+        let layout = self.element_layout(Operation::SetTexture)?;
+        let range = layout.binding_range(offset.binding_range_index, offset.binding_array_index);
         self.bind_texture(
             offset,
             range,
-            BoundTexture {
-                texture: texture.as_non_null(),
-                view: texture.view(),
-                device: texture.device_ptr(),
-                usage: texture.usage(),
-            },
+            BoundTexture::new(texture, texture.default_view(), texture.subresources()),
+            &|| layout.parameter_name(offset.binding_range_index),
+        )
+    }
+
+    /// Binds the mip levels and the layers of the texture that `view` covers
+    /// at `offset`.
+    ///
+    /// The shader object keeps its own reference to the view, and the view
+    /// keeps its texture. The parameter and the texture of the view suit each
+    /// other as [`ShaderObject::set_texture`] describes, where a texture that
+    /// shaders read and write needs a view of one mip level.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Texture::view`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`ShaderObject::set_texture`].
+    pub fn set_texture_view(&mut self, offset: ShaderOffset, view: &TextureView) -> Result<()> {
+        let layout = self.element_layout(Operation::SetTexture)?;
+        let range = layout.binding_range(offset.binding_range_index, offset.binding_array_index);
+        self.bind_texture(
+            offset,
+            range,
+            BoundTexture::new(view.texture(), view.as_non_null(), view.subresources()),
+            &|| layout.parameter_name(offset.binding_range_index),
         )
     }
 
     /// Binds `sampler` at `offset`.
     ///
-    /// The shader object keeps its own reference to the sampler. The
-    /// parameter is a sampler, such as a `SamplerState`. A texture combined
-    /// with a sampler, such as a `Sampler2D`, is refused, and so is a
-    /// comparison sampler, a `SamplerComparisonState`, because this crate
-    /// creates no sampler that compares.
+    /// The shader object keeps its own reference to the sampler. A
+    /// `SamplerState` takes a sampler that does not compare, and a
+    /// `SamplerComparisonState` takes one that
+    /// [`SamplerDesc::with_comparison`](crate::SamplerDesc::with_comparison)
+    /// described. A texture combined with a sampler, such as a `Sampler2D`, is
+    /// refused.
+    ///
+    /// The shader decides which sampler reads which texture, and the crate does
+    /// not see the pairs. So a shader must use a sampler with a linear filter or
+    /// an anisotropy above 1 only with a texture whose format has
+    /// [`FormatSupport::LINEAR_FILTER`](crate::FormatSupport::LINEAR_FILTER),
+    /// and a comparison sampler only with a texture of a depth format. The bind
+    /// of the pipeline fails with
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when it
+    /// holds textures that a shader reads and none of them suits one of its
+    /// samplers.
     ///
     /// # Examples
     ///
@@ -1287,16 +1508,27 @@ impl ShaderObject<'_> {
     /// device, when the parameter has no binding range or is a structure of
     /// several resources, when the object has no binding range at the binding
     /// range index of `offset` or that range has no binding at its array
-    /// index, or when the range does not take a sampler or takes a comparison
-    /// sampler. Returns an error of
-    /// kind [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi
-    /// returns no layout for the object, and the error that slang-rhi reports
-    /// for the binding.
+    /// index, when the range does not take a sampler, or when only one of the
+    /// parameter and the sampler compares. Returns an error of kind
+    /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi returns no
+    /// layout for the object, and the error that slang-rhi reports for the
+    /// binding.
+    ///
+    /// # Platform support
+    ///
+    /// On CUDA, slang-rhi ignores the sampler, and a shader reads every texture
+    /// with linear filters and repeating coordinates.
     pub fn set_sampler(&mut self, offset: ShaderOffset, sampler: &Sampler) -> Result<()> {
         let range = self
             .element_layout(Operation::SetSampler)?
             .binding_range(offset.binding_range_index, offset.binding_array_index);
-        self.bind_sampler(offset, range, sampler.as_non_null(), sampler.device_ptr())
+        self.bind_sampler(
+            offset,
+            range,
+            sampler.as_non_null(),
+            sampler.device_ptr(),
+            sampler.kind(),
+        )
     }
 
     /// Binds the top-level acceleration structure `structure` at `offset`,
@@ -1640,16 +1872,18 @@ impl ShaderObject<'_> {
         Ok(())
     }
 
-    /// Binds the default view of a texture after the checks against
-    /// `range`, the binding range that the layout of the object reports at
-    /// the binding range index of `offset`, and adds the texture to the
-    /// record of the render pass of the object. The caller keeps its own
-    /// reference to the texture and its view through the call.
+    /// Binds the view of `texture` after the checks against `range`, the
+    /// binding range that the layout of the object reports at the binding range
+    /// index of `offset`, and adds the texture to the record of the parameters
+    /// and to that of the render pass of the object. An error of the format names
+    /// the parameter as `name` does. The caller keeps its own reference to the
+    /// texture and its view through the call.
     pub(crate) fn bind_texture(
         &mut self,
         offset: ShaderOffset,
         range: Option<BindingRange>,
         texture: BoundTexture,
+        name: &dyn Fn() -> Option<String>,
     ) -> Result<()> {
         if texture.device != self.device {
             return Err(Error::invalid(
@@ -1657,38 +1891,43 @@ impl ShaderObject<'_> {
                 "the texture belongs to another device",
             ));
         }
-        let place = check_texture_binding(offset, range, texture.usage)?;
+        let (place, writes) = check_texture_binding(offset, range, &texture, name)?;
         let raw = self.raw.as_ptr();
         let binding = texture_binding(texture.view);
         let result = guard::call("IShaderObject::setBinding", || {
             // SAFETY: `raw` is live, `place` names an existing binding of a
-            // range that takes a texture that shaders only read by the checks
-            // above, the texture has the use of a shader resource, and
-            // `binding` names the live default view of the texture, whose
-            // interface derives from the resource interface as its first and
-            // only base, so the cast pointer is a valid resource pointer. The
-            // caller keeps its own reference to the view through the call, and
-            // slang-rhi adds its own.
+            // range that takes a texture of the shape, the kind of elements,
+            // and the access of the view by the checks above, and `binding`
+            // names the live view, whose interface derives from the resource
+            // interface as its first and only base, so the cast pointer is a
+            // valid resource pointer. The caller keeps its own reference to the
+            // view through the call, and slang-rhi adds its own.
             unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
         error::check(Operation::SetTexture, result, None)?;
-        self.parameters.set(&place);
-        if let Pass::Render { textures, .. } = self.pass {
-            textures.borrow_mut().push(texture.texture);
-        }
+        let access = TextureAccess {
+            texture: texture.texture,
+            range: texture.range,
+            writes,
+            filterable: texture.filterable,
+            depth: texture.format.is_depth(),
+        };
+        self.parameters.set_texture(&place, access);
         Ok(())
     }
 
-    /// Binds the sampler `sampler` of the device `sampler_device` after the
-    /// checks against `range`, the binding range that the layout of the
-    /// object reports at the binding range index of `offset`. The caller
-    /// keeps its own reference to the sampler through the call.
+    /// Binds the sampler `sampler` of the kind `kind` and of the device
+    /// `sampler_device` after the checks against `range`, the binding range that
+    /// the layout of the object reports at the binding range index of `offset`,
+    /// and adds the sampler to the record of the parameters. The caller keeps
+    /// its own reference to the sampler through the call.
     fn bind_sampler(
         &mut self,
         offset: ShaderOffset,
         range: Option<BindingRange>,
         sampler: NonNull<ISampler>,
         sampler_device: NonNull<IDevice>,
+        kind: SamplerKind,
     ) -> Result<()> {
         if sampler_device != self.device {
             return Err(Error::invalid(
@@ -1696,7 +1935,7 @@ impl ShaderObject<'_> {
                 "the sampler belongs to another device",
             ));
         }
-        let place = check_sampler_binding(offset, range)?;
+        let place = check_sampler_binding(offset, range, kind.compares)?;
         let raw = self.raw.as_ptr();
         let binding = sampler_binding(sampler);
         let result = guard::call("IShaderObject::setBinding", || {
@@ -1710,7 +1949,7 @@ impl ShaderObject<'_> {
             unsafe { IShaderObject::setBinding(raw, &raw const place, &raw const binding) }
         });
         error::check(Operation::SetSampler, result, None)?;
-        self.parameters.set(&place);
+        self.parameters.set_sampler(&place, kind);
         Ok(())
     }
 }
@@ -1749,29 +1988,52 @@ impl ShaderObject<'_> {
     }
 }
 
-/// A texture that `set_texture` binds: its interface, its default view, its
-/// device, and its uses.
+/// A view of a texture that a shader object binds, with what the crate checks
+/// against the parameter.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BoundTexture {
     pub(crate) texture: NonNull<ITexture>,
     pub(crate) view: NonNull<ITextureView>,
     pub(crate) device: NonNull<IDevice>,
     pub(crate) usage: TextureUsage,
+    pub(crate) dimension: TextureDimension,
+    pub(crate) format: Format,
+    /// Whether the device blends the texels of the format.
+    pub(crate) filterable: bool,
+    /// The mip levels and the layers that the view covers.
+    pub(crate) range: Subresources,
+}
+
+impl BoundTexture {
+    /// Describes `view`, the view of `range` of `texture`.
+    fn new(texture: &Texture, view: NonNull<ITextureView>, range: Subresources) -> Self {
+        Self {
+            texture: texture.as_non_null(),
+            view,
+            device: texture.device_ptr(),
+            usage: texture.usage(),
+            dimension: texture.dimension(),
+            format: texture.format(),
+            filterable: texture.filterable(),
+            range,
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::ptr::NonNull;
 
-    use slang_rhi_sys::{BindingType, IDevice};
+    use slang_compiler_sys::SlangImageFormat;
+    use slang_rhi_sys::{BindingType, IDevice, ITextureView};
 
     use super::{
         BindingRange, BoundTexture, Pass, RangeKind, ShaderObject, ShaderOffset, TextureRecord,
         TextureType, address_in_buffer, buffer_binding, check_buffer_address, check_buffer_binding,
-        check_data, check_object, check_plain, check_sampler_binding, check_structure_binding,
-        check_texture_binding, sampler_binding, structure_binding, structure_recording,
-        texture_binding, uniform_range,
+        check_data, check_declared_format, check_object, check_plain, check_sampler_binding,
+        check_structure_binding, check_texture_binding, sampler_binding, structure_binding,
+        structure_recording, texture_binding, uniform_range,
     };
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained};
@@ -1779,10 +2041,13 @@ mod tests {
     use crate::device::DeviceType;
     use crate::error::Operation;
     use crate::fake::{Event, FakeAccelerationStructure, FakeBuffer, FakeShaderObject, Log};
+    use crate::format::{Format, TexelKind};
     use crate::lookup::{AddressAt, Pointee};
     use crate::owned::Owned;
     use crate::parameters::{Parameters, Record};
-    use crate::texture::TextureUsage;
+    use crate::sampler::SamplerKind;
+    use crate::texture::{TextureDimension, TextureUsage};
+    use crate::texture_access::{Subresources, TextureAccess};
 
     /// The pass of an object of a compute pass whose encoder holds
     /// `recording`, on a device with ray queries.
@@ -1917,7 +2182,7 @@ mod tests {
 
     #[test]
     fn every_binding_takes_the_place_that_the_layout_of_the_object_gives_or_is_refused() {
-        let (buffer, texture) = (WRITABLE, SAMPLED);
+        let (buffer, texture) = (WRITABLE, bound_texture(SAMPLED));
         let plain = RangeKind::ReadOnlyTexture(PLAIN_2D);
         let check = |kind, uniform_offset| {
             let offset = binding(3, 1);
@@ -1927,8 +2192,12 @@ mod tests {
             });
             match kind {
                 RangeKind::MutableBuffer => check_buffer_binding(offset, range, buffer),
-                RangeKind::ReadOnlyTexture(_) => check_texture_binding(offset, range, texture),
-                RangeKind::Sampler { .. } => check_sampler_binding(offset, range),
+                RangeKind::ReadOnlyTexture(_) => {
+                    check_texture_binding(offset, range, &texture, &unnamed).map(|(place, _)| place)
+                }
+                RangeKind::Sampler { comparison } => {
+                    check_sampler_binding(offset, range, comparison)
+                }
                 RangeKind::AccelerationStructure => check_structure_binding(offset, range),
                 _ => check_object(offset, range),
             }
@@ -2554,19 +2823,249 @@ mod tests {
 
     const SAMPLED: TextureUsage = TextureUsage::SHADER_RESOURCE.union(TextureUsage::COPY_SOURCE);
 
-    const PLAIN_2D: TextureType = TextureType {
-        plain_2d: true,
-        float: true,
+    pub(crate) const PLAIN_2D: TextureType = TextureType {
+        dimension: Some(TextureDimension::D2),
+        kind: Some(TexelKind::Float),
+        declared: Some(SlangImageFormat::SLANG_IMAGE_FORMAT_unknown),
     };
 
+    /// The name of a parameter that has none.
+    pub(crate) fn unnamed() -> Option<String> {
+        None
+    }
+
+    /// A sampler with point filters that does not compare.
+    const POINT: SamplerKind = SamplerKind {
+        linear: false,
+        compares: false,
+    };
+
+    /// The whole of a two-dimensional texture of `Rgba8Unorm` with one mip
+    /// level and the uses `usage`, of the device at the address 8.
+    pub(crate) fn bound_texture(usage: TextureUsage) -> BoundTexture {
+        BoundTexture {
+            texture: NonNull::new(std::ptr::without_provenance_mut(64)).expect("non-zero"),
+            view: NonNull::<ITextureView>::dangling(),
+            device: device(8),
+            usage,
+            dimension: TextureDimension::D2,
+            format: Format::Rgba8Unorm,
+            filterable: true,
+            range: Subresources {
+                mip: 0,
+                mip_count: 1,
+                layer: 0,
+                layer_count: 1,
+            },
+        }
+    }
+
+    fn of(dimension: TextureDimension, kind: TexelKind) -> TextureType {
+        TextureType {
+            dimension: Some(dimension),
+            kind: Some(kind),
+            ..PLAIN_2D
+        }
+    }
+
+    fn declared(format: SlangImageFormat) -> TextureType {
+        TextureType {
+            declared: Some(format),
+            ..PLAIN_2D
+        }
+    }
+
     #[test]
-    fn check_texture_binding_accepts_a_read_only_texture_range_and_a_texture_that_a_shader_reads() {
-        check_texture_binding(
-            binding(0, 1),
-            Some(kind_range(RangeKind::ReadOnlyTexture(PLAIN_2D))),
-            SAMPLED,
-        )
-        .expect("it exists");
+    fn an_error_of_the_format_names_the_parameter_and_the_attribute_that_fits() {
+        let image = || Some(String::from("image"));
+        let rgba32f = Some(SlangImageFormat::SLANG_IMAGE_FORMAT_rgba32f);
+        let unknown = Some(SlangImageFormat::SLANG_IMAGE_FORMAT_unknown);
+        for (declared, bound) in [
+            (rgba32f, Format::Rgba32Float),
+            (unknown, Format::Rgba16Float),
+        ] {
+            check_declared_format(declared, bound, &image).expect("the format suits");
+        }
+        let refusals: [(_, _, &dyn Fn() -> Option<String>, _); 4] = [
+            (
+                rgba32f,
+                Format::Rgba16Float,
+                &image,
+                "the parameter `image` has another format than the texture, whose format is Rgba16Float, so declare the parameter with [format(\"rgba16f\")]",
+            ),
+            (
+                None,
+                Format::R11G11B10Float,
+                &image,
+                "the parameter `image` has a format that the reflection of Slang does not tell, and the texture has the format R11G11B10Float, so make the parameter a field of a structure and declare it with [format(\"r11f_g11f_b10f\")]",
+            ),
+            (
+                None,
+                Format::Rgba8Unorm,
+                &unnamed,
+                "a parameter without a name has a format that the reflection of Slang does not tell, and the texture has the format Rgba8Unorm, so make the parameter a field of a structure and declare it with [format(\"rgba8\")]",
+            ),
+            (
+                rgba32f,
+                Format::Rgba8UnormSrgb,
+                &image,
+                "the parameter `image` has another format than the texture, whose format is Rgba8UnormSrgb",
+            ),
+        ];
+        for (declared, bound, name, expected) in refusals {
+            let error = check_declared_format(declared, bound, name).expect_err("refused");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::SetTexture);
+            assert!(error.to_string().ends_with(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn check_texture_binding_accepts_a_texture_of_the_type_and_the_access_of_the_range() {
+        let read = bound_texture(SAMPLED);
+        let written = bound_texture(TextureUsage::UNORDERED_ACCESS);
+        let mips = BoundTexture {
+            range: Subresources {
+                mip_count: 4,
+                ..read.range
+            },
+            ..read
+        };
+        let cubes = BoundTexture {
+            dimension: TextureDimension::CubeArray,
+            ..read
+        };
+        let integers = BoundTexture {
+            format: Format::R32Uint,
+            ..read
+        };
+        let volume = BoundTexture {
+            dimension: TextureDimension::D3,
+            ..written
+        };
+        let float_cubes = of(TextureDimension::CubeArray, TexelKind::Float);
+        let uint = of(TextureDimension::D2, TexelKind::Uint);
+        let float_volume = of(TextureDimension::D3, TexelKind::Float);
+        let rgba8 = declared(SlangImageFormat::SLANG_IMAGE_FORMAT_rgba8);
+        let rgba16f = declared(SlangImageFormat::SLANG_IMAGE_FORMAT_rgba16f);
+        let r32ui = TextureType {
+            declared: Some(SlangImageFormat::SLANG_IMAGE_FORMAT_r32ui),
+            ..uint
+        };
+        for (kind, texture, writes) in [
+            (RangeKind::ReadOnlyTexture(PLAIN_2D), read, false),
+            (RangeKind::ReadOnlyTexture(PLAIN_2D), mips, false),
+            (RangeKind::ReadOnlyTexture(float_cubes), cubes, false),
+            (RangeKind::ReadOnlyTexture(uint), integers, false),
+            (RangeKind::ReadOnlyTexture(r32ui), integers, false),
+            (RangeKind::ReadOnlyTexture(rgba16f), read, false),
+            (RangeKind::MutableTexture(PLAIN_2D), written, true),
+            (RangeKind::MutableTexture(float_volume), volume, true),
+            (RangeKind::MutableTexture(rgba8), written, true),
+        ] {
+            let (place, bound_writes) =
+                check_texture_binding(binding(0, 1), Some(kind_range(kind)), &texture, &unnamed)
+                    .unwrap_or_else(|error| panic!("{kind:?}: {error}"));
+            assert_eq!(place.bindingArrayIndex, 1);
+            assert_eq!(bound_writes, writes, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn check_texture_binding_rejects_a_texture_of_another_type_or_without_the_access() {
+        let read = bound_texture(SAMPLED);
+        let written = bound_texture(TextureUsage::UNORDERED_ACCESS);
+        let array = BoundTexture {
+            dimension: TextureDimension::D2Array,
+            ..read
+        };
+        let integers = BoundTexture {
+            format: Format::R32Uint,
+            ..read
+        };
+        let written_cube = BoundTexture {
+            dimension: TextureDimension::Cube,
+            ..written
+        };
+        let written_mips = BoundTexture {
+            range: Subresources {
+                mip_count: 2,
+                ..written.range
+            },
+            ..written
+        };
+        let plain = RangeKind::ReadOnlyTexture(PLAIN_2D);
+        let cube = of(TextureDimension::Cube, TexelKind::Float);
+        let sint = of(TextureDimension::D2, TexelKind::Sint);
+        let rgba16f = declared(SlangImageFormat::SLANG_IMAGE_FORMAT_rgba16f);
+        let rgba32ui = TextureType {
+            declared: Some(SlangImageFormat::SLANG_IMAGE_FORMAT_rgba32ui),
+            ..of(TextureDimension::D2, TexelKind::Uint)
+        };
+        let untold = TextureType {
+            declared: None,
+            ..rgba32ui
+        };
+        for (kind, texture, reason) in [
+            (
+                RangeKind::ReadOnlyTexture(untold),
+                integers,
+                "a format that the reflection of Slang does not tell",
+            ),
+            (
+                RangeKind::ReadOnlyTexture(rgba32ui),
+                integers,
+                "whose format is R32Uint, so declare the parameter with [format(\"r32ui\")]",
+            ),
+            (
+                RangeKind::ReadOnlyTexture(cube),
+                read,
+                "of the shape Cube, and the texture has the shape D2",
+            ),
+            (plain, array, "the texture has the shape D2Array"),
+            (plain, integers, "a shader reads the format R32Uint as"),
+            (
+                RangeKind::ReadOnlyTexture(sint),
+                integers,
+                "a shader reads the format R32Uint as",
+            ),
+            (plain, written, "needs the use SHADER_RESOURCE"),
+            (
+                RangeKind::MutableTexture(PLAIN_2D),
+                read,
+                "needs the use UNORDERED_ACCESS",
+            ),
+            (
+                RangeKind::MutableTexture(cube),
+                written_cube,
+                "a cube that a shader writes",
+            ),
+            (
+                RangeKind::MutableTexture(PLAIN_2D),
+                written_mips,
+                "bind a view of one",
+            ),
+            (
+                RangeKind::MutableTexture(rgba16f),
+                written,
+                "has another format than the texture",
+            ),
+            (
+                RangeKind::MutableTexture(TextureType {
+                    declared: None,
+                    ..PLAIN_2D
+                }),
+                written,
+                "a format that the reflection of Slang does not tell",
+            ),
+        ] {
+            let error =
+                check_texture_binding(binding(0, 0), Some(kind_range(kind)), &texture, &unnamed)
+                    .expect_err(reason);
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::SetTexture);
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 
     #[test]
@@ -2595,7 +3094,7 @@ mod tests {
             ),
             (
                 binding(0, 0),
-                Some(kind_range(RangeKind::MutableTexture)),
+                Some(kind_range(RangeKind::MutableTexture(PLAIN_2D))),
                 SAMPLED,
             ),
             (
@@ -2622,22 +3121,23 @@ mod tests {
             (
                 binding(0, 0),
                 Some(kind_range(RangeKind::ReadOnlyTexture(TextureType {
-                    plain_2d: false,
-                    float: true,
+                    dimension: None,
+                    ..PLAIN_2D
                 }))),
                 SAMPLED,
             ),
             (
                 binding(0, 0),
                 Some(kind_range(RangeKind::ReadOnlyTexture(TextureType {
-                    plain_2d: true,
-                    float: false,
+                    kind: None,
+                    ..PLAIN_2D
                 }))),
                 SAMPLED,
             ),
         ];
         for (offset, range, usage) in cases {
-            let error = check_texture_binding(offset, range, usage).expect_err("it is refused");
+            let error = check_texture_binding(offset, range, &bound_texture(usage), &unnamed)
+                .expect_err("it is refused");
             assert_eq!(
                 error.kind(),
                 ErrorKind::InvalidArgument,
@@ -2649,11 +3149,14 @@ mod tests {
 
     #[test]
     fn check_sampler_binding_accepts_only_an_existing_binding_of_a_sampler_range() {
-        check_sampler_binding(
-            binding(1, 1),
-            Some(kind_range(RangeKind::Sampler { comparison: false })),
-        )
-        .expect("it exists");
+        for comparison in [false, true] {
+            let range = Some(kind_range(RangeKind::Sampler { comparison }));
+            check_sampler_binding(binding(1, 1), range, comparison).expect("it exists");
+            let error = check_sampler_binding(binding(1, 1), range, !comparison)
+                .expect_err("only one of them compares");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::SetSampler);
+        }
         for (offset, range) in [
             (
                 binding(1, 2),
@@ -2674,7 +3177,7 @@ mod tests {
                 Some(kind_range(RangeKind::Sampler { comparison: true })),
             ),
         ] {
-            let error = check_sampler_binding(offset, range).expect_err("it is refused");
+            let error = check_sampler_binding(offset, range, false).expect_err("it is refused");
             assert_eq!(
                 error.kind(),
                 ErrorKind::InvalidArgument,
@@ -2836,16 +3339,14 @@ mod tests {
     }
 
     #[test]
-    fn bind_texture_passes_the_view_and_records_the_texture_in_the_pass() {
+    fn bind_texture_passes_the_view_and_records_the_texture_that_stays_bound() {
         let log = Log::new();
         let root = FakeShaderObject::create(&log, "root");
         let view = FakeBuffer::create(&log, "view");
         let record = TextureRecord::default();
         let texture = BoundTexture {
-            texture: NonNull::new(std::ptr::without_provenance_mut(512)).expect("non-zero"),
             view: view.cast(),
-            device: device(8),
-            usage: SAMPLED,
+            ..bound_texture(SAMPLED)
         };
         let recording = RefCell::default();
         let parameters = Parameters::default();
@@ -2868,6 +3369,7 @@ mod tests {
                 binding(2, 0),
                 Some(kind_range(RangeKind::ReadOnlyTexture(PLAIN_2D))),
                 texture,
+                &unnamed,
             )
             .expect("the binding exists");
         let other = object
@@ -2878,6 +3380,7 @@ mod tests {
                     device: device(16),
                     ..texture
                 },
+                &unnamed,
             )
             .expect_err("another device");
         assert_eq!(other.kind(), ErrorKind::InvalidArgument);
@@ -2887,6 +3390,7 @@ mod tests {
                 Some(kind_range(RangeKind::Sampler { comparison: false })),
                 view.cast(),
                 device(8),
+                POINT,
             )
             .map(drop);
         sampler.expect("the sampler binding exists");
@@ -2896,11 +3400,23 @@ mod tests {
                 Some(kind_range(RangeKind::ReadOnlyTexture(PLAIN_2D))),
                 view.cast(),
                 device(8),
+                POINT,
             )
             .expect_err("a texture range");
         assert_eq!(wrong.operation(), Operation::SetSampler);
         drop(object);
-        assert_eq!(record.borrow().as_slice(), [texture.texture]);
+        assert_eq!(
+            settings
+                .check(Operation::BindRenderPipeline)
+                .expect("the bind is valid"),
+            [TextureAccess {
+                texture: texture.texture,
+                range: texture.range,
+                writes: false,
+                filterable: true,
+                depth: false,
+            }]
+        );
         assert_eq!(
             log.events(),
             [
@@ -2919,7 +3435,7 @@ mod tests {
     }
 
     #[test]
-    fn a_texture_bound_in_a_compute_pass_is_recorded_nowhere() {
+    fn bind_texture_binds_a_texture_that_a_shader_writes_in_a_compute_pass() {
         let log = Log::new();
         let root = FakeShaderObject::create(&log, "root");
         let view = FakeBuffer::create(&log, "view");
@@ -2934,13 +3450,12 @@ mod tests {
         object
             .bind_texture(
                 binding(0, 0),
-                Some(kind_range(RangeKind::ReadOnlyTexture(PLAIN_2D))),
+                Some(kind_range(RangeKind::MutableTexture(PLAIN_2D))),
                 BoundTexture {
-                    texture: NonNull::new(std::ptr::without_provenance_mut(512)).expect("non-zero"),
                     view: view.cast(),
-                    device: device(8),
-                    usage: SAMPLED,
+                    ..bound_texture(TextureUsage::UNORDERED_ACCESS)
                 },
+                &unnamed,
             )
             .expect("the binding exists");
         drop(object);
@@ -3006,10 +3521,8 @@ mod tests {
             .expect("the buffer is bound");
         assert_missing("texture");
         let texture = BoundTexture {
-            texture: raw.cast(),
             view: raw.cast(),
-            device: device(8),
-            usage: SAMPLED,
+            ..bound_texture(SAMPLED)
         };
         let assert_set_on_success =
             |object: &mut ShaderObject<'_>,
@@ -3023,12 +3536,12 @@ mod tests {
             };
         let plain = at(RangeKind::ReadOnlyTexture(PLAIN_2D), 16);
         assert_set_on_success(&mut object, "texture", &|object| {
-            object.bind_texture(binding(1, 0), plain, texture)
+            object.bind_texture(binding(1, 0), plain, texture, &unnamed)
         });
         assert_missing("sampler");
         let sampler = at(RangeKind::Sampler { comparison: false }, 24);
         assert_set_on_success(&mut object, "sampler", &|object| {
-            object.bind_sampler(binding(2, 0), sampler, raw.cast(), device(8))
+            object.bind_sampler(binding(2, 0), sampler, raw.cast(), device(8), POINT)
         });
         assert_missing("structure");
         let structure = FakeAccelerationStructure::create(&log, "structure");

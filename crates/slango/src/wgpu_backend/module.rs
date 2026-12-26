@@ -9,6 +9,7 @@ use slang_compiler::{
 
 use super::device::Device;
 use super::kernel::{Kernel, LOAD};
+use super::texture::unsupported_storage_texture;
 use crate::call;
 use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
@@ -217,11 +218,11 @@ impl Module {
     /// Creates every kernel of the snapshot of a compilation on the device,
     /// with no call into Slang, except each kernel that uses an acceleration
     /// structure, which wgpu runs only behind an experimental feature, a
-    /// pointer, which naga does not read, or cooperative vectors, which wgpu
-    /// lacks, or more storage buffers than the device binds. With `repeated`,
-    /// the repeated names of a link, it also creates no kernel that uses a
-    /// parameter which a program cannot set. The module keeps such a kernel as a
-    /// rejection.
+    /// pointer, which naga does not read, a read-write texture, which wgpu
+    /// offers for few formats, or cooperative vectors, which wgpu lacks, or
+    /// more storage buffers than the device binds. With `repeated`, the repeated
+    /// names of a link, it also creates no kernel that uses a parameter which a
+    /// program cannot set. The module keeps such a kernel as a rejection.
     fn load_compiled(
         device: &Device,
         compiled: Compiled,
@@ -326,7 +327,7 @@ impl Module {
 }
 
 /// Returns the rejection of a kernel of `layout` that uses an acceleration
-/// structure, a pointer, or cooperative vectors, which `cooperative_vectors`
+/// structure, a pointer, a read-write texture, or cooperative vectors, which `cooperative_vectors`
 /// tells of its code, or more than `max_storage_buffers` storage buffers, or
 /// `None` for a kernel that wgpu can run on the device with that limit.
 fn rejection(
@@ -342,6 +343,10 @@ fn rejection(
     } else if let Some(path) = layout::used_pointer(&layout.bindings, layout.immediates.as_ref()) {
         format!(
             "the kernel `{name}` uses the pointer `{path}`, and the address of a buffer needs the feature `rhi` of slango"
+        )
+    } else if let Some(path) = unsupported_storage_texture(&layout.bindings) {
+        format!(
+            "the kernel `{name}` uses the read-write texture `{path}`, and a texture that a shader writes needs the feature `rhi` of slango"
         )
     } else if let Some(uses) = layout::cooperative_use(&layout.bindings, cooperative_vectors) {
         format!(
