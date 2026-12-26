@@ -2,9 +2,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::device::{Device, scoped};
-use super::kernel::{layout_entries, pipeline_error_kind};
+use super::kernel::{layout_entries, needs_derived_layouts, pipeline_error_kind};
 use super::module::Module;
-use super::submit::{bind_groups, rejected};
+use super::submit::{bind_groups, check_sampled, submit_work};
 use super::texture::to_wgpu;
 use crate::call::Subject;
 use crate::draw::Recording;
@@ -22,6 +22,9 @@ use crate::texture::DepthFormat;
 pub(crate) struct RenderPipeline {
     bind_group_layouts: Arc<[::wgpu::BindGroupLayout]>,
     pipeline: ::wgpu::RenderPipeline,
+    /// Whether wgpu derived the layouts from the code of the entry points, as
+    /// [`needs_derived_layouts`] states.
+    derived: bool,
 }
 
 /// The vertex buffer of one used attribute, at the position of its slot.
@@ -108,10 +111,11 @@ impl RenderPipeline {
         let buffers = vertex_buffers(&snapshot.inputs, names)?;
         let buffer_layouts = vertex_buffer_layouts(&buffers);
         let targets = [Some(colour_target(&snapshot.options))];
+        let derived = needs_derived_layouts(&snapshot.bindings);
         let (pipeline, error) = scoped(wgpu_device, || {
             wgpu_device.create_render_pipeline(&::wgpu::RenderPipelineDescriptor {
                 label,
-                layout: Some(&pipeline_layout),
+                layout: (!derived).then_some(&pipeline_layout),
                 vertex: ::wgpu::VertexState {
                     module: &vertex_module,
                     entry_point: Some(names.vertex),
@@ -139,32 +143,54 @@ impl RenderPipeline {
                 )
                 .with_source(error));
         }
+        let bind_group_layouts = if derived {
+            derived_layouts(wgpu_device, &pipeline, bind_group_layouts.len(), names)?
+        } else {
+            bind_group_layouts
+        };
         Ok(Self {
             bind_group_layouts: bind_group_layouts.into(),
             pipeline,
+            derived,
         })
     }
 
-    /// Records one draw and submits it, and reports every error that wgpu
-    /// raises as an error of `subject`.
+    /// Records each of `recordings` in a pass of its own and submits them
+    /// together, and reports every error that wgpu raises as an error of
+    /// `subject`.
     pub(crate) fn draw(
         &self,
         device: &Device,
         subject: Subject<'_>,
-        recording: &Recording<'_, '_>,
+        recordings: &[Recording<'_, '_>],
     ) -> Result<()> {
-        let ((), error) = scoped(device.wgpu_device(), || self.record(device, recording));
-        match error {
-            Some(error) => Err(rejected(subject, error)),
-            None => Ok(()),
+        if !self.derived {
+            for recording in recordings {
+                check_sampled(
+                    subject,
+                    recording.bindings,
+                    &recording.plan.plan,
+                    recording.arguments,
+                )?;
+            }
         }
+        let label = recordings.first().map(|recording| recording.label);
+        submit_work(device, subject, label, |encoder| {
+            for recording in recordings {
+                self.record(device.wgpu_device(), encoder, recording);
+            }
+        })
     }
 
-    fn record(&self, device: &Device, recording: &Recording<'_, '_>) {
-        let wgpu_device = device.wgpu_device();
+    fn record(
+        &self,
+        device: &::wgpu::Device,
+        encoder: &mut ::wgpu::CommandEncoder,
+        recording: &Recording<'_, '_>,
+    ) {
         let label = Some(recording.label);
         let bind_groups = bind_groups(
-            wgpu_device,
+            device,
             recording.label,
             recording.bindings,
             &recording.plan.plan,
@@ -203,39 +229,56 @@ impl RenderPipeline {
                 }),
                 stencil_ops: None,
             });
-        let mut encoder =
-            wgpu_device.create_command_encoder(&::wgpu::CommandEncoderDescriptor { label });
-        {
-            let mut pass = encoder.begin_render_pass(&::wgpu::RenderPassDescriptor {
-                label,
-                color_attachments: &colour,
-                depth_stencil_attachment: depth,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            for (set, group) in (0_u32..).zip(&bind_groups) {
-                pass.set_bind_group(set, group, &[]);
-            }
-            for &(slot, index) in &recording.plan.vertex_buffers {
-                pass.set_vertex_buffer(
-                    slot,
-                    recording.vertices[index].1.handle.wgpu_buffer().slice(..),
-                );
-            }
-            match recording.indices {
-                Some(indices) => {
-                    pass.set_index_buffer(
-                        indices.wgpu_buffer().slice(..),
-                        ::wgpu::IndexFormat::Uint32,
-                    );
-                    pass.draw_indexed(0..recording.count, 0, 0..recording.instances);
-                }
-                None => pass.draw(0..recording.count, 0..recording.instances),
-            }
+        let mut pass = encoder.begin_render_pass(&::wgpu::RenderPassDescriptor {
+            label,
+            color_attachments: &colour,
+            depth_stencil_attachment: depth,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        for (set, group) in (0_u32..).zip(&bind_groups) {
+            pass.set_bind_group(set, group, &[]);
         }
-        device.wgpu_queue().submit([encoder.finish()]);
+        for &(slot, index) in &recording.plan.vertex_buffers {
+            pass.set_vertex_buffer(
+                slot,
+                recording.vertices[index].1.handle.wgpu_buffer().slice(..),
+            );
+        }
+        match recording.indices {
+            Some(indices) => {
+                pass.set_index_buffer(indices.wgpu_buffer().slice(..), ::wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..recording.count, 0, 0..recording.instances);
+            }
+            None => pass.draw(0..recording.count, 0..recording.instances),
+        }
+    }
+}
+
+/// Returns the bind group layouts of the first `sets` sets that wgpu derived
+/// for `pipeline`.
+fn derived_layouts(
+    device: &::wgpu::Device,
+    pipeline: &::wgpu::RenderPipeline,
+    sets: usize,
+    names: Names<'_>,
+) -> Result<Vec<::wgpu::BindGroupLayout>> {
+    let (layouts, error) = scoped(device, || {
+        (0_u32..)
+            .take(sets)
+            .map(|set| pipeline.get_bind_group_layout(set))
+            .collect()
+    });
+    match error {
+        Some(error) => Err(names
+            .error(
+                pipeline_error_kind(&error),
+                "the backend derived no layouts of the pipeline",
+            )
+            .with_source(error)),
+        None => Ok(layouts),
     }
 }
 

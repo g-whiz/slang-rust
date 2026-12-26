@@ -42,6 +42,8 @@ mod render;
 #[cfg(test)]
 mod required;
 #[cfg(test)]
+mod textures;
+#[cfg(test)]
 mod upload;
 
 #[test]
@@ -87,6 +89,9 @@ fn the_information_of_a_device_holds_limits_within_the_minimums_of_both_apis() {
     );
     assert!(info.max_buffer_size() > Some(0), "{info:?}");
     assert!(info.max_texture_dimension_2d() >= Some(4096), "{info:?}");
+    assert!(info.max_texture_dimension_3d() >= Some(256), "{info:?}");
+    assert!(info.max_texture_dimension_cube() >= Some(4096), "{info:?}");
+    assert!(info.max_texture_layers() >= Some(256), "{info:?}");
     assert!(info.max_vertex_streams() >= Some(16), "{info:?}");
     assert!(info.max_vertex_input_elements() >= Some(16), "{info:?}");
     assert_eq!(messages.errors(), []);

@@ -6,11 +6,11 @@ use slang_rhi_sys::{IDevice, IInputLayout, IRenderPipeline};
 
 use crate::device::{Device, DeviceType, within_limit};
 use crate::error::{self, Error, Operation, Result};
+use crate::format::{Format, FormatSupport};
 use crate::guard;
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::program::{EntryPoints, ShaderProgram, diagnostics};
-use crate::texture::Format;
 
 /// The format of one vertex attribute in a vertex buffer.
 ///
@@ -440,12 +440,42 @@ fn check_formats(desc: &RenderPipelineDesc) -> Result<()> {
             ),
         ));
     }
+    if desc.colour_format.is_integer() {
+        return Err(Error::invalid(
+            Operation::CreateRenderPipeline,
+            format!(
+                "the colour target has the format {:?} of integers",
+                desc.colour_format
+            ),
+        ));
+    }
     match desc.depth_format {
         Some(format) if format != Format::D32Float => Err(Error::invalid(
             Operation::CreateRenderPipeline,
             format!("the depth target has the format {format:?}, and not D32Float"),
         )),
         _ => Ok(()),
+    }
+}
+
+/// Checks that a device whose support of the colour format of `desc` is
+/// `support` draws into it and blends as `desc` says.
+fn check_colour_support(desc: &RenderPipelineDesc, support: FormatSupport) -> Result<()> {
+    let unsupported = |what: &str| {
+        Err(Error::unsupported(
+            Operation::CreateRenderPipeline,
+            format!(
+                "the device does not support the format {:?} as a colour target{what}",
+                desc.colour_format
+            ),
+        ))
+    };
+    if !support.contains(FormatSupport::RENDER_TARGET) {
+        return unsupported("");
+    }
+    match desc.blend {
+        Blend::Alpha if !support.contains(FormatSupport::BLEND) => unsupported(" with a blend"),
+        Blend::Alpha | Blend::Replace => Ok(()),
     }
 }
 
@@ -860,14 +890,16 @@ impl Device {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
-    /// call into slang-rhi, on a device of the type
+    /// call into slang-rhi that creates the pipeline, on a device of the type
     /// [`DeviceType::Cuda`](crate::DeviceType::Cuda) or
-    /// [`DeviceType::Cpu`](crate::DeviceType::Cpu). Returns an error of kind
+    /// [`DeviceType::Cpu`](crate::DeviceType::Cpu), and when the device does
+    /// not support the colour format as a colour target or its blend, as
+    /// [`Device::format_support`] tells. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when `program` belongs to another
     /// device or does not have exactly one vertex and one fragment entry
-    /// point, when the colour format is a depth format or the depth format is
-    /// not [`Format::D32Float`], when the vertex streams are more than
+    /// point, when the colour format is a depth format or one of integers or
+    /// the depth format is not [`Format::D32Float`], when the vertex streams are more than
     /// [`DeviceInfo::max_vertex_streams`](crate::DeviceInfo::max_vertex_streams)
     /// or [`MAX_VERTEX_STREAMS`], when a stream has a stride above 2048 bytes
     /// or not a multiple of 4 bytes, or a semantic that is empty or holds a
@@ -900,6 +932,8 @@ impl Device {
             ));
         }
         check_formats(desc)?;
+        let support = self.supported(desc.colour_format, Operation::CreateRenderPipeline)?;
+        check_colour_support(desc, support)?;
         let info = self.info();
         let (max_streams, max_elements) = self.vertex_input_limits();
         let plan = plan_inputs(&desc.vertex_streams, max_streams, max_elements)?;
@@ -993,13 +1027,14 @@ mod tests {
 
     use super::{
         Blend, CullMode, InputPlan, InputSlotClass, InputType, Numbers, RenderPipelineDesc,
-        StreamLayout, VertexFormat, VertexInput, VertexStreamDesc, check_formats, check_inputs,
-        colour_target, depth_state, for_device, plan_inputs, rasterizer, raw_elements, raw_streams,
+        StreamLayout, VertexFormat, VertexInput, VertexStreamDesc, check_colour_support,
+        check_formats, check_inputs, colour_target, depth_state, for_device, plan_inputs,
+        rasterizer, raw_elements, raw_streams,
     };
     use crate::ErrorKind;
     use crate::device::DeviceType;
     use crate::error::Operation;
-    use crate::texture::Format;
+    use crate::format::{Format, FormatSupport};
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
 
@@ -1313,10 +1348,30 @@ mod tests {
         .expect("valid");
         for desc in [
             RenderPipelineDesc::new(Format::D32Float),
+            RenderPipelineDesc::new(Format::R32Uint),
             RenderPipelineDesc::new(Format::Rgba8Unorm).with_depth_format(Format::Rgba8Unorm),
         ] {
             let error = check_formats(&desc).expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        }
+    }
+
+    #[test]
+    fn check_colour_support_refuses_a_target_or_a_blend_that_the_device_does_not_support() {
+        let replace = RenderPipelineDesc::new(Format::Rgba32Float);
+        let alpha = replace.clone().with_blend(Blend::Alpha);
+        let target = FormatSupport::RENDER_TARGET;
+        check_colour_support(&replace, target).expect("no blend");
+        check_colour_support(&alpha, target | FormatSupport::BLEND).expect("supported");
+        for (desc, support) in [
+            (&replace, FormatSupport::BLEND),
+            (&alpha, FormatSupport::empty()),
+            (&alpha, target),
+        ] {
+            let error = check_colour_support(desc, support).expect_err("refused");
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            assert_eq!(error.operation(), Operation::CreateRenderPipeline);
+            assert!(error.to_string().contains("Rgba32Float"), "{error}");
         }
     }
 

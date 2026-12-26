@@ -255,7 +255,7 @@ pub enum ErrorKind {
     /// this kind.
     UnsupportedShader,
     /// A kernel or an entry point of a render pipeline has a parameter of a
-    /// kind that this crate does not support, such as a storage texture, or
+    /// kind that this crate does not support, such as a `Texture1D`, or
     /// `uniform` parameters of the entry point of a render pipeline, or an
     /// entry point of a render or ray tracing pipeline uses cooperative
     /// vectors, or Slang reports a layout that this crate cannot use, such as
@@ -288,8 +288,10 @@ pub enum ErrorKind {
     /// target, or count that does not fit a draw,
     /// a buffer or texture of a size that the device does not allow,
     /// a kernel or a call with more or larger storage buffers than it allows,
-    /// a texture that cannot be read, or a wgpu texture view that cannot serve
-    /// as a texture. Correct the call.
+    /// a texture that cannot be read or whose texels do not fit in the memory of
+    /// the host, a depth texture that the feature `wgpu` reads without a
+    /// `SamplerComparisonState`, or a wgpu texture view that cannot serve as a
+    /// texture. Correct the call.
     InvalidArgument,
     /// wgpu, or slang-rhi with the feature `rhi`, reported an error, such as
     /// a validation error or a lack of memory, while this crate created a
@@ -302,7 +304,8 @@ pub enum ErrorKind {
     /// rejects. Report any other validation error as a defect of this crate.
     /// These are examples of such input:
     ///
-    /// - One texture that a draw both samples and draws into.
+    /// - One mip level of a texture that a draw samples or writes and also draws
+    ///   into.
     /// - With the feature `wgpu`, a render pipeline with more storage buffers
     ///   than the wgpu device allows, or a draw with one that is larger than
     ///   the device allows.
@@ -341,6 +344,16 @@ pub enum ErrorKind {
     ///   documentation of `Module::kernel` lists.
     /// - Render pipelines on a CUDA or CPU device, and textures and samplers on
     ///   a CPU device.
+    /// - A texture or a colour target of a format that the device does not
+    ///   offer for the use, which
+    ///   [`Device::format_support`](crate::Device::format_support) reports, and
+    ///   [`Texture::generate_mip_levels`](crate::Texture::generate_mip_levels)
+    ///   for a texture whose levels nothing computes.
+    /// - With the feature `wgpu`, a texture that a shader writes, `Module::kernel`
+    ///   for a kernel that writes one, and a call or a draw without a
+    ///   `SamplerComparisonState` that reads a texture of 32-bit
+    ///   floating-point numbers that the device cannot filter. With the feature
+    ///   `rhi`, a sampler with an anisotropy above 1.
     /// - The option `DeviceOptions::neural` for a device of Direct3D 12.
     /// - With the feature `wgpu`, the load of a module with a kernel that has
     ///   `uniform` parameters of its entry point, when the device lacks the

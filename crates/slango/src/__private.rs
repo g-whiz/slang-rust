@@ -35,7 +35,7 @@ pub use interface::{
 /// asserts at compile time that it equals the version for which the code was
 /// generated, so a mismatch fails to compile instead of failing at
 /// [`load_embedded`].
-pub const ENCODING_VERSION: u32 = 4;
+pub const ENCODING_VERSION: u32 = 5;
 
 /// The Slang source of one module that generated code embeds for a build
 /// with the feature `rhi`, which [`load_embedded`] compiles.

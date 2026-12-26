@@ -1,0 +1,202 @@
+---
+source: crates/slango-codegen/tests/codegen/ffi.rs
+expression: "bindings(\"textures.slang\")"
+---
+const _: &str = ::core::include_str!("<shaders>/textures.slang");
+::slango::__private::wgpu_only! {
+    const _: () = ::core::assert!(
+        ::slango::__private::ENCODING_VERSION == 5,
+        "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
+    );
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+        /// the crate was built.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            encoded: b"<encoded snapshot>",
+        };
+    }
+}
+::slango::__private::rhi_only! {
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `rhi`: the Slang source of the module and of each module
+        /// that it imports, each after the modules that it imports,
+        /// which a load compiles for the device.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            sources: &[
+                ::slango::__private::EmbeddedSource {
+                    name: "textures",
+                    path: "<shaders>/textures.slang",
+                    text: ::core::include_str!("<shaders>/textures.slang"),
+                },
+            ],
+        };
+    }
+}
+/// The arguments of the kernel `readAndWrite`, one field for each parameter.
+///
+/// Each field holds the value or the resource that the call gives the
+/// parameter of the same name. A parameter that the compiled kernel
+/// does not use has a field too, so the fields do not change when the
+/// compiler drops a parameter.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadAndWriteArgs<'a> {
+    /// The texture bound to the parameter `image`, a `Texture2D` with elements of `float`, which the kernel reads.
+    pub image: &'a ::slango::Texture,
+    /// The texture bound to the parameter `layers`, a `Texture2DArray` with elements of `float`, which the kernel reads.
+    pub layers: &'a ::slango::Texture,
+    /// The texture bound to the parameter `volume`, a `Texture3D` with elements of `int`, which the kernel reads.
+    pub volume: &'a ::slango::Texture,
+    /// The texture bound to the parameter `sky`, a `TextureCube` with elements of `float`, which the kernel reads.
+    pub sky: &'a ::slango::Texture,
+    /// The texture bound to the parameter `skies`, a `TextureCubeArray` with elements of `float`, which the kernel reads.
+    pub skies: &'a ::slango::Texture,
+    /// The texture bound to the parameter `shadow`, a `Texture2D` with elements of `float`, which the kernel reads.
+    pub shadow: &'a ::slango::Texture,
+    /// The texture bound to the parameter `written`, a `RWTexture2D` with elements of `float`, which the kernel reads and writes.
+    pub written: &'a ::slango::Texture,
+    /// The texture bound to the parameter `writtenLayers`, a `RWTexture2DArray` with elements of `uint`, which the kernel reads and writes.
+    pub written_layers: &'a ::slango::Texture,
+    /// The texture bound to the parameter `writtenVolume`, a `RWTexture3D` with elements of `int`, which the kernel reads and writes.
+    pub written_volume: &'a ::slango::Texture,
+    /// The sampler bound to the parameter `smooth`, which states how the kernel reads a texture. The parameter is a `SamplerState`, which needs a sampler without a comparison.
+    pub smooth: &'a ::slango::Sampler,
+    /// The sampler bound to the parameter `nearer`, which states how the kernel reads a texture. The parameter is a `SamplerComparisonState`, which needs a sampler with a comparison.
+    pub nearer: &'a ::slango::Sampler,
+}
+/// The kernel `readAndWrite` of the module, which [`ReadAndWriteArgs`] gives its arguments.
+///
+/// A kernel is a function of the module that runs on many threads of
+/// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+#[derive(Clone, Debug)]
+pub struct ReadAndWrite {
+    kernel: ::slango::Kernel,
+}
+impl ReadAndWrite {
+    /// The number of threads in each thread group, a set of threads
+    /// that run together on the GPU, along x, y, and z, which the
+    /// `[numthreads]` attribute of the kernel sets.
+    pub const THREAD_GROUP_SIZE: [u32; 3] = [4, 4, 1];
+    /// Runs the kernel with `args` on at least `elements` threads
+    /// along x, y, and z, in as many thread groups as that needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Call::dispatch`] gives, such as a buffer of another
+    /// device.
+    pub fn dispatch(
+        &self,
+        args: &ReadAndWriteArgs<'_>,
+        elements: [u32; 3],
+    ) -> ::slango::Result<()> {
+        self.kernel
+            .call()
+            .texture("image", args.image)
+            .texture("layers", args.layers)
+            .texture("volume", args.volume)
+            .texture("sky", args.sky)
+            .texture("skies", args.skies)
+            .texture("shadow", args.shadow)
+            .texture("written", args.written)
+            .texture("writtenLayers", args.written_layers)
+            .texture("writtenVolume", args.written_volume)
+            .sampler("smooth", args.smooth)
+            .sampler("nearer", args.nearer)
+            .dispatch(elements)
+    }
+    /// Runs the kernel with `args` on `groups` thread groups, sets of
+    /// [`Self::THREAD_GROUP_SIZE`] threads that run together, along
+    /// x, y, and z.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Call::dispatch_groups`] gives, such as a buffer of
+    /// another device.
+    pub fn dispatch_groups(
+        &self,
+        args: &ReadAndWriteArgs<'_>,
+        groups: [u32; 3],
+    ) -> ::slango::Result<()> {
+        self.kernel
+            .call()
+            .texture("image", args.image)
+            .texture("layers", args.layers)
+            .texture("volume", args.volume)
+            .texture("sky", args.sky)
+            .texture("skies", args.skies)
+            .texture("shadow", args.shadow)
+            .texture("written", args.written)
+            .texture("writtenLayers", args.written_layers)
+            .texture("writtenVolume", args.written_volume)
+            .sampler("smooth", args.smooth)
+            .sampler("nearer", args.nearer)
+            .dispatch_groups(groups)
+    }
+    /// Returns the kernel, for a call that sets its parameters by
+    /// name.
+    #[must_use]
+    pub fn kernel(&self) -> &::slango::Kernel {
+        &self.kernel
+    }
+}
+impl Shader {
+    /// Returns the kernel `readAndWrite`.
+    ///
+    /// The load of the module created the kernel, so the call only
+    /// looks it up and returns a handle to it, which a program can
+    /// keep.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Module::kernel`] gives, such as one of the kind
+    /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+    /// device cannot run the kernel.
+    pub fn read_and_write(&self) -> ::slango::Result<ReadAndWrite> {
+        ::core::result::Result::Ok(ReadAndWrite {
+            kernel: ::core::clone::Clone::clone(self.module.kernel("readAndWrite")?),
+        })
+    }
+}
+/// The Slang module of the bindings, compiled when the crate was
+/// built, with a typed kernel for each of its compute entry points.
+///
+/// A kernel is a function of the module that runs on many threads of
+/// the GPU at once. [`Shader::load`] creates the module on a device,
+/// a method returns each kernel, and a kernel runs with typed
+/// arguments.
+///
+/// The method [`read_and_write`](Self::read_and_write) returns the kernel `readAndWrite`.
+#[derive(Clone, Debug)]
+pub struct Shader {
+    module: ::slango::Module,
+}
+impl Shader {
+    /// Loads the module on `device`.
+    ///
+    /// With the feature `wgpu` of `slango`, the load creates the code
+    /// that was compiled when the crate was built, with no call into
+    /// Slang. With the feature `rhi`, it compiles the Slang source of
+    /// the module and of the modules that it imports, embedded when
+    /// the crate was built, for the device.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] when `slango` cannot load the
+    /// module on the device, for the reasons that
+    /// [`slango::Device::load_module`] gives, or when the version of
+    /// `slango` differs from the one that generated the bindings.
+    pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
+        let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;
+        ::core::result::Result::Ok(Self { module })
+    }
+    /// Returns the module, for what the typed kernels do not offer,
+    /// such as its render pipelines.
+    #[must_use]
+    pub fn module(&self) -> &::slango::Module {
+        &self.module
+    }
+}

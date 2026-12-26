@@ -88,7 +88,7 @@ The crates follow Semantic Versioning within the limits of ARCH-41 of `docs/desi
 
 ### Milestones
 
-Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria. All are complete except M12 and M13:
+Section 15 of `docs/design/architecture.md` defines each milestone and its exit criteria. All are complete except M12, M13, and M20:
 
 - M0, tooling and skeleton: the recipes, the hooks, the custom checkers, and CI.
 - M1, the binding generator and `slang-compiler-sys`.
@@ -109,12 +109,13 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M16, calls of plain Slang functions, automatic differentiation, and tensors in `slango`.
 - M17, neural primitives: the optimizer `Adam`, cooperative vectors, the module `slang.neural` behind the feature `neural`, and the example `fit-function`.
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
+- M20, textures of several shapes with mip levels, high dynamic range and integer formats, and writes from a shader on the backend `rhi`, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. Some of its exit criteria are open (Section 15.24 of that design).
 
 After M18, the recorded Slang moved to `2026.23.1`, and the answers to the reviews of the public API changed names and signatures. The section `# Changes from 0.2.0-alpha.1` in the documentation of each crate except `slang-src` lists what changed in it.
 
 ### Known Upstream Defects
 
-Three lists record the defects of other projects, and the crates document them and do not guard against them:
+The crates document the defects of other projects and do not guard against them, apart from the exceptions that the owner approved. Section 3.1 of `docs/design/slang-rhi.md` records those exceptions with their reasons. Three lists record the defects:
 
 - The defects of Slang are the rows KB of Section 3.12 of `docs/design/slang-compiler.md`.
 - The defects of slang-rhi are the rows RKB of Section 3.1 of `docs/design/slang-rhi.md`, and those of the Windows Advanced Rasterization Platform (WARP) are the rows WKB of its Section 3.1.1.
@@ -142,6 +143,7 @@ The agent MUST NOT assume that a planned crate, recipe, file, or tool exists, be
 
 - The custom file system of `slang-compiler`, which is deferred with no milestone assigned (Section 15.22 of `docs/design/architecture.md`, Section 8 of `docs/design/slang-compiler.md`). A user who needs one reaches Slang's file system interface through `slang-compiler-sys`.
 - Tests of the `hw_gpu` tier.
+- Block-compressed texture formats, which M20 can leave out, and read-write textures on the backend `wgpu` of `slango` (SLO-98 of `docs/design/slango.md`).
 - On the backend `rhi` of `slango`, a resource inside a structure that is not the element of a constant buffer or a parameter block, and a constant buffer whose element is not a structure (SOQ-11 of `docs/design/slango.md`, RHQ-11 of `docs/design/slang-rhi.md`).
 - slang-rhi on ARM64 Windows, which `slang-rhi-sys` refuses (RSYS-13 of `docs/design/slang-rhi-sys.md`), and on macOS, which waits for a newer metal-cpp in Slang's tree (Section 7.4 of that design).
 - A recipe that builds the examples package with the feature `vendored` on the backend `wgpu`, and a `gpu` test of that build.

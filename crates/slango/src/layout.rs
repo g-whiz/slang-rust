@@ -14,6 +14,7 @@ use slang_compiler::{
 };
 
 use crate::error::{Error, ErrorKind, Result};
+use crate::texture::{TexelKind, TextureShape, TextureType};
 
 const LOAD: &str = "load a Slang module";
 
@@ -92,10 +93,13 @@ pub(crate) enum Resource {
         element: ElementType,
     },
     UniformBuffer(UniformBlock),
-    /// A `Texture2D` whose result type has the scalar type `float`.
-    SampledTexture,
-    /// A `SamplerState`.
-    Sampler,
+    /// A texture that a shader reads, such as a `Texture2D`, or also writes,
+    /// such as a `RWTexture2D`.
+    Texture(TextureType),
+    /// A `SamplerState`, or a `SamplerComparisonState`, which compares.
+    Sampler {
+        compares: bool,
+    },
     /// A `RaytracingAccelerationStructure`, which a top-level acceleration
     /// structure binds.
     AccelerationStructure,
@@ -104,6 +108,19 @@ pub(crate) enum Resource {
     CooperativeVectorMatrix {
         access: Access,
     },
+}
+
+#[cfg(test)]
+impl Resource {
+    /// A `Texture2D` with elements of `float`.
+    pub(crate) const FLOAT_TEXTURE: Self = Self::Texture(TextureType {
+        shape: TextureShape::D2,
+        kind: TexelKind::Float,
+        access: Access::ReadOnly,
+    });
+
+    /// A `SamplerState`.
+    pub(crate) const PLAIN_SAMPLER: Self = Self::Sampler { compares: false };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -517,7 +534,10 @@ pub(crate) fn used_acceleration_structure<P: AsRef<Binding>>(bindings: &[P]) -> 
 
 /// Returns the path of the first binding of `bindings` that its entry point
 /// uses and whose resource is one that `wanted` accepts.
-fn used<P: AsRef<Binding>>(bindings: &[P], wanted: impl Fn(&Resource) -> bool) -> Option<&str> {
+pub(crate) fn used<P: AsRef<Binding>>(
+    bindings: &[P],
+    wanted: impl Fn(&Resource) -> bool,
+) -> Option<&str> {
     bindings
         .iter()
         .map(AsRef::as_ref)
@@ -1729,9 +1749,16 @@ impl Walk<'_> {
         let access = match (shape, access) {
             (ResourceBaseShape::StructuredBuffer, ResourceAccess::Read) => Access::ReadOnly,
             (ResourceBaseShape::StructuredBuffer, ResourceAccess::ReadWrite) => Access::ReadWrite,
-            (ResourceBaseShape::Texture2d, ResourceAccess::Read) => {
-                return self.texture(layout, ty, path, here);
-            }
+            (
+                ResourceBaseShape::Texture2d
+                | ResourceBaseShape::Texture3d
+                | ResourceBaseShape::TextureCube,
+                ResourceAccess::Read,
+            ) => return self.texture(layout, ty, path, here, Access::ReadOnly),
+            (
+                ResourceBaseShape::Texture2d | ResourceBaseShape::Texture3d,
+                ResourceAccess::ReadWrite,
+            ) => return self.texture(layout, ty, path, here, Access::ReadWrite),
             (ResourceBaseShape::ByteAddressBuffer, ResourceAccess::Read) => {
                 return self.matrix(layout, path, here, Access::ReadOnly);
             }
@@ -1859,19 +1886,20 @@ impl Walk<'_> {
         }
     }
 
-    /// Records a `Texture2D` with a `float` result, the one texture that the
-    /// crate supports.
+    /// Records a two-dimensional or three-dimensional texture, a cube, or an
+    /// array of them, whose elements are `float`, `int`, or `uint` or vectors
+    /// of them.
     fn texture(
         &mut self,
         layout: TypeLayout<'_>,
         ty: Type<'_>,
         path: &str,
         here: Position,
+        access: Access,
     ) -> Result<()> {
         let shape = ty.resource_shape();
         let flags = [
             (shape.is_combined(), "a texture combined with a sampler"),
-            (shape.is_array(), "an array texture"),
             (shape.is_multisample(), "a multisampled texture"),
             (shape.is_shadow(), "a shadow texture"),
             (shape.is_feedback(), "a feedback texture"),
@@ -1882,14 +1910,36 @@ impl Walk<'_> {
         let Some(result) = ty.resource_result_type() else {
             return Err(self.unsupported(path, "a texture without a result type"));
         };
-        let scalar = result.scalar_type().map_err(Error::compile)?;
-        if scalar != ScalarType::Float32 {
-            return Err(self.unsupported(
-                path,
-                &format!("a texture with results of scalar type {scalar:?}"),
-            ));
-        }
-        self.push_binding(path, here, &categories(layout)?, Resource::SampledTexture)
+        let kind = match result.scalar_type().map_err(Error::compile)? {
+            ScalarType::Float32 => TexelKind::Float,
+            ScalarType::Int32 => TexelKind::Sint,
+            ScalarType::Uint32 => TexelKind::Uint,
+            scalar => {
+                return Err(self.unsupported(
+                    path,
+                    &format!("a texture with results of scalar type {scalar:?}"),
+                ));
+            }
+        };
+        let base = shape.base().map_err(Error::compile)?;
+        let shape = match (base, shape.is_array()) {
+            (ResourceBaseShape::Texture2d, false) => TextureShape::D2,
+            (ResourceBaseShape::Texture2d, true) => TextureShape::D2Array,
+            (ResourceBaseShape::Texture3d, false) => TextureShape::D3,
+            (ResourceBaseShape::TextureCube, false) => TextureShape::Cube,
+            (ResourceBaseShape::TextureCube, true) => TextureShape::CubeArray,
+            (base, _) => {
+                return Err(
+                    self.unsupported(path, &format!("an array of textures of shape {base:?}"))
+                );
+            }
+        };
+        let ty = TextureType {
+            shape,
+            kind,
+            access,
+        };
+        self.push_binding(path, here, &categories(layout)?, Resource::Texture(ty))
     }
 
     fn sampler(&mut self, layout: TypeLayout<'_>, path: &str, here: Position) -> Result<()> {
@@ -1899,11 +1949,16 @@ impl Walk<'_> {
             .transpose()
             .map_err(Error::compile)?
             .flatten();
-        if name != Some("SamplerState") {
-            let name = name.unwrap_or("an unnamed sampler type");
-            return Err(self.unsupported(path, &format!("a sampler of type {name}")));
-        }
-        self.push_binding(path, here, &categories(layout)?, Resource::Sampler)
+        let compares = match name {
+            Some("SamplerState") => false,
+            Some("SamplerComparisonState") => true,
+            name => {
+                let name = name.unwrap_or("an unnamed sampler type");
+                return Err(self.unsupported(path, &format!("a sampler of type {name}")));
+            }
+        };
+        let resource = Resource::Sampler { compares };
+        self.push_binding(path, here, &categories(layout)?, resource)
     }
 
     /// Records the vertex attributes of `variable`, a parameter of a vertex

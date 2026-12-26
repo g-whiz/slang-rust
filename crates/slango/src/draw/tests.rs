@@ -11,7 +11,7 @@ use crate::marshal::{BufferElementType, Value, marshal};
 use crate::render::{
     PipelineBinding, PipelineSnapshot, RenderPipelineOptions, Stages, StepMode, VertexInput,
 };
-use crate::texture::{DepthFormat, TextureFormat};
+use crate::texture::{DepthFormat, SamplerFacts, TextureFacts, TextureFormat, TextureShape};
 
 type Arg = Argument<(), (), (), (), ()>;
 
@@ -103,8 +103,8 @@ fn snapshot(depth_format: Option<DepthFormat>) -> PipelineSnapshot {
                     pointers: Vec::new(),
                 }),
             ),
-            binding("image", 1, Stages::FRAGMENT, Resource::SampledTexture),
-            binding("imageSampler", 2, Stages::FRAGMENT, Resource::Sampler),
+            binding("image", 1, Stages::FRAGMENT, Resource::FLOAT_TEXTURE),
+            binding("imageSampler", 2, Stages::FRAGMENT, Resource::PLAIN_SAMPLER),
             binding(
                 "unused",
                 3,
@@ -157,8 +157,7 @@ fn value<V: Value>(value: V) -> Arg {
 fn texture() -> Arg {
     Argument::Texture(BoundTexture {
         handle: (),
-        format: TextureFormat::Rgba8Unorm,
-        sampleable: true,
+        facts: TextureFacts::PLAIN,
         on_device: true,
     })
 }
@@ -166,6 +165,7 @@ fn texture() -> Arg {
 fn sampler() -> Arg {
     Argument::Sampler(BoundSampler {
         handle: (),
+        facts: SamplerFacts::NEAREST,
         on_device: true,
     })
 }
@@ -213,6 +213,8 @@ fn vertices() -> Vec<(&'static str, BoundVertex<()>)> {
 fn target(format: TextureFormat, size: [u32; 2]) -> BoundTarget<()> {
     BoundTarget {
         handle: (),
+        shape: TextureShape::D2,
+        mip_levels: 1,
         format,
         size,
         attachable: true,
@@ -438,14 +440,16 @@ fn the_checks_of_a_parameter_are_those_of_a_call_and_name_both_entry_points() {
     let mut case = Case::new();
     case.arguments[2].1 = Argument::Texture(BoundTexture {
         handle: (),
-        format: TextureFormat::Depth32Float,
-        sampleable: true,
+        facts: TextureFacts {
+            format: TextureFormat::R32Sint,
+            ..TextureFacts::PLAIN
+        },
         on_device: true,
     });
     assert_eq!(
         case.rejected(),
         invalid(
-            "the texture bound to the parameter `image` of the render pipeline of `vsMain` and `fsMain` has the depth format Depth32Float, which a render pipeline cannot sample"
+            "the parameter `image` of the render pipeline of `vsMain` and `fsMain` has elements of the scalar type `float`, and a shader reads the format R32Sint of the bound texture as `int`"
         )
     );
     let mut case = Case::new();
@@ -620,6 +624,31 @@ fn a_colour_target_of_another_device_format_or_without_render_attachment_is_an_i
             "the colour target of the draw with the render pipeline of `vsMain` and `fsMain` lacks the usage {}, which a draw needs to draw into it",
             crate::backend::TARGET_USAGE
         ))
+    );
+}
+
+#[test]
+fn a_target_of_another_shape_or_of_several_mip_levels_is_an_invalid_argument() {
+    let mut case = Case::new();
+    case.target = Some(BoundTarget {
+        shape: TextureShape::D2Array,
+        ..colour()
+    });
+    assert_eq!(
+        case.rejected(),
+        invalid(
+            "the colour target of the draw with the render pipeline of `vsMain` and `fsMain` is a `Texture2DArray`, and a draw draws into a `Texture2D`"
+        )
+    );
+    case.target = Some(BoundTarget {
+        mip_levels: 3,
+        ..colour()
+    });
+    assert_eq!(
+        case.rejected(),
+        invalid(
+            "the colour target of the draw with the render pipeline of `vsMain` and `fsMain` has 3 mip levels, and a draw draws into one, so give the handle that `Texture::level` returns"
+        )
     );
 }
 

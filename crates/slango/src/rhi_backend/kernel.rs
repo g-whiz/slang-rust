@@ -6,9 +6,10 @@ use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, S
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use crate::call::{Address, Argument, Bound, CallArgument, Plan, Source, Subject};
+use crate::call::{Address, Argument, Bound, CallArgument, Dispatch, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Binding, KernelLayout, Messages, Place, Resource, UniformBlock, Usage};
+use crate::texture::TextureFormat;
 
 const LOAD: &str = "load a Slang module";
 
@@ -37,6 +38,11 @@ pub(super) type Scope = Option<usize>;
 pub(super) enum Failure {
     /// slang-rhi failed.
     Rhi(slang_rhi::Error),
+    /// slang-rhi refused the texture of this format for the parameter at the
+    /// path, such as
+    /// one of another format than the parameter declares or Slang derives for
+    /// it.
+    Texture(String, TextureFormat, slang_rhi::Error),
     /// The shader objects hold no parameter at the path, although the layout
     /// snapshot, which comes from the same program, holds one.
     Missing(String),
@@ -60,7 +66,16 @@ impl Failure {
                 &format!("slang-rhi finds no parameter at the path `{path}`"),
             ),
             Self::Mismatch(text) => mismatch(subject, &text),
-            Self::Rhi(error) => rejected(subject, error),
+            Self::Texture(path, format, error)
+                if error.kind() == slang_rhi::ErrorKind::InvalidArgument =>
+            {
+                Error::new(ErrorKind::InvalidArgument, subject.operation())
+                    .with_detail(format!(
+                        "the texture of the format {format:?} bound to the parameter `{path}` of {subject} does not suit it, so bind a texture of the format of the parameter, or add `[format(\"...\")]` with the format of the texture to its declaration"
+                    ))
+                    .with_source(error)
+            }
+            Self::Rhi(error) | Self::Texture(_, _, error) => rejected(subject, error),
         }
     }
 }
@@ -137,60 +152,73 @@ impl Kernel {
         })
     }
 
-    /// Records one dispatch for `subject` of `groups` thread groups with the arguments of
-    /// `plan` written into the shader objects of the pipeline, and submits
-    /// it.
+    /// Records each of `dispatches` for `subject` in a pass of its own, with
+    /// its arguments written into the shader objects of the pipeline, and
+    /// submits them together.
     ///
-    /// With an address among them, a global barrier before and after the pass
-    /// orders the accesses through it, which slang-rhi does not see.
+    /// With an address among the arguments, a global barrier before and after
+    /// the pass orders the accesses through it, which slang-rhi does not see.
     pub(crate) fn dispatch(
         &self,
         device: &Device,
         subject: Subject<'_>,
         layout: &KernelLayout,
-        plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
-        groups: [u32; 3],
+        dispatches: &[Dispatch<'_, '_>],
     ) -> Result<()> {
-        let has_addresses = !plan.addresses.is_empty();
         submit_work(device, subject, |encoder| {
-            if has_addresses {
-                encoder.global_barrier();
-            }
-            encoder.compute_pass(|pass| {
-                pass.bind_pipeline(&self.objects.pipeline, |root| {
-                    write(
-                        root,
-                        &layout.bindings,
-                        &self.objects.scopes,
-                        plan,
-                        arguments,
-                        layout.immediates.as_ref(),
-                    )?;
-                    write_addresses(
-                        root,
-                        &layout.bindings,
-                        &self.objects.scopes,
-                        &plan.addresses,
-                        arguments,
-                    )
-                })?;
-                pass.dispatch(groups).map_err(Failure::from)
-            })?;
-            if has_addresses {
-                encoder.global_barrier();
-            }
-            Ok(())
+            dispatches
+                .iter()
+                .try_for_each(|dispatch| self.record(encoder, layout, dispatch))
         })
+    }
+
+    fn record(
+        &self,
+        encoder: &mut CommandEncoder,
+        layout: &KernelLayout,
+        dispatch: &Dispatch<'_, '_>,
+    ) -> std::result::Result<(), Failure> {
+        let Dispatch {
+            plan,
+            arguments,
+            groups,
+        } = *dispatch;
+        let has_addresses = !plan.addresses.is_empty();
+        if has_addresses {
+            encoder.global_barrier();
+        }
+        encoder.compute_pass(|pass| {
+            pass.bind_pipeline(&self.objects.pipeline, |root| {
+                write(
+                    root,
+                    &layout.bindings,
+                    &self.objects.scopes,
+                    plan,
+                    arguments,
+                    layout.immediates.as_ref(),
+                )?;
+                write_addresses(
+                    root,
+                    &layout.bindings,
+                    &self.objects.scopes,
+                    &plan.addresses,
+                    arguments,
+                )
+            })?;
+            pass.dispatch(groups).map_err(Failure::from)
+        })?;
+        if has_addresses {
+            encoder.global_barrier();
+        }
+        Ok(())
     }
 }
 
 /// Records the work of `subject` with `record` in a command encoder of the
 /// queue of `device` and submits it.
 ///
-/// `record` records one pass. A failure that it returns ends the work without
-/// a submission as an error of `subject`, and so does every error of
-/// slang-rhi.
+/// A failure that `record` returns ends the work without a submission as an
+/// error of `subject`, and so does every error of slang-rhi.
 pub(super) fn submit_work(
     device: &Device,
     subject: Subject<'_>,
@@ -398,7 +426,11 @@ fn bind(
             Argument::Buffer(bound) | Argument::Gradient(Ok(bound)) => {
                 object.set_buffer(offset, rhi_buffer(bound, path)?)?;
             }
-            Argument::Texture(bound) => object.set_texture(offset, bound.handle.rhi_texture())?,
+            Argument::Texture(bound) => match bound.handle.rhi_view() {
+                Some(view) => object.set_texture_view(offset, view),
+                None => object.set_texture(offset, bound.handle.rhi_texture()),
+            }
+            .map_err(|error| Failure::Texture(path.to_owned(), bound.facts.format, error))?,
             Argument::Sampler(bound) => object.set_sampler(offset, bound.handle.rhi_sampler())?,
             Argument::Tlas(bound) => {
                 object.set_acceleration_structure(offset, bound.handle.rhi_structure())?;

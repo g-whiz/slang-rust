@@ -696,7 +696,8 @@ impl<'a> Trace<'a> {
         self
     }
 
-    /// Binds a texture to the `Texture2D` parameter at a parameter path.
+    /// Binds a texture to the texture parameter at a parameter path, such as a
+    /// `Texture2D` or a `RWTexture2D`.
     ///
     /// The dispatch checks the texture as
     /// [`Call::texture`](crate::Call::texture) states, against the device of

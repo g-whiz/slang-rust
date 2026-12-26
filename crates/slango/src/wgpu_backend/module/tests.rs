@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use super::{OwnedSource, rejection};
 use crate::error::ErrorKind;
 use crate::layout::{Access, Binding, ElementType, KernelLayout, Resource, Scalar, Source, Usage};
+use crate::texture::{TexelKind, TextureShape, TextureType};
 
 fn binding(index: u32, usage: Usage, resource: Resource) -> Binding {
     Binding {
@@ -31,7 +32,7 @@ fn a_kernel_is_rejected_for_the_storage_buffers_that_it_uses_over_the_limit() {
             binding(0, Usage::Used, storage()),
             binding(1, Usage::Used, storage()),
             binding(2, Usage::Unused, storage()),
-            binding(3, Usage::Used, Resource::Sampler),
+            binding(3, Usage::Used, Resource::PLAIN_SAMPLER),
         ],
         immediates: None,
         structures: Vec::new(),
@@ -47,6 +48,19 @@ fn a_kernel_is_rejected_for_the_storage_buffers_that_it_uses_over_the_limit() {
         .bindings
         .push(binding(4, Usage::Used, Resource::AccelerationStructure));
     let refused = rejection(&layout, false, 1).expect("wgpu traces no rays");
+    assert_eq!(refused.kind, ErrorKind::Unsupported);
+    let written = Resource::Texture(TextureType {
+        shape: TextureShape::D2,
+        kind: TexelKind::Float,
+        access: Access::ReadWrite,
+    });
+    layout.bindings.truncate(1);
+    layout
+        .bindings
+        .push(binding(1, Usage::Unused, written.clone()));
+    assert_eq!(rejection(&layout, false, 1), None);
+    layout.bindings.push(binding(2, Usage::Used, written));
+    let refused = rejection(&layout, false, 1).expect("wgpu has no such texture");
     assert_eq!(refused.kind, ErrorKind::Unsupported);
 }
 

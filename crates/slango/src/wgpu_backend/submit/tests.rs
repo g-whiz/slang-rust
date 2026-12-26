@@ -1,6 +1,8 @@
-use super::group_entries;
-use crate::call::{Entry, Plan, Source};
+use super::{check_filterable, group_entries};
+use crate::call::{Entry, Plan, Source, Subject};
+use crate::error::ErrorKind;
 use crate::layout::{Binding, Resource, Usage};
+use crate::texture::{TextureFacts, TextureFormat};
 
 fn sampler(set: u32, index: u32) -> Binding {
     Binding {
@@ -8,7 +10,7 @@ fn sampler(set: u32, index: u32) -> Binding {
         set,
         index,
         usage: Usage::Used,
-        resource: Resource::Sampler,
+        resource: Resource::PLAIN_SAMPLER,
     }
 }
 
@@ -57,4 +59,39 @@ fn a_plan_without_entries_has_no_groups() {
         group_entries(&[sampler(0, 0)], &plan),
         Vec::<Vec<(u32, &Source)>>::new()
     );
+}
+
+#[test]
+fn a_depth_texture_is_invalid_and_one_that_the_device_cannot_filter_is_unsupported() {
+    let subject = Subject::Kernel("shade");
+    let check = |format, filterable| {
+        check_filterable(
+            subject,
+            "image",
+            &TextureFacts {
+                format,
+                filterable,
+                ..TextureFacts::PLAIN
+            },
+        )
+    };
+    check(TextureFormat::Rgba32Float, true).expect("the device filters it");
+    check(TextureFormat::R32Uint, false).expect("integers have a layout of their own");
+    for (format, filterable, kind) in [
+        (
+            TextureFormat::Depth32Float,
+            true,
+            ErrorKind::InvalidArgument,
+        ),
+        (TextureFormat::Rgba32Float, false, ErrorKind::Unsupported),
+    ] {
+        let error = check(format, filterable).expect_err("no layout takes it");
+        assert_eq!(error.kind(), kind);
+        let text = error.to_string();
+        assert!(
+            text.contains("the parameter `image` of the kernel `shade`")
+                && text.contains(&format!("{format:?}")),
+            "{text}"
+        );
+    }
 }

@@ -177,6 +177,6 @@ pub fn texture(texture: &Texture) -> &wgpu::Texture {
 /// [`TextureFormat`](crate::TextureFormat) lacks, is not two-dimensional, or
 /// has more than one mip level, array layer, or sample per pixel.
 pub fn texture_from_view(device: &Device, view: &wgpu::TextureView) -> Result<Texture> {
-    let (inner, size, format) = backend::Texture::from_view(view)?;
+    let (inner, size, format) = backend::Texture::from_view(device.backend(), view)?;
     Ok(Texture::from_backend(device, inner, size, format))
 }

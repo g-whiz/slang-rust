@@ -11,11 +11,18 @@ extend-ignore-re = [
 # Names that the Slang headers misspell, and names of the slang-rhi headers
 # that hold the abbreviation LOD, the level of detail, which typos takes for a
 # misspelling. The generated bindings keep them because they must match the
-# headers, and the code or the documentation names them.
+# headers, and the code or the documentation names them. The names lod_min_clamp
+# and lod_max_clamp are fields of the sampler descriptor of wgpu, and
+# VK_LOD_CLAMP_NONE, maxLod, and minLod are names of the Vulkan API.
 [default.extend-identifiers]
 ISlangClonable = "ISlangClonable"
 ISlangClonableVtbl = "ISlangClonableVtbl"
 SLANG_LANGAUGE_VERSION_DEFAULT = "SLANG_LANGAUGE_VERSION_DEFAULT"
+VK_LOD_CLAMP_NONE = "VK_LOD_CLAMP_NONE"
+lod_max_clamp = "lod_max_clamp"
+lod_min_clamp = "lod_min_clamp"
 maxLOD = "maxLOD"
+maxLod = "maxLod"
 minLOD = "minLOD"
+minLod = "minLod"
 mipLODBias = "mipLODBias"

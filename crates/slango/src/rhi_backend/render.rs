@@ -4,13 +4,13 @@ use std::fmt;
 use std::rc::Rc;
 
 use slang_rhi::{
-    ColourLoadOp, DepthLoadOp, RenderPassDesc, RenderPipelineDesc, ShaderProgram, VertexFormat,
-    VertexStreamDesc,
+    ColourLoadOp, CommandEncoder, DepthLoadOp, RenderPassDesc, RenderPipelineDesc, ShaderProgram,
+    VertexFormat, VertexStreamDesc,
 };
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
-use super::kernel::{Scope, mismatch, rejected, submit_work, unaddressable, write};
+use super::kernel::{Failure, Scope, submit_work, unaddressable, write};
 use super::module::{Module, RenderEntryPoint};
 use super::texture::to_rhi;
 use crate::backend;
@@ -191,16 +191,28 @@ impl RenderPipeline {
         })
     }
 
-    /// Records one render pass with one draw and submits it, and reports
-    /// every error that slang-rhi raises as an error of `subject`.
+    /// Records each of `recordings` in a render pass of its own and submits
+    /// them together, and reports every error that slang-rhi raises as an error
+    /// of `subject`.
     pub(crate) fn draw(
         &self,
         device: &Device,
         subject: Subject<'_>,
-        recording: &Recording<'_, '_>,
+        recordings: &[Recording<'_, '_>],
     ) -> Result<()> {
-        let rejected = |error| rejected(subject, error);
-        let mismatch = |text: String| mismatch(subject, &text);
+        submit_work(device, subject, |encoder| {
+            recordings
+                .iter()
+                .try_for_each(|recording| self.record(device, encoder, recording))
+        })
+    }
+
+    fn record(
+        &self,
+        device: &Device,
+        encoder: &mut CommandEncoder,
+        recording: &Recording<'_, '_>,
+    ) -> std::result::Result<(), Failure> {
         let Recording {
             label: _label,
             bindings,
@@ -216,56 +228,59 @@ impl RenderPipeline {
             instances,
         } = recording;
         let Some(target) = target else {
-            return Err(mismatch("the draw has no colour target".to_owned()));
+            return Err(Failure::Mismatch(
+                "the draw has no colour target".to_owned(),
+            ));
         };
         let colour_load = clear.map_or(ColourLoadOp::Load, ColourLoadOp::Clear);
-        let mut pass = RenderPassDesc::colour(target.handle.rhi_texture(), colour_load);
+        let mut pass = match target.handle.rhi_view() {
+            Some(view) => RenderPassDesc::colour_view(view, colour_load),
+            None => RenderPassDesc::colour(target.handle.rhi_texture(), colour_load),
+        };
         if let Some(depth) = depth {
             let depth_load = clear_depth.map_or(DepthLoadOp::Load, DepthLoadOp::Clear);
             pass = pass.with_depth_target(depth.handle.rhi_texture(), depth_load);
         }
         let zeros = if self.objects.streams.contains(&StreamBuffer::Zeros) {
-            Some(device.zeros().map_err(rejected)?)
+            Some(device.zeros()?)
         } else {
             None
         };
         let buffers = self
             .stream_buffers(plan, vertices, zeros.as_ref())
             .map_err(|stream| {
-                mismatch(format!(
+                Failure::Mismatch(format!(
                     "the draw holds no buffer of slang-rhi for the vertex stream {stream}"
                 ))
             })?;
         let indices = match indices {
             Some(indices) => Some(indices.rhi_buffer().ok_or_else(|| {
-                mismatch("the index buffer holds no buffer of slang-rhi".to_owned())
+                Failure::Mismatch("the index buffer holds no buffer of slang-rhi".to_owned())
             })?),
             None => None,
         };
-        submit_work(device, subject, |encoder| {
-            encoder.render_pass(&pass, |pass| {
-                pass.bind_pipeline(&self.objects.pipeline, |root| {
-                    write(
-                        root,
-                        bindings,
-                        &self.objects.scopes,
-                        &plan.plan,
-                        arguments,
-                        None,
-                    )
-                })?;
-                if !buffers.is_empty() {
-                    pass.set_vertex_buffers(&buffers)?;
+        encoder.render_pass(&pass, |pass| {
+            pass.bind_pipeline(&self.objects.pipeline, |root| {
+                write(
+                    root,
+                    bindings,
+                    &self.objects.scopes,
+                    &plan.plan,
+                    arguments,
+                    None,
+                )
+            })?;
+            if !buffers.is_empty() {
+                pass.set_vertex_buffers(&buffers)?;
+            }
+            match indices {
+                Some(indices) => {
+                    pass.set_index_buffer(indices)?;
+                    pass.draw_indexed(*count, *instances)?;
                 }
-                match indices {
-                    Some(indices) => {
-                        pass.set_index_buffer(indices)?;
-                        pass.draw_indexed(*count, *instances)?;
-                    }
-                    None => pass.draw(*count, *instances)?,
-                }
-                Ok(())
-            })
+                None => pass.draw(*count, *instances)?,
+            }
+            Ok(())
         })
     }
 }

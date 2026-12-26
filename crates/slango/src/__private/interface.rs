@@ -5,6 +5,7 @@ use crate::layout::{
     self, Binding, Compilation, CompiledKernel, CompiledRayTracing, ElementStructure, KernelLayout,
     PackedStructures, Resource, Usage,
 };
+use crate::texture::TexelKind;
 
 const DESCRIBE: &str = "describe a Slang module";
 
@@ -175,12 +176,22 @@ pub enum ParameterKind {
         /// SPIR-V, when the elements are a structure, and `None` otherwise.
         packed: Option<Structure>,
     },
-    /// A `Texture2D` with `float` results, which
-    /// [`Call::texture`](crate::Call::texture) binds.
-    Texture,
-    /// A `SamplerState`, which [`Call::sampler`](crate::Call::sampler)
-    /// binds.
-    Sampler,
+    /// A texture, which [`Call::texture`](crate::Call::texture) binds.
+    Texture {
+        /// Whether the kernel can write the texture.
+        access: Access,
+        /// The Slang name of the type without its elements, such as
+        /// `Texture2D` or `RWTexture3D`.
+        name: String,
+        /// The scalar type of the elements of the texture.
+        scalar: Scalar,
+    },
+    /// A sampler, which [`Call::sampler`](crate::Call::sampler) binds.
+    Sampler {
+        /// Whether it is a `SamplerComparisonState`, which takes a sampler
+        /// with a comparison, and not a `SamplerState`.
+        compares: bool,
+    },
     /// A `RaytracingAccelerationStructure`, which
     /// [`Call::tlas`](crate::Call::tlas) binds.
     AccelerationStructure {
@@ -540,10 +551,7 @@ fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
         Resource::StorageBuffer {
             access, element, ..
         } => parameter(ParameterKind::Buffer {
-            access: match access {
-                layout::Access::ReadOnly => Access::ReadOnly,
-                layout::Access::ReadWrite => Access::ReadWrite,
-            },
+            access: self::access(*access),
             element: element_type(element),
             packed: packed
                 .iter()
@@ -551,8 +559,18 @@ fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
                 .map(|(_, structure)| self::structure(structure)),
         }),
         Resource::UniformBuffer(block) => values(block),
-        Resource::SampledTexture => parameter(ParameterKind::Texture),
-        Resource::Sampler => parameter(ParameterKind::Sampler),
+        Resource::Texture(ty) => parameter(ParameterKind::Texture {
+            access: access(ty.access),
+            name: ty.to_string(),
+            scalar: match ty.kind {
+                TexelKind::Float => Scalar::Float32,
+                TexelKind::Sint => Scalar::Int32,
+                TexelKind::Uint => Scalar::Uint32,
+            },
+        }),
+        Resource::Sampler { compares } => parameter(ParameterKind::Sampler {
+            compares: *compares,
+        }),
         Resource::CooperativeVectorMatrix { .. } => {
             parameter(ParameterKind::UnusedCooperativeMatrix)
         }
@@ -562,6 +580,13 @@ fn binding(binding: &Binding, packed: &[ElementStructure]) -> Vec<Parameter> {
                 Usage::Unused => false,
             },
         }),
+    }
+}
+
+fn access(access: layout::Access) -> Access {
+    match access {
+        layout::Access::ReadOnly => Access::ReadOnly,
+        layout::Access::ReadWrite => Access::ReadWrite,
     }
 }
 

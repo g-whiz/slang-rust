@@ -6,6 +6,7 @@ use super::super::{
     FieldType, KernelLayout, Messages, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
     Scalar, Shape, Source, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
 };
+use crate::texture::{TexelKind, TextureShape, TextureType};
 use crate::{ErrorKind, Result};
 
 fn compile_all(name: &str, text: &str) -> Result<Compiled> {
@@ -147,14 +148,15 @@ fn render_bindings(out: &mut String, bindings: &[Binding], immediates: Option<&U
                 .expect("writing to a string");
                 render_block(out, block);
             }
-            Resource::SampledTexture => writeln!(
+            Resource::Texture(ty) => writeln!(
                 out,
-                "  set {set} binding {index} `{path}` {usage:?}: sampled texture"
+                "  set {set} binding {index} `{path}` {usage:?}: texture {ty} of {:?}",
+                ty.kind
             )
             .expect("writing to a string"),
-            Resource::Sampler => writeln!(
+            Resource::Sampler { compares } => writeln!(
                 out,
-                "  set {set} binding {index} `{path}` {usage:?}: sampler"
+                "  set {set} binding {index} `{path}` {usage:?}: sampler, compares {compares}"
             )
             .expect("writing to a string"),
             Resource::AccelerationStructure => writeln!(
@@ -820,8 +822,8 @@ fn each_kernel_of_a_module_has_its_own_immediates_and_usage() {
 fn a_kernel_with_another_resource_or_an_array_of_resources_is_unsupported() {
     let cases = [
         (
-            "[format(\"rgba32f\")] RWTexture2D<float4> target;",
-            "target[uint2(0, 0)].x",
+            "[format(\"rgba32f\")] RWTexture1D<float4> target;",
+            "target[0].x",
             "target",
             "a resource of shape",
         ),
@@ -1529,9 +1531,9 @@ fn a_float_texture_and_a_sampler_are_bindings_of_render_entry_points_and_kernels
     assert_eq!(
         kinds,
         [
-            ("image", 0, 0, &Resource::SampledTexture, Usage::Used),
-            ("imageSampler", 0, 1, &Resource::Sampler, Usage::Used),
-            ("heights", 0, 2, &Resource::SampledTexture, Usage::Used),
+            ("image", 0, 0, &Resource::FLOAT_TEXTURE, Usage::Used),
+            ("imageSampler", 0, 1, &Resource::PLAIN_SAMPLER, Usage::Used),
+            ("heights", 0, 2, &Resource::FLOAT_TEXTURE, Usage::Used),
             (
                 "output",
                 0,
@@ -1559,6 +1561,79 @@ fn a_float_texture_and_a_sampler_are_bindings_of_render_entry_points_and_kernels
 }
 
 #[test]
+fn each_shape_scalar_and_access_of_a_texture_and_each_sampler_is_recorded() {
+    let texture = |shape, kind, access| {
+        Resource::Texture(TextureType {
+            shape,
+            kind,
+            access,
+        })
+    };
+    let (read, write) = (Access::ReadOnly, Access::ReadWrite);
+    let cases = [
+        (
+            "Texture2D<int4> image;",
+            "float4(image.Load(int3(0, 0, 0)))",
+            texture(TextureShape::D2, TexelKind::Sint, read),
+        ),
+        (
+            "Texture2DArray<float4> image;",
+            "image.Load(int4(0, 0, 0, 0))",
+            texture(TextureShape::D2Array, TexelKind::Float, read),
+        ),
+        (
+            "Texture3D<uint> image;",
+            "float4(image.Load(int4(0, 0, 0, 0)))",
+            texture(TextureShape::D3, TexelKind::Uint, read),
+        ),
+        (
+            "TextureCube<float4> image; SamplerState linear;",
+            "image.SampleLevel(linear, float3(0, 0, 1), 0)",
+            texture(TextureShape::Cube, TexelKind::Float, read),
+        ),
+        (
+            "TextureCubeArray<float4> image; SamplerState linear;",
+            "image.SampleLevel(linear, float4(0, 0, 1, 0), 0)",
+            texture(TextureShape::CubeArray, TexelKind::Float, read),
+        ),
+        (
+            "[format(\"rgba32f\")] RWTexture2D<float4> image;",
+            "image[uint2(0, 0)]",
+            texture(TextureShape::D2, TexelKind::Float, write),
+        ),
+        (
+            "RWTexture2DArray<int> image;",
+            "float4(image[uint3(0, 0, 0)])",
+            texture(TextureShape::D2Array, TexelKind::Sint, write),
+        ),
+        (
+            "RWTexture3D<uint4> image;",
+            "float4(image[uint3(0, 0, 0)])",
+            texture(TextureShape::D3, TexelKind::Uint, write),
+        ),
+        (
+            "SamplerComparisonState image; Texture2D<float> depths;",
+            "float4(depths.SampleCmpLevelZero(image, float2(0, 0), 0.5))",
+            Resource::Sampler { compares: true },
+        ),
+    ];
+    for (declaration, read, resource) in cases {
+        let source = format!(
+            "{declaration}\nRWStructuredBuffer<float4> output;\n\
+             [shader(\"compute\")] [numthreads(1, 1, 1)] void run() {{ output[0] = {read}; }}"
+        );
+        let kernels = compile("shapes", &source)
+            .unwrap_or_else(|error| panic!("{declaration} is refused: {error}"));
+        let [kernel] = kernels.as_slice() else {
+            panic!("one kernel in {kernels:#?}");
+        };
+        let image = binding(&kernel.layout, "image");
+        assert_eq!(image.resource, resource, "{declaration}");
+        assert_eq!(image.usage, Usage::Used, "{declaration}");
+    }
+}
+
+#[test]
 fn every_other_texture_or_sampler_is_unsupported() {
     let cases = [
         (
@@ -1568,34 +1643,28 @@ fn every_other_texture_or_sampler_is_unsupported() {
             "a texture combined with a sampler",
         ),
         (
-            "[format(\"rgba32f\")] RWTexture2D<float4> image;",
-            "image[uint2(0, 0)]",
+            "[format(\"rgba32f\")] RWTexture1D<float4> image;",
+            "image[0]",
             "image",
             "a resource of shape",
         ),
         (
-            "Texture3D<float4> image; SamplerState linear;",
-            "image.SampleLevel(linear, float3(0, 0, 0), 0)",
+            "Texture1D<float4> image; SamplerState linear;",
+            "image.SampleLevel(linear, 0.0, 0)",
             "image",
             "a resource of shape",
         ),
         (
-            "TextureCube<float4> image; SamplerState linear;",
-            "image.SampleLevel(linear, float3(0, 0, 1), 0)",
+            "Texture2DMS<float4> image;",
+            "image.Load(int2(0, 0), 0)",
             "image",
-            "a resource of shape",
+            "a multisampled texture",
         ),
         (
-            "Texture2D<int4> image;",
+            "Texture2D<half4> image;",
             "float4(image.Load(int3(0, 0, 0)))",
             "image",
             "a texture with results of scalar type",
-        ),
-        (
-            "Texture2DArray<float4> image; SamplerState linear;",
-            "image.SampleLevel(linear, float3(0, 0, 0), 0)",
-            "image",
-            "an array texture",
         ),
         (
             "Texture2D<float4> images[2]; SamplerState linear;",
@@ -1608,12 +1677,6 @@ fn every_other_texture_or_sampler_is_unsupported() {
             "image.SampleLevel(samplers[1], float2(0, 0), 0)",
             "samplers",
             "an array of elements of kind",
-        ),
-        (
-            "Texture2D<float> image; SamplerComparisonState compare;",
-            "float4(image.SampleCmpLevelZero(compare, float2(0, 0), 0.5))",
-            "compare",
-            "a sampler of type SamplerComparisonState",
         ),
     ];
     for (declaration, read, parameter, reason) in cases {

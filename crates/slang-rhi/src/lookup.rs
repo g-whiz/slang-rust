@@ -3,25 +3,32 @@ use std::ops::Range;
 use std::ptr::NonNull;
 
 use slang_compiler_sys::{
-    SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE, SlangBindingType, SlangParameterCategory,
-    SlangReflectionType, SlangReflectionTypeLayout, SlangResourceShape, SlangScalarType,
-    SlangTypeKind, TypeLayoutReflection, spReflectionType_GetElementCount,
-    spReflectionType_GetName, spReflectionType_GetResourceResultType,
-    spReflectionType_GetResourceShape, spReflectionType_GetScalarType,
-    spReflectionTypeLayout_GetElementStride, spReflectionTypeLayout_GetElementTypeLayout,
-    spReflectionTypeLayout_GetFieldByIndex, spReflectionTypeLayout_GetFieldCount,
-    spReflectionTypeLayout_GetSize, spReflectionTypeLayout_GetType,
-    spReflectionTypeLayout_findFieldIndexByName, spReflectionTypeLayout_getAlignment,
-    spReflectionTypeLayout_getBindingRangeBindingCount,
-    spReflectionTypeLayout_getBindingRangeCount,
+    ISlangBlob, SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE, SlangBindingType, SlangImageFormat,
+    SlangParameterCategory, SlangReflectionType, SlangReflectionTypeLayout,
+    SlangReflectionVariable, SlangResourceShape, SlangScalarType, SlangTypeKind,
+    TypeLayoutReflection, spReflectionGeneric_GetConcreteIntVal,
+    spReflectionGeneric_GetValueParameter, spReflectionGeneric_GetValueParameterCount,
+    spReflectionType_GetElementCount, spReflectionType_GetFullName,
+    spReflectionType_GetGenericContainer, spReflectionType_GetName,
+    spReflectionType_GetResourceResultType, spReflectionType_GetResourceShape,
+    spReflectionType_GetScalarType, spReflectionTypeLayout_GetElementStride,
+    spReflectionTypeLayout_GetElementTypeLayout, spReflectionTypeLayout_GetFieldByIndex,
+    spReflectionTypeLayout_GetFieldCount, spReflectionTypeLayout_GetSize,
+    spReflectionTypeLayout_GetType, spReflectionTypeLayout_findFieldIndexByName,
+    spReflectionTypeLayout_getAlignment, spReflectionTypeLayout_getBindingRangeBindingCount,
+    spReflectionTypeLayout_getBindingRangeCount, spReflectionTypeLayout_getBindingRangeImageFormat,
     spReflectionTypeLayout_getBindingRangeLeafTypeLayout,
-    spReflectionTypeLayout_getBindingRangeType, spReflectionTypeLayout_getFieldBindingRangeOffset,
-    spReflectionTypeLayout_getKind, spReflectionVariableLayout_GetOffset,
+    spReflectionTypeLayout_getBindingRangeLeafVariable, spReflectionTypeLayout_getBindingRangeType,
+    spReflectionTypeLayout_getFieldBindingRangeOffset, spReflectionTypeLayout_getKind,
+    spReflectionVariable_GetName, spReflectionVariableLayout_GetOffset,
     spReflectionVariableLayout_GetTypeLayout,
 };
 
+use crate::format::TexelKind;
 use crate::guard;
+use crate::owned::Owned;
 use crate::shader_object::{BindingRange, RangeKind, ShaderOffset, TextureType};
+use crate::texture::TextureDimension;
 
 /// The element type layout of a shader object, which Slang's reflection
 /// describes, read only through the reflection functions of Slang.
@@ -440,16 +447,19 @@ impl ElementLayout {
         });
         let leaf = match binding_type {
             SlangBindingType::SLANG_BINDING_TYPE_TEXTURE
+            | SlangBindingType::SLANG_BINDING_TYPE_MUTABLE_TETURE
             | SlangBindingType::SLANG_BINDING_TYPE_SAMPLER => self.leaf_type(index),
             _ => None,
         };
-        let texture = leaf.map_or(
-            TextureType {
-                plain_2d: false,
-                float: false,
-            },
-            |leaf| texture_type(leaf_shape(leaf), leaf_result(leaf)),
-        );
+        let texture = leaf.map_or(TextureType::UNKNOWN, |leaf| {
+            let result = leaf_result(leaf);
+            let declared = if needs_format(binding_type, texel_kind(result)) {
+                self.declared_format(index, leaf)
+            } else {
+                Some(SlangImageFormat::SLANG_IMAGE_FORMAT_unknown)
+            };
+            texture_type(leaf_shape(leaf), result, declared)
+        });
         let comparison = leaf.is_some_and(leaf_is_comparison_sampler);
         Some(BindingRange {
             binding_count,
@@ -458,6 +468,85 @@ impl ElementLayout {
                 .uniform_place(index)
                 .and_then(|place| place.binding(element)),
         })
+    }
+
+    /// Returns the format that the code of the shader gives the texture of the
+    /// binding range at `index`, which is below the count of binding ranges and
+    /// whose leaf has the type `leaf`, or the unknown format when it gives none.
+    /// Returns `None` when the reflection does not tell, which is so for a block
+    /// whose element is itself a texture, because the range has no variable.
+    fn declared_format(
+        self,
+        index: isize,
+        leaf: NonNull<SlangReflectionType>,
+    ) -> Option<SlangImageFormat> {
+        match self.image_format(index)? {
+            SlangImageFormat::SLANG_IMAGE_FORMAT_unknown => {
+                format_of_type(leaf_format_argument(leaf), leaf_full_name(leaf).as_deref())
+            }
+            declared => Some(declared),
+        }
+    }
+
+    /// Returns the format that the parameter of the binding range at `index`,
+    /// which is below the count of binding ranges, declares for its texture,
+    /// or the unknown format when it declares none. Returns `None` when the range
+    /// has no variable that could declare it.
+    ///
+    /// Slang adds a declaration to a parameter that has none and whose elements
+    /// are 1, 2, or 4 components of `half` or of integers of 8, 16, or 32 bits,
+    /// or one integer of 64 bits, with the format of those elements, and gives it
+    /// here. It adds none when the elements are a parameter of a generic.
+    fn image_format(self, index: isize) -> Option<SlangImageFormat> {
+        let raw = self.raw.as_ptr();
+        self.leaf_variable(index)?;
+        Some(guard::call(
+            "spReflectionTypeLayout_getBindingRangeImageFormat",
+            || {
+                // SAFETY: the invariant of `ElementLayout` keeps `raw` live, `index`
+                // is below the count of binding ranges that Slang reported for it,
+                // and the range has the leaf variable that Slang reads the format
+                // from without a null check.
+                unsafe {
+                    #[expect(
+                        ffi_unwind_calls,
+                        reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                    )]
+                    spReflectionTypeLayout_getBindingRangeImageFormat(raw, index)
+                }
+            },
+        ))
+    }
+
+    /// Returns the variable of the parameter of the binding range at `index`,
+    /// which is below the count of binding ranges, or `None` when Slang reports
+    /// none.
+    fn leaf_variable(self, index: isize) -> Option<NonNull<SlangReflectionVariable>> {
+        let raw = self.raw.as_ptr();
+        NonNull::new(guard::call(
+            "spReflectionTypeLayout_getBindingRangeLeafVariable",
+            || {
+                // SAFETY: the invariant of `ElementLayout` keeps `raw` live, and
+                // `index` is below the count of binding ranges that Slang
+                // reported for it.
+                unsafe {
+                    #[expect(
+                        ffi_unwind_calls,
+                        reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                    )]
+                    spReflectionTypeLayout_getBindingRangeLeafVariable(raw, index)
+                }
+            },
+        ))
+    }
+
+    /// Returns the name of the parameter of the binding range at `index`, or
+    /// `None` when the layout has no range there or Slang gives no name.
+    pub(crate) fn parameter_name(self, index: u32) -> Option<String> {
+        let count = self.binding_range_count();
+        let index = isize::try_from(index).ok().filter(|index| *index < count)?;
+        let name = variable_name(self.leaf_variable(index)?)?;
+        Some(name.to_string_lossy().into_owned())
     }
 
     /// Returns the type of the leaf of the binding range at `index`, which is
@@ -619,6 +708,163 @@ fn leaf_shape(ty: NonNull<SlangReflectionType>) -> SlangResourceShape {
     })
 }
 
+/// Returns the name of the type `ty` with its arguments, such as
+/// `RWTexture2D<unorm vector<float,4>>`, or `None` when Slang gives none.
+fn leaf_full_name(ty: NonNull<SlangReflectionType>) -> Option<String> {
+    let mut out: *mut ISlangBlob = std::ptr::null_mut();
+    let result = guard::call("spReflectionType_GetFullName", || {
+        // SAFETY: `ty` is a live type of the live type layout, and `out` is a
+        // live out-pointer.
+        unsafe {
+            #[expect(
+                ffi_unwind_calls,
+                reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+            )]
+            spReflectionType_GetFullName(ty.as_ptr(), &raw mut out)
+        }
+    });
+    // SAFETY: `out` is null, or Slang returned a live blob in it with one
+    // reference added for the caller, which nothing else owns.
+    let blob = unsafe { Owned::<ISlangBlob>::adopt(out) }?;
+    if result.0 < 0 {
+        return None;
+    }
+    let data = guard::call("ISlangBlob::getBufferPointer", || {
+        // SAFETY: `blob` owns a reference to the live blob.
+        unsafe { ISlangBlob::getBufferPointer(blob.as_ptr()) }
+    })
+    .cast::<u8>();
+    let len = guard::call("ISlangBlob::getBufferSize", || {
+        // SAFETY: as above.
+        unsafe { ISlangBlob::getBufferSize(blob.as_ptr()) }
+    });
+    if data.is_null() || len == 0 {
+        return Some(String::new());
+    }
+    // SAFETY: the blob owns `len` readable bytes at `data`, which it neither
+    // moves nor changes, and `blob` outlives the slice.
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    Some(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Returns the name of the variable `variable`, which a live type layout or a
+/// generic of one owns, or `None` when Slang gives none.
+fn variable_name<'a>(variable: NonNull<SlangReflectionVariable>) -> Option<&'a CStr> {
+    let name = guard::call("spReflectionVariable_GetName", || {
+        // SAFETY: `variable` is a variable that a live type layout keeps.
+        unsafe {
+            #[expect(
+                ffi_unwind_calls,
+                reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+            )]
+            spReflectionVariable_GetName(variable.as_ptr())
+        }
+    });
+    NonNull::new(name.cast_mut()).map(|name| {
+        // SAFETY: Slang returns a NUL-terminated name that it keeps for as long
+        // as the variable, and every caller drops the name before the layout.
+        unsafe { CStr::from_ptr(name.as_ptr()) }
+    })
+}
+
+/// Returns the argument of the type `ty`, a type that the live type layout of an
+/// `ElementLayout` owns, for the parameter `format` of the generic texture of
+/// Slang, or `None` when the type has no such parameter.
+fn leaf_format_argument(ty: NonNull<SlangReflectionType>) -> Option<i64> {
+    let generic = guard::call("spReflectionType_GetGenericContainer", || {
+        // SAFETY: `ty` is a live type of the live type layout.
+        unsafe {
+            #[expect(
+                ffi_unwind_calls,
+                reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+            )]
+            spReflectionType_GetGenericContainer(ty.as_ptr())
+        }
+    });
+    let generic = NonNull::new(generic)?.as_ptr();
+    let count = guard::call("spReflectionGeneric_GetValueParameterCount", || {
+        // SAFETY: `generic` is a non-null generic that Slang keeps for as long
+        // as the type.
+        unsafe {
+            #[expect(
+                ffi_unwind_calls,
+                reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+            )]
+            spReflectionGeneric_GetValueParameterCount(generic)
+        }
+    });
+    (0..count).find_map(|index| {
+        let parameter = guard::call("spReflectionGeneric_GetValueParameter", || {
+            // SAFETY: as above, and `index` is below the count of value
+            // parameters that Slang reported for the generic.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionGeneric_GetValueParameter(generic, index)
+            }
+        });
+        let parameter = NonNull::new(parameter)?;
+        if variable_name(parameter)? != c"format" {
+            return None;
+        }
+        let parameter = parameter.as_ptr();
+        Some(guard::call("spReflectionGeneric_GetConcreteIntVal", || {
+            // SAFETY: `parameter` is a value parameter of the live `generic`.
+            unsafe {
+                #[expect(
+                    ffi_unwind_calls,
+                    reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                )]
+                spReflectionGeneric_GetConcreteIntVal(generic, parameter)
+            }
+        }))
+    })
+}
+
+/// Returns the format that Slang gives a texture whose variable
+/// declares none and whose type has the format argument `argument` and the name
+/// `name`, or the unknown format when the type gives none either. Returns `None`
+/// when the reflection lacks one of the two, so that the format cannot be told.
+fn format_of_type(argument: Option<i64>, name: Option<&str>) -> Option<SlangImageFormat> {
+    let argument = SlangImageFormat(u32::try_from(argument?).ok()?);
+    let name = name.filter(|name| !name.is_empty())?;
+    Some(
+        if argument == SlangImageFormat::SLANG_IMAGE_FORMAT_unknown {
+            normalized_format(name)
+        } else {
+            argument
+        },
+    )
+}
+
+/// Returns the format that Slang gives a texture of the type `name`
+/// that declares none, which it derives from `unorm` or `snorm` elements, or the
+/// unknown format for any other elements.
+fn normalized_format(name: &str) -> SlangImageFormat {
+    let elements = name.split_once('<').map_or("", |(_, elements)| elements);
+    let (signed, element) = if let Some(element) = elements.strip_prefix("unorm ") {
+        (false, element)
+    } else if let Some(element) = elements.strip_prefix("snorm ") {
+        (true, element)
+    } else {
+        return SlangImageFormat::SLANG_IMAGE_FORMAT_unknown;
+    };
+    let components = element
+        .strip_prefix("vector<")
+        .and_then(|vector| vector.split_once(',')?.1.split_once('>'))
+        .map_or("1", |(components, _)| components.trim());
+    match (components, signed) {
+        ("1", false) => SlangImageFormat::SLANG_IMAGE_FORMAT_r8,
+        ("1", true) => SlangImageFormat::SLANG_IMAGE_FORMAT_r8_snorm,
+        ("2", false) => SlangImageFormat::SLANG_IMAGE_FORMAT_rg8,
+        ("2", true) => SlangImageFormat::SLANG_IMAGE_FORMAT_rg8_snorm,
+        (_, false) => SlangImageFormat::SLANG_IMAGE_FORMAT_rgba8,
+        (_, true) => SlangImageFormat::SLANG_IMAGE_FORMAT_rgba8_snorm,
+    }
+}
+
 /// Returns the scalar type of the elements of the resource type `ty`, a type
 /// that the live type layout of an `ElementLayout` owns, or `None` when it
 /// has no result type.
@@ -669,17 +915,50 @@ fn leaf_is_comparison_sampler(ty: NonNull<SlangReflectionType>) -> bool {
 }
 
 /// Returns what a texture of the resource shape `shape`, whose elements have
-/// the scalar type `result`, is.
-fn texture_type(shape: SlangResourceShape, result: Option<SlangScalarType>) -> TextureType {
+/// the scalar type `result` and whose parameter declares the format
+/// `declared`, is.
+fn texture_type(
+    shape: SlangResourceShape,
+    result: Option<SlangScalarType>,
+    declared: Option<SlangImageFormat>,
+) -> TextureType {
     TextureType {
-        plain_2d: shape == SlangResourceShape::SLANG_TEXTURE_2D,
-        float: matches!(
-            result,
-            Some(
-                SlangScalarType::SLANG_SCALAR_TYPE_FLOAT16
-                    | SlangScalarType::SLANG_SCALAR_TYPE_FLOAT32
-            )
-        ),
+        dimension: match shape {
+            SlangResourceShape::SLANG_TEXTURE_2D => Some(TextureDimension::D2),
+            SlangResourceShape::SLANG_TEXTURE_2D_ARRAY => Some(TextureDimension::D2Array),
+            SlangResourceShape::SLANG_TEXTURE_3D => Some(TextureDimension::D3),
+            SlangResourceShape::SLANG_TEXTURE_CUBE => Some(TextureDimension::Cube),
+            SlangResourceShape::SLANG_TEXTURE_CUBE_ARRAY => Some(TextureDimension::CubeArray),
+            _ => None,
+        },
+        kind: texel_kind(result),
+        declared,
+    }
+}
+
+/// Returns the kind of elements of the scalar type `result`, or `None` for a
+/// type that no format of this crate gives.
+fn texel_kind(result: Option<SlangScalarType>) -> Option<TexelKind> {
+    match result {
+        Some(
+            SlangScalarType::SLANG_SCALAR_TYPE_FLOAT16 | SlangScalarType::SLANG_SCALAR_TYPE_FLOAT32,
+        ) => Some(TexelKind::Float),
+        Some(SlangScalarType::SLANG_SCALAR_TYPE_UINT32) => Some(TexelKind::Uint),
+        Some(SlangScalarType::SLANG_SCALAR_TYPE_INT32) => Some(TexelKind::Sint),
+        _ => None,
+    }
+}
+
+/// Returns whether the format of the texture of a binding range of this type,
+/// whose elements have the kind `kind`, has to be that of its parameter, which
+/// holds for a texture that a shader writes and for elements that are integers.
+fn needs_format(binding_type: SlangBindingType, kind: Option<TexelKind>) -> bool {
+    match binding_type {
+        SlangBindingType::SLANG_BINDING_TYPE_MUTABLE_TETURE => true,
+        SlangBindingType::SLANG_BINDING_TYPE_TEXTURE => {
+            matches!(kind, Some(TexelKind::Uint | TexelKind::Sint))
+        }
+        _ => false,
     }
 }
 
@@ -700,7 +979,7 @@ fn range_kind(binding_type: SlangBindingType, texture: TextureType, comparison: 
         SlangBindingType::SLANG_BINDING_TYPE_CONSTANT_BUFFER
         | SlangBindingType::SLANG_BINDING_TYPE_PARAMETER_BLOCK => RangeKind::SubObject,
         SlangBindingType::SLANG_BINDING_TYPE_TEXTURE => RangeKind::ReadOnlyTexture(texture),
-        SlangBindingType::SLANG_BINDING_TYPE_MUTABLE_TETURE => RangeKind::MutableTexture,
+        SlangBindingType::SLANG_BINDING_TYPE_MUTABLE_TETURE => RangeKind::MutableTexture(texture),
         SlangBindingType::SLANG_BINDING_TYPE_SAMPLER => RangeKind::Sampler { comparison },
         SlangBindingType::SLANG_BINDING_TYPE_COMBINED_TEXTURE_SAMPLER => {
             RangeKind::CombinedTextureSampler
@@ -715,18 +994,24 @@ fn range_kind(binding_type: SlangBindingType, texture: TextureType, comparison: 
 #[cfg(test)]
 mod tests {
     use slang_compiler_sys::{
-        SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE, SlangBindingType, SlangResourceShape,
-        SlangScalarType,
+        SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE, SlangBindingType, SlangImageFormat,
+        SlangResourceShape, SlangScalarType,
     };
 
     use super::{
-        Pointee, UniformPlace, elements_in, is_comparison_sampler, range_kind, texture_type,
+        Pointee, UniformPlace, elements_in, format_of_type, is_comparison_sampler, needs_format,
+        normalized_format, range_kind, texture_type,
     };
+    use crate::format::TexelKind;
     use crate::shader_object::{RangeKind, TextureType};
+    use crate::texture::TextureDimension;
+
+    const UNDECLARED: SlangImageFormat = SlangImageFormat::SLANG_IMAGE_FORMAT_unknown;
 
     const PLAIN: TextureType = TextureType {
-        plain_2d: true,
-        float: true,
+        dimension: Some(TextureDimension::D2),
+        kind: Some(TexelKind::Float),
+        declared: Some(UNDECLARED),
     };
 
     #[test]
@@ -809,7 +1094,7 @@ mod tests {
             ),
             (
                 SlangBindingType::SLANG_BINDING_TYPE_MUTABLE_TETURE,
-                RangeKind::MutableTexture,
+                RangeKind::MutableTexture(PLAIN),
             ),
             (
                 SlangBindingType::SLANG_BINDING_TYPE_SAMPLER,
@@ -845,41 +1130,157 @@ mod tests {
     }
 
     #[test]
-    fn texture_type_is_plain_only_for_a_two_dimensional_texture_without_flags() {
-        let shape = |raw| SlangResourceShape(raw);
-        let float = Some(SlangScalarType::SLANG_SCALAR_TYPE_FLOAT32);
-        assert!(texture_type(SlangResourceShape::SLANG_TEXTURE_2D, float).plain_2d);
-        for other in [
-            SlangResourceShape::SLANG_TEXTURE_1D,
-            SlangResourceShape::SLANG_TEXTURE_3D,
-            SlangResourceShape::SLANG_TEXTURE_CUBE,
-            SlangResourceShape::SLANG_TEXTURE_2D_ARRAY,
-            SlangResourceShape::SLANG_TEXTURE_2D_MULTISAMPLE,
-            shape(
-                SlangResourceShape::SLANG_TEXTURE_2D.0
-                    | SlangResourceShape::SLANG_TEXTURE_FEEDBACK_FLAG.0,
+    fn texture_type_has_the_dimension_of_the_shape_and_none_for_a_shape_that_no_texture_has() {
+        let dimension = |shape| {
+            let float = Some(SlangScalarType::SLANG_SCALAR_TYPE_FLOAT32);
+            texture_type(shape, float, Some(UNDECLARED)).dimension
+        };
+        for (shape, expected) in [
+            (SlangResourceShape::SLANG_TEXTURE_2D, TextureDimension::D2),
+            (
+                SlangResourceShape::SLANG_TEXTURE_2D_ARRAY,
+                TextureDimension::D2Array,
             ),
-            shape(
-                SlangResourceShape::SLANG_TEXTURE_2D.0
-                    | SlangResourceShape::SLANG_TEXTURE_SHADOW_FLAG.0,
+            (SlangResourceShape::SLANG_TEXTURE_3D, TextureDimension::D3),
+            (
+                SlangResourceShape::SLANG_TEXTURE_CUBE,
+                TextureDimension::Cube,
+            ),
+            (
+                SlangResourceShape::SLANG_TEXTURE_CUBE_ARRAY,
+                TextureDimension::CubeArray,
             ),
         ] {
-            assert!(!texture_type(other, float).plain_2d, "{other:?}");
+            assert_eq!(dimension(shape), Some(expected));
+        }
+        let flagged = |flag: SlangResourceShape| {
+            SlangResourceShape(SlangResourceShape::SLANG_TEXTURE_2D.0 | flag.0)
+        };
+        for other in [
+            SlangResourceShape::SLANG_TEXTURE_1D,
+            SlangResourceShape::SLANG_TEXTURE_2D_MULTISAMPLE,
+            flagged(SlangResourceShape::SLANG_TEXTURE_FEEDBACK_FLAG),
+            flagged(SlangResourceShape::SLANG_TEXTURE_SHADOW_FLAG),
+        ] {
+            assert_eq!(dimension(other), None, "{other:?}");
         }
     }
 
     #[test]
-    fn texture_type_takes_elements_of_16_and_32_bit_floating_point_numbers_only() {
-        let float = |scalar| texture_type(SlangResourceShape::SLANG_TEXTURE_2D, scalar).float;
-        assert!(float(Some(SlangScalarType::SLANG_SCALAR_TYPE_FLOAT32)));
-        assert!(float(Some(SlangScalarType::SLANG_SCALAR_TYPE_FLOAT16)));
+    fn texture_type_has_the_kind_of_its_elements_and_the_declared_format() {
+        let kind = |scalar| {
+            texture_type(
+                SlangResourceShape::SLANG_TEXTURE_2D,
+                scalar,
+                Some(UNDECLARED),
+            )
+            .kind
+        };
+        for (scalar, expected) in [
+            (SlangScalarType::SLANG_SCALAR_TYPE_FLOAT32, TexelKind::Float),
+            (SlangScalarType::SLANG_SCALAR_TYPE_FLOAT16, TexelKind::Float),
+            (SlangScalarType::SLANG_SCALAR_TYPE_UINT32, TexelKind::Uint),
+            (SlangScalarType::SLANG_SCALAR_TYPE_INT32, TexelKind::Sint),
+        ] {
+            assert_eq!(kind(Some(scalar)), Some(expected));
+        }
         for other in [
-            Some(SlangScalarType::SLANG_SCALAR_TYPE_UINT32),
-            Some(SlangScalarType::SLANG_SCALAR_TYPE_INT32),
+            Some(SlangScalarType::SLANG_SCALAR_TYPE_UINT16),
             Some(SlangScalarType::SLANG_SCALAR_TYPE_FLOAT64),
             None,
         ] {
-            assert!(!float(other), "{other:?}");
+            assert_eq!(kind(other), None, "{other:?}");
+        }
+        let declared = Some(SlangImageFormat::SLANG_IMAGE_FORMAT_rgba16f);
+        let texture = texture_type(SlangResourceShape::SLANG_TEXTURE_2D, None, declared);
+        assert_eq!(texture.declared, declared);
+    }
+
+    #[test]
+    fn only_a_written_texture_and_one_of_integers_need_the_format_of_the_parameter() {
+        let written = SlangBindingType::SLANG_BINDING_TYPE_MUTABLE_TETURE;
+        let read = SlangBindingType::SLANG_BINDING_TYPE_TEXTURE;
+        let sampler = SlangBindingType::SLANG_BINDING_TYPE_SAMPLER;
+        let (float, uint, sint) = (TexelKind::Float, TexelKind::Uint, TexelKind::Sint);
+        for (binding_type, kind) in [
+            (written, None),
+            (written, Some(float)),
+            (written, Some(uint)),
+            (read, Some(uint)),
+            (read, Some(sint)),
+        ] {
+            assert!(
+                needs_format(binding_type, kind),
+                "{binding_type:?} {kind:?}"
+            );
+        }
+        for (binding_type, kind) in [(read, None), (read, Some(float)), (sampler, None)] {
+            assert!(
+                !needs_format(binding_type, kind),
+                "{binding_type:?} {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalized_elements_give_a_format_of_8_bits_for_each_component_and_others_give_none() {
+        for (name, expected) in [
+            (
+                "RWTexture2D<unorm vector<float,4>>",
+                SlangImageFormat::SLANG_IMAGE_FORMAT_rgba8,
+            ),
+            (
+                "RWTexture3D<unorm vector<float,3>>",
+                SlangImageFormat::SLANG_IMAGE_FORMAT_rgba8,
+            ),
+            (
+                "RWTexture2DArray<unorm vector<float,2>>",
+                SlangImageFormat::SLANG_IMAGE_FORMAT_rg8,
+            ),
+            (
+                "RWTexture2D<unorm float>",
+                SlangImageFormat::SLANG_IMAGE_FORMAT_r8,
+            ),
+            (
+                "RWTexture2D<snorm vector<float,4>>",
+                SlangImageFormat::SLANG_IMAGE_FORMAT_rgba8_snorm,
+            ),
+            (
+                "RWTexture2D<snorm vector<float,2>>",
+                SlangImageFormat::SLANG_IMAGE_FORMAT_rg8_snorm,
+            ),
+            (
+                "RWTexture2D<snorm float>",
+                SlangImageFormat::SLANG_IMAGE_FORMAT_r8_snorm,
+            ),
+            ("RWTexture2D<vector<float,4>>", UNDECLARED),
+            ("RWTexture2D<float>", UNDECLARED),
+            ("", UNDECLARED),
+        ] {
+            assert_eq!(normalized_format(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_format_argument_counts_before_the_elements_and_a_missing_answer_gives_none() {
+        let rgba8 = SlangImageFormat::SLANG_IMAGE_FORMAT_rgba8;
+        let r16f = SlangImageFormat::SLANG_IMAGE_FORMAT_r16f;
+        let (float, unorm) = ("RWTexture2D<float>", "RWTexture2D<unorm vector<float,4>>");
+        for (argument, name, expected) in [
+            (Some(0), Some(float), Some(UNDECLARED)),
+            (Some(0), Some(unorm), Some(rgba8)),
+            (Some(i64::from(r16f.0)), Some(float), Some(r16f)),
+            (Some(i64::from(r16f.0)), Some(unorm), Some(r16f)),
+            (None, Some(float), None),
+            (Some(0), None, None),
+            (Some(0), Some(""), None),
+            (Some(-1), Some(float), None),
+        ] {
+            assert_eq!(
+                format_of_type(argument, name),
+                expected,
+                "{argument:?} {name:?}"
+            );
         }
     }
 

@@ -1,6 +1,7 @@
 use std::fmt;
 use std::ptr::NonNull;
 
+use slang_compiler_sys::ISlangBlob;
 use slang_rhi_sys::{
     IAccelerationStructure, IBuffer, ICommandBuffer, ICommandEncoder, ICommandQueue,
     IComputePipeline, IDevice, IInputLayout, IQueryPool, IRayTracingPipeline, IRenderPipeline,
@@ -9,13 +10,13 @@ use slang_rhi_sys::{
 
 use crate::guard;
 
-/// The counting methods of a generated interface type of slang-rhi.
+/// The counting methods of a generated interface type of slang-rhi or Slang.
 ///
 /// # Safety
 ///
 /// An implementer guarantees that `Self` is a generated interface type of
-/// slang-rhi that derives from `ISlangUnknown`, and that each function calls
-/// the method of the same name through the vtable of the object that `this`
+/// slang-rhi or Slang that derives from `ISlangUnknown`, and that each function
+/// calls the method of the same name through the vtable of the object that `this`
 /// points to. Breaking either condition is undefined behaviour, because
 /// [`Owned`] then counts through the wrong vtable entry.
 pub(crate) unsafe trait RhiInterface {
@@ -40,8 +41,8 @@ pub(crate) unsafe trait RhiInterface {
 macro_rules! rhi_interfaces {
     ($($interface:ident),+ $(,)?) => {$(
         // SAFETY: `$interface` is a generated interface type of slang-rhi
-        // that derives from `ISlangUnknown`, and its generated thunks call the
-        // counting methods through the object's own vtable.
+        // or Slang that derives from `ISlangUnknown`, and its generated thunks
+        // call the counting methods through the object's own vtable.
         unsafe impl RhiInterface for $interface {
             unsafe fn add_ref(this: *mut Self) -> u32 {
                 guard::call(concat!(stringify!($interface), "::addRef"), || {
@@ -81,10 +82,11 @@ rhi_interfaces!(
     IQueryPool,
     IRayTracingPipeline,
     IShaderTable,
+    ISlangBlob,
 );
 
 /// An owning interface pointer, which holds exactly one reference to an
-/// object of slang-rhi.
+/// object of slang-rhi or a blob of Slang.
 ///
 /// It is the only code of the crate that adds or releases a reference. Its
 /// invariant is that `raw` points to a live object that implements `T`, and
@@ -94,8 +96,8 @@ pub(crate) struct Owned<T: RhiInterface> {
 }
 
 impl<T: RhiInterface> Owned<T> {
-    /// Adopts the reference of an output pointer that a call of slang-rhi
-    /// wrote, or returns `None` for a null pointer.
+    /// Adopts the reference of an output pointer that a call of slang-rhi or
+    /// Slang wrote, or returns `None` for a null pointer.
     ///
     /// # Safety
     ///
