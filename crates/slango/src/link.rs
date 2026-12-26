@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -10,12 +11,12 @@ use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function;
-use crate::layout::Messages;
+use crate::layout::{Composition, Messages};
 use crate::module::{Module, SourceFile};
 
 mod compose;
 
-pub(crate) use compose::{Composition, GenericEntryPoint, Part, Repeated, ambiguous_kernel};
+pub(crate) use compose::{Part, Repeated, ambiguous_kernel};
 
 const LOAD: &str = "load a Slang module";
 const LINK: &str = "link Slang modules";
@@ -45,6 +46,14 @@ const LINK: &str = "link Slang modules";
 /// included. A module that is loaded later gets that text also when the file
 /// has changed since, without a message, so a change to such a file needs a
 /// new session.
+///
+/// The source of a module is trusted input, also when a user of the program
+/// wrote it. A module runs with the rights of every other shader, and it can
+/// replace each `extern` symbol of the program. Through `import` and
+/// `#include`, Slang reads any file that the process can read, and some inputs
+/// crash the process. With the feature `rhi`, no access to a buffer or an array
+/// is checked against its bounds. A program that accepts modules from others
+/// warns its user, or loads and links them in a process of their own.
 ///
 /// Cloning a session is cheap and returns another handle to the same session.
 /// A session keeps its [`Device`] alive.
@@ -121,6 +130,7 @@ const LINK: &str = "link Slang modules";
 #[derive(Clone)]
 pub struct LinkSession {
     state: Rc<State>,
+    thread_bound: PhantomData<*const ()>,
 }
 
 struct State {
@@ -145,6 +155,8 @@ struct LinkKey {
 
 struct LoadedModule {
     name: String,
+    /// The path that Slang has for the module.
+    path: String,
     text: String,
     module: slang_compiler::Module,
     diagnostics: Diagnostics,
@@ -172,6 +184,7 @@ impl LinkSession {
                 taken: RefCell::default(),
                 linked: RefCell::default(),
             }),
+            thread_bound: PhantomData,
         })
     }
 
@@ -191,6 +204,14 @@ impl LinkSession {
     /// [`LinkSession::load_as`] under a new name or start a new session. For a
     /// changed file that this one imports or includes, only a new session
     /// reads the new text.
+    ///
+    /// After a load that failed because Slang found no file for an `import`, a
+    /// second load of the same text can succeed without diagnostics, although
+    /// the imported module is still missing. Start a new session after such a
+    /// failure.
+    ///
+    /// The source is trusted input, as the documentation of [`LinkSession`]
+    /// describes.
     ///
     /// # Examples
     ///
@@ -223,14 +244,16 @@ impl LinkSession {
     ///   which name the file and the line. The corrected file can be loaded
     ///   under the same name, and the messages of that load name it with a
     ///   number, such as `stripes (2).slang`. When the failure came from an
-    ///   `import`, load the files in a new session.
+    ///   `import`, load the files in a new session. In the old one, Slang can
+    ///   refuse the corrected text as another text of the module, which has the
+    ///   kind [`ErrorKind::InvalidArgument`].
     pub fn load(&self, path: impl AsRef<Path>) -> Result<LinkModule> {
         let path = path.as_ref();
         let file = SourceFile::read(path, &[])?;
         let source = file.source();
-        let imported = self.imported_name(path)?;
+        let key = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let imported = self.imported_name(&key)?;
         let name = imported.as_deref().unwrap_or(source.name);
-        let key = canonical(path);
         if self.state.taken.borrow().contains(&key) {
             return self.load_text(name, &self.new_path(path), source.text);
         }
@@ -251,6 +274,11 @@ impl LinkSession {
     /// Only the text of the file itself is read again. A file that it imports
     /// or includes keeps the text that the session read first, without a
     /// message, so a change to such a file needs a new session.
+    ///
+    /// After a load that failed on an `import`, a second load of the same text
+    /// can succeed without diagnostics, so start a new session, as
+    /// [`LinkSession::load`] describes. The source is trusted input, as the
+    /// documentation of [`LinkSession`] describes.
     ///
     /// # Examples
     ///
@@ -295,6 +323,11 @@ impl LinkSession {
     /// that the session does not hold. To avoid that, load the imported module
     /// first, or give [`LinkSession::load`] the absolute path of a file.
     ///
+    /// After a load that failed on an `import`, a second load of the same text
+    /// can succeed without diagnostics, so start a new session, as
+    /// [`LinkSession::load`] describes. The source is trusted input, as the
+    /// documentation of [`LinkSession`] describes.
+    ///
     /// # Examples
     ///
     /// See the example of [`LinkSession`].
@@ -305,25 +338,28 @@ impl LinkSession {
     /// except that no file is read, and one of kind
     /// [`ErrorKind::InvalidArgument`] when the name contains a NUL byte.
     pub fn load_from_source(&self, name: &str, source: &str) -> Result<LinkModule> {
-        let path = format!("{name}.slang");
-        if Path::new(&path).exists() {
-            return self.load_text(name, &self.new_path(Path::new(&path)), source);
-        }
-        self.load_text(name, &path, source)
+        self.load_text_beside(name, &format!("{name}.slang"), source)
     }
 
-    /// Loads the modules that generated code embeds, each after the modules
-    /// that it imports.
-    #[cfg(feature = "rhi")]
-    pub(crate) fn load_embedded(
+    /// Loads `text` as the module `name` at `path`, or at a new path in its
+    /// directory when a file has `path`, whose text Slang could take instead,
+    /// or when a module of another name has it.
+    pub(crate) fn load_text_beside(
         &self,
-        embedded: &backend::Embedded<'_>,
-    ) -> Result<Vec<LinkModule>> {
-        embedded
-            .sources
-            .iter()
-            .map(|source| self.load_text(source.name, source.path, source.text))
-            .collect()
+        name: &str,
+        path: &str,
+        text: &str,
+    ) -> Result<LinkModule> {
+        let is_taken = self
+            .state
+            .modules
+            .borrow()
+            .values()
+            .any(|loaded| loaded.path == path && loaded.name != name);
+        if is_taken || Path::new(path).exists() {
+            return self.load_text(name, &self.new_path(Path::new(path)), text);
+        }
+        self.load_text(name, path, text)
     }
 
     /// Links modules of this session, and prepares each of their compute
@@ -354,9 +390,7 @@ impl LinkSession {
     /// module that the others import. Of two global parameters with one name,
     /// only one could be set, so an entry point that uses one of them cannot be
     /// used, and the call that looks it up returns an error. For this, an entry
-    /// point uses either all global `uniform` values or none. On a device of
-    /// the type `DeviceType::Cpu` or `DeviceType::Cuda`, each entry point counts
-    /// as using every parameter, so none of such a link can be used.
+    /// point uses either all global `uniform` values or none.
     ///
     /// The options name a type as Slang source outside its namespace does,
     /// such as `Stripes` or `user::Stripes`. Each listed module is searched on
@@ -370,9 +404,7 @@ impl LinkSession {
     /// The session keeps the result. A second link of the same modules in the
     /// same order with equal options returns the same module.
     ///
-    /// On Direct3D 12, a draw with a linked module needs a buffer for every
-    /// vertex attribute that the vertex entry point declares, also for one
-    /// that it does not use. [`Module::function`] fails for a linked module.
+    /// [`Module::function`] fails for a linked module.
     ///
     /// # Examples
     ///
@@ -385,8 +417,9 @@ impl LinkSession {
     ///
     /// - [`ErrorKind::InvalidArgument`] when `modules` is empty, or holds a
     ///   module of another session or one module twice.
-    /// - [`ErrorKind::InvalidArgument`] when two entry points of one stage have
-    ///   one name, or a name of the options contains a NUL byte.
+    /// - [`ErrorKind::InvalidArgument`] when two entry points of one stage that
+    ///   a load records have one name, or a name of the options contains a NUL
+    ///   byte.
     /// - [`ErrorKind::InvalidArgument`] when a specialization has an empty
     ///   name, or names an entry point that is not generic or has a generic
     ///   parameter that is a value.
@@ -403,6 +436,16 @@ impl LinkSession {
     ///   that a kernel uses. When only a vertex, fragment, or ray tracing entry
     ///   point uses that symbol, the link succeeds, and the creation of a
     ///   pipeline with the entry point fails.
+    ///
+    /// # Platform support
+    ///
+    /// - On Direct3D 12 with the feature `rhi`, a draw with a linked module
+    ///   needs a buffer for every vertex attribute that the vertex entry point
+    ///   declares, also for one that it does not use.
+    /// - On a device of the type `DeviceType::Cpu` or `DeviceType::Cuda`, each
+    ///   entry point counts as using every parameter. When two global
+    ///   parameters of a link have one name there, none of its entry points
+    ///   can be used.
     pub fn link(&self, modules: &[&LinkModule], options: &LinkOptions) -> Result<Module> {
         self.check_modules(modules)?;
         options.check()?;
@@ -442,7 +485,13 @@ impl LinkSession {
             })
             .collect();
         let messages = Messages::default();
-        let composition = Composition::of_parts(inner.session(), &parts, options, &messages)?;
+        let composition = Composition::of_parts(
+            inner.session(),
+            &parts,
+            options,
+            backend::Module::records_ray_tracing(device.backend()),
+            &messages,
+        )?;
         let repeated = composition.repeated_globals(&parts)?;
         let mut loaded =
             backend::Module::link(device.backend(), inner, composition, &repeated, messages)?;
@@ -479,13 +528,10 @@ impl LinkSession {
     }
 
     /// Returns the name of the module of the session that Slang loaded from
-    /// the file at `path` for an `import`, or `None` when no module came from
+    /// the file at the canonical path `file` for an `import`, or `None` when no module came from
     /// that file. The name differs from the file stem when an `import` of
     /// `my_shapes` found the file `my-shapes.slang`.
-    fn imported_name(&self, path: &Path) -> Result<Option<String>> {
-        let Ok(file) = path.canonicalize() else {
-            return Ok(None);
-        };
+    fn imported_name(&self, file: &Path) -> Result<Option<String>> {
         let session = self.state.inner.session();
         for loaded in session.loaded_modules().map_err(Error::compile)? {
             let Some(loaded_path) = loaded.file_path().map_err(Error::compile)? else {
@@ -500,19 +546,6 @@ impl LinkSession {
             }
         }
         Ok(None)
-    }
-
-    /// Returns whether Slang holds a module named `name`, which an `import`
-    /// can have loaded. A load under that name then only succeeds with the
-    /// same text.
-    fn holds(&self, name: &str) -> Result<bool> {
-        let session = self.state.inner.session();
-        for loaded in session.loaded_modules().map_err(Error::compile)? {
-            if loaded.name().map_err(Error::compile)? == Some(name) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Returns a path that no file has and that the session gave to no other
@@ -550,14 +583,14 @@ impl LinkSession {
             }
             return Ok(LinkModule {
                 loaded: loaded.clone(),
+                thread_bound: PhantomData,
             });
         }
-        let imported = self.holds(name)?;
         let session = self.state.inner.session();
         let compiled = session
             .load_module_from_source(name, path, text)
             .map_err(|error| {
-                if imported {
+                if holds_another_text(error.diagnostics()) {
                     other_text(name)
                 } else {
                     Error::compile(error).in_module(name)
@@ -565,12 +598,16 @@ impl LinkSession {
             })?;
         let loaded = Rc::new(LoadedModule {
             name: name.to_owned(),
+            path: path.to_owned(),
             text: text.to_owned(),
             module: compiled.value,
             diagnostics: compiled.diagnostics,
         });
         modules.insert(name.to_owned(), loaded.clone());
-        Ok(LinkModule { loaded })
+        Ok(LinkModule {
+            loaded,
+            thread_bound: PhantomData,
+        })
     }
 }
 
@@ -614,6 +651,7 @@ impl fmt::Debug for LinkSession {
 #[derive(Clone)]
 pub struct LinkModule {
     loaded: Rc<LoadedModule>,
+    thread_bound: PhantomData<*const ()>,
 }
 
 impl LinkModule {
@@ -763,9 +801,8 @@ impl LinkOptions {
     }
 
     /// Checks what the options show without the modules: that no name holds a
-    /// NUL byte, which Slang cannot take, that no specialization has an empty
-    /// name, and that no interface has two type conformances with one
-    /// identifier.
+    /// NUL byte, which Slang cannot take, and that no specialization has an
+    /// empty name.
     fn check(&self) -> Result<()> {
         if let Some(name) = self.names().find(|name| name.contains('\0')) {
             return Err(invalid(format!("the name {name:?} contains a NUL byte")));
@@ -779,24 +816,6 @@ impl LinkOptions {
                 "the name of a specialization of the entry point `{}` is empty",
                 unnamed.entry_point
             )));
-        }
-        for (position, conformance) in self.type_conformances.iter().enumerate() {
-            let Some(id) = conformance.id else {
-                continue;
-            };
-            let earlier = self
-                .type_conformances
-                .iter()
-                .take(position)
-                .find(|earlier| {
-                    earlier.id == Some(id) && earlier.interface == conformance.interface
-                });
-            if let Some(earlier) = earlier {
-                return Err(invalid(format!(
-                    "the type conformances of `{}` and `{}` to the interface `{}` both have the identifier {id}",
-                    earlier.ty, conformance.ty, conformance.interface
-                )));
-            }
         }
         Ok(())
     }
@@ -934,17 +953,21 @@ impl Specialization {
     }
 }
 
-/// Returns the path of the file at `path` without links and relative parts, or
-/// `path` when there is no such file.
-fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+/// Returns whether `diagnostics` hold the error E38202, with which Slang
+/// refuses a text because its session holds a module of the same name with
+/// another one.
+fn holds_another_text(diagnostics: &Diagnostics) -> bool {
+    diagnostics
+        .as_str()
+        .lines()
+        .any(|line| line.starts_with("error[E38202]"))
 }
 
 /// Returns the error of a load whose name a module of the session with
 /// another text has.
 fn other_text(name: &str) -> Error {
     Error::new(ErrorKind::InvalidArgument, LOAD).with_detail(format!(
-        "the session holds a module named `{name}` with another text, which other modules may have imported, so load this one under another name, such as with `LinkSession::load_as`, or in a new session"
+        "the session holds a module named `{name}` with another text, which other modules may have imported or whose load may have failed, so load this one under another name, such as with `LinkSession::load_as`, or in a new session"
     ))
 }
 

@@ -19,7 +19,15 @@ mod structs;
 mod types;
 
 /// The items of `Shader` whose names no method of a kernel may take.
-const SHADER_ITEMS: [&str; 4] = ["from_module", "link_modules", "load", "module"];
+const SHADER_ITEMS: [&str; 2] = ["load", "module"];
+
+/// The method of `Shader` that loads its modules into a link session, which a
+/// kernel of the same Rust name replaces.
+const LINK_MODULES: &str = "link_modules";
+
+/// The method of `Shader` that takes the result of a link, which a kernel of
+/// the same Rust name replaces.
+const FROM_MODULE: &str = "from_module";
 
 /// The names that a later version is likely to give an item of `Shader`,
 /// which are taken already so that the item breaks no shader then.
@@ -77,6 +85,7 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
     });
     let Kernels { items, methods } = Kernels::generate(kernels, &mut types, &mut shader_items)?;
     let structure_items = structures.items(&mut types)?;
+    let link_methods = link_methods(kernels);
 
     Ok(quote! {
         #(#tracking)*
@@ -131,32 +140,86 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
             }
         }
 
-        ::slango::__private::rhi_only! {
-            impl Shader {
-                /// Loads the Slang modules of the bindings into `session`: each
-                /// module that the Slang file imports, and the module of the
-                /// file as the last.
-                ///
+        #link_methods
+    })
+}
+
+/// Returns the methods of `Shader` for a link with the modules of a user.
+///
+/// A kernel with the Rust name of one of them keeps the name, and the module
+/// then gets only the other one.
+fn link_methods(kernels: &[KernelInterface]) -> Option<TokenStream> {
+    let is_replaced = |method: &str| {
+        kernels
+            .iter()
+            .any(|kernel| snake_case(&kernel.name) == method)
+    };
+    let has_link_modules = !is_replaced(LINK_MODULES);
+    let has_from_module = !is_replaced(FROM_MODULE);
+    let link_modules = has_link_modules.then(|| {
+        let pass_on = if has_from_module {
+            quote! {
                 /// Link them with the modules of a user, and pass the result to
                 /// [`Shader::from_module`].
-                ///
-                /// # Errors
-                ///
-                /// Returns a [`slango::Error`] for the reasons that
-                /// [`slango::LinkSession::load_from_source`] gives.
-                pub fn link_modules(
-                    session: &::slango::LinkSession,
-                ) -> ::slango::Result<::std::vec::Vec<::slango::LinkModule>> {
-                    ::slango::__private::load_link_modules(session, &Self::EMBEDDED)
-                }
-
+            }
+        } else {
+            quote! {
+                /// Link them with the modules of a user.
+            }
+        };
+        quote! {
+            /// Loads the Slang modules of the bindings into `session`: each
+            /// module that the Slang file imports, and the module of the
+            /// file as the last.
+            ///
+            #pass_on
+            ///
+            /// This method exists only when `slango` is built with its feature
+            /// `rhi`.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`slango::Error`] for the reasons that
+            /// [`slango::LinkSession::load_from_source`] gives.
+            pub fn link_modules(
+                session: &::slango::LinkSession,
+            ) -> ::slango::Result<::std::vec::Vec<::slango::LinkModule>> {
+                Self::EMBEDDED.link_modules(session)
+            }
+        }
+    });
+    let from_module = has_from_module.then(|| {
+        let listed = if has_link_modules {
+            quote! {
                 /// Returns the bindings of `module`, the result of a link that
                 /// lists the modules of [`Shader::link_modules`].
-                ///
-                /// The method of a kernel that `module` does not have fails.
-                #[must_use]
-                pub fn from_module(module: ::slango::Module) -> Self {
-                    Self { module }
+            }
+        } else {
+            quote! {
+                /// Returns the bindings of `module`, the result of a link that
+                /// lists the module of the Slang file.
+            }
+        };
+        quote! {
+            #listed
+            ///
+            /// The method of a kernel that `module` does not have fails.
+            ///
+            /// This method exists only when `slango` is built with its feature
+            /// `rhi`.
+            #[must_use]
+            pub fn from_module(module: ::slango::Module) -> Self {
+                Self { module }
+            }
+        }
+    });
+    (has_link_modules || has_from_module).then(|| {
+        quote! {
+            ::slango::__private::rhi_only! {
+                impl Shader {
+                    #link_modules
+
+                    #from_module
                 }
             }
         }

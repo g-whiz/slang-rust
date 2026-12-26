@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-25 |
+| Date | 2026-12-26 |
 | Applies to | `crates/slango-macros`, `crates/slango-codegen`, and the hidden module `__private` of `crates/slango` |
 
 ## Abstract
@@ -590,7 +590,7 @@ These items of the generated code sit inside a helper macro:
 | The assertion of `ENCODING_VERSION` | Present | Absent, because the backend `rhi` reads no encoded snapshot |
 | The kernel struct, the arguments struct, and the method of a kernel that uses an acceleration structure (SLM-29) | Absent | Present |
 | The ray tracing items (Section 7.8) | Absent | Present |
-| `Shader::link_modules` and `Shader::from_module` (SLM-40) | Absent | Present |
+| `Shader::link_modules` and `Shader::from_module` (SLM-40) | Absent | Present, except one whose name the method of a kernel has |
 
 Everything else, which is `Shader`, the kernel structs, arguments structs, and methods of the other kernels, the uniform form of each struct, and the tracking of SLM-11, sits outside both macros, because it is the same on both backends.
 
@@ -711,7 +711,7 @@ These names follow C-CASE and API-3 of the coding standard, so a generated item 
 These are compile errors of the kind `NameConflict`:
 
 - A name that is not a Rust identifier: `self`, `Self`, `super`, `crate`, `_`, an empty name, a name that starts with a digit, a structure name such as `Pair<float>`, and a name with a character that is not ASCII, which is rejected and never mapped.
-- A name that every module takes: the type `Shader` and the methods `load`, `module`, `link_modules`, and `from_module` of `Shader`. The last two are taken on both backends, because the macro does not know the backend of the program (SLM-25).
+- A name that every module takes: the type `Shader` and the methods `load` and `module` of `Shader`. The names of the two link methods are not taken (SLM-40).
 - A name that is reserved in every module for a later version: the types `RenderPipelineOptions` and `ShaderRenderPipeline`, and the methods `device`, `new`, and `render_pipeline` of `Shader`. Without the reservation, a version that adds the item would break each shader that uses its name.
 - A name of a ray tracing item in a module with a ray generation entry point: the types of Section 7.8 and the method `ray_tracing_pipeline` of `Shader`. All of them are taken whichever stages the module has, so a kernel `miss` is a conflict there even without a miss entry point.
 - Two entry points of one ray tracing stage with one variant name, such as `missBlack` and `miss_black`.
@@ -1115,6 +1115,8 @@ SLM-40. The macro MUST generate two methods of `Shader` inside `rhi_only!`, so t
 - `Shader::link_modules(&slango::LinkSession) -> slango::Result<Vec<slango::LinkModule>>` loads the embedded sources into the session, every imported module included, in the order of SLM-24. The program lists them in `LinkSession::link`, and a user module can import each by its module name.
 - `Shader::from_module(slango::Module) -> Shader` puts the typed bindings over a linked module.
 
+When the method of a kernel has one of these names, the macro MUST generate the method of the kernel and leave out only the link method of that name. Release 1.0.0 did not reserve the two names, so a conflict would stop a file that built with it from building. The rule holds on both backends, because the macro does not know the backend of the program (SLM-25).
+
 This illustration links a user module, whose text is in `text`, with the shader of `Shader`:
 
 ```rust
@@ -1267,7 +1269,7 @@ The ray tracing bindings and the kernels of Section 7.7 have these tests:
 - Compile-time assertions in the same file check with `assert_not_impl!` that the generated `ShaderRayTracingPipeline` and `RayTracingArgs` are neither `Send` nor `Sync`.
 - The example `path-tracer` uses the typed bindings in both modes, so its `gpu` tests run them on lavapipe and on WARP in CI. `check-rhi` runs Clippy on its expansion and builds the documentation of the examples package with warnings denied, which covers the generated documentation (TOOL-53 of `docs/design/tooling.md`).
 
-For SLM-40, a `gpu` test on the backend `rhi` links a user module with an embedded shader that imports another module, and dispatches a typed kernel of the result. It also checks the error of a typed dispatch whose parameter has another layout in the linked module. Unit tests check that both methods sit inside `rhi_only!`, that their names conflict with those of kernels, and that a generic entry point gives no kernel.
+For SLM-40, a `gpu` test on the backend `rhi` links a user module with an embedded shader that imports another module, and dispatches a typed kernel of the result. It also checks the error of a typed dispatch whose parameter has another layout in the linked module. Unit tests check that both methods sit inside `rhi_only!`, that the method of a kernel replaces the link method of the same name, and that a generic entry point gives no kernel. Another test compiles the bindings of a file whose kernels take both names.
 
 Every payload structure of a test shader carries `[raypayload]` with access qualifiers, because DXC requires the attribute (Section 3 of `docs/design/slang-rhi.md`).
 
@@ -1449,4 +1451,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-32 | 7.8 | `ShaderHitGroup` and `RayTracingPipelineOptions` state the whole pipeline through `new` and setters, with no assumed size, `Shader::ray_tracing_pipeline` passes each stated field to the builder unchanged, and the documentation of each size and of the order of the groups states what is not checked. |
 | SLM-33 | 7.8 | `RayTracingArgs` has a field for every global parameter, used or not. |
 | SLM-34 | 7.8 | `ShaderRayTracingPipeline` traces through the public API with literal paths and offers the pipeline of `slango`. |
-| SLM-40 | 7.11 | On the backend `rhi`, `Shader::link_modules` loads the embedded sources into a link session, and `Shader::from_module` puts the typed bindings over a linked module. |
+| SLM-40 | 7.11 | On the backend `rhi`, `Shader::link_modules` loads the embedded sources into a link session, and `Shader::from_module` puts the typed bindings over a linked module. The method of a kernel replaces the link method of the same name. |

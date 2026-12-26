@@ -636,6 +636,9 @@ impl Shader {
         /// Link them with the modules of a user, and pass the result to
         /// [`Shader::from_module`].
         ///
+        /// This method exists only when `slango` is built with its feature
+        /// `rhi`.
+        ///
         /// # Errors
         ///
         /// Returns a [`slango::Error`] for the reasons that
@@ -643,12 +646,15 @@ impl Shader {
         pub fn link_modules(
             session: &::slango::LinkSession,
         ) -> ::slango::Result<::std::vec::Vec<::slango::LinkModule>> {
-            ::slango::__private::load_link_modules(session, &Self::EMBEDDED)
+            Self::EMBEDDED.link_modules(session)
         }
         /// Returns the bindings of `module`, the result of a link that
         /// lists the modules of [`Shader::link_modules`].
         ///
         /// The method of a kernel that `module` does not have fails.
+        ///
+        /// This method exists only when `slango` is built with its feature
+        /// `rhi`.
         #[must_use]
         pub fn from_module(module: ::slango::Module) -> Self {
             Self { module }

@@ -14,7 +14,12 @@ use slang_compiler::{
 };
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::link::{Composition, GenericEntryPoint};
+
+mod composition;
+
+pub(crate) use composition::{
+    Composition, EntryComponent, GenericEntryPoint, entry_point_role, entry_points_of, is_generic,
+};
 
 const LOAD: &str = "load a Slang module";
 
@@ -643,16 +648,6 @@ pub(crate) struct Compilation {
     /// The entry points of the ray tracing stages, in the order of the
     /// module, which is empty when the compilation did not collect them.
     pub(crate) ray_tracing: Vec<CompiledRayTracing>,
-    /// The generic entry points of the module, for which Slang generates no
-    /// code.
-    #[cfg_attr(
-        feature = "rhi",
-        expect(
-            dead_code,
-            reason = "only the load of the backend wgpu reads the snapshot of a compilation, and the backend rhi takes them from its composition"
-        )
-    )]
-    pub(crate) generic: Vec<GenericEntryPoint>,
     pub(crate) dependencies: Vec<String>,
     pub(crate) modules: Vec<SessionModule>,
 }
@@ -734,8 +729,8 @@ pub(crate) struct RayTracingRecords;
 
 /// Compiles Slang source for SPIR-V and returns the layout snapshot and the
 /// SPIR-V of each compute, vertex, and fragment entry point, with the paths
-/// of the files that Slang read, releasing every Slang object before it
-/// returns.
+/// of the files that Slang read, and the generic entry points, for which Slang
+/// generates no code. It releases every Slang object before it returns.
 ///
 /// With `ray_tracing`, it also returns the record of each entry point of a
 /// ray tracing stage. Without it, it ignores those entry points. `messages`
@@ -749,7 +744,7 @@ pub(crate) fn compile(
     source: &Source<'_>,
     ray_tracing: Option<RayTracingRecords>,
     messages: &Messages,
-) -> Result<Compilation> {
+) -> Result<(Compilation, Vec<GenericEntryPoint>)> {
     let Linked {
         composition,
         program,
@@ -758,13 +753,13 @@ pub(crate) fn compile(
         modules,
     } = link(source, Target::new(CompileTarget::Spirv), None, messages)?;
     let (compiled, ray_tracing) = compile_program(&program, target, ray_tracing, messages)?;
-    Ok(Compilation {
+    let compilation = Compilation {
         compiled,
         ray_tracing,
-        generic: composition.into_generic(),
         dependencies,
         modules,
-    })
+    };
+    Ok((compilation, composition.generic))
 }
 
 /// Returns the snapshot of `program`, a program of a session for SPIR-V, and
@@ -1451,7 +1446,7 @@ fn entry_point_spirv(at: &LinkedEntryPoint<'_>, name: &str) -> Result<Vec<u32>> 
 }
 
 /// Returns the paths of the files that Slang read to compile `module`.
-pub(crate) fn dependencies(module: &slang_compiler::Module) -> Result<Vec<String>> {
+fn dependencies(module: &slang_compiler::Module) -> Result<Vec<String>> {
     module
         .dependency_file_paths()
         .map_err(Error::compile)?

@@ -1,8 +1,17 @@
-public interface ITint { float tint(float value); }
+import link_tints;
 
-public struct Plain : ITint { public float tint(float value) { return value; } }
+public interface ISample { float sum(); }
+
+public struct Pair : ISample
+{
+    public float first;
+    public float second;
+
+    public float sum() { return first + second; }
+}
 
 public extern struct Tint : ITint = Plain;
+public extern struct Sample : ISample = Pair;
 
 RWStructuredBuffer<float> values;
 
@@ -20,4 +29,14 @@ void tintWith<T : ITint>(uint3 id : SV_DispatchThreadID)
 {
     T tint = {};
     values[id.x] = tint.tint(values[id.x]);
+}
+
+RWStructuredBuffer<Sample> samples;
+RWStructuredBuffer<float> sums;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void addSamples(uint3 id : SV_DispatchThreadID)
+{
+    sums[id.x] = samples[id.x].sum();
 }

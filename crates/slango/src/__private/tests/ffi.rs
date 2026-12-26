@@ -48,9 +48,9 @@ fn every_test_shader_precompiles_to_the_snapshot_and_description_that_a_load_com
     assert!(paths.len() >= 5, "the test shaders {paths:?}");
     for path in paths {
         let file = SourceFile::read(&path, &[]).expect("the shader is read");
-        let loaded = layout::compile(&file.source(), None, &Messages::default())
+        let (loaded, _) = layout::compile(&file.source(), None, &Messages::default())
             .expect("the shader compiles");
-        let compilation = layout::compile(
+        let (compilation, _) = layout::compile(
             &file.source(),
             Some(RayTracingRecords),
             &Messages::default(),
@@ -689,7 +689,6 @@ fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
         assert_eq!(record.usable, first.usable, "{}", record.name);
     }
     let compilation = Compilation {
-        generic: Vec::new(),
         compiled: Compiled {
             kernels: Vec::new(),
             render: Vec::new(),

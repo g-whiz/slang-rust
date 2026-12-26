@@ -5,35 +5,13 @@ use crate::layout::{
     Binding, PlainValue, Pointer, Resource, Role, Scalar, Shape, UniformBlock, Usage, repeated_path,
 };
 
-fn conformance(ty: &str, interface: &str, id: u32) -> TypeConformance {
-    TypeConformance::new(ty, interface).with_id(id)
-}
-
 #[test]
-fn two_types_of_one_interface_with_one_identifier_are_refused() {
-    let options = LinkOptions::new()
-        .with_type_conformance(conformance("Metal", "IMaterial", 3))
-        .with_type_conformance(TypeConformance::new("Clay", "IMaterial"))
-        .with_type_conformance(conformance("Glass", "IMaterial", 3));
-    let error = options
-        .check()
-        .expect_err("the identifier 3 is given twice");
-    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
-    assert_eq!(
-        error.to_string(),
-        "cannot link Slang modules: the type conformances of `Metal` and `Glass` to the interface `IMaterial` both have the identifier 3"
-    );
-}
+fn the_options_of_a_link_can_go_to_another_thread() {
+    fn assert_send_sync<T: Send + Sync>() {}
 
-#[test]
-fn identifiers_may_repeat_across_interfaces_and_be_left_to_slang() {
-    let options = LinkOptions::new()
-        .with_type_conformance(conformance("Metal", "IMaterial", 0))
-        .with_type_conformance(conformance("Glass", "IMaterial", 1))
-        .with_type_conformance(conformance("Sun", "ILight", 0))
-        .with_type_conformance(TypeConformance::new("Clay", "IMaterial"))
-        .with_type_conformance(TypeConformance::new("Wood", "IMaterial"));
-    options.check().expect("no identifier repeats");
+    assert_send_sync::<LinkOptions>();
+    assert_send_sync::<Specialization>();
+    assert_send_sync::<TypeConformance>();
 }
 
 #[test]
@@ -175,4 +153,24 @@ fn a_repeated_global_name_refuses_each_entry_point_that_uses_it() {
     );
     assert_eq!(refused(&[globals(Usage::Unused, &["x.a"], &[])]), None);
     assert_eq!(refused(&[globals(used, &["xy", "y.x"], &[])]), None);
+}
+
+#[test]
+fn two_parameters_at_one_path_refuse_an_entry_point_without_a_repeated_global() {
+    let refused = |usage| {
+        let bindings = [
+            binding("map", Usage::Used, Resource::SampledTexture),
+            binding("map", usage, Resource::Sampler),
+        ];
+        ambiguity(Role::Fragment, "paint", &bindings, None, &[])
+            .map(|rejection| (rejection.kind, rejection.detail))
+    };
+    assert_eq!(
+        refused(Usage::Used),
+        Some((
+            ErrorKind::InvalidArgument,
+            "the fragment entry point `paint` uses two parameters at the path `map`, and a program can set only one of them, so give one of them another name".to_owned(),
+        ))
+    );
+    assert_eq!(refused(Usage::Unused), None);
 }

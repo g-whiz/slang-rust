@@ -1,13 +1,14 @@
-use slang_compiler::reflection::{Function, ProgramLayout, Type, TypeKind};
+use slang_compiler::reflection::{Generic, ProgramLayout, Type, TypeKind};
 use slang_compiler::{
-    Component, ComponentType, Diagnostics, EntryPoint, LinkedProgram, Session, SpecializationArg,
+    Component, ComponentType, Diagnostics, EntryPoint, Session, SpecializationArg,
 };
 
 use super::{LINK, LinkOptions, Specialization, TypeConformance, invalid, not_found, quoted};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
-    self, Binding, CompiledRayTracing, CompiledRender, KernelLayout, Messages, Rejection,
-    RenderStage, Role, UniformBlock, Usage,
+    self, Binding, CompiledRayTracing, CompiledRender, Composition, EntryComponent,
+    GenericEntryPoint, KernelLayout, Messages, Rejection, RenderStage, Role, UniformBlock, Usage,
+    entry_point_role, entry_points_of, is_generic,
 };
 use crate::module::{Loaded, RejectedKernel};
 
@@ -18,73 +19,16 @@ pub(crate) struct Part<'m> {
     pub(crate) module: &'m slang_compiler::Module,
 }
 
-/// The modules, the type conformances, and the entry points that one load
-/// or one link puts into its programs, from which a backend links the
-/// program of all entry points and the program of each pipeline.
-pub(crate) struct Composition {
-    session: Session,
-    modules: Vec<slang_compiler::Module>,
-    /// The modules composed and specialized with the global type arguments,
-    /// which stands in for them in every program.
-    specialized: Option<ComponentType>,
-    conformances: Vec<slang_compiler::TypeConformance>,
-    entry_points: Vec<EntryComponent>,
-    generic: Vec<GenericEntryPoint>,
-}
-
-/// An entry point of a composition: one of the source, or the specialization
-/// of a generic one under the name of its variant.
-enum EntryComponent {
-    Source(EntryPoint),
-    Variant(ComponentType),
-}
-
-impl EntryComponent {
-    fn component(&self) -> Component<'_> {
-        match self {
-            Self::Source(entry_point) => Component::EntryPoint(entry_point),
-            Self::Variant(variant) => Component::ComponentType(variant),
-        }
-    }
-}
-
-/// A generic entry point that no specialization gives its types, for which
-/// Slang generates no code.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GenericEntryPoint {
-    name: String,
-    role: Role,
-}
-
 impl Composition {
-    /// Returns the composition of `module` with all its entry points that are
-    /// not generic, in the order of the module.
-    pub(crate) fn of_module(module: &slang_compiler::Module) -> Result<Self> {
-        let mut entry_points = Vec::new();
-        let mut generic = Vec::new();
-        for entry_point in entry_points_of(module)? {
-            if is_generic(&entry_point) {
-                generic.extend(generic_entry_point(&entry_point)?);
-            } else {
-                entry_points.push(EntryComponent::Source(entry_point));
-            }
-        }
-        Ok(Self {
-            session: module.session().clone(),
-            modules: vec![module.clone()],
-            specialized: None,
-            conformances: Vec::new(),
-            entry_points,
-            generic,
-        })
-    }
-
     /// Returns the composition of `listed`, which holds at least one module
     /// and only modules of `session`, in their order, with `options`.
+    /// `records_ray_tracing` tells whether a load records the entry points of
+    /// ray tracing stages.
     pub(crate) fn of_parts(
         session: &Session,
         listed: &[Part<'_>],
         options: &LinkOptions,
+        records_ray_tracing: bool,
         messages: &Messages,
     ) -> Result<Self> {
         let types = Types::new(session, listed, options)?;
@@ -95,8 +39,11 @@ impl Composition {
                     candidates.push(Candidate {
                         name: name.to_owned(),
                         module: part.name,
-                        entry_point,
-                        variant: None,
+                        kind: if is_generic(&entry_point) {
+                            CandidateKind::Generic(entry_point)
+                        } else {
+                            CandidateKind::Source(entry_point)
+                        },
                     });
                 }
             }
@@ -112,37 +59,37 @@ impl Composition {
             )?);
         }
         candidates.retain(|candidate| {
-            !is_generic(&candidate.entry_point)
+            !matches!(candidate.kind, CandidateKind::Generic(_))
                 || !options
                     .specializations
                     .iter()
                     .any(|specialization| specialization.entry_point == candidate.name)
         });
         candidates.extend(variants);
-        let candidates = select(candidates, options.entry_points.as_deref())?;
+        let candidates = select(
+            candidates,
+            options.entry_points.as_deref(),
+            records_ray_tracing,
+        )?;
         let mut entry_points = Vec::new();
         let mut generic = Vec::new();
-        for candidate in candidates {
-            let Candidate {
-                entry_point,
-                variant,
-                ..
-            } = candidate;
-            match variant {
-                Some(variant) => entry_points.push(EntryComponent::Variant(variant)),
-                None if is_generic(&entry_point) => {
-                    generic.extend(generic_entry_point(&entry_point)?);
+        for Candidate { name, kind, .. } in candidates {
+            match kind {
+                CandidateKind::Source(entry_point) => {
+                    entry_points.push(EntryComponent::Source(entry_point));
                 }
-                None => entry_points.push(EntryComponent::Source(entry_point)),
+                CandidateKind::Generic(entry_point) => {
+                    let role = entry_point_role(&entry_point)?;
+                    generic.extend(role.map(|role| GenericEntryPoint { name, role }));
+                }
+                CandidateKind::Variant { component, .. } => {
+                    entry_points.push(EntryComponent::Variant(component));
+                }
             }
         }
         let modules: Vec<_> = listed.iter().map(|part| part.module.clone()).collect();
         let specialized = global_arguments(session, &modules, options, &types, messages)?;
-        let conformances = options
-            .type_conformances
-            .iter()
-            .map(|given| conformance(session, given, &types, messages))
-            .collect::<Result<_>>()?;
+        let conformances = conformances(session, &options.type_conformances, &types, messages)?;
         Ok(Self {
             session: session.clone(),
             modules,
@@ -151,36 +98,6 @@ impl Composition {
             entry_points,
             generic,
         })
-    }
-
-    /// Links the program of every entry point of the composition, each at its
-    /// position. `messages` keeps the messages of Slang.
-    pub(crate) fn link_all(&self, messages: &Messages) -> Result<LinkedProgram> {
-        self.link(0..self.entry_points.len(), messages)
-    }
-
-    /// Links the program of the entry points at `positions`, in that order.
-    /// `messages` keeps the messages of Slang.
-    pub(crate) fn link(
-        &self,
-        positions: impl IntoIterator<Item = usize>,
-        messages: &Messages,
-    ) -> Result<LinkedProgram> {
-        let mut components: Vec<Component<'_>> = match &self.specialized {
-            Some(specialized) => vec![Component::ComponentType(specialized)],
-            None => self.modules.iter().map(Component::Module).collect(),
-        };
-        components.extend(self.conformances.iter().map(Component::TypeConformance));
-        for position in positions {
-            let entry_point = self.entry_points.get(position).ok_or_else(|| {
-                Error::new(ErrorKind::Compile, LINK).with_detail(format!(
-                    "Slang reports an entry point at the position {position}, past the {} of the program",
-                    self.entry_points.len()
-                ))
-            })?;
-            components.push(entry_point.component());
-        }
-        layout::link_components(&self.session, &components, messages)
     }
 
     /// Returns each name that several global parameters of the linked modules
@@ -212,25 +129,14 @@ impl Composition {
             })
             .collect()
     }
-
-    /// Returns the generic entry points that the composition leaves out.
-    pub(crate) fn into_generic(self) -> Vec<GenericEntryPoint> {
-        self.generic
-    }
-
-    /// Returns the generic entry points that the composition leaves out, and
-    /// keeps none.
-    #[cfg(feature = "rhi")]
-    pub(crate) fn take_generic(&mut self) -> Vec<GenericEntryPoint> {
-        std::mem::take(&mut self.generic)
-    }
 }
 
 impl Loaded {
     /// Records each of `generic` as an entry point that cannot be used, those
     /// of ray tracing stages only with `ray_tracing`.
-    pub(crate) fn leave_out(&mut self, generic: Vec<GenericEntryPoint>, ray_tracing: bool) {
+    pub(crate) fn leave_out(&mut self, generic: &[GenericEntryPoint], ray_tracing: bool) {
         for GenericEntryPoint { name, role } in generic {
+            let name = name.clone();
             let rejection = Rejection {
                 kind: ErrorKind::InvalidArgument,
                 detail: format!(
@@ -239,7 +145,7 @@ impl Loaded {
                 ),
                 diagnostics: Diagnostics::default(),
             };
-            let stage = match role {
+            let stage = match *role {
                 Role::Kernel => {
                     self.rejected.push(RejectedKernel { name, rejection });
                     continue;
@@ -389,16 +295,40 @@ fn global_names(layout: ProgramLayout<'_>) -> Result<Vec<String>> {
 struct Candidate<'m> {
     name: String,
     module: &'m str,
-    /// The entry point of the source, the generic one for a specialization.
-    entry_point: EntryPoint,
-    /// The specialization, or `None` for an entry point as the source has it.
-    variant: Option<ComponentType>,
+    kind: CandidateKind,
+}
+
+enum CandidateKind {
+    /// An entry point of the source that takes no types.
+    Source(EntryPoint),
+    /// A generic entry point of the source.
+    Generic(EntryPoint),
+    /// A specialization of a generic entry point, whose role it has.
+    Variant {
+        component: ComponentType,
+        role: Option<Role>,
+    },
 }
 
 impl Candidate<'_> {
+    /// Returns the role of the candidate, or `None` for one of a stage that a
+    /// load ignores.
+    fn role(&self) -> Result<Option<Role>> {
+        match &self.kind {
+            CandidateKind::Source(entry_point) | CandidateKind::Generic(entry_point) => {
+                entry_point_role(entry_point)
+            }
+            CandidateKind::Variant { role, .. } => Ok(*role),
+        }
+    }
+
+    fn is_variant(&self) -> bool {
+        matches!(self.kind, CandidateKind::Variant { .. })
+    }
+
     /// Returns where the candidate comes from, for the text of an error.
     fn origin(&self) -> String {
-        let of = if self.variant.is_some() {
+        let of = if self.is_variant() {
             "a specialization of an entry point"
         } else {
             "one"
@@ -407,56 +337,16 @@ impl Candidate<'_> {
     }
 }
 
-fn entry_points_of(module: &slang_compiler::Module) -> Result<Vec<EntryPoint>> {
-    module
-        .entry_points()
-        .map_err(Error::compile)?
-        .collect::<slang_compiler::Result<_>>()
-        .map_err(Error::compile)
-}
-
-fn is_generic(entry_point: &EntryPoint) -> bool {
-    entry_point
-        .function()
-        .is_some_and(|function| function.generic_container().is_some())
-}
-
-/// Returns the record of the generic entry point `entry_point`, or `None` for
-/// one of a stage that a load ignores.
-fn generic_entry_point(entry_point: &EntryPoint) -> Result<Option<GenericEntryPoint>> {
-    let role = role_of(entry_point)?;
-    let name = entry_point.name().map_err(Error::compile)?;
-    Ok(name.zip(role).map(|(name, role)| GenericEntryPoint {
-        name: name.to_owned(),
-        role,
-    }))
-}
-
-/// Returns the role of `entry_point`, or `None` for one of a stage that a load
-/// ignores.
-fn role_of(entry_point: &EntryPoint) -> Result<Option<Role>> {
-    let target = entry_point
-        .session()
-        .target_index(0)
-        .map_err(Error::compile)?;
-    let layout = entry_point
-        .layout(target)
-        .map_err(Error::compile)?
-        .into_value();
-    match layout.entry_point_layouts().next() {
-        Some(reflected) => layout::role_of(reflected),
-        None => Ok(None),
-    }
-}
-
 /// Returns the candidates that `names` names, or all of them without `names`.
 ///
 /// It fails when `names` holds a name that no candidate has, and when two of
 /// the returned candidates have one name and one stage, except a stage that a
-/// load ignores.
+/// load ignores, which the ray tracing stages are without
+/// `records_ray_tracing`.
 fn select<'m>(
     mut candidates: Vec<Candidate<'m>>,
     names: Option<&[String]>,
+    records_ray_tracing: bool,
 ) -> Result<Vec<Candidate<'m>>> {
     if let Some(names) = names {
         if let Some(missing) = names
@@ -467,18 +357,22 @@ fn select<'m>(
         }
         candidates.retain(|candidate| names.contains(&candidate.name));
     }
+    let recorded_role = |candidate: &Candidate<'_>| {
+        let is_recorded = |role: &Role| records_ray_tracing || !matches!(role, Role::RayTracing(_));
+        Ok(candidate.role()?.filter(is_recorded))
+    };
     for (position, candidate) in candidates.iter().enumerate() {
         for earlier in candidates.iter().take(position) {
             if earlier.name != candidate.name {
                 continue;
             }
-            let Some(role) = role_of(&candidate.entry_point)? else {
+            let Some(role) = recorded_role(candidate)? else {
                 continue;
             };
-            if role_of(&earlier.entry_point)? != Some(role) {
+            if recorded_role(earlier)? != Some(role) {
                 continue;
             }
-            let remedy = if earlier.variant.is_some() || candidate.variant.is_some() {
+            let remedy = if earlier.is_variant() || candidate.is_variant() {
                 "a specialization another name with `Specialization::with_name`"
             } else {
                 "one of them another name"
@@ -527,24 +421,25 @@ fn variant<'m>(
     }
     let mut found = candidates
         .iter()
-        .filter(|candidate| candidate.name == *name && is_generic(&candidate.entry_point));
-    let Some(Candidate {
-        module,
-        entry_point,
-        ..
-    }) = found.next()
-    else {
+        .filter(|candidate| candidate.name == *name)
+        .filter_map(|candidate| match &candidate.kind {
+            CandidateKind::Generic(entry_point) => {
+                let generic = entry_point.function()?.generic_container()?;
+                Some((candidate.module, entry_point, generic))
+            }
+            CandidateKind::Source(_) | CandidateKind::Variant { .. } => None,
+        });
+    let Some((module, entry_point, generic)) = found.next() else {
         return Err(invalid(format!(
             "the entry point `{name}` is not generic, so it takes no type arguments"
         )));
     };
-    if let Some(other) = found.next() {
+    if let Some((other, ..)) = found.next() {
         return Err(invalid(format!(
-            "a specialization names the entry point `{name}`, and both the module `{module}` and the module `{}` have a generic one, so give one of them another name",
-            other.module
+            "a specialization names the entry point `{name}`, and both the module `{module}` and the module `{other}` have a generic one, so give one of them another name"
         )));
     }
-    if let Some(value) = value_parameter(entry_point)? {
+    if let Some(value) = value_parameter(generic)? {
         return Err(invalid(format!(
             "the entry point `{name}` has the generic parameter `{value}`, which is a value, and a specialization gives types only, so declare the value as an `extern static const` that another module exports"
         )));
@@ -567,7 +462,7 @@ fn variant<'m>(
     let specialized = composed.specialize(&arguments).map_err(|error| {
         Error::compile(error).with_detail(format!(
             "specializing the entry point `{}` with {}",
-            described(entry_point.function(), name),
+            described(generic, name),
             quoted(&specialization.arguments)
         ))
     })?;
@@ -581,18 +476,16 @@ fn variant<'m>(
     Ok(Candidate {
         name: specialization.name().to_owned(),
         module,
-        entry_point: entry_point.clone(),
-        variant: Some(variant),
+        kind: CandidateKind::Variant {
+            component: variant,
+            role: entry_point_role(entry_point)?,
+        },
     })
 }
 
-/// Returns the name of the first parameter of the generic entry point
-/// `entry_point` that is a value, such as `N` for `let N : int`, or `None`
-/// when all are types.
-fn value_parameter(entry_point: &EntryPoint) -> Result<Option<String>> {
-    let Some(generic) = entry_point.function().and_then(Function::generic_container) else {
-        return Ok(None);
-    };
+/// Returns the name of the first parameter of `generic` that is a value, such
+/// as `N` for `let N : int`, or `None` when all are types.
+fn value_parameter(generic: Generic<'_>) -> Result<Option<String>> {
     let Some(parameter) = generic.value_parameters().next() else {
         return Ok(None);
     };
@@ -600,13 +493,10 @@ fn value_parameter(entry_point: &EntryPoint) -> Result<Option<String>> {
     Ok(Some(name.unwrap_or_default().to_owned()))
 }
 
-/// Returns the name of a generic function with its type parameters and the
-/// interfaces that each must implement, such as `shade<T : IMaterial>`, or
-/// `name` alone when Slang does not report them.
-fn described(function: Option<Function<'_>>, name: &str) -> String {
-    let Some(generic) = function.and_then(Function::generic_container) else {
-        return name.to_owned();
-    };
+/// Returns `name`, the name of the function of `generic`, with its type
+/// parameters and the interfaces that each must implement, such as
+/// `shade<T : IMaterial>`.
+fn described(generic: Generic<'_>, name: &str) -> String {
     let parameters: Vec<String> = generic
         .type_parameters()
         .filter_map(|parameter| {
@@ -672,32 +562,49 @@ fn global_arguments(
     Ok(Some(messages.keep(specialized)))
 }
 
-/// Records that the type of `given` implements its interface.
-fn conformance(
+/// Records that the type of each of `listed` implements its interface. It
+/// fails when two of them give types of one interface the same identifier.
+fn conformances(
     session: &Session,
-    given: &TypeConformance,
+    listed: &[TypeConformance],
     types: &Types<'_>,
     messages: &Messages,
-) -> Result<slang_compiler::TypeConformance> {
-    let ty = types.find(&given.ty)?;
-    let interface = types.find(&given.interface)?;
-    if interface.kind().map_err(Error::compile)? != TypeKind::Interface {
-        return Err(invalid(format!(
-            "`{}` is not an interface, so `{}` cannot conform to it",
-            given.interface, given.ty
-        )));
+) -> Result<Vec<slang_compiler::TypeConformance>> {
+    let mut conformances = Vec::with_capacity(listed.len());
+    let mut interfaces: Vec<(Type<'_>, &TypeConformance)> = Vec::with_capacity(listed.len());
+    for given in listed {
+        let ty = types.find(&given.ty)?;
+        let interface = types.find(&given.interface)?;
+        if interface.kind().map_err(Error::compile)? != TypeKind::Interface {
+            return Err(invalid(format!(
+                "`{}` is not an interface, so `{}` cannot conform to it",
+                given.interface, given.ty
+            )));
+        }
+        if let Some(id) = given.id
+            && let Some((_, earlier)) = interfaces
+                .iter()
+                .find(|(other, earlier)| earlier.id == Some(id) && *other == interface)
+        {
+            return Err(invalid(format!(
+                "the type conformances of `{}` and `{}` to the interface `{}` both have the identifier {id}",
+                earlier.ty, given.ty, given.interface
+            )));
+        }
+        interfaces.push((interface, given));
+        let conformance = session
+            .type_conformance(ty, interface, given.id)
+            .map_err(|error| {
+                Error::new(ErrorKind::Compile, LINK)
+                    .with_detail(format!(
+                        "the type `{}` does not implement the interface `{}`",
+                        given.ty, given.interface
+                    ))
+                    .with_diagnostics(error.diagnostics().clone())
+            })?;
+        conformances.push(messages.keep(conformance));
     }
-    let conformance = session
-        .type_conformance(ty, interface, given.id)
-        .map_err(|error| {
-            Error::new(ErrorKind::Compile, LINK)
-                .with_detail(format!(
-                    "the type `{}` does not implement the interface `{}`",
-                    given.ty, given.interface
-                ))
-                .with_diagnostics(error.diagnostics().clone())
-        })?;
-    Ok(messages.keep(conformance))
+    Ok(conformances)
 }
 
 /// The layout of each module of a link on its own, in which the names of

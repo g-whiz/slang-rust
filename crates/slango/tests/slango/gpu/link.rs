@@ -633,6 +633,33 @@ void own(uint3 id : SV_DispatchThreadID, uniform float x) { results[id.x] = x; }
 }
 
 #[test]
+fn a_kernel_that_reads_its_uniform_and_a_global_of_the_same_name_is_refused() {
+    let session = session();
+    let both = source(
+        &session,
+        "both",
+        r#"
+uniform float x;
+RWStructuredBuffer<float> results;
+
+float readGlobal() { return x; }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void sum(uint3 id : SV_DispatchThreadID, uniform float x) { results[id.x] = x + readGlobal(); }
+"#,
+    );
+    let error = link(&session, &[&both], &LinkOptions::new())
+        .kernel("sum")
+        .expect_err("`x` stands for two values");
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &["the kernel `sum` uses two parameters at the path `x`"],
+    );
+}
+
+#[test]
 fn a_module_from_memory_imports_another_by_its_name() {
     let session = session();
     let base = source(
@@ -736,6 +763,12 @@ fn an_equal_link_returns_the_same_module_and_an_earlier_one_keeps_running() {
     };
     assert!(same(&first, &again));
 
+    let error = session
+        .load_from_source("broken", "import textures;\n\nfloat broken( {}\n")
+        .expect_err("the text has a syntax error");
+    assert_error(&error, ErrorKind::Compile, &["`broken`"]);
+    assert_eq!(run(&first, "evalGeneric"), [0.0, 2.0, 4.0, 6.0]);
+
     let shifted = source(&session, "shifted", SHIFTED);
     let second = link(
         &session,
@@ -828,6 +861,63 @@ float4 fsTinted() : SV_Target { return tint; }
 }
 
 #[test]
+fn a_generic_vertex_or_fragment_entry_point_without_types_is_named_by_its_error() {
+    let session = session();
+    let text = r#"
+interface IPaint { float4 change(float4 value); }
+
+[shader("vertex")]
+float4 vsPlain(float3 position : POSITION) : SV_Position { return float4(position, 1.0); }
+
+[shader("vertex")]
+float4 vsGeneric<P : IPaint>(float3 position : POSITION) : SV_Position
+{
+    P paint = {};
+    return paint.change(float4(position, 1.0));
+}
+
+[shader("fragment")]
+float4 fsPlain() : SV_Target { return float4(1.0); }
+
+[shader("fragment")]
+float4 fsGeneric<P : IPaint>() : SV_Target
+{
+    P paint = {};
+    return paint.change(float4(1.0));
+}
+"#;
+    let generic = source(&session, "generic", text);
+    let options = RenderPipelineOptions::default();
+    for module in [
+        link(&session, &[&generic], &LinkOptions::new()),
+        load(session.device(), text),
+    ] {
+        RenderPipeline::new(&module, "vsPlain", "fsPlain", &options)
+            .expect("the pipeline without a generic entry point");
+        for (vertex, fragment, refused) in [
+            (
+                "vsGeneric",
+                "fsPlain",
+                "the vertex entry point `vsGeneric` is generic",
+            ),
+            (
+                "vsPlain",
+                "fsGeneric",
+                "the fragment entry point `fsGeneric` is generic",
+            ),
+        ] {
+            let error = RenderPipeline::new(&module, vertex, fragment, &options)
+                .expect_err("nothing gives the entry point its types");
+            assert_error(
+                &error,
+                ErrorKind::InvalidArgument,
+                &[refused, "`Specialization`"],
+            );
+        }
+    }
+}
+
+#[test]
 fn an_unresolved_type_of_a_fragment_entry_point_is_refused_by_its_pipeline() {
     let session = session();
     let paint = source(&session, "paint", &format!("{PAINT}{FLAT}"));
@@ -864,6 +954,33 @@ fn an_unknown_type_is_not_found() {
         LinkOptions::new().with_type_conformance(TypeConformance::new("Flat", "IMissing"));
     let error = link_error(&session, &modules, &options);
     assert_error(&error, ErrorKind::NotFound, &["`IMissing`"]);
+}
+
+#[test]
+fn a_type_name_with_two_declarations_is_refused() {
+    let session = session();
+    let textures = source(&session, "textures", TEXTURES);
+    let generic = source(&session, "generic", GENERIC);
+    let same = |name: &str, value: &str| {
+        let text = format!(
+            "import textures;\n\npublic struct Same : ITexture {{ public float eval(float x) {{ return {value}; }} }}\n"
+        );
+        source(&session, name, &text)
+    };
+    let (one, two) = (same("one", "1.0"), same("two", "2.0"));
+    let error = link_error(
+        &session,
+        &[&textures, &generic, &one, &two],
+        &specialized("evalGeneric", "Same"),
+    );
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &[
+            "the name `Same` is one type in the module `one` and another in the module `two`",
+            "put each in a namespace of its own",
+        ],
+    );
 }
 
 #[test]
@@ -1023,6 +1140,13 @@ fn an_unknown_entry_point_is_not_found() {
     let options = LinkOptions::new().with_entry_points(["missing"]);
     let error = link_error(&session, &modules, &options);
     assert_error(&error, ErrorKind::NotFound, &expected);
+    let helper = source(&session, "helper", &helper("1.0"));
+    let error = link_error(&session, &[&helper], &options);
+    assert_error(
+        &error,
+        ErrorKind::NotFound,
+        &["no entry point is named `missing`, because the modules have none"],
+    );
 }
 
 #[test]
@@ -1138,6 +1262,42 @@ void main(OutputVertices<Vertex, 3> vertices, OutputIndices<uint3, 1> triangles)
     assert_eq!(run(&module, "evalLinked"), [100.0; 4]);
 }
 
+/// Links two modules with a ray generation entry point of one name with a
+/// kernel.
+fn link_two_ray_generation_shaders(session: &LinkSession) -> slango::Result<Module> {
+    let textures = source(session, "textures", TEXTURES);
+    let text = "[shader(\"raygeneration\")]\nvoid castRays() {}\n";
+    let (one, two) = (source(session, "one", text), source(session, "two", text));
+    session.link(&[&textures, &one, &two], &LinkOptions::new())
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn ray_tracing_entry_points_of_one_name_are_ignored() {
+    let module = link_two_ray_generation_shaders(&session()).expect("a load ignores both");
+    assert_eq!(run(&module, "evalLinked"), [100.0; 4]);
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn ray_tracing_entry_points_of_one_name_are_refused() {
+    let error =
+        link_two_ray_generation_shaders(&session()).expect_err("a pipeline could take either");
+    assert_error(
+        &error,
+        ErrorKind::InvalidArgument,
+        &["`castRays`, one of the module `one` and one of the module `two`"],
+    );
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn ray_tracing_entry_points_of_one_name_are_ignored_on_the_cpu() {
+    let session = LinkSession::new(&crate::common::cpu_device()).expect("a link session");
+    let module = link_two_ray_generation_shaders(&session).expect("a load ignores both");
+    assert_eq!(run(&module, "evalLinked"), [100.0; 4]);
+}
+
 #[test]
 fn entry_points_of_two_stages_may_have_one_name() {
     let session = session();
@@ -1164,18 +1324,50 @@ float4 main() : SV_Target { return float4(0.0, 1.0, 0.0, 1.0); }
 }
 
 #[test]
-fn a_repeated_identifier_of_an_interface_is_refused() {
+fn a_repeated_identifier_of_an_interface_is_refused_however_its_name_is_written() {
     let session = session();
     let textures = source(&session, "textures", TEXTURES);
-    let options = LinkOptions::new()
-        .with_type_conformance(TypeConformance::new("Flat", "ITexture").with_id(7))
-        .with_type_conformance(TypeConformance::new("Doubled", "ITexture").with_id(7));
-    let error = link_error(&session, &[&textures], &options);
-    assert_error(
-        &error,
-        ErrorKind::InvalidArgument,
-        &["`Flat` and `Doubled`", "`ITexture`", "identifier 7"],
+    let doubled = source(
+        &session,
+        "doubled",
+        &format!("{DOUBLED}\npublic typealias ISurface = ITexture;\n"),
     );
+    for interface in ["ITexture", " ITexture", "ISurface"] {
+        let options = LinkOptions::new()
+            .with_type_conformance(TypeConformance::new("Flat", "ITexture").with_id(7))
+            .with_type_conformance(TypeConformance::new("Doubled", interface).with_id(7));
+        let error = link_error(&session, &[&textures, &doubled], &options);
+        assert_error(
+            &error,
+            ErrorKind::InvalidArgument,
+            &[
+                "`Flat` and `Doubled`",
+                &format!("`{interface}`"),
+                "identifier 7",
+            ],
+        );
+    }
+}
+
+#[test]
+fn an_identifier_may_repeat_across_interfaces_and_be_left_to_slang() {
+    let session = session();
+    let textures = source(&session, "textures", TEXTURES);
+    let dynamic = source(&session, "dynamic", DYNAMIC);
+    let doubled = source(
+        &session,
+        "doubled",
+        &format!(
+            "{DOUBLED}\npublic interface ILight {{ float power(); }}\n\npublic struct Sun : ILight {{ public float power() {{ return 1.0; }} }}\npublic struct Lamp : ILight {{ public float power() {{ return 2.0; }} }}\n"
+        ),
+    );
+    let options = LinkOptions::new()
+        .with_type_conformance(TypeConformance::new("Flat", "ITexture").with_id(0))
+        .with_type_conformance(TypeConformance::new("Doubled", "ITexture").with_id(1))
+        .with_type_conformance(TypeConformance::new("Sun", "ILight").with_id(0))
+        .with_type_conformance(TypeConformance::new("Lamp", "ILight"));
+    let module = link(&session, &[&textures, &dynamic, &doubled], &options);
+    assert_eq!(run(&module, "evalDynamic"), [100.0, 2.0, 100.0, 6.0]);
 }
 
 #[test]
@@ -1294,12 +1486,78 @@ fn another_text_of_an_imported_module_is_refused() {
 }
 
 #[test]
+fn each_broken_text_of_a_name_gives_its_own_messages() {
+    let session = session();
+    for (text, message) in [
+        (
+            "float broken() { return first_unknown; }\n",
+            "first_unknown",
+        ),
+        (
+            "float broken() { return second_unknown; }\n",
+            "second_unknown",
+        ),
+        ("float broken( {}\n", "broken.slang"),
+    ] {
+        let error = session
+            .load_from_source("broken", text)
+            .expect_err("the text is broken");
+        assert_error(&error, ErrorKind::Compile, &["`broken`"]);
+        let diagnostics = error.diagnostics().to_string();
+        assert!(diagnostics.contains(message), "{diagnostics}");
+    }
+    source(&session, "broken", "float broken() { return 1.0; }\n");
+}
+
+#[test]
+fn a_load_keeps_the_warnings_of_slang() {
+    let session = session();
+    let clean = source(&session, "clean", &helper("1.0"));
+    assert!(clean.diagnostics().is_empty(), "{}", clean.diagnostics());
+    let narrowed = source(
+        &session,
+        "narrowed",
+        "int narrowed(float value) { int result = value; return result; }\n",
+    );
+    let diagnostics = narrowed.diagnostics().to_string();
+    assert!(diagnostics.contains("warning"), "{diagnostics}");
+    assert!(diagnostics.contains("narrowed.slang"), "{diagnostics}");
+}
+
+#[test]
+fn a_text_from_memory_is_not_replaced_by_a_file_of_its_name() {
+    let session = session();
+    let stem = directory("stray").join("stray");
+    let name = stem.to_str().expect("a path of UTF-8");
+    fs::write(
+        format!("{name}.slang"),
+        LOOP.replace("COUNT = 1", "COUNT = 3"),
+    )
+    .expect("the file is written");
+    let error = session
+        .load_from_source(name, "float broken( {}\n")
+        .expect_err("the text has a syntax error");
+    let diagnostics = error.diagnostics().to_string();
+    assert!(diagnostics.contains("stray (2).slang"), "{diagnostics}");
+    let module = source(&session, name, LOOP);
+    assert_eq!(
+        run(&link(&session, &[&module], &LinkOptions::new()), "sum"),
+        [0.0, 1.0, 2.0, 3.0]
+    );
+}
+
+#[test]
 fn a_file_with_a_numbered_path_imports_files_of_its_directory() {
     let session = session();
     let directory = directory("numbered");
     let path = directory.join("helped.slang");
     fs::write(directory.join("helper.slang"), helper("3.0")).expect("the helper is written");
     fs::write(&path, HELPED).expect("the file of the user is written");
+    fs::write(
+        directory.join("helped (2).slang"),
+        HELPED.replace("value;", "-value;"),
+    )
+    .expect("a file with the first number is written");
     let module = session
         .load_as("renamed", &path)
         .expect("the import of the directory is found");
@@ -1312,7 +1570,7 @@ fn a_file_with_a_numbered_path_imports_files_of_its_directory() {
     let error = session
         .load_as("broken", &path)
         .expect_err("the file has a syntax error");
-    assert_error(&error, ErrorKind::Compile, &["helped (3).slang"]);
+    assert_error(&error, ErrorKind::Compile, &["helped (4).slang"]);
 }
 
 #[test]
@@ -1389,6 +1647,100 @@ fn a_function_of_a_link_is_unsupported() {
         .function("twice")
         .expect_err("a link has no functions");
     assert_error(&error, ErrorKind::Unsupported, &["the result of a link"]);
+}
+
+/// The modules that generated code embeds, whose files can still exist on the
+/// machine that runs the program.
+#[cfg(feature = "rhi")]
+mod embedded {
+    use slango::__private::{Embedded, EmbeddedSource};
+
+    use super::{
+        ErrorKind, HELPED, LOOP, LinkModule, LinkOptions, assert_error, directory, fs, helper,
+        link, run, session,
+    };
+
+    #[test]
+    fn a_broken_file_does_not_replace_its_embedded_text() {
+        let session = session();
+        let file = directory("embedded-broken").join("embedded.slang");
+        fs::write(&file, "float broken( {}\n").expect("the file is written");
+        let error = session.load(&file).expect_err("the file is broken");
+        assert_error(&error, ErrorKind::Compile, &["`embedded`"]);
+        let sources = [EmbeddedSource {
+            name: "embedded",
+            path: file.to_str().expect("a path of UTF-8"),
+            text: LOOP,
+        }];
+        let modules = Embedded { sources: &sources }
+            .link_modules(&session)
+            .expect("the embedded text loads");
+        let modules: Vec<&LinkModule> = modules.iter().collect();
+        assert_eq!(
+            run(&link(&session, &modules, &LinkOptions::new()), "sum"),
+            [0.0, 1.0, 2.0, 3.0]
+        );
+    }
+
+    #[test]
+    fn one_embedded_file_loads_under_two_names() {
+        let session = session();
+        let path = directory("embedded-absent").join("my-loop.slang");
+        for name in ["my-loop", "my_loop"] {
+            let sources = [EmbeddedSource {
+                name,
+                path: path.to_str().expect("a path of UTF-8"),
+                text: LOOP,
+            }];
+            let modules = Embedded { sources: &sources }
+                .link_modules(&session)
+                .expect("the embedded text loads");
+            let modules: Vec<&LinkModule> = modules.iter().collect();
+            assert_eq!(
+                run(&link(&session, &modules, &LinkOptions::new()), "sum"),
+                [0.0, 1.0, 2.0, 3.0]
+            );
+        }
+    }
+
+    #[test]
+    fn an_embedded_import_loads_beside_the_file_that_the_program_loaded() {
+        let session = session();
+        let directory = directory("embedded-import");
+        let imported = directory.join("my-helper.slang");
+        let text = helper("4.0");
+        fs::write(&imported, &text).expect("the import is written");
+        let loaded = session.load(&imported).expect("the import loads as a file");
+        assert_eq!(loaded.name(), "my-helper");
+        let main = directory.join("main.slang");
+        let main_text = HELPED.replace("import helper;", "import my_helper;");
+        let sources = [
+            EmbeddedSource {
+                name: "my_helper",
+                path: imported.to_str().expect("a path of UTF-8"),
+                text: &text,
+            },
+            EmbeddedSource {
+                name: "main",
+                path: main.to_str().expect("a path of UTF-8"),
+                text: &main_text,
+            },
+        ];
+        let embedded = Embedded { sources: &sources };
+        embedded
+            .link_modules(&session)
+            .expect("the embedded modules load");
+        let modules = embedded
+            .link_modules(&session)
+            .expect("the embedded modules load again");
+        let names: Vec<&str> = modules.iter().map(LinkModule::name).collect();
+        assert_eq!(names, ["my_helper", "main"]);
+        let modules: Vec<&LinkModule> = modules.iter().collect();
+        assert_eq!(
+            run(&link(&session, &modules, &LinkOptions::new()), "helped"),
+            [4.0; 4]
+        );
+    }
 }
 
 #[cfg(feature = "rhi")]
@@ -1523,6 +1875,31 @@ public struct Glass : IMaterial { public float shade(float x) { return x + 0.5; 
             .dispatch([3, 1, 1])
             .expect("the rays are traced");
         assert_eq!(results.read().expect("the results"), [30.0, 4.5, -1.0]);
+    }
+
+    #[test]
+    fn a_generic_closest_hit_shader_without_types_is_named_by_its_error() {
+        let needs = [RayTracingFeature::Pipelines];
+        let test = "a_generic_closest_hit_shader_without_types_is_named_by_its_error";
+        let Some(device) = ray_tracing_device(test, &needs) else {
+            return;
+        };
+        let session = LinkSession::new(&device).expect("a link session");
+        let tracer = source(&session, "tracer", TRACER);
+        let module = link(&session, &[&tracer], &LinkOptions::new());
+        let error = RayTracingPipeline::builder(&module)
+            .ray_generation("castRays")
+            .miss("missAll")
+            .hit_group(HitGroup::new("solid").with_closest_hit("hit"))
+            .max_payload_size(4)
+            .max_attribute_size(8)
+            .build()
+            .expect_err("nothing gives the entry point its types");
+        assert_error(
+            &error,
+            ErrorKind::InvalidArgument,
+            &["`hit` is generic", "`Specialization`"],
+        );
     }
 
     #[test]

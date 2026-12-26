@@ -40,7 +40,7 @@ fn stride<T: Element>() -> u64 {
 
 #[test]
 fn every_element_type_has_the_reflected_stride_of_its_slang_type() {
-    let kernels = layout::compile(
+    let (compilation, _) = layout::compile(
         &Source {
             name: "buffers",
             path: "buffers.slang",
@@ -50,11 +50,9 @@ fn every_element_type_has_the_reflected_stride_of_its_slang_type() {
         None,
         &Messages::default(),
     )
-    .expect("the module compiles")
-    .compiled
-    .kernels;
-    let [kernel] = kernels.as_slice() else {
-        panic!("one kernel in {kernels:#?}");
+    .expect("the module compiles");
+    let [kernel] = compilation.compiled.kernels.as_slice() else {
+        panic!("one kernel in {:#?}", compilation.compiled.kernels);
     };
     let kernel = &kernel.layout;
     assert_eq!(stride_of(kernel, "floats"), stride::<f32>());

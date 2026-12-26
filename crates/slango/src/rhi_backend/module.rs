@@ -16,10 +16,11 @@ use crate::device::DeviceType;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FunctionModule, Generated, Mode};
 use crate::layout::{
-    self, CompiledRayTracing, CompiledRender, KernelLayout, Messages, Place, RayTracingEntry,
-    RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource, WalkedKernel,
+    self, CompiledRayTracing, CompiledRender, Composition, KernelLayout, Messages, Place,
+    RayTracingEntry, RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource,
+    WalkedKernel,
 };
-use crate::link::{Composition, Repeated, ambiguous_kernel, no_functions};
+use crate::link::{LinkModule, Repeated, ambiguous_kernel, no_functions};
 use crate::module::{Loaded, Origin, RejectedKernel};
 
 const LOAD: &str = "load a Slang module";
@@ -36,6 +37,30 @@ pub struct Embedded<'a> {
     /// The sources of the modules, in the order in which a load compiles
     /// them.
     pub sources: &'a [EmbeddedSource<'a>],
+}
+
+impl Embedded<'_> {
+    /// Loads the modules into `session`, and returns them in the order of the
+    /// sources, so that the module itself is the last.
+    ///
+    /// The generated code calls this from its `Shader::link_modules`.
+    ///
+    /// # Examples
+    ///
+    /// The code that the macro `shader!` of `slango-macros` generates calls this
+    /// on its constant `EMBEDDED`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of the kinds that
+    /// [`LinkSession::load_from_source`](crate::LinkSession::load_from_source)
+    /// returns.
+    pub fn link_modules(&self, session: &crate::LinkSession) -> Result<Vec<LinkModule>> {
+        self.sources
+            .iter()
+            .map(|source| session.load_text_beside(source.name, source.path, source.text))
+            .collect()
+    }
 }
 
 /// The Slang objects of one load of a [`crate::Module`]: the compile
@@ -121,6 +146,19 @@ pub(super) struct RenderEntryPoint {
 }
 
 impl Module {
+    /// Returns whether a load on `device` records the entry points of ray
+    /// tracing stages. The CPU runs no ray tracing pipelines, so its load skips
+    /// them, as the backend wgpu does.
+    pub(crate) fn records_ray_tracing(device: &Device) -> bool {
+        match device.device_type() {
+            DeviceType::Platform => true,
+            #[cfg(feature = "cuda")]
+            DeviceType::Cuda => true,
+            #[cfg(feature = "cpu")]
+            DeviceType::Cpu => false,
+        }
+    }
+
     /// Compiles the module of `source` in a session of its own that
     /// reproduces the settings of the device's session, walks it for the
     /// device's target, and creates the compute pipeline of each kernel. A
@@ -243,7 +281,7 @@ impl Module {
     fn create(
         device: &Device,
         compile: CompileSession,
-        mut composition: Composition,
+        composition: Composition,
         functions: Option<Functions>,
         imports: Rc<[slang_compiler::Module]>,
         repeated: Option<&[Repeated]>,
@@ -251,7 +289,7 @@ impl Module {
     ) -> Result<Loaded> {
         let target = compile.session().target_index(0).map_err(Error::compile)?;
         let program = composition.link_all(&messages)?;
-        let device_type = device.device_type();
+        let records_ray_tracing = Self::records_ray_tracing(device);
         let usage = usage_source(device);
         let mut render = Vec::new();
         let mut walked = Vec::new();
@@ -283,23 +321,23 @@ impl Module {
                 }
                 record
             },
-            has_ray_tracing(device_type).then_some((usage, &mut walked)),
+            records_ray_tracing.then_some((usage, &mut walked)),
             &messages,
         )?;
         let (traced, ray_tracing) = ray_tracing_entry_points(walked);
         let (created, rejected) =
             create_kernels(device, &compile, &composition, repeated, kernels)?;
-        let generic = composition.take_generic();
+        let objects = Rc::new(Objects {
+            functions,
+            composition,
+            _imports: imports,
+            render,
+            ray_tracing: traced,
+            session: compile,
+        });
         let mut loaded = Loaded {
             module: Self {
-                objects: Rc::new(Objects {
-                    functions,
-                    composition,
-                    _imports: imports,
-                    render,
-                    ray_tracing: traced,
-                    session: compile,
-                }),
+                objects: objects.clone(),
             },
             kernels: created,
             rejected,
@@ -307,7 +345,7 @@ impl Module {
             ray_tracing,
             diagnostics: messages.into_diagnostics(),
         };
-        loaded.leave_out(generic, has_ray_tracing(device_type));
+        loaded.leave_out(&objects.composition.generic, records_ray_tracing);
         Ok(loaded)
     }
 }
@@ -438,19 +476,6 @@ fn usage_source(device: &Device) -> UsageSource {
         DeviceType::Cuda => UsageSource::AllUsed,
         #[cfg(feature = "cpu")]
         DeviceType::Cpu => UsageSource::AllUsed,
-    }
-}
-
-/// Returns whether a device of `device_type` may run ray tracing pipelines,
-/// so that its load records the entry points of ray tracing stages. The CPU
-/// has none, so its load skips them, as the backend wgpu does.
-fn has_ray_tracing(device_type: DeviceType) -> bool {
-    match device_type {
-        DeviceType::Platform => true,
-        #[cfg(feature = "cuda")]
-        DeviceType::Cuda => true,
-        #[cfg(feature = "cpu")]
-        DeviceType::Cpu => false,
     }
 }
 

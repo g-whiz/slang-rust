@@ -184,6 +184,10 @@
 //! `render_pipeline`, and a kernel or a structure whose type would be
 //! `RenderPipelineOptions` or `ShaderRenderPipeline`.
 //!
+//! A kernel whose method is `link_modules` or `from_module` compiles and keeps
+//! that name. The file then gets no generated method of that name for a link,
+//! and every other item stays the same.
+//!
 //! The private items of the generated code, and whatever it names in the
 //! hidden module of `slango`, can change in every version.
 //!
@@ -537,7 +541,9 @@ const EXPECTED_PATH: &str =
 ///   modules that it imports into a
 ///   [`slango::LinkSession`](../slango/struct.LinkSession.html), and
 ///   `Shader::from_module` returns the `Shader` of the result of a link with
-///   the modules of a user.
+///   the modules of a user. A file with a kernel whose method has one of these
+///   two names gets the method of the kernel instead. Rename the kernel to get
+///   both.
 /// - For each compute entry point, a kernel struct whose name is the name of
 ///   the entry point in upper camel case, such as `Saxpy` for `saxpy`, and
 ///   a method of `Shader` that returns it, whose name is the name in snake

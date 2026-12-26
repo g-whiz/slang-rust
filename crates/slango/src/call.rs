@@ -1520,28 +1520,27 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
 }
 
 fn find_in_binding<'l>(index: usize, binding: &'l Binding, path: &str) -> Option<Target<'l>> {
-    if let Resource::UniformBuffer(block) = &binding.resource {
-        let value = block.values.iter().find(|plain| plain.path == path);
-        let pointer = block.pointers.iter().find(|pointer| pointer.path == path);
-        return value
-            .map(|plain| Target::Uniform(index, plain))
-            .or_else(|| pointer.map(|pointer| Target::Pointer(Some(index), pointer.pointee_size)));
-    }
-    if binding.path != path {
-        return None;
-    }
-    match &binding.resource {
+    let target = match &binding.resource {
+        Resource::UniformBuffer(block) => {
+            let value = block.values.iter().find(|plain| plain.path == path);
+            let pointer = block.pointers.iter().find(|pointer| pointer.path == path);
+            return value
+                .map(|plain| Target::Uniform(index, plain))
+                .or_else(|| {
+                    pointer.map(|pointer| Target::Pointer(Some(index), pointer.pointee_size))
+                });
+        }
         Resource::StorageBuffer {
             stride, element, ..
-        } => Some(Target::Buffer(index, *stride, element)),
-        Resource::SampledTexture => Some(Target::Texture(index)),
-        Resource::Sampler => Some(Target::Sampler(index)),
-        Resource::AccelerationStructure => Some(Target::Tlas(index)),
+        } => Target::Buffer(index, *stride, element),
+        Resource::SampledTexture => Target::Texture(index),
+        Resource::Sampler => Target::Sampler(index),
+        Resource::AccelerationStructure => Target::Tlas(index),
         Resource::CooperativeVectorMatrix { access } => {
-            Some(Target::CooperativeVectorMatrix(index, *access))
+            Target::CooperativeVectorMatrix(index, *access)
         }
-        Resource::UniformBuffer(_) => None,
-    }
+    };
+    (binding.path == path).then_some(target)
 }
 
 fn find_in_immediates<'l>(immediates: &'l UniformBlock, path: &str) -> Option<Target<'l>> {
