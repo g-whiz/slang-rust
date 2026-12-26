@@ -21,7 +21,7 @@ fn compile_all(name: &str, text: &str) -> Result<Compiled> {
         None,
         &Messages::default(),
     )
-    .map(|compilation| compilation.compiled)
+    .map(|(compilation, _)| compilation.compiled)
 }
 
 fn compile(name: &str, text: &str) -> Result<Vec<CompiledKernel>> {

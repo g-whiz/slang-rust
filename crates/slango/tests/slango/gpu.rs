@@ -29,6 +29,8 @@ mod function;
 #[cfg(test)]
 mod gradient;
 #[cfg(test)]
+mod link;
+#[cfg(test)]
 mod load;
 #[cfg(all(
     feature = "neural",

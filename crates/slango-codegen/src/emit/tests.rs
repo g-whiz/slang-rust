@@ -6,6 +6,7 @@ use slango::__private::{
     Structure, UniformStructure, ValueType,
 };
 
+use crate::names::snake_case;
 use crate::{ErrorKind, generate_precompiled};
 
 fn value(scalar: Scalar, shape: Shape) -> ParameterKind {
@@ -703,6 +704,53 @@ fn a_method_of_a_kernel_takes_part_in_the_search_for_conflicts() {
             "cannot name an item of the bindings: the kernel `CSMain` and the kernel `cs_main` both become the Rust name `CsMain`".to_owned()
         )
     );
+}
+
+#[test]
+fn the_methods_of_a_link_exist_on_the_backend_rhi_only() {
+    let text = format(&precompiled(vec![saxpy()]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for signature in ["pub fn link_modules(", "pub fn from_module("] {
+        assert!(rhi.contains(signature), "{signature}\n{text}");
+        assert!(!outside.contains(signature), "{signature}\n{text}");
+        assert!(!wgpu_form(&text).contains(signature), "{signature}\n{text}");
+    }
+}
+
+#[test]
+fn a_kernel_with_the_name_of_a_link_method_replaces_it() {
+    let link_modules = "pub fn link_modules(\n";
+    let from_module = "pub fn from_module(module: ::slango::Module)";
+    for (names, kept, absent) in [
+        (
+            &["linkModules"][..],
+            &[from_module][..],
+            &[link_modules][..],
+        ),
+        (&["from_module"], &[link_modules], &[from_module]),
+        (
+            &["link_modules", "fromModule"],
+            &[],
+            &[link_modules, from_module],
+        ),
+    ] {
+        let kernels = names.iter().map(|name| kernel(name, Vec::new())).collect();
+        let text = format(&precompiled(kernels));
+        for name in names {
+            let method = format!("pub fn {}(&self)", snake_case(name));
+            assert_eq!(text.matches(&method).count(), 1, "{method}\n{text}");
+            assert!(
+                !text.contains(&format!("[`Shader::{}`]", snake_case(name))),
+                "{text}"
+            );
+        }
+        for signature in kept {
+            assert!(rhi_form(&text).contains(signature), "{signature}\n{text}");
+        }
+        for signature in absent {
+            assert!(!text.contains(signature), "{signature}\n{text}");
+        }
+    }
 }
 
 #[test]

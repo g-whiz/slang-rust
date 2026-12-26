@@ -2,7 +2,7 @@ use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use slang_compiler::{Compiled, Diagnostics, EntryPoint, LinkedProgram};
+use slang_compiler::{Compiled, Diagnostics, LinkedProgram, Session};
 use slang_rhi::{CompileSession, CompileSessionDesc};
 
 use super::cooperative;
@@ -16,9 +16,11 @@ use crate::device::DeviceType;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FunctionModule, Generated, Mode};
 use crate::layout::{
-    self, CompiledRayTracing, CompiledRender, KernelLayout, Messages, Place, RayTracingEntry,
-    RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource, WalkedKernel,
+    self, CompiledRayTracing, CompiledRender, Composition, KernelLayout, Messages, Place,
+    RayTracingEntry, RayTracingStage, Rejection, RenderStage, Semantic, Source, UsageSource,
+    WalkedKernel,
 };
+use crate::link::{LinkModule, Repeated, ambiguous_kernel, no_functions};
 use crate::module::{Loaded, Origin, RejectedKernel};
 
 const LOAD: &str = "load a Slang module";
@@ -37,27 +39,82 @@ pub struct Embedded<'a> {
     pub sources: &'a [EmbeddedSource<'a>],
 }
 
+impl Embedded<'_> {
+    /// Loads the modules into `session`, and returns them in the order of the
+    /// sources, so that the module itself is the last.
+    ///
+    /// The generated code calls this from its `Shader::link_modules`.
+    ///
+    /// # Examples
+    ///
+    /// The code that the macro `shader!` of `slango-macros` generates calls this
+    /// on its constant `EMBEDDED`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] of the kinds that
+    /// [`LinkSession::load_from_source`](crate::LinkSession::load_from_source)
+    /// returns.
+    pub fn link_modules(&self, session: &crate::LinkSession) -> Result<Vec<LinkModule>> {
+        self.sources
+            .iter()
+            .map(|source| session.load_text_beside(source.name, source.path, source.text))
+            .collect()
+    }
+}
+
 /// The Slang objects of one load of a [`crate::Module`]: the compile
 /// session of the load, the modules that it loaded before the module, the
-/// module that it compiled, its vertex and fragment entry points, from
-/// which a render pipeline is created after the load, its entry points of
-/// ray tracing stages, from which a ray tracing pipeline is created, and the
-/// program that the first lookup of a function links from the module.
+/// composition from which each pipeline links its program, the vertex and
+/// fragment entry points, from which a render pipeline is created after the
+/// load, the entry points of ray tracing stages, from which a ray tracing
+/// pipeline is created, and the module whose functions a program calls.
 #[derive(Clone)]
 pub(crate) struct Module {
     objects: Rc<Objects>,
 }
 
 struct Objects {
+    /// The module of the load, or `None` for the result of a link, whose
+    /// functions no call reaches.
+    functions: Option<Functions>,
+    composition: Composition,
+    _imports: Rc<[slang_compiler::Module]>,
+    render: Vec<RenderEntryPoint>,
+    ray_tracing: Vec<RayTracingEntryPoint>,
+    session: CompileSession,
+}
+
+/// The module that the lookup of a function reads, with the program that the
+/// first lookup links from it.
+struct Functions {
     /// The name that the module was loaded under, by which another module of
     /// the session imports it.
     name: String,
     module: slang_compiler::Module,
     linked: OnceCell<LinkedProgram>,
-    _imports: Vec<slang_compiler::Module>,
-    render: Vec<RenderEntryPoint>,
-    ray_tracing: Vec<RayTracingEntryPoint>,
-    session: CompileSession,
+}
+
+/// The compile session of a [`crate::LinkSession`], with the settings of a
+/// load, and the modules that it held from the start.
+pub(crate) struct LinkSession {
+    compile: CompileSession,
+    imports: Rc<[slang_compiler::Module]>,
+}
+
+impl LinkSession {
+    pub(crate) fn new(device: &Device, search_paths: &[PathBuf]) -> Result<Self> {
+        let messages = Messages::default();
+        let (compile, imports) = session(device, search_paths, Origin::Program, &messages)?;
+        Ok(Self {
+            compile,
+            imports: imports.into(),
+        })
+    }
+
+    pub(crate) fn session(&self) -> &Session {
+        self.compile.session()
+    }
 }
 
 /// An entry point of a ray tracing stage of a loaded module whose record is
@@ -66,7 +123,8 @@ struct Objects {
 pub(super) struct RayTracingEntryPoint {
     pub(super) name: String,
     pub(super) stage: RayTracingStage,
-    pub(super) entry_point: EntryPoint,
+    /// The position of the entry point in the composition of the module.
+    pub(super) index: usize,
     /// The place of each binding of the record, in the order of its
     /// bindings.
     pub(super) places: Vec<Place>,
@@ -77,7 +135,8 @@ pub(super) struct RayTracingEntryPoint {
 pub(super) struct RenderEntryPoint {
     pub(super) name: String,
     pub(super) stage: RenderStage,
-    pub(super) entry_point: EntryPoint,
+    /// The position of the entry point in the composition of the module.
+    pub(super) index: usize,
     /// The place of each binding of the record, in the order of its
     /// bindings.
     pub(super) places: Vec<Place>,
@@ -87,6 +146,19 @@ pub(super) struct RenderEntryPoint {
 }
 
 impl Module {
+    /// Returns whether a load on `device` records the entry points of ray
+    /// tracing stages. The CPU runs no ray tracing pipelines, so its load skips
+    /// them, as the backend wgpu does.
+    pub(crate) fn records_ray_tracing(device: &Device) -> bool {
+        match device.device_type() {
+            DeviceType::Platform => true,
+            #[cfg(feature = "cuda")]
+            DeviceType::Cuda => true,
+            #[cfg(feature = "cpu")]
+            DeviceType::Cpu => false,
+        }
+    }
+
     /// Compiles the module of `source` in a session of its own that
     /// reproduces the settings of the device's session, walks it for the
     /// device's target, and creates the compute pipeline of each kernel. A
@@ -133,8 +205,7 @@ impl Module {
 
     /// Compiles the module of the source of `load` in the session
     /// `compile`, which holds the modules `imports` of its imports already,
-    /// walks it for the device's target, and creates the compute pipeline of
-    /// each kernel.
+    /// and creates it on the device as [`Module::create`] does.
     ///
     /// On a device of Direct3D 12, the usage of each vertex attribute is the
     /// one that a compile of the source for SPIR-V reports, because the
@@ -148,23 +219,83 @@ impl Module {
         messages: Messages,
     ) -> Result<Loaded> {
         let source = load.source;
-        let session = compile.session();
-        let target = session.target_index(0).map_err(Error::compile)?;
-        let module = session
+        let module = compile
+            .session()
             .load_module_from_source(source.name, source.path, source.text)
             .map_err(Error::compile)?;
         let module = messages.keep(module);
-        let entry_points = module
-            .entry_points()
-            .map_err(Error::compile)?
-            .collect::<slang_compiler::Result<Vec<EntryPoint>>>()
-            .map_err(Error::compile)?;
-        let program = layout::link_program(session, &[&module], &entry_points, &messages)?;
-        let device_type = device.device_type();
+        let composition = Composition::of_module(&module)?;
+        let functions = Functions {
+            name: source.name.to_owned(),
+            module,
+            linked: OnceCell::new(),
+        };
+        let mut loaded = Self::create(
+            device,
+            compile,
+            composition,
+            Some(functions),
+            imports.into(),
+            &[],
+            messages,
+        )?;
+        if device.info().device_type() == slang_rhi::DeviceType::D3d12 {
+            varying::use_spirv_usage(
+                device.global_session(),
+                "__D3D12__",
+                load,
+                &mut loaded.render,
+            );
+        }
+        Ok(loaded)
+    }
+
+    /// Creates `composition`, whose modules belong to `session`, on the
+    /// device as [`Module::create`] does. `messages` holds the messages of
+    /// Slang for the composition.
+    pub(crate) fn link(
+        device: &Device,
+        session: &LinkSession,
+        composition: Composition,
+        repeated: &[Repeated],
+        messages: Messages,
+    ) -> Result<Loaded> {
+        let compile = session.compile.clone();
+        let imports = session.imports.clone();
+        Self::create(
+            device,
+            compile,
+            composition,
+            None,
+            imports,
+            repeated,
+            messages,
+        )
+    }
+
+    /// Walks the program of every entry point of `composition`, whose modules
+    /// belong to the session `compile`, for the device's target, and creates
+    /// the compute pipeline of each kernel. The module keeps `functions` and
+    /// the modules `imports`, and `messages` holds the messages of Slang for
+    /// the composition. An entry point becomes a rejection when it uses two
+    /// parameters with one path, or a global parameter whose name is among
+    /// `repeated`, the repeated names of a link.
+    fn create(
+        device: &Device,
+        compile: CompileSession,
+        composition: Composition,
+        functions: Option<Functions>,
+        imports: Rc<[slang_compiler::Module]>,
+        repeated: &[Repeated],
+        messages: Messages,
+    ) -> Result<Loaded> {
+        let target = compile.session().target_index(0).map_err(Error::compile)?;
+        let program = composition.link_all(&messages)?;
+        let records_ray_tracing = Self::records_ray_tracing(device);
         let usage = usage_source(device);
-        let mut facts = Vec::new();
+        let mut render = Vec::new();
         let mut walked = Vec::new();
-        let (kernels, mut records) = layout::walk_program(
+        let (kernels, records) = layout::walk_program(
             &program,
             target,
             usage,
@@ -182,64 +313,55 @@ impl Module {
                     |_, _| Ok(Vec::new()),
                 );
                 if record.usable.is_ok() {
-                    facts.push((at.index, record.name.clone(), stage, places, semantics));
+                    render.push(RenderEntryPoint {
+                        name: record.name.clone(),
+                        stage,
+                        index: at.index,
+                        places,
+                        semantics,
+                    });
                 }
                 record
             },
-            has_ray_tracing(device_type).then_some((usage, &mut walked)),
+            records_ray_tracing.then_some((usage, &mut walked)),
             &messages,
         )?;
-        if device.info().device_type() == slang_rhi::DeviceType::D3d12 {
-            varying::use_spirv_usage(device.global_session(), "__D3D12__", load, &mut records);
-        }
-        let render = facts
-            .into_iter()
-            .map(|(index, name, stage, places, semantics)| {
-                Ok(RenderEntryPoint {
-                    entry_point: entry_point_at(&entry_points, index, &name)?,
-                    name,
-                    stage,
-                    places,
-                    semantics,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let (traced, ray_tracing) = ray_tracing_entry_points(&entry_points, walked)?;
+        let (traced, ray_tracing) = ray_tracing_entry_points(walked);
         let (created, rejected) =
-            create_kernels(device, &compile, &module, &entry_points, kernels)?;
-        Ok(Loaded {
+            create_kernels(device, &compile, &composition, repeated, kernels)?;
+        let objects = Rc::new(Objects {
+            functions,
+            composition,
+            _imports: imports,
+            render,
+            ray_tracing: traced,
+            session: compile,
+        });
+        let mut loaded = Loaded {
             module: Self {
-                objects: Rc::new(Objects {
-                    name: source.name.to_owned(),
-                    module,
-                    linked: OnceCell::new(),
-                    _imports: imports,
-                    render,
-                    ray_tracing: traced,
-                    session: compile,
-                }),
+                objects: objects.clone(),
             },
             kernels: created,
             rejected,
             render: records,
             ray_tracing,
             diagnostics: messages.into_diagnostics(),
-        })
+        };
+        loaded.leave_out(&objects.composition.generic, records_ray_tracing);
+        loaded.refuse_ambiguous(repeated);
+        Ok(loaded)
     }
 }
 
 impl Module {
     /// Returns the module of the load, whose session also takes the modules
-    /// that call its functions.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the backend wgpu compiles the module at this call, which can fail, and shared code calls both"
-    )]
+    /// that call its functions, or fails for the result of a link.
     pub(crate) fn functions(&self) -> Result<FunctionModule<'_>> {
+        let functions = self.objects.functions.as_ref().ok_or_else(no_functions)?;
         Ok(FunctionModule {
-            name: &self.objects.name,
-            module: &self.objects.module,
-            linked: &self.objects.linked,
+            name: &functions.name,
+            module: &functions.module,
+            linked: &functions.linked,
         })
     }
 
@@ -254,7 +376,7 @@ impl Module {
         name: &str,
         text: &str,
     ) -> Result<(KernelLayout, Kernel)> {
-        let generated = Generated::new(&self.objects.module, name, text)?;
+        let generated = Generated::new(self.functions()?.module, name, text)?;
         let (layout, places, code, _) = generated.walk(usage_source(device))?;
         if let Some(rejection) = cooperative::rejection(device, &layout, code.as_ref())? {
             return Err(rejection.error(LOAD));
@@ -295,8 +417,8 @@ impl Module {
             .find(|entry| entry.stage == stage && entry.name == name)
     }
 
-    pub(super) fn slang_module(&self) -> &slang_compiler::Module {
-        &self.objects.module
+    pub(super) fn composition(&self) -> &Composition {
+        &self.objects.composition
     }
 
     pub(super) fn compile_session(&self) -> &CompileSession {
@@ -308,19 +430,21 @@ impl Module {
 type CreatedKernels = (Vec<(KernelLayout, Kernel)>, Vec<RejectedKernel>);
 
 /// Creates the kernel of each of `kernels`, which hold the position of a
-/// kernel among `entry_points` and its walk, in the session `compile` of its module `module`, and returns the kernels
-/// with their snapshots and the rejected ones.
+/// kernel in `composition` and its walk, in the session `compile` of the
+/// composition, and returns the kernels with their snapshots and the rejected
+/// ones.
 fn create_kernels(
     device: &Device,
     compile: &CompileSession,
-    module: &slang_compiler::Module,
-    entry_points: &[EntryPoint],
+    composition: &Composition,
+    repeated: &[Repeated],
     kernels: Vec<(usize, WalkedKernel)>,
 ) -> Result<CreatedKernels> {
     let mut created = Vec::new();
     let mut rejected = Vec::new();
     for (index, (snapshot, places, code, pointer)) in kernels {
-        let rejection = match ray_query_rejection(device, &snapshot)
+        let rejection = match ambiguous_kernel(&snapshot, repeated)
+            .or_else(|| ray_query_rejection(device, &snapshot))
             .or_else(|| pointer_rejection(device, &snapshot.name, pointer.as_deref()))
         {
             Some(rejection) => Some(rejection),
@@ -333,8 +457,8 @@ fn create_kernels(
             });
             continue;
         }
-        let entry_point = entry_point_at(entry_points, index, &snapshot.name)?;
-        let kernel = Kernel::create(device, compile, &[module], &entry_point, &snapshot, &places)?;
+        let linked = composition.link([index], &Messages::default())?;
+        let kernel = Kernel::from_program(device, compile, &linked, &snapshot, &places)?;
         created.push((snapshot, kernel));
     }
     Ok((created, rejected))
@@ -355,19 +479,6 @@ fn usage_source(device: &Device) -> UsageSource {
         DeviceType::Cuda => UsageSource::AllUsed,
         #[cfg(feature = "cpu")]
         DeviceType::Cpu => UsageSource::AllUsed,
-    }
-}
-
-/// Returns whether a device of `device_type` may run ray tracing pipelines,
-/// so that its load records the entry points of ray tracing stages. The CPU
-/// has none, so its load skips them, as the backend wgpu does.
-fn has_ray_tracing(device_type: DeviceType) -> bool {
-    match device_type {
-        DeviceType::Platform => true,
-        #[cfg(feature = "cuda")]
-        DeviceType::Cuda => true,
-        #[cfg(feature = "cpu")]
-        DeviceType::Cpu => false,
     }
 }
 
@@ -421,29 +532,18 @@ fn pointer_rejection(device: &Device, name: &str, pointer: Option<&str>) -> Opti
     })
 }
 
-/// Returns the entry point at `index` of `entry_points`, the entry points of
-/// a module, whose name is `name`.
-fn entry_point_at(entry_points: &[EntryPoint], index: usize, name: &str) -> Result<EntryPoint> {
-    entry_points.get(index).cloned().ok_or_else(|| {
-        Error::new(ErrorKind::Compile, LOAD).with_detail(format!(
-            "Slang reports the entry point `{name}` at a position past the entry points of the module"
-        ))
-    })
-}
-
 /// Returns, from the walk of the entry points of ray tracing stages of a
-/// module whose entry points are `entry_points`, the entry point of each
-/// usable record, which a ray tracing pipeline composes, and every record.
+/// composition, the entry point of each usable record, which a ray tracing
+/// pipeline links, and every record.
 fn ray_tracing_entry_points(
-    entry_points: &[EntryPoint],
     walked: Vec<RayTracingEntry>,
-) -> Result<(Vec<RayTracingEntryPoint>, Vec<CompiledRayTracing>)> {
+) -> (Vec<RayTracingEntryPoint>, Vec<CompiledRayTracing>) {
     let mut usable = Vec::new();
     let mut records = Vec::with_capacity(walked.len());
     for (index, record, places) in walked {
         if record.usable.is_ok() {
             usable.push(RayTracingEntryPoint {
-                entry_point: entry_point_at(entry_points, index, &record.name)?,
+                index,
                 name: record.name.clone(),
                 stage: record.stage,
                 places,
@@ -451,7 +551,7 @@ fn ray_tracing_entry_points(
         }
         records.push(record);
     }
-    Ok((usable, records))
+    (usable, records)
 }
 
 /// Returns `neural`, the module `slang.neural` of a device, for a load of

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use slang_compiler::{EntryPoint, LinkedProgram};
+use slang_compiler::LinkedProgram;
 use slang_rhi::{CommandEncoder, CompileSession, ComputePipeline, ShaderObject, ShaderProgram};
 
 use super::batch::Batch;
@@ -10,7 +10,7 @@ use super::error::{Call, from_rhi};
 use super::indirect::Counts;
 use crate::call::{Address, Argument, Bound, CallArgument, Dispatch, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{self, Binding, KernelLayout, Messages, Place, Resource, UniformBlock, Usage};
+use crate::layout::{Binding, KernelLayout, Place, Resource, UniformBlock, Usage};
 use crate::texture::TextureFormat;
 
 const LOAD: &str = "load a Slang module";
@@ -98,28 +98,6 @@ fn mismatch(subject: Subject<'_>, text: &str) -> Error {
 }
 
 impl Kernel {
-    /// Links `modules`, which belong to the session of `compile`, with the
-    /// kernel `entry_point` of one of them and no other entry point, and
-    /// creates the shader program and the compute pipeline of the kernel on
-    /// the device, for the kernel of `layout`, whose bindings sit at
-    /// `places`.
-    pub(crate) fn create(
-        device: &Device,
-        compile: &CompileSession,
-        modules: &[&slang_compiler::Module],
-        entry_point: &EntryPoint,
-        layout: &KernelLayout,
-        places: &[Place],
-    ) -> Result<Self> {
-        let linked = layout::link_program(
-            compile.session(),
-            modules,
-            [entry_point],
-            &Messages::default(),
-        )?;
-        Self::from_program(device, compile, &linked, layout, places)
-    }
-
     /// Creates the compute pipeline of `linked`, a program of the session
     /// `compile` whose one entry point is the kernel of `layout`.
     pub(crate) fn from_program(

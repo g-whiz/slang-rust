@@ -2,9 +2,11 @@ use slango::__private::{
     Embedded, Precompiled, StructElement, StructField, StructFieldType, load_embedded,
     precompile_file,
 };
-use slango::{AdapterSelection, Buffer, Device, ErrorKind, Module};
+use slango::{
+    AdapterSelection, Buffer, Device, ErrorKind, Module, RenderPipeline, RenderPipelineOptions,
+};
 
-use crate::common::{device_on, shader};
+use crate::common::{FLAT, device_on, shader};
 
 fn device() -> Device {
     device_on(AdapterSelection::Default)
@@ -106,6 +108,39 @@ fn a_precompiled_shader_with_an_import_runs_both_kernels_as_a_loaded_one() -> sl
     }
     assert_eq!(results, [[1.0, 2.0, 6.0]; 2]);
     Ok(())
+}
+
+#[test]
+fn an_embedded_fragment_entry_point_that_uses_two_values_of_one_name_is_refused() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("two_tints.slang");
+    let text = format!(
+        r#"{FLAT}
+uniform float4 tint;
+float4 readGlobal() {{ return tint; }}
+
+[shader("fragment")]
+float4 fsTinted(uniform float4 tint) : SV_Target {{ return tint + readGlobal(); }}
+"#
+    );
+    std::fs::write(&path, text).expect("the shader is written");
+    let device = device();
+    let precompiled = precompile_file(&path).expect("the shader precompiles");
+    for module in [
+        device.load_module(&path).expect("the module loads"),
+        load_precompiled(&device, &precompiled).expect("the embedded module loads"),
+    ] {
+        let options = RenderPipelineOptions::default();
+        RenderPipeline::new(&module, "vsMain", "fsMain", &options)
+            .expect("the pipeline without the two values");
+        let error = RenderPipeline::new(&module, "vsMain", "fsTinted", &options)
+            .expect_err("`tint` stands for two values");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error:?}");
+        let text = error.to_string();
+        assert!(
+            text.contains("`fsTinted` uses two parameters at the path `tint`"),
+            "{text}"
+        );
+    }
 }
 
 /// The Slang structure `Particle` of `particles.slang`, with the layout of

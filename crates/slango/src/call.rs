@@ -1621,76 +1621,74 @@ fn used_textures_and_samplers<'l, P: AsRef<Binding>, N, B, V, S, A, M>(
     (textures, samplers)
 }
 
+/// Returns the parameter at `path`. Of several with that path, it takes one
+/// that is used: a global parameter that an entry point does not use can share
+/// the path of a parameter of the entry point, and so can a parameter of the
+/// other entry point of a render pipeline. The immediates count as used.
 fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Option<Target<'l>> {
-    for (index, binding) in parameters.bindings.iter().map(AsRef::as_ref).enumerate() {
-        match &binding.resource {
-            Resource::StorageBuffer {
-                stride, element, ..
-            } if binding.path == path => {
-                return Some(Target::Buffer(index, *stride, element));
-            }
-            Resource::Texture(ty) if binding.path == path => {
-                return Some(Target::Texture(index, *ty));
-            }
-            Resource::Sampler { compares } if binding.path == path => {
-                return Some(Target::Sampler(index, *compares));
-            }
-            Resource::AccelerationStructure if binding.path == path => {
-                return Some(Target::Tlas(index));
-            }
-            Resource::CooperativeVectorMatrix { access } if binding.path == path => {
-                return Some(Target::CooperativeVectorMatrix(index, *access));
-            }
-            Resource::StorageBuffer { .. }
-            | Resource::Texture(_)
-            | Resource::Sampler { .. }
-            | Resource::AccelerationStructure
-            | Resource::CooperativeVectorMatrix { .. } => {}
-            Resource::UniformBuffer(block) => {
-                if let Some(plain) = block.values.iter().find(|plain| plain.path == path) {
-                    return Some(Target::Uniform(index, plain));
-                }
-                if let Some(pointer) = block.pointers.iter().find(|pointer| pointer.path == path) {
-                    return Some(Target::Pointer(Some(index), pointer.pointee_size));
-                }
-            }
+    let bound = |usage| {
+        parameters
+            .bindings
+            .iter()
+            .map(AsRef::as_ref)
+            .enumerate()
+            .filter(move |(_, binding)| binding.usage == usage)
+            .find_map(|(index, binding)| find_in_binding(index, binding, path))
+    };
+    bound(Usage::Used)
+        .or_else(|| find_in_immediates(parameters.immediates?, path))
+        .or_else(|| bound(Usage::Unused))
+}
+
+fn find_in_binding<'l>(index: usize, binding: &'l Binding, path: &str) -> Option<Target<'l>> {
+    let target = match &binding.resource {
+        Resource::UniformBuffer(block) => {
+            let value = block.values.iter().find(|plain| plain.path == path);
+            let pointer = block.pointers.iter().find(|pointer| pointer.path == path);
+            return value
+                .map(|plain| Target::Uniform(index, plain))
+                .or_else(|| {
+                    pointer.map(|pointer| Target::Pointer(Some(index), pointer.pointee_size))
+                });
         }
-    }
-    let immediates = parameters.immediates?;
-    if let Some(pointer) = immediates
+        Resource::StorageBuffer {
+            stride, element, ..
+        } => Target::Buffer(index, *stride, element),
+        Resource::Texture(ty) => Target::Texture(index, *ty),
+        Resource::Sampler { compares } => Target::Sampler(index, *compares),
+        Resource::AccelerationStructure => Target::Tlas(index),
+        Resource::CooperativeVectorMatrix { access } => {
+            Target::CooperativeVectorMatrix(index, *access)
+        }
+    };
+    (binding.path == path).then_some(target)
+}
+
+fn find_in_immediates<'l>(immediates: &'l UniformBlock, path: &str) -> Option<Target<'l>> {
+    let pointer = immediates
         .pointers
         .iter()
-        .find(|pointer| pointer.path == path)
-    {
-        return Some(Target::Pointer(None, pointer.pointee_size));
-    }
-    immediates
-        .values
-        .iter()
-        .find(|plain| plain.path == path)
-        .map(Target::Immediate)
+        .find(|pointer| pointer.path == path);
+    let value = immediates.values.iter().find(|plain| plain.path == path);
+    pointer
+        .map(|pointer| Target::Pointer(None, pointer.pointee_size))
+        .or_else(|| value.map(Target::Immediate))
 }
 
 /// Returns the paths of all parameters that an argument can name, in the order
 /// of the bindings, with those of the immediates at the end.
 fn known_paths<P: AsRef<Binding>>(parameters: Parameters<'_, P>) -> Vec<&str> {
-    fn of_block(block: &UniformBlock) -> impl Iterator<Item = &str> {
-        let values = block.values.iter().map(|plain| &*plain.path);
-        values.chain(block.pointers.iter().map(|pointer| &*pointer.path))
-    }
-    let mut paths = Vec::new();
-    for binding in parameters.bindings.iter().map(AsRef::as_ref) {
-        match &binding.resource {
-            Resource::UniformBuffer(block) => paths.extend(of_block(block)),
-            Resource::StorageBuffer { .. }
-            | Resource::Texture(_)
-            | Resource::Sampler { .. }
-            | Resource::AccelerationStructure
-            | Resource::CooperativeVectorMatrix { .. } => paths.push(&*binding.path),
-        }
-    }
-    paths.extend(parameters.immediates.into_iter().flat_map(of_block));
-    paths
+    parameters
+        .bindings
+        .iter()
+        .flat_map(|binding| binding.as_ref().settable_paths())
+        .chain(
+            parameters
+                .immediates
+                .into_iter()
+                .flat_map(UniformBlock::paths),
+        )
+        .collect()
 }
 
 /// Returns the error for an argument at `path`, at which there is no

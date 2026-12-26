@@ -130,8 +130,9 @@ pub enum ErrorKind {
     /// source is the error of the operating system. Fix the path.
     Io,
     /// `slango` cannot compile the Slang file, such as when its source has an
-    /// error. The source error is the error of `slango`, with the messages of
-    /// Slang. Fix the shader.
+    /// error or a kernel uses two parameters with one path. The source error is
+    /// the error of `slango`, with the messages of Slang if there are any. Fix
+    /// the shader.
     Compile,
     /// A kernel has a parameter for which the generator has no Rust type,
     /// such as a structured buffer of `float3`, a 64-bit scalar, or a

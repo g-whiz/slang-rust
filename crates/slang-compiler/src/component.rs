@@ -16,6 +16,7 @@ use crate::options::{CompilerOptions, PreparedOptions};
 use crate::owned::{ComInterface, Owned};
 use crate::reflection::{ProgramLayout, Type};
 use crate::session::{Session, TargetIndex};
+use crate::strings::c_string;
 
 /// The linking calls of a generated interface type that derives from
 /// `IComponentType`.
@@ -793,6 +794,114 @@ impl ComponentType {
                     entry_point_count: self.entry_point_count,
                 },
                 diagnostics,
+            })
+        })
+    }
+
+    /// Returns a component type with the same content whose one entry point
+    /// has the name `name` in generated code.
+    ///
+    /// Two specializations of one generic entry point have the same name, so
+    /// rename each of them before you compose them into one program. A
+    /// renamed component type can also be specialized, which keeps the new
+    /// name.
+    ///
+    /// Reflection reports the new name through
+    /// [`EntryPointLayout::name_override`], while [`EntryPointLayout::name`]
+    /// and [`ProgramLayout::find_entry_point_by_name`] keep the name of the
+    /// source. The SPIR-V, the binary shader format of Vulkan, that
+    /// [`LinkedProgram::entry_point_code`] returns holds the new name only when
+    /// [`CompilerOptions::vulkan_use_entry_point_name`] is on, and the name
+    /// `main` otherwise. An empty `name` keeps the name of the source.
+    ///
+    /// [`EntryPointLayout::name_override`]: crate::reflection::EntryPointLayout::name_override
+    /// [`EntryPointLayout::name`]: crate::reflection::EntryPointLayout::name
+    ///
+    /// # Examples
+    ///
+    /// This example combines two specializations of one generic entry point
+    /// into one program, with a name for each. `generic` is a composition of
+    /// the entry point alone:
+    ///
+    /// ```
+    /// use slang_compiler::reflection::Type;
+    /// use slang_compiler::{Component, ComponentType, LinkedProgram, Module, SpecializationArg};
+    ///
+    /// fn both(
+    ///     module: &Module,
+    ///     generic: &ComponentType,
+    ///     metal: Type<'_>,
+    ///     glass: Type<'_>,
+    /// ) -> slang_compiler::Result<LinkedProgram> {
+    ///     let variant = |material, name| {
+    ///         generic
+    ///             .specialize(&[SpecializationArg::Type(material)])?
+    ///             .into_value()
+    ///             .rename_entry_point(name)
+    ///     };
+    ///     let shade_metal = variant(metal, "shadeMetal")?;
+    ///     let shade_glass = variant(glass, "shadeGlass")?;
+    ///     let program = module
+    ///         .session()
+    ///         .compose(&[
+    ///             Component::Module(module),
+    ///             Component::ComponentType(&shade_metal),
+    ///             Component::ComponentType(&shade_glass),
+    ///         ])?
+    ///         .into_value();
+    ///     Ok(program.link()?.into_value())
+    /// }
+    /// # let _ = both;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind [`ErrorKind::InvalidArgument`] when the
+    /// component type does not have exactly one entry point or `name` contains
+    /// a NUL byte, which the crate checks before it calls Slang, and the kind
+    /// that Slang's result code maps to when Slang cannot rename the entry
+    /// point.
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    pub fn rename_entry_point(&self, name: &str) -> Result<Self> {
+        let operation = Operation::RenameEntryPoint;
+        if self.entry_point_count != 1 {
+            return Err(
+                Error::new(ErrorKind::InvalidArgument, operation).with_detail(format!(
+                    "the component type has {} entry points, and Slang renames the entry point of a component type with exactly one",
+                    self.entry_point_count
+                )),
+            );
+        }
+        let c_name = c_string(name, operation, "the entry point name")?;
+        guard::call("ComponentType::rename_entry_point", || {
+            let mut out: *mut IComponentType = ptr::null_mut();
+            // SAFETY: `self.raw` points to a live component type of
+            // `self.session` with one entry point, which the check above
+            // established. `c_name` is a NUL-terminated string that lives
+            // until the call returns, and Slang copies it. `out` is a live
+            // out-pointer, and the call runs with the Slang call guard raised.
+            let result = unsafe {
+                guard::abort_on_exception("IComponentType::renameEntryPoint", || {
+                    IComponentType::renameEntryPoint(
+                        self.raw.as_ptr(),
+                        c_name.as_ptr(),
+                        &raw mut out,
+                    )
+                })
+            };
+            // SAFETY: `renameEntryPoint` returns a new reference, and it has no
+            // diagnostics output, so the null pointer stands for none.
+            let Compiled { value: raw, .. } =
+                unsafe { blob::take_output(operation, result, out, ptr::null_mut()) }?;
+            Ok(Self {
+                raw,
+                session: self.session.clone(),
+                entry_point_count: self.entry_point_count,
             })
         })
     }
@@ -2031,6 +2140,93 @@ mod tests {
                 mode == Specialize::FailWithOutput
             );
         }
+    }
+
+    #[test]
+    fn rename_entry_point_returns_a_new_component_type_that_holds_its_input() {
+        let fixture = Fixture::new(1);
+        let composed = fixture.composed();
+        let renamed = composed
+            .rename_entry_point("shadeMetal")
+            .expect("the fake renames");
+        assert_ne!(renamed.as_raw(), composed.as_raw());
+        assert_eq!(renamed.entry_point_count(), 1);
+        assert_eq!(
+            fake::calls(&fixture.log).last(),
+            Some(&Event::rename_entry_point("composite", "shadeMetal"))
+        );
+        drop(composed);
+        assert!(!fixture.log.events().contains(&Event::freed("composite")));
+        drop(renamed);
+        assert_eq!(
+            fake::releases(&fixture.log, &["renamed", "composite"])
+                .into_iter()
+                .filter(|event| matches!(event, Event::Freed { .. }))
+                .collect::<Vec<_>>(),
+            [Event::freed("renamed"), Event::freed("composite")]
+        );
+    }
+
+    #[test]
+    fn rename_entry_point_checks_the_count_and_the_name_before_any_call() {
+        let fixture = Fixture::new(1);
+        let entry_point = fixture
+            .module
+            .entry_point(FAKE_ENTRY_POINT)
+            .expect("the fake finds its entry point");
+        let compose = |parts: &[Component<'_>]| {
+            fixture
+                .session
+                .compose(parts)
+                .expect("the fake composes")
+                .into_value()
+        };
+        let none = compose(&[Component::Module(&fixture.module)]);
+        let one = fixture.composed();
+        let two = compose(&[
+            Component::EntryPoint(&entry_point),
+            Component::EntryPoint(&entry_point),
+        ]);
+        let before = fake::calls(&fixture.log);
+        let cases = [
+            (
+                none,
+                "shade",
+                "cannot rename an entry point: the component type has 0 entry points, and Slang renames the entry point of a component type with exactly one",
+            ),
+            (
+                two,
+                "shade",
+                "cannot rename an entry point: the component type has 2 entry points, and Slang renames the entry point of a component type with exactly one",
+            ),
+            (
+                one,
+                "a\0b",
+                "cannot rename an entry point: the entry point name contains a NUL byte at byte 1, which Slang cannot take",
+            ),
+        ];
+        for (component, name, message) in cases {
+            let error = component
+                .rename_entry_point(name)
+                .expect_err("the argument is invalid");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::RenameEntryPoint);
+            assert_eq!(error.to_string(), message);
+        }
+        assert_eq!(fake::calls(&fixture.log), before);
+    }
+
+    #[test]
+    fn rename_entry_point_failure_is_an_internal_error() {
+        let fixture = Fixture::new(1);
+        fixture.script().rename_fails.set(true);
+        let error = fixture
+            .composed()
+            .rename_entry_point("shade")
+            .expect_err("the fake fails");
+        assert_eq!(error.kind(), ErrorKind::Internal);
+        assert_eq!(error.operation(), Operation::RenameEntryPoint);
+        assert_eq!(error.code(), Some(SlangResult::SLANG_FAIL.0));
     }
 
     #[test]

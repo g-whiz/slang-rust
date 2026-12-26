@@ -361,6 +361,11 @@ pub enum Operation {
     /// A query of reflection, by a method of a handle of the module
     /// [`reflection`](crate::reflection).
     Reflect,
+    /// The renaming of the entry point of a component type, by
+    /// [`ComponentType::rename_entry_point`].
+    ///
+    /// [`ComponentType::rename_entry_point`]: crate::ComponentType::rename_entry_point
+    RenameEntryPoint,
 }
 
 impl Operation {
@@ -390,6 +395,7 @@ impl Operation {
             Self::ReadBlob => "read a blob",
             Self::Layout => "lay out a component type",
             Self::Reflect => "read reflection",
+            Self::RenameEntryPoint => "rename an entry point",
         }
     }
 }
@@ -700,6 +706,7 @@ mod tests {
             (Operation::ReadBlob, "cannot read a blob"),
             (Operation::Layout, "cannot lay out a component type"),
             (Operation::Reflect, "cannot read reflection"),
+            (Operation::RenameEntryPoint, "cannot rename an entry point"),
         ];
         for (operation, text) in cases {
             assert_eq!(

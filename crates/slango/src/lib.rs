@@ -44,18 +44,19 @@
 //! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], a
 //! [`RayTracingPipeline`], a [`RayTracingPipelineBuilder`], an [`Adam`], a
 //! [`Call`], a [`Draw`], a [`Trace`], a [`FunctionCall`], a [`Batch`], a
-//! [`Submission`], a [`Readback`], and a [`GpuTimer`] hold GPU objects, so
-//! none of them is [`Send`] or [`Sync`], and each stays on the thread that
+//! [`Submission`], a [`Readback`], a [`GpuTimer`], a [`LinkSession`], and a
+//! [`LinkModule`] hold GPU objects or objects of the Slang compiler, so none of
+//! them is [`Send`] or [`Sync`], and each stays on the thread that
 //! created its [`Device`]. A program sends results to other threads as plain
 //! data. An [`Error`], an [`ErrorKind`], the options structs, and the
 //! enumerations are [`Send`] and [`Sync`].
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
-//! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], and a
-//! [`RayTracingPipeline`] are cheap to clone. With the feature `wgpu`, the
-//! crate loads every shader through wgpu's validated path. It contains no
-//! unsafe code.
+//! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], a
+//! [`RayTracingPipeline`], a [`LinkSession`], and a [`LinkModule`] are cheap to
+//! clone. With the feature `wgpu`, the crate loads every shader through wgpu's
+//! validated path. It contains no unsafe code.
 //!
 //! # Examples
 //!
@@ -387,6 +388,21 @@
 //! - With the feature `wgpu`, the load of a module fails with
 //!   [`ErrorKind::UnsupportedShader`] when a kernel calls `GetDimensions` on a
 //!   `Texture2DArray`. Pass the sizes as `uniform` values instead.
+//!
+//! # Linking user modules
+//!
+//! A program whose users write Slang code of their own, such as the material
+//! of a renderer, combines that code with its shaders through a
+//! [`LinkSession`]. The session loads each file as a [`LinkModule`], and
+//! [`LinkSession::link`] makes an ordinary [`Module`] of the ones that it
+//! lists. [`LinkOptions`] gives the types for generic entry points and the
+//! types between which a shader chooses at run time. A type or a constant that
+//! a shader declares as `extern` and a user's file defines as `export` needs
+//! no option.
+//!
+//! The session keeps its loaded modules, so a link with one more file does not
+//! compile the shaders of the program again. The example of [`LinkSession`]
+//! links a kernel with a type of another module.
 //!
 //! # Training a neural network
 //!
@@ -1161,8 +1177,20 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! # Changes from 1.0.0
 //!
-//! A program that was written for `1.0.0` needs no change. The crate gained
-//! these parts for textures:
+//! A program that was written for `1.0.0` needs a change only when an entry
+//! point, or the two entry points of a render pipeline together, use two
+//! parameters with one path. A program can set only one of the two, and with
+//! `1.0.0` the shader could read 0 from the other without an error. Rename one
+//! of them, because these calls now fail with [`ErrorKind::InvalidArgument`]:
+//!
+//! - [`Module::kernel`], for a kernel that uses two such parameters, such as a
+//!   global `uniform float x` and a `uniform float x` of its own.
+//! - [`RenderPipeline::new`] and [`RayTracingPipelineBuilder::build`], for an
+//!   entry point that does.
+//! - [`RenderPipeline::new`], for two entry points that use different
+//!   parameters with one path, such as a constant buffer `p` of each.
+//!
+//! The crate gained these parts for textures:
 //!
 //! - Shapes and mip levels: [`Texture::new`] and [`Texture::from_data`] take
 //!   [`TextureOptions`] with a [`TextureShape`]. [`Texture::level`] returns a
@@ -1194,6 +1222,17 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - Debug groups: [`Batch::debug_group`] names commands of a batch, and
 //!   [`DeviceOptions::debug_labels`], which
 //!   [`DeviceOptions::with_debug_labels`] sets, turns the names on for Vulkan.
+//!
+//! It also gained these parts for linking:
+//!
+//! - Links: [`LinkSession::link`] makes a [`Module`] of several [`LinkModule`]s,
+//!   with the types that [`LinkOptions`] gives as a [`Specialization`] or a
+//!   [`TypeConformance`], as [Linking user modules](#linking-user-modules)
+//!   describes.
+//! - Links with the file of the macro `shader!` of `slango-macros`, with the
+//!   feature `rhi` only: the generated `Shader::link_modules` loads the file
+//!   into a [`LinkSession`], and `Shader::from_module` returns the `Shader` of a
+//!   linked module.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1357,6 +1396,11 @@ mod layout;
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
+mod link;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
 mod marshal;
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1465,6 +1509,11 @@ pub use indirect::{DispatchArguments, DrawArguments, DrawIndexedArguments};
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use kernel::Kernel;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use link::{LinkModule, LinkOptions, LinkSession, Specialization, TypeConformance};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

@@ -6,6 +6,8 @@
 //! the same shaders.
 
 #[cfg(feature = "rhi")]
+mod linking;
+#[cfg(feature = "rhi")]
 mod ray_tracing;
 
 use slango::Buffer;
@@ -35,6 +37,12 @@ mod layouts {
 mod byte_address {
     slango_macros::shader!(
         "../../../../crates/slango-macros/tests/macros/shaders/byte-address.slang"
+    );
+}
+
+mod link_kernels {
+    slango_macros::shader!(
+        "../../../../crates/slango-macros/tests/macros/shaders/link-kernels.slang"
     );
 }
 
@@ -417,5 +425,19 @@ fn a_file_with_a_byte_address_buffer_loads_on_cuda_and_the_device_rejects_its_ke
         .double_values()
         .expect_err("a CUDA device counts every parameter as used");
     assert_eq!(error.kind(), slango::ErrorKind::Unsupported);
+    Ok(())
+}
+
+#[test]
+fn kernels_with_the_names_of_the_link_methods_run_through_their_methods() -> slango::Result<()> {
+    let device = device();
+    let shader = link_kernels::Shader::load(&device)?;
+    let results = Buffer::<f32>::zeroed(&device, 4)?;
+    let args = link_kernels::LinkModulesArgs { results: &results };
+    shader.link_modules()?.dispatch(&args, [4, 1, 1])?;
+    assert_eq!(results.read()?, [2.0; 4]);
+    let args = link_kernels::FromModuleArgs { results: &results };
+    shader.from_module()?.dispatch(&args, [4, 1, 1])?;
+    assert_eq!(results.read()?, [1.0; 4]);
     Ok(())
 }

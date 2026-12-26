@@ -22,7 +22,7 @@ pub(crate) use cooperative::CooperativeVectorMatrix;
 pub(crate) use device::Device;
 pub(crate) use kernel::Kernel;
 pub use module::Embedded;
-pub(crate) use module::Module;
+pub(crate) use module::{LinkSession, Module};
 pub(crate) use ray_tracing::RayTracingPipeline;
 pub(crate) use readback::Readback;
 pub(crate) use render::RenderPipeline;

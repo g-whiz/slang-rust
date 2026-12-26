@@ -48,7 +48,7 @@ void plan() { arguments[0] = { 3, 1, first, 0 }; }
     unsafe_code,
     reason = "only a promise of the program makes an indirect command, and a test has no other way to one"
 )]
-pub(super) fn promise() -> IndirectPromise {
+pub(in crate::gpu) fn promise() -> IndirectPromise {
     // SAFETY: every argument buffer of these tests that reaches a command
     // holds counts within the limits of every device and the first instance 0,
     // no shader of such a command uses the buffer, and each command gets a

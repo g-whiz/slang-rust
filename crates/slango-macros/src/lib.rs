@@ -184,6 +184,10 @@
 //! `render_pipeline`, and a kernel or a structure whose type would be
 //! `RenderPipelineOptions` or `ShaderRenderPipeline`.
 //!
+//! A kernel whose method is `link_modules` or `from_module` compiles and keeps
+//! that name. The file then gets no generated method of that name for a link,
+//! and every other item stays the same.
+//!
 //! The private items of the generated code, and whatever it names in the
 //! hidden module of `slango`, can change in every version.
 //!
@@ -253,6 +257,15 @@
 //!   compile error. Make the included file a module and `import` it, or use
 //!   the feature `wgpu`, with which such a file works. The macro does not
 //!   report a file that is both included and imported.
+//! - With the feature `wgpu` of `slango`, `Shader` takes no module of a user,
+//!   because the crate embeds compiled code. Load the Slang file at run time
+//!   into a [`slango::LinkSession`](../slango/struct.LinkSession.html) instead.
+//! - A type or a constant that the Slang file declares as `extern` and a
+//!   kernel uses needs a default, such as `extern struct Tint : ITint =
+//!   Plain;`, because the macro compiles the file without the module that
+//!   exports it.
+//! - A generic entry point gets no item, because it has no code until a link
+//!   gives it its types. Reach its specialization through `Shader::module`.
 //! - The method, the kernel struct, and the arguments struct of a kernel that
 //!   uses an acceleration structure, and every item for ray tracing
 //!   pipelines, exist only with the feature `rhi` of `slango`. With the
@@ -523,7 +536,14 @@ const EXPECTED_PATH: &str =
 /// - `Shader`, with `Shader::load`, which loads the module on a
 ///   [`slango::Device`](../slango/struct.Device.html) from what the crate
 ///   embeds, and `Shader::module`, which returns the
-///   [`slango::Module`](../slango/struct.Module.html).
+///   [`slango::Module`](../slango/struct.Module.html). With the feature `rhi`
+///   of `slango` only, `Shader::link_modules` loads the Slang file and the
+///   modules that it imports into a
+///   [`slango::LinkSession`](../slango/struct.LinkSession.html), and
+///   `Shader::from_module` returns the `Shader` of the result of a link with
+///   the modules of a user. A file with a kernel whose method has one of these
+///   two names gets the method of the kernel instead. Rename the kernel to get
+///   both.
 /// - For each compute entry point, a kernel struct whose name is the name of
 ///   the entry point in upper camel case, such as `Saxpy` for `saxpy`, and
 ///   a method of `Shader` that returns it, whose name is the name in snake
@@ -685,6 +705,8 @@ const EXPECTED_PATH: &str =
 ///
 /// - Input of neither form.
 /// - A Slang file that cannot be read or compiled.
+/// - A kernel that uses two parameters with one path, such as a global
+///   `uniform float x` and a `uniform float x` of its own.
 /// - With the feature `rhi` of `slango`, a file that the Slang file or a
 ///   module that it imports includes with `#include` or `__include`. Such a
 ///   file works with the feature `wgpu`.

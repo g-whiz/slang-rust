@@ -48,9 +48,9 @@ fn every_test_shader_precompiles_to_the_snapshot_and_description_that_a_load_com
     assert!(paths.len() >= 5, "the test shaders {paths:?}");
     for path in paths {
         let file = SourceFile::read(&path, &[]).expect("the shader is read");
-        let loaded = layout::compile(&file.source(), None, &Messages::default())
+        let (loaded, _) = layout::compile(&file.source(), None, &Messages::default())
             .expect("the shader compiles");
-        let compilation = layout::compile(
+        let (compilation, _) = layout::compile(
             &file.source(),
             Some(RayTracingRecords),
             &Messages::default(),
@@ -573,6 +573,57 @@ void missBiased(inout Payload payload, uniform float bias) { payload.value = bia
 }
 
 #[test]
+fn a_generic_entry_point_is_left_out_of_a_module_with_a_ray_generation_entry_point() {
+    let precompiled = precompile_text(
+        r#"
+interface IMaterial { float shade(); }
+
+RWStructuredBuffer<float> results;
+
+[raypayload]
+struct Payload { float value : read(caller) : write(caller, closesthit, miss); };
+
+[shader("raygeneration")]
+void castRays() { results[DispatchRaysIndex().x] = 1.0; }
+
+[shader("closesthit")]
+void hit<M : IMaterial>(inout Payload payload, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    M material = {};
+    payload.value = material.shade();
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void shade<M : IMaterial>() { M material = {}; results[0] = material.shade(); }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void clear() { results[0] = 0.0; }
+"#,
+    )
+    .expect("the module precompiles");
+    let interface = precompiled.interface;
+    assert_eq!(
+        stages(&interface),
+        [("castRays", RayTracingStage::RayGeneration)]
+    );
+    let kernels: Vec<&str> = interface
+        .kernels
+        .iter()
+        .map(|kernel| kernel.name.as_str())
+        .collect();
+    assert_eq!(kernels, ["clear"]);
+    let snapshot = decode(&precompiled.encoded).expect("the encoded snapshot decodes");
+    let kernels: Vec<&str> = snapshot
+        .kernels
+        .iter()
+        .map(|kernel| kernel.layout.name.as_str())
+        .collect();
+    assert_eq!(kernels, ["clear"]);
+}
+
+#[test]
 fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_generation_entry_point() {
     for refusal in &REFUSALS {
         let interface = precompile_text(&refusal.source(""))
@@ -708,6 +759,35 @@ void run(uint3 id : SV_DispatchThreadID, uniform float* values) { values[id.x] =
             error
                 .to_string()
                 .contains("the kernel `run` uses the pointer `values`"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_kernel_that_uses_two_parameters_of_one_name_does_not_precompile() {
+    for (pointer, read) in [
+        ("", "x + readGlobal()"),
+        ("uniform float *pointer;", "x + readGlobal() + *pointer"),
+    ] {
+        let error = precompile_text(&format!(
+            r#"
+uniform float x;
+{pointer}
+RWStructuredBuffer<float> results;
+float readGlobal() {{ return x; }}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void own(uint3 id : SV_DispatchThreadID, uniform float x) {{ results[id.x] = {read}; }}
+"#
+        ))
+        .expect_err("`x` stands for two values");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .contains("the kernel `own` uses two parameters at the path `x`"),
             "{error}"
         );
     }

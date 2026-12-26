@@ -192,8 +192,30 @@ fn a_kernel_that_uses_a_pointer_is_unsupported() {
 }
 
 #[test]
+fn a_kernel_that_uses_two_parameters_of_one_name_is_refused_with_its_path() {
+    let (_, text, causes) = failure("shared_name.slang");
+    assert_eq!(text, "cannot generate the bindings of the Slang file");
+    assert!(
+        causes.iter().any(|cause| cause
+            .contains("the kernel `addFactors` uses two parameters at the path `factor`")),
+        "{causes:?}"
+    );
+}
+
+#[test]
 fn a_file_with_only_ray_tracing_entry_points_gives_the_items_of_its_pipelines() {
     insta::assert_snapshot!(bindings("ray_tracing.slang"));
+}
+
+#[test]
+fn a_generic_entry_point_gets_no_item() {
+    let bindings = bindings("generic_entry_points.slang");
+    for name in ["CastRays", "HitPlain", "fn clear_results"] {
+        assert!(bindings.contains(name), "{name}\n{bindings}");
+    }
+    for name in ["HitMaterial", "ShadeMaterial", "shade_material"] {
+        assert!(!bindings.contains(name), "{name}\n{bindings}");
+    }
 }
 
 #[test]

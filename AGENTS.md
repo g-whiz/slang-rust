@@ -109,6 +109,7 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M16, calls of plain Slang functions, automatic differentiation, and tensors in `slango`.
 - M17, neural primitives: the optimizer `Adam`, cooperative vectors, the module `slang.neural` behind the feature `neural`, and the example `fit-function`.
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
+- M19, link sessions of `slango`, which link user modules at run time, is implemented in `slang-compiler`, `slango`, and `slango-macros` and is in no published version.
 - M20, textures of several shapes with mip levels, high dynamic range and integer formats, and writes from a shader on the backend `rhi`, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. Some of its exit criteria are open (Section 15.24 of that design).
 - M22, fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and batches in the backend `rhi` of `slango`.
 

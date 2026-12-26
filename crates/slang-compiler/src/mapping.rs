@@ -46,7 +46,8 @@ impl Operation {
             | Self::QueryMetadata
             | Self::ReadBlob
             | Self::Layout
-            | Self::Reflect => Class::Other,
+            | Self::Reflect
+            | Self::RenameEntryPoint => Class::Other,
         }
     }
 }

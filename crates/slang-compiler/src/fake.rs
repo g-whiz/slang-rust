@@ -79,6 +79,10 @@ pub(crate) enum Event {
         object: &'static str,
         options: Vec<OptionSnapshot>,
     },
+    RenameEntryPoint {
+        object: &'static str,
+        name: String,
+    },
 }
 
 impl Event {
@@ -111,6 +115,13 @@ impl Event {
 
     pub(crate) fn call(object: &'static str, method: &'static str) -> Self {
         Self::Call { object, method }
+    }
+
+    pub(crate) fn rename_entry_point(object: &'static str, name: &str) -> Self {
+        Self::RenameEntryPoint {
+            object,
+            name: name.to_owned(),
+        }
     }
 
     pub(crate) fn set_shared_library_loader(
@@ -1004,6 +1015,9 @@ pub(crate) struct Script {
     pub(crate) link: Cell<Link>,
     /// What `specialize` returns.
     pub(crate) specialize: Cell<Specialize>,
+    /// Whether `renameEntryPoint` returns `SLANG_FAIL` and a null output
+    /// instead of a new object that holds the input.
+    pub(crate) rename_fails: Cell<bool>,
     /// What `createCompositeComponentType` returns.
     pub(crate) compose: Cell<Compose>,
     /// What the calls that generate code or metadata return.
@@ -1883,11 +1897,28 @@ unsafe extern "system" fn component_host_callable(
 }
 
 unsafe extern "system" fn component_rename(
-    _: *mut IComponentType,
-    _: *const c_char,
-    _: *mut *mut IComponentType,
+    this: *mut IComponentType,
+    name: *const c_char,
+    out: *mut *mut IComponentType,
 ) -> SlangResult {
-    SlangResult::SLANG_E_NOT_IMPLEMENTED
+    // SAFETY: the vtable belongs to a live fake component type only.
+    let object = unsafe { component(this) };
+    // SAFETY: the crate passes a live NUL-terminated string.
+    let name = unsafe { read_text(name) };
+    object
+        .log
+        .push(Event::rename_entry_point(object.name, &name));
+    // SAFETY: the crate keeps the session of a component alive.
+    let script = unsafe { session_script(object.state.session) };
+    if script.rename_fails.get() {
+        return SlangResult::SLANG_FAIL;
+    }
+    let input = NonNull::new(this).expect("the crate passes a non-null component");
+    let renamed =
+        FakeComponent::create_holding(&object.log, "renamed", object.state.session, vec![input]);
+    // SAFETY: the crate passes a live out-pointer.
+    unsafe { out.write(renamed.as_ptr()) };
+    SlangResult::SLANG_OK
 }
 
 const fn component_vtable<V: 'static>() -> IComponentTypeVtbl {
@@ -2406,6 +2437,11 @@ pub(crate) fn releases(log: &Log, names: &[&str]) -> Vec<Event> {
 pub(crate) fn calls(log: &Log) -> Vec<Event> {
     log.events()
         .into_iter()
-        .filter(|event| matches!(event, Event::Call { .. } | Event::LinkWithOptions { .. }))
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Call { .. } | Event::LinkWithOptions { .. } | Event::RenameEntryPoint { .. }
+            )
+        })
         .collect()
 }

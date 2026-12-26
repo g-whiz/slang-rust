@@ -3,7 +3,8 @@ use std::path::{self, Path, PathBuf};
 use std::rc::Rc;
 
 use slang_compiler::{
-    CompileTarget, CompilerOptions, Diagnostics, GlobalSession, LinkedProgram, Target, Toggle,
+    CompileTarget, CompilerOptions, Diagnostics, GlobalSession, LinkedProgram, Session, Target,
+    Toggle,
 };
 
 use super::device::Device;
@@ -14,9 +15,10 @@ use crate::encoding;
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::{FIND, FunctionModule, Generated, Mode, get_or_try_init};
 use crate::layout::{
-    self, Binding, Compiled, CompiledKernel, KernelLayout, Messages, Rejection, Resource, Source,
-    Usage, UsageSource,
+    self, Binding, Compiled, CompiledKernel, Composition, KernelLayout, Messages, Rejection,
+    Resource, Source, Usage, UsageSource,
 };
+use crate::link::{Repeated, ambiguous_kernel, no_functions};
 use crate::module::{Loaded, Origin, RejectedKernel};
 
 /// A module that generated code embeds for the backend wgpu: its layout
@@ -41,13 +43,33 @@ pub(crate) struct Module {
     functions: Rc<Functions>,
 }
 
+/// Where the functions of a module come from.
+enum Functions {
+    /// The module was loaded from source.
+    Compiled(SourceFunctions),
+    /// The module is an embedded snapshot, which has no source.
+    Embedded,
+    /// The module is the result of a link.
+    Linked,
+}
+
+impl Functions {
+    /// Returns the functions of a module that was loaded from source, or the
+    /// error of the other modules.
+    fn compiled(&self) -> Result<&SourceFunctions> {
+        match self {
+            Self::Compiled(functions) => Ok(functions),
+            Self::Embedded => Err(no_source()),
+            Self::Linked => Err(no_functions()),
+        }
+    }
+}
+
 /// The module that the lookup of a function reads, compiled at the first
 /// lookup, so that a program that looks up no function keeps no Slang
 /// object.
-struct Functions {
-    /// The source of the module, or `None` for an embedded snapshot, which
-    /// holds none.
-    source: Option<OwnedSource>,
+struct SourceFunctions {
+    source: OwnedSource,
     module: OnceCell<slang_compiler::Module>,
     linked: OnceCell<LinkedProgram>,
     /// The module compiled once more at the first derivative, in the session
@@ -122,23 +144,75 @@ impl OwnedSource {
     }
 }
 
+/// The Slang session of a [`crate::LinkSession`], with the settings of a
+/// load.
+pub(crate) struct LinkSession {
+    session: Session,
+}
+
+impl LinkSession {
+    pub(crate) fn new(_device: &Device, search_paths: &[PathBuf]) -> Result<Self> {
+        let global = GlobalSession::new().map_err(Error::compile)?;
+        let target = Target::new(CompileTarget::Spirv);
+        Ok(Self {
+            session: layout::session(&global, target, None, search_paths)?,
+        })
+    }
+
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
+}
+
 impl Module {
+    /// Returns whether a load records the entry points of ray tracing stages,
+    /// which wgpu runs none of.
+    pub(crate) fn records_ray_tracing(_device: &Device) -> bool {
+        false
+    }
+
+    /// Compiles `composition`, whose modules belong to `session`, to SPIR-V
+    /// and creates every kernel of it on the device. `messages` holds the
+    /// messages of Slang for the composition.
+    pub(crate) fn link(
+        device: &Device,
+        session: &LinkSession,
+        composition: Composition,
+        repeated: &[Repeated],
+        messages: Messages,
+    ) -> Result<Loaded> {
+        let program = composition.link_all(&messages)?;
+        let Composition { generic, .. } = composition;
+        let target = session.session.target_index(0).map_err(Error::compile)?;
+        let (compiled, _) = layout::compile_program(&program, target, None, &messages)?;
+        let mut loaded = Self::load_compiled(device, compiled, repeated, Functions::Linked)?;
+        loaded.leave_out(&generic, Self::records_ray_tracing(device));
+        loaded.diagnostics = messages.into_diagnostics();
+        Ok(loaded)
+    }
+
     /// Compiles the module of `source` to SPIR-V and creates every kernel of
     /// it on the device.
     pub(crate) fn load(device: &Device, source: &Source<'_>, _origin: Origin) -> Result<Loaded> {
         let messages = Messages::default();
-        let compiled = layout::compile(source, None, &messages)?.compiled;
-        let source = OwnedSource::new(source);
-        Ok(Loaded {
-            diagnostics: messages.into_diagnostics(),
-            ..Self::load_compiled(device, compiled, Some(source))?
-        })
+        let (compilation, generic) = layout::compile(source, None, &messages)?;
+        let functions = Functions::Compiled(SourceFunctions {
+            source: OwnedSource::new(source),
+            module: OnceCell::new(),
+            linked: OnceCell::new(),
+            derivatives: OnceCell::new(),
+        });
+        let mut loaded = Self::load_compiled(device, compilation.compiled, &[], functions)?;
+        loaded.leave_out(&generic, Self::records_ray_tracing(device));
+        loaded.diagnostics = messages.into_diagnostics();
+        Ok(loaded)
     }
 
     /// Decodes the encoded snapshot of an embedded module and creates every
     /// kernel of it on the device, with no call into Slang.
     pub(crate) fn load_embedded(device: &Device, embedded: &Embedded<'_>) -> Result<Loaded> {
-        Self::load_compiled(device, encoding::decode(embedded.encoded)?, None)
+        let compiled = encoding::decode(embedded.encoded)?;
+        Self::load_compiled(device, compiled, &[], Functions::Embedded)
     }
 
     /// Creates every kernel of the snapshot of a compilation on the device,
@@ -146,13 +220,15 @@ impl Module {
     /// structure, which wgpu runs only behind an experimental feature, a
     /// pointer, which naga does not read, a read-write texture, which wgpu
     /// offers for few formats, or cooperative vectors, which wgpu lacks, or
-    /// more storage buffers than the device binds. The module keeps
-    /// such a kernel as a rejection. The module keeps `source` for its
-    /// functions.
+    /// more storage buffers than the device binds. The module keeps such a kernel
+    /// as a rejection. It also keeps as a rejection each kernel and render entry
+    /// point that uses two parameters with one path, or a global parameter whose
+    /// name is among `repeated`, the repeated names of a link.
     fn load_compiled(
         device: &Device,
         compiled: Compiled,
-        source: Option<OwnedSource>,
+        repeated: &[Repeated],
+        functions: Functions,
     ) -> Result<Loaded> {
         let mut kernels = Vec::new();
         let mut rejected = Vec::new();
@@ -163,7 +239,9 @@ impl Module {
             cooperative_vectors,
         } in compiled.kernels
         {
-            if let Some(rejection) = rejection(&layout, cooperative_vectors, max_storage_buffers) {
+            let rejection = ambiguous_kernel(&layout, repeated)
+                .or_else(|| rejection(&layout, cooperative_vectors, max_storage_buffers));
+            if let Some(rejection) = rejection {
                 rejected.push(RejectedKernel {
                     name: layout.name,
                     rejection,
@@ -173,35 +251,29 @@ impl Module {
             let kernel = Kernel::create(device, &layout, spirv)?;
             kernels.push((layout, kernel));
         }
-        Ok(Loaded {
+        let mut loaded = Loaded {
             module: Self {
-                functions: Rc::new(Functions {
-                    source,
-                    module: OnceCell::new(),
-                    linked: OnceCell::new(),
-                    derivatives: OnceCell::new(),
-                }),
+                functions: Rc::new(functions),
             },
             kernels,
             rejected,
             render: compiled.render,
             ray_tracing: Vec::new(),
             diagnostics: Diagnostics::default(),
-        })
+        };
+        loaded.refuse_ambiguous(repeated);
+        Ok(loaded)
     }
 
     /// Returns the module compiled from the kept source, which the first
     /// call compiles in a session of its own with the settings of the load.
     pub(crate) fn functions(&self) -> Result<FunctionModule<'_>> {
-        let Functions {
+        let SourceFunctions {
             source,
             module,
             linked,
             ..
-        } = &*self.functions;
-        let Some(source) = source else {
-            return Err(no_source());
-        };
+        } = self.functions.compiled()?;
         let module = get_or_try_init(module, || {
             let global = GlobalSession::new().map_err(Error::compile)?;
             source.compile(&global, CompilerOptions::default())
@@ -218,12 +290,11 @@ impl Module {
     /// from GLSL. naga rejects most derivatives of functions with a loop in
     /// the SPIR-V that Slang generates directly.
     fn derivatives(&self, module: &slang_compiler::Module) -> Result<&slang_compiler::Module> {
-        let Functions {
+        let SourceFunctions {
             source,
             derivatives,
             ..
-        } = &*self.functions;
-        let source = source.as_ref().ok_or_else(no_source)?;
+        } = self.functions.compiled()?;
         get_or_try_init(derivatives, || {
             let options = CompilerOptions::new().emit_spirv_directly(Toggle::Off);
             source.compile(module.session().global_session(), options)

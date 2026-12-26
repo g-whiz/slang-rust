@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies `slango`, the high-level library for running Slang code on a GPU from Rust, as milestones M3 and M4 define it, with the compute kernel example and the windowed renderer example. `slango` calls the existing compute entry points of a Slang module on wgpu, with bindings built from Slang's reflection alone, and draws with existing vertex and fragment entry points into a texture. The design rests on the facts about Slang's SPIR-V on wgpu's validated shader path, loads a module into an owned layout snapshot that frees every Slang object, and uses no unsafe code. The wgpu backend sits behind a default Cargo feature, the functions that take or return a wgpu object sit behind an opt-in feature that is exempt from semantic versioning, and every public option struct and enumeration is non-exhaustive. For M10, it specifies a second backend: slang-rhi behind the opt-in Cargo feature `rhi`, which excludes the feature `wgpu`, so that each build has exactly one backend, at parity with wgpu for compute kernels and for vertex and fragment pipelines, with every public type that holds a GPU object neither `Send` nor `Sync`. For M14, it specifies ray tracing on the backend `rhi`: bottom-level structures of triangles and boxes, top-level structures of instances with their update and compaction, ray tracing pipelines whose hit groups a program names in a builder, the dispatch of rays with parameters set by name, ray queries from compute kernels, and the headless path tracer example, while the backend `wgpu` reports ray tracing as unsupported. For M15, it specifies the opt-in device types CUDA, with ray tracing through OptiX, and the CPU on the backend `rhi`, chosen through an option of the device, with the walk and the marshalling that their targets need and the calls that each type refuses. For M16, it specifies calls of plain Slang functions on both backends: a kernel that `slango` generates and caches for each signature, tensors with views, broadcasting, and reverse-mode gradients that accumulate without an optional device feature. For M17, it specifies the optimizer Adam on both backends, a setter that binds the gradient of a tensor to a kernel, half-precision matrices for cooperative vectors on the backend `rhi`, the opt-in Cargo feature `neural` with Slang's module `slang.neural`, and an example that fits a small network to a function. For M20, it specifies textures of several shapes with mip levels, high dynamic range and integer formats on both backends, and textures that a shader writes on the backend `rhi`. For M22, it specifies the batch, which records several commands for one submission on the backend `rhi`, with indirect commands, completion without a blocking read, read-back, and the GPU time of a range of commands, while the backend `wgpu` reports all of them as unsupported.
+This document specifies `slango`, the high-level library for running Slang code on a GPU from Rust, as milestones M3 and M4 define it, with the compute kernel example and the windowed renderer example. `slango` calls the existing compute entry points of a Slang module on wgpu, with bindings built from Slang's reflection alone, and draws with existing vertex and fragment entry points into a texture. The design rests on the facts about Slang's SPIR-V on wgpu's validated shader path, loads a module into an owned layout snapshot that frees every Slang object, and uses no unsafe code. The wgpu backend sits behind a default Cargo feature, the functions that take or return a wgpu object sit behind an opt-in feature that is exempt from semantic versioning, and every public option struct and enumeration is non-exhaustive. For M10, it specifies a second backend: slang-rhi behind the opt-in Cargo feature `rhi`, which excludes the feature `wgpu`, so that each build has exactly one backend, at parity with wgpu for compute kernels and for vertex and fragment pipelines, with every public type that holds a GPU object neither `Send` nor `Sync`. For M14, it specifies ray tracing on the backend `rhi`: bottom-level structures of triangles and boxes, top-level structures of instances with their update and compaction, ray tracing pipelines whose hit groups a program names in a builder, the dispatch of rays with parameters set by name, ray queries from compute kernels, and the headless path tracer example, while the backend `wgpu` reports ray tracing as unsupported. For M15, it specifies the opt-in device types CUDA, with ray tracing through OptiX, and the CPU on the backend `rhi`, chosen through an option of the device, with the walk and the marshalling that their targets need and the calls that each type refuses. For M16, it specifies calls of plain Slang functions on both backends: a kernel that `slango` generates and caches for each signature, tensors with views, broadcasting, and reverse-mode gradients that accumulate without an optional device feature. For M17, it specifies the optimizer Adam on both backends, a setter that binds the gradient of a tensor to a kernel, half-precision matrices for cooperative vectors on the backend `rhi`, the opt-in Cargo feature `neural` with Slang's module `slang.neural`, and an example that fits a small network to a function. For M19, it specifies link sessions on both backends, through which a program links Slang modules that its user chooses at run time into its own kernels and pipelines. For M20, it specifies textures of several shapes with mip levels, high dynamic range and integer formats on both backends, and textures that a shader writes on the backend `rhi`. For M22, it specifies the batch, which records several commands for one submission on the backend `rhi`, with indirect commands, completion without a blocking read, read-back, and the GPU time of a range of commands, while the backend `wgpu` reports all of them as unsupported.
 
 ## 1. Introduction
 
@@ -28,9 +28,11 @@ For M16, it lets a program call a plain Slang function over whole tensors and ge
 
 For M17, it lets a program train the parameters of a small neural network on the GPU and run the network with the matrix hardware of a device that has it.
 
+For M19, it lets the user of a program supply Slang modules, such as a material for a renderer, that the program links with its own shaders at run time.
+
 For M22, it lets a program submit several commands together, let the GPU decide how much work a command does, and follow the work and collect its results without blocking the host.
 
-This document implements Section 8 and milestones M3 and M4 (Sections 15.6 and 15.7) of `docs/design/architecture.md`, the pass of `slango` in milestone M8 (Section 15.11), and the backend `rhi` of milestone M10 (Section 15.13), and meets ARCH-15 to ARCH-19. It also implements the ray tracing of M14 (Section 15.17) and the CUDA and CPU device types of M15 (Section 15.18), and it designs the generated kernels, tensors, and gradients of M16 (Section 15.19), the neural primitives of M17 (Section 15.20), the textures of M20 (Section 15.24), and the commands of M22 (Section 15.25). It answers the questions and assumptions of that design that name this document, as Sections 14 and 15 record.
+This document implements Section 8 and milestones M3 and M4 (Sections 15.6 and 15.7) of `docs/design/architecture.md`, the pass of `slango` in milestone M8 (Section 15.11), and the backend `rhi` of milestone M10 (Section 15.13), and meets ARCH-15 to ARCH-19. It also implements the ray tracing of M14 (Section 15.17) and the CUDA and CPU device types of M15 (Section 15.18), and it designs the generated kernels, tensors, and gradients of M16 (Section 15.19), the neural primitives of M17 (Section 15.20), the link sessions of M19 (Section 15.26), the textures of M20 (Section 15.24), and the commands of M22 (Section 15.25). It answers the questions and assumptions of that design that name this document, as Sections 14 and 15 record.
 
 ### 1.3. Audience
 
@@ -55,6 +57,8 @@ For M15, it covers the CUDA and CPU device types, in Sections 3.13, 4.9, 6.7, 7.
 For M16, it covers calls of plain Slang functions through generated kernels, tensors, broadcasting, and reverse-mode gradients on both backends, and the extension of the compute kernel example. The design is in Sections 3.14, 4.10, 5.7, 6.8, 7.10 to 7.12, 8.5, 9.11 to 9.13, 13.3, and 13.11, and it changes the other sections where they name M16.
 
 For M17, it covers the optimizer, the binding of gradients to a kernel, cooperative vectors and `slang.neural` on the backend `rhi`, and example 9. The design is in Sections 3.15, 4.11, 5.8, 6.9, 7.13, 8.6, 9.14, 9.15, 13.12, and 13.13, and it changes the other sections where they name M17. The additions to `slang-rhi` are in Section 11.8 of `docs/design/slang-rhi.md`.
+
+For M19, it covers linking modules at run time on both backends, in Sections 3.16, 5.10, 7.14 to 7.16, and 13.16, and it changes the other sections where they name M19.
 
 For M20, it covers textures of every shape but one-dimensional and multisample ones, with mip levels, high dynamic range and integer formats, writes from a shader on the backend `rhi`, and the remaining settings of samplers. The design is in Sections 8.1.1 to 8.1.6, 8.3, 9.3, and 13.14, and it changes the other sections where they name M20. The additions to `slang-rhi` are in Section 11.10 of `docs/design/slang-rhi.md`.
 
@@ -96,6 +100,13 @@ M17 leaves out these features:
 - Cooperative vectors on the backend `wgpu` and on D3D12, CUDA, and the CPU, and matrices of a component type other than `half` (Section 3.15).
 - Cooperative vectors in render pipelines and ray tracing pipelines.
 - The address `BindlessAddress` of `slang.neural`, which needs a descriptor handle that `slang-rhi` does not offer.
+
+M19 leaves out these features:
+
+- Value arguments of a generic entry point, because a link-time constant gives a module such a value (Section 3.16).
+- A parameter that is an array whose length is a link-time constant. Reflection reports no length for it, so `slango` refuses it as any array without a known length.
+- `Module::function` of a linked module.
+- A `StructuredBuffer` of an interface, because reflection can give its elements another size than the SPIR-V uses (KB-23 of `docs/design/slang-compiler.md`).
 
 M20 leaves out these features:
 
@@ -198,6 +209,16 @@ For M17, it adds these terms of training:
 - loss: The one number that training makes smaller, such as the mean squared error.
 - optimal layout: An arrangement of the elements of a matrix that the device chooses for cooperative vectors, one for inference and one for training. A program cannot read it and converts a matrix to and from it.
 - parameter tensor: A `Tensor<f32>` with a gradient whose elements an optimizer changes.
+
+For M19, it adds these terms of linking:
+
+- generic entry point: An entry point with type parameters, such as `void shade<T : IMaterial>()`, which has no code until each parameter has a type.
+- link session: A Slang session of a device that keeps its modules loaded, so that later modules import them and a program links them.
+- link-time type, link-time constant: A type or a constant that one module declares `extern` and another defines with `export`.
+- linked module: A `Module` that a link session made from several Slang modules.
+- specialization: A generic entry point with a type for each of its type parameters.
+- type conformance: The statement that a type implements an interface, which lets `createDynamicObject` of Slang select the type at run time by an identifier.
+- user module: A Slang module that the user of a program supplies at run time.
 
 For M22, it uses the terms argument buffer, debug group, indirect command, read-back, and timestamp of Section 2.1 of `docs/design/slang-rhi.md`, and it adds these terms:
 
@@ -838,6 +859,43 @@ The module `slang.neural`:
 
 SlangPy, read at the commit `1b8d1825` with its samples at the commit `61837588` [SLANGPY-SRC] (read), has no neural module and no optimizer in its package. A sample holds an `AdamOptimizer` with the options `learning_rate`, `beta1`, `beta2`, and `epsilon`, whose step clears the gradients. For `half` parameters, the sample keeps copies in `float` and optimizes those.
 
+### 3.16. Facts for Linking
+
+The runs of this section used Slang 2026.23.1 through `slang-compiler`, with SPIR-V as the target, on x86_64 Linux. They generated code and ran none of it on a device.
+
+Loading into one session:
+
+- A module imports an earlier one of the session by name, also when neither is a file (run). Section 3.14 states what a session does with a second module of one name or one path.
+- After a load that failed with a syntax or a semantic error, the corrected text loads under the same name (run).
+- After a load that failed on an import of a module that does not exist, KB-22 of `docs/design/slang-compiler.md` states what a second load of the failed text does. When the corrected text comes first instead, it loads, and the failed text is then refused with `ErrorKind::InvalidArgument` (run through `slango`).
+- After a load that failed on an error in an imported file, the corrected imported file does not load, and neither does the importing file, under its own name or another one (run through `slango`).
+- Linked programs keep working and give the same code after later loads, also after failed ones (run).
+- In one run, a global session took 412 ms, a session with its first load 21 ms, the load of a small user module 1.3 to 14 ms, a link less than 0.1 ms, and the code of one entry point 3 to 9 ms.
+
+Link-time types and constants:
+
+- `extern struct Material : IMaterial = DefaultMaterial;` takes the default when no composed module exports `Material`, and the exported type otherwise, for any order of the modules (run). `extern static const int COUNT = 3;` works the same way (run). The name and the interface must be the same in the `extern` and the `export` declaration (`docs/user-guide/10-link-time-specialization.md:167-168` of the Slang tree, read).
+- Without a default and an export, composing, linking, and the layout succeed, and code generation fails with `error[E45001]` (run).
+- The layout of the linked program follows the exported type and constant (run). An array whose length is a link-time constant has the right size there, but reflection reports no element count (run).
+- When two composed modules export one symbol, the later one in the composition wins, without a message (run).
+
+Generic entry points and type names:
+
+- A generic entry point without type arguments passes linking and the layout, and code generation fails with the internal error E99997, which names no cause that a user can act on (run).
+- `specialize` with no arguments succeeds and changes nothing, so a missing argument shows only at code generation (run). A type that does not implement the interface gives `error[E38029]` (run).
+- `find_type_by_name` finds a type only through a layout that includes the module that declares it. It finds a type in a namespace, such as `user::Metal`, and gives nothing for a name that two composed modules declare (run).
+- Two specializations of one entry point keep its name, so SPIR-V then holds two entry points of one name (run). Section 3.2 of `docs/design/slang-compiler.md` states what renaming one changes.
+- slang-rhi names an entry point by its name override and creates a Vulkan pipeline with the fixed name `main` (`external/slang-rhi/src/shader.cpp:161` and `external/slang-rhi/src/vulkan/vk-shader-program.cpp:167` of the Slang tree, read).
+- A specialization with a type of an imported module that is not composed can fail or abort the process (KB-21 of `docs/design/slang-compiler.md`).
+
+Type conformances:
+
+- `createDynamicObject` without a conformance to its interface fails at code generation with `error[E50100]`, also when a module with a conforming type is composed (run).
+- `type_conformance` with a type that does not implement the interface fails without diagnostics (run).
+- Two conformances with one identifier pass linking and fail at code generation with `error[E50105]` (run).
+- For an identifier that no conformance has, the generated code selects the type with the largest identifier, without an error (`source/slang/ir-passes/slang-ir-lower-dynamic-dispatch-insts.cpp:1025` of the Slang tree, read).
+- A type larger than the `[anyValueSize]` of its interface fails at code generation with `error[E41019]` (run).
+
 ## 4. Crate Structure and Dependencies
 
 ### 4.1. Package and Dependencies
@@ -1068,7 +1126,7 @@ SLO-3. `slango` MUST provide the public types `Device`, `Module`, `Kernel`, and 
 A value that holds its parent can be stored without a lifetime (OWN-3), and options can grow without a breaking change (API-6).
 
 - `Device`: A wgpu device and its queue, or, on the backend `rhi`, a device of `slang-rhi`, its queue, and its global session (SLO-37). It is created from options or, on the backend `wgpu` in the module of Section 6, from wgpu objects that the caller already holds.
-- `Module`: One loaded Slang module. It holds its `Device` and one `Kernel` for each compute entry point.
+- `Module`: One loaded Slang module, or for M19 a linked module (Section 5.10). It holds its `Device` and one `Kernel` for each compute entry point.
 - `Kernel`: One compute entry point, with its layout snapshot, its bind group layouts, and its compute pipeline. It holds its `Device`.
 - `Buffer<T>`: A storage buffer of elements of type `T`, with its length. It holds its `Device`.
 
@@ -1666,6 +1724,38 @@ if submission.wait(Duration::from_secs(1))? {
 }
 ```
 
+### 5.10. Types for Linking
+
+SLO-100. `slango` MUST offer linking on both backends through `LinkSession` and `LinkModule`, and through the options `LinkOptions`, `Specialization`, and `TypeConformance`, and a link MUST return an ordinary `Module`. The kernels, pipelines, and calls of the other sections then work on a linked module without a second API.
+
+- `LinkSession`: One Slang session for a device, created by `LinkSession::new(&device)`. A clone is a handle to the same session.
+- `LinkModule`: One Slang module of a link session, which `load`, `load_from_source`, and `load_as` return (Section 7.14). It has `name()` and `diagnostics()`, and it is `Clone`.
+- `LinkOptions`: What a link adds to its modules, and which entry points it compiles (Section 7.15).
+- `Specialization`: A generic entry point, the names of its type arguments, and with `with_name` a new name for the result.
+- `TypeConformance`: The names of a type and an interface, and with `with_id` the identifier by which `createDynamicObject` selects the type.
+
+This illustration links a user module, whose text the program holds in `text`, into a renderer. `Checker` is a type of `tracer.slang`, `Stripes` is one of the user module, and `Rgb` is the argument of a global `type_param`:
+
+```rust
+let session = LinkSession::new(&device)?;
+let tracer = session.load("shaders/tracer.slang")?;
+let user = session.load_from_source("stripes", text)?;
+let module = session.link(
+    &[&tracer, &user],
+    &LinkOptions::new()
+        .with_type_conformance(TypeConformance::new("Checker", "ITexture").with_id(0))
+        .with_type_conformance(TypeConformance::new("Stripes", "ITexture").with_id(1))
+        .with_specialization(Specialization::new("evalGeneric", ["Stripes"]).with_name("evalStripes"))
+        .with_global_arguments(["Rgb"])
+        .with_entry_points(["evalDynamic", "evalStripes"]),
+)?;
+let kernel = module.kernel("evalStripes")?;
+```
+
+The alternative was one call that takes all sources and returns the `Module`. With a session, the modules of the program load once and take part in every later link, and an error of a user module appears at its load (Section 7.14).
+
+Types are given by name and not as reflection handles, because a program gets the names from its user and a handle would borrow from a layout of Slang.
+
 ## 6. Backend Boundary
 
 SLO-4. Every public item of `slango` that names a wgpu type MUST be in the public module `slango::wgpu_30` (SLO-31), which holds the constructors from wgpu objects and the accessors that return them. Every other use of wgpu MUST stay private, because a later backend then changes no other part of the public API (ARCH-15).
@@ -1732,14 +1822,19 @@ The shared modules call each backend type only through these functions, which bo
 
 | Backend type | What the shared modules call |
 | --- | --- |
-| `backend::Device` | `new` with the `DeviceOptions`, `adapter_name`, `adapter_names` with a `DeviceType`, `max_buffer_size`, `max_storage_buffers` for a function call (SLO-74), `max_storage_buffer_size` for a dispatch, a function call, and `Adam::new` (Sections 9.3 and 9.14), `max_groupshared_size`, which returns `None` on a device whose target has no groupshared memory (SLO-76), `texture_limits`, which returns the largest extents and the largest count of layers, `format_support`, `max_workgroups`, which returns the limit of each axis, `check_rendering` and `check_textures`, which fail with the refusals of SLO-60 on the backend `rhi` and succeed on the backend `wgpu`, and `clone` |
-| `backend::Module` | `load` with the source of a module and `load_embedded` with the `Embedded` of the backend (SLM-24 of `docs/design/slango-macros.md`), which both return the kernels and the render records of the load (Section 7.6), `functions`, which returns the name of the module and the compiled module for a lookup (Section 7.10), `generated_kernel` with the device, the mode of the call, and the name and the text of a generated module, which returns the layout snapshot and the `backend::Kernel`, and `clone`. The backend `wgpu` keeps its `load_compiled`, which loads a decoded snapshot, private |
-| `backend::Kernel` | `dispatch` with the device, the layout snapshot of the kernel, the plan of the call, the arguments, and the workgroup counts, and `clone` |
+| `backend::Device` | `new` with the `DeviceOptions`, `adapter_name`, `adapter_names` with a `DeviceType`, `max_buffer_size`, `max_storage_buffers` for a function call (SLO-74), `max_storage_buffer_size` for a dispatch, a function call, and `Adam::new` (Sections 9.3 and 9.14), `max_groupshared_size`, which returns `None` on a device whose target has no groupshared memory (SLO-76), `texture_limits`, which returns the largest extents and the largest count of layers, `format_support`, `max_workgroups`, which returns the limit of each axis, `refuses_declared_pointers` for a function call (Section 6.9), `check_rendering` and `check_textures`, which fail with the refusals of SLO-60 on the backend `rhi` and succeed on the backend `wgpu`, and `clone` |
+| `backend::Module` | `load` with the source of a module and `load_embedded` with the `Embedded` of the backend (SLM-24 of `docs/design/slango-macros.md`), which both return the kernels and the render records of the load (Section 7.6), `link` with the device, the `backend::LinkSession`, the composition of the link, the repeated names of its global parameters, and the messages of Slang so far, which returns the kernels and the render records of the link (Section 7.15), `records_ray_tracing` with the device, which returns whether a load records the entry points of ray tracing stages (SLO-105), `functions`, which returns the name of the module and the compiled module for a lookup (Section 7.10), `generated_kernel` with the device, the mode of the call, and the name and the text of a generated module, which returns the layout snapshot and the `backend::Kernel`, and `clone`. The backend `wgpu` keeps its `load_compiled`, which loads a decoded snapshot, private |
+| `backend::Kernel` | `dispatch` with the device, the subject that an error names, the layout snapshot of the kernel, and a list of dispatches, each with its plan, arguments, and workgroup counts, and `clone` |
 | `backend::Buffer` | `from_elements`, `zeroed` with the size and the element size, `read_bytes` with the device, an offset, and a size, `write` with the device, the operation that an error names, and the offset and the bytes of each run (SLO-79), and `clone` |
 | `backend::Texture` | `check_storage`, which refuses a read-write texture on the backend `wgpu`, `create` with the layout, the support of the format, and the data of level 0, `part`, which returns the handle of a level or of one layer of it, `write` and `read` for one level of one layer, where `read` leaves out the padding of the rows, `can_copy_from`, `can_copy_to`, `is_sampleable`, `is_attachable`, `has_storage`, and `is_filterable` |
 | `backend::Sampler` | `new` |
 | `backend::RenderPipeline` | `binding_keys` with the backend `Module`, the two render records, and the names of the entry points, which returns one key of the merge for each binding of each stage, `create` with the backend `Module`, the merged snapshot, and the merged keys, and `draw`, whose recording also holds the bindings of the pipeline |
-| The backend module | The constants `SAMPLE_USAGE`, `TARGET_USAGE`, `COPY_USAGE`, and `WRITE_USAGE`, the names of the usages that the messages of a texture that cannot be sampled, drawn into, read, or written name |
+| `backend::LinkSession` | `new` with the device and the search paths, and `session`, which returns the Slang session |
+| `backend::Batch` | `new` with the device, `check_intact`, which fails after a failed recording (SLO-122), `dispatch`, `draw`, and `trace` for a recorded command, `read_back`, `start_timer` and `stop_timer`, `push_group` and `pop_group`, and `submit`, which returns the `backend::Submission` |
+| `backend::Submission` | `is_complete` and `wait` |
+| `backend::Readback` | `try_read` |
+| `backend::GpuTimer` | `nanoseconds` |
+| The backend module | `unsupported_storage_texture`, which returns the path of a used read-write texture on the backend `wgpu` and nothing on the backend `rhi`. The constants `SAMPLE_USAGE`, `TARGET_USAGE`, `COPY_USAGE`, and `WRITE_USAGE`, the names of the usages that the messages of a texture that cannot be sampled, drawn into, read, or written name |
 
 The plan of a call is neutral. It holds one entry for each used binding, in binding order, with the index of the binding in the snapshot and the source of its value, and the immediates. The backend `wgpu` groups the entries into one bind group for each set itself, and the backend `rhi` writes each entry by its parameter path (Section 9.6). The layout walk is shared and serves the SPIR-V of the backend `wgpu`, `precompile_file` with its second compile for the packed layouts, and the load of the backend `rhi` (Section 7.1).
 
@@ -2002,7 +2097,7 @@ On CUDA, the two calls of `Submission` return `Unsupported` because `slang-rhi` 
 
 ### 7.1. Compile and Snapshot
 
-SLO-5. `Device::load_module` MUST compile the module on the calling thread and copy into a layout snapshot the facts that the kernels need. On the backend `wgpu`, it MUST release every Slang object before it returns, because no Slang object then outlives the call or ties the module to the global session of the load (Section 11). The backend `rhi` keeps the objects that SLO-37 names instead.
+SLO-5. `Device::load_module` MUST compile the module on the calling thread and copy into a layout snapshot the facts that the kernels need. On the backend `wgpu`, it MUST release every Slang object before it returns, because no Slang object then outlives the call or ties the module to the global session of the load (Section 11). The backend `rhi` keeps the objects that SLO-37 names instead. A link session keeps Slang objects on both backends (SLO-101).
 
 The load reads the file as text and compiles it with `Session::load_module_from_source`, with the path of the file as the path of the module and the directory of the file as the first search path. A variant takes the source text and a module name instead of a path.
 
@@ -2011,11 +2106,17 @@ The session targets `CompileTarget::Spirv` with Slang's default layout, and sets
 The load follows these rules:
 
 - `Device::load_module` takes the file stem as the module name, and the directory of the file, or `.` when the path has none, as the first search path. The directories of `DeviceOptions::search_paths` follow it in their order.
-- `Device::load_module_from_source` takes the module name and the source text and sets only the search paths of the device, so an `import` finds what they hold and what Slang finds by default.
+- `Device::load_module_from_source` takes the module name and the source text, sets only the search paths of the device, and gives Slang the path `{name}.slang`.
 - A path that is not valid UTF-8, which Slang needs, gives `ErrorKind::InvalidArgument`. A file that cannot be read as text gives `ErrorKind::Io`, with the I/O error as the source error.
 - `Module::diagnostics` returns the messages that Slang gave for a load that succeeded, such as its warnings. A module that `shader!` compiled has none on the backend `wgpu`, because Slang compiled it when the program was built.
 
-Slang resolves an `import` of a sibling module relative to the path of the importing file, so the search paths are not what makes such an `import` resolve. They are further directories in which Slang looks for an imported module.
+For an `import`, Slang first takes a module that the session already holds under that name. Otherwise, it searches for a file in this order, on both backends:
+
+| Load | Directories, in order |
+| --- | --- |
+| `Device::load_module`, `LinkSession::load`, or `LinkSession::load_as` with an absolute path | The directory of the file, then the search paths of the device. The working directory is not searched |
+| The same loads with a relative path of a file in the working directory, such as `scale.slang` | The working directory, which is the directory of the file, then the search paths of the device |
+| `Device::load_module_from_source` or `LinkSession::load_from_source` | The working directory, then the search paths of the device |
 
 The load has two parts, so that a module compiled ahead of time loads through the same code (SLM-6 of `docs/design/slango-macros.md`):
 
@@ -2101,12 +2202,14 @@ SLO-7 therefore stays through M4. A caller-held compiler or a cache of global se
 
 ### 7.3. Kernels and Pipelines
 
-SLO-8. `Device::load_module` MUST create the shader module, the bind group layouts, and the compute pipeline of every compute entry point before it returns. It MUST fail as a whole when any of them fails, because every error of a module then surfaces at one call. The exceptions are the kernels that the backend or the device cannot run. The load keeps each as a rejected kernel without creating it, `Module::kernel` returns its error, and the other kernels of the module load:
+SLO-8. `Device::load_module` MUST create the shader module, the bind group layouts, and the compute pipeline of every compute entry point before it returns. It MUST fail as a whole when any of them fails, because every error of a module then surfaces at one call. The exceptions are the kernels of this list. The load keeps each as a rejected kernel without creating it, `Module::kernel` returns its error, and the other kernels of the module load:
 
 - A kernel that uses an acceleration structure on a backend or device that runs no ray queries, with the kind `Unsupported` (Section 6.6).
 - The kernels that Section 6.9 names, with the kind `Unsupported`.
 - On the backend `wgpu`, a kernel that uses a read-write texture, with the kind `Unsupported` (SLO-98).
 - On the backend `wgpu`, a kernel that uses more storage buffers than `max_storage_buffers_per_shader_stage` of the device, with the kind `InvalidArgument` and a message that names the count and the limit. The limit depends on the adapter, so one large kernel does not make the module unusable on a smaller device. The backend `rhi` checks no such limit, because slang-rhi reports none.
+- A generic entry point without a specialization, with the kind `InvalidArgument` (SLO-106).
+- A kernel that uses two parameters with one path, with the kind `InvalidArgument` (SLO-105).
 
 Each creation costs under 1 ms (Section 3.6).
 
@@ -2124,7 +2227,7 @@ SLO-20. `Device::load_module` MUST also record the layout snapshot and the SPIR-
 
 The load compiles every entry point as Section 7.1 states, with one SPIR-V module for each (Section 3.9), and ignores the entry points of other stages. The record of a vertex or fragment entry point holds its name, its stage, and its bindings and plain values as Section 7.1 defines them, with the usage of each binding from that entry point's metadata. The record of a vertex entry point also holds its vertex attributes.
 
-A failure that belongs to one such entry point becomes the rejection on its record, and the load goes on (SLO-20). The rejection is `ErrorKind::UnsupportedParameter` for a parameter that the walk refuses. It is `ErrorKind::Compile` for a failure of Slang to reflect the entry point, report its metadata, or generate its SPIR-V. A rejection holds its kind, its detail, and the `Diagnostics` of Slang, which are empty when Slang reported none. `RenderPipeline::new` returns them as the error of Section 10, so `Error::diagnostics` gives the messages of Slang for a rejected entry point as for a failed load.
+A failure that belongs to one such entry point becomes the rejection on its record, and the load goes on (SLO-20). The rejection is `ErrorKind::UnsupportedParameter` for a parameter that the walk refuses. It is `ErrorKind::Compile` for a failure of Slang to reflect the entry point, report its metadata, or generate its SPIR-V, and `ErrorKind::InvalidArgument` for a generic entry point without a specialization (SLO-106) or an entry point that uses two parameters with one path (SLO-105). A rejection holds its kind, its detail, and the `Diagnostics` of Slang, which are empty when Slang reported none. `RenderPipeline::new` returns them as the error of Section 10, so `Error::diagnostics` gives the messages of Slang for a rejected entry point as for a failed load.
 
 The rejection keeps the text of the messages and not the error of `slang-compiler`, because every call of `RenderPipeline::new` returns the record, and a precompiled module decodes it from bytes (Section 5.3 of `docs/design/slango-macros.md`).
 
@@ -2177,13 +2280,16 @@ SLO-22. `RenderPipeline::new` MUST create both shader modules, the bind group la
 `RenderPipeline::new` runs these checks in this order, before any call of wgpu, and returns the first failure with a message that names both entry points:
 
 1. The vertex name, then the fragment name, names an entry point of that stage, otherwise `ErrorKind::NotFound`.
-2. The record of the vertex, then of the fragment entry point, holds no rejection (Section 7.4), otherwise the kind of the rejection, `UnsupportedParameter` or `Compile`.
+2. The record of the vertex, then of the fragment entry point, holds no rejection (Section 7.4), otherwise the kind of the rejection.
 3. The vertex, then the fragment entry point, has no `uniform` parameters of its own and uses no acceleration structure, otherwise `ErrorKind::UnsupportedParameter` (SLO-23, SLO-51).
 4. Each path of `instance_attributes` names a vertex attribute of the vertex entry point, otherwise `ErrorKind::InvalidArgument`.
 5. Each vertex attribute has a vertex format (Section 8.2), otherwise `ErrorKind::UnsupportedParameter`. The walk records only attributes that have one.
 6. The bindings of the two entry points merge, otherwise `ErrorKind::UnsupportedParameter`.
+7. No two different parameters that the entry points use have one path, otherwise `ErrorKind::InvalidArgument`.
 
 The pipeline merges the bindings of its two entry points, which share every global binding (Section 3.9), by a key that the backend chooses: set and binding on the backend `wgpu`, and set and binding with the scope and the parameter path on the backend `rhi` (Section 6.1). A key that both entry points report must describe the same parameter path and the same resource, or the merge fails. Each merged binding is visible to exactly the stages whose metadata reports it used.
+
+Check 7 covers linked and ordinary modules. For example, `RenderPipeline::new` refuses a vertex and a fragment entry point that each use a constant buffer `p` of their own with a field `k`, because a draw could set the value `p.k` of only one of them and the other stage would read zero. A global parameter that both stages use is one parameter after the merge, so it passes the check.
 
 A binding that neither stage uses gets no bind group layout entry, as Section 7.3 states for kernels. It stays known to the pipeline, so that a draw can accept and ignore an argument for it (Section 9.5). The bind group layouts cover the sets as Section 7.3 states for kernels.
 
@@ -2193,7 +2299,7 @@ The backend `wgpu` returns `ErrorKind::UnsupportedParameter` for a used attribut
 
 Because each used attribute takes its own vertex buffer, the device's limit on vertex buffers bounds the attributes that a vertex entry point may use, and creation fails when it uses more. Section 10 states how the errors of creation map to kinds.
 
-SLO-23. `RenderPipeline::new` MUST return `ErrorKind::UnsupportedParameter` when the vertex or the fragment entry point has `uniform` parameters of its own, because their push constant blocks alias at offset 0 and wgpu sets immediates without a stage (Section 3.9).
+SLO-23. When check 2 finds no rejection, `RenderPipeline::new` MUST return `ErrorKind::UnsupportedParameter` for a vertex or fragment entry point with `uniform` parameters of its own, because their push constant blocks alias at offset 0 and wgpu sets immediates without a stage (Section 3.9).
 
 The uniforms of a render pipeline are therefore global uniforms, constant buffers, and parameter blocks, and its pipeline layout has no immediates.
 
@@ -2224,7 +2330,7 @@ The load on the backend `rhi` follows Section 7.1 with these differences:
 - Before any code generation, the walk of each vertex entry point looks for a vertex attribute without a semantic, through reflection without metadata. The first one that it finds makes the record a rejection of the kind `UnsupportedParameter` with the text "the vertex attribute `{path}` has no semantic, which slango with the feature `rhi` needs, because Direct3D 12 matches vertex attributes by semantic". The load succeeds, the other entry points and the kernels of the module stay usable, and `RenderPipeline::new` reports the rejection for that vertex entry point (check 2 of Section 7.5). On D3D12, Slang cannot generate DXIL for such an attribute (Section 3.11), so a check after the code generation would come too late and give `Compile`. The check runs on Vulkan too, so that one shader behaves alike on both platforms of the backend.
 - On a D3D12 device, the metadata of DXIL reports every declared vertex attribute as used (Section 3.11). The private module `rhi_backend::varying` therefore compiles the vertex entry points that have attributes once more, for SPIR-V, in a session of the device's global session with the scalar layout, row-major matrices, the search paths of the load, and the macro `__D3D12__` defined, and replaces the usage of each vertex attribute with what that compile reports. It reads nothing else from that compile. It is skipped on Vulkan and when no vertex entry point has attributes, and it took about 11 ms for each load in a debug build on Linux. When that compile fails, every attribute keeps the usage of DXIL and counts as used, so a draw then needs a buffer for each. The session does not reproduce the capability options of the device session, so a shader that chooses its attributes for each target through a target switch could get another answer (SOA-13).
 
-SLO-38. For each compute entry point, the load on the backend `rhi` MUST compose the module with that entry point alone, link it in the session of the load, and create its shader program and its compute pipeline before it returns. It MUST fail as a whole when any of them fails, as SLO-8 requires of the backend `wgpu`.
+SLO-38. For each compute entry point, the load on the backend `rhi` MUST compose the module with that entry point alone, link it in the session of the load, and create its shader program and its compute pipeline before it returns. It MUST fail as a whole when any of them fails, as SLO-8 requires of the backend `wgpu`. For a linked module, "the module" in this rule, in SLO-41, and in SLO-53 is the composition of SLO-103 without its entry points.
 
 slang-rhi needs a program with exactly one compute entry point for each compute pipeline (Section 3.11), and creating every pipeline at load makes every error of a module surface at one call, as on the backend `wgpu`. The load maps the errors of `slang-rhi` as SLO-42 states.
 
@@ -2307,7 +2413,7 @@ The builder MUST pass the recursion to `slang-rhi` unchecked, by the owner's dec
 
 After the checks of the list, `build` MUST do these steps. It MUST fail as a whole, and each error of `slang-rhi` maps by SLO-42.
 
-- Fail with `ErrorKind::UnsupportedParameter` when a named entry point is a rejected record.
+- Fail with the kind of the rejection when a named entry point is a rejected record (SLO-52, Section 7.15).
 - Merge the global bindings of every named entry point by the key of the backend `rhi` (Section 6.1), with the conflict check and message of the merge of a render pipeline.
 - Create the pipeline in the session of the load. It composes the module with every named entry point, links the program, and creates the shader program, the ray tracing pipeline with the hit groups in the order of the builder (RHI-38), and the shader table of SLO-54 (RHI-39).
 
@@ -2669,6 +2775,111 @@ These alternatives were rejected:
 - A search path into the clone of `slang-src` needs no build script, but the program would then depend on a directory of the build machine.
 - A copy of the files in the package would diverge from the recorded Slang.
 
+### 7.14. Loading Into a Link Session
+
+SLO-101. A `LinkSession` MUST create one Slang session with the settings of a load on its device, which are the target, the search paths, and `slang.neural` (Sections 7.1, 7.6, and 7.13), and MUST keep that session with its modules until the last handle is dropped. A module whose session was gone could not be imported or linked any more. On the backend `wgpu`, the link session also owns the global session of its Slang session, which is no hidden state (SLO-7).
+
+A load runs only the front end of Slang and creates nothing on the device, so an error of a user module appears before any pipeline exists. The memory of a session grows with each module and each link. A program that loads many versions of its user modules, such as an editor, replaces its session from time to time to free that memory.
+
+- `load(path)` reads a file, and the module name is the file stem. When the session already imported the file, the name is the one that Slang gave that module, such as `my_shapes` for an `import my_shapes;` that found `my-shapes.slang`.
+- `load_from_source(name, source)` takes text. The module can import every module that the session already holds, by name.
+- `load_as(name, path)` reads a file and gives the module another name, so that a program can load a changed file into the same session.
+
+Slang accepts one module for each path (Section 3.14), so `slango` gives Slang a path with a number in the file name, such as `stripes (2).slang`, in these cases:
+
+- Every `load_as`.
+- A `load` of a file whose earlier load failed.
+- A `load_from_source` or a load of an embedded module (SLM-40 of `docs/design/slango-macros.md`), when a file has its path or the session loaded a module of another name with that path. The path of a `load_from_source` is `{name}.slang`.
+
+The diagnostics of Slang show the numbered path. The directory is unchanged, so an import of a file beside it resolves.
+
+SLO-102. A load under a name that the session holds MUST return the module of that name when the text is the same. When the text differs, `slango` MUST fail with `ErrorKind::InvalidArgument` and a message that names `load_as` and a new session as the ways out. When Slang refuses the text for any other reason, `slango` MUST fail with `ErrorKind::Compile` and the messages of Slang for that text, also when an earlier text of the name failed.
+
+`slango` compares the text with that of its own earlier load of the name. For a name that it has not loaded, it takes Slang's error E38202 to mean that the session holds another text. Such a name belongs to a module that Slang loaded through an import, to Slang's core module `core`, or in some cases to a module whose load failed on an import.
+
+`slango` does not replace the module, because modules loaded earlier can have imported the old text.
+
+A session keeps the first text of every file that a module includes or imports. `load_as` of a changed file therefore still sees the old text of a changed include or import, and such a change needs a new session. So does the correction of an error in an imported file, because neither the corrected file nor its importer then loads in the old session, not even through `load_as` (Section 3.16).
+
+A program also opens a new session after a load that failed on an import of a module that does not exist, because of KB-22 of `docs/design/slang-compiler.md`.
+
+An error of a user module names the module and carries the diagnostics of Slang, so that a program can show them to the user who wrote it.
+
+### 7.15. Linking
+
+SLO-103. `LinkSession::link` MUST compose exactly the listed modules, in the order of the list, with their entry points, specializations, and type conformances. It MUST fail with `ErrorKind::InvalidArgument` for an empty list, for a module of another session, and for a module that the list holds twice.
+
+`slango` adds no imported module on its own. The list decides which `export` a link-time type takes and which entry points the result has, so a module that joined without being listed could change both unseen. An imported module works without being listed, and its entry points are then not in the result.
+
+The documentation of `link` states what the order and the list decide:
+
+- A type or constant declared `extern` needs no option. The program lists the module that exports it.
+- Of two modules that export one symbol, the later one in the list wins, without a message from Slang (Section 3.16).
+- A program lists every module whose types a specialization names. Otherwise, the link can fail or abort the process (KB-21 of `docs/design/slang-compiler.md`).
+
+SLO-104. `slango` MUST look up each type name of the options in the layout of each listed module on its own, and MUST compare the types that it finds by identity. In a layout of all modules, Slang returns nothing for a name that two modules declare, so the user would read that the type does not exist (Section 3.16). The lookup has these outcomes:
+
+| Types found | Result |
+| --- | --- |
+| None | `ErrorKind::NotFound`, with the name of the type and the names of the modules searched |
+| One, in one or more modules | That type |
+| Two or more different ones | `ErrorKind::InvalidArgument`, with the advice to put the types into namespaces |
+
+A generic type over two unrelated modules, such as `Coat<Wood>` with `Coat` from one and `Wood` from the other, is found in neither of them. The link that worked listed a third module, which imports both and declares a `typealias` of the specialized type, such as `public typealias CoatWood = Coat<Wood>;`. No run shows whether the two imports are enough without the `typealias`.
+
+Type names are trusted input, and an invalid one can end the process (KB-3 and KB-28 to KB-30 of `docs/design/slang-compiler.md`).
+
+A type that does not implement the interface that the link needs gives `ErrorKind::Compile` with a message that names both. Slang adds diagnostics for a specialization and none for a type conformance.
+
+SLO-105. `slango` MUST check the specializations, the global arguments, and the selected entry points before it generates code, because Slang accepts a missing type argument and two entry points of the same name and stage without a message (Section 3.16):
+
+- A `Specialization` names an entry point of a listed module, otherwise `NotFound`. Of the entry points with that name, exactly one is generic, and the number of type names is the number of its type parameters, otherwise `InvalidArgument`.
+- The generic parameters of that entry point are types. A value parameter, such as `let N : int`, gives `InvalidArgument`. A program chooses a value through an `extern static const` that another module exports.
+- The number of names in `with_global_arguments` is the number of global parameters that Slang specializes in the listed modules, otherwise `InvalidArgument`, also when the options give no name. The names follow the order of the parameters. The parameters of a module that is only imported do not count, so the program lists each module with a `type_param`.
+- No two entry points of the result have the same name in the same stage, otherwise `InvalidArgument`. The same name in different stages is allowed, as in an ordinary load, and so is a shared name in a stage that the load does not record. Mesh and amplification are such stages, and so are the ray tracing stages on the backend `wgpu` and on the CPU device.
+- The new name of a `Specialization` is not empty, and no name of the options holds a NUL byte, otherwise `InvalidArgument`.
+- `with_entry_points` names entry points of the result by their new names, otherwise `NotFound`. Without it, the link compiles every entry point.
+
+The count includes each global parameter of an interface type, which `slango` does not support. Without an argument for it, the link fails with `InvalidArgument`, and with one it fails with `UnsupportedParameter`.
+
+In a load and in a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses two parameters with one path, such as a global `uniform float x` and a `uniform float x` of its own. In a link, it MUST also keep one for an entry point that uses at least one of several global parameters with one name. The other entry points stay usable. Without the rejection, a call could set only one of the parameters and succeed, while the entry point reads zero from another.
+
+Both backends refuse such a kernel before they create its pipeline, because a pipeline that fails would fail the whole load or link. They report the repeated path or name before a resource that the device or the backend refuses, because the program can correct the name. Render and ray tracing entry points are refused when their pipelines are created. A record that the walk already rejected keeps its rejection, so a ray tracing entry point with a `uniform` parameter of its own stays `UnsupportedParameter` (SLO-52).
+
+For a link, `slango` counts the names of the global parameters in the reflection of the linked program, which includes those of imported modules. On both backends, the name decides and not the path, because slang-rhi finds a parameter by its name and would reach the first of two structures even for a field that only the second one has.
+
+The rule also refuses entry points that would lose no value:
+
+- The usage of a global `uniform` value is known only for the whole block of such values (Section 7.1). An entry point that uses one of them is therefore refused when any of them has a repeated name in a link, or the path of another parameter that the entry point uses.
+- On the device types `Cuda` and `Cpu`, every parameter counts as used (SLO-61), so every entry point of a link with a repeated name is refused. This was observed on the CPU device and on CUDA with an NVIDIA RTX 4070. A kernel with a parameter of its own that has the path of a global one is refused too, as a test on the CPU device checks.
+- An entry point with a resource `x` of its own is refused when the link has two global parameters named `x`, even if it uses neither.
+
+`Device::load_module` does not report an entry point that uses only one of two global parameters with one name, from two imported modules. The entry point can then read zero from it. Section 7.5 states the check across the two entry points of a render pipeline.
+
+By a reading of the registers in the generated HLSL, RKB-2 of `docs/design/slang-rhi.md` also applies to a link on D3D12. When one listed module has a `ConstantBuffer` and another has a global `uniform`, a kernel that uses the constant buffer fails the whole link, as it fails an ordinary load.
+
+Each `Specialization` adds one entry point, under the name of the generic one or that of `with_name`. One hit shader can therefore appear in a ray tracing pipeline once for each material.
+
+SLO-106. `Device::load_module` and `LinkSession::link` MUST NOT fail for a generic entry point without a specialization. They MUST keep a rejected record of the kind `ErrorKind::InvalidArgument`, with a message that says to specialize the entry point, for a kernel, a render entry point, and a ray tracing entry point. Slang would fail with an internal error that names no cause, and the other entry points of the module would be lost with it.
+
+A module that `slango-macros` embedded has no such record on the backend `wgpu`, because the encoded snapshot holds none. `Module::kernel` therefore returns `NotFound` for a generic kernel there.
+
+SLO-107. `slango` MUST fail with `ErrorKind::InvalidArgument` when two type conformances of a link to the same interface have the same explicit identifier, because Slang reports it only when it generates code. `slango` MUST compare the interfaces by identity, as SLO-104 does for types, because the name of one interface can be written in several ways. The documentation of `TypeConformance::with_id` MUST state that `createDynamicObject` with an identifier that no conformance has runs one of the types without an error, because no check on the host sees the identifier that a shader computes.
+
+An unresolved `extern` symbol gives `ErrorKind::Compile` with the E45001 of Slang. For a kernel, the link fails. For a vertex, fragment, or ray tracing entry point, the error becomes the rejection of its record (Sections 7.4 and 7.8). On a CUDA device, the load generates no code for a ray tracing entry point (Section 7.9), so the link succeeds and the pipeline fails with `Compile` when it is built. This was observed for a closest-hit shader on OptiX.
+
+SLO-109. A `LinkSession` MUST keep each `Module` that it linked, under the modules in their order and the options, and MUST return it again for an equal link. A program that switches between materials then creates the pipelines of each combination once. The kept modules live as long as the last handle of the session.
+
+### 7.16. Linked Modules on Each Backend
+
+SLO-108. On both backends, the walk MUST take the name of an entry point from its name override in reflection. The name that reflection gives is that of the source, so two renamed specializations would otherwise share one name. The session of the backend `rhi` MUST keep the option `vulkan_use_entry_point_name` off, because slang-rhi asks Vulkan for an entry point named `main` (Section 3.16). The session of the backend `wgpu` keeps it on, as Section 7.1 states.
+
+On the backend `wgpu`, a linked `Module` holds a layout snapshot and no Slang object, as after an ordinary load. On the backend `rhi`, it keeps the session as SLO-37 states, together with what SLO-103 composes.
+
+On Direct3D 12, the second compile of Section 7.6 does not run for a linked module, because it compiles one source and not a composition. Every declared vertex attribute then counts as used, so a draw needs a buffer for each.
+
+`Module::function` of a linked module returns `ErrorKind::Unsupported` on both backends. A generated kernel imports one module by name (SLO-69), which does not carry the other modules and the options of a link.
+
 ## 8. Buffers
 
 SLO-10. A call MUST accept as the element type `T` of a bound `Buffer<T>` only the types of a sealed trait whose byte representation equals the std430 layout of the matching Slang element type without padding. Each such type MUST have a test that checks its size against the stride that reflection reports, because a Rust type with another layout would place every element after the first at a wrong offset (Section 3.4).
@@ -2819,7 +3030,7 @@ SLO-94. The walk MUST accept these parameters in every stage, with elements of `
 
 The checks of SLO-95 read these records. The snapshot does not hold the format of a parameter, because `slang-compiler` offers only an unsafe accessor for it and `slango` has no unsafe code. On the backend `rhi`, `slang-rhi` compares the format when the backend binds the texture, for a read-write parameter and for a read-only one with integer elements (SLO-95).
 
-The setter `texture` of a `Call`, a `Draw`, a `Trace`, and a `FunctionCall` takes every shape and serves read-only and read-write parameters alike. RHI-63 of `docs/design/slang-rhi.md` states which formats a parameter accepts with and without a `[format(...)]` attribute, and what a read-write parameter without a format needs of the device.
+The setter `texture` of a `Call`, a `Draw`, a `Trace`, and a `FunctionCall` takes every shape and serves read-only and read-write parameters alike. RHI-63 of `docs/design/slang-rhi.md` states which formats a parameter accepts with and without a `[format(...)]` attribute, and what a read-write parameter without a format needs of the device. The attribute also applies when another module of a link declares the texture.
 
 #### 8.1.5. Sampler Settings
 
@@ -3113,6 +3324,7 @@ The builder `Call` follows these rules:
 - `set` and `bind` take `&mut self`, and `dispatch` and `dispatch_groups` take `&self`. A dispatch therefore does not consume the call, and the same call can dispatch again with the same arguments.
 - A later `set` or `bind` for a path replaces the earlier argument for that path, whichever setter gave it.
 - Every mistake in the arguments is reported by the dispatch, never by a setter (Section 9.3).
+- A path is looked up first among the used bindings, then among the `uniform` values of the entry point itself, and last among the unused bindings. Otherwise, an unused global parameter could receive the value that the program set for a parameter of the entry point with the same path.
 
 The setters `texture` and `sampler` record a `Texture` or a `Sampler` for a parameter path under the same rules, and are infallible too.
 
@@ -3761,7 +3973,7 @@ Three failures on the backend `rhi` have no kind of `slang-rhi` to map, so the d
 
 The mappings from the kinds `Compile`, `Unsupported`, and `NoDevice` of `slang-rhi` have no test, because no well-formed input produces them, and `slang_rhi::Error` has no public constructor for a unit test.
 
-`ErrorKind` is `#[non_exhaustive]`, so a new kind is no breaking change for a caller who matches with a wildcard arm (SLO-32). One kind covers everything that a backend or a device lacks, because a caller reacts in the same way, with another device or another shader. With one backend for each build, no operation meets a backend whose feature is off, so the only checks of `slango` that return the kind are those of the immediates (SLO-18), of ray tracing, of the device types of SLO-60, of functions (Sections 7.10 and 9.12), of M17 (Section 6.9, SLO-86), of the textures of M20 (SLO-90, SLO-93, SLO-97, and SLO-98), and of M22 (SLO-129). The kind is for these cases:
+`ErrorKind` is `#[non_exhaustive]`, so a new kind is no breaking change for a caller who matches with a wildcard arm (SLO-32). One kind covers everything that a backend or a device lacks, because a caller reacts in the same way, with another device or another shader. With one backend for each build, no operation meets a backend whose feature is off, so the only checks of `slango` that return the kind are those of the immediates (SLO-18), of ray tracing, of the device types of SLO-60, of functions (Sections 7.10, 7.16, and 9.12), of M17 (Section 6.9, SLO-86), of the textures of M20 (SLO-90, SLO-93, SLO-97, and SLO-98), and of M22 (SLO-129). The kind is for these cases:
 
 - An error of the kind `Unsupported` of `slang-rhi`, which the table maps to it on the backend `rhi`, such as a device or graphics API that does not support an operation. No test produces one.
 - M12 to M14 add pipeline kinds on the backend `rhi` only and report them with this kind on the backend `wgpu` (Section 15.13 of the architecture design). The typed bindings of M18 do not exist on the backend `wgpu`, so they report nothing there (SLM-30 of `docs/design/slango-macros.md`).
@@ -3774,13 +3986,15 @@ Functions, tensors, and gradients add no kind either. Sections 7.10, 8.5, and 9.
 
 M17 adds no kind. A check of the arguments of `Adam`, of a `CooperativeVectorMatrix`, or of the setters of Section 9.15 gives `InvalidArgument`, a feature that the backend or the device lacks gives `Unsupported`, a render pipeline, or a ray tracing pipeline on the backend `rhi`, that Section 6.9 refuses for cooperative vectors or a pointer parameter gives `UnsupportedParameter`, a cooperative product that Slang refuses gives `Compile` from the load of the module or from the call of the function, a kernel that Slang refuses, such as the backward pass of `slang.neural` on the CPU, gives `Compile`, and every other failure of `slang-rhi` gives `Backend`. The text of a failure of the kernel of Adam begins with "cannot create an optimizer" or "cannot step an optimizer".
 
+M19 adds no kind. Sections 7.14 to 7.16 give each refusal of a link session its kind. `Compile` also covers a type that does not implement the interface that a link needs.
+
 M22 adds no kind. Section 9.16 gives each refusal its kind, and every other failure maps by the table of SLO-42.
 
 The warnings of Slang from a load that succeeds are in `Module::diagnostics` (Section 7.1), and no other call returns warnings on success. They come from `slang-compiler` on both backends, so the backend `rhi` needs none from `slang-rhi` (RHQ-4 of `docs/design/slang-rhi.md`, which Section 6.5 of that design answers).
 
 ## 11. Threading
 
-SLO-17. `Device`, `Module`, `Kernel`, `Buffer<T>`, `RenderPipeline`, `Texture`, `Sampler`, `Call`, and `Draw`, from M14 `Blas`, `Tlas`, `RayTracingPipeline`, and `Trace`, from M16 `Function`, `FunctionCall`, and `Tensor<T>`, from M17 `Adam` and `CooperativeVectorMatrix`, and from M22 `Batch`, `Submission`, `Readback<T>`, and `GpuTimer`, MUST be neither `Send` nor `Sync` in the build of either backend, and each MUST hold a private marker field of the type `PhantomData<*const ()>` that makes it so. `Error`, `ErrorKind`, every options type, and every enumeration MUST be `Send` and `Sync`. `slango` MUST implement neither trait by hand. Each auto trait that a type implements gets a compile-time assertion test, and each that it lacks gets a `compile_fail` doctest (CONC-1, CONC-9).
+SLO-17. `Device`, `Module`, `Kernel`, `Buffer<T>`, `RenderPipeline`, `Texture`, `Sampler`, `Call`, and `Draw`, from M14 `Blas`, `Tlas`, `RayTracingPipeline`, and `Trace`, from M16 `Function`, `FunctionCall`, and `Tensor<T>`, from M17 `Adam` and `CooperativeVectorMatrix`, from M19 `LinkSession` and `LinkModule`, and from M22 `Batch`, `Submission`, `Readback<T>`, and `GpuTimer`, MUST be neither `Send` nor `Sync` in the build of either backend, and each MUST hold a private marker field of the type `PhantomData<*const ()>` that makes it so. `Error`, `ErrorKind`, every options type, and every enumeration MUST be `Send` and `Sync`. `slango` MUST implement neither trait by hand. Each auto trait that a type implements gets a compile-time assertion test, and each that it lacks gets a `compile_fail` doctest (CONC-1, CONC-9).
 
 This is the owner's decision 1 of Section 4.6, with the types that it covers as the design reads it there. The objects of `slang-rhi` are neither `Send` nor `Sync` (Section 3.11), and FFI-9 of the coding standard forbids an `unsafe impl` without a threading rule of slang-rhi. A type whose auto traits followed its backend would be `Send` in a build with `wgpu` and not in a build with `rhi`, so a program that compiles on one backend could fail to compile on the other. The marker makes the traits one fact of the API in both builds.
 
@@ -3788,7 +4002,7 @@ The marker follows CONC-9 of the coding standard, a project-defined rule, which 
 
 A program that used `slango` on several threads moves each device and everything created from it to one thread, and sends results as plain data, such as the `Vec<T>` that `Buffer::read` returns. Section 17.6 states the migration. `Error` stays `Send` and `Sync`, so an error can still cross a thread.
 
-`load_module` uses Slang only on the calling thread. On the backend `wgpu`, the Slang objects of a load never leave the call (SLO-5), and a module holds Slang objects only from its first `Module::function` (SLO-66). On the backend `rhi`, the device and its modules hold Slang objects. On both, the types that hold them are not `Send`, so they stay on the thread that created them, which keeps every rule of Section 10 of `docs/design/slang-compiler.md`.
+`load_module` uses Slang only on the calling thread. On the backend `wgpu`, the Slang objects of a load never leave the call (SLO-5), and a module holds Slang objects only from its first `Module::function` (SLO-66). On the backend `rhi`, the device and its modules hold Slang objects. A link session and its modules hold them on both backends. The types that hold them are not `Send`, so they stay on the thread that created them, which keeps every rule of Section 10 of `docs/design/slang-compiler.md`.
 
 Several threads that load modules at once on devices of their own each use their own global session, which Slang supports (Section 3.5 of `docs/design/slang-compiler.md`), and the sessions of the loads of one device all stay on its thread. `slango` starts no thread (CONC-4).
 
@@ -4512,6 +4726,22 @@ The tests of the CUDA and CPU devices cover their columns in the table of SLO-12
 
 Unit tests cover the conversion of ticks to nanoseconds with its three failures, the check of the argument buffer against each other use, the check of its element type with a built-in type, a generated struct, a wrong size, and a `float`, and the strides of the three argument types (SLO-10).
 
+### 13.16. Tests of Linking
+
+The `gpu` tests of linking run on the device of the build and compare the values that a dispatch, a trace, or a draw writes. They cover these cases on both backends, apart from the ray tracing pipelines, which need the backend `rhi`, and the cases that name a backend:
+
+- A link-time type and a link-time constant, each with its default and with the export of a user module, and a user module that changes the layout of a parameter.
+- A type of a user module that `createDynamicObject` selects by the identifier of its conformance.
+- Two specializations of one generic entry point under two names, in one module and, as hit shaders, in one ray tracing pipeline.
+- A global `type_param`, and a selection of entry points.
+- A second equal link, which returns the same kernels, and an earlier linked module that still runs after a later load that failed.
+- `Device::load_module` on a module with a generic entry point, whose other kernels run.
+- A kernel that reads a texture of its own module, and a fragment shader and a closest hit shader that each read a texture of another module.
+- A kernel that writes a texture whose `[format(...)]` another module declares. On the backend `rhi`, it accepts a texture of that format and refuses one of another. On the backend `wgpu`, `Module::kernel` returns `Unsupported` for it, and another kernel of the link runs.
+- On the backend `rhi`, kernels of two links in one batch, with direct and indirect dispatches.
+
+Each refusal of Sections 7.14 to 7.16 has a test of its kind and text. A test of a faulty user module checks that the error names the module and holds the diagnostics of Slang. No test covers KB-21 to KB-31 of `docs/design/slang-compiler.md` (Hard Rule 14 of `AGENTS.md`).
+
 ## 14. Assumptions to Confirm
 
 Each row is a statement that this design relies on and that no test or source establishes. A section that relies on one cites its identifier. The change in the last column confirms or corrects it, states the result in Section 3 and in the section that relies on it, and removes the row.
@@ -4580,7 +4810,7 @@ Of the questions of the architecture design that name this document, these secti
 
 ## 16. Security Considerations
 
-The threat model treats the shader source, the file paths, and the options that a program passes as trusted input from the program itself, as Hard Rule 14 of `AGENTS.md` states. It covers mistakes in the arguments of a call, which Section 9.3 checks.
+The threat model treats the shader source, the file paths, and the options that a program passes as trusted input from the program itself, as Hard Rule 14 of `AGENTS.md` states. It covers mistakes in the arguments of a call, which Section 9.3 checks. On a CPU device, a module runs as native code in the process and can do everything that the program can.
 
 `slango` has no unsafe code (SLO-2). Its build script does nothing without the feature `neural`, and with it only reads the clone of `slang-src` and writes one text into `OUT_DIR` (SLO-85). Its memory safety rests on the safe APIs of wgpu and `slang-compiler`, and on the backend `rhi` on the safe API of `slang-rhi`, which checks the conditions of valid use of the graphics API that it can check before each call into slang-rhi (RHI-20 of `docs/design/slang-rhi.md`).
 
@@ -4589,6 +4819,8 @@ The next paragraph holds for the backend `wgpu` only. The backend `rhi` hands th
 The safety of the GPU's memory accesses rests on naga's validation and on the bounds checks that wgpu promises on the validated path, which it injects where the platform cannot enforce them itself (Section 3.2). Slang is linked as `docs/design/slang-compiler-sys.md` specifies, and `Cargo.lock` and `cargo-deny` fix and check the versions of wgpu's dependency tree (Section 4.2).
 
 These attacks are out of scope, because a program that loads them has already chosen to run them: a malicious shader, a shader that reaches a defect of Slang, naga, wgpu, or a driver, and a kernel that never finishes, which blocks `Buffer::read`.
+
+A user module of a link session is trusted in the same way, although the user of the program and not its author chose it. It runs with the rights of every other shader, it can replace each `extern` symbol of the program, and some inputs abort or crash the process (KB-21, KB-24, and KB-25 of `docs/design/slang-compiler.md`, and the type names of Section 7.15). A program that accepts modules from others warns its user or runs them in a process of their own.
 
 Rendering adds textures, samplers, and vertex and index buffers, whose sizes and formats the draw checks (SLO-26). The draw does not read the values of an index buffer, so an index past the end of a vertex buffer reaches the backend, and what a vertex fetch then reads rests on wgpu and the driver (SOA-6).
 
@@ -4658,7 +4890,7 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A call has a wrong name, value, buffer, texture, or sampler, or more workgroups than the device allows (Section 9.3) | `InvalidArgument`, naming the parameter | Fix the call |
 | A call or a draw binds one buffer to a read-only and to a read-write parameter | `InvalidArgument`, naming both parameters (SLO-44) | Bind separate buffers |
 | A buffer would be larger than the device allows | `InvalidArgument` | Create a smaller buffer |
-| A render entry point has a parameter that the walk rejects, or `uniform` parameters of its own (Sections 7.4 and 7.5) | `UnsupportedParameter` | Use global uniforms, constant buffers, or parameter blocks, or wait for the milestone that supports the parameter |
+| A render entry point has a parameter that the walk rejects, or `uniform` parameters of its own, none with the path of another used parameter (Sections 7.4 and 7.5) | `UnsupportedParameter` | Use global uniforms, constant buffers, or parameter blocks, or wait for the milestone that supports the parameter |
 | naga or the backend rejects a render pipeline, such as for `SV_VertexID` or varyings in another order | `UnsupportedShader`, with the backend's text as the source error (Section 10) | Avoid the construct (Section 3.9), or declare the varyings in one order |
 | A draw has a wrong name, value, buffer, texture, target, or count (SLO-26) | `InvalidArgument`, naming the entry points and the parameter or target | Fix the draw |
 | A draw binds the mip level that it draws into | `Backend`, with the text of wgpu or of `slang-rhi` as the source error | Draw into another texture or another mip level |
@@ -4705,6 +4937,19 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A cooperative product gives wrong values although every call succeeds | Not reported. The shader names another layout, shape, offset, or component type than the matrix has (Section 8.6), or a value exceeds the range of `half` | Match the constants of the shader to the `CooperativeVectorMatrix`, or scale the values |
 | `import slang.neural` fails | `Compile`, because the device was opened without the option `neural` | Enable the feature `neural` and set `DeviceOptions::neural` (SLO-86) |
 | The backward pass of a layer of `slang.neural` on a CPU device | `Compile` (KB-11 of `docs/design/slang-compiler.md`) | Train on Vulkan or CUDA, or with layers written by hand |
+| A link session gets a changed text under a name that it holds, which can also be the name of a module whose load failed on an import | `InvalidArgument` (SLO-102) | Create a new session after a failed import. Otherwise, use `load_as` with another name or create a new session |
+| A changed include or import has no effect in a link session | Not reported (Section 7.14) | Create a new session |
+| A listed module has a global `type_param`, and the options give no type for it | `InvalidArgument` (SLO-105) | Name the type in `LinkOptions::with_global_arguments` |
+| An entry point uses two parameters with one path, or a linked one uses one of several global parameters with one name | `InvalidArgument` from `Module::kernel` or when a pipeline is created (SLO-105) | Rename one of them, or declare a shared one in a module that the others import |
+| The vertex and the fragment entry point of a render pipeline use two different parameters with one path | `InvalidArgument` from `RenderPipeline::new` (Section 7.5) | Rename one of them, or declare one global parameter that both use |
+| An entry point of an ordinary load uses one of two global parameters with one name, from two imported modules, and reads zero from it | Not reported (Section 7.15) | Rename one of them |
+| A module does not load after the correction of an error in an imported file | Not detected as such (Section 7.14) | Create a new session |
+| A text that failed on an import of a module that does not exist is loaded again | Not reported (KB-22 of `docs/design/slang-compiler.md`) | Create a new session after the first failure |
+| A kernel is generic and has no specialization | `InvalidArgument` from `Module::kernel` (SLO-106) | Link it with a `Specialization` |
+| A link names a type that no listed module declares, or one name for two types | `NotFound` or `InvalidArgument` (SLO-104) | List the module that declares the type, or put the types into namespaces |
+| Nothing defines an `extern` symbol without a default | `Compile` with E45001 (Section 7.15) | List the module that exports it |
+| A linked kernel uses the wrong type or constant | Not reported. Two listed modules export one symbol, and the later one wins (Section 7.15) | List one of them |
+| `createDynamicObject` gives an object of the wrong type | Not reported. No conformance has the identifier (SLO-107) | Pass only identifiers given with `with_id` |
 | A program on the backend `wgpu` names `IndirectPromise` or an indirect method | An error of rustc, because the item does not exist (SLO-120) | Build with the feature `rhi` |
 | `Device::batch` on the backend `wgpu`, an indirect dispatch on the CPU device, or a `Submission` on CUDA | `Unsupported` (SLO-129) | Use single calls, or, for the completion on CUDA, `Readback::try_read` |
 | A batch belongs to another device, or an indirect command uses its argument buffer in another way too or gets one whose elements do not have the layout of the arguments | `InvalidArgument` (SLO-122, SLO-123) | Fix the call. The batch stays usable |
@@ -4826,7 +5071,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-5 | 7.1 | `load_module` compiles on the calling thread, and on the backend `wgpu` releases every Slang object before it returns. |
 | SLO-6 | 7.1 | The private layout snapshot holds only owned data and follows the walk rules of Section 3.3. |
 | SLO-7 | 7.2 | A new global session for each load on the backend `wgpu`, and no hidden Slang state. |
-| SLO-8 | 7.3 | Every shader module, layout, and pipeline is created at load, and any failure of a kernel fails the load, apart from a kernel with an acceleration structure, a feature of Section 6.9, or a number of storage buffers that the backend or the device cannot run, which `Module::kernel` reports. |
+| SLO-8 | 7.3 | Every shader module, layout, and pipeline is created at load, and any failure of a kernel fails the load, apart from a kernel with an acceleration structure, a feature of Section 6.9, or a number of storage buffers that the backend or the device cannot run, a generic kernel without a specialization, and a kernel that uses two parameters with one path, which `Module::kernel` reports. |
 | SLO-9 | 7.3 | A naga rejection is caught in an error scope and returned as `UnsupportedShader` with naga's text. |
 | SLO-10 | 8 | The element types of a buffer bound to a kernel come from a sealed trait, each with a test of its stride. |
 | SLO-11 | 8 | `Buffer::read` blocks until earlier dispatches finish and returns the elements. |
@@ -4835,13 +5080,13 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-14 | 9.3 | Names, presence, values, the strides and element types of buffers, devices, and workgroup limits are checked before dispatch. |
 | SLO-15 | 9.3 | Remaining wgpu validation errors are caught in an error scope and returned as `Backend`. |
 | SLO-16 | 10 | One `Error` type with the ten kinds of Section 10. |
-| SLO-17 | 11 | The types that hold GPU objects, with those of ray tracing, of functions and tensors, of training, and of batches, and `Call`, `Draw`, `Trace`, and `FunctionCall` are neither `Send` nor `Sync` on every backend through a marker field, the other public types are both, and each trait is asserted. |
+| SLO-17 | 11 | The types that hold GPU objects, with those of ray tracing, of functions and tensors, of training, of linking, and of batches, and `Call`, `Draw`, `Trace`, and `FunctionCall` are neither `Send` nor `Sync` on every backend through a marker field, the other public types are both, and each trait is asserted. |
 | SLO-18 | 12 | On the backend `wgpu`, request immediates and the features of SLO-98 when offered and the adapter's own limits of storage buffers and of the size of a buffer, and fail the load with `Unsupported` when a kernel needs immediates that the device lacks. |
 | SLO-19 | 5.3 | `RenderPipeline`, `Texture`, and `Sampler`, cheap to clone, holding their device, with options for pipelines and samplers. |
 | SLO-20 | 7.4 | The load records vertex and fragment entry points without creating their shader modules or failing on them. |
 | SLO-21 | 7.4 | The walk records each vertex attribute with its path, location, type, and usage. |
 | SLO-22 | 7.5 | A render pipeline is created inside error scopes and fails as a whole. |
-| SLO-23 | 7.5 | `uniform` parameters of a render entry point give `UnsupportedParameter`. |
+| SLO-23 | 7.5 | `uniform` parameters of a render entry point give `UnsupportedParameter`, unless a record holds a rejection. |
 | SLO-24 | 8.1 | The textures and samplers of SLO-94 are parameters of every stage, and every other kind, such as `Sampler2D`, is rejected. |
 | SLO-25 | 8.2 | The sealed trait `VertexElement`, a subtrait of `BufferElement` like `Element`, covers packed vectors of 2, 3, and 4 components. |
 | SLO-26 | 9.5 | A draw checks its parameters, attributes, targets, and counts before any work and reports `InvalidArgument`. |
@@ -4917,6 +5162,16 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-97 | 8.1.5 | `SamplerOptions` has a mip filter, an anisotropy, a range of levels, and a comparison, and `Sampler::new` checks them and refuses an anisotropy above 1 on the backend `rhi`. |
 | SLO-98 | 8.1.6 | The backend `wgpu` refuses read-write textures, requests the optional features of formats that the adapter offers, and builds each layout entry from the reflected parameter. |
 | SLO-99 | 13.14 | The `gpu` tests of M20 compare exact values on both backends, with a tolerance only for blended ones, and skip a missing format with a printed line. |
+| SLO-100 | 5.10 | `LinkSession`, `LinkModule`, and the link options exist on both backends, and a link returns an ordinary `Module`. |
+| SLO-101 | 7.14 | A link session holds one Slang session with the settings of a load on its device until its last handle is dropped. |
+| SLO-102 | 7.14 | A name that the session holds, also through an import, returns the same module for the same text and fails with `InvalidArgument` for another. A refusal by Slang for any other reason gives `Compile` with its messages for that text. |
+| SLO-103 | 7.15 | A link composes exactly the listed modules in their order, and refuses an empty list, a module of another session, and a module listed twice. |
+| SLO-104 | 7.15 | A type name is looked up in each listed module on its own, and two different types of one name are refused. |
+| SLO-105 | 7.15 | Specializations, global arguments, and entry point names are checked before code is generated. An entry point that uses two parameters with one path, or a linked one that uses one of several global parameters with one name, is a rejected record of the kind `InvalidArgument`. |
+| SLO-106 | 7.15 | A generic entry point without a specialization is a rejected record of the kind `InvalidArgument` and fails no load or link. |
+| SLO-107 | 7.15 | Two type conformances to one interface with one explicit identifier are refused, and the documentation states what an unknown identifier does. |
+| SLO-108 | 7.16 | The walk reads the name override of an entry point, and only the backend `wgpu` sets `vulkan_use_entry_point_name`. |
+| SLO-109 | 7.15 | A link session returns the same `Module` for an equal link. |
 | SLO-120 | 5.9 | The types and methods of batches exist on both backends with the same signatures, and `Device::batch` returns `Unsupported` on `wgpu`. The indirect methods take an `IndirectPromise` and exist only with the feature `rhi`. |
 | SLO-121 | 9.16 | A recorded command runs the checks and the recording code of its single call, and the commands of a batch take effect in order, except for the writes by address and the draws into one target that RKB-19 and RKB-139 leave unordered. |
 | SLO-122 | 9.16 | A batch of another device is refused, a failed check leaves the batch usable, and a failure of `slang-rhi` makes every later call on it fail. |
