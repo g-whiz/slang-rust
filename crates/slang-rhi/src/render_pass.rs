@@ -1137,13 +1137,13 @@ impl RenderPassEncoder<'_> {
         let pass = self.raw.as_ptr();
         guard::call("IRenderPassEncoder::drawIndirect", || {
             // SAFETY: the pass is live and open while `self` lives, a pipeline
-            // whose formats equal those of the targets is bound, and the
-            // render state sets a vertex buffer for each stream by the checks
-            // of `prepare_indirect` for a draw of vertices. By those checks,
+            // whose formats equal those of the targets is bound, and the render
+            // state sets a vertex buffer for each stream by the checks of
+            // `prepare_indirect` for a draw of vertices. By those checks,
             // `arguments` also names a live buffer that holds the arguments of
-            // one such draw, whose values the promise covers. `no_count` names no buffer, so slang-rhi reads
-            // no count. slang-rhi keeps its own reference to the buffer until
-            // the command buffer completes.
+            // one such draw, whose values the promise covers. `no_count` names
+            // no buffer, so slang-rhi reads no count. slang-rhi keeps its own
+            // reference to the buffer until the command buffer completes.
             unsafe {
                 IRenderPassEncoder::drawIndirect(
                     pass,
@@ -1203,9 +1203,9 @@ impl RenderPassEncoder<'_> {
             // the checks of `prepare_indirect` for a draw of indices. By those
             // checks, `arguments` also names a live buffer that holds the
             // arguments of one such draw, whose values the promise covers.
-            // `no_count` names no buffer, so slang-rhi
-            // reads no count. slang-rhi keeps its own reference to the buffer
-            // until the command buffer completes.
+            // `no_count` names no buffer, so slang-rhi reads no count.
+            // slang-rhi keeps its own reference to the buffer until the command
+            // buffer completes.
             unsafe {
                 IRenderPassEncoder::drawIndexedIndirect(
                     pass,
