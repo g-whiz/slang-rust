@@ -85,7 +85,7 @@ impl Batch {
     pub(crate) fn read_back(
         &mut self,
         _buffer: &Buffer,
-        _size: u64,
+        _size: usize,
         _operation: &'static str,
     ) -> Result<Readback> {
         match *self {}

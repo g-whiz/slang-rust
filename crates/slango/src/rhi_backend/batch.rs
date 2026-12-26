@@ -67,14 +67,14 @@ impl Batch {
         &self.device
     }
 
-    /// Records with `record`, which gets the device of the batch, for
-    /// `operation`. A failure makes every later use of the batch fail.
+    /// Records with `record` for `operation`. A failure makes every later use
+    /// of the batch fail.
     pub(super) fn attempt<R>(
         &mut self,
         operation: &'static str,
-        record: impl FnOnce(&Device, &mut CommandEncoder) -> slang_rhi::Result<R>,
+        record: impl FnOnce(&mut CommandEncoder) -> slang_rhi::Result<R>,
     ) -> Result<R> {
-        let recorded = record(&self.device, &mut self.encoder);
+        let recorded = record(&mut self.encoder);
         self.failed |= recorded.is_err();
         recorded.map_err(|error| from_rhi(operation, Call::Other, error))
     }
@@ -86,9 +86,7 @@ impl Batch {
         colour: [f32; 3],
         operation: &'static str,
     ) -> Result<()> {
-        self.attempt(operation, |_device, encoder| {
-            encoder.push_debug_group(name, colour)
-        })
+        self.attempt(operation, |encoder| encoder.push_debug_group(name, colour))
     }
 
     /// Ends the innermost debug group.

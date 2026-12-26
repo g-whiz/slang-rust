@@ -454,6 +454,10 @@ fn an_indirect_draw_without_its_buffers_or_with_a_buffer_of_two_uses_is_refused(
                 pass.draw_indexed_indirect(&indices, 0, valid()),
                 Operation::DrawIndexedIndirect,
             );
+            assert_refused(
+                pass.draw_indexed_indirect(&arguments, 4, valid()),
+                Operation::DrawIndexedIndirect,
+            );
             pass.draw_indexed_indirect(&arguments, 0, valid())?;
             pass.set_vertex_buffers(&[&arguments])?;
             assert_refused(pass.draw(1, 1), Operation::Draw);

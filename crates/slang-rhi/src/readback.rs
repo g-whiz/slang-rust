@@ -116,7 +116,10 @@ impl CommandEncoder {
         // It is not finished, because `finish` consumes `self`, and no pass of
         // it is open, because every pass ends before its method returns or
         // unwinds. `buffer` keeps its native buffer, which the region
-        // describes, alive during the call.
+        // describes, alive during the call. The queue has to support
+        // timestamps too. The crate cannot check that, because slang-rhi does
+        // not report it, and the section `# Platform support` of this method
+        // states it as a need.
         let copy = unsafe {
             HostCopy::record(
                 self.as_non_null(),
@@ -162,10 +165,62 @@ impl Readback {
     /// the host, which Vulkan requires, so the bytes could be older than the
     /// copy. This was read in the source of slang-rhi and not observed.
     /// [`Device::read_buffer`] does not take this path.
+    ///
+    /// On Direct3D 12, the device can be removed while the program runs, such
+    /// as by a reset of the driver. The call can then return `true` for a copy
+    /// that never finished, with wrong bytes in `out`. This was read in the
+    /// source of slang-rhi and not observed. To detect it, signal a fence with
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with), and
+    /// call [`Fence::current_value`](crate::Fence::current_value) after the
+    /// read. That call returns an error once the device is removed.
     pub fn read(&self, out: &mut [u8]) -> Result<bool> {
         // SAFETY: the device is live while `self` lives, and the copy was
         // recorded with an encoder of it.
         unsafe { self.copy.read(self.device.as_non_null(), out) }
+    }
+
+    /// Returns whether the device has finished the submission of the copy,
+    /// after which [`Readback::read`] copies the bytes.
+    ///
+    /// The call never waits for the device, and it needs no memory for the
+    /// bytes, so a program can allocate that memory once the copy is there. It
+    /// returns `false` forever when the command buffer of the copy was dropped
+    /// without a submission, and it can do so when the submission failed.
+    ///
+    /// # Examples
+    ///
+    /// This function allocates the output only for a finished copy. It is
+    /// compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::{Readback, Result};
+    ///
+    /// fn try_read(readback: &Readback, size: usize) -> Result<Option<Vec<u8>>> {
+    ///     if !readback.is_ready()? {
+    ///         return Ok(None);
+    ///     }
+    ///     let mut output = vec![0; size];
+    ///     Ok(readback.read(&mut output)?.then_some(output))
+    /// }
+    /// # let _ = try_read;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that slang-rhi reports for the state of the
+    /// submission.
+    ///
+    /// # Platform support
+    ///
+    /// On Direct3D 12, the device can be removed while the program runs, such
+    /// as by a reset of the driver. The call can then return `true` for a copy
+    /// that never finished. This was read in the source of slang-rhi and not
+    /// observed. To detect it, signal a fence with
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with), and
+    /// call [`Fence::current_value`](crate::Fence::current_value) after
+    /// `is_ready`. `current_value` returns an error once the device is removed.
+    pub fn is_ready(&self) -> Result<bool> {
+        self.copy.is_ready()
     }
 }
 
@@ -229,14 +284,21 @@ impl HostCopy {
                 );
             }
         });
-        // SAFETY: the caller guarantees the conditions on `encoder`, and the
-        // new pool belongs to its device and has one slot.
+        // SAFETY: the caller guarantees the conditions on `encoder`, its
+        // device, and its queue, and the new pool belongs to that device and
+        // has one slot.
         unsafe { record_timestamp(encoder, written.as_non_null(), 0) };
         Ok(Self {
             buffer,
             written,
             size: len,
         })
+    }
+
+    /// Returns whether the device has finished the submission of the copy.
+    fn is_ready(&self) -> Result<bool> {
+        // SAFETY: the pool is live while `self` lives and has one slot.
+        unsafe { is_resolved(self.written.as_non_null(), 1, Operation::ReadReadback) }
     }
 
     /// Copies the bytes into `out` when the device has finished the submission
@@ -258,8 +320,7 @@ impl HostCopy {
                 ),
             ));
         }
-        // SAFETY: the pool is live while `self` lives and has one slot.
-        if !unsafe { is_resolved(self.written.as_non_null(), 1, operation) }? {
+        if !self.is_ready()? {
             return Ok(false);
         }
         let device = device.as_ptr();
@@ -449,6 +510,54 @@ mod tests {
         let map = Event::call("device", "mapBuffer");
         let unmap = Event::call("device", "unmapBuffer");
         assert_eq!(mappings(&log), [map.clone(), unmap.clone(), map, unmap]);
+        drop(copy);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(device) };
+    }
+
+    #[test]
+    fn is_ready_only_asks_whether_the_timestamp_is_resolved() {
+        let log = Log::new();
+        let device = FakeDevice::create(&log, "device");
+        let copy = record(&log, device);
+        let pool = copy.written.as_non_null();
+        let before = log.events().len();
+        for (state, ready) in [
+            (QueryResultState::Reset, false),
+            (QueryResultState::Pending, false),
+            (QueryResultState::Resolved, true),
+        ] {
+            FakeQueryPool::set_state(pool, state);
+            assert_eq!(copy.is_ready().expect("the state is read"), ready);
+        }
+        let query = Event::query("pool", "getResultState", 0, 1);
+        assert_eq!(
+            log.events()[before..],
+            [query.clone(), query.clone(), query]
+        );
+        drop(copy);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeDevice::release_raw(device) };
+    }
+
+    #[test]
+    fn a_failed_query_of_the_state_is_an_error_of_is_ready_and_of_read() {
+        let log = Log::new();
+        let device = FakeDevice::create(&log, "device");
+        let copy = record(&log, device);
+        FakeQueryPool::answer_states_with_failure(copy.written.as_non_null());
+        let mut out = [9; 4];
+        for result in [
+            copy.is_ready(),
+            // SAFETY: the fake device recorded the copy and is live.
+            unsafe { copy.read(device, &mut out) },
+        ] {
+            let error = result.expect_err("the query fails");
+            assert_eq!(error.kind(), ErrorKind::Failed);
+            assert_eq!(error.operation(), Operation::ReadReadback);
+        }
+        assert_eq!(out, [9; 4]);
+        assert_eq!(mappings(&log), []);
         drop(copy);
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeDevice::release_raw(device) };

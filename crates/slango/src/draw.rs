@@ -79,11 +79,11 @@ pub struct Draw<'a> {
     pub(crate) pipeline: &'a RenderPipeline,
     pub(crate) arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
     pub(crate) vertices: Vec<(Cow<'a, str>, BoundVertex<&'a backend::Buffer>)>,
-    pub(crate) target: Option<BoundTarget<&'a backend::Texture>>,
-    pub(crate) clear: Option<[f32; 4]>,
-    pub(crate) depth: Option<BoundTarget<&'a backend::Texture>>,
-    pub(crate) clear_depth: Option<f32>,
-    pub(crate) instances: u32,
+    target: Option<BoundTarget<&'a backend::Texture>>,
+    clear: Option<[f32; 4]>,
+    depth: Option<BoundTarget<&'a backend::Texture>>,
+    clear_depth: Option<f32>,
+    instances: u32,
     thread_bound: PhantomData<*const ()>,
 }
 

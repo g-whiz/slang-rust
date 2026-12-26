@@ -116,6 +116,15 @@ impl GpuTimer {
     /// - The device reports no frequency for its clock.
     /// - The time does not fit in a [`u64`].
     /// - slang-rhi reports an error.
+    ///
+    /// # Platform support
+    ///
+    /// On Direct3D 12, the device can be removed while the program runs, such
+    /// as by a reset of the driver. The call can then return a wrong time, from
+    /// a batch that never finished. This was read in the source of slang-rhi
+    /// and not observed. To detect it, call
+    /// [`Submission::is_complete`](crate::Submission::is_complete) after the
+    /// read. That call returns an error once the device is removed.
     pub fn nanoseconds(&self) -> Result<Option<u64>> {
         self.inner.nanoseconds(TIME)
     }

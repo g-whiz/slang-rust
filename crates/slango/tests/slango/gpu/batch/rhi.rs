@@ -213,6 +213,30 @@ fn two_open_batches_run_in_the_order_of_their_submission() -> Result<()> {
     Ok(())
 }
 
+/// Asks for the end of a costly submission right after it started. A device
+/// that is done already may say so, but a wait that ran out of time may not.
+#[test]
+fn a_wait_that_ends_before_the_submission_does_not_report_its_end() -> Result<()> {
+    let device = device();
+    let kernel = kernel(&device, timer::WORK, "work");
+    let data = Buffer::<u32>::zeroed(&device, 64)?;
+    let mut batch = device.batch()?;
+    kernel
+        .call()
+        .bind("data", &data)
+        .set("rounds", 20_000_000_u32)
+        .record(&mut batch, [64, 1, 1])?;
+    let submission = batch.submit()?;
+    for timeout in [Duration::ZERO, Duration::from_millis(1)] {
+        let finished = submission.wait(timeout)?;
+        assert!(
+            !finished || submission.is_complete()?,
+            "the wait of {timeout:?} reports the end of running work"
+        );
+    }
+    assert_finishes(&submission)
+}
+
 #[test]
 fn a_batch_without_commands_is_submitted_and_finishes() -> Result<()> {
     assert_finishes(&device().batch()?.submit()?)
@@ -409,6 +433,7 @@ fn a_recorded_trace_gives_the_results_of_a_single_trace() -> Result<()> {
         Buffer::<[f32; 4]>::zeroed(&scene.device, 3)?,
     ];
     let mut batch = scene.device.batch()?;
+    let mut elsewhere = device().batch()?;
     for (ray_generation, results) in ["rayGen", "rayGenSecond"].into_iter().zip(&results) {
         let mut trace = pipeline.trace(ray_generation);
         trace
@@ -420,6 +445,11 @@ fn a_recorded_trace_gives_the_results_of_a_single_trace() -> Result<()> {
             trace.record(&mut batch, [u32::MAX, u32::MAX, 1]),
             ErrorKind::InvalidArgument,
             "rays",
+        );
+        assert_refused(
+            trace.record(&mut elsewhere, [3, 1, 1]),
+            ErrorKind::InvalidArgument,
+            "the batch belongs to another device",
         );
         trace.record(&mut batch, [3, 1, 1])?;
     }

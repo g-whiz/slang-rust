@@ -22,17 +22,13 @@ impl Batch {
             .rhi_device()
             .create_timestamp_pool(2)
             .map_err(|error| from_rhi(operation, Call::Other, error))?;
-        self.attempt(operation, |_device, encoder| {
-            encoder.write_timestamp(&pool, 0)
-        })?;
+        self.attempt(operation, |encoder| encoder.write_timestamp(&pool, 0))?;
         Ok(GpuTimer { pool, frequency })
     }
 
     /// Records the timestamp at the end of the range of `timer`.
     pub(crate) fn stop_timer(&mut self, timer: &GpuTimer, operation: &'static str) -> Result<()> {
-        self.attempt(operation, |_device, encoder| {
-            encoder.write_timestamp(&timer.pool, 1)
-        })
+        self.attempt(operation, |encoder| encoder.write_timestamp(&timer.pool, 1))
     }
 }
 

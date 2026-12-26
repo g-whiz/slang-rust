@@ -256,17 +256,23 @@ fn write_fields(out: &mut [u8], fields: &[[u8; 4]]) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Dispatch,
-    Draw,
-    DrawIndexed,
+    Draw(DrawKind),
+}
+
+/// Whether an indirect draw reads indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawKind {
+    Vertices,
+    Indices,
 }
 
 impl Command {
     /// Returns the operation that an error of the command reports.
-    fn operation(self) -> Operation {
+    pub(crate) fn operation(self) -> Operation {
         match self {
             Self::Dispatch => Operation::DispatchIndirect,
-            Self::Draw => Operation::DrawIndirect,
-            Self::DrawIndexed => Operation::DrawIndexedIndirect,
+            Self::Draw(DrawKind::Vertices) => Operation::DrawIndirect,
+            Self::Draw(DrawKind::Indices) => Operation::DrawIndexedIndirect,
         }
     }
 
@@ -274,8 +280,8 @@ impl Command {
     fn size(self) -> usize {
         match self {
             Self::Dispatch => size_of::<DispatchArguments>(),
-            Self::Draw => size_of::<DrawArguments>(),
-            Self::DrawIndexed => size_of::<DrawIndexedArguments>(),
+            Self::Draw(DrawKind::Vertices) => size_of::<DrawArguments>(),
+            Self::Draw(DrawKind::Indices) => size_of::<DrawIndexedArguments>(),
         }
     }
 }
@@ -370,8 +376,8 @@ mod tests {
     };
 
     use super::{
-        Command, DispatchArguments, DrawArguments, DrawIndexedArguments, IndirectPromise, PassUses,
-        check_arguments,
+        Command, DispatchArguments, DrawArguments, DrawIndexedArguments, DrawKind, IndirectPromise,
+        PassUses, check_arguments,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType, Region};
@@ -391,9 +397,12 @@ mod tests {
     fn each_command_reads_arguments_of_the_native_size() {
         for (command, size) in [
             (Command::Dispatch, size_of::<IndirectDispatchArguments>()),
-            (Command::Draw, size_of::<IndirectDrawArguments>()),
             (
-                Command::DrawIndexed,
+                Command::Draw(DrawKind::Vertices),
+                size_of::<IndirectDrawArguments>(),
+            ),
+            (
+                Command::Draw(DrawKind::Indices),
                 size_of::<IndirectDrawIndexedArguments>(),
             ),
         ] {
@@ -451,8 +460,8 @@ mod tests {
         let region = region(8, BufferUsage::INDIRECT_ARGUMENT);
         for (command, last) in [
             (Command::Dispatch, 20),
-            (Command::Draw, 16),
-            (Command::DrawIndexed, 12),
+            (Command::Draw(DrawKind::Vertices), 16),
+            (Command::Draw(DrawKind::Indices), 12),
         ] {
             for offset in [0, last] {
                 let native =

@@ -271,7 +271,13 @@ impl Batch {
     /// - slang-rhi failed earlier while a command of the batch was recorded.
     /// - A [`Blas`](crate::Blas) that a recorded command reads through a
     ///   [`Tlas`](crate::Tlas) was updated since the command was recorded.
-    /// - slang-rhi reports an error while it submits the batch.
+    ///
+    /// The kind is the same when slang-rhi reports an error while it submits
+    /// the batch. On Direct3D 12 and on a device of the type
+    /// `DeviceType::Cuda`, the GPU can then have run a part of the batch or all
+    /// of it, so the contents of every buffer and texture that the batch writes
+    /// are unspecified. This was read in the source of slang-rhi and not
+    /// observed.
     pub fn submit(self) -> Result<Submission> {
         Ok(Submission {
             inner: self.inner.submit()?,
@@ -388,8 +394,9 @@ impl Submission {
     ///
     /// # Platform support
     ///
-    /// A device of the type `DeviceType::Cuda` and a Vulkan device without
-    /// timeline semaphores cannot report the progress of a submission.
+    /// A device of the type `DeviceType::Cuda` cannot report the progress of a
+    /// submission. Neither can a Vulkan device without timeline semaphores,
+    /// the counters through which Vulkan reports how far the GPU has come.
     pub fn is_complete(&self) -> Result<bool> {
         self.inner.is_complete()
     }

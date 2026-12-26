@@ -740,16 +740,18 @@ impl<'a> Call<'a> {
     ///   [`CooperativeVectorMatrixLayout::Training`] is bound for
     ///   accumulation, a buffer is empty, has elements of another size than
     ///   the parameter, or has elements of another scalar type or number of
-    ///   components than the scalars or vectors of the parameter, a tensor
-    ///   whose gradient is bound belongs to another device, has no gradient,
-    ///   or has one that [`Call::gradient`] does not take, one buffer or
-    ///   cooperative vector matrix is bound to a parameter that the kernel
-    ///   only reads and to one that it writes, one buffer gives its address to
-    ///   a pointer and is bound to a parameter, a bound buffer is larger than
-    ///   the device allows for a storage buffer, which only a build with the
-    ///   feature `wgpu` checks, a texture has the depth format or cannot be
-    ///   sampled, or the number of thread groups along an axis
-    ///   exceeds the limit of the device.
+    ///   components than the scalars or vectors of the parameter, a buffer of
+    ///   a generated struct or of the arguments of an indirect command does
+    ///   not match the structure of the parameter, a tensor whose gradient is
+    ///   bound belongs to another device, has no gradient, or has one that
+    ///   [`Call::gradient`] does not take, one buffer or cooperative vector
+    ///   matrix is bound to a parameter that the kernel only reads and to one
+    ///   that it writes, one buffer gives its address to a pointer and is
+    ///   bound to a parameter, a bound buffer is larger than the device allows
+    ///   for a storage buffer, which only a build with the feature `wgpu`
+    ///   checks, a texture has the depth format or cannot be sampled, or the
+    ///   number of thread groups along an axis exceeds the limit of the
+    ///   device.
     /// - [`ErrorKind::UnsupportedParameter`] when the reflected layout of a
     ///   plain value does not hold the value.
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
@@ -794,12 +796,32 @@ impl<'a> Call<'a> {
     /// Returns an [`Error`] of the kinds that [`Call::dispatch`] returns.
     pub fn dispatch_groups(&self, groups: [u32; 3]) -> Result<()> {
         let kernel = self.kernel;
-        run(
-            Subject::Kernel(&kernel.layout.name),
-            kernel,
+        let plan = self.prepare_groups(groups)?;
+        kernel.inner.dispatch(
+            kernel.device.backend(),
+            self.subject(),
+            &kernel.layout,
+            &plan,
             &self.arguments,
             groups,
         )
+    }
+
+    pub(crate) fn subject(&self) -> Subject<'_> {
+        Subject::Kernel(&self.kernel.layout.name)
+    }
+
+    /// Makes every check of a dispatch of `groups` thread groups, and returns
+    /// what it binds.
+    fn prepare_groups(&self, groups: [u32; 3]) -> Result<Plan> {
+        let subject = self.subject();
+        let plan = prepare(subject, self.kernel, &self.arguments)?;
+        check_workgroups(
+            subject,
+            groups,
+            self.kernel.device.backend().max_workgroups(),
+        )?;
+        Ok(plan)
     }
 
     /// Returns the number of thread groups that cover `elements` threads
@@ -812,18 +834,6 @@ impl<'a> Call<'a> {
             ))
         })
     }
-}
-
-/// Checks `arguments` against the parameters of `kernel` and dispatches
-/// `groups` thread groups of it, for `subject`.
-pub(crate) fn run(
-    subject: Subject<'_>,
-    kernel: &Kernel,
-    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
-    groups: [u32; 3],
-) -> Result<()> {
-    let plan = prepare(subject, kernel, arguments)?;
-    submit(subject, kernel, &plan, arguments, groups)
 }
 
 /// Checks `arguments` against the parameters of `kernel` and the limits of
@@ -1668,9 +1678,16 @@ fn check_buffer<B>(
             marshal::rust_type_name(&bound.element)
         )));
     }
-    if let BufferElementType::Structure { name, fields } = &bound.element
-        && let Some(difference) = marshal::field_mismatch(name, fields, element)
-    {
+    let difference = match &bound.element {
+        BufferElementType::Plain(_) => None,
+        BufferElementType::Structure { name, fields } => {
+            marshal::field_mismatch(name, fields, element)
+        }
+        BufferElementType::Arguments { name, scalars } => {
+            marshal::arguments_mismatch(name, scalars, element)
+        }
+    };
+    if let Some(difference) = difference {
         return Err(subject.invalid(format!("the parameter `{path}` of {subject} {difference}")));
     }
     Ok(())

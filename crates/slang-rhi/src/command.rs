@@ -1212,6 +1212,7 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::ptr::NonNull;
 
+    use slang_compiler_sys::SlangResult;
     use slang_rhi_sys::IDevice;
 
     use super::{
@@ -1742,6 +1743,31 @@ mod tests {
         );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeEncoder::release_raw(encoder) };
+    }
+
+    #[test]
+    fn a_failed_finish_and_a_null_command_buffer_are_errors() {
+        let answers = [
+            FakeEncoder::answer_finish_with_failure,
+            FakeEncoder::answer_finish_with_null,
+        ];
+        let codes = [Some(SlangResult::SLANG_FAIL.0), None];
+        for (answer, code) in answers.into_iter().zip(codes) {
+            let log = Log::new();
+            let encoder = FakeEncoder::create(&log, "encoder");
+            answer(encoder);
+            // SAFETY: the fake encoder is live, is not finished, and has no
+            // open pass and no open group.
+            let error = unsafe { finish_encoder(encoder, &mut DebugGroups::new(true)) }
+                .expect_err("no command buffer");
+            assert_eq!(error.kind(), ErrorKind::Failed);
+            assert_eq!(error.operation(), Operation::FinishEncoder);
+            assert_eq!(error.code(), code);
+            assert_eq!(log.events(), [Event::call("encoder", "finish")]);
+            // SAFETY: the test owns the reference of `create` and releases it
+            // once.
+            unsafe { FakeEncoder::release_raw(encoder) };
+        }
     }
 
     #[test]

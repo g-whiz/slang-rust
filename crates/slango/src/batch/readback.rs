@@ -92,7 +92,7 @@ impl Batch {
         let inner = if buffer.is_empty() {
             None
         } else {
-            Some(batch.read_back(buffer.backend(), buffer.size(), READ_BACK)?)
+            Some(batch.read_back(buffer.backend(), buffer.len() * T::STRIDE, READ_BACK)?)
         };
         Ok(Readback {
             inner,
@@ -126,10 +126,18 @@ impl<T: BufferElement> Readback<T> {
     ///
     /// # Platform support
     ///
-    /// On Vulkan, slang-rhi records no barrier that makes the copy visible to
-    /// the host, which Vulkan requires, so the elements could be older than
-    /// the copy. This was read in the source of slang-rhi and not observed.
-    /// [`Buffer::read`] does not take this path.
+    /// Vulkan requires a barrier, a command that makes earlier writes visible
+    /// to later reads, before the host reads the copy. slang-rhi records none,
+    /// so on Vulkan the elements could be older than the copy. This was read
+    /// in the source of slang-rhi and not observed. [`Buffer::read`] does not
+    /// take this path.
+    ///
+    /// On Direct3D 12, the device can be removed while the program runs, such
+    /// as by a reset of the driver. The call can then return wrong elements,
+    /// from a batch that never finished. This was read in the source of
+    /// slang-rhi and not observed. To detect it, call
+    /// [`Submission::is_complete`](crate::Submission::is_complete) after the
+    /// read. That call returns an error once the device is removed.
     pub fn try_read(&self) -> Result<Option<Vec<T>>> {
         match &self.inner {
             None => Ok(Some(Vec::new())),

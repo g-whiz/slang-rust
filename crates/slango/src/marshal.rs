@@ -27,6 +27,10 @@ mod sealed {
 
     /// The Slang type of an element of a buffer.
     #[expect(
+        private_interfaces,
+        reason = "no other crate can name the enum, so the crate-private scalar type of its field reaches none"
+    )]
+    #[expect(
         unnameable_types,
         reason = "it appears only in the methods of the supertrait that seals `BufferElement`"
     )]
@@ -40,8 +44,12 @@ mod sealed {
             fields: &'static [StructField],
         },
         /// The arguments of an indirect command, with the name of their Rust
-        /// type, which are 32-bit integers without gaps.
-        Arguments(&'static str),
+        /// type and its scalars of 32 bits, which follow each other without
+        /// gaps.
+        Arguments {
+            name: &'static str,
+            scalars: &'static [Scalar],
+        },
     }
 
     #[expect(
@@ -179,7 +187,7 @@ pub trait Value: sealed::SealedValue + Copy {}
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an element of a buffer",
     label = "not an element of a `Buffer`",
-    note = "the elements are `f32`, `i32`, `u32`, arrays of 2, 3, or 4 of them, and the structs that `slango-macros` generates"
+    note = "the elements are `f32`, `i32`, `u32`, arrays of 2, 3, or 4 of them, the structs that `slango-macros` generates, and the arguments of indirect commands, such as `DispatchArguments`"
 )]
 pub trait BufferElement: SealedBufferElement + Copy + Send + Sync + 'static {}
 
@@ -213,7 +221,8 @@ pub trait VertexElement: BufferElement + sealed::SealedVertexElement {}
 /// `float4`, `int4`, and `uint4`, the structs that `slango-macros` generates,
 /// and the arguments of indirect commands, such as
 /// [`DispatchArguments`](crate::DispatchArguments), which stand for a structure
-/// of the same fields.
+/// that holds integers of the same types at the same offsets, whatever its
+/// fields are called.
 ///
 /// This trait is sealed, so code outside this crate cannot implement it. The
 /// code that `slango-macros` generates implements it for its structs through
@@ -226,7 +235,7 @@ pub trait VertexElement: BufferElement + sealed::SealedVertexElement {}
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an element of a structured buffer",
     label = "not an element of a structured buffer",
-    note = "the elements are `f32`, `i32`, `u32`, arrays of 4 of them, and the structs that `slango-macros` generates",
+    note = "the elements are `f32`, `i32`, `u32`, arrays of 4 of them, the structs that `slango-macros` generates, and the arguments of indirect commands, such as `DispatchArguments`",
     note = "a buffer of arrays of 2 or 3 numbers only serves as a vertex buffer, so use `[f32; 4]` with a `float4` in Slang, or a generated struct"
 )]
 pub trait Element: BufferElement + SealedElement {}
@@ -780,7 +789,8 @@ fn outside(path: &str, what: &str) -> Error {
 /// or a vector of another scalar type, such as `half2`, matches no Rust
 /// type. A structure or any other element type matches every Rust type here,
 /// because the check of the stride covers it, and [`field_mismatch`] then
-/// checks a generated struct field by field.
+/// checks a generated struct field by field, and [`arguments_mismatch`] the
+/// arguments of an indirect command.
 pub(crate) fn element_mismatch(ty: &BufferElementType, element: &ElementType) -> Option<String> {
     match element {
         ElementType::Plain { scalar, components } => {
@@ -795,7 +805,7 @@ pub(crate) fn element_mismatch(ty: &BufferElementType, element: &ElementType) ->
                 BufferElementType::Plain(ty) => {
                     ty.scalar == *scalar && shape_matches(&shape, &ty.dims)
                 }
-                BufferElementType::Structure { .. } | BufferElementType::Arguments(_) => false,
+                BufferElementType::Structure { .. } | BufferElementType::Arguments { .. } => false,
             };
             (!same).then(|| slang_layout_type(*scalar, &shape))
         }
@@ -859,6 +869,56 @@ pub(crate) fn field_mismatch(
             given.name, given.offset
         )),
         (None, None) => None,
+    })
+}
+
+/// Returns how the scalars of the arguments of an indirect command, whose Rust
+/// type is `name` and whose scalars are `scalars`, differ from `element`, the
+/// element type of a parameter, or `None` when a buffer of the arguments may
+/// be bound to it.
+///
+/// An element that is not a structure differs from every type of arguments.
+/// Otherwise the difference is the first scalar at whose offset the structure
+/// has no scalar of the same type. The names and the nesting of the fields do
+/// not matter, so a vector can stand for several scalars.
+pub(crate) fn arguments_mismatch(
+    name: &str,
+    scalars: &[Scalar],
+    element: &ElementType,
+) -> Option<String> {
+    let ElementType::Structure(structure) = element else {
+        return Some(format!(
+            "has elements that are not a structure, and the bound buffer has elements of the Rust type `{name}`"
+        ));
+    };
+    (0..).step_by(4).zip(scalars).find_map(|(offset, &scalar)| {
+        (!holds_scalar(structure, offset, scalar)).then(|| {
+            format!(
+                "has elements of the structure `{}` without a value of the Slang type `{}` at byte {offset}, where the bound buffer of the Rust type `{name}` holds one",
+                structure.name,
+                slang_layout_type(scalar, &Shape::Scalar)
+            )
+        })
+    })
+}
+
+/// Returns whether `structure` holds a scalar of 32 bits of the type `scalar`
+/// at the byte `offset`, in one of its fields or of the structures in it.
+fn holds_scalar(structure: &Structure, offset: u64, scalar: Scalar) -> bool {
+    structure.fields.iter().any(|field| match &field.ty {
+        FieldType::Plain {
+            scalar: given,
+            shape,
+        } => {
+            let mut offsets = Vec::new();
+            *given == scalar
+                && scalar_offsets(shape, field.offset, 4, &mut offsets).is_some()
+                && offsets.contains(&offset)
+        }
+        FieldType::Structure(inner) => offset
+            .checked_sub(field.offset)
+            .is_some_and(|within| holds_scalar(inner, within, scalar)),
+        FieldType::Other { .. } => false,
     })
 }
 
@@ -1001,7 +1061,7 @@ fn rust_scalar_name(scalar: Scalar) -> &'static str {
 pub(crate) fn rust_type_name(ty: &BufferElementType) -> String {
     match ty {
         BufferElementType::Plain(ty) => plain_type_name(ty),
-        BufferElementType::Structure { name, .. } | BufferElementType::Arguments(name) => {
+        BufferElementType::Structure { name, .. } | BufferElementType::Arguments { name, .. } => {
             (*name).to_owned()
         }
     }

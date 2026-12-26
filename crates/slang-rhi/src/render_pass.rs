@@ -11,7 +11,9 @@ use crate::buffer::{Buffer, BufferUsage, Region, check_region};
 use crate::command::{CommandEncoder, run_then_end};
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
-use crate::indirect::{Command, IndirectPromise, PassUses, argument_pair, check_arguments};
+use crate::indirect::{
+    Command, DrawKind, IndirectPromise, PassUses, argument_pair, check_arguments,
+};
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::render_pipeline::{InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, StreamLayout};
@@ -226,8 +228,7 @@ fn check_targets(
 enum Draw {
     Vertices { vertices: u32, instances: u32 },
     Indices { indices: u32, instances: u32 },
-    Indirect(NonNull<IBuffer>),
-    IndexedIndirect(NonNull<IBuffer>),
+    Indirect(NonNull<IBuffer>, DrawKind),
 }
 
 impl Draw {
@@ -235,8 +236,7 @@ impl Draw {
     fn operation(self) -> Operation {
         match self {
             Self::Vertices { .. } | Self::Indices { .. } => Operation::Draw,
-            Self::Indirect(_) => Operation::DrawIndirect,
-            Self::IndexedIndirect(_) => Operation::DrawIndexedIndirect,
+            Self::Indirect(_, kind) => Command::Draw(kind).operation(),
         }
     }
 
@@ -244,7 +244,7 @@ impl Draw {
     fn arguments(self) -> Option<NonNull<IBuffer>> {
         match self {
             Self::Vertices { .. } | Self::Indices { .. } => None,
-            Self::Indirect(arguments) | Self::IndexedIndirect(arguments) => Some(arguments),
+            Self::Indirect(arguments, _) => Some(arguments),
         }
     }
 }
@@ -1127,20 +1127,21 @@ impl RenderPassEncoder<'_> {
         offset: u64,
         promise: IndirectPromise,
     ) -> Result<()> {
-        let region = Region::of(arguments);
-        let offset = check_arguments(&region, self.device, offset, Command::Draw)?;
-        let arguments = arguments.as_non_null();
-        self.prepare(Draw::Indirect(arguments))?;
-        let arguments = argument_pair(arguments, offset, promise);
+        let arguments = self.prepare_indirect(
+            (arguments.as_non_null(), &Region::of(arguments)),
+            offset,
+            promise,
+            DrawKind::Vertices,
+        )?;
         let no_count = slang_rhi_sys::BufferOffsetPair::default();
         let pass = self.raw.as_ptr();
         guard::call("IRenderPassEncoder::drawIndirect", || {
             // SAFETY: the pass is live and open while `self` lives, a pipeline
             // whose formats equal those of the targets is bound, and the
-            // render state sets a vertex buffer for each stream by the
-            // checks of `prepare`. `arguments` names a live buffer that holds
-            // the arguments of one draw by the check above, whose values the
-            // promise covers. `no_count` names no buffer, so slang-rhi reads
+            // render state sets a vertex buffer for each stream by the checks
+            // of `prepare_indirect` for a draw of vertices. By those checks,
+            // `arguments` also names a live buffer that holds the arguments of
+            // one such draw, whose values the promise covers. `no_count` names no buffer, so slang-rhi reads
             // no count. slang-rhi keeps its own reference to the buffer until
             // the command buffer completes.
             unsafe {
@@ -1187,20 +1188,22 @@ impl RenderPassEncoder<'_> {
         offset: u64,
         promise: IndirectPromise,
     ) -> Result<()> {
-        let region = Region::of(arguments);
-        let offset = check_arguments(&region, self.device, offset, Command::DrawIndexed)?;
-        let arguments = arguments.as_non_null();
-        self.prepare(Draw::IndexedIndirect(arguments))?;
-        let arguments = argument_pair(arguments, offset, promise);
+        let arguments = self.prepare_indirect(
+            (arguments.as_non_null(), &Region::of(arguments)),
+            offset,
+            promise,
+            DrawKind::Indices,
+        )?;
         let no_count = slang_rhi_sys::BufferOffsetPair::default();
         let pass = self.raw.as_ptr();
         guard::call("IRenderPassEncoder::drawIndexedIndirect", || {
             // SAFETY: the pass is live and open while `self` lives, a pipeline
             // whose formats equal those of the targets is bound, and the render
             // state sets a vertex buffer for each stream and an index buffer by
-            // the checks of `prepare`. `arguments` names a live buffer that
-            // holds the arguments of one draw by the check above, whose values
-            // the promise covers. `no_count` names no buffer, so slang-rhi
+            // the checks of `prepare_indirect` for a draw of indices. By those
+            // checks, `arguments` also names a live buffer that holds the
+            // arguments of one such draw, whose values the promise covers.
+            // `no_count` names no buffer, so slang-rhi
             // reads no count. slang-rhi keeps its own reference to the buffer
             // until the command buffer completes.
             unsafe {
@@ -1213,6 +1216,21 @@ impl RenderPassEncoder<'_> {
             }
         });
         Ok(())
+    }
+
+    /// Checks an indirect draw of the kind `kind` whose arguments lie at
+    /// `offset` of the buffer `arguments`, which `region` describes, sets its
+    /// render state, and returns the place of the arguments.
+    fn prepare_indirect(
+        &mut self,
+        (arguments, region): (NonNull<IBuffer>, &Region),
+        offset: u64,
+        promise: IndirectPromise,
+        kind: DrawKind,
+    ) -> Result<slang_rhi_sys::BufferOffsetPair> {
+        let offset = check_arguments(region, self.device, offset, Command::Draw(kind))?;
+        self.prepare(Draw::Indirect(arguments, kind))?;
+        Ok(argument_pair(arguments, offset, promise))
     }
 
     /// Checks the draw `draw` and sets its render state.
@@ -1243,16 +1261,18 @@ impl RenderPassEncoder<'_> {
                 instances,
             } => (Some(vertices), Some(instances)),
             Draw::Indices { instances, .. } => (None, Some(instances)),
-            Draw::Indirect(_) | Draw::IndexedIndirect(_) => (None, None),
+            Draw::Indirect(..) => (None, None),
         };
         check_vertex_buffers(&pipeline.streams, &sizes, vertices, instances, operation)?;
         let index_size = self.index_buffer.as_ref().map(|buffer| buffer.size);
         match draw {
-            Draw::Vertices { .. } | Draw::Indirect(_) => {}
+            Draw::Vertices { .. } | Draw::Indirect(_, DrawKind::Vertices) => {}
             Draw::Indices { indices, .. } => {
                 check_index_buffer(index_size, Some(indices), operation)?;
             }
-            Draw::IndexedIndirect(_) => check_index_buffer(index_size, None, operation)?,
+            Draw::Indirect(_, DrawKind::Indices) => {
+                check_index_buffer(index_size, None, operation)?;
+            }
         }
         let size = self.colour.map_or([0, 0], |target| target.size);
         let vertex: Vec<NonNull<IBuffer>> = self
@@ -1296,8 +1316,10 @@ mod tests {
         colour_attachment, holds, render_state, run_render_pass,
     };
     use crate::ErrorKind;
+    use crate::buffer::{BufferUsage, MemoryType, Region};
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeBuffer, FakeRenderPass, FakeRenderPipeline, Log};
+    use crate::indirect::{DrawKind, IndirectPromise};
     use crate::owned::Owned;
     use crate::parameters::Parameters;
     use crate::render_pipeline::{InputSlotClass, StreamLayout};
@@ -1727,9 +1749,12 @@ mod tests {
         let arguments = FakeBuffer::create(&log, "arguments");
         let stream = [STREAMS[0]];
         for (draw, operation) in [
-            (Draw::Indirect(arguments), Operation::DrawIndirect),
             (
-                Draw::IndexedIndirect(arguments),
+                Draw::Indirect(arguments, DrawKind::Vertices),
+                Operation::DrawIndirect,
+            ),
+            (
+                Draw::Indirect(arguments, DrawKind::Indices),
                 Operation::DrawIndexedIndirect,
             ),
         ] {
@@ -1770,6 +1795,50 @@ mod tests {
                 Event::render_state("pass", [4.0, 4.0], &["vertices"], Some("indices")),
             ]
         );
+        // SAFETY: the test owns the reference of `create` of each fake and
+        // releases each once.
+        unsafe { FakeRenderPass::release_raw(pass) };
+        // SAFETY: as above.
+        unsafe { FakeBuffer::release_raw(arguments) };
+    }
+
+    #[test]
+    fn the_kind_of_an_indirect_draw_decides_the_size_of_its_arguments_and_its_buffers() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let arguments = FakeBuffer::create(&log, "arguments");
+        let region = Region {
+            device: device(8),
+            size: 20,
+            usage: BufferUsage::INDIRECT_ARGUMENT,
+            memory: MemoryType::DeviceLocal,
+        };
+        // SAFETY: the promise reaches only the fake pass, and no device reads
+        // the arguments.
+        let promise = unsafe { IndirectPromise::new() };
+        with_pass(pass, |pass| {
+            pass.bind(bound(&log, &[]), &Parameters::default(), |_root| {
+                crate::Result::Ok(())
+            })?;
+            let source = (arguments, &region);
+            let place = pass.prepare_indirect(source, 4, promise, DrawKind::Vertices)?;
+            assert_eq!((place.buffer, place.offset), (arguments.as_ptr(), 4));
+            let no_index = pass
+                .prepare_indirect(source, 0, promise, DrawKind::Indices)
+                .expect_err("no index buffer");
+            pass.index_buffer = Some(pass_buffer(&log, "indices", 0));
+            let too_short = pass
+                .prepare_indirect(source, 4, promise, DrawKind::Indices)
+                .expect_err("the arguments end past the buffer");
+            for error in [no_index, too_short] {
+                assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+                assert_eq!(error.operation(), Operation::DrawIndexedIndirect);
+            }
+            let place = pass.prepare_indirect(source, 0, promise, DrawKind::Indices)?;
+            assert_eq!((place.buffer, place.offset), (arguments.as_ptr(), 0));
+            Ok(())
+        })
+        .expect("the closure returns a value");
         // SAFETY: the test owns the reference of `create` of each fake and
         // releases each once.
         unsafe { FakeRenderPass::release_raw(pass) };

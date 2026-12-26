@@ -1,3 +1,4 @@
+use crate::layout::Scalar;
 use crate::marshal::{
     BufferElement, BufferElementType, Element, SealedBufferElement, SealedElement,
 };
@@ -130,7 +131,10 @@ impl SealedBufferElement for DispatchArguments {
     const STRIDE: usize = 12;
 
     fn element_type() -> BufferElementType {
-        BufferElementType::Arguments("DispatchArguments")
+        BufferElementType::Arguments {
+            name: "DispatchArguments",
+            scalars: &[Scalar::Uint32; 3],
+        }
     }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
@@ -158,7 +162,10 @@ impl SealedBufferElement for DrawArguments {
     const STRIDE: usize = 16;
 
     fn element_type() -> BufferElementType {
-        BufferElementType::Arguments("DrawArguments")
+        BufferElementType::Arguments {
+            name: "DrawArguments",
+            scalars: &[Scalar::Uint32; 4],
+        }
     }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {
@@ -189,7 +196,16 @@ impl SealedBufferElement for DrawIndexedArguments {
     const STRIDE: usize = 20;
 
     fn element_type() -> BufferElementType {
-        BufferElementType::Arguments("DrawIndexedArguments")
+        BufferElementType::Arguments {
+            name: "DrawIndexedArguments",
+            scalars: &[
+                Scalar::Uint32,
+                Scalar::Uint32,
+                Scalar::Uint32,
+                Scalar::Int32,
+                Scalar::Uint32,
+            ],
+        }
     }
 
     fn write_bytes(&self, out: &mut Vec<u8>) {

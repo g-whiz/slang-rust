@@ -4,7 +4,7 @@ use super::{LONG, STEP, advance, assert_finishes, assert_refused, device};
 use crate::common::kernel;
 
 /// A kernel whose cost grows with `rounds`.
-const WORK: &str = r#"
+pub(super) const WORK: &str = r#"
 RWStructuredBuffer<uint> data;
 uniform uint rounds;
 

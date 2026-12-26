@@ -305,6 +305,40 @@ fn a_refused_indirect_dispatch_leaves_the_batch_usable() -> Result<()> {
 }
 
 #[test]
+fn arguments_do_not_bind_to_a_structure_of_floats_or_to_a_matrix() -> Result<()> {
+    let device = device();
+    let arguments = Buffer::<DrawArguments>::zeroed(&device, 1)?;
+    for (element, part) in [
+        (
+            "Floats",
+            "without a value of the Slang type `uint` at byte 0",
+        ),
+        ("float2x2", "has elements that are not a structure"),
+    ] {
+        let source = format!(
+            r#"
+struct Floats {{ float x; float y; float z; float w; }};
+
+RWStructuredBuffer<{element}> arguments;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void clear() {{ arguments[0] = ({element})0; }}
+"#
+        );
+        assert_refused(
+            kernel(&device, &source, "clear")
+                .call()
+                .bind("arguments", &arguments)
+                .dispatch([1, 1, 1]),
+            ErrorKind::InvalidArgument,
+            part,
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_dispatch_that_binds_its_own_arguments_is_refused() -> Result<()> {
     let device = device();
     let arguments = Buffer::<DispatchArguments>::zeroed(&device, 2)?;
@@ -359,7 +393,7 @@ void plan() { arguments[0].x = 1; }
 
 #[test]
 fn a_refused_indirect_draw_leaves_the_batch_usable() -> Result<()> {
-    let device = device();
+    let (device, other) = (device(), device());
     let pipeline = render_pipeline(&device, FLAT, &RenderPipelineOptions::default());
     let corners = [[-1.0, -1.0, 0.5], [3.0, -1.0, 0.5], [-1.0, 3.0, 0.5]];
     let triangles = Triangles::new(&device, &[(corners, RED)]);
@@ -388,6 +422,30 @@ fn a_refused_indirect_draw_leaves_the_batch_usable() -> Result<()> {
         ErrorKind::InvalidArgument,
         "the arguments of an indirect draw with indices take 20 bytes",
     );
+    let foreign = Buffer::<DrawArguments>::zeroed(&other, 1)?;
+    let foreign_indexed = Buffer::<DrawIndexedArguments>::zeroed(&other, 1)?;
+    for result in [
+        draw.record_indirect(&mut batch, &foreign, 0, promise()),
+        draw.record_indexed_indirect(&mut batch, &indices, &foreign_indexed, 0, promise()),
+    ] {
+        assert_refused(
+            result,
+            ErrorKind::InvalidArgument,
+            "the argument buffer of the render pipeline of `vsMain` and `fsMain` belongs to another device",
+        );
+    }
+    let mut elsewhere = other.batch()?;
+    for result in [
+        draw.record_indirect(&mut elsewhere, &arguments, 0, promise()),
+        draw.record(&mut elsewhere, 3),
+        draw.record_indexed(&mut elsewhere, &indices, 3),
+    ] {
+        assert_refused(
+            result,
+            ErrorKind::InvalidArgument,
+            "the batch belongs to another device",
+        );
+    }
     draw.record_indirect(&mut batch, &arguments, 0, promise())?;
     assert_finishes(&batch.submit()?)?;
     assert_eq!(read(&target), [RED_PIXEL; 16]);

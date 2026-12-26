@@ -74,7 +74,7 @@ impl Call<'_> {
     /// cannot check their values, so the caller has to keep the contract of
     /// [`IndirectPromise::new`] for this call.
     ///
-    /// This method exists with the feature `rhi` only.
+    /// Available only with the `rhi` feature.
     ///
     /// # Examples
     ///
@@ -162,9 +162,11 @@ impl Call<'_> {
     /// Runs the kernel in as many thread groups as the element `index` of
     /// `arguments` says when the call runs, and returns without waiting for it.
     ///
-    /// It works as [`Call::record_indirect`] does, in a submission of its own.
+    /// It works as [`Call::record_indirect`] does, in a submission of its own,
+    /// and the caller has to keep the contract of [`IndirectPromise::new`] for
+    /// it.
     ///
-    /// This method exists with the feature `rhi` only.
+    /// Available only with the `rhi` feature.
     ///
     /// # Examples
     ///
@@ -254,7 +256,7 @@ impl Draw<'_> {
     /// cannot check their values, so the caller has to keep the contract of
     /// [`IndirectPromise::new`] for this draw.
     ///
-    /// This method exists with the feature `rhi` only.
+    /// Available only with the `rhi` feature.
     ///
     /// # Examples
     ///
@@ -332,7 +334,7 @@ impl Draw<'_> {
     /// [`Draw::record_indirect`] does otherwise, and the caller has to keep the
     /// contract of [`IndirectPromise::new`] for it.
     ///
-    /// This method exists with the feature `rhi` only.
+    /// Available only with the `rhi` feature.
     ///
     /// # Examples
     ///
@@ -364,7 +366,7 @@ impl Draw<'_> {
     /// and the caller has to keep the contract of [`IndirectPromise::new`] for
     /// it.
     ///
-    /// This method exists with the feature `rhi` only.
+    /// Available only with the `rhi` feature.
     ///
     /// # Examples
     ///
@@ -391,7 +393,7 @@ impl Draw<'_> {
     /// its own, and the caller has to keep the contract of
     /// [`IndirectPromise::new`] for it.
     ///
-    /// This method exists with the feature `rhi` only.
+    /// Available only with the `rhi` feature.
     ///
     /// # Examples
     ///
@@ -586,8 +588,10 @@ fn check<B>(
 /// 32-bit integer at the byte `offset`, which lies in the element.
 fn holds_integer(element: &BufferElementType, offset: usize) -> bool {
     match element {
-        BufferElementType::Plain(ty) => matches!(ty.scalar, Scalar::Int32 | Scalar::Uint32),
-        BufferElementType::Arguments(_) => true,
+        BufferElementType::Plain(ty) => is_integer(ty.scalar),
+        BufferElementType::Arguments { scalars, .. } => scalars
+            .get(offset / size_of::<u32>())
+            .is_some_and(|scalar| is_integer(*scalar)),
         BufferElementType::Structure { fields, .. } => fields.iter().any(|field| {
             let StructFieldType::Plain(name) = field.ty else {
                 return false;
@@ -600,6 +604,10 @@ fn holds_integer(element: &BufferElementType, offset: usize) -> bool {
                 .is_some_and(|(within, components)| within / 4 < components)
         }),
     }
+}
+
+fn is_integer(scalar: Scalar) -> bool {
+    matches!(scalar, Scalar::Int32 | Scalar::Uint32)
 }
 
 /// Returns the number of the components of the Slang type `name` when it is

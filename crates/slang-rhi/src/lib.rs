@@ -689,6 +689,8 @@
 //!   [`TimestampPool`], [`CommandEncoder::write_timestamp`] writes into it,
 //!   and [`DeviceInfo::timestamp_frequency`] gives the ticks in one second.
 //! - Read-backs: [`CommandEncoder::read_back`] returns a [`Readback`].
+//!   [`Readback::is_ready`] says whether the copy has arrived, and
+//!   [`Readback::read`] copies its bytes.
 //! - Debug groups: [`CommandEncoder::push_debug_group`],
 //!   [`CommandEncoder::pop_debug_group`], and
 //!   [`CommandEncoder::insert_debug_marker`] name parts of a command buffer,

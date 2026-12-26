@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-25 |
+| Date | 2026-12-26 |
 | Applies to | `crates/slango`, the compute kernel example, the windowed renderer example, the path tracer example, and the function fitting example |
 
 ## Abstract
@@ -2715,7 +2715,7 @@ A structure has the layout of the build's backend: std430 on the backend `wgpu`,
 
 - The offsets and the stride of a structure in a buffer always come from the reflection of the program on the build's target, and never from a layout that `slango` assumes.
 - A generated struct of `slango-macros` has the layout of the build's backend, because the macro generates one form of the struct for each backend and the build compiles one (SLM-26 of `docs/design/slango-macros.md`).
-- A buffer of a generated struct whose stride or field paths, offsets, or types differ from the reflected structure fails the check of its element at the call or the draw with `ErrorKind::InvalidArgument` (SLM-26 of that design), so a mismatch of a generated struct never corrupts the elements. A buffer of a built-in `Element` bound to a structure keeps the check of its stride alone, which SLMQ-5 of that design records as a gap.
+- A buffer of a generated struct whose stride or field paths, offsets, or types differ from the reflected structure fails the check of its element at the call or the draw with `ErrorKind::InvalidArgument` (SLM-26 of that design), so a mismatch of a generated struct never corrupts the elements. A buffer of scalars or arrays bound to a structure keeps the check of its stride alone, which SLMQ-5 of that design records as a gap.
 - A test that writes the bytes of a structure by hand, such as with a hand-written stride, writes them for the build's backend, under the `cfg` of the backend feature.
 
 SLO-45. On the backend `rhi`, `Texture::zeroed` MUST create a texture of a colour format with initial data of zero bytes, and a texture of `Depth32Float` followed by one render pass that clears it to the depth 0 and draws nothing, before it returns. Every new texture then holds only zero bytes on both backends, as the documentation of `Texture::zeroed` promises and as wgpu does, while the Vulkan backend of slang-rhi leaves a texture without initial data undefined and `slang-rhi` refuses initial data for a depth format (Section 3.11). A draw that loads the depth of a new depth target without `clear_depth` therefore starts from 0 on both backends.
@@ -2922,7 +2922,7 @@ struct DispatchArguments
 RWStructuredBuffer<DispatchArguments> arguments;
 ```
 
-A buffer of such a type binds to an element that is not a scalar or a vector by its stride alone, as every built-in type does (Section 9.3), so the names of the fields in the shader are free, but the shader has to declare them in the right order. The types belong to `slango`, because they exist on both backends (SLO-120).
+A buffer of such a type binds only to a structure of the same stride that holds a scalar of the same type at the offset of each argument (Section 9.3). The names and the nesting of the fields in the shader are free, and a vector can stand for several arguments. The sign counts, so the fourth argument of `DrawIndexedArguments` needs an `int`, and every other argument a `uint`. A structure of floats, a matrix, or an array as the element is refused with `ErrorKind::InvalidArgument`. The check cannot find two fields of the same type in the wrong order. The types belong to `slango`, because they exist on both backends (SLO-120).
 
 A typed kernel takes a buffer of the struct that `slango-macros` generates for the structure of the shader instead. An indirect command accepts that buffer too, because it checks the layout of the element and not its type (SLO-123).
 
@@ -2985,16 +2985,19 @@ The check of the element type of a bound buffer (SLM-5 of `docs/design/slango-ma
 
 - When the element of the parameter is a scalar or a vector of `bool`, `int`, `uint`, or `float`, the Rust element type of the buffer must have the same scalar type and number of components, such as `f32` for `float` or `[u32; 4]` for `uint4`. Otherwise the error names the parameter, the Slang type, such as `float`, and the Rust type, such as `u32`.
 - When the element of the parameter is a scalar or a vector of another scalar type, no Rust element type matches it, and the error names it with the name that Slang gives it.
-- When the element of the parameter is a structure, a matrix, or an array, the stride alone is checked, so a `Buffer<[f32; 4]>` binds to a `StructuredBuffer<float2x2>` and to a buffer of a structure of 16 bytes.
+- When the element of the parameter is a structure, a matrix, or an array, the stride alone is checked for a buffer of scalars or arrays, so a `Buffer<[f32; 4]>` binds to a `StructuredBuffer<float2x2>` and to a buffer of a structure of 16 bytes.
 - A buffer of a generated struct (Section 8) binds only to a structure, by its stride and by the path, the offset, and the Slang type of each field at every depth (SLM-26 of `docs/design/slango-macros.md`), on both backends. It does not bind to an element that is not a structure. The error names the parameter, the structure, the Rust struct, and the first field that differs, and SLM-26 lists its texts. A nested structure is compared by its fields and not by its name.
+- A buffer of the arguments of an indirect command binds only to a structure, by its stride and by the scalar type at the offset of each argument (Section 8.7). The error names the parameter and the Rust type, and for a structure also the first offset that differs.
 
-A scalar or vector element matches exactly, and a structure by its stride alone, by the owner's decision. The exact check also covers `bool` and every scalar type that no `Element` has, such as `half`, `double`, and the 8-bit and 16-bit integers, because SLM-5 covers every scalar and vector and the exact check is the sounder choice.
+By the owner's decision, a buffer of a plain type such as `[f32; 4]` matches a scalar or vector element exactly and a structure by its stride alone. That decision does not cover the argument types, which M22 adds. Their check is stricter, because an indirect command reads their values as counts.
 
-No `Buffer<T>` can therefore be bound to such a parameter, such as a `Buffer<u32>` to a `StructuredBuffer<bool>`. Matrices and arrays keep the check of the stride alone, as structures do, because SLM-5 requires the exact check only for scalars and vectors.
+The exact check also covers `bool` and every scalar type that no `Element` has, such as `half`, `double`, and the 8-bit and 16-bit integers, because SLM-5 covers every scalar and vector and the exact check is the sounder choice.
+
+No `Buffer<T>` can therefore be bound to such a parameter, such as a `Buffer<u32>` to a `StructuredBuffer<bool>`. For a buffer of a plain type, matrices and arrays keep the check of the stride alone, as structures do, because SLM-5 requires the exact check only for scalars and vectors.
 
 The dispatch runs the checks in this order and returns the first failure, all before any call of wgpu:
 
-1. Each given argument, in the order given: its path, the kind of its parameter, and its value, its buffer, or its texture or sampler. A buffer is checked for its device, then that it is not empty, then its stride, then its element type, then, for a buffer of a generated struct, its fields, so a buffer of another stride gets the error about its stride. A texture is checked for its device, then its format, then its usage.
+1. Each given argument, in the order given: its path, the kind of its parameter, and its value, its buffer, or its texture or sampler. A buffer is checked for its device, then that it is not empty, then its stride, then its element type, then, for a buffer of a generated struct or of the arguments of an indirect command, its fields, so a buffer of another stride gets the error about its stride. A texture is checked for its device, then its format, then its usage.
 2. Each used parameter that no argument gives, in the order of the bindings, followed by the immediates.
 3. One buffer bound to a read-only and to a read-write parameter, both used (SLO-44).
 4. The size in bytes of each buffer bound to a used parameter against `max_storage_buffer_binding_size` of the device, on the backend `wgpu` only, because slang-rhi reports no such limit. The size is that of the whole buffer, because a binding covers it whole.
@@ -3473,7 +3476,7 @@ Both calls report progress to the program. `slango` MUST NOT use their result as
 
 A single call signals no value, so a program that wants to follow one records it in a batch. Dropping a `Submission` neither waits nor cancels anything. After the first batch, dropping the last clone of a `Device` and of everything created from it waits until the queue has finished, because the fence does (RHI-93 of `docs/design/slang-rhi.md`), and the documentation of `Device::batch` MUST state this.
 
-SLO-125. `Batch::read_back` MUST record a copy of the whole buffer at its place in the batch, and `Readback::try_read` MUST return `None`, without a wait, until the submission has finished, and the elements after that. It works without a fence (RHI-97 of `docs/design/slang-rhi.md`), so it also works on CUDA. It can be called again and then returns the same elements. An error of `slang-rhi` MUST reach the caller as an error and never as `None`, and the same holds for `GpuTimer::nanoseconds`.
+SLO-125. `Batch::read_back` MUST record a copy of the whole buffer at its place in the batch, and `Readback::try_read` MUST return `None`, without a wait, until the submission has finished, and the elements after that. `try_read` MUST ask `Readback::is_ready` of `slang-rhi` before it allocates memory for the elements, because a program can call `try_read` in a loop. It works without a fence (RHI-97 of `docs/design/slang-rhi.md`), so it also works on CUDA. It can be called again and then returns the same elements. An error of `slang-rhi` MUST reach the caller as an error and never as `None`, and the same holds for `GpuTimer::nanoseconds`.
 
 The copy holds what the earlier commands of the batch wrote, also through an address, because the global barrier after a call that sets an address (SLO-87) orders its writes before the copy.
 
@@ -4259,7 +4262,7 @@ Pure unit tests cover the join of SLO-85 on texts, with both forms of an `__incl
 
 ### 13.14. Tests of Commands
 
-The automated `gpu` tests on the backend `rhi` check computed values and errors, and they run without a validation layer, which `slango` cannot turn on (Section 6.2). The `gpu` tests of M22 also run once by hand under the Khronos validation layer, which the environment of the Vulkan loader turns on, and that run has to give no message of the layer. The one exception needs the setting `khronos_validation.syncval_load_op_after_store_op_validation = true`, which is off by default: with it, the layer reports RKB-139 of `docs/design/slang-rhi.md` for render tests that draw into one target twice.
+The automated `gpu` tests on the backend `rhi` check computed values and errors, and they run without a validation layer, which `slango` cannot turn on (Section 6.2). The `gpu` tests of M22 also run once by hand under the Khronos validation layer, which the environment of the Vulkan loader turns on, and that run has to give no message of the layer. The one exception is RKB-139 of `docs/design/slang-rhi.md`, which the layer reports for render tests that draw into one target twice, and only with the setting that its row names.
 
 These tests are the exit criteria of M22:
 
@@ -4269,7 +4272,7 @@ These tests are the exit criteria of M22:
 
 These cases have `gpu` tests as well:
 
-- The refusals of SLO-122, SLO-123, SLO-126, and SLO-127. After a refused command or label, the batch still records and runs a correct call. Only unit tests cover the refusal of an argument buffer that is also a vertex buffer or the index buffer.
+- The refusals of SLO-122, SLO-123, SLO-126, and SLO-127. After a refused command or label, the batch still records and runs a correct call. The test `a_draw_that_uses_its_own_arguments_is_refused` covers an argument buffer that is also a vertex buffer. Only unit tests cover one that is also the index buffer, because the check of the element size refuses a buffer of indices first.
 - A kernel that writes the arguments through an address, a read-back of them, and the dispatch that runs with them, in one batch.
 - A dropped batch, whose commands do not run and whose `Readback` and `GpuTimer` return `None`.
 - A batch after a failure of `slang-rhi`, whose `submit` fails with `Backend`.
@@ -4468,6 +4471,8 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | `DeviceOptions::debug_labels` with a Vulkan loader that lacks `VK_EXT_debug_utils` | An error of `Device::new`, as Section 6.2 maps it | Leave the option off |
 | `slang-rhi` fails while a command is recorded | The error of that call, which is `Unsupported` for a read-back that the device does not offer and otherwise `Backend`, and `Backend` from every later call on the batch (SLO-122) | Record the commands again in a new batch |
 | `Readback::try_read` or `GpuTimer::nanoseconds` returns `None` forever | Not reported. The batch was never submitted, or its submission failed (SLO-125) | Submit the batch, and stop waiting when `submit` fails |
+| `Batch::submit` fails with an error of `slang-rhi` on D3D12 or CUDA | `Backend`, although the GPU can have run a part of the batch or all of it (Section 10.4 of `docs/design/slang-rhi.md`) | Write the buffers and textures of the batch again before repeating it |
+| On D3D12, `Readback::try_read` or `GpuTimer::nanoseconds` returns the result of a batch that never finished, because the device was removed (RKB-138 of `docs/design/slang-rhi.md`) | Not reported by either call. Read in the source and never observed | Call `Submission::is_complete` after the read. When it fails, create a new device, and repeat the work |
 | An indirect command gets arguments that break the contract of `IndirectPromise::new`, such as counts over the limits of the device | Not detected, and undefined behaviour. On CUDA, the process aborts in `submit` (RHI-95 of `docs/design/slang-rhi.md`) | Clamp the counts in the shader |
 | wgpu reports a validation or out-of-memory error (Section 10), or an error while a buffer, texture, or sampler is created or read | `Backend` | Report a validation error as a defect of `slango` |
 

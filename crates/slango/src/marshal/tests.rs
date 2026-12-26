@@ -1,10 +1,11 @@
 use super::sealed::{SealedBufferElement, SealedValue};
 use super::{
-    BufferElement, Element, Marshalled, PlainType, Value, check, element_mismatch, marshal, write,
+    BufferElement, BufferElementType, Element, Marshalled, PlainType, Value, arguments_mismatch,
+    check, element_mismatch, marshal, write,
 };
 use crate::error::ErrorKind;
 use crate::indirect::{DispatchArguments, DrawArguments, DrawIndexedArguments};
-use crate::layout::{ElementType, PlainValue, Scalar, Shape};
+use crate::layout::{ElementType, Field, FieldType, PlainValue, Scalar, Shape, Structure};
 
 mod ffi;
 
@@ -736,4 +737,104 @@ fn a_composite_element_matches_every_element_type() {
     assert_eq!(bound_to::<[f32; 4]>(&composite), None);
     assert_eq!(bound_to::<[i32; 4]>(&composite), None);
     assert_eq!(bound_to::<[u32; 4]>(&composite), None);
+}
+
+fn structure(fields: Vec<(u64, FieldType)>) -> ElementType {
+    ElementType::Structure(Structure {
+        name: "Q".to_owned(),
+        size: 0,
+        fields: fields
+            .into_iter()
+            .map(|(offset, ty)| Field {
+                name: format!("at_{offset}"),
+                offset,
+                ty,
+            })
+            .collect(),
+    })
+}
+
+fn field(scalar: Scalar, shape: Shape) -> FieldType {
+    FieldType::Plain { scalar, shape }
+}
+
+fn arguments_bound_to<T: Element>(element: &ElementType) -> Option<String> {
+    let BufferElementType::Arguments { name, scalars } = T::element_type() else {
+        panic!("the type holds the arguments of an indirect command");
+    };
+    assert_eq!(scalars.len() * 4, T::STRIDE, "the scalars leave no gap");
+    arguments_mismatch(name, scalars, element)
+}
+
+#[test]
+fn arguments_match_a_structure_of_the_same_scalars_whatever_its_fields() {
+    let uint = |shape| field(Scalar::Uint32, shape);
+    assert_eq!(
+        arguments_bound_to::<DispatchArguments>(&structure(vec![(0, uint(vector(3)))])),
+        None
+    );
+    let ElementType::Structure(inner) =
+        structure(vec![(0, uint(Shape::Scalar)), (4, uint(Shape::Scalar))])
+    else {
+        panic!("a structure");
+    };
+    assert_eq!(
+        arguments_bound_to::<DrawArguments>(&structure(vec![
+            (0, uint(array(2, 4, Shape::Scalar))),
+            (8, FieldType::Structure(inner)),
+        ])),
+        None
+    );
+    assert_eq!(
+        arguments_bound_to::<DrawIndexedArguments>(&structure(vec![
+            (0, uint(vector(3))),
+            (12, field(Scalar::Int32, Shape::Scalar)),
+            (16, uint(Shape::Scalar)),
+        ])),
+        None
+    );
+}
+
+#[test]
+fn arguments_differ_from_a_structure_with_another_scalar_in_their_place() {
+    let floats = structure(vec![(0, field(Scalar::Float32, vector(4)))]);
+    assert_eq!(
+        arguments_bound_to::<DrawArguments>(&floats).as_deref(),
+        Some(
+            "has elements of the structure `Q` without a value of the Slang type `uint` at byte 0, where the bound buffer of the Rust type `DrawArguments` holds one"
+        )
+    );
+    let unsigned = structure(vec![
+        (0, field(Scalar::Uint32, vector(4))),
+        (16, field(Scalar::Uint32, Shape::Scalar)),
+    ]);
+    assert_eq!(
+        arguments_bound_to::<DrawIndexedArguments>(&unsigned).as_deref(),
+        Some(
+            "has elements of the structure `Q` without a value of the Slang type `int` at byte 12, where the bound buffer of the Rust type `DrawIndexedArguments` holds one"
+        )
+    );
+    let other = structure(vec![
+        (0, field(Scalar::Uint32, vector(2))),
+        (
+            8,
+            FieldType::Other {
+                name: "half2".to_owned(),
+            },
+        ),
+    ]);
+    assert!(
+        arguments_bound_to::<DispatchArguments>(&other)
+            .is_some_and(|difference| difference.contains("`uint` at byte 8"))
+    );
+}
+
+#[test]
+fn arguments_differ_from_a_composite_element() {
+    assert_eq!(
+        arguments_bound_to::<DrawArguments>(&ElementType::Composite).as_deref(),
+        Some(
+            "has elements that are not a structure, and the bound buffer has elements of the Rust type `DrawArguments`"
+        )
+    );
 }

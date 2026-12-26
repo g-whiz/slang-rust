@@ -1756,6 +1756,16 @@ impl CompactedSizeQuery {
     ///
     /// Returns the error that slang-rhi reports for the reading of the
     /// query.
+    ///
+    /// # Platform support
+    ///
+    /// On Direct3D 12, the device can be removed while the program runs, such
+    /// as by a reset of the driver. The call can then return the size of a
+    /// build that never finished, and the value is wrong. This was read in the
+    /// source of slang-rhi and not observed. To detect it, signal a fence with
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with), and
+    /// call [`Fence::current_value`](crate::Fence::current_value) after the
+    /// read. That call returns an error once the device is removed.
     pub fn read(&self) -> Result<Option<u64>> {
         let Some(target) = self.target.borrow().clone() else {
             return Ok(None);

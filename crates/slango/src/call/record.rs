@@ -1,4 +1,4 @@
-use super::{Call, Subject, check_workgroups, prepare};
+use super::Call;
 use crate::batch::Batch;
 use crate::error::Result;
 
@@ -55,8 +55,7 @@ impl Call<'_> {
         let kernel = self.kernel;
         let subject = self.subject();
         let batch = batch.for_command(&kernel.device, subject.operation())?;
-        let plan = prepare(subject, kernel, &self.arguments)?;
-        check_workgroups(subject, groups, kernel.device.backend().max_workgroups())?;
+        let plan = self.prepare_groups(groups)?;
         batch.dispatch(
             &kernel.inner,
             subject,
@@ -65,9 +64,5 @@ impl Call<'_> {
             &self.arguments,
             groups,
         )
-    }
-
-    pub(crate) fn subject(&self) -> Subject<'_> {
-        Subject::Kernel(&self.kernel.layout.name)
     }
 }

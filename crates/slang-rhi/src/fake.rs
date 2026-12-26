@@ -1190,10 +1190,12 @@ impl FakeCommandBuffer {
     }
 }
 
-/// The state of a fake command encoder: whether an upload fails.
+/// The state of a fake command encoder: whether an upload fails, and what
+/// `finish` answers.
 #[derive(Default)]
 struct EncoderState {
     fail_uploads: Cell<bool>,
+    finish_answer: Cell<Answer>,
 }
 
 /// A fake `ICommandEncoder`, which records uploads, copies of buffers,
@@ -1350,12 +1352,19 @@ unsafe extern "system" fn encoder_finish(
     out_command_buffer: *mut *mut ICommandBuffer,
 ) -> SlangResult {
     // SAFETY: `ENCODER_VTABLE` belongs to a live fake encoder only.
-    let header = unsafe { header(this) };
+    let object = unsafe { EncoderObject::from_this(this) };
+    let header = &object.header;
     header.log.push(Event::call(header.name, "finish"));
-    let commands = FakeCommandBuffer::create(&header.log, "commands");
     // SAFETY: the crate passes a live out-pointer.
-    unsafe { out_command_buffer.write(commands.as_ptr()) };
-    SlangResult::SLANG_OK
+    unsafe {
+        object
+            .state
+            .finish_answer
+            .get()
+            .give(out_command_buffer, || {
+                FakeCommandBuffer::create(&header.log, "commands").as_ptr()
+            })
+    }
 }
 
 /// Records the call `method` of the fake encoder `this` with a name and a
@@ -1428,6 +1437,22 @@ impl FakeEncoder {
         // SAFETY: the test passes a live fake encoder.
         let object = unsafe { EncoderObject::from_this(raw.as_ptr()) };
         object.state.fail_uploads.set(true);
+    }
+
+    /// Makes every later `finish` of the fake encoder `raw` succeed with a
+    /// null command buffer.
+    pub(crate) fn answer_finish_with_null(raw: NonNull<ICommandEncoder>) {
+        // SAFETY: the test passes a live fake encoder.
+        let object = unsafe { EncoderObject::from_this(raw.as_ptr()) };
+        object.state.finish_answer.set(Answer::Null);
+    }
+
+    /// Makes every later `finish` of the fake encoder `raw` fail with
+    /// `SLANG_FAIL`.
+    pub(crate) fn answer_finish_with_failure(raw: NonNull<ICommandEncoder>) {
+        // SAFETY: the test passes a live fake encoder.
+        let object = unsafe { EncoderObject::from_this(raw.as_ptr()) };
+        object.state.finish_answer.set(Answer::Failure);
     }
 
     /// Releases one reference of a fake command encoder.
@@ -2017,8 +2042,8 @@ impl FakeQueryPool {
     }
 }
 
-/// What a fake device answers when the crate asks for a pointer to mapped
-/// memory or to a new object.
+/// What a fake device or encoder answers when the crate asks for a pointer to
+/// mapped memory or to a new object.
 #[derive(Clone, Copy, Debug, Default)]
 enum Answer {
     #[default]

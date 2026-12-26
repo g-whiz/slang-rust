@@ -71,6 +71,10 @@ fn values_of(readback: &Readback) -> Option<Vec<f32>> {
         .then(|| floats(&out))
 }
 
+fn is_ready(readback: &Readback) -> bool {
+    readback.is_ready().expect("slang-rhi reads the state")
+}
+
 /// Asks for the four values of `readback` until the device has finished their
 /// submission.
 fn poll(readback: &Readback) -> Vec<f32> {
@@ -100,6 +104,7 @@ fn check_two_in_flight(device: &Device) {
     let queue = queue(device);
     let [first, second] = [(); 2].map(|()| {
         let (commands, readback) = doubling(&queue, &pipeline, &values);
+        assert!(!is_ready(&readback), "the copy is not submitted");
         assert_eq!(values_of(&readback), None);
         queue
             .submit([commands])
@@ -107,6 +112,7 @@ fn check_two_in_flight(device: &Device) {
         readback
     });
     assert_eq!(poll(&second), [4.0, 8.0, 12.0, 16.0]);
+    assert!(is_ready(&second), "the copy was read");
     assert_eq!(poll(&first), [2.0, 4.0, 6.0, 8.0]);
     assert_eq!(values_of(&second), Some(vec![4.0, 8.0, 12.0, 16.0]));
 }
@@ -150,6 +156,7 @@ fn check_dropped_objects(device: &Device) {
     drop(values);
     queue.wait_on_host().expect("the queue finishes the work");
     assert_eq!(values_of(&kept), Some(vec![4.0, 8.0, 12.0, 16.0]));
+    assert!(!is_ready(&abandoned), "the copy never ran");
     assert_eq!(values_of(&abandoned), None);
 }
 
