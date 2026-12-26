@@ -7,11 +7,11 @@ use slango::{
 use super::texture::device;
 use crate::common::{BLUE, FLAT, RED, Triangles, kernel, load, render_pipeline, sampler, texture};
 
-const HDR: TextureFormat = TextureFormat::Rgba16Float;
+pub(in crate::gpu) const HDR: TextureFormat = TextureFormat::Rgba16Float;
 
 /// Returns the bits of the 16-bit floating-point number `value`, a whole number
 /// below 2048, which such a number holds exactly.
-fn half(value: u16) -> u16 {
+pub(in crate::gpu) fn half(value: u16) -> u16 {
     let Some(exponent) = value.checked_ilog2() else {
         return 0;
     };
@@ -20,7 +20,7 @@ fn half(value: u16) -> u16 {
 }
 
 /// Returns the texel of [`HDR`] with `value`, `value + 1`, 0, and 1.
-fn hdr(value: u16) -> [u16; 4] {
+pub(in crate::gpu) fn hdr(value: u16) -> [u16; 4] {
     [half(value), half(value + 1), 0, half(1)]
 }
 
@@ -31,7 +31,7 @@ fn read_as(value: u16) -> [f32; 4] {
 
 /// Returns whether `device` supports `uses` of `format`, and prints the line of
 /// a skipped case otherwise.
-fn offers(device: &Device, format: TextureFormat, uses: FormatSupport) -> bool {
+pub(in crate::gpu) fn offers(device: &Device, format: TextureFormat, uses: FormatSupport) -> bool {
     let support = device.format_support(format).expect("the support");
     let offered = support.contains(uses);
     if !offered {
@@ -239,7 +239,7 @@ void main()
 "#;
 
 /// Returns a texture of 4 by 4 texels whose level `n` holds `hdr(10 * n + 10)`.
-fn levelled(device: &Device) -> slango::Result<Texture> {
+pub(in crate::gpu) fn levelled(device: &Device) -> slango::Result<Texture> {
     let options = TextureOptions::new_2d([4, 4], HDR).with_all_mip_levels();
     let image = Texture::from_data(device, &options, &[hdr(10); 16])?;
     image.write_level(1, 0, &[hdr(20); 4])?;
@@ -614,7 +614,7 @@ fn half_depth(device: &Device) -> slango::Result<Texture> {
     Ok(depth)
 }
 
-const SHADE: &str = r#"
+pub(in crate::gpu) const SHADE: &str = r#"
 Texture2D<float4> albedo;
 Texture2D<float> shadow;
 SamplerState smooth;

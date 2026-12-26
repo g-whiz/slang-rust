@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-25 |
+| Date | 2026-12-26 |
 | Applies to | `crates/slango-macros`, `crates/slango-codegen`, and the hidden module `__private` of `crates/slango` |
 
 ## Abstract
@@ -330,7 +330,7 @@ A program outside the workspace with `slango` on the backend `rhi` and `slango-m
 
 This check changes the behaviour of `slango` for every user, macro or not.
 
-SLM-5. The layout snapshot MUST record the element type of each structured buffer in its storage buffer record. When the recorded element is a scalar or a vector, `Call::bind` and `Draw::bind` MUST report `ErrorKind::InvalidArgument` naming the parameter unless the Rust element type has the same scalar and component count. When the recorded element is a structure, they MUST keep the check of the stride alone, except for a type that implements `StructElement`, which SLM-26 also checks by the path, offset, and type of each field. A type that implements `StructElement` MUST NOT bind to an element that is not a structure.
+SLM-5. The layout snapshot MUST record the element type of each structured buffer in its storage buffer record. When the recorded element is a scalar or a vector, `Call::bind` and `Draw::bind` MUST report `ErrorKind::InvalidArgument` naming the parameter unless the Rust element type has the same scalar and component count. When the recorded element is a structure, they MUST keep the check of the stride alone, except for a type that implements `StructElement`, which SLM-26 also checks by the path, offset, and type of each field, and for the arguments of indirect commands (Section 8.7 of `docs/design/slango.md`). A type that implements `StructElement` MUST NOT bind to an element that is not a structure.
 
 A check of the stride alone reads wrong values without an error (Section 1.1), while a buffer of structures must stay usable without the macro.
 
@@ -343,7 +343,7 @@ The full element type has the four forms that Section 7.1 of `docs/design/slango
 
 A field of a structure can be a plain value, a nested structure, or another type with its Slang name, such as `half` or `Inner[2]`. The Slang name, size, and fields of a structure are for the generator, and the check does not read them. The generator also reads the recorded element type to choose the Rust type of each buffer field (Section 7.2).
 
-The check runs at the dispatch or the draw with the other checks of SLO-14 and SLO-26 of `docs/design/slango.md`. A buffer of a built-in `Element`, such as `[f32; 4]`, still binds to a structured buffer of a structure of the same stride, so a user of the runtime API alone keeps the stride check for structures. That is a known gap: such a buffer binds by its stride alone whatever the fields of the structure are (SLMQ-5). Generated bindings are exact in both cases, because the element type that the generator emits for a structure is that structure's own struct (Section 7.3).
+The check runs at the dispatch or the draw with the other checks of SLO-14 and SLO-26 of `docs/design/slango.md`. A buffer of scalars or arrays, such as `[f32; 4]`, still binds to a structured buffer of a structure of the same stride, so a user of the runtime API alone keeps the stride check for structures. That is a known gap: such a buffer binds by its stride alone whatever the fields of the structure are (SLMQ-5). Generated bindings are exact in both cases, because the element type that the generator emits for a structure is that structure's own struct (Section 7.3).
 
 Section 9.3 of `docs/design/slango.md` states the rules of the check, the choices of the implementation for `bool`, other scalar types, matrices, and arrays, and the behaviour change.
 
@@ -726,7 +726,7 @@ The message names the two items in the order in which they take the name: `Shade
 
 The generator reports each of these as an error of the kind `Unsupported` (SLM-20), which the macro reports as a compile error:
 
-- A structured buffer whose element is not `i32`, `u32`, `f32`, or an array of four of them, which are the built-in `Element` types. Examples are a vector of 2 or 3 components such as `float3`, `bool`, another plain type such as `half` or `vector<double,2>`, and a matrix, an array, or another composite type.
+- A structured buffer whose element is not `i32`, `u32`, `f32`, or an array of four of them, which are the scalar and array types of `Element`. Examples are a vector of 2 or 3 components such as `float3`, `bool`, another plain type such as `half` or `vector<double,2>`, and a matrix, an array, or another composite type.
 - A parameter that `precompile_file` of `slango` rejects with `UnsupportedParameter`, such as a 64-bit or 16-bit scalar value. The error of `slango` is the source.
 - A kernel that uses a byte-address buffer or cooperative vectors, which `precompile_file` rejects with `Unsupported`. The error of `slango` is the source.
 - A field of an element structure, at any depth of nesting, of a type that Section 7.3 does not list. Examples are a `bool`, a vector or an array of `bool`, a matrix, and a field of another type, such as `half` or `double`. An array whose stride differs from the size of its element, such as `float3 a[2]`, is also unsupported.
@@ -1272,7 +1272,7 @@ The change that confirms or corrects it states the result in Section 3 and in th
 | --- | --- | --- |
 | SLMQ-1 | Should a Cargo feature of `slango` remove `slang-compiler` at run time, so that a program with only precompiled modules needs no Slang library, and what does `load_module` do without it? | A later milestone, not assigned |
 | SLMQ-2 | Should `slango` re-export `shader!` behind a feature? | The owner of the project, in a milestone not assigned yet |
-| SLMQ-5 | A buffer of a built-in `Element`, such as `[f32; 4]`, still binds to a structured buffer of a structure by its stride alone, whatever the fields of the structure are, while a generated struct is checked field by field (SLM-5, SLM-26). Should the check refuse a plain element type for a structure, which breaks a user of the runtime API who binds such a buffer today, or stay as it is and keep the gap documented? | The owner of the project, in a milestone not assigned yet |
+| SLMQ-5 | A buffer of scalars or arrays, such as `[f32; 4]`, still binds to a structured buffer of a structure by its stride alone, whatever the fields of the structure are, while a generated struct is checked field by field (SLM-5, SLM-26). Should the check refuse a plain element type for a structure, which breaks a user of the runtime API who binds such a buffer today, or stay as it is and keep the gap documented? | The owner of the project, in a milestone not assigned yet |
 
 An identifier is never reused.
 
@@ -1345,7 +1345,7 @@ These are properties of the design, recorded and not guarded against:
 - The structs of two calls of the macro are distinct types, even for one Slang structure that two files import. A `Buffer` of one therefore does not fit the arguments of the other, which rustc reports as `E0308`. Keep the kernels that share a buffer of a structure in one Slang file.
 - Each expansion compiles the module twice, once more for the packed layouts of SLM-26, and the second compile does not define `__VULKAN__`, `__D3D12__`, or another macro that a device defines (Section 7.1).
 - With the backend `rhi`, a program can depend on `slango-codegen` only as a build dependency or through `slango-macros` (Section 4.3).
-- A buffer of a built-in `Element` binds to a structure by its stride alone (SLMQ-5).
+- A buffer of scalars or arrays binds to a structure by its stride alone (SLMQ-5).
 - The ray tracing items exist on the backend `rhi` only, and rustc's message for a missing one does not say so (Section 7.8).
 - A payload size or a recursion that is too small, and hit groups in another order than the offsets of the instances, are not detected (SLM-32).
 - The macro refuses a file with a ray generation entry point that also holds a global buffer of the shader record or a global push-constant buffer, even when no ray tracing entry point uses the buffer and although the load on CUDA accepts the file (SLM-28).

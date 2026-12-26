@@ -8,14 +8,16 @@ use slang_rhi::{
     VertexFormat, VertexStreamDesc,
 };
 
+use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
+use super::indirect::Counts;
 use super::kernel::{Failure, Scope, submit_work, unaddressable, write};
 use super::module::{Module, RenderEntryPoint};
 use super::texture::to_rhi;
 use crate::backend;
 use crate::call::Subject;
-use crate::draw::{BoundVertex, DrawPlan, Recording};
+use crate::draw::{self, BoundVertex, DrawPlan, Recording};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Binding, Messages, Place, RenderStage, Scalar, Semantic, UsableRender};
 use crate::render::{
@@ -198,20 +200,36 @@ impl RenderPipeline {
         &self,
         device: &Device,
         subject: Subject<'_>,
-        recordings: &[Recording<'_, '_>],
+        recordings: &[(Recording<'_, '_>, draw::Counts)],
     ) -> Result<()> {
         submit_work(device, subject, |encoder| {
-            recordings
-                .iter()
-                .try_for_each(|recording| self.record(device, encoder, recording))
+            recordings.iter().try_for_each(|(recording, counts)| {
+                self.record_pass(device, encoder, recording, Counts::Given(*counts))
+            })
         })
     }
 
-    fn record(
+    /// Records one render pass with one draw, whose counts can come from a
+    /// buffer, and submits it.
+    pub(super) fn submit_draw(
+        &self,
+        device: &Device,
+        subject: Subject<'_>,
+        recording: &Recording<'_, '_>,
+        counts: Counts<'_, draw::Counts>,
+    ) -> Result<()> {
+        submit_work(device, subject, |encoder| {
+            self.record_pass(device, encoder, recording, counts)
+        })
+    }
+
+    /// Records one render pass with one draw.
+    fn record_pass(
         &self,
         device: &Device,
         encoder: &mut CommandEncoder,
         recording: &Recording<'_, '_>,
+        counts: Counts<'_, draw::Counts>,
     ) -> std::result::Result<(), Failure> {
         let Recording {
             label: _label,
@@ -224,8 +242,6 @@ impl RenderPipeline {
             depth,
             clear_depth,
             indices,
-            count,
-            instances,
         } = recording;
         let Some(target) = target else {
             return Err(Failure::Mismatch(
@@ -273,14 +289,52 @@ impl RenderPipeline {
             if !buffers.is_empty() {
                 pass.set_vertex_buffers(&buffers)?;
             }
-            match indices {
-                Some(indices) => {
-                    pass.set_index_buffer(indices)?;
-                    pass.draw_indexed(*count, *instances)?;
-                }
-                None => pass.draw(*count, *instances)?,
+            if let Some(indices) = indices {
+                pass.set_index_buffer(indices)?;
             }
-            Ok(())
+            match (counts, indices) {
+                (Counts::Given(draw::Counts { count, instances }), Some(_)) => {
+                    pass.draw_indexed(count, instances)
+                }
+                (Counts::Given(draw::Counts { count, instances }), None) => {
+                    pass.draw(count, instances)
+                }
+                (Counts::Read(arguments), Some(_)) => pass.draw_indexed_indirect(
+                    arguments.buffer,
+                    arguments.offset,
+                    arguments.promise,
+                ),
+                (Counts::Read(arguments), None) => {
+                    pass.draw_indirect(arguments.buffer, arguments.offset, arguments.promise)
+                }
+            }
+            .map_err(Failure::from)
+        })
+    }
+}
+
+impl Batch {
+    /// Records what [`RenderPipeline::draw`] submits.
+    pub(crate) fn draw(
+        &mut self,
+        pipeline: &RenderPipeline,
+        subject: Subject<'_>,
+        recording: &Recording<'_, '_>,
+        counts: draw::Counts,
+    ) -> Result<()> {
+        self.record_draw(pipeline, subject, recording, Counts::Given(counts))
+    }
+
+    /// Records what [`RenderPipeline::submit_draw`] submits.
+    pub(super) fn record_draw(
+        &mut self,
+        pipeline: &RenderPipeline,
+        subject: Subject<'_>,
+        recording: &Recording<'_, '_>,
+        counts: Counts<'_, draw::Counts>,
+    ) -> Result<()> {
+        self.record(subject, |device, encoder| {
+            pipeline.record_pass(device, encoder, recording, counts)
         })
     }
 }

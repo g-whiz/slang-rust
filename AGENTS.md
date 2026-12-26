@@ -34,7 +34,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
    No agent weakens the lint or tool configuration to make a check pass. Rules LINT-1 and LINT-2 in Section 4.4 of the coding standard define the form of an exception and when the configuration may change. The `reason` states the reason in plain words and names no rule identifier, as Hard Rule 15 requires.
 7. **Soundness and security by default.** When two approaches are otherwise comparable, the agent MUST choose the sounder and more secure one and say so in its report, because unsound or insecure code that works is rarely revisited.
 
-   Unsafe code appears only in `slang-compiler-sys`, `slang-compiler`, and `slang-glslang-sys`, which declares the one foreign function that returns its loader (SGL-13 of `docs/design/slang-glslang-sys.md`), and in the crates `slang-rhi-sys` and `slang-rhi` of M9, whose design documents record the reason (RSYS-2 of `docs/design/slang-rhi-sys.md`, RHI-2 of `docs/design/slang-rhi.md`). `slang-rhi-sys` holds only its generated bindings, and `slang-rhi` holds its unsafe code in four private modules and in the module of each wrapper, as RHI-2 states. Any other crate that needs it records the reason in its design document first, as Section 4.4 of the coding standard states.
+   Unsafe code appears only in `slang-compiler-sys`, `slang-compiler`, and `slang-glslang-sys`, which declares the one foreign function that returns its loader (SGL-13 of `docs/design/slang-glslang-sys.md`), and in the crates `slang-rhi-sys` and `slang-rhi` of M9, whose design documents record the reason (RSYS-2 of `docs/design/slang-rhi-sys.md`, RHI-2 of `docs/design/slang-rhi.md`). `slang-rhi-sys` holds only its generated bindings, and `slang-rhi` holds its unsafe code in the private modules that RHI-2 names and in the module of each wrapper. Any other crate that needs it records the reason in its design document first, as Section 4.4 of the coding standard states.
 
    Generated bindings, vtables, universally unique identifier (UUID) constants, thunks, and the generated list of C functions are never written by hand and never checked in. The build scripts of `slang-compiler-sys` and of `slang-rhi-sys` generate them into `OUT_DIR` in every build, for Slang and for slang-rhi, so the agent changes them only by changing the binding generator or its rule sets (FFI-1, COM-9, ARCH-33 of `docs/design/architecture.md`).
 
@@ -76,7 +76,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-This section is the one place for status, as of 2026-12-25. The agent updates it, and its date, in the same change that alters what exists, and it replaces what is no longer current instead of adding an account of the change. The git history holds that account.
+This section is the one place for status, as of 2026-12-26. The agent updates it, and its date, in the same change that alters what exists, and it replaces what is no longer current instead of adding an account of the change. The git history holds that account.
 
 ### Releases
 
@@ -110,6 +110,7 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M17, neural primitives: the optimizer `Adam`, cooperative vectors, the module `slang.neural` behind the feature `neural`, and the example `fit-function`.
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
 - M20, textures of several shapes with mip levels, high dynamic range and integer formats, and writes from a shader on the backend `rhi`, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. Some of its exit criteria are open (Section 15.24 of that design).
+- M22, fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and batches in the backend `rhi` of `slango`.
 
 After M18, the recorded Slang moved to `2026.23.1`, and the answers to the reviews of the public API changed names and signatures. The section `# Changes from 0.2.0-alpha.1` in the documentation of each crate except `slang-src` lists what changed in it.
 
@@ -191,6 +192,7 @@ Each crate has its crate-level documentation in `src/lib.rs`. A build script kee
   - `callback` holds the debug callback object, which the crate never frees.
   - `lookup` holds the lookup of shader offsets through reflection.
   - `parameters` refuses a bind that leaves a needed parameter unset.
+  - `query` holds the unsafe calls on query pools that timestamps, read-backs, and compacted sizes share.
   - `error` holds the error type, the mapping of result codes, and the checks of a feature, a device type, and the device of an object.
   - `fake` holds the fake that the unit tests run against under Miri.
   - The other modules each hold one wrapper with its checks and its unsafe calls, such as `device`, `compile_session`, `buffer`, `texture`, `shader_object`, `render_pass`, `acceleration`, `ray_tracing`, and `cooperative_vector`.
@@ -198,7 +200,7 @@ Each crate has its crate-level documentation in `src/lib.rs`. A build script kee
   The tests on a device are in `tests/rhi/`, whose module `gpu` has a submodule for each subject.
 - `crates/slango/`: The high-level library.
   - The shared modules under `src/` hold the public types and the shared checks. They name no backend item and hold no backend `cfg`.
-  - `src/wgpu_backend/` and `src/rhi_backend/` are the private backend modules. The crate root imports the one of the build as `backend` (SLO-34 of `docs/design/slango.md`, SIMP-2 of the coding standard).
+  - `src/wgpu_backend/` and `src/rhi_backend/` are the private backend modules. The crate root imports the one of the build as `backend` (SLO-34 of `docs/design/slango.md`, SIMP-2 of the coding standard). `src/rhi_backend/indirect.rs` also holds the public indirect methods of `Call` and `Draw`, which exist only with the feature `rhi`.
   - `src/wgpu_30.rs` is the public module for the exchange of objects with wgpu, behind the feature `unstable-wgpu-30`.
   - `src/__private.rs` and `src/__private/` are the hidden interface for the code that `slango-macros` generates.
   - `src/function/` generates and caches the kernels of function calls, `src/layout/` walks the reflection of a program, and `src/marshal/` writes the bytes of a call.
@@ -269,8 +271,8 @@ Git ignores `target/`, `.worktrees/`, `.code-review/`, and `.idea/`. The recipes
 - `slang-glslang-sys` builds slang-glslang from the tree of `slang-src` and holds the in-process loader through which a statically linked Slang optimizes SPIR-V.
 - `slang-compiler` is the safe compile and reflection API, with no GPU dependency. With its feature `vendored`, it installs the loader of `slang-glslang-sys` on every global session that it creates.
 - `slang-rhi-sys` builds slang-rhi, the render hardware interface of Slang, from the same tree and generates its raw bindings.
-- `slang-rhi` is the safe API over slang-rhi: compute, rendering, ray tracing, cooperative vectors, and device addresses.
-- `slango` is the high-level library, with a feature set like SlangPy. It runs kernels, calls plain Slang functions over tensors, computes gradients, trains, draws, and traces rays.
+- `slang-rhi` is the safe API over slang-rhi: compute, rendering, ray tracing, cooperative vectors, device addresses, fences, indirect commands, timestamps, read-back, and debug groups.
+- `slango` is the high-level library, with a feature set like SlangPy. It runs kernels, calls plain Slang functions over tensors, computes gradients, trains, draws, and traces rays, and on the backend `rhi` it submits commands in batches.
 - `slango-codegen` holds the generator of `slango-macros`, so that a build script and tests can call it.
 - `slango-macros` holds the procedural macro `shader!`, which compiles a Slang file while the calling crate builds and generates typed bindings to its kernels and, on the backend `rhi`, to its ray tracing pipelines.
 - `slang-slint` shows what a `slango` render pipeline draws in a Slint user interface, permanently on wgpu only.

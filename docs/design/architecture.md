@@ -3,12 +3,12 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-25 |
+| Date | 2026-12-26 |
 | Applies to | The whole workspace |
 
 ## Abstract
 
-This document specifies the architecture of slang-rust, a set of Rust crates for using the Slang shader language and its compiler. It defines the crates, the direction of the dependencies between them, and what each crate is responsible for. It also fixes how the native Slang library is obtained, which Slang version the workspace records and tests, and sets out the roadmap of milestones M0 to M18 and M20.
+This document specifies the architecture of slang-rust, a set of Rust crates for using the Slang shader language and its compiler. It defines the crates, the direction of the dependencies between them, and what each crate is responsible for. It also fixes how the native Slang library is obtained, which Slang version the workspace records and tests, and sets out the roadmap of milestones M0 to M18, M20, and M22.
 
 ## 1. Introduction
 
@@ -87,7 +87,7 @@ It also uses the terms that Section 2.2 of `docs/rust-coding-standards.md` defin
 - marshalling: Converting a Rust value into the memory layout that a shader parameter expects, and converting a result back.
 - mesh shading: A render pipeline in which a task stage and a mesh stage, which run like compute shaders, produce the primitives that the fragment stage draws, in place of the vertex stage.
 - Metal: The graphics API of macOS. Metal Shading Language (MSL) is its shader language.
-- milestone: One step of the roadmap in Section 15, identified as M0 to M18 and M20.
+- milestone: One step of the roadmap in Section 15, identified as M0 to M18, M20, and M22.
 - Miri: An interpreter for Rust that detects some undefined behaviour in unsafe code. It runs on the nightly toolchain and cannot call native code.
 - module: One file of Slang source, like a Rust module.
 - nextest profile: A named set of settings in the configuration of cargo-nextest, such as a filter that selects tests.
@@ -696,6 +696,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M17 | Neural primitives and example 9 | M16 | Designs in `docs/design/slango.md` and `docs/design/slang-rhi.md` |
 | M18 | Typed bindings of `slango-macros` for ray tracing pipelines | M14 | `docs/design/slango-macros.md`, revised |
 | M20 | Textures of every shape but one-dimensional and multisample ones, with mip levels, high dynamic range formats, and writes from a shader (Section 15.24) | M10, M14 | Designs in `docs/design/slang-rhi.md` and `docs/design/slango.md`, with revisions of `docs/design/slang-rhi-sys.md` and `docs/design/slango-macros.md` |
+| M22 | Fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and the batch of `slango` (Section 15.25) | M10, M14 | `docs/design/slang-rhi.md`, `docs/design/slang-rhi-sys.md`, and `docs/design/slango.md`, revised |
 
 ### 15.3. M0: Tooling and Skeleton
 
@@ -1103,7 +1104,7 @@ M12 to M18 add pipeline kinds, backends, and features without breaking the relea
 
 On 2026-11-22, the owner deferred M12 until slang-rhi supports tessellation (Section 15.15). On 2026-11-28, the owner deferred M13 for its lower priority, so M14 follows M11 (Section 15.16).
 
-M20 is additive to the released API, so it needs no place before a release.
+M20 and M22 are additive to the released API, so they need no place before a release.
 
 ### 15.24. M20: Textures
 
@@ -1126,6 +1127,13 @@ M20 is additive to the released API, so it needs no place before a release.
   - The assumptions RHA-32 and RHA-34 of `docs/design/slang-rhi.md` and SOA-44 of `docs/design/slango.md` are settled.
   - The tests ran once by hand under the Khronos validation layer without an error, when the layer is installed.
   - `AGENTS.md`, `README.md`, and this document are updated.
+
+### 15.25. M22: Commands and Synchronization
+
+- Deliverables: fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and the batch of `slango` on the backend `rhi` with completion, read-back, and timers. Section 1.5 of `docs/design/slango.md` lists what the milestone leaves out, such as generated methods of `slango-macros` for batches.
+- Depends on: M10, and M14 for the dispatch of rays in a batch.
+- Design document, which exists before any code of the milestone: Section 11.12 of `docs/design/slang-rhi.md`, with RHI-90 to RHI-99, Section 6.5 of `docs/design/slang-rhi-sys.md`, with RSYS-45, and Sections 5.9, 6.10, 8.7, 9.16, and 13.15 of `docs/design/slango.md`, with SLO-120 to SLO-129.
+- Exit criteria: every check passes, including the tests of the backend `rhi` that Section 13.15 of `docs/design/slango.md` names as the exit criteria. `AGENTS.md`, `README.md`, and this document are updated.
 
 ## 16. Assumptions to Confirm
 

@@ -474,11 +474,11 @@ filter = "package(slang-rust-examples) & test(/^gpu::fit_function::/)"
 success-output = "final"
 ```
 
-A sixth override keeps the output of the `gpu` tests of the CUDA device of `slang-rhi`, which sit in the module `gpu::cuda` of its test binary and print their adapter when they run and the line of ARCH-39 of the architecture design when they skip (TOOL-61):
+A sixth override keeps the output of the `gpu` tests of the CUDA device of `slang-rhi`, which print their adapter when they run and the line of ARCH-39 of the architecture design when they skip (TOOL-61). They sit in the module `gpu::cuda` of its test binary, and in the modules of fences, indirect commands, timestamps, read-backs, and debug groups, where their names contain `cuda`:
 
 ```toml
 [[profile.default.overrides]]
-filter = "package(slang-rhi) & test(/^gpu::cuda::/)"
+filter = "package(slang-rhi) & test(/^gpu::(cuda::|(fence|indirect|timestamp|readback|debug)::.*cuda)/)"
 success-output = "final"
 ```
 
@@ -1218,7 +1218,7 @@ The examples package takes the crate `png` for example 6 from `[workspace.depend
 
 The job `vendored` builds the features `cuda`, `optix`, and `cpu` on Linux and Windows through `check-rhi` and `test-rhi` (TOOL-60), within the owner's decisions of 2026-12-08 (Section 15.18 of the architecture design). The build needs no CUDA toolkit and no OptiX SDK (Section 5.7 of `docs/design/slang-rhi-sys.md`), so the job installs nothing for it. The tests of the CPU device run in step 13 on both platforms, with the `g++` of step 5 on Linux and the Visual Studio of the image on Windows. The hosted runners have no NVIDIA adapter, so the tests of the CUDA device skip there with the line of ARCH-39 of the architecture design.
 
-TOOL-61. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_CUDA`. `.config/nextest.toml` MUST gain an override that keeps the output of the module `gpu::cuda` of the test binary of `slang-rhi`, beside the overrides of Section 4, so that the log of each run shows the line of every skip. The override of `slango` already keeps the output of every `gpu` test of that crate, and the fourth override of Section 4 keeps that of the tests of the CUDA device in the examples package.
+TOOL-61. A job of the CI workflow or a recipe MUST NOT set `SLANG_RUST_REQUIRE_CUDA`. `.config/nextest.toml` MUST gain an override that keeps the output of every `gpu` test of the CUDA device of `slang-rhi`, beside the overrides of Section 4, so that the log of each run shows the line of every skip. The override of `slango` already keeps the output of every `gpu` test of that crate, and the fourth override of Section 4 keeps that of the tests of the CUDA device in the examples package.
 
 A runner without an NVIDIA adapter would fail every test of the CUDA device under the variable, so only a developer on a machine with such an adapter sets it. The CUDA tests therefore run only where a developer runs them, as the owner's decision 3 of 2026-12-08 accepts (Section 15.18 of the architecture design), and the log of CI shows that they skipped.
 

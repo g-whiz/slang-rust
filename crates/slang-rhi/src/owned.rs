@@ -4,8 +4,8 @@ use std::ptr::NonNull;
 use slang_compiler_sys::ISlangBlob;
 use slang_rhi_sys::{
     IAccelerationStructure, IBuffer, ICommandBuffer, ICommandEncoder, ICommandQueue,
-    IComputePipeline, IDevice, IInputLayout, IQueryPool, IRayTracingPipeline, IRenderPipeline,
-    ISampler, IShaderObject, IShaderProgram, IShaderTable, ITexture, ITextureView,
+    IComputePipeline, IDevice, IFence, IInputLayout, IQueryPool, IRayTracingPipeline,
+    IRenderPipeline, ISampler, IShaderObject, IShaderProgram, IShaderTable, ITexture, ITextureView,
 };
 
 use crate::guard;
@@ -82,6 +82,7 @@ rhi_interfaces!(
     IQueryPool,
     IRayTracingPipeline,
     IShaderTable,
+    IFence,
     ISlangBlob,
 );
 

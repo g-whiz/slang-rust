@@ -12,6 +12,14 @@ use super::adam::{
     assert_steps_match_the_rule_on_the_host,
 };
 use super::address::assert_kernels_read_and_write_through_addresses;
+use super::batch::rhi::group::assert_groups_end_however_their_closure_ends;
+use super::batch::rhi::indirect::assert_the_device_refuses_indirect_dispatches;
+use super::batch::rhi::readback::assert_submissions_are_read_back_out_of_order;
+use super::batch::rhi::timer::assert_a_costly_pass_takes_longer;
+use super::batch::rhi::{
+    assert_a_batch_keeps_the_buffers_of_its_commands,
+    assert_commands_run_in_the_order_of_their_recording,
+};
 use super::cooperative::{
     assert_a_byte_address_buffer_refuses_every_kernel_and_function,
     assert_vectors_without_a_matrix_run,
@@ -324,4 +332,23 @@ fn the_cpu_offers_no_ray_tracing() {
         refused(device.load_module_from_source("kernels", RAY_GENERATION)).0,
         ErrorKind::Compile
     );
+}
+
+#[test]
+fn a_batch_runs_on_the_cpu_and_finishes() -> slango::Result<()> {
+    let device = cpu_device();
+    let submission = assert_commands_run_in_the_order_of_their_recording(&device)?;
+    assert!(submission.wait(std::time::Duration::from_secs(60))?);
+    assert!(submission.is_complete()?);
+    assert_a_batch_keeps_the_buffers_of_its_commands(&device)
+}
+
+#[test]
+fn a_cpu_device_reads_back_times_and_groups_and_refuses_indirect_dispatches() -> slango::Result<()>
+{
+    let device = cpu_device();
+    assert_submissions_are_read_back_out_of_order(&device)?;
+    assert_a_costly_pass_takes_longer(&device)?;
+    assert_groups_end_however_their_closure_ends(&device)?;
+    assert_the_device_refuses_indirect_dispatches(&device)
 }

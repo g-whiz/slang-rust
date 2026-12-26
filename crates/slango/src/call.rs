@@ -22,6 +22,8 @@ use crate::texture::{
     check_bound_texture, check_pairs, check_shared_levels,
 };
 
+mod record;
+
 const CALL: &str = "call a kernel";
 const DRAW: &str = "draw with a render pipeline";
 const CALL_FUNCTION: &str = "call a function";
@@ -114,8 +116,8 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 /// # Ok::<(), slango::Error>(())
 /// ```
 pub struct Call<'a> {
-    kernel: &'a Kernel,
-    arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
+    pub(crate) kernel: &'a Kernel,
+    pub(crate) arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -184,7 +186,7 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
 
     /// Returns the identity of the buffer or the cooperative vector matrix
     /// that the argument binds, if it binds one.
-    fn identity(&self) -> Option<usize> {
+    pub(crate) fn identity(&self) -> Option<usize> {
         match self {
             Self::Buffer(bound) | Self::Gradient(Ok(bound)) => Some(bound.identity),
             Self::CooperativeVectorMatrix(bound) => Some(bound.identity),
@@ -666,9 +668,10 @@ impl<'a> Call<'a> {
     ///
     /// The dispatch runs after the work that was submitted before it and
     /// before the work submitted after it, as far as one of the two reads what
-    /// the other writes. On Vulkan, two dispatches that write the same
-    /// elements through an address are not ordered, so which of the two values
-    /// stays is undefined.
+    /// the other writes. On Vulkan, a dispatch that writes elements through an
+    /// address is not ordered after an earlier one that wrote the same
+    /// elements, through an address or a bound parameter, so which of the two
+    /// values stays is undefined.
     pub fn address<T: Element>(
         &mut self,
         path: impl Into<Cow<'a, str>>,
@@ -758,18 +761,20 @@ impl<'a> Call<'a> {
     ///   [`CooperativeVectorMatrixLayout::Training`] is bound for
     ///   accumulation, a buffer is empty, has elements of another size than
     ///   the parameter, or has elements of another scalar type or number of
-    ///   components than the scalars or vectors of the parameter, a tensor
-    ///   whose gradient is bound belongs to another device, has no gradient,
-    ///   or has one that [`Call::gradient`] does not take, one buffer or
-    ///   cooperative vector matrix is bound to a parameter that the kernel
-    ///   only reads and to one that it writes, one buffer gives its address to
-    ///   a pointer and is bound to a parameter, a bound buffer is larger than
-    ///   the device allows for a storage buffer, which only a build with the
-    ///   feature `wgpu` checks, a texture breaks a rule of [`Call::texture`],
-    ///   a kernel without a `SamplerComparisonState` reads a texture of a depth
-    ///   format, which only a build with the feature `wgpu` refuses,
-    ///   a sampler breaks one of [`Call::sampler`], or the number of thread
-    ///   groups along an axis exceeds the limit of the device.
+    ///   components than the scalars or vectors of the parameter, a buffer of
+    ///   a generated struct or of the arguments of an indirect command does
+    ///   not match the structure of the parameter, a tensor whose gradient is
+    ///   bound belongs to another device, has no gradient, or has one that
+    ///   [`Call::gradient`] does not take, one buffer or cooperative vector
+    ///   matrix is bound to a parameter that the kernel only reads and to one
+    ///   that it writes, one buffer gives its address to a pointer and is
+    ///   bound to a parameter, a bound buffer is larger than the device allows
+    ///   for a storage buffer, which only a build with the feature `wgpu`
+    ///   checks, a texture breaks a rule of [`Call::texture`], a kernel
+    ///   without a `SamplerComparisonState` reads a texture of a depth format,
+    ///   which only a build with the feature `wgpu` refuses, a sampler breaks
+    ///   one of [`Call::sampler`], or the number of thread groups along an axis
+    ///   exceeds the limit of the device.
     /// - [`ErrorKind::Unsupported`], with the feature `wgpu` only, when a
     ///   kernel without a `SamplerComparisonState` reads a texture of 32-bit
     ///   floating-point numbers that the device cannot filter.
@@ -778,20 +783,7 @@ impl<'a> Call<'a> {
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
     ///   prepares or submits the work.
     pub fn dispatch(&self, elements: [u32; 3]) -> Result<()> {
-        self.dispatch_groups(self.groups(elements)?)
-    }
-
-    fn groups(&self, elements: [u32; 3]) -> Result<[u32; 3]> {
-        let KernelLayout {
-            name,
-            thread_group_size,
-            ..
-        } = &*self.kernel.layout;
-        workgroup_counts(elements, *thread_group_size).ok_or_else(|| {
-            Error::new(ErrorKind::InvalidArgument, CALL).with_detail(format!(
-                "the kernel `{name}` has a thread group size of zero along an axis"
-            ))
-        })
+        self.dispatch_groups(self.groups_of(elements)?)
     }
 
     /// Runs the kernel in `groups` thread groups along each of the three
@@ -831,6 +823,47 @@ impl<'a> Call<'a> {
     pub fn dispatch_groups(&self, groups: [u32; 3]) -> Result<()> {
         run(self.kernel, &[(self, groups)])
     }
+
+    pub(crate) fn subject(&self) -> Subject<'_> {
+        Subject::Kernel(&self.kernel.layout.name)
+    }
+
+    /// Makes every check of a dispatch of `groups` thread groups, and returns
+    /// what it binds.
+    fn prepare_groups(&self, groups: [u32; 3]) -> Result<Plan> {
+        let subject = self.subject();
+        let plan = prepare(subject, self.kernel, &self.arguments)?;
+        check_workgroups(
+            subject,
+            groups,
+            self.kernel.device.backend().max_workgroups(),
+        )?;
+        Ok(plan)
+    }
+
+    /// Returns the number of thread groups that cover `elements` threads
+    /// along each axis.
+    fn groups_of(&self, elements: [u32; 3]) -> Result<[u32; 3]> {
+        workgroup_counts(elements, self.kernel.layout.thread_group_size).ok_or_else(|| {
+            Error::new(ErrorKind::InvalidArgument, CALL).with_detail(format!(
+                "the kernel `{}` has a thread group size of zero along an axis",
+                self.kernel.layout.name
+            ))
+        })
+    }
+}
+
+/// Checks `arguments` against the parameters of `kernel` and the limits of
+/// its device, for `subject`, and returns what a dispatch binds.
+pub(crate) fn prepare(
+    subject: Subject<'_>,
+    kernel: &Kernel,
+    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+) -> Result<Plan> {
+    let plan = plan(subject, &kernel.layout, arguments)?;
+    let max_size = kernel.device.backend().max_storage_buffer_size();
+    check_storage_sizes(subject, &plan, arguments, max_size)?;
+    Ok(plan)
 }
 
 /// Runs each of `calls`, which are calls of `kernel`, over its number of
@@ -838,7 +871,7 @@ impl<'a> Call<'a> {
 pub(crate) fn dispatch_all(kernel: &Kernel, calls: &[(Call<'_>, [u32; 3])]) -> Result<()> {
     let calls = calls
         .iter()
-        .map(|(call, elements)| Ok((call, call.groups(*elements)?)))
+        .map(|(call, elements)| Ok((call, call.groups_of(*elements)?)))
         .collect::<Result<Vec<_>>>()?;
     run(kernel, &calls)
 }
@@ -846,15 +879,9 @@ pub(crate) fn dispatch_all(kernel: &Kernel, calls: &[(Call<'_>, [u32; 3])]) -> R
 /// Checks the arguments of each of `calls` against the parameters of `kernel`
 /// and dispatches its number of thread groups.
 fn run(kernel: &Kernel, calls: &[(&Call<'_>, [u32; 3])]) -> Result<()> {
-    let subject = Subject::Kernel(&kernel.layout.name);
-    let max_size = kernel.device.backend().max_storage_buffer_size();
     let plans = calls
         .iter()
-        .map(|(call, _)| {
-            let plan = plan(subject, &kernel.layout, &call.arguments)?;
-            check_storage_sizes(subject, &plan, &call.arguments, max_size)?;
-            Ok(plan)
-        })
+        .map(|(call, groups)| call.prepare_groups(*groups))
         .collect::<Result<Vec<_>>>()?;
     let dispatches: Vec<Dispatch<'_, '_>> = calls
         .iter()
@@ -865,7 +892,12 @@ fn run(kernel: &Kernel, calls: &[(&Call<'_>, [u32; 3])]) -> Result<()> {
             groups: *groups,
         })
         .collect();
-    submit(subject, kernel, &dispatches)
+    kernel.inner.dispatch(
+        kernel.device.backend(),
+        Subject::Kernel(&kernel.layout.name),
+        &kernel.layout,
+        &dispatches,
+    )
 }
 
 /// What the backend records for one dispatch: `groups` thread groups with
@@ -1739,9 +1771,16 @@ fn check_buffer<B>(
             marshal::rust_type_name(&bound.element)
         )));
     }
-    if let BufferElementType::Structure { name, fields } = &bound.element
-        && let Some(difference) = marshal::field_mismatch(name, fields, element)
-    {
+    let difference = match &bound.element {
+        BufferElementType::Plain(_) => None,
+        BufferElementType::Structure { name, fields } => {
+            marshal::field_mismatch(name, fields, element)
+        }
+        BufferElementType::Arguments { name, scalars } => {
+            marshal::arguments_mismatch(name, scalars, element)
+        }
+    };
+    if let Some(difference) = difference {
         return Err(subject.invalid(format!("the parameter `{path}` of {subject} {difference}")));
     }
     Ok(())

@@ -230,18 +230,19 @@ impl PassTextures {
         }
     }
 
-    /// Checks that a draw can use the textures: none has a subresource in common
-    /// with a target of the pass, and no shader reads and writes one subresource.
-    pub(crate) fn check_draw(&self) -> Result<()> {
+    /// Checks that the draw `operation` can use the textures: none has a
+    /// subresource in common with a target of the pass, and no shader reads and
+    /// writes one subresource.
+    pub(crate) fn check_draw(&self, operation: Operation) -> Result<()> {
         if let Some((mip, layer)) = self.bound_target {
             return Err(Error::invalid(
-                Operation::Draw,
+                operation,
                 format!(
                     "the mip level {mip} of the layer {layer} of a texture that a shader object of the pass binds is also a target of the pass"
                 ),
             ));
         }
-        self.used.check(Operation::Draw)
+        self.used.check(operation)
     }
 }
 
@@ -392,10 +393,10 @@ mod tests {
         ] {
             let mut textures = PassTextures::new(targets.to_vec());
             textures.extend(&[allowed]);
-            textures.check_draw().expect("no target");
+            textures.check_draw(Operation::Draw).expect("no target");
         }
         PassTextures::new(targets.to_vec())
-            .check_draw()
+            .check_draw(Operation::Draw)
             .expect("no texture");
         for refused in [
             access(64, range(0, 2, 0), false),
@@ -404,7 +405,7 @@ mod tests {
         ] {
             let mut textures = PassTextures::new(targets.to_vec());
             textures.extend(&[access(256, range(0, 1, 0), false), refused]);
-            let error = textures.check_draw().expect_err("a target");
+            let error = textures.check_draw(Operation::Draw).expect_err("a target");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
             assert_eq!(error.operation(), Operation::Draw);
         }
@@ -415,7 +416,7 @@ mod tests {
         let mut textures = PassTextures::new(vec![(texture(64), range(1, 1, 0))]);
         let text = |textures: &PassTextures| {
             textures
-                .check_draw()
+                .check_draw(Operation::Draw)
                 .err()
                 .map_or_else(String::new, |error| error.to_string())
         };
@@ -460,7 +461,7 @@ mod tests {
                 assert_eq!(layers.0.len(), 1);
             }
         }
-        textures.check_draw().expect("no conflict");
+        textures.check_draw(Operation::Draw).expect("no conflict");
     }
 
     #[test]

@@ -520,6 +520,33 @@ pub(crate) fn read_bytes(device: &Device, buffer: &Buffer) -> Vec<u8> {
     data
 }
 
+/// A kernel that iterates [`last_iterate`] as often as `counts` says and adds
+/// the result to each of four values.
+pub(crate) const ITERATE: &str = r#"
+RWStructuredBuffer<float> counts;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(4, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    uint x = thread.x + 1;
+    uint count = uint(counts[0]);
+    for (uint i = 0; i < count; i++)
+        x = x * x + 12345;
+    values[thread.x] = values[thread.x] + float(x & 0xFFFF);
+}
+"#;
+
+/// Returns the value that the kernel [`ITERATE`] adds for `thread` after
+/// `count` iterations.
+pub(crate) fn last_iterate(thread: u16, count: u32) -> f32 {
+    let last = (0..count).fold(u32::from(thread) + 1, |x, _| {
+        x.wrapping_mul(x).wrapping_add(12345)
+    });
+    f32::from(u16::try_from(last & 0xFFFF).expect("the mask leaves 16 bits"))
+}
+
 pub(crate) const DOUBLE: &str = r#"
 RWStructuredBuffer<float> values;
 uniform float factor;

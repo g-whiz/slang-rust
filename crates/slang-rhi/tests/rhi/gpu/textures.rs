@@ -711,6 +711,51 @@ fn a_draw_samples_the_first_mip_level_of_a_texture_into_its_second_one() {
     assert_eq!(messages.errors(), []);
 }
 
+#[test]
+fn a_draw_samples_the_texels_that_a_dispatch_of_the_same_command_buffer_wrote() {
+    const WRITE: &str = r#"
+RWTexture2D<float> image;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 thread : SV_DispatchThreadID)
+{
+    image[thread.xy] = 1.0 + float(thread.x + 4 * thread.y);
+}
+"#;
+    let (options, messages) = options(false);
+    let device = open(&options);
+    let desc = TextureDesc::new([4, 4], Format::R32Float, WRITTEN);
+    let image = filled(&device, &desc, &[vec![-1.0; 16]]);
+    let target = create(
+        &device,
+        &TextureDesc::new([2, 2], Format::R32Float, READ | TextureUsage::RENDER_TARGET),
+    );
+    let write = pipeline(&device, "write_image", WRITE);
+    let linked = link_render(device.slang_session(), "sample_written", DOWNSAMPLE);
+    let program = device
+        .create_shader_program(&linked)
+        .expect("slang-rhi creates the shader program");
+    let draw = device
+        .create_render_pipeline(&program, &RenderPipelineDesc::new(Format::R32Float))
+        .expect("slang-rhi creates the render pipeline");
+    let queue = device.queue().expect("the device has a queue");
+    submit(&queue, |encoder| {
+        record_run(encoder, &write, [4, 4, 1], |root| {
+            set_texture(root, "image", &image)
+        });
+        let pass = RenderPassDesc::colour(&target, ColourLoadOp::Clear([0.0; 4]));
+        encoder
+            .render_pass(&pass, |pass| {
+                pass.bind_pipeline(&draw, |root| set_texture(root, "source", &image))?;
+                pass.draw(3, 1)
+            })
+            .expect("the pass records");
+    });
+    assert_eq!(read_floats(&device, &target, (0, 0)), [1.5, 3.5, 9.5, 11.5]);
+    assert_eq!(messages.errors(), []);
+}
+
 /// Two triangles that cover the target, of which the second one lies behind the
 /// first one and has another value.
 const COVERED: &str = r#"

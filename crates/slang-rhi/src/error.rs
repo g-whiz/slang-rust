@@ -299,7 +299,8 @@ pub enum Operation {
     /// [`CommandEncoder::finish`](crate::CommandEncoder::finish).
     FinishEncoder,
     /// The submission of command buffers, by
-    /// [`CommandQueue::submit`](crate::CommandQueue::submit).
+    /// [`CommandQueue::submit`](crate::CommandQueue::submit) or
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with).
     Submit,
     /// The wait for a queue, by
     /// [`CommandQueue::wait_on_host`](crate::CommandQueue::wait_on_host).
@@ -424,6 +425,47 @@ pub enum Operation {
     /// The upload into a texture, by
     /// [`CommandEncoder::upload_texture`](crate::CommandEncoder::upload_texture).
     UploadTexture,
+    /// The creation of a fence, by
+    /// [`Device::create_fence`](crate::Device::create_fence).
+    CreateFence,
+    /// The reading of the value of a fence, by
+    /// [`Fence::current_value`](crate::Fence::current_value).
+    GetFenceValue,
+    /// The wait for a fence, by [`Fence::wait`](crate::Fence::wait).
+    WaitForFence,
+    /// The creation of a timestamp pool, by
+    /// [`Device::create_timestamp_pool`](crate::Device::create_timestamp_pool).
+    CreateTimestampPool,
+    /// The recording of a timestamp, by
+    /// [`CommandEncoder::write_timestamp`](crate::CommandEncoder::write_timestamp).
+    WriteTimestamp,
+    /// The reading of the timestamps of a pool, by
+    /// [`TimestampPool::read`](crate::TimestampPool::read).
+    ReadTimestamps,
+    /// The recording of a read-back, by
+    /// [`CommandEncoder::read_back`](crate::CommandEncoder::read_back).
+    RecordReadback,
+    /// The reading of the bytes of a read-back, by
+    /// [`Readback::read`](crate::Readback::read).
+    ReadReadback,
+    /// An indirect dispatch, by
+    /// [`ComputePassEncoder::dispatch_indirect`](crate::ComputePassEncoder::dispatch_indirect).
+    DispatchIndirect,
+    /// An indirect draw without indices, by
+    /// [`RenderPassEncoder::draw_indirect`](crate::RenderPassEncoder::draw_indirect).
+    DrawIndirect,
+    /// An indirect draw with indices, by
+    /// [`RenderPassEncoder::draw_indexed_indirect`](crate::RenderPassEncoder::draw_indexed_indirect).
+    DrawIndexedIndirect,
+    /// The beginning of a debug group, by
+    /// [`CommandEncoder::push_debug_group`](crate::CommandEncoder::push_debug_group).
+    PushDebugGroup,
+    /// The end of a debug group, by
+    /// [`CommandEncoder::pop_debug_group`](crate::CommandEncoder::pop_debug_group).
+    PopDebugGroup,
+    /// The recording of a debug marker, by
+    /// [`CommandEncoder::insert_debug_marker`](crate::CommandEncoder::insert_debug_marker).
+    InsertDebugMarker,
 }
 
 impl Operation {
@@ -483,6 +525,20 @@ impl Operation {
             Self::BeginRayTracingPass => "begin a ray tracing pass",
             Self::BindRayTracingPipeline => "bind a ray tracing pipeline",
             Self::DispatchRays => "dispatch rays",
+            Self::CreateFence => "create a fence",
+            Self::GetFenceValue => "get the value of a fence",
+            Self::WaitForFence => "wait for a fence",
+            Self::CreateTimestampPool => "create a timestamp pool",
+            Self::WriteTimestamp => "write a timestamp",
+            Self::ReadTimestamps => "read the timestamps of a pool",
+            Self::RecordReadback => "record a read-back",
+            Self::ReadReadback => "read the bytes of a read-back",
+            Self::DispatchIndirect => "dispatch indirectly",
+            Self::DrawIndirect => "draw indirectly",
+            Self::DrawIndexedIndirect => "draw indirectly with indices",
+            Self::PushDebugGroup => "begin a debug group",
+            Self::PopDebugGroup => "end a debug group",
+            Self::InsertDebugMarker => "insert a debug marker",
         }
     }
 }
@@ -492,7 +548,7 @@ impl Operation {
 /// negative one.
 ///
 /// This is the one function of the crate that reads a result code of
-/// slang-rhi.
+/// slang-rhi, apart from [`check_wait`], which reads the code of a timeout.
 pub(crate) fn check(
     operation: Operation,
     result: SlangResult,
@@ -505,6 +561,15 @@ pub(crate) fn check(
     error.code = Some(result.0);
     error.diagnostics = diagnostics.unwrap_or_default();
     Err(error)
+}
+
+/// Returns whether a wait ended before its timeout, which is no failure, and
+/// the error of [`check`] for every other negative result code.
+pub(crate) fn check_wait(operation: Operation, result: SlangResult) -> Result<bool> {
+    if result == SlangResult::SLANG_E_TIME_OUT {
+        return Ok(false);
+    }
+    check(operation, result, None).map(|()| true)
 }
 
 /// Classifies a negative result code by an ordered table of rows, one for
@@ -556,20 +621,25 @@ pub(crate) fn check_feature(present: bool, feature: &str, operation: Operation) 
 }
 
 /// Checks that a device of the type `device_type` offers the calls of
-/// `operation`, which a CUDA device lacks for render pipelines and render
-/// passes and a CPU device also for textures and samplers.
+/// `operation`, which a CUDA device lacks for fences, both a CUDA and a CPU
+/// device for render pipelines and render passes, and a CPU device for
+/// textures, samplers, and indirect dispatches.
 ///
 /// CUDA has no rasterization, so slang-rhi offers no render pipeline there.
 /// The CPU backend of slang-rhi creates no render pipeline, creates a sampler
 /// as a null object, and records a draw as a command that does nothing, and a
 /// texture serves no call of this crate on a device without samplers and
-/// render passes.
+/// render passes. It prints a warning for an indirect dispatch and runs
+/// nothing. On CUDA, slang-rhi raises a fence before the GPU has
+/// finished the submission.
 pub(crate) fn check_device_type(device_type: DeviceType, operation: Operation) -> Result<()> {
     let what = match (device_type, operation) {
         (DeviceType::Cuda | DeviceType::Cpu, Operation::CreateRenderPipeline) => "render pipelines",
         (DeviceType::Cuda | DeviceType::Cpu, Operation::BeginRenderPass) => "render passes",
         (DeviceType::Cpu, Operation::CreateTexture | Operation::GetFormatSupport) => "textures",
         (DeviceType::Cpu, Operation::CreateSampler) => "samplers",
+        (DeviceType::Cpu, Operation::DispatchIndirect) => "indirect dispatches",
+        (DeviceType::Cuda, Operation::CreateFence) => "fences",
         _ => return Ok(()),
     };
     Err(Error::unsupported(
@@ -776,6 +846,12 @@ mod tests {
             (DeviceType::Cpu, Operation::CreateTexture, "textures"),
             (DeviceType::Cpu, Operation::GetFormatSupport, "textures"),
             (DeviceType::Cpu, Operation::CreateSampler, "samplers"),
+            (
+                DeviceType::Cpu,
+                Operation::DispatchIndirect,
+                "indirect dispatches",
+            ),
+            (DeviceType::Cuda, Operation::CreateFence, "fences"),
         ];
         for (device_type, operation, what) in refused {
             let error = check_device_type(device_type, operation).expect_err("refused");
@@ -792,8 +868,10 @@ mod tests {
             (DeviceType::Cuda, Operation::CreateTexture),
             (DeviceType::Cuda, Operation::CreateSampler),
             (DeviceType::Cuda, Operation::CreateComputePipeline),
+            (DeviceType::Cuda, Operation::DispatchIndirect),
             (DeviceType::Cpu, Operation::CreateComputePipeline),
             (DeviceType::Cpu, Operation::Dispatch),
+            (DeviceType::Cpu, Operation::CreateFence),
         ];
         for device_type in [DeviceType::Vulkan, DeviceType::D3d12] {
             for operation in [

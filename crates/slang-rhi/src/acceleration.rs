@@ -3,13 +3,14 @@ use std::collections::HashMap;
 use std::mem;
 use std::ptr::{self, NonNull};
 use std::rc::{Rc, Weak};
+use std::slice;
 
 use slang_rhi_sys::{
     AccelerationStructureBuildInput, AccelerationStructureBuildInput_anon0,
     AccelerationStructureBuildInputInstances, AccelerationStructureBuildInputType,
     AccelerationStructureHandle, AccelerationStructureInstanceDescOptix,
     AccelerationStructureQueryDesc, BufferOffsetPair, IAccelerationStructure, IBuffer,
-    ICommandEncoder, IDevice, IQueryPool, QueryResultState,
+    ICommandEncoder, IDevice, IQueryPool, QueryType,
 };
 
 use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region, check_region};
@@ -18,6 +19,7 @@ use crate::device::{Device, DeviceType};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
 use crate::guard;
 use crate::owned::Owned;
+use crate::query::{create_pool, is_resolved, read_results};
 
 /// The size in bytes of one vertex that a build reads, three `f32` values.
 const VERTEX_SIZE: u32 = 12;
@@ -1754,29 +1756,29 @@ impl CompactedSizeQuery {
     ///
     /// Returns the error that slang-rhi reports for the reading of the
     /// query.
+    ///
+    /// # Platform support
+    ///
+    /// On Direct3D 12, the device can be removed while the program runs, such
+    /// as by a reset of the driver. The call can then return the size of a
+    /// build that never finished, and the value is wrong. This was read in the
+    /// source of slang-rhi and not observed. To detect it, signal a fence with
+    /// [`CommandQueue::submit_with`](crate::CommandQueue::submit_with), and
+    /// call [`Fence::current_value`](crate::Fence::current_value) after the
+    /// read. That call returns an error once the device is removed.
     pub fn read(&self) -> Result<Option<u64>> {
         let Some(target) = self.target.borrow().clone() else {
             return Ok(None);
         };
-        let pool = self.raw.as_ptr();
-        let mut state = QueryResultState::Reset;
-        let result = guard::call("IQueryPool::getResultState", || {
-            // SAFETY: `pool` is live while `self` lives, the pool holds one
-            // query, so the range of index 0 and count 1 lies inside it, and
-            // `state` is a live out-pointer.
-            unsafe { IQueryPool::getResultState(pool, 0, 1, &raw mut state) }
-        });
-        error::check(Operation::ReadCompactedSize, result, None)?;
-        if state != QueryResultState::Resolved {
+        let pool = self.raw.as_non_null();
+        let operation = Operation::ReadCompactedSize;
+        // SAFETY: the pool is live while `self` lives and holds one query.
+        if !unsafe { is_resolved(pool, 1, operation) }? {
             return Ok(None);
         }
-        let mut size = 0_u64;
-        let result = guard::call("IQueryPool::getResult", || {
-            // SAFETY: as above, and `size` is a live out-pointer of the one
-            // `u64` that the call writes for one query.
-            unsafe { IQueryPool::getResult(pool, 0, 1, &raw mut size) }
-        });
-        error::check(Operation::ReadCompactedSize, result, None)?;
+        let mut size = 0;
+        // SAFETY: as above, and the slice holds the one value of the query.
+        unsafe { read_results(pool, 1, slice::from_mut(&mut size), operation) }?;
         record_compacted_size(&target, size);
         Ok(Some(size))
     }
@@ -2941,23 +2943,16 @@ impl Device {
             "AccelerationStructure",
             operation,
         )?;
-        let desc = slang_rhi_sys::QueryPoolDesc {
-            r#type: slang_rhi_sys::QueryType::AccelerationStructureCompactedSize,
-            count: 1,
-            ..slang_rhi_sys::QueryPoolDesc::default()
-        };
-        let device = self.as_ptr();
-        let mut out: *mut IQueryPool = ptr::null_mut();
-        let result = guard::call("IDevice::createQueryPool", || {
-            // SAFETY: `device` is live while `self` lives, `desc` is a live
-            // descriptor of one query of a compacted size, and `out` is a
-            // live out-pointer.
-            unsafe { IDevice::createQueryPool(device, &raw const desc, &raw mut out) }
-        });
-        error::check(operation, result, None)?;
-        // SAFETY: the call succeeded, and slang-rhi returns the pool with one
-        // reference added for the caller.
-        let raw = unsafe { Owned::adopt(out) }.ok_or_else(|| Error::null(operation))?;
+        // SAFETY: the device is live while `self` lives, it offers the query
+        // by the check above, and the count is not 0.
+        let raw = unsafe {
+            create_pool(
+                self.as_non_null(),
+                QueryType::AccelerationStructureCompactedSize,
+                1,
+                operation,
+            )
+        }?;
         Ok(CompactedSizeQuery {
             raw,
             device: self.clone(),
@@ -3188,7 +3183,7 @@ impl CommandEncoder {
             offset: 0,
         };
         let query = build.query.map(|query| AccelerationStructureQueryDesc {
-            queryType: slang_rhi_sys::QueryType::AccelerationStructureCompactedSize,
+            queryType: QueryType::AccelerationStructureCompactedSize,
             queryPool: query.raw.as_ptr(),
             firstQueryIndex: 0,
         });

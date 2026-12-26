@@ -7,7 +7,7 @@ use super::module::Module;
 use super::submit::{bind_groups, check_sampled, submit_work};
 use super::texture::to_wgpu;
 use crate::call::Subject;
-use crate::draw::Recording;
+use crate::draw::{Counts, Recording};
 use crate::error::{ErrorKind, Result};
 use crate::layout::{Binding, RenderStage, Scalar, UsableRender, Usage};
 use crate::render::{
@@ -162,10 +162,10 @@ impl RenderPipeline {
         &self,
         device: &Device,
         subject: Subject<'_>,
-        recordings: &[Recording<'_, '_>],
+        recordings: &[(Recording<'_, '_>, Counts)],
     ) -> Result<()> {
         if !self.derived {
-            for recording in recordings {
+            for (recording, _counts) in recordings {
                 check_sampled(
                     subject,
                     recording.bindings,
@@ -174,10 +174,12 @@ impl RenderPipeline {
                 )?;
             }
         }
-        let label = recordings.first().map(|recording| recording.label);
+        let label = recordings
+            .first()
+            .map(|(recording, _counts)| recording.label);
         submit_work(device, subject, label, |encoder| {
-            for recording in recordings {
-                self.record(device.wgpu_device(), encoder, recording);
+            for (recording, counts) in recordings {
+                self.record(device.wgpu_device(), encoder, recording, *counts);
             }
         })
     }
@@ -187,6 +189,7 @@ impl RenderPipeline {
         device: &::wgpu::Device,
         encoder: &mut ::wgpu::CommandEncoder,
         recording: &Recording<'_, '_>,
+        counts: Counts,
     ) {
         let label = Some(recording.label);
         let bind_groups = bind_groups(
@@ -250,9 +253,9 @@ impl RenderPipeline {
         match recording.indices {
             Some(indices) => {
                 pass.set_index_buffer(indices.wgpu_buffer().slice(..), ::wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..recording.count, 0, 0..recording.instances);
+                pass.draw_indexed(0..counts.count, 0, 0..counts.instances);
             }
-            None => pass.draw(0..recording.count, 0..recording.instances),
+            None => pass.draw(0..counts.count, 0..counts.instances),
         }
     }
 }

@@ -90,6 +90,11 @@
 //!   - [`ICommandEncoder::uploadTextureData`], which takes the subresources,
 //!     the offset, and the extent as pointers to a [`SubresourceRange`], an
 //!     [`Offset3D`], and an [`Extent3D`].
+//!   - [`IComputePassEncoder::dispatchComputeIndirect`], which takes the
+//!     argument buffer as a pointer to a [`BufferOffsetPair`].
+//!   - [`IRenderPassEncoder::drawIndirect`] and
+//!     [`IRenderPassEncoder::drawIndexedIndirect`], which take the argument
+//!     buffer and the count buffer as pointers to a [`BufferOffsetPair`] each.
 //! - A field of type `Slang::ComPtr<T>`, which [`Binding`] has, is a field of
 //!   type `*mut T`.
 //! - Each struct with default member initializers implements [`Default`]
@@ -297,10 +302,13 @@
 //!   and an [`ITaskPool`].
 //!
 //! The associated functions [`ICommandEncoder::buildAccelerationStructure`],
-//! [`IAccelerationStructure::getHandle`], and
-//! [`ICommandEncoder::uploadTextureData`] call a C++ wrapper function instead
-//! of the vtable. Each takes or returns a struct through a pointer to it, and
-//! every condition of this contract applies to them and to the wrapper
+//! [`IAccelerationStructure::getHandle`],
+//! [`ICommandEncoder::uploadTextureData`],
+//! [`IComputePassEncoder::dispatchComputeIndirect`],
+//! [`IRenderPassEncoder::drawIndirect`], and
+//! [`IRenderPassEncoder::drawIndexedIndirect`] call a C++ wrapper function
+//! instead of the vtable. Each takes or returns a struct through a pointer to
+//! it, and every condition of this contract applies to them and to the wrapper
 //! functions as to every other function.
 //! A wrapper function adds no reference to any object and releases none.
 //!
