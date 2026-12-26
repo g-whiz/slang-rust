@@ -876,6 +876,51 @@ fn a_render_pipeline_draws_with_a_type_of_another_module() {
 }
 
 #[test]
+fn a_render_pipeline_draws_with_a_texture_of_another_module() {
+    let session = session();
+    let device = session.device();
+    let paint = source(&session, "paint", &format!("{PAINT}{FLAT}"));
+    let pictured = source(
+        &session,
+        "pictured",
+        r"
+import paint;
+
+Texture2D<float4> picture;
+
+export public struct Paint : IPaint
+{
+    public float4 change(float4 colour) { return picture.Load(int3(int(colour.x), 0, 0)); }
+}
+",
+    );
+    let module = link(&session, &[&paint, &pictured], &LinkOptions::new());
+    let options = RenderPipelineOptions::default();
+    let pipeline = RenderPipeline::new(&module, "vsMain", "fsPaint", &options)
+        .expect("the pipeline of a link");
+    let picture = Texture::from_pixels(
+        device,
+        [2, 1],
+        slango::ColourFormat::Rgba8Unorm,
+        &[[0, 0, 0, 255], GREEN_PIXEL],
+    )
+    .expect("the picture");
+    let whole = [[-1.0, -1.0, 0.5], [3.0, -1.0, 0.5], [-1.0, 3.0, 0.5]];
+    let triangle = Triangles::new(device, &[(whole, RED)]);
+    let target = texture(device, [4, 4], TextureFormat::Rgba8Unorm);
+    pipeline
+        .draw()
+        .vertex("input.position", &triangle.positions)
+        .vertex("input.colour", &triangle.colours)
+        .texture("picture", &picture)
+        .target(&target)
+        .clear(BLUE)
+        .submit(triangle.vertices)
+        .expect("the draw");
+    assert_eq!(read(&target), [GREEN_PIXEL; 16]);
+}
+
+#[test]
 fn a_fragment_entry_point_with_two_uniforms_of_one_name_is_refused() {
     let session = session();
     let paint = source(
@@ -1943,8 +1988,8 @@ mod embedded {
 #[cfg(feature = "rhi")]
 pub(super) mod ray_tracing {
     use slango::{
-        Blas, BlasGeometry, BlasOptions, Buffer, ErrorKind, HitGroup, Instance, LinkOptions,
-        LinkSession, RayTracingPipeline, Specialization, Tlas, TlasOptions,
+        Blas, BlasGeometry, BlasOptions, Buffer, ColourFormat, ErrorKind, HitGroup, Instance,
+        LinkOptions, LinkSession, RayTracingPipeline, Specialization, Texture, Tlas, TlasOptions,
     };
 
     use super::{assert_error, link, source, specialized};
@@ -2075,6 +2120,49 @@ public struct Glass : IMaterial { public float shade(float x) { return x + 0.5; 
             .dispatch([3, 1, 1])
             .expect("the rays are traced");
         assert_eq!(results.read().expect("the results"), [30.0, 4.5, -1.0]);
+    }
+
+    #[test]
+    fn a_closest_hit_shader_reads_a_texture_of_another_module() {
+        let needs = [
+            RayTracingFeature::AccelerationStructures,
+            RayTracingFeature::Pipelines,
+        ];
+        let test = "a_closest_hit_shader_reads_a_texture_of_another_module";
+        let Some(device) = ray_tracing_device(test, &needs) else {
+            return;
+        };
+        let session = LinkSession::new(&device).expect("a link session");
+        let tracer = source(&session, "tracer", TRACER);
+        let user = "import tracer;\nTexture2D<float4> picture;\npublic struct Pictured : IMaterial { public float shade(float x) { return x + 10.0 * picture.Load(int3(int(x) - 3, 0, 0)).x; } }\n";
+        let pictured = source(&session, "pictured", user);
+        let module = link(
+            &session,
+            &[&tracer, &pictured],
+            &specialized("hit", "Pictured"),
+        );
+        let pipeline = RayTracingPipeline::builder(&module)
+            .ray_generation("castRays")
+            .miss("missAll")
+            .hit_group(HitGroup::new("first").with_closest_hit("hit"))
+            .hit_group(HitGroup::new("second").with_closest_hit("hit"))
+            .max_payload_size(4)
+            .max_attribute_size(8)
+            .build()
+            .expect("the pipeline of a link");
+        let texels = [[0, 0, 0, 255], [255, 0, 0, 255]];
+        let picture = Texture::from_pixels(&device, [2, 1], ColourFormat::Rgba8Unorm, &texels)
+            .expect("the picture");
+        let (_blas, tlas) = scene(&session);
+        let results = Buffer::<f32>::zeroed(&device, 3).expect("the results");
+        pipeline
+            .trace("castRays")
+            .tlas("scene", &tlas)
+            .texture("picture", &picture)
+            .bind("results", &results)
+            .dispatch([3, 1, 1])
+            .expect("the rays are traced");
+        assert_eq!(results.read().expect("the results"), [3.0, 14.0, -1.0]);
     }
 
     #[test]

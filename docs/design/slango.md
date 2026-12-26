@@ -4725,7 +4725,7 @@ Unit tests cover the conversion of ticks to nanoseconds with its three failures,
 
 ### 13.16. Tests of Linking
 
-The `gpu` tests of linking run on the device of the build and compare the values that a dispatch, a trace, or a draw writes. They cover these cases on both backends, apart from the ray tracing pipeline, which needs the backend `rhi`, and the cases that name a backend:
+The `gpu` tests of linking run on the device of the build and compare the values that a dispatch, a trace, or a draw writes. They cover these cases on both backends, apart from the ray tracing pipelines, which need the backend `rhi`, and the cases that name a backend:
 
 - A link-time type and a link-time constant, each with its default and with the export of a user module, and a user module that changes the layout of a parameter.
 - A type of a user module that `createDynamicObject` selects by the identifier of its conformance.
@@ -4733,7 +4733,7 @@ The `gpu` tests of linking run on the device of the build and compare the values
 - A global `type_param`, and a selection of entry points.
 - A second equal link, which returns the same kernels, and an earlier linked module that still runs after a later load that failed.
 - `Device::load_module` on a module with a generic entry point, whose other kernels run.
-- A kernel that reads a texture of its own module.
+- A kernel that reads a texture of its own module, and a fragment shader and a closest hit shader that each read a texture of another module.
 - A kernel that writes a texture whose `[format(...)]` another module declares. On the backend `rhi`, it accepts a texture of that format and refuses one of another. On the backend `wgpu`, `Module::kernel` returns `Unsupported` for it, and another kernel of the link runs.
 - On the backend `rhi`, kernels of two links in one batch, with direct and indirect dispatches.
 
