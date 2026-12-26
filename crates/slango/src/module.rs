@@ -90,11 +90,10 @@ pub(crate) struct Loaded {
     pub(crate) diagnostics: Diagnostics,
 }
 
-/// A kernel of a loaded module that the backend or the device cannot run,
-/// such as one that uses an acceleration structure on a device without ray
-/// queries or cooperative vectors on a device that has none, with the
-/// rejection that [`Module::kernel`] returns for its name, while the other
-/// kernels of the module stay usable.
+/// A kernel of a loaded module that cannot be used, such as one that uses an
+/// acceleration structure on a device without ray queries or two parameters
+/// with one path, with the rejection that [`Module::kernel`] returns for its
+/// name, while the other kernels of the module stay usable.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RejectedKernel {
     pub(crate) name: String,
@@ -149,12 +148,13 @@ impl Module {
     /// entry point of the module has the name, and of kind
     /// [`ErrorKind::InvalidArgument`] when the kernel is generic and has no
     /// types, which a [`Specialization`](crate::Specialization) of a link
-    /// gives it, or when the kernel uses more storage
+    /// gives it, when the kernel uses two parameters with one path, as
+    /// [`Device::load_module`] describes, or when the kernel uses more storage
     /// buffers, which are its `StructuredBuffer` and `RWStructuredBuffer`
     /// parameters, than the device allows, which only a build with the feature
     /// `wgpu` checks. The kind is [`ErrorKind::Unsupported`] in the cases
-    /// below. The load keeps the other kernels of a module with a refused
-    /// kernel.
+    /// below, unless the kernel also uses two parameters with one path. The
+    /// load keeps the other kernels of a module with a refused kernel.
     ///
     /// - The kernel uses an acceleration structure, and the build has the
     ///   feature `wgpu`, or the device offers no ray queries.
@@ -188,8 +188,8 @@ impl Module {
     /// Returns an iterator over the kernels of the module, in the order of
     /// their compute entry points in the Slang source.
     ///
-    /// It leaves out a kernel that the backend or the device cannot run, for
-    /// which [`Module::kernel`] returns an error that says why.
+    /// It leaves out each kernel that cannot be used, for which
+    /// [`Module::kernel`] returns an error that says why.
     ///
     /// # Examples
     ///
@@ -328,15 +328,20 @@ impl Device {
     /// `path` is the path of a file, while `load_module` of `slang-compiler`
     /// takes the name of a module and searches for its file.
     ///
-    /// A program sets a parameter by its name. When the module imports two
-    /// modules that each declare a global parameter of one name, a kernel or a
-    /// ray tracing pipeline gets a value for only one of the two, without an
-    /// error, so give them different names.
-    /// [`RenderPipeline::new`](crate::RenderPipeline::new) refuses two
-    /// parameters with one path that its entry points use.
+    /// A program sets a parameter by its path, so an entry point that uses two
+    /// parameters with one path, such as a global `uniform float x` and a
+    /// `uniform float x` of its own, cannot be used. The load keeps the other
+    /// entry points, and [`Module::kernel`] or the creation of a pipeline
+    /// returns an error for this one. Rename one of the two parameters. For
+    /// this, an entry point uses either all global `uniform` values or none,
+    /// and on a CUDA or CPU device, it uses every parameter.
+    ///
+    /// When the module imports two modules that each declare a global parameter
+    /// of one name, and an entry point uses only one of the two, it can read 0
+    /// from that parameter, without an error. Give them different names.
     ///
     /// The load then creates on the device everything that a dispatch of each
-    /// kernel needs, so every error of the module surfaces here. Each load
+    /// usable kernel needs, so every error of that work surfaces here. Each load
     /// compiles the module afresh, which takes about a tenth of a second with
     /// the feature `wgpu`, so load a module once and keep it.
     /// [`Module::diagnostics`] returns the warnings of Slang.

@@ -491,9 +491,8 @@ impl LinkSession {
             &messages,
         )?;
         let repeated = composition.repeated_globals(&parts)?;
-        let mut loaded =
+        let loaded =
             backend::Module::link(device.backend(), inner, composition, &repeated, messages)?;
-        loaded.refuse_ambiguous(&repeated);
         Ok(device.module(loaded))
     }
 

@@ -37,7 +37,9 @@ use super::gradient::{
     assert_a_loop_of_gradient_descent_matches_the_same_loop_on_the_host,
     assert_gradients_match_values_by_hand,
 };
-use super::load::assert_an_array_with_a_link_time_length_is_unsupported;
+use super::load::{
+    assert_a_repeated_path_is_refused, assert_an_array_with_a_link_time_length_is_unsupported,
+};
 use crate::common::{
     assert_a_kernel_needs_a_parameter_that_it_does_not_read,
     assert_a_module_with_render_entry_points_loads_its_kernels,
@@ -68,6 +70,18 @@ fn a_module_with_render_entry_points_loads_its_kernels_on_the_cpu() {
 #[test]
 fn an_array_with_a_link_time_length_is_unsupported_on_the_cpu() {
     assert_an_array_with_a_link_time_length_is_unsupported(&cpu_device());
+}
+
+#[test]
+fn a_kernel_with_a_used_or_unused_global_of_the_name_of_its_uniform_is_refused_on_the_cpu() {
+    let device = cpu_device();
+    for (globals, other) in [
+        ("uniform float x; float global() { return x; }", "global()"),
+        ("uniform float x;", "2.0"),
+        ("StructuredBuffer<float> x;", "2.0"),
+    ] {
+        assert_a_repeated_path_is_refused(&device, globals, other);
+    }
 }
 
 #[test]

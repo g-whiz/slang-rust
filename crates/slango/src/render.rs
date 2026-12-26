@@ -129,14 +129,18 @@ impl RenderPipeline {
     /// - [`ErrorKind::NotFound`] when the module has no vertex entry point
     ///   named `vertex` or no fragment entry point named `fragment`.
     /// - [`ErrorKind::InvalidArgument`] when `instance_attributes` names no
-    ///   vertex attribute of the vertex entry point, or when the entry points
-    ///   use two different parameters with one path, such as a parameter `p`
-    ///   of each of them. A global parameter that both use is one parameter.
+    ///   vertex attribute of the vertex entry point, when either entry point
+    ///   uses two parameters with one path, as [`Device::load_module`]
+    ///   describes, or when the two use different parameters with one path,
+    ///   such as a constant buffer `p` of each. A global parameter that both
+    ///   use is one parameter.
     /// - [`ErrorKind::UnsupportedParameter`] when either entry point has a
     ///   parameter of a kind that this crate does not support, `uniform`
-    ///   parameters of its own, which a render pipeline does not accept, or
-    ///   uses an acceleration structure, a pointer, or cooperative vectors,
-    ///   which only a kernel takes. On Direct3D 12, a pointer that the entry
+    ///   parameters of its own, which a render pipeline does not accept, or uses
+    ///   an acceleration structure, a pointer, or cooperative vectors, which
+    ///   only a kernel takes. For an entry point that has such `uniform`
+    ///   parameters and uses two parameters with one path, the kind is
+    ///   [`ErrorKind::InvalidArgument`]. On Direct3D 12, a pointer that the entry
     ///   point or its module declares is enough, and cooperative vectors that
     ///   meet no matrix are plain vectors, which the pipeline accepts.
     /// - [`ErrorKind::Compile`] when Slang failed on either entry point while

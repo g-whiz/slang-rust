@@ -156,7 +156,9 @@ const COMPILE: &str = "generate the bindings of the Slang file";
 ///   working directory, or the file at `path` cannot be read as text, such as
 ///   when it does not exist.
 /// - [`ErrorKind::Compile`] when Slang cannot compile the file, such as when it
-///   imports a module that Slang does not find, or `path` is not valid UTF-8.
+///   imports a module that Slang does not find, when `path` is not valid
+///   UTF-8, or when a kernel uses two parameters with one path, such as a
+///   global `uniform float x` and a `uniform float x` of its own.
 /// - [`ErrorKind::Unsupported`] when a kernel has a parameter for which the
 ///   generator has no Rust type, when a kernel uses a pointer, a
 ///   `ByteAddressBuffer`, an `RWByteAddressBuffer`, or cooperative vectors, or

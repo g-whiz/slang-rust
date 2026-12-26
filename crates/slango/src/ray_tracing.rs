@@ -407,8 +407,10 @@ impl RayTracingPipelineBuilder<'_> {
     ///   [`RayTracingPipelineBuilder::max_payload_size`] or
     ///   [`RayTracingPipelineBuilder::max_attribute_size`] was not called or
     ///   was given a size out of its range, the lists name one name in two
-    ///   stages, which Direct3D 12 and slang-rhi cannot tell apart, or a hit
-    ///   group has the name of an entry point of the pipeline.
+    ///   stages, which Direct3D 12 and slang-rhi cannot tell apart, a hit
+    ///   group has the name of an entry point of the pipeline, or a named
+    ///   entry point uses two global parameters with one path, as
+    ///   [`Device::load_module`] describes.
     /// - [`ErrorKind::NotFound`] when a name is no entry point of the module
     ///   of the stage of its place.
     /// - [`ErrorKind::Unsupported`] with the feature `wgpu`, after the

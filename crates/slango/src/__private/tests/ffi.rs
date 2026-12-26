@@ -763,3 +763,32 @@ void run(uint3 id : SV_DispatchThreadID, uniform float* values) { values[id.x] =
         );
     }
 }
+
+#[test]
+fn a_kernel_that_uses_two_parameters_of_one_name_does_not_precompile() {
+    for (pointer, read) in [
+        ("", "x + readGlobal()"),
+        ("uniform float *pointer;", "x + readGlobal() + *pointer"),
+    ] {
+        let error = precompile_text(&format!(
+            r#"
+uniform float x;
+{pointer}
+RWStructuredBuffer<float> results;
+float readGlobal() {{ return x; }}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void own(uint3 id : SV_DispatchThreadID, uniform float x) {{ results[id.x] = {read}; }}
+"#
+        ))
+        .expect_err("`x` stands for two values");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .contains("the kernel `own` uses two parameters at the path `x`"),
+            "{error}"
+        );
+    }
+}

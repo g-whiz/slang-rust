@@ -575,3 +575,76 @@ void run(uint3 id : SV_DispatchThreadID) { data[id.x] = twice(data[id.x]); }
     assert_ne!(module.device(), &self::device());
     Ok(())
 }
+
+/// Loads the kernel `own` with a `uniform float x` of its own beside the
+/// global declarations `globals`, which writes its `x` and the value `other`,
+/// and the kernel `plain`, which uses no value.
+fn load_own(device: &Device, globals: &str, other: &str) -> slango::Module {
+    let shader = r#"
+GLOBALS
+RWStructuredBuffer<float> results;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void own(uniform float x) { results[0] = x; results[1] = OTHER; }
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void plain() { results[0] = 5.0; }
+"#;
+    load(
+        device,
+        &shader.replace("GLOBALS", globals).replace("OTHER", other),
+    )
+}
+
+/// Asserts that a load on `device` refuses the kernel `own` of [`load_own`]
+/// for the path `x` and keeps the other kernel of its module.
+pub(super) fn assert_a_repeated_path_is_refused(device: &Device, globals: &str, other: &str) {
+    let module = load_own(device, globals, other);
+    let error = module.kernel("own").expect_err("`x` stands for two values");
+    assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{globals}");
+    assert_eq!(
+        error.to_string(),
+        "cannot find a kernel: the kernel `own` uses two parameters at the path `x`, and a program can set only one of them, so give one of them another name",
+        "{globals}"
+    );
+    module
+        .kernel("plain")
+        .expect("the kernel without a value stays usable");
+}
+
+#[test]
+fn a_kernel_whose_uniform_has_the_name_of_a_used_global_is_refused() {
+    assert_a_repeated_path_is_refused(
+        &device(),
+        "uniform float x; float global() { return x; }",
+        "global()",
+    );
+}
+
+#[test]
+fn a_kernel_that_uses_another_value_beside_a_global_of_the_name_of_its_uniform_is_refused() {
+    assert_a_repeated_path_is_refused(&device(), "uniform float x; uniform float y;", "y");
+}
+
+#[test]
+fn a_kernel_gets_its_uniform_beside_an_unused_global_value_or_buffer_of_its_name() {
+    let device = device();
+    for globals in ["uniform float x;", "StructuredBuffer<float> x;"] {
+        let results = Buffer::<f32>::zeroed(&device, 2).expect("the results");
+        load_own(&device, globals, "2.0")
+            .kernel("own")
+            .expect("the kernel uses one parameter of the name")
+            .call()
+            .set("x", 7.0_f32)
+            .bind("results", &results)
+            .dispatch([1, 1, 1])
+            .expect("the kernel runs");
+        assert_eq!(
+            results.read().expect("the results"),
+            [7.0, 2.0],
+            "{globals}"
+        );
+    }
+}

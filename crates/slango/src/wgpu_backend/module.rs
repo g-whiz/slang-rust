@@ -185,7 +185,7 @@ impl Module {
         let Composition { generic, .. } = composition;
         let target = session.session.target_index(0).map_err(Error::compile)?;
         let (compiled, _) = layout::compile_program(&program, target, None, &messages)?;
-        let mut loaded = Self::load_compiled(device, compiled, Some(repeated), Functions::Linked)?;
+        let mut loaded = Self::load_compiled(device, compiled, repeated, Functions::Linked)?;
         loaded.leave_out(&generic, Self::records_ray_tracing(device));
         loaded.diagnostics = messages.into_diagnostics();
         Ok(loaded)
@@ -202,7 +202,7 @@ impl Module {
             linked: OnceCell::new(),
             derivatives: OnceCell::new(),
         });
-        let mut loaded = Self::load_compiled(device, compilation.compiled, None, functions)?;
+        let mut loaded = Self::load_compiled(device, compilation.compiled, &[], functions)?;
         loaded.leave_out(&generic, Self::records_ray_tracing(device));
         loaded.diagnostics = messages.into_diagnostics();
         Ok(loaded)
@@ -212,7 +212,7 @@ impl Module {
     /// kernel of it on the device, with no call into Slang.
     pub(crate) fn load_embedded(device: &Device, embedded: &Embedded<'_>) -> Result<Loaded> {
         let compiled = encoding::decode(embedded.encoded)?;
-        Self::load_compiled(device, compiled, None, Functions::Embedded)
+        Self::load_compiled(device, compiled, &[], Functions::Embedded)
     }
 
     /// Creates every kernel of the snapshot of a compilation on the device,
@@ -220,13 +220,14 @@ impl Module {
     /// structure, which wgpu runs only behind an experimental feature, a
     /// pointer, which naga does not read, a read-write texture, which wgpu
     /// offers for few formats, or cooperative vectors, which wgpu lacks, or
-    /// more storage buffers than the device binds. With `repeated`, the repeated
-    /// names of a link, it also creates no kernel that uses a parameter which a
-    /// program cannot set. The module keeps such a kernel as a rejection.
+    /// more storage buffers than the device binds. The module keeps such a kernel
+    /// as a rejection. It also keeps as a rejection each kernel and render entry
+    /// point that uses two parameters with one path, or a global parameter whose
+    /// name is among `repeated`, the repeated names of a link.
     fn load_compiled(
         device: &Device,
         compiled: Compiled,
-        repeated: Option<&[Repeated]>,
+        repeated: &[Repeated],
         functions: Functions,
     ) -> Result<Loaded> {
         let mut kernels = Vec::new();
@@ -238,8 +239,7 @@ impl Module {
             cooperative_vectors,
         } in compiled.kernels
         {
-            let rejection = repeated
-                .and_then(|repeated| ambiguous_kernel(&layout, repeated))
+            let rejection = ambiguous_kernel(&layout, repeated)
                 .or_else(|| rejection(&layout, cooperative_vectors, max_storage_buffers));
             if let Some(rejection) = rejection {
                 rejected.push(RejectedKernel {
@@ -251,7 +251,7 @@ impl Module {
             let kernel = Kernel::create(device, &layout, spirv)?;
             kernels.push((layout, kernel));
         }
-        Ok(Loaded {
+        let mut loaded = Loaded {
             module: Self {
                 functions: Rc::new(functions),
             },
@@ -260,7 +260,9 @@ impl Module {
             render: compiled.render,
             ray_tracing: Vec::new(),
             diagnostics: Diagnostics::default(),
-        })
+        };
+        loaded.refuse_ambiguous(repeated);
+        Ok(loaded)
     }
 
     /// Returns the module compiled from the kept source, which the first

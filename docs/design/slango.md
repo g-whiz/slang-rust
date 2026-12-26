@@ -2202,13 +2202,14 @@ SLO-7 therefore stays through M4. A caller-held compiler or a cache of global se
 
 ### 7.3. Kernels and Pipelines
 
-SLO-8. `Device::load_module` MUST create the shader module, the bind group layouts, and the compute pipeline of every compute entry point before it returns. It MUST fail as a whole when any of them fails, because every error of a module then surfaces at one call. The exceptions are the kernels that the backend or the device cannot run. The load keeps each as a rejected kernel without creating it, `Module::kernel` returns its error, and the other kernels of the module load:
+SLO-8. `Device::load_module` MUST create the shader module, the bind group layouts, and the compute pipeline of every compute entry point before it returns. It MUST fail as a whole when any of them fails, because every error of a module then surfaces at one call. The exceptions are the kernels of this list. The load keeps each as a rejected kernel without creating it, `Module::kernel` returns its error, and the other kernels of the module load:
 
 - A kernel that uses an acceleration structure on a backend or device that runs no ray queries, with the kind `Unsupported` (Section 6.6).
 - The kernels that Section 6.9 names, with the kind `Unsupported`.
 - On the backend `wgpu`, a kernel that uses a read-write texture, with the kind `Unsupported` (SLO-98).
 - On the backend `wgpu`, a kernel that uses more storage buffers than `max_storage_buffers_per_shader_stage` of the device, with the kind `InvalidArgument` and a message that names the count and the limit. The limit depends on the adapter, so one large kernel does not make the module unusable on a smaller device. The backend `rhi` checks no such limit, because slang-rhi reports none.
 - A generic entry point without a specialization, with the kind `InvalidArgument` (SLO-106).
+- A kernel that uses two parameters with one path, with the kind `InvalidArgument` (SLO-105).
 
 Each creation costs under 1 ms (Section 3.6).
 
@@ -2226,7 +2227,7 @@ SLO-20. `Device::load_module` MUST also record the layout snapshot and the SPIR-
 
 The load compiles every entry point as Section 7.1 states, with one SPIR-V module for each (Section 3.9), and ignores the entry points of other stages. The record of a vertex or fragment entry point holds its name, its stage, and its bindings and plain values as Section 7.1 defines them, with the usage of each binding from that entry point's metadata. The record of a vertex entry point also holds its vertex attributes.
 
-A failure that belongs to one such entry point becomes the rejection on its record, and the load goes on (SLO-20). The rejection is `ErrorKind::UnsupportedParameter` for a parameter that the walk refuses. It is `ErrorKind::Compile` for a failure of Slang to reflect the entry point, report its metadata, or generate its SPIR-V, and `ErrorKind::InvalidArgument` for a generic entry point without a specialization (SLO-106). A rejection holds its kind, its detail, and the `Diagnostics` of Slang, which are empty when Slang reported none. `RenderPipeline::new` returns them as the error of Section 10, so `Error::diagnostics` gives the messages of Slang for a rejected entry point as for a failed load.
+A failure that belongs to one such entry point becomes the rejection on its record, and the load goes on (SLO-20). The rejection is `ErrorKind::UnsupportedParameter` for a parameter that the walk refuses. It is `ErrorKind::Compile` for a failure of Slang to reflect the entry point, report its metadata, or generate its SPIR-V, and `ErrorKind::InvalidArgument` for a generic entry point without a specialization (SLO-106) or an entry point that uses two parameters with one path (SLO-105). A rejection holds its kind, its detail, and the `Diagnostics` of Slang, which are empty when Slang reported none. `RenderPipeline::new` returns them as the error of Section 10, so `Error::diagnostics` gives the messages of Slang for a rejected entry point as for a failed load.
 
 The rejection keeps the text of the messages and not the error of `slang-compiler`, because every call of `RenderPipeline::new` returns the record, and a precompiled module decodes it from bytes (Section 5.3 of `docs/design/slango-macros.md`).
 
@@ -2298,7 +2299,7 @@ The backend `wgpu` returns `ErrorKind::UnsupportedParameter` for a used attribut
 
 Because each used attribute takes its own vertex buffer, the device's limit on vertex buffers bounds the attributes that a vertex entry point may use, and creation fails when it uses more. Section 10 states how the errors of creation map to kinds.
 
-SLO-23. `RenderPipeline::new` MUST return `ErrorKind::UnsupportedParameter` when the vertex or the fragment entry point has `uniform` parameters of its own, because their push constant blocks alias at offset 0 and wgpu sets immediates without a stage (Section 3.9).
+SLO-23. When check 2 finds no rejection, `RenderPipeline::new` MUST return `ErrorKind::UnsupportedParameter` for a vertex or fragment entry point with `uniform` parameters of its own, because their push constant blocks alias at offset 0 and wgpu sets immediates without a stage (Section 3.9).
 
 The uniforms of a render pipeline are therefore global uniforms, constant buffers, and parameter blocks, and its pipeline layout has no immediates.
 
@@ -2841,17 +2842,19 @@ SLO-105. `slango` MUST check the specializations, the global arguments, and the 
 
 The count includes each global parameter of an interface type, which `slango` does not support. Without an argument for it, the link fails with `InvalidArgument`, and with one it fails with `UnsupportedParameter`.
 
-In a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses at least one of several global parameters with one name, and for one that uses two parameters with one path. The other entry points stay usable. Without the rejection, a call could set only one of the parameters and succeed, while the entry point reads zero from another. Both backends refuse a kernel for a repeated name before they create its pipeline, because a pipeline that fails would fail the whole link. They report the repeated name before a resource that the device or the backend refuses, because the program can correct the name. Render and ray tracing entry points are refused after the link, because their pipelines are created later.
+In a load and in a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses two parameters with one path, such as a global `uniform float x` and a `uniform float x` of its own. In a link, it MUST also keep one for an entry point that uses at least one of several global parameters with one name. The other entry points stay usable. Without the rejection, a call could set only one of the parameters and succeed, while the entry point reads zero from another.
 
-`slango` counts the names of the global parameters in the reflection of the linked program, which includes those of imported modules. On both backends, the name decides and not the path, because slang-rhi finds a parameter by its name and would reach the first of two structures even for a field that only the second one has.
+Both backends refuse such a kernel before they create its pipeline, because a pipeline that fails would fail the whole load or link. They report the repeated path or name before a resource that the device or the backend refuses, because the program can correct the name. Render and ray tracing entry points are refused when their pipelines are created. A record that the walk already rejected keeps its rejection, so a ray tracing entry point with a `uniform` parameter of its own stays `UnsupportedParameter` (SLO-52).
+
+For a link, `slango` counts the names of the global parameters in the reflection of the linked program, which includes those of imported modules. On both backends, the name decides and not the path, because slang-rhi finds a parameter by its name and would reach the first of two structures even for a field that only the second one has.
 
 The rule also refuses entry points that would lose no value:
 
-- The usage of a global `uniform` value is known only for the whole block of such values (Section 7.1). An entry point that uses one of them is therefore refused when any of them has a repeated name.
-- On the device types `Cuda` and `Cpu`, every parameter counts as used (SLO-61), so every entry point of a link with a repeated name is refused. This was observed on the CPU device and on CUDA with an NVIDIA RTX 4070.
+- The usage of a global `uniform` value is known only for the whole block of such values (Section 7.1). An entry point that uses one of them is therefore refused when any of them has a repeated name in a link, or the path of another parameter that the entry point uses.
+- On the device types `Cuda` and `Cpu`, every parameter counts as used (SLO-61), so every entry point of a link with a repeated name is refused. This was observed on the CPU device and on CUDA with an NVIDIA RTX 4070. A kernel with a parameter of its own that has the path of a global one is refused too, as a test on the CPU device checks.
 - An entry point with a resource `x` of its own is refused when the link has two global parameters named `x`, even if it uses neither.
 
-`Device::load_module` does not report a repeated global name, so a kernel or a ray tracing pipeline of an ordinary load gets a value for only one of the parameters, without an error. Section 7.5 states the check of a render pipeline.
+`Device::load_module` does not report an entry point that uses only one of two global parameters with one name, from two imported modules. The entry point can then read zero from it. Section 7.5 states the check across the two entry points of a render pipeline.
 
 By a reading of the registers in the generated HLSL, RKB-2 of `docs/design/slang-rhi.md` also applies to a link on D3D12. When one listed module has a `ConstantBuffer` and another has a global `uniform`, a kernel that uses the constant buffer fails the whole link, as it fails an ordinary load.
 
@@ -4887,7 +4890,7 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A call has a wrong name, value, buffer, texture, or sampler, or more workgroups than the device allows (Section 9.3) | `InvalidArgument`, naming the parameter | Fix the call |
 | A call or a draw binds one buffer to a read-only and to a read-write parameter | `InvalidArgument`, naming both parameters (SLO-44) | Bind separate buffers |
 | A buffer would be larger than the device allows | `InvalidArgument` | Create a smaller buffer |
-| A render entry point has a parameter that the walk rejects, or `uniform` parameters of its own (Sections 7.4 and 7.5) | `UnsupportedParameter` | Use global uniforms, constant buffers, or parameter blocks, or wait for the milestone that supports the parameter |
+| A render entry point has a parameter that the walk rejects, or `uniform` parameters of its own, none with the path of another used parameter (Sections 7.4 and 7.5) | `UnsupportedParameter` | Use global uniforms, constant buffers, or parameter blocks, or wait for the milestone that supports the parameter |
 | naga or the backend rejects a render pipeline, such as for `SV_VertexID` or varyings in another order | `UnsupportedShader`, with the backend's text as the source error (Section 10) | Avoid the construct (Section 3.9), or declare the varyings in one order |
 | A draw has a wrong name, value, buffer, texture, target, or count (SLO-26) | `InvalidArgument`, naming the entry points and the parameter or target | Fix the draw |
 | A draw binds the mip level that it draws into | `Backend`, with the text of wgpu or of `slang-rhi` as the source error | Draw into another texture or another mip level |
@@ -4937,9 +4940,9 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | A link session gets a changed text under a name that it holds, which can also be the name of a module whose load failed on an import | `InvalidArgument` (SLO-102) | Create a new session after a failed import. Otherwise, use `load_as` with another name or create a new session |
 | A changed include or import has no effect in a link session | Not reported (Section 7.14) | Create a new session |
 | A listed module has a global `type_param`, and the options give no type for it | `InvalidArgument` (SLO-105) | Name the type in `LinkOptions::with_global_arguments` |
-| A linked entry point uses one of several global parameters with one name, or two parameters with one path | `InvalidArgument` from `Module::kernel` or when a pipeline is created (SLO-105) | Rename one of them, or declare a shared one in a module that the others import |
+| An entry point uses two parameters with one path, or a linked one uses one of several global parameters with one name | `InvalidArgument` from `Module::kernel` or when a pipeline is created (SLO-105) | Rename one of them, or declare a shared one in a module that the others import |
 | The vertex and the fragment entry point of a render pipeline use two different parameters with one path | `InvalidArgument` from `RenderPipeline::new` (Section 7.5) | Rename one of them, or declare one global parameter that both use |
-| A kernel or a ray tracing pipeline of an ordinary load reads zero from one of two global parameters with one name | Not reported (Section 7.15) | Rename one of them |
+| An entry point of an ordinary load uses one of two global parameters with one name, from two imported modules, and reads zero from it | Not reported (Section 7.15) | Rename one of them |
 | A module does not load after the correction of an error in an imported file | Not detected as such (Section 7.14) | Create a new session |
 | A text that failed on an import of a module that does not exist is loaded again | Not reported (KB-22 of `docs/design/slang-compiler.md`) | Create a new session after the first failure |
 | A kernel is generic and has no specialization | `InvalidArgument` from `Module::kernel` (SLO-106) | Link it with a `Specialization` |
@@ -5068,7 +5071,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-5 | 7.1 | `load_module` compiles on the calling thread, and on the backend `wgpu` releases every Slang object before it returns. |
 | SLO-6 | 7.1 | The private layout snapshot holds only owned data and follows the walk rules of Section 3.3. |
 | SLO-7 | 7.2 | A new global session for each load on the backend `wgpu`, and no hidden Slang state. |
-| SLO-8 | 7.3 | Every shader module, layout, and pipeline is created at load, and any failure of a kernel fails the load, apart from a kernel with an acceleration structure, a feature of Section 6.9, or a number of storage buffers that the backend or the device cannot run, and a generic kernel without a specialization, which `Module::kernel` reports. |
+| SLO-8 | 7.3 | Every shader module, layout, and pipeline is created at load, and any failure of a kernel fails the load, apart from a kernel with an acceleration structure, a feature of Section 6.9, or a number of storage buffers that the backend or the device cannot run, a generic kernel without a specialization, and a kernel that uses two parameters with one path, which `Module::kernel` reports. |
 | SLO-9 | 7.3 | A naga rejection is caught in an error scope and returned as `UnsupportedShader` with naga's text. |
 | SLO-10 | 8 | The element types of a buffer bound to a kernel come from a sealed trait, each with a test of its stride. |
 | SLO-11 | 8 | `Buffer::read` blocks until earlier dispatches finish and returns the elements. |
@@ -5083,7 +5086,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-20 | 7.4 | The load records vertex and fragment entry points without creating their shader modules or failing on them. |
 | SLO-21 | 7.4 | The walk records each vertex attribute with its path, location, type, and usage. |
 | SLO-22 | 7.5 | A render pipeline is created inside error scopes and fails as a whole. |
-| SLO-23 | 7.5 | `uniform` parameters of a render entry point give `UnsupportedParameter`. |
+| SLO-23 | 7.5 | `uniform` parameters of a render entry point give `UnsupportedParameter`, unless a record holds a rejection. |
 | SLO-24 | 8.1 | The textures and samplers of SLO-94 are parameters of every stage, and every other kind, such as `Sampler2D`, is rejected. |
 | SLO-25 | 8.2 | The sealed trait `VertexElement`, a subtrait of `BufferElement` like `Element`, covers packed vectors of 2, 3, and 4 components. |
 | SLO-26 | 9.5 | A draw checks its parameters, attributes, targets, and counts before any work and reports `InvalidArgument`. |
@@ -5164,7 +5167,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLO-102 | 7.14 | A name that the session holds, also through an import, returns the same module for the same text and fails with `InvalidArgument` for another. A refusal by Slang for any other reason gives `Compile` with its messages for that text. |
 | SLO-103 | 7.15 | A link composes exactly the listed modules in their order, and refuses an empty list, a module of another session, and a module listed twice. |
 | SLO-104 | 7.15 | A type name is looked up in each listed module on its own, and two different types of one name are refused. |
-| SLO-105 | 7.15 | Specializations, global arguments, and entry point names are checked before code is generated, and a linked entry point that uses one of several global parameters with one name, or two parameters with one path, is a rejected record of the kind `InvalidArgument`. |
+| SLO-105 | 7.15 | Specializations, global arguments, and entry point names are checked before code is generated. An entry point that uses two parameters with one path, or a linked one that uses one of several global parameters with one name, is a rejected record of the kind `InvalidArgument`. |
 | SLO-106 | 7.15 | A generic entry point without a specialization is a rejected record of the kind `InvalidArgument` and fails no load or link. |
 | SLO-107 | 7.15 | Two type conformances to one interface with one explicit identifier are refused, and the documentation states what an unknown identifier does. |
 | SLO-108 | 7.16 | The walk reads the name override of an entry point, and only the backend `wgpu` sets `vulkan_use_entry_point_name`. |

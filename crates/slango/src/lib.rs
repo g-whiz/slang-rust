@@ -1177,8 +1177,20 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! # Changes from 1.0.0
 //!
-//! A program that was written for `1.0.0` needs no change. The crate gained
-//! these parts for textures:
+//! A program that was written for `1.0.0` needs a change only when an entry
+//! point, or the two entry points of a render pipeline together, use two
+//! parameters with one path. A program can set only one of the two, and with
+//! `1.0.0` the shader could read 0 from the other without an error. Rename one
+//! of them, because these calls now fail with [`ErrorKind::InvalidArgument`]:
+//!
+//! - [`Module::kernel`], for a kernel that uses two such parameters, such as a
+//!   global `uniform float x` and a `uniform float x` of its own.
+//! - [`RenderPipeline::new`] and [`RayTracingPipelineBuilder::build`], for an
+//!   entry point that does.
+//! - [`RenderPipeline::new`], for two entry points that use different
+//!   parameters with one path, such as a constant buffer `p` of each.
+//!
+//! The crate gained these parts for textures:
 //!
 //! - Shapes and mip levels: [`Texture::new`] and [`Texture::from_data`] take
 //!   [`TextureOptions`] with a [`TextureShape`]. [`Texture::level`] returns a
@@ -1210,6 +1222,17 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - Debug groups: [`Batch::debug_group`] names commands of a batch, and
 //!   [`DeviceOptions::debug_labels`], which
 //!   [`DeviceOptions::with_debug_labels`] sets, turns the names on for Vulkan.
+//!
+//! It also gained these parts for linking:
+//!
+//! - Links: [`LinkSession::link`] makes a [`Module`] of several [`LinkModule`]s,
+//!   with the types that [`LinkOptions`] gives as a [`Specialization`] or a
+//!   [`TypeConformance`], as [Linking user modules](#linking-user-modules)
+//!   describes.
+//! - Links with the file of the macro `shader!` of `slango-macros`, with the
+//!   feature `rhi` only: the generated `Shader::link_modules` loads the file
+//!   into a [`LinkSession`], and `Shader::from_module` returns the `Shader` of a
+//!   linked module.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),

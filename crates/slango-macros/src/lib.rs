@@ -705,6 +705,8 @@ const EXPECTED_PATH: &str =
 ///
 /// - Input of neither form.
 /// - A Slang file that cannot be read or compiled.
+/// - A kernel that uses two parameters with one path, such as a global
+///   `uniform float x` and a `uniform float x` of its own.
 /// - With the feature `rhi` of `slango`, a file that the Slang file or a
 ///   module that it imports includes with `#include` or `__include`. Such a
 ///   file works with the feature `wgpu`.

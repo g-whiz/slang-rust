@@ -12,6 +12,7 @@ pub use crate::backend::Embedded;
 use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{KernelLayout, Messages, RayTracingRecords, Source};
+use crate::link::ambiguous_kernel;
 use crate::module::{Module, SourceFile};
 use crate::{encoding, layout};
 pub use crate::{rhi_only, wgpu_only};
@@ -203,7 +204,8 @@ pub struct Precompiled {
 /// - [`ErrorKind::Io`](crate::ErrorKind::Io) when the file cannot be read as
 ///   text.
 /// - [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
-///   the path of the file is not valid UTF-8.
+///   the path of the file is not valid UTF-8, or a kernel uses two parameters
+///   with one path.
 /// - [`ErrorKind::Compile`](crate::ErrorKind::Compile) when Slang cannot
 ///   compile the module.
 /// - [`ErrorKind::UnsupportedParameter`](crate::ErrorKind::UnsupportedParameter)
@@ -230,6 +232,9 @@ pub fn precompile_file(path: &Path) -> Result<Precompiled> {
 fn precompile(source: &Source<'_>) -> Result<Precompiled> {
     let (compilation, _) = layout::compile(source, Some(RayTracingRecords), &Messages::default())?;
     for kernel in &compilation.compiled.kernels {
+        if let Some(rejection) = ambiguous_kernel(&kernel.layout, &[]) {
+            return Err(rejection.error(PRECOMPILE));
+        }
         let KernelLayout {
             name,
             bindings,

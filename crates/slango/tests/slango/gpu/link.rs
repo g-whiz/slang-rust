@@ -687,10 +687,7 @@ void own(uint3 id : SV_DispatchThreadID, uniform float x) { results[id.x] = x; }
 #[test]
 fn a_kernel_that_reads_its_uniform_and_a_global_of_the_same_name_is_refused() {
     let session = session();
-    let both = source(
-        &session,
-        "both",
-        r#"
+    let shader = r#"
 uniform float x;
 RWStructuredBuffer<float> results;
 
@@ -699,16 +696,19 @@ float readGlobal() { return x; }
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void sum(uint3 id : SV_DispatchThreadID, uniform float x) { results[id.x] = x + readGlobal(); }
-"#,
-    );
-    let error = link(&session, &[&both], &LinkOptions::new())
-        .kernel("sum")
-        .expect_err("`x` stands for two values");
-    assert_error(
-        &error,
-        ErrorKind::InvalidArgument,
-        &["the kernel `sum` uses two parameters at the path `x`"],
-    );
+"#;
+    let both = source(&session, "both", shader);
+    for module in [
+        link(&session, &[&both], &LinkOptions::new()),
+        load(session.device(), shader),
+    ] {
+        let error = module.kernel("sum").expect_err("`x` stands for two values");
+        assert_error(
+            &error,
+            ErrorKind::InvalidArgument,
+            &["the kernel `sum` uses two parameters at the path `x`"],
+        );
+    }
 }
 
 #[test]
@@ -1993,7 +1993,7 @@ pub(super) mod ray_tracing {
         LinkOptions, LinkSession, RayTracingPipeline, Specialization, Texture, Tlas, TlasOptions,
     };
 
-    use super::{assert_error, link, source, specialized};
+    use super::{assert_error, directory, link, source, specialized};
     use crate::common::{RayTracingFeature, ray_tracing_device};
     use crate::gpu::ray_tracing::{moved, triangle};
 
@@ -2293,6 +2293,48 @@ void {name}(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr
             .dispatch([3, 1, 1])
             .expect("the rays are traced");
         assert_eq!(results.read().expect("the results"), [8.0, 8.0, -1.0]);
+    }
+
+    #[test]
+    fn a_ray_tracing_entry_point_that_uses_two_imported_values_of_one_name_is_refused() {
+        let test = "a_ray_tracing_entry_point_that_uses_two_imported_values_of_one_name_is_refused";
+        let Some(device) = ray_tracing_device(test, &[RayTracingFeature::Pipelines]) else {
+            return;
+        };
+        let directory = directory("two_imported_values");
+        for name in ["one", "two"] {
+            let import = format!("uniform float x;\npublic float {name}() {{ return x; }}\n");
+            std::fs::write(directory.join(format!("{name}.slang")), import)
+                .expect("the import is written");
+        }
+        let main = directory.join("main.slang");
+        let shader = r#"
+import one;
+import two;
+RWStructuredBuffer<float> results;
+
+[shader("raygeneration")]
+void castBoth() { results[0] = one() + two(); }
+
+[shader("raygeneration")]
+void castNone() { results[0] = 1.0; }
+"#;
+        std::fs::write(&main, shader).expect("the module is written");
+        let module = device.load_module(&main).expect("the module loads");
+        let build = |name: &str| {
+            RayTracingPipeline::builder(&module)
+                .ray_generation(name)
+                .max_payload_size(4)
+                .max_attribute_size(8)
+                .build()
+        };
+        let error = build("castBoth").expect_err("`x` stands for two values");
+        assert_error(
+            &error,
+            ErrorKind::InvalidArgument,
+            &["`castBoth` uses two parameters at the path `x`"],
+        );
+        build("castNone").expect("the pipeline without the two values");
     }
 
     /// A module whose closest-hit entry point `hitLinked` needs a type that

@@ -236,7 +236,7 @@ impl Module {
             composition,
             Some(functions),
             imports.into(),
-            None,
+            &[],
             messages,
         )?;
         if device.info().device_type() == slang_rhi::DeviceType::D3d12 {
@@ -268,7 +268,7 @@ impl Module {
             composition,
             None,
             imports,
-            Some(repeated),
+            repeated,
             messages,
         )
     }
@@ -277,14 +277,16 @@ impl Module {
     /// belong to the session `compile`, for the device's target, and creates
     /// the compute pipeline of each kernel. The module keeps `functions` and
     /// the modules `imports`, and `messages` holds the messages of Slang for
-    /// the composition.
+    /// the composition. An entry point becomes a rejection when it uses two
+    /// parameters with one path, or a global parameter whose name is among
+    /// `repeated`, the repeated names of a link.
     fn create(
         device: &Device,
         compile: CompileSession,
         composition: Composition,
         functions: Option<Functions>,
         imports: Rc<[slang_compiler::Module]>,
-        repeated: Option<&[Repeated]>,
+        repeated: &[Repeated],
         messages: Messages,
     ) -> Result<Loaded> {
         let target = compile.session().target_index(0).map_err(Error::compile)?;
@@ -346,6 +348,7 @@ impl Module {
             diagnostics: messages.into_diagnostics(),
         };
         loaded.leave_out(&objects.composition.generic, records_ray_tracing);
+        loaded.refuse_ambiguous(repeated);
         Ok(loaded)
     }
 }
@@ -434,14 +437,13 @@ fn create_kernels(
     device: &Device,
     compile: &CompileSession,
     composition: &Composition,
-    repeated: Option<&[Repeated]>,
+    repeated: &[Repeated],
     kernels: Vec<(usize, WalkedKernel)>,
 ) -> Result<CreatedKernels> {
     let mut created = Vec::new();
     let mut rejected = Vec::new();
     for (index, (snapshot, places, code, pointer)) in kernels {
-        let rejection = match repeated
-            .and_then(|repeated| ambiguous_kernel(&snapshot, repeated))
+        let rejection = match ambiguous_kernel(&snapshot, repeated)
             .or_else(|| ray_query_rejection(device, &snapshot))
             .or_else(|| pointer_rejection(device, &snapshot.name, pointer.as_deref()))
         {
