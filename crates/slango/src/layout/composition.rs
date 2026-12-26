@@ -112,7 +112,7 @@ pub(crate) fn is_generic(entry_point: &EntryPoint) -> bool {
 
 /// Returns the record of the generic entry point `entry_point`, or `None` for
 /// one of a stage that a load ignores.
-fn generic_entry_point(entry_point: &EntryPoint) -> Result<Option<GenericEntryPoint>> {
+pub(crate) fn generic_entry_point(entry_point: &EntryPoint) -> Result<Option<GenericEntryPoint>> {
     let role = entry_point_role(entry_point)?;
     let name = entry_point.name().map_err(Error::compile)?;
     Ok(name.zip(role).map(|(name, role)| GenericEntryPoint {

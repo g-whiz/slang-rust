@@ -52,8 +52,10 @@ const LINK: &str = "link Slang modules";
 /// replace each `extern` symbol of the program. Through `import` and
 /// `#include`, Slang reads any file that the process can read, and some inputs
 /// crash the process. With the feature `rhi`, no access to a buffer or an array
-/// is checked against its bounds. A program that accepts modules from others
-/// warns its user, or loads and links them in a process of their own.
+/// is checked against its bounds. On a device of the type `DeviceType::Cpu`, a
+/// module runs as native code in the process and can do everything that the
+/// program can. A program that accepts modules from others warns its user, or
+/// loads and links them in a process of their own.
 ///
 /// Cloning a session is cheap and returns another handle to the same session.
 /// A session keeps its [`Device`] alive.
@@ -275,10 +277,8 @@ impl LinkSession {
     /// or includes keeps the text that the session read first, without a
     /// message, so a change to such a file needs a new session.
     ///
-    /// After a load that failed on an `import`, a second load of the same text
-    /// can succeed without diagnostics, so start a new session, as
-    /// [`LinkSession::load`] describes. The source is trusted input, as the
-    /// documentation of [`LinkSession`] describes.
+    /// What [`LinkSession::load`] says about a failed `import` and about trusted
+    /// input applies here too.
     ///
     /// # Examples
     ///
@@ -323,10 +323,8 @@ impl LinkSession {
     /// that the session does not hold. To avoid that, load the imported module
     /// first, or give [`LinkSession::load`] the absolute path of a file.
     ///
-    /// After a load that failed on an `import`, a second load of the same text
-    /// can succeed without diagnostics, so start a new session, as
-    /// [`LinkSession::load`] describes. The source is trusted input, as the
-    /// documentation of [`LinkSession`] describes.
+    /// What [`LinkSession::load`] says about a failed `import` and about trusted
+    /// input applies here too.
     ///
     /// # Examples
     ///

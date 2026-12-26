@@ -8,7 +8,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
     self, Binding, CompiledRayTracing, CompiledRender, Composition, EntryComponent,
     GenericEntryPoint, KernelLayout, Messages, Rejection, RenderStage, Role, UniformBlock, Usage,
-    entry_point_role, entry_points_of, is_generic,
+    entry_point_role, entry_points_of, generic_entry_point, is_generic,
 };
 use crate::module::{Loaded, RejectedKernel};
 
@@ -73,14 +73,13 @@ impl Composition {
         )?;
         let mut entry_points = Vec::new();
         let mut generic = Vec::new();
-        for Candidate { name, kind, .. } in candidates {
-            match kind {
+        for candidate in candidates {
+            match candidate.kind {
                 CandidateKind::Source(entry_point) => {
                     entry_points.push(EntryComponent::Source(entry_point));
                 }
                 CandidateKind::Generic(entry_point) => {
-                    let role = entry_point_role(&entry_point)?;
-                    generic.extend(role.map(|role| GenericEntryPoint { name, role }));
+                    generic.extend(generic_entry_point(&entry_point)?);
                 }
                 CandidateKind::Variant { component, .. } => {
                     entry_points.push(EntryComponent::Variant(component));

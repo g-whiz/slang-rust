@@ -195,7 +195,7 @@ For M19, it adds these terms of linking:
 - link-time type, link-time constant: A type or a constant that one module declares `extern` and another defines with `export`.
 - linked module: A `Module` that a link session made from several Slang modules.
 - specialization: A generic entry point with a type for each of its type parameters.
-- type conformance: The statement that a type implements an interface, which lets `createDynamicObject` of Slang select the type at run time by a number.
+- type conformance: The statement that a type implements an interface, which lets `createDynamicObject` of Slang select the type at run time by an identifier.
 - user module: A Slang module that the user of a program supplies at run time.
 
 ## 3. Facts the Design Relies On
@@ -806,7 +806,7 @@ Loading into one session:
 
 - A module imports an earlier one of the session by name, also when neither is a file (run). Section 3.14 states what a session does with a second module of one name or one path.
 - After a load that failed with a syntax or a semantic error, the corrected text loads under the same name (run).
-- After a load that failed on an import of a module that does not exist, the session accepts whichever text comes next under the same name. When that is the failed text, it loads without diagnostics, and the corrected text is then refused (KB-22 of `docs/design/slang-compiler.md`, run). When it is the corrected text, the failed text is then refused with `ErrorKind::InvalidArgument` (run through `slango`).
+- After a load that failed on an import of a module that does not exist, KB-22 of `docs/design/slang-compiler.md` states what a second load of the failed text does. When the corrected text comes first instead, it loads, and the failed text is then refused with `ErrorKind::InvalidArgument` (run through `slango`).
 - After a load that failed on an error in an imported file, the corrected imported file does not load, and neither does the importing file, under its own name or another one (run through `slango`).
 - Linked programs keep working and give the same code after later loads, also after failed ones (run).
 - In one run, a global session took 412 ms, a session with its first load 21 ms, the load of a small user module 1.3 to 14 ms, a link less than 0.1 ms, and the code of one entry point 3 to 9 ms.
@@ -1615,7 +1615,7 @@ The shared modules call each backend type only through these functions, which bo
 | Backend type | What the shared modules call |
 | --- | --- |
 | `backend::Device` | `new` with the `DeviceOptions`, `adapter_name`, `adapter_names` with a `DeviceType`, `max_buffer_size`, `max_storage_buffers` for a function call (SLO-74), `max_storage_buffer_size` for a dispatch, a function call, and `Adam::new` (Sections 9.3 and 9.14), `max_groupshared_size`, which returns `None` on a device whose target has no groupshared memory (SLO-76), `max_texture_dimension`, `max_workgroups`, which returns the limit of each axis, `check_rendering` and `check_textures`, which fail with the refusals of SLO-60 on the backend `rhi` and succeed on the backend `wgpu`, and `clone` |
-| `backend::Module` | `load` with the source of a module and `load_embedded` with the `Embedded` of the backend (SLM-24 of `docs/design/slango-macros.md`), which both return the kernels and the render records of the load (Section 7.6), `functions`, which returns the name of the module and the compiled module for a lookup (Section 7.10), `generated_kernel` with the device, the mode of the call, and the name and the text of a generated module, which returns the layout snapshot and the `backend::Kernel`, and `clone`. The backend `wgpu` keeps its `load_compiled`, which loads a decoded snapshot, private |
+| `backend::Module` | `load` with the source of a module and `load_embedded` with the `Embedded` of the backend (SLM-24 of `docs/design/slango-macros.md`), which both return the kernels and the render records of the load (Section 7.6), `link` with the device, the `backend::LinkSession`, the composition of the link, the repeated names of its global parameters, and the messages of Slang so far, which returns the kernels and the render records of the link (Section 7.15), `records_ray_tracing` with the device, which returns whether a load records the entry points of ray tracing stages (SLO-105), `functions`, which returns the name of the module and the compiled module for a lookup (Section 7.10), `generated_kernel` with the device, the mode of the call, and the name and the text of a generated module, which returns the layout snapshot and the `backend::Kernel`, and `clone`. The backend `wgpu` keeps its `load_compiled`, which loads a decoded snapshot, private |
 | `backend::Kernel` | `dispatch` with the device, the layout snapshot of the kernel, the plan of the call, the arguments, and the workgroup counts, and `clone` |
 | `backend::Buffer` | `from_elements`, `zeroed` with the size and the element size, `read_bytes` with the device, an offset, and a size, `write` with the device, the operation that an error names, and the offset and the bytes of each run (SLO-79), and `clone` |
 | `backend::Texture` | `from_pixels`, `zeroed`, `read_pixels` with the device and the size, which returns the pixels without the padding of the rows, `can_copy_from`, `is_sampleable`, and `is_attachable` |
@@ -2551,7 +2551,7 @@ SLO-102. A load under a name that the session holds MUST return the module of th
 
 A session keeps the first text of every file that a module includes or imports. `load_as` of a changed file therefore still sees the old text of a changed include or import, and such a change needs a new session. So does the correction of an error in an imported file, because neither the corrected file nor its importer then loads in the old session, not even through `load_as` (Section 3.16).
 
-A program also opens a new session after a load that failed on an import of a module that does not exist. In the old one, a second load of the same text can succeed without diagnostics, although the imported module is still missing (Section 3.16).
+A program also opens a new session after a load that failed on an import of a module that does not exist, because of KB-22 of `docs/design/slang-compiler.md`.
 
 An error of a user module names the module and carries the diagnostics of Slang, so that a program can show them to the user who wrote it.
 
@@ -2592,7 +2592,7 @@ SLO-105. `slango` MUST check the specializations, the global arguments, and the 
 
 The count includes each global parameter of an interface type, which `slango` does not support. Without an argument for it, the link fails with `InvalidArgument`, and with one it fails with `UnsupportedParameter`.
 
-In a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses at least one of several global parameters with one name, and for one that uses two parameters with one path. The other entry points stay usable. Without the rejection, a call could set only one of the parameters and succeed, while the entry point reads zero from another. Both backends refuse a kernel for a repeated name before they create its pipeline, because a pipeline that fails would fail the whole link. Render and ray tracing entry points are refused after the link, because their pipelines are created later.
+In a link, `slango` MUST keep a rejected record of the kind `InvalidArgument` for an entry point that uses at least one of several global parameters with one name, and for one that uses two parameters with one path. The other entry points stay usable. Without the rejection, a call could set only one of the parameters and succeed, while the entry point reads zero from another. Both backends refuse a kernel for a repeated name before they create its pipeline, because a pipeline that fails would fail the whole link. They report the repeated name before a resource that the device refuses, because the program can correct the name. Render and ray tracing entry points are refused after the link, because their pipelines are created later.
 
 `slango` counts the names of the global parameters in the reflection of the linked program, which includes those of imported modules. On both backends, the name decides and not the path, because slang-rhi finds a parameter by its name and would reach the first of two structures even for a field that only the second one has.
 
@@ -4250,7 +4250,7 @@ Of the questions of the architecture design that name this document, these secti
 
 ## 16. Security Considerations
 
-The threat model treats the shader source, the file paths, and the options that a program passes as trusted input from the program itself, as Hard Rule 14 of `AGENTS.md` states. It covers mistakes in the arguments of a call, which Section 9.3 checks.
+The threat model treats the shader source, the file paths, and the options that a program passes as trusted input from the program itself, as Hard Rule 14 of `AGENTS.md` states. It covers mistakes in the arguments of a call, which Section 9.3 checks. On a CPU device, a module runs as native code in the process and can do everything that the program can.
 
 `slango` has no unsafe code (SLO-2). Its build script does nothing without the feature `neural`, and with it only reads the clone of `slang-src` and writes one text into `OUT_DIR` (SLO-85). Its memory safety rests on the safe APIs of wgpu and `slang-compiler`, and on the backend `rhi` on the safe API of `slang-rhi`, which checks the conditions of valid use of the graphics API that it can check before each call into slang-rhi (RHI-20 of `docs/design/slang-rhi.md`).
 
@@ -4368,7 +4368,7 @@ wgpu 30.0.2 declares `rust-version` 1.87, below the workspace's minimum supporte
 | The vertex and the fragment entry point of a render pipeline use two different parameters with one path | `InvalidArgument` from `RenderPipeline::new` (Section 7.5) | Rename one of them, or declare one global parameter that both use |
 | A kernel or a ray tracing pipeline of an ordinary load reads zero from one of two global parameters with one name | Not reported (Section 7.15) | Rename one of them |
 | A module does not load after the correction of an error in an imported file | Not detected as such (Section 7.14) | Create a new session |
-| A text that failed on an import of a module that does not exist loads the second time, although the module is still missing | Not reported (Section 7.14) | Create a new session after the first failure |
+| A text that failed on an import of a module that does not exist is loaded again | Not reported (KB-22 of `docs/design/slang-compiler.md`) | Create a new session after the first failure |
 | A kernel is generic and has no specialization | `InvalidArgument` from `Module::kernel` (SLO-106) | Link it with a `Specialization` |
 | A link names a type that no listed module declares, or one name for two types | `NotFound` or `InvalidArgument` (SLO-104) | List the module that declares the type, or put the types into namespaces |
 | Nothing defines an `extern` symbol without a default | `Compile` with E45001 (Section 7.15) | List the module that exports it |

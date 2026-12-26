@@ -18,7 +18,8 @@ use crate::error::{Error, ErrorKind, Result};
 mod composition;
 
 pub(crate) use composition::{
-    Composition, EntryComponent, GenericEntryPoint, entry_point_role, entry_points_of, is_generic,
+    Composition, EntryComponent, GenericEntryPoint, entry_point_role, entry_points_of,
+    generic_entry_point, is_generic,
 };
 
 const LOAD: &str = "load a Slang module";

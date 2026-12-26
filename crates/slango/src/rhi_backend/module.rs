@@ -440,9 +440,10 @@ fn create_kernels(
     let mut created = Vec::new();
     let mut rejected = Vec::new();
     for (index, (snapshot, places, code, pointer)) in kernels {
-        let rejection = match ray_query_rejection(device, &snapshot)
+        let rejection = match repeated
+            .and_then(|repeated| ambiguous_kernel(&snapshot, repeated))
+            .or_else(|| ray_query_rejection(device, &snapshot))
             .or_else(|| pointer_rejection(device, &snapshot.name, pointer.as_deref()))
-            .or_else(|| ambiguous_kernel(&snapshot, repeated?))
         {
             Some(rejection) => Some(rejection),
             None => cooperative::rejection(device, &snapshot, code.as_ref())?,

@@ -237,8 +237,9 @@ impl Module {
             cooperative_vectors,
         } in compiled.kernels
         {
-            let rejection = rejection(&layout, cooperative_vectors, max_storage_buffers)
-                .or_else(|| ambiguous_kernel(&layout, repeated?));
+            let rejection = repeated
+                .and_then(|repeated| ambiguous_kernel(&layout, repeated))
+                .or_else(|| rejection(&layout, cooperative_vectors, max_storage_buffers));
             if let Some(rejection) = rejection {
                 rejected.push(RejectedKernel {
                     name: layout.name,

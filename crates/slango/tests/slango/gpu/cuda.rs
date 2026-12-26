@@ -3,7 +3,7 @@
 //! CUDA adapter. Their shaders hold no entry point named `main`, which fails
 //! on CUDA through a defect of slang-rhi.
 
-use slango::{Buffer, ErrorKind};
+use slango::{Buffer, ErrorKind, LinkSession, TypeConformance};
 
 use super::adam::{
     assert_a_fit_reaches_its_known_minimum, assert_a_kernel_accumulates_into_a_gradient,
@@ -27,6 +27,7 @@ use super::gradient::{
     assert_a_loop_of_gradient_descent_matches_the_same_loop_on_the_host,
     assert_gradients_match_values_by_hand,
 };
+use super::link::{DOUBLED, DYNAMIC, EXPORTED, GENERIC, TEXTURES, link, run, source, specialized};
 use crate::common::{
     assert_a_kernel_needs_a_parameter_that_it_does_not_read,
     assert_a_module_with_render_entry_points_loads_its_kernels,
@@ -234,4 +235,27 @@ fn cuda_has_no_ray_queries() {
         .load_module_from_source("kernels", RAY_QUERY)
         .expect_err("Slang cannot compile a ray query for CUDA");
     assert_eq!(error.kind(), ErrorKind::Compile);
+}
+
+#[test]
+fn a_link_chooses_a_type_in_three_ways_on_cuda() {
+    let Some(device) = cuda_device("gpu::cuda::a_link_chooses_a_type_in_three_ways_on_cuda") else {
+        return;
+    };
+    let session = LinkSession::new(&device).expect("a link session");
+    let modules = [
+        ("textures", TEXTURES),
+        ("generic", GENERIC),
+        ("dynamic", DYNAMIC),
+        ("doubled", DOUBLED),
+        ("exported", EXPORTED),
+    ]
+    .map(|(name, text)| source(&session, name, text));
+    let options = specialized("evalGeneric", "Doubled")
+        .with_type_conformance(TypeConformance::new("Flat", "ITexture").with_id(0))
+        .with_type_conformance(TypeConformance::new("Doubled", "ITexture").with_id(1));
+    let module = link(&session, &modules.each_ref(), &options);
+    assert_eq!(run(&module, "evalLinked"), [0.0, 1.0, 4.0, 9.0]);
+    assert_eq!(run(&module, "evalGeneric"), [0.0, 2.0, 4.0, 6.0]);
+    assert_eq!(run(&module, "evalDynamic"), [100.0, 2.0, 100.0, 6.0]);
 }

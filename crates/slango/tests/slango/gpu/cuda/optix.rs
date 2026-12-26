@@ -3,11 +3,13 @@
 //! trace the scene of the tests of ray tracing pipelines with its program.
 
 use slango::{
-    Blas, BlasGeometry, BlasOptions, Buffer, ErrorKind, Instance, RayTracingPipeline, Tlas,
-    TlasOptions,
+    Blas, BlasGeometry, BlasOptions, Buffer, ErrorKind, HitGroup, Instance, LinkOptions,
+    LinkSession, RayTracingPipeline, Tlas, TlasOptions,
 };
 
 use crate::common::optix_device;
+use crate::gpu::link::ray_tracing::{TRACER, scene as linked_scene};
+use crate::gpu::link::{link, source};
 use crate::gpu::ray_tracing::pipeline::{
     ADD_FIVE_MISS, NEEDS, PLAIN_MISS, RAYS, Scene, TRIANGLE_HIT, assert_each_record_runs,
     assert_results,
@@ -144,4 +146,63 @@ fn updates_of_a_compacted_blas_and_tlas_on_optix_move_what_a_ray_hits() {
         };
         assert_results(&trace(&scene, &pipeline, tlas, &[[2, 1, 1]]), &expected);
     });
+}
+
+/// A module whose closest-hit entry point shades with a type that the module
+/// of a user exports.
+const SHADED: &str = r#"
+import tracer;
+
+public extern struct Chosen : IMaterial;
+
+[raypayload]
+struct Shade { float value : read(caller) : write(caller, closesthit, miss); };
+
+[shader("closesthit")]
+void hitLinked(inout Shade shade, in BuiltInTriangleIntersectionAttributes attributes)
+{
+    Chosen material = {};
+    shade.value = material.shade(float(InstanceID()));
+}
+"#;
+
+#[test]
+fn a_closest_hit_shader_on_optix_shades_with_the_type_of_each_link() {
+    let Some(device) = optix_device(
+        "gpu::cuda::optix::a_closest_hit_shader_on_optix_shades_with_the_type_of_each_link",
+        NEEDS,
+    ) else {
+        return;
+    };
+    let session = LinkSession::new(&device).expect("a link session");
+    let tracer = source(&session, "tracer", TRACER);
+    let shaded = source(&session, "shaded", SHADED);
+    let (_blas, tlas) = linked_scene(&session);
+    for (name, value, expected) in [
+        ("scaled", "x * 10.0", [30.0, 40.0, -1.0]),
+        ("shifted", "x + 0.5", [3.5, 4.5, -1.0]),
+    ] {
+        let text = format!(
+            "import tracer;\nexport public struct Chosen : IMaterial {{ public float shade(float x) {{ return {value}; }} }}\n"
+        );
+        let user = source(&session, name, &text);
+        let module = link(&session, &[&tracer, &shaded, &user], &LinkOptions::new());
+        let pipeline = RayTracingPipeline::builder(&module)
+            .ray_generation("castRays")
+            .miss("missAll")
+            .hit_group(HitGroup::new("first").with_closest_hit("hitLinked"))
+            .hit_group(HitGroup::new("second").with_closest_hit("hitLinked"))
+            .max_payload_size(4)
+            .max_attribute_size(8)
+            .build()
+            .expect("the pipeline of a link");
+        let results = Buffer::<f32>::zeroed(&device, 3).expect("the results");
+        pipeline
+            .trace("castRays")
+            .tlas("scene", &tlas)
+            .bind("results", &results)
+            .dispatch([3, 1, 1])
+            .expect("the rays are traced");
+        assert_eq!(results.read().expect("the results"), expected, "{name}");
+    }
 }

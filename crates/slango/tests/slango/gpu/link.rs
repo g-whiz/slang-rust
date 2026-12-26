@@ -17,7 +17,7 @@ use crate::common::{
 /// A module that evaluates a texture chosen at link time by each of the three
 /// ways of a link: the type `Chosen` that another module exports, the type
 /// parameter of `evalGeneric`, and the identifier of `evalDynamic`.
-const TEXTURES: &str = r#"
+pub(super) const TEXTURES: &str = r#"
 public interface ITexture { float eval(float x); }
 
 public struct Flat : ITexture { public float eval(float x) { return 100.0; } }
@@ -35,7 +35,7 @@ void evalLinked(uint3 id : SV_DispatchThreadID)
 }
 "#;
 
-const GENERIC: &str = r#"
+pub(super) const GENERIC: &str = r#"
 import textures;
 
 [shader("compute")]
@@ -51,7 +51,7 @@ void evalGeneric<T : ITexture>(uint3 id : SV_DispatchThreadID)
 void ordinary(uint3 id : SV_DispatchThreadID) { results[id.x] = 5.0; }
 "#;
 
-const DYNAMIC: &str = r#"
+pub(super) const DYNAMIC: &str = r#"
 import textures;
 
 [shader("compute")]
@@ -63,7 +63,7 @@ void evalDynamic(uint3 id : SV_DispatchThreadID)
 }
 "#;
 
-const DOUBLED: &str = r"
+pub(super) const DOUBLED: &str = r"
 import textures;
 
 public struct Doubled : ITexture { public float eval(float x) { return 2.0 * x; } }
@@ -75,7 +75,7 @@ import textures;
 public struct Shifted : ITexture { public float eval(float x) { return x + 10.0; } }
 ";
 
-const EXPORTED: &str = r"
+pub(super) const EXPORTED: &str = r"
 import textures;
 
 export public struct Chosen : ITexture { public float eval(float x) { return x * x; } }
@@ -85,13 +85,17 @@ fn session() -> LinkSession {
     LinkSession::new(&device_on(AdapterSelection::Default)).expect("a link session")
 }
 
-fn source(session: &LinkSession, name: &str, text: &str) -> LinkModule {
+pub(super) fn source(session: &LinkSession, name: &str, text: &str) -> LinkModule {
     session
         .load_from_source(name, text)
         .unwrap_or_else(|error| panic!("the module `{name}` loads: {error:?}"))
 }
 
-fn link(session: &LinkSession, modules: &[&LinkModule], options: &LinkOptions) -> Module {
+pub(super) fn link(
+    session: &LinkSession,
+    modules: &[&LinkModule],
+    options: &LinkOptions,
+) -> Module {
     session
         .link(modules, options)
         .unwrap_or_else(|error| panic!("the modules link: {error:?}"))
@@ -114,7 +118,7 @@ fn assert_error(error: &Error, kind: ErrorKind, parts: &[&str]) {
 
 /// Runs the kernel `name` of `module` for four threads and returns what it
 /// writes to `results`.
-fn run(module: &Module, name: &str) -> Vec<f32> {
+pub(super) fn run(module: &Module, name: &str) -> Vec<f32> {
     let results = Buffer::<f32>::zeroed(module.device(), 4).expect("the results");
     module
         .kernel(name)
@@ -139,7 +143,7 @@ fn directory(test: &str) -> PathBuf {
     directory
 }
 
-fn specialized(name: &str, ty: &str) -> LinkOptions {
+pub(super) fn specialized(name: &str, ty: &str) -> LinkOptions {
     LinkOptions::new().with_specialization(Specialization::new(name, [ty]))
 }
 
@@ -455,8 +459,8 @@ void freeENTRY(uint3 id : SV_DispatchThreadID) { resultsENTRY[id.x] = 7.0; }
 fn same_name(entry: &str, parameter: &str, read: &str) -> String {
     SAME_NAME
         .replace("PARAMETER", parameter)
-        .replace("ENTRY", entry)
         .replace("READ", read)
+        .replace("ENTRY", entry)
 }
 
 /// Returns what the kernel `name` writes to its buffer `results`, without
@@ -513,6 +517,50 @@ fn a_kernel_with_two_uniforms_of_one_name_is_refused() {
     }
     assert_eq!(run_free(&both, "freefirst", "resultsfirst"), [7.0; 2]);
     assert_eq!(run_free(&both, "freesecond", "resultssecond"), [7.0; 2]);
+}
+
+/// Checks that a kernel that reads a uniform of a repeated name and has the
+/// resource `resource`, which the device refuses, is refused for the resource
+/// in a link of its module alone, and for the name in a link of both modules.
+/// `read` is the value that it writes, and `ENTRY` stands for its name in both.
+fn assert_a_repeated_name_is_reported_first(session: &LinkSession, resource: &str, read: &str) {
+    let parameters = format!("uniform float x;\n{resource}");
+    let [first, second] =
+        ["first", "second"].map(|name| source(session, name, &same_name(name, &parameters, read)));
+    let error = link(session, &[&first], &LinkOptions::new())
+        .kernel("first")
+        .expect_err("the device refuses the resource");
+    assert_error(&error, ErrorKind::Unsupported, &["the kernel `first` uses"]);
+    let both = link(session, &[&first, &second], &LinkOptions::new());
+    for name in ["first", "second"] {
+        let error = both.kernel(name).expect_err("`x` stands for two values");
+        assert_error(
+            &error,
+            ErrorKind::InvalidArgument,
+            &["several global parameters named `x`"],
+        );
+    }
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_repeated_name_is_reported_before_a_pointer() {
+    assert_a_repeated_name_is_reported_first(
+        &session(),
+        "uniform float *pointerENTRY;",
+        "x + *pointerENTRY",
+    );
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn a_repeated_name_is_reported_before_an_acceleration_structure_on_the_cpu() {
+    let session = LinkSession::new(&crate::common::cpu_device()).expect("a link session");
+    assert_a_repeated_name_is_reported_first(
+        &session,
+        "RaytracingAccelerationStructure sceneENTRY;",
+        "x",
+    );
 }
 
 #[test]
@@ -1332,11 +1380,13 @@ fn a_repeated_identifier_of_an_interface_is_refused_however_its_name_is_written(
         "doubled",
         &format!("{DOUBLED}\npublic typealias ISurface = ITexture;\n"),
     );
+    let shifted = source(&session, "shifted", SHIFTED);
     for interface in ["ITexture", " ITexture", "ISurface"] {
         let options = LinkOptions::new()
             .with_type_conformance(TypeConformance::new("Flat", "ITexture").with_id(7))
+            .with_type_conformance(TypeConformance::new("Shifted", "ITexture"))
             .with_type_conformance(TypeConformance::new("Doubled", interface).with_id(7));
-        let error = link_error(&session, &[&textures, &doubled], &options);
+        let error = link_error(&session, &[&textures, &doubled, &shifted], &options);
         assert_error(
             &error,
             ErrorKind::InvalidArgument,
@@ -1358,14 +1408,15 @@ fn an_identifier_may_repeat_across_interfaces_and_be_left_to_slang() {
         &session,
         "doubled",
         &format!(
-            "{DOUBLED}\npublic interface ILight {{ float power(); }}\n\npublic struct Sun : ILight {{ public float power() {{ return 1.0; }} }}\npublic struct Lamp : ILight {{ public float power() {{ return 2.0; }} }}\n"
+            "{DOUBLED}\npublic interface ILight {{ float power(); }}\n\npublic struct Sun : ILight {{ public float power() {{ return 1.0; }} }}\npublic struct Lamp : ILight {{ public float power() {{ return 2.0; }} }}\npublic struct Moon : ILight {{ public float power() {{ return 3.0; }} }}\n"
         ),
     );
     let options = LinkOptions::new()
         .with_type_conformance(TypeConformance::new("Flat", "ITexture").with_id(0))
         .with_type_conformance(TypeConformance::new("Doubled", "ITexture").with_id(1))
         .with_type_conformance(TypeConformance::new("Sun", "ILight").with_id(0))
-        .with_type_conformance(TypeConformance::new("Lamp", "ILight"));
+        .with_type_conformance(TypeConformance::new("Lamp", "ILight"))
+        .with_type_conformance(TypeConformance::new("Moon", "ILight"));
     let module = link(&session, &[&textures, &dynamic, &doubled], &options);
     assert_eq!(run(&module, "evalDynamic"), [100.0, 2.0, 100.0, 6.0]);
 }
@@ -1744,7 +1795,7 @@ mod embedded {
 }
 
 #[cfg(feature = "rhi")]
-mod ray_tracing {
+pub(super) mod ray_tracing {
     use slango::{
         Blas, BlasGeometry, BlasOptions, Buffer, ErrorKind, HitGroup, Instance, LinkOptions,
         LinkSession, RayTracingPipeline, Specialization, Tlas, TlasOptions,
@@ -1754,10 +1805,9 @@ mod ray_tracing {
     use crate::common::{RayTracingFeature, ray_tracing_device};
     use crate::gpu::ray_tracing::{moved, triangle};
 
-    /// A module that traces one ray along +z for each x, by a pipeline and by
-    /// a query, and lets a material turn the identifier of a hit instance
-    /// into the result.
-    const TRACER: &str = r#"
+    /// A module that traces one ray along +z for each x by a pipeline, and lets
+    /// a material turn the identifier of a hit instance into the result.
+    pub(in crate::gpu) const TRACER: &str = r#"
 public interface IMaterial { float shade(float identifier); }
 
 RaytracingAccelerationStructure scene;
@@ -1795,7 +1845,11 @@ void hit<M : IMaterial>(inout Payload payload, in BuiltInTriangleIntersectionAtt
     M material = {};
     payload.value = material.shade(float(InstanceID()));
 }
+"#;
 
+    /// A kernel for the end of [`TRACER`] that traces the same rays by a query,
+    /// which Slang refuses for CUDA.
+    const QUERY: &str = r#"
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void query<M : IMaterial>(uint3 id : SV_DispatchThreadID)
@@ -1820,7 +1874,7 @@ public struct Glass : IMaterial { public float shade(float x) { return x + 0.5; 
     /// Builds two instances of a triangle, the instance 3 at the first ray
     /// with the first hit group and the instance 4 at the second ray with the
     /// second one.
-    fn scene(session: &LinkSession) -> (Blas, Tlas) {
+    pub(in crate::gpu) fn scene(session: &LinkSession) -> (Blas, Tlas) {
         let corners = triangle(0.0, 1.0);
         let blas = Blas::new(
             session.device(),
@@ -1913,7 +1967,7 @@ public struct Glass : IMaterial { public float shade(float x) { return x + 0.5; 
             return;
         };
         let session = LinkSession::new(&device).expect("a link session");
-        let tracer = source(&session, "tracer", TRACER);
+        let tracer = source(&session, "tracer", &format!("{TRACER}{QUERY}"));
         let materials = source(&session, "materials", MATERIALS);
         let options = specialized("query", "Glass").with_entry_points(["query"]);
         let module = link(&session, &[&tracer, &materials], &options);
