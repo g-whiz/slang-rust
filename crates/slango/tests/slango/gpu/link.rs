@@ -526,6 +526,7 @@ fn a_kernel_with_two_uniforms_of_one_name_is_refused() {
 /// resource `resource`, which the device refuses, is refused for the resource
 /// in a link of its module alone, and for the name in a link of both modules.
 /// `read` is the value that it writes, and `ENTRY` stands for its name in both.
+#[cfg(any(feature = "wgpu", feature = "cpu"))]
 fn assert_a_repeated_name_is_reported_first(session: &LinkSession, resource: &str, read: &str) {
     let parameters = format!("uniform float x;\n{resource}");
     let [first, second] =
@@ -1261,7 +1262,7 @@ fn two_kernels_of_one_name_are_refused() {
     let error = link_error(
         &session,
         &[&textures, &generic, &other],
-        &specialized("evalGeneric", "Flat"),
+        &specialized("evalGeneric", "Flat").with_entry_points(["evalGeneric"]),
     );
     assert_error(
         &error,
