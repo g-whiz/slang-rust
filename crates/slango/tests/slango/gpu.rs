@@ -42,6 +42,8 @@ mod ray_tracing;
 mod render;
 mod sample;
 mod texture;
+#[cfg(test)]
+mod texture_shapes;
 
 #[test]
 fn default_device_reports_its_adapter() {

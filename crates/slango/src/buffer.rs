@@ -129,6 +129,16 @@ impl<T: BufferElement> Buffer<T> {
         Ok(Self::created(device, inner, len, size))
     }
 
+    /// Returns the buffer `inner` of `device`, which holds `len` elements.
+    pub(crate) fn from_backend(
+        device: &Device,
+        inner: backend::Buffer,
+        len: usize,
+    ) -> Result<Self> {
+        let size = checked_size(device, len, T::STRIDE)?;
+        Ok(Self::created(device, inner, len, size))
+    }
+
     fn created(device: &Device, inner: backend::Buffer, len: usize, size: u64) -> Self {
         Self {
             device: device.clone(),

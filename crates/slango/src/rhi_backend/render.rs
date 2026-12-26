@@ -193,16 +193,20 @@ impl RenderPipeline {
         })
     }
 
-    /// Records one render pass with one draw and submits it, and reports
-    /// every error that slang-rhi raises as an error of `subject`.
+    /// Records each of `recordings` in a render pass of its own and submits
+    /// them together, and reports every error that slang-rhi raises as an error
+    /// of `subject`.
     pub(crate) fn draw(
         &self,
         device: &Device,
         subject: Subject<'_>,
-        recording: &Recording<'_, '_>,
-        counts: draw::Counts,
+        recordings: &[(Recording<'_, '_>, draw::Counts)],
     ) -> Result<()> {
-        self.submit_draw(device, subject, recording, Counts::Given(counts))
+        submit_work(device, subject, |encoder| {
+            recordings.iter().try_for_each(|(recording, counts)| {
+                self.record_pass(device, encoder, recording, Counts::Given(*counts))
+            })
+        })
     }
 
     /// Records one render pass with one draw, whose counts can come from a
@@ -245,7 +249,10 @@ impl RenderPipeline {
             ));
         };
         let colour_load = clear.map_or(ColourLoadOp::Load, ColourLoadOp::Clear);
-        let mut pass = RenderPassDesc::colour(target.handle.rhi_texture(), colour_load);
+        let mut pass = match target.handle.rhi_view() {
+            Some(view) => RenderPassDesc::colour_view(view, colour_load),
+            None => RenderPassDesc::colour(target.handle.rhi_texture(), colour_load),
+        };
         if let Some(depth) = depth {
             let depth_load = clear_depth.map_or(DepthLoadOp::Load, DepthLoadOp::Clear);
             pass = pass.with_depth_target(depth.handle.rhi_texture(), depth_load);

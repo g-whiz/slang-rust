@@ -3,7 +3,7 @@ use std::error::Error as StdError;
 use super::{
     BindingKeys, Blend, CullMode, Names, PipelineBinding, PipelineSnapshot, RenderPipeline,
     RenderPipelineOptions, SlotKey, Stages, StepMode, VertexInput, merge_bindings, select,
-    snapshot, vertex_format_supported, vertex_inputs,
+    snapshot, target_problem, vertex_format_supported, vertex_inputs,
 };
 use slang_compiler::Diagnostics;
 
@@ -12,7 +12,7 @@ use crate::layout::{
     Access, Attribute, Binding, CompiledRender, ElementType, Rejection, RenderLayout, RenderStage,
     Resource, Scalar, UniformBlock, UsableRender, Usage,
 };
-use crate::texture::{ColourFormat, DepthFormat};
+use crate::texture::{ColourFormat, DepthFormat, FormatSupport, TextureFormat};
 
 const NAMES: Names<'static> = Names {
     vertex: "vsMain",
@@ -308,6 +308,49 @@ fn an_acceleration_structure_that_no_entry_point_uses_is_left_out() {
     );
 }
 
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_read_write_texture_that_either_entry_point_uses_is_unsupported() {
+    let written = Resource::Texture(crate::texture::TextureType {
+        shape: crate::texture::TextureShape::D2,
+        kind: crate::texture::TexelKind::Float,
+        access: Access::ReadWrite,
+    });
+    let plain = usable(Vec::new(), Vec::new());
+    let writing = usable(vec![binding(0, 0, Usage::Used, written)], Vec::new());
+    let options = RenderPipelineOptions::default();
+    assert_error(
+        &snapshot_error(&plain, &writing, &options),
+        ErrorKind::UnsupportedParameter,
+        "cannot create a render pipeline: for `vsMain` and `fsMain`, the fragment entry point `fsMain` uses the read-write texture `parameter_0_0`, and a texture that a shader writes needs the feature `rhi` of slango",
+    );
+}
+
+#[test]
+fn a_format_that_the_device_cannot_draw_into_or_blend_is_a_problem() {
+    let format = TextureFormat::Rgba32Float;
+    let drawn = FormatSupport::RENDER_TARGET;
+    assert_eq!(target_problem(format, Blend::Replace, drawn), None);
+    assert_eq!(
+        target_problem(format, Blend::Alpha, drawn | FormatSupport::BLEND),
+        None
+    );
+    for (blend, support, text) in [
+        (Blend::Alpha, drawn, "cannot blend a colour target"),
+        (
+            Blend::Replace,
+            FormatSupport::BLEND,
+            "cannot draw into a colour target",
+        ),
+    ] {
+        let problem = target_problem(format, blend, support).expect("a problem");
+        assert!(
+            problem.contains(text) && problem.contains("Rgba32Float"),
+            "{problem}"
+        );
+    }
+}
+
 #[test]
 fn every_colour_format_with_and_without_the_depth_format_is_accepted() {
     let plain = usable(Vec::new(), Vec::new());
@@ -390,14 +433,14 @@ fn a_binding_is_visible_to_exactly_the_stages_that_use_it() {
     let vertex = [
         binding(0, 0, Usage::Used, uniform(64)),
         binding(0, 1, Usage::Used, storage.clone()),
-        binding(0, 2, Usage::Unused, Resource::SampledTexture),
-        binding(0, 3, Usage::Unused, Resource::Sampler),
+        binding(0, 2, Usage::Unused, Resource::FLOAT_TEXTURE),
+        binding(0, 3, Usage::Unused, Resource::PLAIN_SAMPLER),
     ];
     let fragment = [
         binding(0, 0, Usage::Used, uniform(64)),
         binding(0, 1, Usage::Unused, storage.clone()),
-        binding(0, 2, Usage::Used, Resource::SampledTexture),
-        binding(0, 3, Usage::Unused, Resource::Sampler),
+        binding(0, 2, Usage::Used, Resource::FLOAT_TEXTURE),
+        binding(0, 3, Usage::Unused, Resource::PLAIN_SAMPLER),
     ];
     let merged_bindings = merge(&vertex, &fragment).expect("the bindings agree");
     assert_eq!(
@@ -409,11 +452,11 @@ fn a_binding_is_visible_to_exactly_the_stages_that_use_it() {
             ),
             merged(binding(0, 1, Usage::Used, storage), Stages::VERTEX),
             merged(
-                binding(0, 2, Usage::Used, Resource::SampledTexture),
+                binding(0, 2, Usage::Used, Resource::FLOAT_TEXTURE),
                 Stages::FRAGMENT
             ),
             merged(
-                binding(0, 3, Usage::Unused, Resource::Sampler),
+                binding(0, 3, Usage::Unused, Resource::PLAIN_SAMPLER),
                 Stages::default()
             ),
         ]
@@ -424,20 +467,20 @@ fn a_binding_is_visible_to_exactly_the_stages_that_use_it() {
 fn bindings_of_one_stage_only_are_merged_in_the_order_of_sets_and_bindings() {
     let vertex = [binding(1, 0, Usage::Used, uniform(16))];
     let fragment = [
-        binding(0, 1, Usage::Used, Resource::Sampler),
-        binding(2, 0, Usage::Unused, Resource::SampledTexture),
+        binding(0, 1, Usage::Used, Resource::PLAIN_SAMPLER),
+        binding(2, 0, Usage::Unused, Resource::FLOAT_TEXTURE),
     ];
     let merged_bindings = merge(&vertex, &fragment).expect("the bindings agree");
     assert_eq!(
         merged_bindings,
         [
             merged(
-                binding(0, 1, Usage::Used, Resource::Sampler),
+                binding(0, 1, Usage::Used, Resource::PLAIN_SAMPLER),
                 Stages::FRAGMENT
             ),
             merged(binding(1, 0, Usage::Used, uniform(16)), Stages::VERTEX),
             merged(
-                binding(2, 0, Usage::Unused, Resource::SampledTexture),
+                binding(2, 0, Usage::Unused, Resource::FLOAT_TEXTURE),
                 Stages::default()
             ),
         ]

@@ -136,8 +136,8 @@ fn shape_of(kernels: &[KernelLayout]) -> Vec<String> {
                         .collect();
                     format!("uniform buffer {values:?}")
                 }
-                Resource::SampledTexture => "sampled texture".to_owned(),
-                Resource::Sampler => "sampler".to_owned(),
+                Resource::Texture(ty) => format!("texture {ty} of {:?}", ty.kind),
+                Resource::Sampler { compares } => format!("sampler, compares {compares}"),
                 Resource::AccelerationStructure => "acceleration structure".to_owned(),
                 Resource::CooperativeVectorMatrix { access } => {
                     format!("cooperative vector matrix {access:?}")
@@ -311,6 +311,58 @@ fn the_scalar_layout_of_spirv_keeps_the_paths_kinds_and_usage_of_the_default_lay
     assert_eq!(
         shape_of(&walk_in(scalar_spirv(), EVERY_KIND)),
         shape_of(&kernels(EVERY_KIND))
+    );
+}
+
+/// A kernel that uses each shape of a texture, read-only and read-write, with
+/// each kind of number, and both types of samplers.
+const TEXTURES: &str = r#"
+Texture2D<float4> image;
+Texture2DArray<float2> layers;
+Texture3D<int4> volume;
+TextureCube<float4> sky;
+TextureCubeArray<float4> skies;
+Texture2D<uint> ids;
+Texture2D<float> shadow;
+RWTexture2D<float4> written;
+RWTexture2DArray<uint> written_layers;
+RWTexture3D<int> written_volume;
+SamplerState smooth;
+SamplerComparisonState nearer;
+Texture2D<float4> spare;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run(uint3 id : SV_DispatchThreadID)
+{
+    float2 uv = float2(id.xy) / 4.0;
+    float4 colour = image.SampleLevel(smooth, uv, 0.0);
+    colour.xy += layers.SampleLevel(smooth, float3(uv, 1.0), 0.0);
+    colour += sky.SampleLevel(smooth, float3(uv, 1.0), 0.0);
+    colour += skies.SampleLevel(smooth, float4(uv, 1.0, 1.0), 0.0);
+    colour *= shadow.SampleCmpLevelZero(nearer, uv, 0.5);
+    written[id.xy] = colour;
+    written_layers[id] = ids.Load(int3(id.xy, 0));
+    written_volume[id] = volume.Load(int4(id, 0)).x;
+}
+"#;
+
+#[test]
+fn the_scalar_layout_of_spirv_keeps_the_type_of_each_texture_and_sampler() {
+    let walked = walk_in(scalar_spirv(), TEXTURES);
+    insta::assert_snapshot!("textures_scalar_spirv", shape_of(&walked).join("\n"));
+    assert_eq!(shape_of(&walked), shape_of(&kernels(TEXTURES)));
+}
+
+#[cfg(all(target_os = "linux", feature = "wgpu"))]
+#[test]
+fn dxil_keeps_the_type_of_each_texture_and_sampler() {
+    assert_eq!(
+        shape_of(&walk_in(
+            Target::new(CompileTarget::Dxil).profile("sm_6_0"),
+            TEXTURES
+        )),
+        shape_of(&walk_in(scalar_spirv(), TEXTURES))
     );
 }
 

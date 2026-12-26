@@ -252,6 +252,10 @@ fn a_cpu_device_refuses_textures_samplers_rendering_and_ray_tracing_as_unsupport
         Operation::CreateTexture,
     );
     unsupported(
+        device.format_support(Format::Rgba8Unorm).map(drop),
+        Operation::GetFormatSupport,
+    );
+    unsupported(
         device.create_sampler(&SamplerDesc::new()).map(drop),
         Operation::CreateSampler,
     );

@@ -7,6 +7,7 @@ use crate::layout::{
     FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
     SCALAR_SIZE, Scalar, Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
 };
+use crate::texture::{TexelKind, TextureShape, TextureType};
 
 /// The bytes with which every encoded snapshot starts, before its version.
 const MAGIC: [u8; 8] = *b"slango\0S";
@@ -250,10 +251,7 @@ impl Writer {
                 element,
             } => {
                 self.u8(0);
-                self.u8(match access {
-                    Access::ReadOnly => 0,
-                    Access::ReadWrite => 1,
-                });
+                self.access(*access);
                 self.u64(*stride);
                 self.element(element);
             }
@@ -261,11 +259,40 @@ impl Writer {
                 self.u8(1);
                 self.block(block);
             }
-            Resource::SampledTexture => self.u8(2),
-            Resource::Sampler => self.u8(3),
+            Resource::Texture(TextureType {
+                shape,
+                kind,
+                access,
+            }) => {
+                self.u8(2);
+                self.u8(match shape {
+                    TextureShape::D2 => 0,
+                    TextureShape::D2Array => 1,
+                    TextureShape::D3 => 2,
+                    TextureShape::Cube => 3,
+                    TextureShape::CubeArray => 4,
+                });
+                self.u8(match kind {
+                    TexelKind::Float => 0,
+                    TexelKind::Sint => 1,
+                    TexelKind::Uint => 2,
+                });
+                self.access(*access);
+            }
+            Resource::Sampler { compares } => {
+                self.u8(3);
+                self.u8(u8::from(*compares));
+            }
             Resource::AccelerationStructure => self.u8(4),
             Resource::CooperativeVectorMatrix { .. } => self.overflow = true,
         }
+    }
+
+    fn access(&mut self, access: Access) {
+        self.u8(match access {
+            Access::ReadOnly => 0,
+            Access::ReadWrite => 1,
+        });
     }
 
     fn element(&mut self, element: &ElementType) {
@@ -574,11 +601,7 @@ impl<'a> Reader<'a> {
         let usage = self.usage()?;
         let resource = match self.u8()? {
             0 => {
-                let access = match self.u8()? {
-                    0 => Access::ReadOnly,
-                    1 => Access::ReadWrite,
-                    _ => return None,
-                };
+                let access = self.access()?;
                 let stride = self.u64()?;
                 let element = self.element()?;
                 Resource::StorageBuffer {
@@ -588,8 +611,30 @@ impl<'a> Reader<'a> {
                 }
             }
             1 => Resource::UniformBuffer(self.block()?),
-            2 => Resource::SampledTexture,
-            3 => Resource::Sampler,
+            2 => Resource::Texture(TextureType {
+                shape: match self.u8()? {
+                    0 => TextureShape::D2,
+                    1 => TextureShape::D2Array,
+                    2 => TextureShape::D3,
+                    3 => TextureShape::Cube,
+                    4 => TextureShape::CubeArray,
+                    _ => return None,
+                },
+                kind: match self.u8()? {
+                    0 => TexelKind::Float,
+                    1 => TexelKind::Sint,
+                    2 => TexelKind::Uint,
+                    _ => return None,
+                },
+                access: self.access()?,
+            }),
+            3 => Resource::Sampler {
+                compares: match self.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                },
+            },
             4 => Resource::AccelerationStructure,
             _ => return None,
         };
@@ -600,6 +645,14 @@ impl<'a> Reader<'a> {
             usage,
             resource,
         })
+    }
+
+    fn access(&mut self) -> Option<Access> {
+        match self.u8()? {
+            0 => Some(Access::ReadOnly),
+            1 => Some(Access::ReadWrite),
+            _ => None,
+        }
     }
 
     fn element(&mut self) -> Option<ElementType> {

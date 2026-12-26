@@ -27,5 +27,7 @@ pub(crate) use ray_tracing::RayTracingPipeline;
 pub(crate) use readback::Readback;
 pub(crate) use render::RenderPipeline;
 pub(crate) use sampler::Sampler;
-pub(crate) use texture::{COPY_USAGE, SAMPLE_USAGE, TARGET_USAGE, Texture};
+pub(crate) use texture::{
+    COPY_USAGE, SAMPLE_USAGE, TARGET_USAGE, Texture, WRITE_USAGE, unsupported_storage_texture,
+};
 pub(crate) use timer::GpuTimer;

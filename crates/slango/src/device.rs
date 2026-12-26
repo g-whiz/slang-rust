@@ -2,10 +2,12 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
+use crate::texture::MipCache;
 
 const CREATE: &str = "create a device";
 
@@ -50,6 +52,7 @@ pub struct Device {
     inner: backend::Device,
     search_paths: Arc<[PathBuf]>,
     identity: Arc<()>,
+    mip_cache: Rc<MipCache>,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -171,12 +174,18 @@ impl Device {
             inner,
             search_paths: search_paths.into(),
             identity: Arc::new(()),
+            mip_cache: Rc::default(),
             thread_bound: PhantomData,
         }
     }
 
     pub(crate) fn backend(&self) -> &backend::Device {
         &self.inner
+    }
+
+    /// Returns the pipelines with which the device generates mip levels.
+    pub(crate) fn mip_cache(&self) -> &MipCache {
+        &self.mip_cache
     }
 
     /// Returns the search paths of the options of the device.
@@ -462,7 +471,8 @@ pub enum DeviceType {
     /// [`Device::new`] finds no adapter, and the CUDA toolkit with NVRTC,
     /// without which it cannot create the device. It runs compute kernels,
     /// with textures and samplers, and offers no render pipelines and no ray
-    /// queries. [`RenderPipeline::new`](crate::RenderPipeline::new)
+    /// queries. It offers fewer textures than a device of the type
+    /// `Platform`, which [`Device::format_support`] reports for each format. [`RenderPipeline::new`](crate::RenderPipeline::new)
     /// fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported),
     /// and so does [`Module::kernel`](crate::Module::kernel) for a kernel that
     /// declares an acceleration structure or a `ByteAddressBuffer`, which

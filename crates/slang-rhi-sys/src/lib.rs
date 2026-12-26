@@ -77,18 +77,24 @@
 //!   convention of a struct passed by value differs between platforms. Such
 //!   methods include [`IRHI`]'s `setDebugLayerOptions` and
 //!   `getDebugLayerOptions` and [`ICommandEncoder`]'s `clearBuffer`.
-//! - Five such methods keep that field and also have an associated function,
-//!   which calls a C++ wrapper function that the build compiles with the
-//!   compiler of slang-rhi, so that this compiler decides how the struct is
-//!   passed. [`ICommandEncoder::buildAccelerationStructure`] takes the scratch
-//!   buffer as a pointer to a [`BufferOffsetPair`],
-//!   [`IComputePassEncoder::dispatchComputeIndirect`],
-//!   [`IRenderPassEncoder::drawIndirect`], and
-//!   [`IRenderPassEncoder::drawIndexedIndirect`] take their buffers in the same
-//!   way, and [`IAccelerationStructure::getHandle`] writes the handle through a
-//!   last parameter `out` and returns nothing. Each wrapper function is a
-//!   foreign function named after its interface and method, such as
-//!   `slang_rhi_sys_ICommandEncoder_buildAccelerationStructure`.
+//! - Some of these methods keep that field and also have an associated
+//!   function, which calls a C++ wrapper function that the build compiles with
+//!   the compiler of slang-rhi, so that this compiler decides how the struct
+//!   is passed. The name of the foreign function of a wrapper is
+//!   `slang_rhi_sys_`, the interface, `_`, and the method, such as
+//!   `slang_rhi_sys_IAccelerationStructure_getHandle`. These methods are:
+//!   - [`ICommandEncoder::buildAccelerationStructure`], which takes the
+//!     scratch buffer as a pointer to a [`BufferOffsetPair`].
+//!   - [`IAccelerationStructure::getHandle`], which writes the handle through
+//!     a last parameter `out` and returns nothing.
+//!   - [`ICommandEncoder::uploadTextureData`], which takes the subresources,
+//!     the offset, and the extent as pointers to a [`SubresourceRange`], an
+//!     [`Offset3D`], and an [`Extent3D`].
+//!   - [`IComputePassEncoder::dispatchComputeIndirect`], which takes the
+//!     argument buffer as a pointer to a [`BufferOffsetPair`].
+//!   - [`IRenderPassEncoder::drawIndirect`] and
+//!     [`IRenderPassEncoder::drawIndexedIndirect`], which take the argument
+//!     buffer and the count buffer as pointers to a [`BufferOffsetPair`] each.
 //! - A field of type `Slang::ComPtr<T>`, which [`Binding`] has, is a field of
 //!   type `*mut T`.
 //! - Each struct with default member initializers implements [`Default`]
@@ -296,14 +302,14 @@
 //!   and an [`ITaskPool`].
 //!
 //! The associated functions [`ICommandEncoder::buildAccelerationStructure`],
+//! [`IAccelerationStructure::getHandle`],
+//! [`ICommandEncoder::uploadTextureData`],
 //! [`IComputePassEncoder::dispatchComputeIndirect`],
-//! [`IRenderPassEncoder::drawIndirect`],
-//! [`IRenderPassEncoder::drawIndexedIndirect`], and
-//! [`IAccelerationStructure::getHandle`] call a C++ wrapper function instead of
-//! the vtable. They take each buffer with its offset through a pointer to a
-//! [`BufferOffsetPair`] and return the handle through a pointer to an
-//! [`AccelerationStructureHandle`], and every condition of this contract
-//! applies to them and to the wrapper functions as to every other function.
+//! [`IRenderPassEncoder::drawIndirect`], and
+//! [`IRenderPassEncoder::drawIndexedIndirect`] call a C++ wrapper function
+//! instead of the vtable. Each takes or returns a struct through a pointer to
+//! it, and every condition of this contract applies to them and to the wrapper
+//! functions as to every other function.
 //! A wrapper function adds no reference to any object and releases none.
 //!
 //! slang-rhi is written in C++ and calls Slang and the C++ standard library,

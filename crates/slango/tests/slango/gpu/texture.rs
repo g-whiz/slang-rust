@@ -106,7 +106,7 @@ fn a_depth_texture_is_created_and_cannot_be_read() -> slango::Result<()> {
     #[cfg(feature = "unstable-wgpu-30")]
     assert_eq!(
         slango::wgpu_30::texture(&depth).usage(),
-        wgpu::TextureUsages::RENDER_ATTACHMENT
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
     );
     let error = depth.read().expect_err("a depth texture is not read");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
@@ -184,6 +184,20 @@ fn pixels_that_do_not_fill_the_size_are_an_invalid_argument() {
             &distinct_pixels(7),
         ),
         "cannot create a texture: a texture of 3 by 2 pixels needs 6 pixels, and 7 are given",
+    );
+}
+
+#[test]
+fn pixels_of_a_format_of_another_size_are_an_invalid_argument() {
+    let device = device();
+    assert_invalid(
+        Texture::from_pixels(
+            &device,
+            [3, 2],
+            ColourFormat::Rgba16Float,
+            &distinct_pixels(6),
+        ),
+        "cannot create a texture: a pixel of the format Rgba16Float is not four bytes, so give its texels to `Texture::from_data`",
     );
 }
 
@@ -283,16 +297,16 @@ fn a_view_of_a_format_that_slango_lacks_is_an_invalid_argument() {
     let texture = wgpu_texture(
         &device,
         [2, 2],
-        wgpu::TextureFormat::R8Unorm,
+        wgpu::TextureFormat::R8Snorm,
         wgpu::TextureUsages::TEXTURE_BINDING,
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let error =
-        slango::wgpu_30::texture_from_view(&device, &view).expect_err("R8Unorm is no format");
+        slango::wgpu_30::texture_from_view(&device, &view).expect_err("R8Snorm is no format");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(
         error.to_string(),
-        "cannot wrap a texture view: the viewed texture has the format R8Unorm, which slango does not support"
+        "cannot wrap a texture view: the viewed texture has the format R8Snorm, which slango does not support"
     );
 }
 

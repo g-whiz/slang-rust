@@ -3,10 +3,12 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use super::device::{Device, scoped};
-use super::submit::bind_groups;
-use crate::call::{CallArgument, Plan, Subject};
+use super::submit::{bind_groups, check_sampled, submit_work};
+use super::texture::view_dimension;
+use crate::call::{Dispatch, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Access, Binding, KernelLayout, Resource, Usage};
+use crate::texture::TexelKind;
 
 pub(super) const LOAD: &str = "load a Slang module";
 
@@ -16,6 +18,9 @@ pub(super) const LOAD: &str = "load a Slang module";
 pub(crate) struct Kernel {
     bind_group_layouts: Arc<[::wgpu::BindGroupLayout]>,
     pipeline: ::wgpu::ComputePipeline,
+    /// Whether wgpu derived the layouts from the code of the kernel, as
+    /// [`needs_derived_layouts`] states.
+    derived: bool,
 }
 
 impl Kernel {
@@ -38,17 +43,36 @@ impl Kernel {
                 ))
                 .with_source(error));
         }
+        let derived = needs_derived_layouts(&layout.bindings);
         let ((bind_group_layouts, pipeline), error) = scoped(wgpu_device, || {
-            let bind_group_layouts: Vec<::wgpu::BindGroupLayout> =
-                bind_group_layout_entries(layout)
-                    .iter()
-                    .map(|entries| {
-                        wgpu_device.create_bind_group_layout(&::wgpu::BindGroupLayoutDescriptor {
-                            label: Some(name),
-                            entries,
-                        })
-                    })
+            let entries = bind_group_layout_entries(layout);
+            let create = |layout| {
+                wgpu_device.create_compute_pipeline(&::wgpu::ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout,
+                    module: &module,
+                    entry_point: Some(name),
+                    compilation_options: ::wgpu::PipelineCompilationOptions::default(),
+                    cache: None,
+                })
+            };
+            if derived {
+                let pipeline = create(None);
+                let layouts = (0_u32..)
+                    .zip(&entries)
+                    .map(|(set, _)| pipeline.get_bind_group_layout(set))
                     .collect();
+                return (layouts, pipeline);
+            }
+            let bind_group_layouts: Vec<::wgpu::BindGroupLayout> = entries
+                .iter()
+                .map(|entries| {
+                    wgpu_device.create_bind_group_layout(&::wgpu::BindGroupLayoutDescriptor {
+                        label: Some(name),
+                        entries,
+                    })
+                })
+                .collect();
             let layout_refs: Vec<Option<&::wgpu::BindGroupLayout>> =
                 bind_group_layouts.iter().map(Some).collect();
             let pipeline_layout =
@@ -57,15 +81,7 @@ impl Kernel {
                     bind_group_layouts: &layout_refs,
                     immediate_size,
                 });
-            let pipeline =
-                wgpu_device.create_compute_pipeline(&::wgpu::ComputePipelineDescriptor {
-                    label: Some(name),
-                    layout: Some(&pipeline_layout),
-                    module: &module,
-                    entry_point: Some(name),
-                    compilation_options: ::wgpu::PipelineCompilationOptions::default(),
-                    cache: None,
-                });
+            let pipeline = create(Some(&pipeline_layout));
             (bind_group_layouts, pipeline)
         });
         if let Some(error) = error {
@@ -78,66 +94,64 @@ impl Kernel {
         Ok(Self {
             bind_group_layouts: bind_group_layouts.into(),
             pipeline,
+            derived,
         })
     }
 
-    /// Records one dispatch of `groups` thread groups with the bindings of
-    /// `plan` and submits it, and reports every error that wgpu raises.
+    /// Records each of `dispatches` in a pass of its own and submits them
+    /// together, and reports every error that wgpu raises.
     pub(crate) fn dispatch(
         &self,
         device: &Device,
         subject: Subject<'_>,
         layout: &KernelLayout,
-        plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
-        groups: [u32; 3],
+        dispatches: &[Dispatch<'_, '_>],
     ) -> Result<()> {
-        let ((), error) = scoped(device.wgpu_device(), || {
-            self.submit(device, layout, plan, arguments, groups);
-        });
-        match error {
-            Some(error) => Err(Error::new(ErrorKind::Backend, subject.operation())
-                .with_detail(format!("wgpu rejected the dispatch of {subject}"))
-                .with_source(error)),
-            None => Ok(()),
+        if !self.derived {
+            for dispatch in dispatches {
+                check_sampled(subject, &layout.bindings, dispatch.plan, dispatch.arguments)?;
+            }
         }
+        submit_work(device, subject, Some(&layout.name), |encoder| {
+            for dispatch in dispatches {
+                self.record(device.wgpu_device(), encoder, layout, dispatch);
+            }
+        })
     }
 
-    fn submit(
+    fn record(
         &self,
-        device: &Device,
+        device: &::wgpu::Device,
+        encoder: &mut ::wgpu::CommandEncoder,
         layout: &KernelLayout,
-        plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
-        groups: [u32; 3],
+        dispatch: &Dispatch<'_, '_>,
     ) {
+        let Dispatch {
+            plan,
+            arguments,
+            groups: [x, y, z],
+        } = *dispatch;
         let name = layout.name.as_str();
-        let wgpu_device = device.wgpu_device();
         let bind_groups = bind_groups(
-            wgpu_device,
+            device,
             name,
             &layout.bindings,
             plan,
             &self.bind_group_layouts,
             arguments,
         );
-        let mut encoder = wgpu_device
-            .create_command_encoder(&::wgpu::CommandEncoderDescriptor { label: Some(name) });
-        {
-            let mut pass = encoder.begin_compute_pass(&::wgpu::ComputePassDescriptor {
-                label: Some(name),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            for (set, group) in (0_u32..).zip(&bind_groups) {
-                pass.set_bind_group(set, group, &[]);
-            }
-            if !plan.immediates.is_empty() {
-                pass.set_immediates(0, &plan.immediates);
-            }
-            pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
+        let mut pass = encoder.begin_compute_pass(&::wgpu::ComputePassDescriptor {
+            label: Some(name),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        for (set, group) in (0_u32..).zip(&bind_groups) {
+            pass.set_bind_group(set, group, &[]);
         }
-        device.wgpu_queue().submit([encoder.finish()]);
+        if !plan.immediates.is_empty() {
+            pass.set_immediates(0, &plan.immediates);
+        }
+        pass.dispatch_workgroups(x, y, z);
     }
 }
 
@@ -222,6 +236,18 @@ pub(super) fn layout_entries(
         .collect()
 }
 
+/// Returns whether wgpu has to derive the bind group layouts of a pipeline
+/// with these `bindings` from its code, because one that it uses is a sampler
+/// that compares.
+///
+/// The code decides which textures such a sampler reads, and the layout of wgpu
+/// tells them from the others, while reflection does not.
+pub(super) fn needs_derived_layouts<P: AsRef<Binding>>(bindings: &[P]) -> bool {
+    bindings.iter().map(AsRef::as_ref).any(|binding| {
+        binding.usage == Usage::Used && binding.resource == Resource::Sampler { compares: true }
+    })
+}
+
 /// Returns the wgpu binding type of a resource.
 fn binding_type(resource: &Resource) -> ::wgpu::BindingType {
     let buffer = |ty, size| ::wgpu::BindingType::Buffer {
@@ -243,12 +269,20 @@ fn binding_type(resource: &Resource) -> ::wgpu::BindingType {
             0,
         ),
         Resource::UniformBuffer(block) => buffer(::wgpu::BufferBindingType::Uniform, block.size),
-        Resource::SampledTexture => ::wgpu::BindingType::Texture {
-            sample_type: ::wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: ::wgpu::TextureViewDimension::D2,
+        Resource::Texture(ty) => ::wgpu::BindingType::Texture {
+            sample_type: match ty.kind {
+                TexelKind::Float => ::wgpu::TextureSampleType::Float { filterable: true },
+                TexelKind::Sint => ::wgpu::TextureSampleType::Sint,
+                TexelKind::Uint => ::wgpu::TextureSampleType::Uint,
+            },
+            view_dimension: view_dimension(ty.shape),
             multisampled: false,
         },
-        Resource::Sampler => ::wgpu::BindingType::Sampler(::wgpu::SamplerBindingType::Filtering),
+        Resource::Sampler { compares } => ::wgpu::BindingType::Sampler(if *compares {
+            ::wgpu::SamplerBindingType::Comparison
+        } else {
+            ::wgpu::SamplerBindingType::Filtering
+        }),
         Resource::AccelerationStructure => ::wgpu::BindingType::AccelerationStructure {
             vertex_return: false,
         },

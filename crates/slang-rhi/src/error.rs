@@ -325,16 +325,19 @@ pub enum Operation {
     /// [`Device::create_slang_session`](crate::Device::create_slang_session).
     CreateSlangSession,
     /// The creation of a texture, by
-    /// [`Device::create_texture`](crate::Device::create_texture).
+    /// [`Device::create_texture`](crate::Device::create_texture) or
+    /// [`Device::create_texture_with_data`](crate::Device::create_texture_with_data).
     CreateTexture,
     /// The reading of a texture, by
-    /// [`Device::read_texture`](crate::Device::read_texture).
+    /// [`Device::read_texture`](crate::Device::read_texture) or
+    /// [`Device::read_texture_level`](crate::Device::read_texture_level).
     ReadTexture,
     /// The creation of a sampler, by
     /// [`Device::create_sampler`](crate::Device::create_sampler).
     CreateSampler,
     /// The binding of a texture, by
-    /// [`ShaderObject::set_texture`](crate::ShaderObject::set_texture).
+    /// [`ShaderObject::set_texture`](crate::ShaderObject::set_texture) or
+    /// [`ShaderObject::set_texture_view`](crate::ShaderObject::set_texture_view).
     SetTexture,
     /// The binding of a sampler, by
     /// [`ShaderObject::set_sampler`](crate::ShaderObject::set_sampler).
@@ -413,6 +416,15 @@ pub enum Operation {
     /// A dispatch of rays, by
     /// [`RayTracingPassEncoder::dispatch_rays`](crate::RayTracingPassEncoder::dispatch_rays).
     DispatchRays,
+    /// The creation of a view of a texture, by
+    /// [`Texture::view`](crate::Texture::view).
+    CreateTextureView,
+    /// The query of the support of a format, by
+    /// [`Device::format_support`](crate::Device::format_support).
+    GetFormatSupport,
+    /// The upload into a texture, by
+    /// [`CommandEncoder::upload_texture`](crate::CommandEncoder::upload_texture).
+    UploadTexture,
     /// The creation of a fence, by
     /// [`Device::create_fence`](crate::Device::create_fence).
     CreateFence,
@@ -481,7 +493,10 @@ impl Operation {
             Self::GetObject => "get the shader object of a parameter",
             Self::CreateSlangSession => "create a Slang session for a device",
             Self::CreateTexture => "create a texture",
+            Self::CreateTextureView => "create a view of a texture",
+            Self::GetFormatSupport => "query the support of a format",
             Self::ReadTexture => "read a texture",
+            Self::UploadTexture => "upload into a texture",
             Self::CreateSampler => "create a sampler",
             Self::SetTexture => "bind a texture",
             Self::SetSampler => "bind a sampler",
@@ -621,7 +636,7 @@ pub(crate) fn check_device_type(device_type: DeviceType, operation: Operation) -
     let what = match (device_type, operation) {
         (DeviceType::Cuda | DeviceType::Cpu, Operation::CreateRenderPipeline) => "render pipelines",
         (DeviceType::Cuda | DeviceType::Cpu, Operation::BeginRenderPass) => "render passes",
-        (DeviceType::Cpu, Operation::CreateTexture) => "textures",
+        (DeviceType::Cpu, Operation::CreateTexture | Operation::GetFormatSupport) => "textures",
         (DeviceType::Cpu, Operation::CreateSampler) => "samplers",
         (DeviceType::Cpu, Operation::DispatchIndirect) => "indirect dispatches",
         (DeviceType::Cuda, Operation::CreateFence) => "fences",
@@ -829,6 +844,7 @@ mod tests {
             ),
             (DeviceType::Cpu, Operation::BeginRenderPass, "render passes"),
             (DeviceType::Cpu, Operation::CreateTexture, "textures"),
+            (DeviceType::Cpu, Operation::GetFormatSupport, "textures"),
             (DeviceType::Cpu, Operation::CreateSampler, "samplers"),
             (
                 DeviceType::Cpu,

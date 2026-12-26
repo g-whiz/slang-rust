@@ -1,18 +1,88 @@
+use super::device::{Device, scoped};
 use crate::buffer::byte_count;
 use crate::call::{Argument, CallArgument, Plan, Source, Subject};
-use crate::error::{Error, ErrorKind};
+use crate::error::{Error, ErrorKind, Result};
 use crate::layout::Binding;
+use crate::texture::{TexelKind, TextureFacts};
 use std::borrow::Cow;
 
-/// Returns an error of [`ErrorKind::Backend`] for an error that wgpu
-/// reported while it prepared or submitted the work of `subject`.
-pub(super) fn rejected(subject: Subject<'_>, error: ::wgpu::Error) -> Error {
-    Error::new(ErrorKind::Backend, subject.operation())
-        .with_detail(format!(
-            "wgpu rejected the {} of {subject}",
-            subject.request()
-        ))
-        .with_source(error)
+/// Records the work of `subject` with `record` in one command encoder with the
+/// label `label` and submits it, and reports every error that wgpu raises
+/// meanwhile as an error of `subject`.
+pub(super) fn submit_work(
+    device: &Device,
+    subject: Subject<'_>,
+    label: Option<&str>,
+    record: impl FnOnce(&mut ::wgpu::CommandEncoder),
+) -> Result<()> {
+    let wgpu_device = device.wgpu_device();
+    let ((), error) = scoped(wgpu_device, || {
+        let mut encoder =
+            wgpu_device.create_command_encoder(&::wgpu::CommandEncoderDescriptor { label });
+        record(&mut encoder);
+        device.wgpu_queue().submit([encoder.finish()]);
+    });
+    let Some(error) = error else {
+        return Ok(());
+    };
+    let work = match subject {
+        Subject::Kernel(_) | Subject::Function(_) => "dispatch",
+        Subject::Pipeline { .. } | Subject::RayTracing(_) => subject.request(),
+    };
+    Err(Error::new(ErrorKind::Backend, subject.operation())
+        .with_detail(format!("wgpu rejected the {work} of {subject}"))
+        .with_source(error))
+}
+
+/// Checks that every texture that `plan` binds to one of `bindings` suits the
+/// layouts that slango gives wgpu for a pipeline without a sampler that
+/// compares, in which every texture of floating-point numbers is one whose
+/// texels a sampler can filter.
+///
+/// It fails with [`ErrorKind::InvalidArgument`] for a depth texture, which suits
+/// only another parameter, and with [`ErrorKind::Unsupported`] for a format that
+/// the device cannot filter.
+pub(super) fn check_sampled<P: AsRef<Binding>>(
+    subject: Subject<'_>,
+    bindings: &[P],
+    plan: &Plan,
+    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+) -> Result<()> {
+    for entry in &plan.entries {
+        let Source::Argument(argument) = &entry.source else {
+            continue;
+        };
+        let (Some(binding), Some((_, Argument::Texture(bound)))) =
+            (bindings.get(entry.binding), arguments.get(*argument))
+        else {
+            continue;
+        };
+        check_filterable(subject, &binding.as_ref().path, &bound.facts)?;
+    }
+    Ok(())
+}
+
+fn check_filterable(subject: Subject<'_>, path: &str, facts: &TextureFacts) -> Result<()> {
+    let format = facts.format;
+    let (kind, detail) = if format.is_depth() {
+        (
+            ErrorKind::InvalidArgument,
+            format!(
+                "the texture bound to the parameter `{path}` of {subject} has the depth format {format:?}, which the feature `wgpu` reads only in {} with a `SamplerComparisonState`",
+                subject.runner()
+            ),
+        )
+    } else if format.kind() == TexelKind::Float && !facts.filterable {
+        (
+            ErrorKind::Unsupported,
+            format!(
+                "the texture bound to the parameter `{path}` of {subject} has the format {format:?}, whose texels the device cannot filter, and the feature `wgpu` reads no such texture"
+            ),
+        )
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(kind, subject.operation()).with_detail(detail))
 }
 
 /// Returns the entries of `plan` of each set, each as its binding index in

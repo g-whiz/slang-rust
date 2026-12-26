@@ -1,4 +1,5 @@
-use super::Texture;
+use super::super::device::Device;
+use super::{Texture, support};
 use crate::error::{Error, ErrorKind, Result};
 use crate::texture::TextureFormat;
 
@@ -7,7 +8,10 @@ const WRAP: &str = "wrap a texture view";
 impl Texture {
     /// Wraps a view of a wgpu texture as a texture, and returns it with the
     /// size and format of the viewed texture.
-    pub(crate) fn from_view(view: &::wgpu::TextureView) -> Result<(Self, [u32; 2], TextureFormat)> {
+    pub(crate) fn from_view(
+        device: &Device,
+        view: &::wgpu::TextureView,
+    ) -> Result<(Self, [u32; 2], TextureFormat)> {
         let texture = view.texture();
         let format = from_wgpu(texture.format()).ok_or_else(|| {
             Error::new(ErrorKind::InvalidArgument, WRAP).with_detail(format!(
@@ -24,6 +28,7 @@ impl Texture {
         let wrapped = Self {
             inner: texture.clone(),
             view: view.clone(),
+            filterable: format.is_filterable(support(format, device.wgpu_device().features())),
         };
         Ok((wrapped, [texture.width(), texture.height()], format))
     }
@@ -40,14 +45,31 @@ fn from_wgpu(format: ::wgpu::TextureFormat) -> Option<TextureFormat> {
         ::wgpu::TextureFormat::Bgra8Unorm => Some(TextureFormat::Bgra8Unorm),
         ::wgpu::TextureFormat::Bgra8UnormSrgb => Some(TextureFormat::Bgra8UnormSrgb),
         ::wgpu::TextureFormat::Depth32Float => Some(TextureFormat::Depth32Float),
+        ::wgpu::TextureFormat::R8Unorm => Some(TextureFormat::R8Unorm),
+        ::wgpu::TextureFormat::Rg8Unorm => Some(TextureFormat::Rg8Unorm),
+        ::wgpu::TextureFormat::R16Float => Some(TextureFormat::R16Float),
+        ::wgpu::TextureFormat::Rg16Float => Some(TextureFormat::Rg16Float),
+        ::wgpu::TextureFormat::Rgba16Float => Some(TextureFormat::Rgba16Float),
+        ::wgpu::TextureFormat::R32Float => Some(TextureFormat::R32Float),
+        ::wgpu::TextureFormat::Rg32Float => Some(TextureFormat::Rg32Float),
+        ::wgpu::TextureFormat::Rgba32Float => Some(TextureFormat::Rgba32Float),
+        ::wgpu::TextureFormat::Rg11b10Ufloat => Some(TextureFormat::R11G11B10Float),
+        ::wgpu::TextureFormat::R8Uint => Some(TextureFormat::R8Uint),
+        ::wgpu::TextureFormat::Rgba8Uint => Some(TextureFormat::Rgba8Uint),
+        ::wgpu::TextureFormat::R16Uint => Some(TextureFormat::R16Uint),
+        ::wgpu::TextureFormat::R32Uint => Some(TextureFormat::R32Uint),
+        ::wgpu::TextureFormat::Rg32Uint => Some(TextureFormat::Rg32Uint),
+        ::wgpu::TextureFormat::Rgba32Uint => Some(TextureFormat::Rgba32Uint),
+        ::wgpu::TextureFormat::R32Sint => Some(TextureFormat::R32Sint),
+        ::wgpu::TextureFormat::Rgba32Sint => Some(TextureFormat::Rgba32Sint),
         _ => None,
     }
 }
 
 /// Fails with [`ErrorKind::InvalidArgument`] unless a wgpu texture with these
 /// properties is two-dimensional, with one mip level, one array layer, and
-/// one sample per pixel, so that its only view is the one that a kernel
-/// samples and that [`crate::Texture::size`] and [`crate::Texture::read`]
+/// one sample per pixel, so that its only view is the one that a shader
+/// reads and that [`crate::Texture::size`] and [`crate::Texture::read`]
 /// describe.
 fn check_wrappable(
     dimension: ::wgpu::TextureDimension,

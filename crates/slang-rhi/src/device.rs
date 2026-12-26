@@ -639,7 +639,7 @@ pub struct DeviceInfo {
     max_compute_thread_group_size: [u32; 3],
     max_compute_threads_per_group: u32,
     max_buffer_size: u64,
-    max_texture_dimension_2d: u32,
+    texture_limits: TextureLimits,
     max_vertex_streams: u32,
     max_vertex_input_elements: u32,
     acceleration_structures: bool,
@@ -647,6 +647,16 @@ pub struct DeviceInfo {
     ray_queries: bool,
     cooperative_vectors: CooperativeVectorSupport,
     timestamp_frequency: u64,
+}
+
+/// The largest sizes in texels along an axis of each shape of texture and the
+/// largest number of layers, each 0 when the device does not report it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct TextureLimits {
+    pub(crate) dimension_2d: u32,
+    pub(crate) dimension_3d: u32,
+    pub(crate) dimension_cube: u32,
+    pub(crate) layers: u32,
 }
 
 /// What a device offers of cooperative vectors.
@@ -776,7 +786,56 @@ impl DeviceInfo {
     /// See the example of [`Device::info`].
     #[must_use]
     pub fn max_texture_dimension_2d(&self) -> Option<u32> {
-        reported(self.max_texture_dimension_2d)
+        reported(self.texture_limits.dimension_2d)
+    }
+
+    /// Returns the largest width, height, and depth in texels of a
+    /// three-dimensional texture,
+    /// which [`Device::create_texture`] checks.
+    ///
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. It is
+    /// `None` when the device does not report it, as on the CPU, and the
+    /// crate then checks nothing against it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::info`].
+    #[must_use]
+    pub fn max_texture_dimension_3d(&self) -> Option<u32> {
+        reported(self.texture_limits.dimension_3d)
+    }
+
+    /// Returns the largest width and height in texels of the faces of a cube,
+    /// which [`Device::create_texture`] checks.
+    ///
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. It is
+    /// `None` when the device does not report it, as on the CPU, and the
+    /// crate then checks nothing against it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::info`].
+    #[must_use]
+    pub fn max_texture_dimension_cube(&self) -> Option<u32> {
+        reported(self.texture_limits.dimension_cube)
+    }
+
+    /// Returns the largest number of layers of a texture, six for each cube,
+    /// which [`Device::create_texture`] checks.
+    ///
+    /// On Vulkan and CUDA, the driver reports it. On Direct3D 12, it is the
+    /// fixed limit of the graphics API, the same on every device. It is
+    /// `None` when the device does not report it, as on the CPU, and the
+    /// crate then checks nothing against it.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Device::info`].
+    #[must_use]
+    pub fn max_texture_layers(&self) -> Option<u32> {
+        reported(self.texture_limits.layers)
     }
 
     /// Returns the largest number of vertex buffers that one draw reads,
@@ -1221,10 +1280,8 @@ impl Device {
         self.info.max_compute_dispatch_thread_groups
     }
 
-    /// Returns the largest width and height of a texture, or 0 when the
-    /// device does not report it.
-    pub(crate) fn max_texture_size(&self) -> u32 {
-        self.info.max_texture_dimension_2d
+    pub(crate) fn texture_limits(&self) -> TextureLimits {
+        self.info.texture_limits
     }
 
     /// Returns the largest numbers of vertex streams and of input elements,
@@ -1316,7 +1373,12 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         max_compute_thread_group_size: limits.maxComputeThreadGroupSize,
         max_compute_threads_per_group: limits.maxComputeThreadsPerGroup,
         max_buffer_size: limits.maxBufferSize,
-        max_texture_dimension_2d: limits.maxTextureDimension2D,
+        texture_limits: TextureLimits {
+            dimension_2d: limits.maxTextureDimension2D,
+            dimension_3d: limits.maxTextureDimension3D,
+            dimension_cube: limits.maxTextureDimensionCube,
+            layers: limits.maxTextureLayers,
+        },
         max_vertex_streams: limits.maxVertexStreams,
         max_vertex_input_elements: limits.maxVertexInputElements,
         acceleration_structures: traces(Feature::AccelerationStructure),
@@ -1635,7 +1697,7 @@ mod tests {
                 max_compute_thread_group_size: [0; 3],
                 max_compute_threads_per_group: 0,
                 max_buffer_size: 0,
-                max_texture_dimension_2d: 0,
+                texture_limits: super::TextureLimits::default(),
                 max_vertex_streams: 0,
                 max_vertex_input_elements: 0,
                 acceleration_structures: false,

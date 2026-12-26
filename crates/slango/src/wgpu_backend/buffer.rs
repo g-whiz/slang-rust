@@ -68,9 +68,10 @@ impl Buffer {
     /// multiple of the alignment of a copy.
     pub(crate) fn read_bytes(&self, device: &Device, offset: u64, size: u64) -> Result<Vec<u8>> {
         let size = size.next_multiple_of(::wgpu::COPY_BUFFER_ALIGNMENT);
-        read_back(device, READ, size, |encoder, staging| {
+        let copy = |encoder: &mut ::wgpu::CommandEncoder, staging: &::wgpu::Buffer| {
             encoder.copy_buffer_to_buffer(&self.inner, offset, staging, 0, size);
-        })
+        };
+        read_back(device, READ, size, copy, |bytes| Ok(bytes.to_vec()))
     }
 
     /// Replaces the bytes at the offset of each run by those of the run, in
@@ -109,18 +110,19 @@ impl Buffer {
     }
 }
 
-/// Copies `size` bytes from the GPU into a vector through a staging buffer
-/// into which `record` records the copy, and blocks until the device has
-/// finished every earlier submission and the copy.
+/// Copies `size` bytes from the GPU into a staging buffer, into which `record`
+/// records the copy, blocks until the device has finished every earlier
+/// submission and the copy, and returns what `take` makes of the bytes.
 ///
 /// Every error of wgpu is returned with the operation `operation` and the
 /// kind [`ErrorKind::Backend`].
-pub(super) fn read_back(
+pub(super) fn read_back<R>(
     device: &Device,
     operation: &'static str,
     size: u64,
     record: impl FnOnce(&mut ::wgpu::CommandEncoder, &::wgpu::Buffer),
-) -> Result<Vec<u8>> {
+    take: impl FnOnce(&[u8]) -> Result<R>,
+) -> Result<R> {
     let wgpu_device = device.wgpu_device();
     let (staging, error) = scoped(wgpu_device, || {
         let staging = wgpu_device.create_buffer(&::wgpu::BufferDescriptor {
@@ -168,7 +170,7 @@ pub(super) fn read_back(
     let view = staging
         .get_mapped_range(..)
         .map_err(|error| Error::new(ErrorKind::Backend, operation).with_source(error))?;
-    Ok(view.to_vec())
+    take(&view)
 }
 
 /// The number of bytes of elements that [`write_elements`] converts before

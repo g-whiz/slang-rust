@@ -14,7 +14,9 @@ use crate::layout::{
     Scalar, Shape, Structure, UniformBlock, Usage,
 };
 use crate::marshal::{BufferElementType, Element, Value, marshal};
-use crate::texture::TextureFormat;
+use crate::texture::{
+    SamplerFacts, TexelKind, TextureFacts, TextureFormat, TextureShape, TextureType,
+};
 
 fn plan<N: AsRef<str>, B, V, S, A, M>(
     layout: &KernelLayout,
@@ -716,8 +718,8 @@ fn textured() -> KernelLayout {
         name: "sample".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings: vec![
-            resource("image", 0, Usage::Used, Resource::SampledTexture),
-            resource("nearest", 1, Usage::Used, Resource::Sampler),
+            resource("image", 0, Usage::Used, Resource::FLOAT_TEXTURE),
+            resource("nearest", 1, Usage::Used, Resource::PLAIN_SAMPLER),
             storage(
                 "output",
                 0,
@@ -726,8 +728,8 @@ fn textured() -> KernelLayout {
                 16,
                 plain_element(Scalar::Float32, 4),
             ),
-            resource("spare", 3, Usage::Unused, Resource::SampledTexture),
-            resource("spareSampler", 4, Usage::Unused, Resource::Sampler),
+            resource("spare", 3, Usage::Unused, Resource::FLOAT_TEXTURE),
+            resource("spareSampler", 4, Usage::Unused, Resource::PLAIN_SAMPLER),
         ],
         immediates: None,
         structures: Vec::new(),
@@ -737,8 +739,10 @@ fn textured() -> KernelLayout {
 fn texture(format: TextureFormat) -> Arg {
     Argument::Texture(BoundTexture {
         handle: (),
-        format,
-        sampleable: true,
+        facts: TextureFacts {
+            format,
+            ..TextureFacts::PLAIN
+        },
         on_device: true,
     })
 }
@@ -746,6 +750,7 @@ fn texture(format: TextureFormat) -> Arg {
 fn sampler() -> Arg {
     Argument::Sampler(BoundSampler {
         handle: (),
+        facts: SamplerFacts::NEAREST,
         on_device: true,
     })
 }
@@ -803,12 +808,15 @@ fn a_texture_and_a_sampler_are_bound_from_their_arguments() {
 }
 
 #[test]
-fn every_colour_format_can_be_bound_to_a_texture() {
+fn every_format_of_floating_point_numbers_can_be_bound_to_a_texture_of_float() {
     for format in [
         TextureFormat::Rgba8Unorm,
         TextureFormat::Rgba8UnormSrgb,
         TextureFormat::Bgra8Unorm,
         TextureFormat::Bgra8UnormSrgb,
+        TextureFormat::Rgba32Float,
+        TextureFormat::R11G11B10Float,
+        TextureFormat::Depth32Float,
     ] {
         plan(&textured(), &textured_replaced("image", &texture(format)))
             .unwrap_or_else(|error| panic!("{format:?} is rejected: {error}"));
@@ -826,7 +834,7 @@ fn an_unused_texture_and_sampler_may_be_omitted_and_given_ones_are_checked_and_i
         plan_without
     );
     let mut arguments = textured_call();
-    arguments.push(("spare", texture(TextureFormat::Depth32Float)));
+    arguments.push(("spare", texture(TextureFormat::R32Uint)));
     assert_eq!(textured_rejected(&arguments).0, ErrorKind::InvalidArgument);
 }
 
@@ -934,8 +942,10 @@ fn an_argument_of_another_kind_than_its_parameter_is_an_invalid_argument() {
 fn a_texture_or_sampler_of_another_device_is_an_invalid_argument() {
     let other_texture = Argument::Texture(BoundTexture {
         handle: (),
-        format: TextureFormat::Rgba8Unorm,
-        sampleable: true,
+        facts: TextureFacts {
+            format: TextureFormat::Rgba8Unorm,
+            ..TextureFacts::PLAIN
+        },
         on_device: false,
     });
     assert_eq!(
@@ -948,6 +958,7 @@ fn a_texture_or_sampler_of_another_device_is_an_invalid_argument() {
     );
     let other_sampler = Argument::Sampler(BoundSampler {
         handle: (),
+        facts: SamplerFacts::NEAREST,
         on_device: false,
     });
     assert_eq!(
@@ -961,26 +972,120 @@ fn a_texture_or_sampler_of_another_device_is_an_invalid_argument() {
 }
 
 #[test]
-fn a_depth_texture_is_an_invalid_argument() {
+fn a_texture_of_integers_for_a_parameter_of_float_is_an_invalid_argument() {
     assert_eq!(
         textured_rejected(&textured_replaced(
             "image",
-            &texture(TextureFormat::Depth32Float)
+            &texture(TextureFormat::R32Uint)
         )),
         (
             ErrorKind::InvalidArgument,
-            "cannot call a kernel: the texture bound to the parameter `image` of the kernel `sample` has the depth format Depth32Float, which a kernel cannot sample"
+            "cannot call a kernel: the parameter `image` of the kernel `sample` has elements of the scalar type `float`, and a shader reads the format R32Uint of the bound texture as `uint`"
                 .to_owned()
         )
     );
+}
+
+/// The layout of a kernel `shade` that reads two textures through two samplers,
+/// one of which compares, and writes a third.
+fn shading() -> KernelLayout {
+    let written = Resource::Texture(TextureType {
+        shape: TextureShape::D2,
+        kind: TexelKind::Float,
+        access: Access::ReadWrite,
+    });
+    KernelLayout {
+        name: "shade".to_owned(),
+        thread_group_size: [1, 1, 1],
+        bindings: vec![
+            resource("albedo", 0, Usage::Used, Resource::FLOAT_TEXTURE),
+            resource("shadow", 1, Usage::Used, Resource::FLOAT_TEXTURE),
+            resource("smooth", 2, Usage::Used, Resource::PLAIN_SAMPLER),
+            resource(
+                "nearer",
+                3,
+                Usage::Used,
+                Resource::Sampler { compares: true },
+            ),
+            resource("target", 4, Usage::Used, written),
+        ],
+        immediates: None,
+        structures: Vec::new(),
+    }
+}
+
+fn shading_call(albedo: TextureFacts, shadow: TextureFacts) -> Vec<(&'static str, Arg)> {
+    let texture = |facts| {
+        Argument::Texture(BoundTexture {
+            handle: (),
+            facts,
+            on_device: true,
+        })
+    };
+    let sampler = |compares| {
+        Argument::Sampler(BoundSampler {
+            handle: (),
+            facts: SamplerFacts {
+                linear: true,
+                compares,
+            },
+            on_device: true,
+        })
+    };
+    let target = TextureFacts {
+        first_level: 1,
+        identity: 3,
+        ..TextureFacts::PLAIN
+    };
+    vec![
+        ("albedo", texture(albedo)),
+        ("shadow", texture(shadow)),
+        ("smooth", sampler(false)),
+        ("nearer", sampler(true)),
+        ("target", texture(target)),
+    ]
+}
+
+#[test]
+fn a_call_refuses_a_shared_level_and_a_sampler_without_a_texture_and_accepts_a_mixed_one() {
+    let colour = TextureFacts {
+        identity: 2,
+        ..TextureFacts::PLAIN
+    };
+    let depth = TextureFacts {
+        format: TextureFormat::Depth32Float,
+        ..TextureFacts::PLAIN
+    };
+    plan(&shading(), &shading_call(colour, depth)).expect("a shadow map beside a colour texture");
+    let shared = TextureFacts {
+        levels: 3,
+        identity: 3,
+        ..TextureFacts::PLAIN
+    };
+    for (albedo, shadow, texts) in [
+        (
+            shared,
+            depth,
+            ["the mip level 1 of one texture", "`albedo`", "`target`"],
+        ),
+        (colour, colour, ["compares depths", "`nearer`", "`albedo`"]),
+    ] {
+        let error = plan(&shading(), &shading_call(albedo, shadow)).expect_err("refused");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        for text in texts {
+            assert!(error.to_string().contains(text), "{error}");
+        }
+    }
 }
 
 #[test]
 fn a_texture_without_texture_binding_is_an_invalid_argument() {
     let unsampleable = Argument::Texture(BoundTexture {
         handle: (),
-        format: TextureFormat::Bgra8Unorm,
-        sampleable: false,
+        facts: TextureFacts {
+            sampleable: false,
+            ..TextureFacts::PLAIN
+        },
         on_device: true,
     });
     assert_eq!(

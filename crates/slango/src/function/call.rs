@@ -471,8 +471,8 @@ impl<'a> FunctionCall<'a> {
         self.give(path.into(), Setting::Shared(argument))
     }
 
-    /// Binds a texture to the `Texture2D` at the parameter path `path` of a
-    /// global parameter of the module.
+    /// Binds a texture to the parameter path `path` of a global texture
+    /// parameter of the module, such as a `Texture2D`.
     ///
     /// # Examples
     ///
@@ -954,9 +954,11 @@ impl<'a> FunctionCall<'a> {
         call::submit(
             Subject::Function(&self.function.signature.name),
             &prepared.kernel,
-            &prepared.plan,
-            &arguments,
-            prepared.groups,
+            &[call::Dispatch {
+                plan: &prepared.plan,
+                arguments: &arguments,
+                groups: prepared.groups,
+            }],
         )
     }
 

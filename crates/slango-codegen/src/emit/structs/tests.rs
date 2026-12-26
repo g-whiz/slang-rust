@@ -810,7 +810,11 @@ fn a_resource_inside_a_uniform_structure_is_unsupported() {
                 leaf("material.scale", float(1)),
                 Parameter {
                     path: "material.image".to_owned(),
-                    kind: ParameterKind::Texture,
+                    kind: ParameterKind::Texture {
+                        access: Access::ReadOnly,
+                        name: "Texture2D".to_owned(),
+                        scalar: Scalar::Float32,
+                    },
                 },
             ],
         ),

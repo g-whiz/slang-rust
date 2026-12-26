@@ -1,8 +1,12 @@
 use std::num::NonZeroU64;
 
-use super::{bind_group_layout_entries, checked_immediate_size, pipeline_error_kind};
+use super::{
+    bind_group_layout_entries, binding_type, checked_immediate_size, needs_derived_layouts,
+    pipeline_error_kind,
+};
 use crate::error::ErrorKind;
 use crate::layout::{Access, Binding, ElementType, KernelLayout, Resource, UniformBlock, Usage};
+use crate::texture::{TexelKind, TextureShape, TextureType};
 
 fn storage(set: u32, index: u32, usage: Usage, access: Access, stride: u64) -> Binding {
     Binding {
@@ -154,8 +158,8 @@ fn a_texture_and_a_sampler_become_filterable_float_and_filtering_entries() {
         resource,
     };
     let layout = kernel(vec![
-        binding(0, Resource::SampledTexture),
-        binding(1, Resource::Sampler),
+        binding(0, Resource::FLOAT_TEXTURE),
+        binding(1, Resource::PLAIN_SAMPLER),
     ]);
     let visible = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
@@ -226,4 +230,55 @@ fn immediates_on_a_device_without_the_feature_are_unsupported() {
         error.to_string(),
         "cannot load a Slang module: the kernel `run` has `uniform` parameters, which need the feature IMMEDIATES that the device lacks"
     );
+}
+
+#[test]
+fn each_shape_and_scalar_of_a_texture_and_a_comparison_become_their_entries() {
+    let texture = |shape, kind| {
+        Resource::Texture(TextureType {
+            shape,
+            kind,
+            access: Access::ReadOnly,
+        })
+    };
+    for (resource, expected) in [
+        (
+            texture(TextureShape::D3, TexelKind::Uint),
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+        ),
+        (
+            texture(TextureShape::CubeArray, TexelKind::Sint),
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Sint,
+                view_dimension: wgpu::TextureViewDimension::CubeArray,
+                multisampled: false,
+            },
+        ),
+        (
+            Resource::Sampler { compares: true },
+            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+        ),
+    ] {
+        assert_eq!(binding_type(&resource), expected);
+    }
+}
+
+#[test]
+fn only_a_used_sampler_that_compares_needs_derived_layouts() {
+    let sampler = |compares, usage| Binding {
+        path: "pick".to_owned(),
+        set: 0,
+        index: 0,
+        usage,
+        resource: Resource::Sampler { compares },
+    };
+    assert!(needs_derived_layouts(&[sampler(true, Usage::Used)]));
+    assert!(!needs_derived_layouts(&[
+        sampler(true, Usage::Unused),
+        sampler(false, Usage::Used)
+    ]));
 }

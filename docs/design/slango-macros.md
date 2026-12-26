@@ -384,7 +384,7 @@ The layout types stay crate-private. The generated code also asserts at compile 
 
 The encoding has these properties:
 
-- The bytes start with an 8-byte magic header, followed by `ENCODING_VERSION`, which is 4, as a little-endian `u32`. The version changes whenever the bytes of the encoding, or the meaning of any of them, change.
+- The bytes start with an 8-byte magic header, followed by `ENCODING_VERSION`, which is 5, as a little-endian `u32`. Version 5 adds the shape and the scalar kind of a sampled texture, the storage texture, and the comparison of a sampler (SLO-94 of `docs/design/slango.md`). The version changes whenever the bytes of the encoding, or the meaning of any of them, change.
 - The decoder also rejects truncated or malformed bytes with `ErrorKind::InvalidArgument`. The decoder does not panic and bounds every count by the bytes left before it allocates.
 - The decoder accepts at most 256 levels of nested arrays or structures, and only bindings in descriptor sets up to 255, so that a load creates a bounded number of bind group layouts.
 - The encoder returns `ErrorKind::UnsupportedParameter` for a snapshot that the decoder would reject, such as one with a count above `u32::MAX` or a binding in a descriptor set above 255. So it never writes bytes that the decoder refuses.
@@ -566,7 +566,7 @@ the Slang file `<module path>` includes the file `<file>` with `#include` or `__
 
 The function `included_files` finds these files. It goes through the modules in the order of `in_import_order` and returns each file that a module read and that is the file of no module, once, with the first module that lists it. Both functions compare files by their canonical paths, so an `import` through `..` or a symbolic link is no include. A path that cannot be made canonical is compared as it is.
 
-A file that a shader both includes and imports is the file of a module, so the check does not report it (Section 14.6). A custom file system could serve included files from embedded text, but slang-rhi takes no file system and `slang-compiler` defers its own (Section 15.23 of the architecture design).
+A file that a shader both includes and imports is the file of a module, so the check does not report it (Section 14.6). A custom file system could serve included files from embedded text, but slang-rhi takes no file system and `slang-compiler` defers its own (Section 15.22 of the architecture design).
 
 SLM-25. `slango` MUST provide in `__private` two macros, `wgpu_only!` and `rhi_only!`, each defined with `macro_rules!` under the `cfg` of its backend feature to expand to its input, and under the opposite `cfg` to expand to nothing. The generated code MUST put every item that only one backend needs inside the macro of that backend, and name the macros by their full paths through `::slango::__private`.
 
@@ -625,11 +625,15 @@ SLM-17. The generator MUST map each parameter to a field as this table shows, an
 | A structure | The generated struct (Section 7.3) | `set` of each leaf by its dotted path |
 | A structured buffer of an element with a built-in `Element` | `&'a slango::Buffer<T>` | `bind` |
 | A structured buffer of a structure | `&'a slango::Buffer<S>`, with `S` the generated struct | `bind` |
-| A texture | `&'a slango::Texture` | `texture` |
-| A sampler | `&'a slango::Sampler` | `sampler` |
+| A texture, read-only or read-write, of every shape that SLO-94 of `docs/design/slango.md` lists (SLM-45) | `&'a slango::Texture` | `texture` |
+| A sampler, `SamplerState` or `SamplerComparisonState` | `&'a slango::Sampler` | `sampler` |
 | A `RaytracingAccelerationStructure` that the kernel uses, or that a module with ray tracing items declares (SLM-29, SLM-33) | `&'a slango::Tlas` | `tlas` |
 
 The table also holds for the global parameters of the ray tracing entry points (SLM-33), whose setters are those of `slango::Trace`.
+
+SLM-45. The generator MUST map every texture parameter to the one field type `&'a slango::Texture`, and the documentation of the field MUST state the Slang type of the parameter and whether the kernel only reads it or also writes it. The type does not tell the shapes apart, so the documentation is what tells a program which texture to create, and `slango` checks the texture at the dispatch (SLO-95 of `docs/design/slango.md`). The documentation of a sampler field MUST state whether the sampler needs a comparison.
+
+With one type for all textures, a program can pass the handle that `Texture::level` returns to any field. The interface description therefore holds the shape, the scalar kind, and the access of each texture. It does not hold the format of a `[format(...)]` attribute, because the snapshot of `slango` does not hold it (SLO-94 of that design). Neither the generated type nor its documentation therefore names the format. A kernel with a read-write texture gets its bindings in every build, and on the backend `wgpu` its method returns `ErrorKind::Unsupported` (SLO-98 of that design).
 
 A constant buffer or a parameter block has one of two forms:
 
@@ -1144,6 +1148,7 @@ The module `ffi` of its integration-test binary `tests/codegen/` (TEST-10) compi
 - A nested structure that two kernels use.
 - A uniform structure beside an element that is also used as a uniform value.
 - A global acceleration structure with one kernel that uses it and one that does not.
+- From M20, a kernel with a texture of each shape and a read-write texture (SLM-45).
 - A file with only ray tracing entry points.
 - The shader of the example `path-tracer`, which the test reads from `examples/shaders/`.
 
@@ -1194,7 +1199,7 @@ The inputs of the `gpu` tests are dyadic rationals, so an adapter with or withou
 `slango` has these tests of the changes of Section 5:
 
 - Unit tests and `gpu` tests of SLM-5 for each kind of mismatch of a scalar or vector element, and for a built-in element of the same stride bound to a structure.
-- Pure tests of the encoding. They decode every record and variant of the snapshot back to itself, including uniform buffers with arrays, immediates, textures, samplers, and render records, and reject every truncation of an encoding.
+- Pure tests of the encoding. They decode every record and variant of the snapshot back to itself, including uniform buffers with arrays, immediates, sampled and storage textures of every shape, samplers of both kinds, and render records, and reject every truncation of an encoding.
 - A pure test that sets each byte of an encoding to 0 or 255 and checks that it either fails to decode or decodes to a snapshot that encodes to the same bytes.
 - A test that pins the bytes of the encoding to `ENCODING_VERSION`, which guards the version rule of Section 5.3.
 - An `ffi` test that compiles each test shader of `slango` with `precompile_file` and checks that the decoded snapshot equals the snapshot that `Device::load_module` builds, render records included.
@@ -1414,3 +1419,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-32 | 7.8 | `ShaderHitGroup` and `RayTracingPipelineOptions` state the whole pipeline through `new` and setters, with no assumed size, `Shader::ray_tracing_pipeline` passes each stated field to the builder unchanged, and the documentation of each size and of the order of the groups states what is not checked. |
 | SLM-33 | 7.8 | `RayTracingArgs` has a field for every global parameter, used or not. |
 | SLM-34 | 7.8 | `ShaderRayTracingPipeline` traces through the public API with literal paths and offers the pipeline of `slango`. |
+| SLM-45 | 7.2 | Every texture parameter is a field `&Texture`, whose documentation states the Slang type and the access. |

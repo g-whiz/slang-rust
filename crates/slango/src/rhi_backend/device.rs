@@ -13,6 +13,7 @@ use crate::__private::EmbeddedSource;
 use crate::device::{AdapterSelection, DeviceOptions, DeviceType, no_adapter_detail};
 use crate::error::{Error, ErrorKind, Result};
 use crate::function::get_or_try_init;
+use crate::texture::TextureLimits;
 
 const FIND_ADAPTER: &str = "find a GPU adapter";
 const REQUEST: &str = "request a device";
@@ -150,11 +151,17 @@ impl Device {
         self.info().max_buffer_size().unwrap_or(u64::MAX)
     }
 
-    /// Returns the largest width or height of a two-dimensional texture that
-    /// the device allows, or the largest number when the device reports
-    /// none.
-    pub(crate) fn max_texture_dimension(&self) -> u32 {
-        self.info().max_texture_dimension_2d().unwrap_or(u32::MAX)
+    /// Returns the largest number of texels of each shape along one axis, and
+    /// of layers, that the device allows, or the largest number for
+    /// each one that the device does not report.
+    pub(crate) fn texture_limits(&self) -> TextureLimits {
+        let info = self.info();
+        TextureLimits {
+            dimension_2d: info.max_texture_dimension_2d().unwrap_or(u32::MAX),
+            dimension_3d: info.max_texture_dimension_3d().unwrap_or(u32::MAX),
+            dimension_cube: info.max_texture_dimension_cube().unwrap_or(u32::MAX),
+            layers: info.max_texture_layers().unwrap_or(u32::MAX),
+        }
     }
 
     /// Returns the largest number of storage buffers that the device binds

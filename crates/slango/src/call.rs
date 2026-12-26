@@ -17,7 +17,10 @@ use crate::layout::{
 use crate::marshal::{self, BufferElementType, Element, Marshalled, Value};
 use crate::sampler::Sampler;
 use crate::tensor::Tensor;
-use crate::texture::{Texture, TextureFormat};
+use crate::texture::{
+    SamplerFacts, Texture, TextureFacts, TextureType, UsedTexture, check_bound_sampler,
+    check_bound_texture, check_pairs, check_shared_levels,
+};
 
 mod record;
 
@@ -41,8 +44,10 @@ const TRACE: &str = "trace rays with a ray tracing pipeline";
 ///   `RWStructuredBuffer`.
 /// - [`Call::gradient`] binds the gradient of a [`Tensor`] to an
 ///   `RWStructuredBuffer<uint>`.
-/// - [`Call::texture`] binds a [`Texture`] to a `Texture2D`.
-/// - [`Call::sampler`] binds a [`Sampler`] to a `SamplerState`.
+/// - [`Call::texture`] binds a [`Texture`] to a parameter such as a
+///   `Texture2D` or a `RWTexture2D`.
+/// - [`Call::sampler`] binds a [`Sampler`] to a `SamplerState` or a
+///   `SamplerComparisonState`.
 /// - [`Call::tlas`] binds a [`Tlas`] to a
 ///   `RaytracingAccelerationStructure`.
 /// - [`Call::address`] gives the address of a [`Buffer`] to a pointer, such
@@ -154,12 +159,12 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
             }
             Self::Texture(bound) => Argument::Texture(BoundTexture {
                 handle: (),
-                format: bound.format,
-                sampleable: bound.sampleable,
+                facts: bound.facts,
                 on_device: bound.on_device,
             }),
             Self::Sampler(bound) => Argument::Sampler(BoundSampler {
                 handle: (),
+                facts: bound.facts,
                 on_device: bound.on_device,
             }),
             Self::Tlas(bound) => Argument::Tlas(BoundTlas {
@@ -235,16 +240,16 @@ impl<B> Bound<B> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoundTexture<V> {
     pub(crate) handle: V,
-    pub(crate) format: TextureFormat,
-    pub(crate) sampleable: bool,
+    pub(crate) facts: TextureFacts,
     pub(crate) on_device: bool,
 }
 
-/// A sampler bound to a parameter, with the fact that the checks of a call
+/// A sampler bound to a parameter, with the facts that the checks of a call
 /// need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BoundSampler<S> {
     pub(crate) handle: S,
+    pub(crate) facts: SamplerFacts,
     pub(crate) on_device: bool,
 }
 
@@ -503,11 +508,22 @@ impl<'a> Call<'a> {
         self
     }
 
-    /// Binds a texture to the `Texture2D` parameter at a parameter path.
+    /// Binds a texture to the texture parameter at a parameter path, such as a
+    /// `Texture2D` or a `RWTexture3D`.
     ///
-    /// The dispatch checks that the texture belongs to the device of the
-    /// kernel and that a kernel can sample it, which a texture of the depth
-    /// format [`TextureFormat::Depth32Float`] cannot.
+    /// The dispatch checks these rules:
+    ///
+    /// - The texture belongs to the device of the kernel.
+    /// - Its shape is the one of the parameter, so a `Texture2DArray` takes only
+    ///   a texture of [`TextureShape::D2Array`](crate::TextureShape::D2Array).
+    /// - A parameter with elements of `float`, `int`, or `uint` takes a format
+    ///   that a shader reads as such numbers, as
+    ///   [`TextureFormat`](crate::TextureFormat) states.
+    /// - A parameter that the kernel writes, such as a `RWTexture2D`, takes one
+    ///   mip level, which [`Texture::level`] gives, of a texture with
+    ///   [`TextureOptions::with_storage`](crate::TextureOptions::with_storage).
+    /// - No mip level of a texture goes to a parameter that the kernel only
+    ///   reads and to one that it writes. Separate levels of one texture may.
     ///
     /// # Examples
     ///
@@ -552,10 +568,15 @@ impl<'a> Call<'a> {
         self
     }
 
-    /// Binds a sampler to the `SamplerState` parameter at a parameter path.
+    /// Binds a sampler to the `SamplerState` or `SamplerComparisonState`
+    /// parameter at a parameter path.
     ///
     /// The dispatch checks that the sampler belongs to the device of the
-    /// kernel.
+    /// kernel, that it has a comparison exactly when the parameter is a
+    /// `SamplerComparisonState`, and that the kernel reads a texture that the
+    /// sampler can sample, when it reads any.
+    /// [`SamplerOptions`](crate::SamplerOptions) states which textures those
+    /// are, a rule that the shader has to keep.
     ///
     /// # Examples
     ///
@@ -749,9 +770,14 @@ impl<'a> Call<'a> {
     ///   that it writes, one buffer gives its address to a pointer and is
     ///   bound to a parameter, a bound buffer is larger than the device allows
     ///   for a storage buffer, which only a build with the feature `wgpu`
-    ///   checks, a texture has the depth format or cannot be sampled, or the
-    ///   number of thread groups along an axis exceeds the limit of the
-    ///   device.
+    ///   checks, a texture breaks a rule of [`Call::texture`], a kernel
+    ///   without a `SamplerComparisonState` reads a texture of a depth format,
+    ///   which only a build with the feature `wgpu` refuses, a sampler breaks
+    ///   one of [`Call::sampler`], or the number of thread groups along an axis
+    ///   exceeds the limit of the device.
+    /// - [`ErrorKind::Unsupported`], with the feature `wgpu` only, when a
+    ///   kernel without a `SamplerComparisonState` reads a texture of 32-bit
+    ///   floating-point numbers that the device cannot filter.
     /// - [`ErrorKind::UnsupportedParameter`] when the reflected layout of a
     ///   plain value does not hold the value.
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
@@ -795,16 +821,7 @@ impl<'a> Call<'a> {
     ///
     /// Returns an [`Error`] of the kinds that [`Call::dispatch`] returns.
     pub fn dispatch_groups(&self, groups: [u32; 3]) -> Result<()> {
-        let kernel = self.kernel;
-        let plan = self.prepare_groups(groups)?;
-        kernel.inner.dispatch(
-            kernel.device.backend(),
-            self.subject(),
-            &kernel.layout,
-            &plan,
-            &self.arguments,
-            groups,
-        )
+        run(self.kernel, &[(self, groups)])
     }
 
     pub(crate) fn subject(&self) -> Subject<'_> {
@@ -849,20 +866,62 @@ pub(crate) fn prepare(
     Ok(plan)
 }
 
-/// Dispatches `groups` thread groups of `kernel` for `subject` with
+/// Runs each of `calls`, which are calls of `kernel`, over its number of
+/// elements, in their order and in one submission.
+pub(crate) fn dispatch_all(kernel: &Kernel, calls: &[(Call<'_>, [u32; 3])]) -> Result<()> {
+    let calls = calls
+        .iter()
+        .map(|(call, elements)| Ok((call, call.groups_of(*elements)?)))
+        .collect::<Result<Vec<_>>>()?;
+    run(kernel, &calls)
+}
+
+/// Checks the arguments of each of `calls` against the parameters of `kernel`
+/// and dispatches its number of thread groups.
+fn run(kernel: &Kernel, calls: &[(&Call<'_>, [u32; 3])]) -> Result<()> {
+    let plans = calls
+        .iter()
+        .map(|(call, groups)| call.prepare_groups(*groups))
+        .collect::<Result<Vec<_>>>()?;
+    let dispatches: Vec<Dispatch<'_, '_>> = calls
+        .iter()
+        .zip(&plans)
+        .map(|((call, groups), plan)| Dispatch {
+            plan,
+            arguments: &call.arguments,
+            groups: *groups,
+        })
+        .collect();
+    kernel.inner.dispatch(
+        kernel.device.backend(),
+        Subject::Kernel(&kernel.layout.name),
+        &kernel.layout,
+        &dispatches,
+    )
+}
+
+/// What the backend records for one dispatch: `groups` thread groups with
 /// `arguments`, which `plan` planned.
+pub(crate) struct Dispatch<'r, 'a> {
+    pub(crate) plan: &'r Plan,
+    pub(crate) arguments: &'r [(Cow<'a, str>, CallArgument<'a>)],
+    pub(crate) groups: [u32; 3],
+}
+
+/// Runs `dispatches` of `kernel` for `subject`, in their order and in one
+/// submission.
 pub(crate) fn submit(
     subject: Subject<'_>,
     kernel: &Kernel,
-    plan: &Plan,
-    arguments: &[(Cow<'_, str>, CallArgument<'_>)],
-    groups: [u32; 3],
+    dispatches: &[Dispatch<'_, '_>],
 ) -> Result<()> {
     let device = kernel.device.backend();
-    check_workgroups(subject, groups, device.max_workgroups())?;
+    for dispatch in dispatches {
+        check_workgroups(subject, dispatch.groups, device.max_workgroups())?;
+    }
     kernel
         .inner
-        .dispatch(device, subject, &kernel.layout, plan, arguments, groups)
+        .dispatch(device, subject, &kernel.layout, dispatches)
 }
 
 /// Records `argument` for `path`, in place of an earlier argument for the
@@ -917,8 +976,7 @@ pub(crate) fn bound<'a, T: Element>(
 pub(crate) fn texture_argument<'a>(texture: &'a Texture, device: &Device) -> CallArgument<'a> {
     Argument::Texture(BoundTexture {
         handle: texture.backend(),
-        format: texture.format(),
-        sampleable: texture.is_sampleable(),
+        facts: texture.facts(),
         on_device: texture.is_on(device),
     })
 }
@@ -947,6 +1005,7 @@ fn matrix_argument<'a>(matrix: &'a CooperativeVectorMatrix, device: &Device) -> 
 pub(crate) fn sampler_argument<'a>(sampler: &'a Sampler, device: &Device) -> CallArgument<'a> {
     Argument::Sampler(BoundSampler {
         handle: sampler.backend(),
+        facts: sampler.facts(),
         on_device: sampler.is_on(device),
     })
 }
@@ -1085,7 +1144,7 @@ impl Subject<'_> {
 
     /// Returns the subject as the one that runs a shader, such as "a
     /// kernel".
-    fn runner(self) -> &'static str {
+    pub(crate) fn runner(self) -> &'static str {
         match self {
             Self::Kernel(_) => "a kernel",
             Self::Function(_) => "a function",
@@ -1150,10 +1209,10 @@ enum Target<'l> {
     /// The storage buffer at this index of the bindings, with the stride and
     /// the element type of its elements.
     Buffer(usize, u64, &'l ElementType),
-    /// The texture at this index of the bindings.
-    Texture(usize),
-    /// The sampler at this index of the bindings.
-    Sampler(usize),
+    /// The texture at this index of the bindings, with its type.
+    Texture(usize, TextureType),
+    /// The sampler at this index of the bindings, and whether it compares.
+    Sampler(usize, bool),
     /// The acceleration structure at this index of the bindings.
     Tlas(usize),
     /// The cooperative vector matrix at this index of the bindings, with the
@@ -1214,8 +1273,8 @@ fn zeroed_blocks<P: AsRef<Binding>>(bindings: &[P]) -> Vec<Vec<u8>> {
         .map(|binding| match &binding.as_ref().resource {
             Resource::UniformBuffer(block) => zeroed(block),
             Resource::StorageBuffer { .. }
-            | Resource::SampledTexture
-            | Resource::Sampler
+            | Resource::Texture(_)
+            | Resource::Sampler { .. }
             | Resource::AccelerationStructure
             | Resource::CooperativeVectorMatrix { .. } => Vec::new(),
         })
@@ -1231,7 +1290,8 @@ fn zeroed_blocks<P: AsRef<Binding>>(bindings: &[P]) -> Vec<Vec<u8>> {
 /// acceleration structure is stale, whose cooperative vector matrix does not
 /// have the layout that the access of its parameter needs, whose buffer is
 /// empty, has another stride, or has elements of another scalar or vector
-/// type, or whose texture cannot be sampled. An argument for a parameter that
+/// type, or whose texture or sampler does not suit its parameter.
+/// An argument for a parameter that
 /// is not used gets the same checks.
 pub(crate) fn check_arguments<'p, P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, M>(
     parameters: Parameters<'_, P>,
@@ -1261,18 +1321,20 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, 
                 }
                 binding
             }
-            Target::Texture(binding) => {
+            Target::Texture(binding, declared) => {
                 let Argument::Texture(bound) = argument else {
                     return refuse("a texture");
                 };
-                check_texture(subject, path, bound)?;
+                check_on_device(subject, path, "texture", bound.on_device)?;
+                check_bound_texture(subject, path, declared, &bound.facts)?;
                 binding
             }
-            Target::Sampler(binding) => {
+            Target::Sampler(binding, compares) => {
                 let Argument::Sampler(bound) = argument else {
                     return refuse("a sampler");
                 };
                 check_on_device(subject, path, "sampler", bound.on_device)?;
+                check_bound_sampler(subject, path, compares, bound.facts)?;
                 binding
             }
             Target::Tlas(binding) => {
@@ -1333,9 +1395,10 @@ pub(crate) fn check_arguments<'p, P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, 
 }
 
 /// Fails on the first parameter, in the order of the bindings and then the
-/// immediates, that is used and that no argument gives, then on a buffer
-/// that the work both reads and writes, and otherwise returns what the work
-/// binds.
+/// immediates, that is used and that no argument gives, then on a buffer or a
+/// mip level of a texture that the work both reads and writes, then on a
+/// sampler that can sample none of the textures, and otherwise returns what the
+/// work binds.
 ///
 /// `reads` holds the buffers that the work reads outside its parameters,
 /// each with its identity, which are the vertex buffers of the used
@@ -1361,6 +1424,9 @@ pub(crate) fn finish<P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, M>(
     require_arguments(parameters, &given, &set)?;
     check_shared_buffers(parameters, arguments, &given, reads)?;
     check_addressed_buffers(parameters, arguments, &given, &addresses)?;
+    let (textures, samplers) = used_textures_and_samplers(parameters, arguments, &given);
+    check_shared_levels(parameters.subject, &textures)?;
+    check_pairs(parameters.subject, &textures, &samplers)?;
     let entries = parameters
         .bindings
         .iter()
@@ -1399,8 +1465,8 @@ fn require_arguments<P: AsRef<Binding>>(
         }
         let what = match &binding.resource {
             Resource::StorageBuffer { .. } => "buffer",
-            Resource::SampledTexture => "texture",
-            Resource::Sampler => "sampler",
+            Resource::Texture(_) => "texture",
+            Resource::Sampler { .. } => "sampler",
             Resource::AccelerationStructure => "acceleration structure",
             Resource::CooperativeVectorMatrix { .. } => "cooperative vector matrix",
             Resource::UniformBuffer(block) => {
@@ -1528,6 +1594,33 @@ fn check_addressed_buffers<P: AsRef<Binding>, N: AsRef<str>, B, V, S, A, M>(
     Ok(())
 }
 
+/// Returns the textures and the samplers of the used parameters, where `given`
+/// holds the argument of each binding.
+fn used_textures_and_samplers<'l, P: AsRef<Binding>, N, B, V, S, A, M>(
+    parameters: Parameters<'l, P>,
+    arguments: &Arguments<N, B, V, S, A, M>,
+    given: &[Option<usize>],
+) -> (Vec<UsedTexture<'l>>, Vec<(&'l str, SamplerFacts)>) {
+    let mut textures = Vec::new();
+    let mut samplers = Vec::new();
+    for (binding, given) in parameters.bindings.iter().map(AsRef::as_ref).zip(given) {
+        if binding.usage != Usage::Used {
+            continue;
+        }
+        let argument = given.and_then(|index| arguments.get(index));
+        match (&binding.resource, argument) {
+            (Resource::Texture(ty), Some((_, Argument::Texture(bound)))) => {
+                textures.push((binding.path.as_str(), ty.access, bound.facts));
+            }
+            (Resource::Sampler { .. }, Some((_, Argument::Sampler(bound)))) => {
+                samplers.push((binding.path.as_str(), bound.facts));
+            }
+            _ => {}
+        }
+    }
+    (textures, samplers)
+}
+
 fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Option<Target<'l>> {
     for (index, binding) in parameters.bindings.iter().map(AsRef::as_ref).enumerate() {
         match &binding.resource {
@@ -1536,11 +1629,11 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
             } if binding.path == path => {
                 return Some(Target::Buffer(index, *stride, element));
             }
-            Resource::SampledTexture if binding.path == path => {
-                return Some(Target::Texture(index));
+            Resource::Texture(ty) if binding.path == path => {
+                return Some(Target::Texture(index, *ty));
             }
-            Resource::Sampler if binding.path == path => {
-                return Some(Target::Sampler(index));
+            Resource::Sampler { compares } if binding.path == path => {
+                return Some(Target::Sampler(index, *compares));
             }
             Resource::AccelerationStructure if binding.path == path => {
                 return Some(Target::Tlas(index));
@@ -1549,8 +1642,8 @@ fn find<'l, P: AsRef<Binding>>(parameters: Parameters<'l, P>, path: &str) -> Opt
                 return Some(Target::CooperativeVectorMatrix(index, *access));
             }
             Resource::StorageBuffer { .. }
-            | Resource::SampledTexture
-            | Resource::Sampler
+            | Resource::Texture(_)
+            | Resource::Sampler { .. }
             | Resource::AccelerationStructure
             | Resource::CooperativeVectorMatrix { .. } => {}
             Resource::UniformBuffer(block) => {
@@ -1590,8 +1683,8 @@ fn known_paths<P: AsRef<Binding>>(parameters: Parameters<'_, P>) -> Vec<&str> {
         match &binding.resource {
             Resource::UniformBuffer(block) => paths.extend(of_block(block)),
             Resource::StorageBuffer { .. }
-            | Resource::SampledTexture
-            | Resource::Sampler
+            | Resource::Texture(_)
+            | Resource::Sampler { .. }
             | Resource::AccelerationStructure
             | Resource::CooperativeVectorMatrix { .. } => paths.push(&*binding.path),
         }
@@ -1723,24 +1816,6 @@ fn check_gradient(
         ))),
         None => Ok(()),
     }
-}
-
-fn check_texture<V>(subject: Subject<'_>, path: &str, bound: &BoundTexture<V>) -> Result<()> {
-    check_on_device(subject, path, "texture", bound.on_device)?;
-    let runner = subject.runner();
-    if bound.format.is_depth() {
-        return Err(subject.invalid(format!(
-            "the texture bound to the parameter `{path}` of {subject} has the depth format {:?}, which {runner} cannot sample",
-            bound.format
-        )));
-    }
-    if !bound.sampleable {
-        return Err(subject.invalid(format!(
-            "the texture bound to the parameter `{path}` of {subject} lacks the usage {}, which {runner} needs to sample it",
-            backend::SAMPLE_USAGE
-        )));
-    }
-    Ok(())
 }
 
 fn check_matrix<M>(

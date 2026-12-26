@@ -8,9 +8,10 @@ use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
 use super::indirect::Counts;
-use crate::call::{Address, Argument, Bound, CallArgument, Plan, Source, Subject};
+use crate::call::{Address, Argument, Bound, CallArgument, Dispatch, Plan, Source, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{self, Binding, KernelLayout, Messages, Place, Resource, UniformBlock, Usage};
+use crate::texture::TextureFormat;
 
 const LOAD: &str = "load a Slang module";
 
@@ -39,6 +40,11 @@ pub(super) type Scope = Option<usize>;
 pub(super) enum Failure {
     /// slang-rhi failed.
     Rhi(slang_rhi::Error),
+    /// slang-rhi refused the texture of this format for the parameter at the
+    /// path, such as
+    /// one of another format than the parameter declares or Slang derives for
+    /// it.
+    Texture(String, TextureFormat, slang_rhi::Error),
     /// The shader objects hold no parameter at the path, although the layout
     /// snapshot, which comes from the same program, holds one.
     Missing(String),
@@ -62,7 +68,16 @@ impl Failure {
                 &format!("slang-rhi finds no parameter at the path `{path}`"),
             ),
             Self::Mismatch(text) => mismatch(subject, &text),
-            Self::Rhi(error) => rejected(subject, error),
+            Self::Texture(path, format, error)
+                if error.kind() == slang_rhi::ErrorKind::InvalidArgument =>
+            {
+                Error::new(ErrorKind::InvalidArgument, subject.operation())
+                    .with_detail(format!(
+                        "the texture of the format {format:?} bound to the parameter `{path}` of {subject} does not suit it, so bind a texture of the format of the parameter, or add `[format(\"...\")]` with the format of the texture to its declaration"
+                    ))
+                    .with_source(error)
+            }
+            Self::Rhi(error) | Self::Texture(_, _, error) => rejected(subject, error),
         }
     }
 }
@@ -139,19 +154,25 @@ impl Kernel {
         })
     }
 
-    /// Records one dispatch for `subject` of `groups` thread groups with the
-    /// arguments of `plan`, and submits it.
+    /// Records each of `dispatches` for `subject` in a pass of its own, as
+    /// [`Kernel::record_pass`] does, and submits them together.
     pub(crate) fn dispatch(
         &self,
         device: &Device,
         subject: Subject<'_>,
         layout: &KernelLayout,
-        plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
-        groups: [u32; 3],
+        dispatches: &[Dispatch<'_, '_>],
     ) -> Result<()> {
         submit_work(device, subject, |encoder| {
-            self.record_pass(encoder, layout, plan, arguments, Counts::Given(groups))
+            dispatches.iter().try_for_each(|dispatch| {
+                self.record_pass(
+                    encoder,
+                    layout,
+                    dispatch.plan,
+                    dispatch.arguments,
+                    Counts::Given(dispatch.groups),
+                )
+            })
         })
     }
 
@@ -225,8 +246,8 @@ impl Batch {
 
 /// Records the work of `subject` with `record` in `encoder`.
 ///
-/// `record` records one pass. A failure that it returns becomes an error of
-/// `subject`, after which `encoder` can hold a part of the work.
+/// A failure that `record` returns becomes an error of `subject`, after which
+/// `encoder` can hold a part of the work.
 pub(super) fn record_work(
     encoder: &mut CommandEncoder,
     subject: Subject<'_>,
@@ -446,7 +467,11 @@ fn bind(
             Argument::Buffer(bound) | Argument::Gradient(Ok(bound)) => {
                 object.set_buffer(offset, rhi_buffer(bound, path)?)?;
             }
-            Argument::Texture(bound) => object.set_texture(offset, bound.handle.rhi_texture())?,
+            Argument::Texture(bound) => match bound.handle.rhi_view() {
+                Some(view) => object.set_texture_view(offset, view),
+                None => object.set_texture(offset, bound.handle.rhi_texture()),
+            }
+            .map_err(|error| Failure::Texture(path.to_owned(), bound.facts.format, error))?,
             Argument::Sampler(bound) => object.set_sampler(offset, bound.handle.rhi_sampler())?,
             Argument::Tlas(bound) => {
                 object.set_acceleration_structure(offset, bound.handle.rhi_structure())?;

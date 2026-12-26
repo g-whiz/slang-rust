@@ -5,7 +5,7 @@ expression: "bindings(\"ray_tracing.slang\")"
 const _: &str = ::core::include_str!("<shaders>/ray_tracing.slang");
 ::slango::__private::wgpu_only! {
     const _: () = ::core::assert!(
-        ::slango::__private::ENCODING_VERSION == 4,
+        ::slango::__private::ENCODING_VERSION == 5,
         "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
     );
     impl Shader {
@@ -520,9 +520,9 @@ impl ::core::default::Default for Fade {
         pub spare: &'a ::slango::Buffer<u32>,
         /// The acceleration structure bound to the parameter `scene`, through which a ray tracing entry point traces rays.
         pub scene: &'a ::slango::Tlas,
-        /// The texture bound to the parameter `sky`, which a ray tracing entry point samples.
+        /// The texture bound to the parameter `sky`, a `Texture2D` with elements of `float`, which a ray tracing entry point reads.
         pub sky: &'a ::slango::Texture,
-        /// The sampler bound to the parameter `linear`, which states how a ray tracing entry point reads a texture.
+        /// The sampler bound to the parameter `linear`, which states how a ray tracing entry point reads a texture. The parameter is a `SamplerState`, which needs a sampler without a comparison.
         pub linear: &'a ::slango::Sampler,
     }
     /// A ray tracing pipeline of the module, created by

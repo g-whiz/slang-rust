@@ -45,6 +45,11 @@ fn a_constant_buffer_a_texture_a_sampler_and_two_kernels_give_typed_fields() {
 }
 
 #[test]
+fn each_shape_of_a_texture_and_each_sampler_gives_a_documented_field() {
+    insta::assert_snapshot!(bindings("textures.slang"));
+}
+
+#[test]
 fn an_imported_file_is_among_the_files_read_and_included() {
     let precompiled = precompile_file(&shader("imports.slang")).expect("the module compiles");
     let dependencies = &precompiled.interface.dependencies;

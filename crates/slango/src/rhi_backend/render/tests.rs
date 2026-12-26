@@ -179,16 +179,16 @@ fn key(path: &str, scope: Option<RenderStage>) -> BindingKey {
 
 #[test]
 fn a_texture_and_a_sampler_that_dxil_reports_at_one_binding_stay_two_bindings() {
-    let texture = dxil("heights", Usage::Used, Resource::SampledTexture);
-    let sampler = dxil("heightSampler", Usage::Used, Resource::Sampler);
+    let texture = dxil("heights", Usage::Used, Resource::FLOAT_TEXTURE);
+    let sampler = dxil("heightSampler", Usage::Used, Resource::PLAIN_SAMPLER);
     let vertex = [(texture.clone(), GLOBAL), (sampler.clone(), GLOBAL)];
     let fragment = [
         (
-            dxil("heights", Usage::Used, Resource::SampledTexture),
+            dxil("heights", Usage::Used, Resource::FLOAT_TEXTURE),
             GLOBAL,
         ),
         (
-            dxil("heightSampler", Usage::Unused, Resource::Sampler),
+            dxil("heightSampler", Usage::Unused, Resource::PLAIN_SAMPLER),
             GLOBAL,
         ),
     ];
@@ -205,9 +205,9 @@ fn a_texture_and_a_sampler_that_dxil_reports_at_one_binding_stay_two_bindings() 
 
 #[test]
 fn a_global_and_an_entry_point_parameter_that_dxil_reports_at_one_binding_stay_two_bindings() {
-    let global = dxil("colours", Usage::Used, Resource::SampledTexture);
-    let own = dxil("colours", Usage::Used, Resource::SampledTexture);
-    let fragment_own = dxil("colours", Usage::Used, Resource::SampledTexture);
+    let global = dxil("colours", Usage::Used, Resource::FLOAT_TEXTURE);
+    let own = dxil("colours", Usage::Used, Resource::FLOAT_TEXTURE);
+    let fragment_own = dxil("colours", Usage::Used, Resource::FLOAT_TEXTURE);
     let (bindings, keys) = merge_scoped(
         &[(global.clone(), GLOBAL), (own.clone(), OWN)],
         &[(global.clone(), GLOBAL), (fragment_own.clone(), OWN)],
@@ -242,7 +242,7 @@ fn a_global_that_both_stages_use_is_one_binding_visible_to_both() {
 fn bindings_that_merge_by_scope_keep_the_order_of_sets_and_bindings() {
     let first = Binding {
         set: 1,
-        ..dxil("early", Usage::Used, Resource::Sampler)
+        ..dxil("early", Usage::Used, Resource::PLAIN_SAMPLER)
     };
     let second = Binding {
         index: 3,

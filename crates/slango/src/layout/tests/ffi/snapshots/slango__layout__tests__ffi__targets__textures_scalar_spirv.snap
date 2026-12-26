@@ -1,0 +1,17 @@
+---
+source: crates/slango/src/layout/tests/ffi/targets.rs
+expression: "shape_of(&walked).join(\"\\n\")"
+---
+run: `ids` Used texture Texture2D of Uint
+run: `image` Used texture Texture2D of Float
+run: `layers` Used texture Texture2DArray of Float
+run: `nearer` Used sampler, compares true
+run: `shadow` Used texture Texture2D of Float
+run: `skies` Used texture TextureCubeArray of Float
+run: `sky` Used texture TextureCube of Float
+run: `smooth` Used sampler, compares false
+run: `spare` Unused texture Texture2D of Float
+run: `volume` Used texture Texture3D of Sint
+run: `written_layers` Used texture RWTexture2DArray of Uint
+run: `written_volume` Used texture RWTexture3D of Sint
+run: `written` Used texture RWTexture2D of Float

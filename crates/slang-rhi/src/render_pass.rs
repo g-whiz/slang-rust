@@ -10,6 +10,7 @@ use crate::acceleration::Recording;
 use crate::buffer::{Buffer, BufferUsage, Region, check_region};
 use crate::command::{CommandEncoder, run_then_end};
 use crate::error::{self, Error, Operation, Result};
+use crate::format::Format;
 use crate::guard;
 use crate::indirect::{
     Command, DrawKind, IndirectPromise, PassUses, argument_pair, check_arguments,
@@ -18,7 +19,9 @@ use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::render_pipeline::{InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, StreamLayout};
 use crate::shader_object::{self, Pass, ShaderObject, TextureRecord};
-use crate::texture::{Format, Texture, TextureUsage};
+use crate::texture::{Texture, TextureDimension, TextureUsage};
+use crate::texture_access::{PassTextures, Subresources};
+use crate::texture_view::TextureView;
 
 /// What a render pass does with the contents of its colour target when it
 /// begins.
@@ -54,12 +57,42 @@ pub enum DepthLoadOp {
     Clear(f32),
 }
 
+/// The colour target of a render pass, a whole texture or a view.
+#[derive(Clone, Copy, Debug)]
+enum ColourTarget<'t> {
+    Texture(&'t Texture),
+    View(&'t TextureView),
+}
+
+impl<'t> ColourTarget<'t> {
+    fn texture(self) -> &'t Texture {
+        match self {
+            Self::Texture(texture) => texture,
+            Self::View(view) => view.texture(),
+        }
+    }
+
+    fn view(self) -> NonNull<ITextureView> {
+        match self {
+            Self::Texture(texture) => texture.default_view(),
+            Self::View(view) => view.as_non_null(),
+        }
+    }
+
+    fn target(self) -> Target {
+        match self {
+            Self::Texture(texture) => Target::of(texture),
+            Self::View(view) => Target::of_part(view.texture(), view.subresources(), false),
+        }
+    }
+}
+
 /// The description of a render pass that [`CommandEncoder::render_pass`]
 /// records: a colour target, a depth target, or both, each with what the pass
 /// does with its contents when it begins.
 ///
-/// Create one with [`RenderPassDesc::colour`] or [`RenderPassDesc::depth`],
-/// so a description always has a target.
+/// Create one with [`RenderPassDesc::colour`], [`RenderPassDesc::colour_view`],
+/// or [`RenderPassDesc::depth`], so a description always has a target.
 ///
 /// The pass stores what it draws into each target. A pass with a depth
 /// target alone draws nothing, and clears or keeps that target.
@@ -69,7 +102,7 @@ pub enum DepthLoadOp {
 /// See the example of [`CommandEncoder::render_pass`].
 #[derive(Clone, Copy, Debug)]
 pub struct RenderPassDesc<'t> {
-    colour: Option<(&'t Texture, ColourLoadOp)>,
+    colour: Option<(ColourTarget<'t>, ColourLoadOp)>,
     depth: Option<(&'t Texture, DepthLoadOp)>,
 }
 
@@ -77,7 +110,9 @@ impl<'t> RenderPassDesc<'t> {
     /// Creates the description of a pass that draws into `texture` as its
     /// colour target, whose contents the pass loads or clears as `load` says.
     ///
-    /// Add a depth target with [`RenderPassDesc::with_depth_target`].
+    /// The texture has the shape [`TextureDimension::D2`] and one mip level.
+    /// [`RenderPassDesc::colour_view`] draws into a part of any other. Add a
+    /// depth target with [`RenderPassDesc::with_depth_target`].
     ///
     /// # Examples
     ///
@@ -85,7 +120,38 @@ impl<'t> RenderPassDesc<'t> {
     #[must_use]
     pub fn colour(texture: &'t Texture, load: ColourLoadOp) -> Self {
         Self {
-            colour: Some((texture, load)),
+            colour: Some((ColourTarget::Texture(texture), load)),
+            depth: None,
+        }
+    }
+
+    /// Creates the description of a pass that draws into `view`, a view of one
+    /// mip level of one layer of a texture, as its colour target, whose
+    /// contents the pass loads or clears as `load` says.
+    ///
+    /// The size of the target is that of the mip level.
+    ///
+    /// # Examples
+    ///
+    /// This example clears the second mip level of the third layer of an array:
+    ///
+    /// ```
+    /// use slang_rhi::{ColourLoadOp, CommandEncoder, RenderPassDesc, Texture, TextureViewDesc};
+    ///
+    /// fn clear(encoder: &mut CommandEncoder, array: &Texture) -> slang_rhi::Result<()> {
+    ///     let desc = TextureViewDesc::new().with_mips(1..2).with_layers(2..3);
+    ///     let view = array.view(&desc)?;
+    ///     encoder.render_pass(
+    ///         &RenderPassDesc::colour_view(&view, ColourLoadOp::Clear([0.0; 4])),
+    ///         |_pass| Ok(()),
+    ///     )
+    /// }
+    /// # let _ = clear;
+    /// ```
+    #[must_use]
+    pub fn colour_view(view: &'t TextureView, load: ColourLoadOp) -> Self {
+        Self {
+            colour: Some((ColourTarget::View(view), load)),
             depth: None,
         }
     }
@@ -128,7 +194,22 @@ impl<'t> RenderPassDesc<'t> {
     #[must_use]
     pub fn with_colour_target(self, texture: &'t Texture, load: ColourLoadOp) -> Self {
         Self {
-            colour: Some((texture, load)),
+            colour: Some((ColourTarget::Texture(texture), load)),
+            ..self
+        }
+    }
+
+    /// Returns a copy that draws into `view`, a view of one mip level of one
+    /// layer of a texture, as its colour target, whose contents the pass loads
+    /// or clears as `load` says.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`RenderPassDesc::colour_view`].
+    #[must_use]
+    pub fn with_colour_target_view(self, view: &'t TextureView, load: ColourLoadOp) -> Self {
+        Self {
+            colour: Some((ColourTarget::View(view), load)),
             ..self
         }
     }
@@ -154,22 +235,36 @@ struct Target {
     texture: NonNull<ITexture>,
     format: Format,
     usage: TextureUsage,
+    dimension: TextureDimension,
+    range: Subresources,
+    /// Whether the program gave the texture itself and not a view of it.
+    whole: bool,
+    /// The width and the height of the first mip level of the range.
     size: [u32; 2],
 }
 
 impl Target {
     fn of(texture: &Texture) -> Self {
+        Self::of_part(texture, texture.subresources(), true)
+    }
+
+    fn of_part(texture: &Texture, range: Subresources, whole: bool) -> Self {
+        let [width, height, _] = texture.mip_extent(range.mip).unwrap_or_default();
         Self {
             texture: texture.as_non_null(),
             format: texture.format(),
             usage: texture.usage(),
-            size: texture.size(),
+            dimension: texture.dimension(),
+            range,
+            whole,
+            size: [width, height],
         }
     }
 }
 
 /// Checks the targets of a render pass: a colour target of a colour format
-/// with the use of a render target, a depth target of [`Format::D32Float`]
+/// with the use of a render target, which is a two-dimensional texture of one
+/// mip level or a view of one mip level of one layer, a depth target of [`Format::D32Float`]
 /// with the use of a depth target and, beside a colour target, its size, and a
 /// clear depth from 0 to 1.
 fn check_targets(
@@ -188,6 +283,14 @@ fn check_targets(
         if !colour.usage.contains(TextureUsage::RENDER_TARGET) {
             return invalid(String::from(
                 "the colour target does not have the use RENDER_TARGET",
+            ));
+        }
+        if (colour.range.mip_count, colour.range.layer_count) != (1, 1)
+            || (colour.whole && colour.dimension != TextureDimension::D2)
+        {
+            return invalid(format!(
+                "the colour target covers {} mip levels of {} layers of the shape {:?}, and a pass draws into a D2 texture of one mip level or a view of one mip level of one layer",
+                colour.range.mip_count, colour.range.layer_count, colour.dimension
             ));
         }
     }
@@ -275,26 +378,6 @@ fn check_formats(
         ));
     }
     Ok(())
-}
-
-/// Checks that no texture of `sampled`, the textures that a shader object of
-/// the pass bound, is a target of the pass, for `operation`.
-fn check_sampled(
-    sampled: &[NonNull<ITexture>],
-    targets: &[Target],
-    operation: Operation,
-) -> Result<()> {
-    if sampled
-        .iter()
-        .any(|texture| targets.iter().any(|target| target.texture == *texture))
-    {
-        Err(Error::invalid(
-            operation,
-            "a texture that a shader object of the pass binds is also a target of the pass",
-        ))
-    } else {
-        Ok(())
-    }
 }
 
 /// Returns whether a buffer of `size` bytes holds `count` elements of
@@ -677,7 +760,9 @@ impl CommandEncoder {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when a target belongs to another
     /// device, when the colour target has a depth format or lacks the use
-    /// [`TextureUsage::RENDER_TARGET`], when the depth target is not of
+    /// [`TextureUsage::RENDER_TARGET`], when it is neither a texture of the
+    /// shape [`TextureDimension::D2`] with one mip level nor a view of one mip
+    /// level of one layer, when the depth target is not of
     /// [`Format::D32Float`], lacks the use [`TextureUsage::DEPTH_STENCIL`],
     /// or differs in size from the colour target, or when the clear depth is
     /// outside the range from 0 to 1. Returns an error of kind
@@ -701,7 +786,7 @@ impl CommandEncoder {
         )?;
         let device = self.device().as_non_null();
         for (texture, kind) in [
-            (desc.colour.map(|(texture, _)| texture), "colour"),
+            (desc.colour.map(|(target, _)| target.texture()), "colour"),
             (desc.depth.map(|(texture, _)| texture), "depth"),
         ] {
             if texture.is_some_and(|texture| texture.device_ptr() != device) {
@@ -712,19 +797,19 @@ impl CommandEncoder {
                 .into());
             }
         }
-        let colour = desc.colour.map(|(texture, _)| Target::of(texture));
+        let colour = desc.colour.map(|(target, _)| target.target());
         let depth = desc.depth.map(|(texture, _)| Target::of(texture));
         check_targets(colour, depth, desc.depth.map(|(_, load)| load))?;
         let colour_attachment = desc
             .colour
-            .map(|(texture, load)| colour_attachment(texture.view(), load));
+            .map(|(target, load)| colour_attachment(target.view(), load));
         let depth_attachment = desc.depth.map(|(texture, load)| {
             let (load_op, clear) = match load {
                 DepthLoadOp::Load => (slang_rhi_sys::LoadOp::Load, 1.0),
                 DepthLoadOp::Clear(depth) => (slang_rhi_sys::LoadOp::Clear, depth),
             };
             slang_rhi_sys::RenderPassDepthStencilAttachment {
-                view: texture.view().as_ptr(),
+                view: texture.default_view().as_ptr(),
                 depthLoadOp: load_op,
                 depthStoreOp: slang_rhi_sys::StoreOp::Store,
                 depthClearValue: clear,
@@ -744,9 +829,10 @@ impl CommandEncoder {
             // SAFETY: `encoder` is live while `self` lives, and no other pass
             // of it is open, because every pass ends before this method
             // returns or unwinds. `raw_desc` names at most one colour and one
-            // depth attachment, each the live default view of a target of
-            // this device that `desc` borrows through the call, of the format
-            // and the use that its attachment needs by the checks above, and
+            // depth attachment, each a live view of a target of this device
+            // that `desc` borrows through the call, of the format and the use
+            // that its attachment needs and of one mip level of one layer by
+            // the checks above, and
             // slang-rhi copies the attachments and keeps a reference to each
             // view.
             unsafe { ICommandEncoder::beginRenderPass(encoder, &raw const raw_desc) }
@@ -778,6 +864,11 @@ unsafe fn run_render_pass<R, E>(
     recording: &RefCell<Recording>,
     f: impl FnOnce(&mut RenderPassEncoder<'_>) -> std::result::Result<R, E>,
 ) -> std::result::Result<R, E> {
+    let targets = colour
+        .into_iter()
+        .chain(depth)
+        .map(|target| (target.texture, target.range))
+        .collect();
     let pass = RenderPassEncoder {
         raw,
         device,
@@ -786,7 +877,7 @@ unsafe fn run_render_pass<R, E>(
         pipeline: None,
         vertex_buffers: Vec::new(),
         index_buffer: None,
-        textures: RefCell::new(Vec::new()),
+        textures: RefCell::new(PassTextures::new(targets)),
         uses: PassUses::default(),
         recording,
         encoder: PhantomData,
@@ -833,7 +924,10 @@ impl RenderPassEncoder<'_> {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
     /// that names the parameter when `f` returns a value and leaves a
     /// parameter unset that the program needs, as the section
-    /// [Unset parameters](crate#unset-parameters) states.
+    /// [Unset parameters](crate#unset-parameters) states, and one of the same
+    /// kind when the textures and samplers that `f` sets do not go together, as
+    /// [`ShaderObject::set_texture`](crate::ShaderObject::set_texture) and
+    /// [`ShaderObject::set_sampler`](crate::ShaderObject::set_sampler) state.
     pub fn bind_pipeline<R, E: From<Error>>(
         &mut self,
         pipeline: &RenderPipeline,
@@ -998,10 +1092,11 @@ impl RenderPassEncoder<'_> {
     /// before any call into slang-rhi, when no pipeline is bound in the pass,
     /// when the colour or depth format of the pipeline differs from that of
     /// the targets of the pass, such as in a pass without a colour target,
-    /// when a texture that a shader object of the pass binds is a target of
-    /// the pass, or when a vertex stream of the pipeline has no vertex buffer
-    /// or one that holds fewer elements than the vertices, or the instances
-    /// for a stream that steps for each instance.
+    /// when the pass bound a texture with a mip level and a layer that is a
+    /// target of the pass, when it bound one mip level of one layer both to a
+    /// read-only and to a read-write parameter, or when a vertex stream of the
+    /// pipeline has no vertex buffer or one that holds fewer elements than the
+    /// vertices, or the instances for a stream that steps for each instance.
     pub fn draw(&mut self, vertex_count: u32, instance_count: u32) -> Result<()> {
         self.prepare(Draw::Vertices {
             vertices: vertex_count,
@@ -1248,8 +1343,7 @@ impl RenderPassEncoder<'_> {
             pipeline.formats,
             operation,
         )?;
-        let targets: Vec<Target> = self.colour.into_iter().chain(self.depth).collect();
-        check_sampled(&self.textures.borrow(), &targets, operation)?;
+        self.textures.borrow().check_draw(operation)?;
         let sizes: Vec<u64> = self
             .vertex_buffers
             .iter()
@@ -1312,19 +1406,22 @@ mod tests {
 
     use super::{
         BoundPipeline, ColourLoadOp, DepthLoadOp, Draw, PassBuffer, RenderPassEncoder, Target,
-        check_formats, check_index_buffer, check_sampled, check_targets, check_vertex_buffers,
-        colour_attachment, holds, render_state, run_render_pass,
+        check_formats, check_index_buffer, check_targets, check_vertex_buffers, colour_attachment,
+        holds, render_state, run_render_pass,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType, Region};
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeBuffer, FakeRenderPass, FakeRenderPipeline, Log};
+    use crate::format::Format;
     use crate::indirect::{DrawKind, IndirectPromise};
     use crate::owned::Owned;
     use crate::parameters::Parameters;
     use crate::render_pipeline::{InputSlotClass, StreamLayout};
-    use crate::shader_object::{BindingRange, BoundTexture, RangeKind, ShaderOffset, TextureType};
-    use crate::texture::{Format, TextureUsage};
+    use crate::shader_object::tests::{PLAIN_2D, bound_texture};
+    use crate::shader_object::{BindingRange, BoundTexture, RangeKind, ShaderObject, ShaderOffset};
+    use crate::texture::{TextureDimension, TextureUsage};
+    use crate::texture_access::{PassTextures, Subresources, TextureAccess};
 
     fn device(address: usize) -> NonNull<IDevice> {
         NonNull::new(std::ptr::without_provenance_mut(address)).expect("non-zero")
@@ -1334,11 +1431,21 @@ mod tests {
         NonNull::new(std::ptr::without_provenance_mut(address)).expect("non-zero")
     }
 
+    const WHOLE: Subresources = Subresources {
+        mip: 0,
+        mip_count: 1,
+        layer: 0,
+        layer_count: 1,
+    };
+
     fn colour(size: [u32; 2]) -> Target {
         Target {
             texture: texture(64),
             format: Format::Rgba8Unorm,
             usage: TextureUsage::RENDER_TARGET | TextureUsage::COPY_SOURCE,
+            dimension: TextureDimension::D2,
+            range: WHOLE,
+            whole: true,
             size,
         }
     }
@@ -1348,6 +1455,9 @@ mod tests {
             texture: texture(128),
             format: Format::D32Float,
             usage: TextureUsage::DEPTH_STENCIL,
+            dimension: TextureDimension::D2,
+            range: WHOLE,
+            whole: true,
             size,
         }
     }
@@ -1395,6 +1505,17 @@ mod tests {
             Some(DepthLoadOp::Load),
         )
         .expect("a loaded depth");
+        let layer = Target {
+            dimension: TextureDimension::D2Array,
+            range: Subresources {
+                mip: 2,
+                layer: 3,
+                ..WHOLE
+            },
+            whole: false,
+            ..colour([4, 4])
+        };
+        check_targets(Some(layer), None, None).expect("one mip level of one layer");
     }
 
     #[test]
@@ -1415,7 +1536,23 @@ mod tests {
             usage: TextureUsage::COPY_SOURCE,
             ..depth([4, 4])
         };
+        let ranged = |mip_count, layer_count| Target {
+            range: Subresources {
+                mip_count,
+                layer_count,
+                ..WHOLE
+            },
+            whole: false,
+            ..colour([4, 4])
+        };
+        let whole_array = Target {
+            dimension: TextureDimension::D2Array,
+            ..colour([4, 4])
+        };
         let cases = [
+            (Some(ranged(2, 1)), None, None),
+            (Some(ranged(1, 2)), None, None),
+            (Some(whole_array), None, None),
             (Some(no_use), None, None),
             (Some(depth_as_colour), None, None),
             (None, Some(colour_as_depth), None),
@@ -1482,19 +1619,6 @@ mod tests {
             let error = check_formats(colour, depth, pipeline, operation).expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
             assert_eq!(error.operation(), Operation::Draw);
-        }
-    }
-
-    #[test]
-    fn check_sampled_refuses_a_target_that_a_shader_object_binds() {
-        let operation = Operation::Draw;
-        let targets = [colour([4, 4]), depth([4, 4])];
-        check_sampled(&[texture(256)], &targets, operation).expect("another texture");
-        check_sampled(&[], &targets, operation).expect("no texture");
-        for sampled in [texture(64), texture(128)] {
-            let error =
-                check_sampled(&[texture(256), sampled], &targets, operation).expect_err("a target");
-            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         }
     }
 
@@ -1765,9 +1889,17 @@ mod tests {
                 })?;
                 let missing = pass.prepare(draw).expect_err("no vertex buffer");
                 pass.vertex_buffers = vec![pass_buffer(&log, "vertices", 0)];
-                pass.textures.borrow_mut().push(texture(64));
+                let targets = vec![(texture(64), WHOLE)];
+                let unused = pass.textures.replace(PassTextures::new(targets));
+                pass.textures.borrow_mut().extend(&[TextureAccess {
+                    texture: texture(64),
+                    range: WHOLE,
+                    writes: false,
+                    filterable: true,
+                    depth: false,
+                }]);
                 let sampled = pass.prepare(draw).expect_err("the target is sampled");
-                pass.textures.borrow_mut().clear();
+                pass.textures.replace(unused);
                 if operation == Operation::DrawIndexedIndirect {
                     let no_index = pass.prepare(draw).expect_err("no index buffer");
                     assert_eq!(no_index.kind(), ErrorKind::InvalidArgument);
@@ -1930,10 +2062,7 @@ mod tests {
         let view = FakeBuffer::create(&log, "view");
         let range = BindingRange {
             binding_count: 1,
-            kind: RangeKind::ReadOnlyTexture(TextureType {
-                plain_2d: true,
-                float: true,
-            }),
+            kind: RangeKind::ReadOnlyTexture(PLAIN_2D),
             uniform_offset: Some(0),
         };
         let error = with_pass(pass, |pass| {
@@ -1944,9 +2073,9 @@ mod tests {
                     BoundTexture {
                         texture: texture(64),
                         view: view.cast(),
-                        device: device(8),
-                        usage: TextureUsage::SHADER_RESOURCE,
+                        ..bound_texture(TextureUsage::SHADER_RESOURCE)
                     },
+                    &|| None,
                 )
             })?;
             pass.bind(bound(&log, &[]), &Parameters::default(), |_root| {
@@ -1989,6 +2118,194 @@ mod tests {
     }
 
     #[test]
+    fn a_draw_ignores_a_texture_that_the_bind_replaced_or_that_a_failed_bind_set() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let view = FakeBuffer::create(&log, "view");
+        let set = |root: &mut ShaderObject<'_>, address, writes| {
+            let (kind, usage) = if writes {
+                (
+                    RangeKind::MutableTexture(PLAIN_2D),
+                    TextureUsage::UNORDERED_ACCESS,
+                )
+            } else {
+                (
+                    RangeKind::ReadOnlyTexture(PLAIN_2D),
+                    TextureUsage::SHADER_RESOURCE,
+                )
+            };
+            root.bind_texture(
+                ShaderOffset::new(0, 0, 0, 1),
+                Some(BindingRange {
+                    binding_count: 1,
+                    kind,
+                    uniform_offset: Some(0),
+                }),
+                BoundTexture {
+                    texture: texture(address),
+                    view: view.cast(),
+                    ..bound_texture(usage)
+                },
+                &|| None,
+            )
+        };
+        with_pass(pass, |pass| {
+            let parameters = Parameters::default();
+            pass.bind(bound(&log, &[]), &parameters, |root| {
+                set(root, 64, false)?;
+                set(root, 256, false)?;
+                set(root, 1024, false)
+            })?;
+            pass.draw(3, 1)?;
+            pass.bind(bound(&log, &[]), &parameters, |root| -> crate::Result<()> {
+                set(root, 64, false)?;
+                Err(Error::invalid(Operation::SetData, "a failure"))
+            })
+            .expect_err("the closure fails");
+            let unset = Parameters::fake(false, &[(0, 1, "`colours`")], 64);
+            pass.bind(bound(&log, &[]), &unset, |root| set(root, 512, false))
+                .expect_err("a parameter is missing");
+            for address in [256, 512] {
+                pass.bind(bound(&log, &[]), &parameters, |root| {
+                    set(root, address, true)
+                })?;
+                pass.draw(3, 1)?;
+            }
+            pass.bind(bound(&log, &[]), &parameters, |root| set(root, 1024, true))?;
+            let error = pass.draw(3, 1).expect_err("one bind reads and one writes");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::Draw);
+            Ok(())
+        })
+        .expect("the draws are valid");
+        // SAFETY: the test owns the reference of `create` of each fake and
+        // releases each once. The pass releases its root object, which
+        // releases the view, when the pass is freed.
+        unsafe { FakeRenderPass::release_raw(pass) };
+        // SAFETY: as above.
+        unsafe { FakeBuffer::release_raw(view) };
+    }
+
+    #[test]
+    fn a_bind_and_a_draw_accept_two_layers_of_one_mip_level_for_two_uses() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let view = FakeBuffer::create(&log, "view");
+        let set = |root: &mut ShaderObject<'_>, index, (address, layer), writes| {
+            let (kind, usage) = if writes {
+                (
+                    RangeKind::MutableTexture(PLAIN_2D),
+                    TextureUsage::UNORDERED_ACCESS,
+                )
+            } else {
+                (
+                    RangeKind::ReadOnlyTexture(PLAIN_2D),
+                    TextureUsage::SHADER_RESOURCE,
+                )
+            };
+            root.bind_texture(
+                ShaderOffset::new(0, 0, index, 1),
+                Some(BindingRange {
+                    binding_count: 1,
+                    kind,
+                    uniform_offset: Some(0),
+                }),
+                BoundTexture {
+                    texture: texture(address),
+                    view: view.cast(),
+                    range: Subresources { layer, ..WHOLE },
+                    ..bound_texture(usage)
+                },
+                &|| None,
+            )
+        };
+        with_pass(pass, |pass| {
+            let parameters = Parameters::default();
+            pass.bind(bound(&log, &[]), &parameters, |root| {
+                set(root, 0, (256, 0), false)?;
+                set(root, 1, (256, 1), true)?;
+                set(root, 2, (64, 1), false)
+            })?;
+            pass.draw(3, 1)?;
+            let error = pass
+                .bind(bound(&log, &[]), &parameters, |root| {
+                    set(root, 0, (256, 1), false)?;
+                    set(root, 1, (256, 1), true)
+                })
+                .expect_err("one layer is read and written");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::BindRenderPipeline);
+            pass.bind(bound(&log, &[]), &parameters, |root| {
+                set(root, 0, (64, 0), false)
+            })?;
+            let error = pass.draw(3, 1).expect_err("the layer is the target");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::Draw);
+            Ok(())
+        })
+        .expect("the layers differ");
+        // SAFETY: the test owns the reference of `create` of each fake and
+        // releases each once. The pass releases its root object, which
+        // releases the view, when the pass is freed.
+        unsafe { FakeRenderPass::release_raw(pass) };
+        // SAFETY: as above.
+        unsafe { FakeBuffer::release_raw(view) };
+    }
+
+    #[test]
+    fn a_draw_refuses_the_depth_target_as_a_bound_texture_with_or_without_a_colour_target() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let sampled = |address| TextureAccess {
+            texture: texture(address),
+            range: WHOLE,
+            writes: false,
+            filterable: false,
+            depth: true,
+        };
+        let assert_refused = |result: crate::Result<()>| {
+            let error = result.expect_err("the target is sampled");
+            assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+            assert_eq!(error.operation(), Operation::Draw);
+            assert!(
+                error.to_string().contains("also a target of the pass"),
+                "{error}"
+            );
+        };
+        for colour in [None, Some(colour([4, 4]))] {
+            // SAFETY: the fake pass lives until the test releases it, nothing
+            // else uses it during the call, and the targets are never
+            // dereferenced.
+            let result = unsafe {
+                run_render_pass(
+                    pass,
+                    device(8),
+                    (colour, Some(depth([4, 4]))),
+                    &RefCell::default(),
+                    |pass| {
+                        pass.textures.borrow_mut().extend(&[sampled(256)]);
+                        pass.textures.borrow().check_draw(Operation::Draw)?;
+                        pass.textures.borrow_mut().extend(&[sampled(128)]);
+                        assert_refused(pass.textures.borrow().check_draw(Operation::Draw));
+                        if colour.is_some() {
+                            let formats = (Format::Rgba8Unorm, Some(Format::D32Float));
+                            pass.pipeline = Some(BoundPipeline {
+                                formats,
+                                ..bound(&log, &[])
+                            });
+                            assert_refused(pass.draw(3, 1));
+                        }
+                        crate::Result::Ok(())
+                    },
+                )
+            };
+            result.expect("the closure succeeds");
+        }
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRenderPass::release_raw(pass) };
+    }
+
+    #[test]
     fn a_draw_refuses_a_target_that_a_shader_object_of_the_pass_bound() {
         let log = Log::new();
         let pass = FakeRenderPass::create(&log, "pass");
@@ -1996,8 +2313,26 @@ mod tests {
             pass.bind(bound(&log, &[]), &Parameters::default(), |_root| {
                 crate::Result::Ok(())
             })?;
-            pass.textures.borrow_mut().push(texture(64));
-            pass.draw(3, 1)
+            let access = |address, mip, writes| TextureAccess {
+                texture: texture(address),
+                range: Subresources { mip, ..WHOLE },
+                writes,
+                filterable: true,
+                depth: false,
+            };
+            pass.textures.borrow_mut().extend(&[access(64, 1, false)]);
+            pass.draw(3, 1).expect("another mip level of the target");
+            pass.textures.borrow_mut().extend(&[access(256, 0, false)]);
+            pass.textures.borrow_mut().extend(&[access(256, 0, true)]);
+            let conflict = pass.draw(3, 1).expect_err("one is read and written");
+            assert_eq!(conflict.operation(), Operation::Draw);
+            pass.textures.borrow_mut().extend(&[access(64, 0, false)]);
+            let error = pass.draw(3, 1).expect_err("the target is sampled");
+            assert!(
+                error.to_string().contains("also a target of the pass"),
+                "{error}"
+            );
+            Err::<(), _>(error)
         })
         .expect_err("the target is sampled");
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);

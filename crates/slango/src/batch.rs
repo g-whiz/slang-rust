@@ -51,17 +51,23 @@ const GROUP: &str = "group commands of a batch";
 ///
 /// A call that does not take the batch is not part of it.
 /// [`Buffer::write`](crate::Buffer::write),
-/// [`Buffer::read`](crate::Buffer::read), a single dispatch, a call of a
-/// function, and a build of an acceleration structure submit their own work
-/// at once, so they take effect before every command of a batch that is
-/// still open. A `Buffer::write` between two recorded commands therefore runs
-/// before both, and both see the new elements.
+/// [`Buffer::read`](crate::Buffer::read),
+/// [`Texture::write_level`](crate::Texture::write_level),
+/// [`Texture::read_level`](crate::Texture::read_level),
+/// [`Texture::generate_mip_levels`](crate::Texture::generate_mip_levels), a
+/// single dispatch, a call of a function, and a build of an acceleration
+/// structure submit their own work at once, so they take effect before every
+/// command of a batch that is still open. A `Buffer::write` between two
+/// recorded commands therefore runs before both, and both see the new
+/// elements.
 ///
 /// A command that a check refuses adds nothing, and the program can correct
 /// it and go on with the batch. After an error of slang-rhi while a command
 /// is recorded, the batch can hold a part of that command, so every later
 /// call with it fails with [`ErrorKind::Backend`], [`Batch::submit`]
-/// included.
+/// included. slang-rhi itself refuses a texture whose format does not suit its
+/// parameter, and a draw that samples or writes its own target, so the program
+/// records the commands again in a new batch after these mistakes.
 ///
 /// A batch that is dropped runs nothing. A batch is neither [`Send`] nor
 /// [`Sync`], because it stays on the thread that created its [`Device`]. This
