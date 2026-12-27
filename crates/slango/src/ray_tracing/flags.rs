@@ -1,7 +1,8 @@
 use std::fmt;
 
 use super::{HitGroup, Lists, first_duplicate, invalid};
-use crate::call::{Argument, Arguments, Subject};
+use crate::acceleration::Needs;
+use crate::call::{Argument, Arguments, Heap, Subject};
 use crate::error::Result;
 
 bitflags::bitflags! {
@@ -13,7 +14,9 @@ bitflags::bitflags! {
     /// [`RayTracingPipelineBuilder::flags`](crate::RayTracingPipelineBuilder::flags)
     /// sets them, and [`Trace::dispatch`](crate::Trace::dispatch) and
     /// [`Trace::record`](crate::Trace::record) refuse a [`Tlas`](crate::Tlas)
-    /// with geometry whose flag the pipeline lacks. A kernel with a ray query
+    /// with geometry whose flag the pipeline lacks, also one in a
+    /// [`ResourceTable`](crate::ResourceTable) of the trace when the code
+    /// reaches resources through handles. A kernel with a ray query
     /// needs no flag.
     ///
     /// # Examples
@@ -142,23 +145,45 @@ fn check_without_entry_point(group: &HitGroup) -> Result<()> {
 /// Fails with [`InvalidArgument`](crate::ErrorKind::InvalidArgument) on the
 /// first top-level acceleration structure among `arguments` that holds
 /// geometry whose flag is not among `flags`, the flags of the pipeline of the
-/// trace `subject`.
+/// trace `subject`, and then on the first one in the tables of `heap` when the
+/// code reads the bindless heap, because it can reach any of them.
 pub(super) fn check_traced_geometry<N: AsRef<str>, B, V, S, A, M>(
     subject: Subject<'_>,
     flags: RayTracingPipelineFlags,
     arguments: &Arguments<N, B, V, S, A, M>,
+    heap: Heap<'_>,
 ) -> Result<()> {
+    let check = |needs: &Needs, place: &dyn fmt::Display| {
+        let missing = needs.get() - flags;
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(subject.invalid(format!(
+            "{place} of {subject} holds geometry that needs {} of `RayTracingPipelineFlags`, which the pipeline lacks, so set it with `RayTracingPipelineBuilder::flags`",
+            Names(missing)
+        )))
+    };
     for (path, argument) in arguments {
         let Argument::Tlas(bound) = argument else {
             continue;
         };
-        let missing = bound.needs.get() - flags;
-        if !missing.is_empty() {
-            return Err(subject.invalid(format!(
-                "the acceleration structure bound to the parameter `{}` of {subject} holds geometry that needs {} of `RayTracingPipelineFlags`, which the pipeline lacks, so set it with `RayTracingPipelineBuilder::flags`",
-                path.as_ref(),
-                Names(missing)
-            )));
+        check(
+            &bound.needs,
+            &format_args!(
+                "the acceleration structure bound to the parameter `{}`",
+                path.as_ref()
+            ),
+        )?;
+    }
+    if heap.uses {
+        for structure in heap.structures() {
+            check(
+                &structure.needs,
+                &format_args!(
+                    "an acceleration structure in a resource table of the {}",
+                    subject.request()
+                ),
+            )?;
         }
     }
     Ok(())

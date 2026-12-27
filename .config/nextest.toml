@@ -20,10 +20,10 @@ default-filter = "not test(/(^|::)(ffi|gpu|hw_gpu)::/)"
 # The tests of the GPU tier of slango print the adapter that they ran on, and
 # this keeps that output in the log of every run that selects them, including
 # CI, where it records which adapter each runner provides. The tests of the
-# generated kernels print the line of a skip when Slang finds no downstream
-# compiler for a target.
+# generated kernels and of unused arrays of handles print the line of a skip
+# when Slang finds no downstream compiler for a target.
 [[profile.default.overrides]]
-filter = "package(slango) & test(/(^|::)gpu::|^function::generate::tests::ffi::/)"
+filter = "package(slango) & test(/(^|::)gpu::|^function::generate::tests::ffi::|^layout::tests::ffi::targets::an_unused_array_of_handles_/)"
 success-output = "final"
 
 # A test of ray tracing of slang-rhi-sys that finds no ray tracing on its
@@ -31,6 +31,20 @@ success-output = "final"
 # together with the adapter of a test that ran.
 [[profile.default.overrides]]
 filter = "package(slang-rhi-sys) & test(/^gpu::ray_query::/)"
+success-output = "final"
+
+# A test of slang-rhi-sys that needs the bindless descriptor heap passes as a
+# skip on a device without it, and this keeps the line that says so in the log,
+# together with the adapter of a test that ran.
+[[profile.default.overrides]]
+filter = "package(slang-rhi-sys) & test(/^gpu::bindless::/)"
+success-output = "final"
+
+# A test of the resource tables of slang-rhi passes as a skip on a device
+# without bindless resources, and this keeps the line that says so in the log,
+# together with the adapter of a test that ran.
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::resource_table::/)"
 success-output = "final"
 
 # A test of ray tracing of slang-rhi that finds no ray tracing on its device
@@ -41,11 +55,12 @@ filter = "package(slang-rhi) & test(/^gpu::ray_tracing::/)"
 success-output = "final"
 
 # A test of the example path-tracer or of the generated ray tracing items passes
-# as a skip on a device without ray tracing, and one of a CUDA device without a
-# CUDA adapter. This keeps the line that says so in the log, together with the
+# as a skip on a device without ray tracing, one of the generated handles on a
+# device without bindless resources, and one of a CUDA device without a CUDA
+# adapter. This keeps the line that says so in the log, together with the
 # adapter of a test that ran.
 [[profile.default.overrides]]
-filter = "package(slang-rust-examples) & test(/^gpu::(path_tracer|generated::ray_tracing)::/)"
+filter = "package(slang-rust-examples) & test(/^gpu::(path_tracer|generated::(ray_tracing|handles))::/)"
 success-output = "final"
 
 # The test of the example fit-function prints the adapter and the losses of the

@@ -196,6 +196,50 @@ fn with_ray_tracing(test: &str, device: Device, needs: &[RayTracingFeature]) -> 
     None
 }
 
+/// The environment variable that makes a test of bindless resources fail
+/// instead of skipping on a device that lacks them.
+#[cfg(feature = "rhi")]
+const REQUIRE_BINDLESS: &str = "SLANG_RUST_REQUIRE_BINDLESS";
+
+/// Creates the device of the tests for the test of bindless resources `test`,
+/// or prints the line of a skip and returns `None` when the device does not
+/// offer them.
+///
+/// The test fails instead of skipping when `SLANG_RUST_REQUIRE_BINDLESS` is
+/// `1`, and it fails as every test of the tier does when it finds no adapter
+/// or the device does not open.
+#[cfg(feature = "rhi")]
+pub(crate) fn bindless_device(test: &str) -> Option<Device> {
+    with_bindless(test, device())
+}
+
+/// Creates the device of the tests for the test `test` of ray tracing with
+/// bindless resources, or prints the line of a skip and returns `None` when
+/// the device lacks one of them, as [`ray_tracing_device`] and
+/// [`bindless_device`] do.
+#[cfg(feature = "rhi")]
+pub(crate) fn bindless_ray_tracing_device(
+    test: &str,
+    needs: &[RayTracingFeature],
+) -> Option<Device> {
+    with_bindless(test, ray_tracing_device(test, needs)?)
+}
+
+#[cfg(feature = "rhi")]
+fn with_bindless(test: &str, device: Device) -> Option<Device> {
+    if device.supports_bindless() {
+        return Some(device);
+    }
+    skip_unless_required(
+        REQUIRE_BINDLESS,
+        &format!(
+            "slango bindless test skipped: {test} needs bindless resources, which {} lacks",
+            device.adapter_name()
+        ),
+    );
+    None
+}
+
 /// The environment variable that makes a test of cooperative vectors fail
 /// instead of skipping on a device that lacks a part that it needs.
 #[cfg(feature = "rhi")]

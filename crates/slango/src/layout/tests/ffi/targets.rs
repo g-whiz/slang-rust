@@ -6,8 +6,8 @@ use slang_compiler::{
 };
 
 use super::super::super::{
-    Binding, KernelLayout, Messages, Resource, Scalar, UniformBlock, Usage, UsageSource,
-    global_pointer, link_program, render_entry, used_pointer, walk_program,
+    Binding, KernelLayout, Messages, Numbers, Resource, Role, Scalar, UniformBlock, Usage,
+    UsageSource, Walk, global_pointer, link_program, render_entry, used_pointer, walk_program,
 };
 use super::{kernels, render, render_bindings};
 use crate::ErrorKind;
@@ -1085,6 +1085,93 @@ fn a_global_pointer_is_found_before_a_parameter_that_the_walk_refuses() {
     );
     let layout = program.layout(target).expect("the layout").into_value();
     assert_eq!(global_pointer(layout).as_deref(), Some("values"));
+}
+
+#[test]
+fn a_walk_finds_a_handle_among_the_parameters_and_behind_a_pointer() {
+    const TYPES: &str = "struct Inner { uint id; DescriptorHandle<Texture2D> image; };\nstruct Outer { Inner inners[2]; };\n";
+    for (parameter, expected) in [
+        ("uniform float* values;", false),
+        ("uniform uint2 pair;", false),
+        ("StructuredBuffer<uint2> pairs;", false),
+        ("uniform Outer* outers;", true),
+        ("uniform DescriptorHandle<SamplerState>* samplers;", true),
+        ("uniform Inner inner;", true),
+        ("StructuredBuffer<Outer> outers;", true),
+    ] {
+        let source = format!("{TYPES}{parameter}\n");
+        let (program, target) = link_in(scalar_spirv(), &source, None);
+        let layout = program.layout(target).expect("the layout").into_value();
+        let mut walk = Walk::new(layout, "", Role::Kernel, None);
+        walk.globals(layout).expect("the walk");
+        assert_eq!(walk.declares_handle.get(), expected, "{parameter}");
+    }
+}
+
+/// Returns the numbers that the walk recorded for the handles at `images`, for
+/// a kernel that uses none of them, where `length` is the length of the array
+/// and `declaration` declares what the length names.
+fn numbers_of_an_array(target: Target, declaration: &str, length: &str) -> Numbers {
+    let source = format!(
+        "{declaration}
+        uniform DescriptorHandle<Texture2D> images[{length}];
+        RWStructuredBuffer<float> output;
+        [shader(\"compute\")] [numthreads(1, 1, 1)] void run() {{ output[0] = 1.0; }}"
+    );
+    let kernels = walk_used_in(target, &source);
+    let handle = kernels[0]
+        .bindings
+        .iter()
+        .find_map(|binding| match &binding.resource {
+            Resource::UniformBuffer(block) => {
+                block.handles.iter().find(|handle| handle.path == "images")
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the handles in {kernels:#?}"));
+    handle.numbers.clone()
+}
+
+/// Returns whether Slang finds the downstream compiler of `format`, or prints
+/// the line of a skip.
+///
+/// A build of Slang from source needs a C++ compiler, so a build with the
+/// feature `vendored` always finds the one for host-callable code here.
+fn finds_downstream_compiler(format: CompileTarget) -> bool {
+    let global = GlobalSession::new().expect("a global session");
+    let is_built_with = cfg!(feature = "vendored") && format == CompileTarget::ShaderHostCallable;
+    let found = is_built_with || global.check_target_support(format).is_ok();
+    if !found {
+        println!("slango test skipped: Slang finds no downstream compiler for {format:?}");
+    }
+    found
+}
+
+#[test]
+fn an_unused_array_of_handles_loads_on_every_target() {
+    for target in [CompileTarget::Ptx, CompileTarget::ShaderHostCallable] {
+        if !finds_downstream_compiler(target) {
+            continue;
+        }
+        let numbers = numbers_of_an_array(Target::new(target), "", "2");
+        assert_eq!(numbers, Numbers::None, "{target:?}");
+    }
+    let numbers = numbers_of_an_array(scalar_spirv(), "", "2");
+    assert!(matches!(numbers, Numbers::Plain(_)), "{numbers:?}");
+}
+
+#[test]
+fn an_unused_array_of_handles_with_a_link_time_length_loads_with_the_reason() {
+    let declaration = "extern static const int COUNT = 2;";
+    let numbers = |target| numbers_of_an_array(target, declaration, "COUNT");
+    if finds_downstream_compiler(CompileTarget::Ptx) {
+        assert_eq!(numbers(Target::new(CompileTarget::Ptx)), Numbers::None);
+    }
+    let reason = "an array whose length is a link-time constant (`extern static const`)";
+    assert_eq!(
+        numbers(scalar_spirv()),
+        Numbers::Unsupported(reason.to_owned())
+    );
 }
 
 #[test]

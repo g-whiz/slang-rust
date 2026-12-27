@@ -389,16 +389,16 @@ impl Device {
     /// SPIR-V on Vulkan and DXIL on Direct3D 12, and also returns these kinds:
     ///
     /// - [`ErrorKind::Compile`] when Slang or slang-rhi cannot generate the
-    ///   code of a kernel for the device, such as for a thread group larger
-    ///   than the DXIL compiler allows on Direct3D 12.
+    ///   code of a kernel for the device or create its pipeline. On Direct3D
+    ///   12, this happens for a thread group larger than the DXIL compiler
+    ///   allows and, through a defect of slang-rhi, for a kernel that uses both
+    ///   a `ConstantBuffer` and a global `uniform`.
     /// - [`ErrorKind::UnsupportedParameter`] when a kernel uses a resource
     ///   inside a structure that is not the element of a constant buffer or a
     ///   parameter block, or a constant buffer whose element is not a
     ///   structure.
     /// - [`ErrorKind::Backend`] when slang-rhi reports another error while it
-    ///   creates a kernel, such as on Direct3D 12 for a kernel that uses both
-    ///   a `ConstantBuffer` and a global `uniform`, which a defect of
-    ///   slang-rhi makes fail.
+    ///   creates a kernel.
     ///
     /// A kernel that uses a `RaytracingAccelerationStructure` does not fail
     /// the load. With the feature `wgpu`, and with the feature `rhi` on a

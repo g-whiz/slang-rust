@@ -42,14 +42,15 @@
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
 //! [`CooperativeVectorMatrix`], a [`Blas`], a [`Tlas`], a
-//! [`RayTracingPipeline`], a [`RayTracingPipelineBuilder`], an [`Adam`], a
-//! [`Call`], a [`Draw`], a [`Trace`], a [`FunctionCall`], a [`Batch`], a
-//! [`Submission`], a [`Readback`], a [`GpuTimer`], a [`LinkSession`], and a
-//! [`LinkModule`] hold GPU objects or objects of the Slang compiler, so none of
-//! them is [`Send`] or [`Sync`], and each stays on the thread that
-//! created its [`Device`]. A program sends results to other threads as plain
-//! data. An [`Error`], an [`ErrorKind`], the options structs, and the
-//! enumerations are [`Send`] and [`Sync`].
+//! [`RayTracingPipeline`], a [`RayTracingPipelineBuilder`], a
+//! [`ResourceTable`], an [`Adam`], a [`Call`], a [`Draw`], a [`Trace`], a
+//! [`FunctionCall`], a [`Batch`], a [`Submission`], a [`Readback`], a
+//! [`GpuTimer`], a [`LinkSession`], and a [`LinkModule`] hold GPU objects or
+//! objects of the Slang compiler, so none of them is [`Send`] or [`Sync`], and
+//! each stays on the thread that created its [`Device`]. A program sends
+//! results to other threads as plain data. An [`Error`], an [`ErrorKind`], the
+//! options structs, the enumerations, and the handles of a table are [`Send`]
+//! and [`Sync`].
 //!
 //! A [`Device`], a [`Module`], a [`Kernel`], a [`RenderPipeline`], a
 //! [`Buffer`], a [`Texture`], a [`Sampler`], a [`Function`], a [`Tensor`], a
@@ -355,7 +356,7 @@
 //!   a message such as `Expression [31] can't be introduced`.
 //!   [`FunctionCall::backward`] on the function itself avoids it.
 //! - With the feature `rhi` on Direct3D 12, every call of a function fails
-//!   with [`ErrorKind::Backend`] when its module declares a global `uniform`
+//!   with [`ErrorKind::Compile`] when its module declares a global `uniform`
 //!   value. A field of a `ConstantBuffer` in place of the global value avoids
 //!   it.
 //! - With the feature `wgpu` on macOS, a kernel or a function reads wrong
@@ -481,6 +482,39 @@
 //!   product become plain vectors. The kernels that use them run there, and
 //!   on Direct3D 12 also the render and ray tracing pipelines.
 //!
+//! # Bindless resources
+//!
+//! A shader can pick a buffer, a texture, a sampler, or an acceleration
+//! structure while it runs, such as the texture of the material that a ray
+//! hits. A program adds the resources to a [`ResourceTable`], which returns a
+//! small handle for each, and the shader declares each as a
+//! `DescriptorHandle<T>`:
+//!
+//! - A [`Buffer`] holds handles, such as a `Buffer<TextureHandle>`, or structs
+//!   that `slango-macros` generates with handles as fields.
+//! - [`Call::handle`], [`Draw::handle`], and [`Trace::handle`] set one handle
+//!   among the parameters.
+//! - [`Call::resources`], [`Draw::resources`], and [`Trace::resources`] attach
+//!   the table.
+//!
+//! The crate checks the handles that the program writes, and
+//! [`Call::resources`] lists what the shader has to keep to. The tables need
+//! the feature `rhi` and a device for which [`Device::supports_bindless`]
+//! returns `true`. Elsewhere, [`ResourceTable::new`] and [`Module::kernel`] for
+//! a kernel that reaches a resource through a handle fail with
+//! [`ErrorKind::Unsupported`].
+//!
+//! On Direct3D 12, the tables have been tested only with WARP, the software
+//! adapter of Windows. In the WARP of Windows with the file version
+//! 10.0.26100.33648 and in version 1.0.13 of the `NuGet` package
+//! `Microsoft.Direct3D.WARP`, closest-hit and miss shaders read 0 through every
+//! handle, without an error. The changelog of version 1.0.14 names a fix for hit,
+//! miss, and intersection shaders. The crate does not guard against the defect,
+//! so bind the resources that these shaders read as parameters on an older WARP.
+//! For tests, the `d3d10warp.dll` of version 1.0.14 or later beside the
+//! executable also avoids it, but the licence of the package forbids its
+//! distribution.
+//!
 //! # Limits
 //!
 //! The crate has these limits:
@@ -518,8 +552,8 @@
 //!   the name `$base` in its path, such as `t.$base.x` for `uniform S t;`. With
 //!   the feature `rhi`, a correct call crashes the process inside Slang when
 //!   such a structure is the element of a `ConstantBuffer` or a
-//!   `ParameterBlock`, or holds a pointer. Give the structure a field of the
-//!   type of the base instead of inheriting.
+//!   `ParameterBlock`, or holds a pointer or a descriptor handle. Give the
+//!   structure a field of the type of the base instead of inheriting.
 //!
 //! # Conventions of a draw
 //!
@@ -670,7 +704,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   versioning.** wgpu publishes a new major version every few months, and a
 //!   minor release of this crate that moves to one removes both. A program
 //!   that enables the feature therefore requires this crate with `~`, such as
-//!   `~1.0`, and no other item of the crate names a type of wgpu.
+//!   `~2.0`, and no other item of the crate names a type of wgpu.
 //! - `rhi`, off by default: runs every kernel and every draw on slang-rhi,
 //!   the render hardware interface of Slang, with Vulkan on Linux and
 //!   Direct3D 12 on Windows on x86-64. It excludes `wgpu`, so a program
@@ -749,6 +783,12 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! address among them makes it read or write any memory, on the CPU that of
 //! the program. Load one only when the program controls what the buffer holds.
 //!
+//! Do not load a shader that declares a resource as a field of a buffer
+//! element, or a buffer of buffers, for a device of the type `Cpu` or `Cuda`.
+//! The crate does not check the accesses through such a resource, and the
+//! shader can access memory outside its buffers, on the CPU that of the
+//! program. On Vulkan, Slang refuses such a shader.
+//!
 //! # Choosing a backend
 //!
 //! A backend is the graphics library through which the crate runs kernels
@@ -761,7 +801,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "1.0", default-features = false, features = ["rhi"] }
+//! slango = { version = "2.0", default-features = false, features = ["rhi"] }
 //! ```
 //!
 //! **With the default feature `wgpu`, a loop in a shader can compute a wrong
@@ -829,7 +869,7 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! wgpu = ["slango/wgpu"]
 //!
 //! [dependencies]
-//! slango = { version = "1.0", default-features = false }
+//! slango = { version = "2.0", default-features = false }
 //! ```
 //!
 //! A program on `rhi` then turns off the default features of that library
@@ -898,10 +938,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   and the backend `rhi` on Direct3D 12 clip it.
 //! - On the backend `rhi` on Direct3D 12, a kernel or a render pipeline that
 //!   uses both a `ConstantBuffer` and a global `uniform` fails, through a
-//!   defect of slang-rhi: a kernel fails to load with [`ErrorKind::Backend`],
-//!   and [`RenderPipeline::new`] fails with [`ErrorKind::Compile`]. A
-//!   `ParameterBlock` in place of the constant buffer, or no global `uniform`
-//!   beside it, avoids the failure.
+//!   defect of slang-rhi. The load of the kernel and [`RenderPipeline::new`]
+//!   fail with [`ErrorKind::Compile`]. A `ParameterBlock` in place of the
+//!   constant buffer, or no global `uniform` beside it, avoids the failure.
 //! - Some Slang code runs on the backend `rhi` and hangs, is rejected, or
 //!   reads wrong values on the backend `wgpu`, and every function of a module
 //!   with a global `uniform` fails on the backend `rhi` on Direct3D 12.
@@ -1201,11 +1240,12 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!
 //! # Changes from 1.0.0
 //!
-//! A program that was written for `1.0.0` needs a change only when an entry
-//! point, or the two entry points of a render pipeline together, use two
-//! parameters with one path. A program can set only one of the two, and with
-//! `1.0.0` the shader could read 0 from the other without an error. Rename one
-//! of them, because these calls now fail with [`ErrorKind::InvalidArgument`]:
+//! A program that was written for `1.0.0` needs a change in two cases. In the
+//! first one, an entry point, or the two entry points of a render pipeline
+//! together, use two parameters with one path. A program can set only one of
+//! the two, and with `1.0.0` the shader could read 0 from the other without an
+//! error. Rename one of them, because these calls now fail with
+//! [`ErrorKind::InvalidArgument`]:
 //!
 //! - [`Module::kernel`], for a kernel that uses two such parameters, such as a
 //!   global `uniform float x` and a `uniform float x` of its own.
@@ -1214,7 +1254,31 @@ wgpu. The example `windowed-renderer` does this with winit.
 //! - [`RenderPipeline::new`], for two entry points that use different
 //!   parameters with one path, such as a constant buffer `p` of each.
 //!
-//! The crate gained these parts for textures:
+//! In the second one, a shader has a `DescriptorHandle`, which `1.0.0` took for a
+//! `uint2`. These changes affect only such a program:
+//!
+//! - When the code of a kernel or a pipeline reads a resource through any
+//!   handle, each of its handles takes a [`Handle`] of a [`ResourceTable`],
+//!   which [`Call::handle`] sets, and the call takes the table with
+//!   [`Call::resources`]. A `[u32; 2]` fails with
+//!   [`ErrorKind::InvalidArgument`]. Other code still takes a `[u32; 2]` with
+//!   [`Call::set`], or no value.
+//! - The load of a module fails with [`ErrorKind::UnsupportedParameter`] when a
+//!   kernel reads a resource through a handle and uses a parameter that can hide
+//!   another one, such as a structured buffer of a `Tuple` with a `uint2`.
+//!   Declare a structure instead, or move the kernel to a module of its own.
+//! - With the feature `wgpu`, and with the feature `rhi` on a device without
+//!   bindless resources, [`Module::kernel`] fails with
+//!   [`ErrorKind::Unsupported`] for a kernel that reads a resource through a
+//!   handle. The other kernels of the module still run.
+//! - A buffer of the elements that `slango-macros` generates for a structure
+//!   with a handle holds handles, as the section of the same name in the
+//!   documentation of that crate describes.
+//!
+//! The crate gained bindless resources, with the feature `rhi` only, through
+//! [`ResourceTable`], [`Call::resources`], and [`Call::handle`], as
+//! [Bindless resources](#bindless-resources) describes. It also gained these
+//! parts for textures:
 //!
 //! - Shapes and mip levels: [`Texture::new`] and [`Texture::from_data`] take
 //!   [`TextureOptions`] with a [`TextureShape`]. [`Texture::level`] returns a
@@ -1459,6 +1523,11 @@ mod ray_tracing;
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 mod render;
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+mod resource_table;
 #[cfg(all(feature = "rhi", not(feature = "wgpu")))]
 mod rhi_backend;
 #[cfg(any(
@@ -1580,6 +1649,14 @@ pub use ray_tracing::{
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
 pub use render::{Blend, CullMode, RenderPipeline, RenderPipelineOptions};
+#[cfg(any(
+    all(feature = "wgpu", not(feature = "rhi")),
+    all(feature = "rhi", not(feature = "wgpu"))
+))]
+pub use resource_table::{
+    BindlessLimits, BufferHandle, Handle, HandleTarget, ReadWrite, ResourceHandle, ResourceTable,
+    RwBufferHandle, SamplerHandle, TextureHandle, TlasHandle,
+};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

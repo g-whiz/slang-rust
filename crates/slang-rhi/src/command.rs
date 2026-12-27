@@ -11,6 +11,7 @@ use slang_rhi_sys::{
 
 use crate::acceleration::{Recording, check_reads};
 use crate::buffer::{Buffer, BufferUsage, MemoryType, Region, check_range, check_region};
+use crate::buffer_handles::{Contents, check_events};
 use crate::debug::DebugGroups;
 use crate::device::{Device, within_limit};
 use crate::error::{self, Error, Operation, Result};
@@ -20,6 +21,9 @@ use crate::indirect::{Command, IndirectPromise, argument_pair, check_arguments};
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::program::ComputePipeline;
+use crate::resource_table::{
+    Access, DescriptorHandle, HeapUse, SubmittedViews, check_heap_use, prepare_pass,
+};
 use crate::shader_object::{self, Pass, ShaderObject};
 
 /// The queue of a device, which runs the command buffers that it receives.
@@ -221,6 +225,7 @@ pub struct ComputePassEncoder<'e> {
     recording: &'e RefCell<Recording>,
     ray_queries: bool,
     bound: bool,
+    heap: HeapUse,
     encoder: PhantomData<&'e mut ()>,
 }
 
@@ -341,14 +346,21 @@ impl CommandQueue {
     /// - A command buffer belongs to another device.
     /// - The source of an update or a copy of an acceleration structure was
     ///   built, updated, or copied into after the command was recorded.
-    /// - A bound top-level structure names a bottom-level structure that was
-    ///   built, updated, or copied into after the build or the update that
-    ///   gave the top-level structure its contents.
+    /// - A top-level structure that is bound or in an attached resource table
+    ///   names a bottom-level structure that was built, updated, or copied into
+    ///   after the build or the update that gave the top-level structure its
+    ///   contents.
     /// - A ray tracing pipeline lacks a flag that the contents of a structure
     ///   that it traces need, as
     ///   [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags) describes.
     /// - On CUDA, a build reads an instance buffer that is older than a build
     ///   of a structure that it names, or than a copy into one.
+    /// - A shader reads handles from a buffer, or from one that such a handle
+    ///   names, and an earlier command wrote the buffer after the bind was
+    ///   checked, so that its handles are unknown, belong to a table that was
+    ///   not attached, or name a resource of another type.
+    /// - A [`CommandEncoder::upload_buffer_with_handles`] into a part of a
+    ///   buffer has another layout of elements than the buffer.
     ///
     /// Returns the error that slang-rhi reports for the submission.
     pub fn submit(&self, command_buffers: impl IntoIterator<Item = CommandBuffer>) -> Result<()> {
@@ -456,17 +468,30 @@ impl CommandQueue {
             ));
         }
         desc.check(self.device.as_non_null())?;
-        let (raw_buffers, recordings) = command_buffers
-            .into_iter()
-            .map(|buffer| (buffer.raw, buffer.recording))
-            .unzip();
+        let mut raw_buffers = Vec::with_capacity(command_buffers.len());
+        let mut recordings = Vec::with_capacity(command_buffers.len());
+        for buffer in command_buffers {
+            raw_buffers.push(buffer.raw);
+            recordings.push(buffer.recording);
+        }
         // SAFETY: the queue is live while `self` lives, every command buffer
         // belongs to the device of the queue by the check above, and `desc`
         // passed its check for that device, with no submission since.
-        unsafe { submit_recorded(self.raw.as_non_null(), raw_buffers, recordings, desc) }
+        unsafe {
+            submit_recorded(
+                &self.raw,
+                raw_buffers,
+                recordings,
+                self.device.submitted_views(),
+                desc,
+            )
+        }
     }
 
     /// Waits until the queue has run every command buffer that it received.
+    ///
+    /// The wait also frees the descriptors of the texture views that were
+    /// entries of resource tables, when nothing else holds the views.
     ///
     /// # Examples
     ///
@@ -476,9 +501,16 @@ impl CommandQueue {
     ///
     /// Returns the error that slang-rhi reports for the wait.
     pub fn wait_on_host(&self) -> Result<()> {
-        // SAFETY: the queue is live while `self` lives.
-        unsafe { wait_for_queue(self.raw.as_non_null()) }
+        wait_on_host(&self.raw)?;
+        self.device.submitted_views().release();
+        Ok(())
     }
+}
+
+/// Waits until `queue` has run every command buffer that it received.
+pub(crate) fn wait_on_host(queue: &Owned<ICommandQueue>) -> Result<()> {
+    // SAFETY: the caller's reference keeps `queue` live.
+    unsafe { wait_for_queue(queue.as_non_null()) }
 }
 
 impl CommandEncoder {
@@ -558,10 +590,26 @@ impl CommandEncoder {
     /// Returns the error that `f` returns, and an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// an attached resource table does not fit the pass, as
+    /// [`CommandEncoder::attach_resource_table`] states.
     pub fn compute_pass<R, E: From<Error>>(
         &mut self,
         f: impl FnOnce(&mut ComputePassEncoder<'_>) -> std::result::Result<R, E>,
     ) -> std::result::Result<R, E> {
+        // SAFETY: the encoder is live while `self` lives, it is not finished,
+        // because `finish` consumes `self`, no pass of it is open, because
+        // every pass ends before its method returns or unwinds, and
+        // `attach_resource_table` takes only tables of its device.
+        unsafe {
+            prepare_pass(
+                self.raw.as_non_null(),
+                &self.recording,
+                &[],
+                Operation::BeginComputePass,
+            )
+        }?;
         let encoder = self.raw.as_ptr();
         let pass = guard::call("ICommandEncoder::beginComputePass", || {
             // SAFETY: `encoder` is live while `self` lives, and no other pass
@@ -643,6 +691,110 @@ impl CommandEncoder {
     /// ranges overlap, the bytes of the overlap are undefined. This method does
     /// not refuse such an upload.
     pub fn upload_buffer(&mut self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
+        check_upload(
+            &Region::of(buffer),
+            self.device.as_non_null(),
+            offset,
+            data.len(),
+        )?;
+        self.recording
+            .borrow_mut()
+            .handles_mut()
+            .overwrite(buffer.handles());
+        self.upload_bytes(buffer, offset, data)
+    }
+
+    /// Records an upload of `data` into `buffer`, starting `offset` bytes into
+    /// it, in which a shader reads handles of resource tables.
+    ///
+    /// The bytes and `handles` are as those of
+    /// [`Device::create_buffer_with_handles`], with the offset of each handle
+    /// counted from the start of `data`. An upload that covers the whole buffer
+    /// gives it a new layout of elements. One into a part of the buffer keeps
+    /// the layout, adds its handles to those that the crate knows, and needs a
+    /// buffer whose handles are known.
+    ///
+    /// The upload counts once [`CommandQueue::submit`] has received the command
+    /// buffer. A bind in the same encoder still checks the earlier handles of
+    /// the buffer, and the submission checks the new ones, so a buffer that
+    /// held no known handles needs its upload in an earlier submission. A
+    /// recorded [`CommandEncoder::upload_buffer`], conversion of matrices, use as
+    /// scratch memory, or bind that lets a shader write the buffer makes the
+    /// handles of the buffer unknown until an upload of this method that covers
+    /// the whole buffer is submitted.
+    ///
+    /// The submission copies and sorts the known handles of the buffer for each
+    /// upload into a part of it. When many parts of a large buffer change, one
+    /// upload that covers the whole buffer costs less.
+    ///
+    /// # Examples
+    ///
+    /// This example changes the texture of the material at `index`, whose
+    /// record is one handle:
+    ///
+    /// ```
+    /// use slang_rhi::{Buffer, CommandEncoder, DescriptorHandle};
+    ///
+    /// fn set_albedo(
+    ///     encoder: &mut CommandEncoder,
+    ///     materials: &Buffer,
+    ///     index: u64,
+    ///     albedo: DescriptorHandle,
+    /// ) -> slang_rhi::Result<()> {
+    ///     let bytes = albedo.to_bytes();
+    ///     encoder.upload_buffer_with_handles(materials, index * 8, &bytes, 8, &[(0, albedo)])
+    /// }
+    /// # let _ = set_albedo;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`CommandEncoder::upload_buffer`] does. Also returns an error
+    /// of kind [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
+    /// before any call into slang-rhi, when `stride` does not divide `offset`,
+    /// or when `handles` do not fit `data`, as
+    /// [`Device::create_buffer_with_handles`] lists.
+    ///
+    /// # Platform support
+    ///
+    /// The limit that [`CommandEncoder::upload_buffer`] states applies here too.
+    /// The crate takes the handles of the later upload for the ones that the
+    /// buffer holds.
+    pub fn upload_buffer_with_handles(
+        &mut self,
+        buffer: &Buffer,
+        offset: u64,
+        data: &[u8],
+        stride: u64,
+        handles: &[(u64, DescriptorHandle)],
+    ) -> Result<()> {
+        let device = self.device.as_non_null();
+        check_upload(&Region::of(buffer), device, offset, data.len())?;
+        let contents = Contents::new(
+            self.device.id(),
+            (offset, data),
+            stride,
+            handles,
+            Operation::UploadBuffer,
+        )?;
+        let uploaded = self.upload_bytes(buffer, offset, data);
+        let mut recording = self.recording.borrow_mut();
+        let events = recording.handles_mut();
+        match (&uploaded, u64::try_from(data.len())) {
+            (Ok(()), Ok(len)) => events.upload(
+                buffer.handles(),
+                buffer.size(),
+                offset..offset.saturating_add(len),
+                contents,
+            ),
+            _ => events.overwrite(buffer.handles()),
+        }
+        uploaded
+    }
+
+    /// Records an upload of `data` into `buffer`, starting `offset` bytes into
+    /// it.
+    fn upload_bytes(&self, buffer: &Buffer, offset: u64, data: &[u8]) -> Result<()> {
         // SAFETY: the encoder is live while `self` lives and belongs to
         // `self.device`, no pass of it is open, because every pass ends before
         // its method returns or unwinds, and `buffer` keeps its native buffer,
@@ -823,7 +975,7 @@ unsafe fn upload(
 ///
 /// `encoder` points to a live command encoder that is not finished and has no
 /// open pass. Breaking this is undefined behaviour.
-unsafe fn record_global_barrier(encoder: NonNull<ICommandEncoder>) {
+pub(crate) unsafe fn record_global_barrier(encoder: NonNull<ICommandEncoder>) {
     guard::call("ICommandEncoder::globalBarrier", || {
         // SAFETY: the caller guarantees that `encoder` is live, not finished,
         // and without an open pass.
@@ -904,25 +1056,37 @@ unsafe fn submit_owned(
     Ok(())
 }
 
-/// Checks with [`check_reads`] that the commands of `recordings` can still
-/// run, submits the command buffers `command_buffers` to the queue `queue`
-/// with the fences of `fences` by [`submit_owned`], and applies `recordings`,
-/// the recordings of the command buffers in their order, after the queue has
-/// received them, so that every structure that a recording releases is
-/// released after the submission.
+/// Checks with [`check_reads`] and [`check_events`] that the commands of
+/// `recordings` can still run, submits the command buffers `command_buffers`
+/// to the queue `queue` with the fences of `fences` by [`submit_owned`], and
+/// applies `recordings`, the recordings of the command buffers in their order,
+/// after the queue has received them, so that every structure that a recording
+/// releases is released after the submission. `views` keeps the views of the
+/// attached tables from then on.
 ///
 /// # Safety
 ///
 /// As for [`submit_owned`].
 pub(crate) unsafe fn submit_recorded(
-    queue: NonNull<ICommandQueue>,
+    queue: &Owned<ICommandQueue>,
     command_buffers: Vec<Owned<ICommandBuffer>>,
     recordings: Vec<Recording>,
+    views: &SubmittedViews,
     fences: &SubmitDesc<'_>,
 ) -> Result<()> {
     check_reads(&recordings)?;
+    check_events(recordings.iter().map(Recording::handles))?;
+    for recording in &recordings {
+        views.keep(recording.attachments(), queue);
+    }
     // SAFETY: the caller guarantees the conditions of `submit_owned`.
-    unsafe { submit_owned(queue, command_buffers, fences) }?;
+    let submitted = unsafe { submit_owned(queue.as_non_null(), command_buffers, fences) };
+    if submitted.is_err() {
+        for recording in &recordings {
+            recording.handles().forget();
+        }
+        return submitted;
+    }
     for recording in recordings {
         recording.apply();
     }
@@ -955,6 +1119,7 @@ unsafe fn run_pass<R, E>(
         recording,
         ray_queries,
         bound: false,
+        heap: HeapUse::None,
         encoder: PhantomData,
     };
     let pass_encoder = raw.as_ptr();
@@ -1065,17 +1230,23 @@ impl ComputePassEncoder<'_> {
             shader_object::set_parameters(
                 root,
                 self.device,
-                Pass::Compute {
-                    recording: self.recording,
-                    ray_queries: self.ray_queries,
-                },
+                self.pass(),
                 parameters,
                 Operation::BindComputePipeline,
                 f,
             )
         }?;
         self.bound = true;
+        self.heap = parameters.heap();
         Ok(value)
+    }
+
+    /// Returns the pass as its shader objects see it.
+    fn pass(&self) -> Pass<'_> {
+        Pass::Compute {
+            recording: self.recording,
+            ray_queries: self.ray_queries,
+        }
     }
 
     /// Dispatches the bound pipeline with `thread_groups` groups of threads
@@ -1097,6 +1268,14 @@ impl ComputePassEncoder<'_> {
     /// or when a count is larger than the device allows along its axis, which
     /// the Vulkan limit `maxComputeWorkGroupCount` gives, and which is 65535
     /// on Direct3D 12.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// the pipeline reaches resources through handles and no resource table is
+    /// attached to the encoder.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when such a
+    /// pipeline runs with an acceleration structure in an attached table on a
+    /// device without ray queries.
     pub fn dispatch(&mut self, thread_groups: [u32; 3]) -> Result<()> {
         if !self.bound {
             return Err(Error::invalid(
@@ -1104,6 +1283,7 @@ impl ComputePassEncoder<'_> {
                 "no pipeline is bound in the pass",
             ));
         }
+        check_heap_use(self.heap, self.pass(), Operation::Dispatch)?;
         check_thread_groups(thread_groups, self.max_thread_groups)?;
         if thread_groups.contains(&0) {
             return Ok(());
@@ -1169,8 +1349,11 @@ impl ComputePassEncoder<'_> {
     /// before any call into slang-rhi, when no pipeline is bound in the pass,
     /// when the buffer belongs to another device or does not have the use
     /// [`BufferUsage::INDIRECT_ARGUMENT`], when `offset` is not a multiple of
-    /// 4, or when the arguments end past the end of the buffer. Returns an
-    /// error of kind
+    /// 4, when the arguments end past the end of the buffer, or when the buffer
+    /// is a read-write entry of an attached
+    /// [`ResourceTable`](crate::ResourceTable). Returns the errors of
+    /// [`ComputePassEncoder::dispatch`] for a pipeline that reaches resources
+    /// through handles. Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), also before
     /// any call, on a device of the type
     /// [`DeviceType::Cpu`](crate::DeviceType::Cpu).
@@ -1186,8 +1369,15 @@ impl ComputePassEncoder<'_> {
                 "no pipeline is bound in the pass",
             ));
         }
+        check_heap_use(self.heap, self.pass(), Operation::DispatchIndirect)?;
         let region = Region::of(arguments);
         let offset = check_arguments(&region, self.device, offset, Command::Dispatch)?;
+        self.recording.borrow().attachments().check_buffer(
+            arguments.as_non_null(),
+            Access::ReadOnly,
+            "the buffer",
+            Operation::DispatchIndirect,
+        )?;
         error::check_device_type(arguments.device_type(), Operation::DispatchIndirect)?;
         let arguments = argument_pair(arguments.as_non_null(), offset, promise);
         let pass = self.raw.as_ptr();
@@ -1239,6 +1429,7 @@ mod tests {
     use crate::ErrorKind;
     use crate::acceleration::{Recording, Retained, StateProbe};
     use crate::buffer::{BufferUsage, MemoryType, Region};
+    use crate::buffer_handles::{Contents, HandleRecord};
     use crate::debug::DebugGroups;
     use crate::error::{Error, Operation};
     use crate::fake::{
@@ -1248,6 +1439,7 @@ mod tests {
     use crate::fence::SubmitDesc;
     use crate::owned::Owned;
     use crate::parameters::Parameters;
+    use crate::resource_table::{Access, Attachments, FakeTable, SubmittedViews};
 
     const LIMITS: [u32; 3] = [65535, 65535, 64];
 
@@ -1346,6 +1538,54 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidArgument);
         assert_eq!(error.operation(), Operation::Dispatch);
         assert_eq!(log.events(), [Event::call("pass", "end")]);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakePass::release_raw(pass) };
+    }
+
+    #[test]
+    fn a_pipeline_that_reads_the_heap_dispatches_only_with_an_attached_table() {
+        let log = Log::new();
+        let pass = FakePass::create(&log, "pass");
+        let buffer = FakeBuffer::create(&log, "buffer");
+        // SAFETY: the new fake buffer carries one reference, which `adopt`
+        // takes.
+        let buffer = unsafe { Owned::adopt(buffer.as_ptr()) }.expect("non-null");
+        let recording = RefCell::new(Recording::default());
+        let pipeline = std::ptr::without_provenance_mut(64);
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline pointer.
+        unsafe {
+            run_pass(pass, device(), LIMITS, (&recording, true), |pass| {
+                let heap = Parameters::default().with_heap(&[]);
+                pass.bind(pipeline, &heap, |_root| crate::Result::Ok(()))?;
+                for groups in [[1, 1, 1], [0, 1, 1]] {
+                    let error = pass.dispatch(groups).expect_err("no table is attached");
+                    assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+                    assert_eq!(error.operation(), Operation::Dispatch);
+                }
+                *recording.borrow_mut().attachments_mut() =
+                    Attachments::of_buffer(buffer, Access::ReadOnly).0;
+                pass.dispatch([1, 1, 1])?;
+                *recording.borrow_mut().attachments_mut() = Attachments::default();
+                pass.bind(pipeline, &Parameters::default(), |_root| {
+                    crate::Result::Ok(())
+                })?;
+                pass.dispatch([2, 1, 1])
+            })
+        }
+        .expect("the dispatches record");
+        let dispatches: Vec<Event> = log
+            .events()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Dispatch { .. }))
+            .collect();
+        assert_eq!(
+            dispatches,
+            [
+                Event::dispatch("pass", [1, 1, 1]),
+                Event::dispatch("pass", [2, 1, 1]),
+            ]
+        );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakePass::release_raw(pass) };
     }
@@ -1939,7 +2179,10 @@ mod tests {
     #[test]
     fn submit_recorded_releases_what_a_recording_keeps_only_after_the_submission() {
         let log = Log::new();
-        let queue = FakeQueue::create(&log, "queue");
+        // SAFETY: the new fake queue carries one reference, which `adopt`
+        // takes.
+        let queue =
+            unsafe { Owned::adopt(FakeQueue::create(&log, "queue").as_ptr()) }.expect("non-null");
         let raw = FakeCommandBuffer::create(&log, "commands");
         // SAFETY: the fake command buffer is live, and its one reference
         // passes to the owning pointer.
@@ -1952,8 +2195,16 @@ mod tests {
         recording.retain(Retained::of(structure), None);
         // SAFETY: the fake queue is live, and the fake command buffer has no
         // device that the queue checks.
-        unsafe { submit_recorded(queue, vec![commands], vec![recording], &SubmitDesc::new()) }
-            .expect("the queue receives it");
+        unsafe {
+            submit_recorded(
+                &queue,
+                vec![commands],
+                vec![recording],
+                &SubmittedViews::default(),
+                &SubmitDesc::new(),
+            )
+        }
+        .expect("the queue receives it");
         assert_eq!(
             log.events(),
             [
@@ -1964,22 +2215,24 @@ mod tests {
                 Event::freed("structure"),
             ]
         );
-        // SAFETY: the test owns the reference of `create` and releases it once.
-        unsafe { FakeQueue::release_raw(queue) };
     }
 
     #[test]
     fn submit_recorded_applies_each_recording_in_order_after_a_submission_and_none_after_a_failure()
     {
         let log = Log::new();
-        let queue = FakeQueue::create(&log, "queue");
+        // SAFETY: the new fake queue carries one reference, which `adopt`
+        // takes.
+        let queue =
+            unsafe { Owned::adopt(FakeQueue::create(&log, "queue").as_ptr()) }.expect("non-null");
         let probe = StateProbe::default();
         // SAFETY: the fake queue is live, and no command buffer is passed.
         unsafe {
             submit_recorded(
-                queue,
+                &queue,
                 Vec::new(),
                 vec![probe.recording(), probe.recording()],
+                &SubmittedViews::default(),
                 &SubmitDesc::new(),
             )
         }
@@ -1987,18 +2240,32 @@ mod tests {
         assert_eq!(probe.generation(), Some(2));
 
         let failing = StateProbe::default();
+        let mut table = FakeTable::new(1);
+        let handle = table.add(1);
+        let contents = Contents::new(
+            FakeTable::DEVICE,
+            (0, &handle.to_bytes()),
+            8,
+            &[(0, handle)],
+            Operation::UploadBuffer,
+        )
+        .expect("the handle fits");
+        let uploaded = HandleRecord::new(contents.clone());
+        let mut upload = Recording::default();
+        upload.handles_mut().upload(&uploaded, 8, 0..8, contents);
         let raw = FakeCommandBuffer::create(&log, "commands");
         // SAFETY: the fake command buffer is live, and its one reference
         // passes to the owning pointer.
         let commands = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
-        FakeQueue::answer_submits_with_failure(queue);
+        FakeQueue::answer_submits_with_failure(queue.as_non_null());
         // SAFETY: the fake queue is live, and the fake command buffer has no
         // device that the queue checks.
         let error = unsafe {
             submit_recorded(
-                queue,
+                &queue,
                 vec![commands],
-                vec![failing.recording()],
+                vec![failing.recording(), upload],
+                &SubmittedViews::default(),
                 &SubmitDesc::new(),
             )
         }
@@ -2006,6 +2273,7 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Failed);
         assert_eq!(error.operation(), Operation::Submit);
         assert_eq!(failing.generation(), None);
+        assert_eq!(uploaded.trusted(), None);
         assert_eq!(
             log.events()[1..],
             [
@@ -2014,14 +2282,15 @@ mod tests {
                 Event::freed("commands"),
             ]
         );
-        // SAFETY: the test owns the reference of `create` and releases it once.
-        unsafe { FakeQueue::release_raw(queue) };
     }
 
     #[test]
     fn submit_recorded_refuses_a_stale_update_before_the_submission_and_changes_no_state() {
         let log = Log::new();
-        let queue = FakeQueue::create(&log, "queue");
+        // SAFETY: the new fake queue carries one reference, which `adopt`
+        // takes.
+        let queue =
+            unsafe { Owned::adopt(FakeQueue::create(&log, "queue").as_ptr()) }.expect("non-null");
         let raw = FakeCommandBuffer::create(&log, "commands");
         // SAFETY: the fake command buffer is live, and its one reference
         // passes to the owning pointer.
@@ -2034,9 +2303,10 @@ mod tests {
         // device that the queue checks.
         let error = unsafe {
             submit_recorded(
-                queue,
+                &queue,
                 vec![commands],
                 vec![other.recording(), stale],
+                &SubmittedViews::default(),
                 &SubmitDesc::new(),
             )
         }
@@ -2049,8 +2319,6 @@ mod tests {
             log.events(),
             [Event::release("commands", 0), Event::freed("commands")]
         );
-        // SAFETY: the test owns the reference of `create` and releases it once.
-        unsafe { FakeQueue::release_raw(queue) };
     }
 
     #[test]

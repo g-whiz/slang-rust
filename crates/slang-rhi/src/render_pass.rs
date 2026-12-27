@@ -18,6 +18,7 @@ use crate::indirect::{
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::render_pipeline::{InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, StreamLayout};
+use crate::resource_table::{Access, HeapUse, check_heap_use, prepare_pass};
 use crate::shader_object::{self, Pass, ShaderObject, TextureRecord};
 use crate::texture::{Texture, TextureDimension, TextureUsage};
 use crate::texture_access::{PassTextures, Subresources};
@@ -632,6 +633,7 @@ pub struct RenderPassEncoder<'e> {
     colour: Option<Target>,
     depth: Option<Target>,
     pipeline: Option<BoundPipeline>,
+    heap: HeapUse,
     vertex_buffers: Vec<PassBuffer>,
     index_buffer: Option<PassBuffer>,
     textures: TextureRecord,
@@ -768,6 +770,10 @@ impl CommandEncoder {
     /// outside the range from 0 to 1. Returns an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// an attached resource table does not fit the pass, as
+    /// [`CommandEncoder::attach_resource_table`] states.
     ///
     /// # Platform support
     ///
@@ -824,6 +830,23 @@ impl CommandEncoder {
             colorAttachmentCount: u32::from(colour_attachment.is_some()),
             depthStencilAttachment: depth_attachment.as_ref().map_or(ptr::null(), ptr::from_ref),
         };
+        let targets: Vec<_> = [colour, depth]
+            .into_iter()
+            .flatten()
+            .map(|target| (target.texture, target.range))
+            .collect();
+        // SAFETY: the encoder is live while `self` lives, it is not finished,
+        // because `finish` consumes it, no pass of it is open, because every
+        // pass ends before its method returns or unwinds, and
+        // `attach_resource_table` takes only tables of its device.
+        unsafe {
+            prepare_pass(
+                self.as_non_null(),
+                self.recording(),
+                &targets,
+                Operation::BeginRenderPass,
+            )
+        }?;
         let encoder: *mut ICommandEncoder = self.as_ptr();
         let pass = guard::call("ICommandEncoder::beginRenderPass", || {
             // SAFETY: `encoder` is live while `self` lives, and no other pass
@@ -875,6 +898,7 @@ unsafe fn run_render_pass<R, E>(
         colour,
         depth,
         pipeline: None,
+        heap: HeapUse::None,
         vertex_buffers: Vec::new(),
         index_buffer: None,
         textures: RefCell::new(PassTextures::new(targets)),
@@ -975,16 +999,14 @@ impl RenderPassEncoder<'_> {
             shader_object::set_parameters(
                 root,
                 self.device,
-                Pass::Render {
-                    textures: &self.textures,
-                    recording: self.recording,
-                },
+                self.pass(),
                 parameters,
                 Operation::BindRenderPipeline,
                 f,
             )
         }?;
         self.pipeline = Some(bound);
+        self.heap = parameters.heap();
         Ok(value)
     }
 
@@ -1008,8 +1030,10 @@ impl RenderPassEncoder<'_> {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// when there are more than
     /// [`MAX_VERTEX_STREAMS`](crate::MAX_VERTEX_STREAMS) buffers, or when a
-    /// buffer belongs to another device or lacks the use
-    /// [`BufferUsage::VERTEX_BUFFER`](crate::BufferUsage::VERTEX_BUFFER).
+    /// buffer belongs to another device, lacks the use
+    /// [`BufferUsage::VERTEX_BUFFER`](crate::BufferUsage::VERTEX_BUFFER), or is
+    /// a read-write entry of an attached
+    /// [`ResourceTable`](crate::ResourceTable).
     /// The buffers of the pass do not change then.
     pub fn set_vertex_buffers(&mut self, buffers: &[&Buffer]) -> Result<()> {
         if buffers.len() > MAX_VERTEX_STREAMS as usize {
@@ -1029,6 +1053,7 @@ impl RenderPassEncoder<'_> {
                 "the buffer",
                 Operation::SetVertexBuffers,
             )?;
+            self.check_read(buffer.as_non_null(), Operation::SetVertexBuffers)?;
         }
         self.vertex_buffers = buffers
             .iter()
@@ -1061,8 +1086,10 @@ impl RenderPassEncoder<'_> {
     ///
     /// Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
-    /// when the buffer belongs to another device or lacks the use
-    /// [`BufferUsage::INDEX_BUFFER`](crate::BufferUsage::INDEX_BUFFER).
+    /// when the buffer belongs to another device, lacks the use
+    /// [`BufferUsage::INDEX_BUFFER`](crate::BufferUsage::INDEX_BUFFER), or is a
+    /// read-write entry of an attached
+    /// [`ResourceTable`](crate::ResourceTable).
     pub fn set_index_buffer(&mut self, buffer: &Buffer) -> Result<()> {
         check_region(
             &Region::of(buffer),
@@ -1071,6 +1098,7 @@ impl RenderPassEncoder<'_> {
             "the buffer",
             Operation::SetIndexBuffer,
         )?;
+        self.check_read(buffer.as_non_null(), Operation::SetIndexBuffer)?;
         self.index_buffer = Some(PassBuffer {
             raw: buffer.owned(),
             size: buffer.size(),
@@ -1097,6 +1125,11 @@ impl RenderPassEncoder<'_> {
     /// read-only and to a read-write parameter, or when a vertex stream of the
     /// pipeline has no vertex buffer or one that holds fewer elements than the
     /// vertices, or the instances for a stream that steps for each instance.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// the pipeline reaches resources through handles and no resource table is
+    /// attached to the encoder, or an attached one holds an acceleration
+    /// structure.
     pub fn draw(&mut self, vertex_count: u32, instance_count: u32) -> Result<()> {
         self.prepare(Draw::Vertices {
             vertices: vertex_count,
@@ -1165,6 +1198,25 @@ impl RenderPassEncoder<'_> {
         Ok(())
     }
 
+    /// Returns the pass as its shader objects see it.
+    fn pass(&self) -> Pass<'_> {
+        Pass::Render {
+            textures: &self.textures,
+            recording: self.recording,
+        }
+    }
+
+    /// Checks that no attached resource table holds `buffer`, which draws read
+    /// as `operation` states, as a read-write entry.
+    fn check_read(&self, buffer: NonNull<IBuffer>, operation: Operation) -> Result<()> {
+        self.recording.borrow().attachments().check_buffer(
+            buffer,
+            Access::ReadOnly,
+            "the buffer",
+            operation,
+        )
+    }
+
     /// Draws once with the bound pipeline, as a list of triangles, with the
     /// arguments that the device reads from `arguments`, starting `offset`
     /// bytes into it.
@@ -1216,6 +1268,8 @@ impl RenderPassEncoder<'_> {
     /// - The argument buffer is also a vertex buffer or the index buffer of a
     ///   draw of the pass. After an indirect draw, a later draw of the pass
     ///   also refuses the argument buffer as its vertex or index buffer.
+    /// - The argument buffer is a read-write entry of an attached
+    ///   [`ResourceTable`](crate::ResourceTable).
     pub fn draw_indirect(
         &mut self,
         arguments: &Buffer,
@@ -1324,7 +1378,9 @@ impl RenderPassEncoder<'_> {
         kind: DrawKind,
     ) -> Result<slang_rhi_sys::BufferOffsetPair> {
         let offset = check_arguments(region, self.device, offset, Command::Draw(kind))?;
-        self.prepare(Draw::Indirect(arguments, kind))?;
+        let draw = Draw::Indirect(arguments, kind);
+        self.check_read(arguments, draw.operation())?;
+        self.prepare(draw)?;
         Ok(argument_pair(arguments, offset, promise))
     }
 
@@ -1337,6 +1393,7 @@ impl RenderPassEncoder<'_> {
                 "no pipeline is bound in the pass",
             ));
         };
+        check_heap_use(self.heap, self.pass(), operation)?;
         check_formats(
             self.colour.map(|target| target.format),
             self.depth.map(|target| target.format),
@@ -2121,6 +2178,38 @@ mod tests {
     }
 
     #[test]
+    fn a_pipeline_that_reads_the_heap_draws_nothing_without_an_attached_table() {
+        let log = Log::new();
+        let pass = FakeRenderPass::create(&log, "pass");
+        let error = with_pass(pass, |pass| {
+            let heap = Parameters::default().with_heap(&[]);
+            pass.bind(bound(&log, &[]), &heap, |_root| crate::Result::Ok(()))?;
+            pass.draw(3, 1)
+        })
+        .expect_err("no table is attached");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(error.operation(), Operation::Draw);
+        assert!(
+            error.to_string().contains("no resource table is attached"),
+            "{error}"
+        );
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRenderPass::release_raw(pass) };
+    }
+
+    #[test]
+    fn a_pipeline_that_reads_the_heap_draws_nothing_indirectly_without_an_attached_table() {
+        with_indirect_pass(|pass| {
+            let heap = Parameters::default().with_heap(&[]);
+            let pipeline = bound(pass.log, &[]);
+            pass.pass
+                .bind(pipeline, &heap, |_root| crate::Result::Ok(()))
+                .expect("the bind needs no table");
+            pass.assert_draws_refused("no resource table is attached");
+        });
+    }
+
+    #[test]
     fn a_draw_ignores_a_texture_that_the_bind_replaced_or_that_a_failed_bind_set() {
         let log = Log::new();
         let pass = FakeRenderPass::create(&log, "pass");
@@ -2517,8 +2606,8 @@ mod tests {
         });
         for (kind, texture, text) in [
             (WRITE, read_texture(), "needs the use UNORDERED_ACCESS"),
-            (writes_cube, cube, "a cube that a shader writes"),
-            (WRITE, levels, "bind a view of one"),
+            (writes_cube, cube, "no cube that a shader writes"),
+            (WRITE, levels, "use a view of one"),
         ] {
             assert_bind_refused(&[(kind, texture)], Operation::SetTexture, text);
         }

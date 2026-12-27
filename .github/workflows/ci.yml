@@ -316,6 +316,7 @@ jobs:
         if: matrix.os != 'macos-latest'
         env:
           SLANG_RUST_REQUIRE_RAY_TRACING: "1"
+          SLANG_RUST_REQUIRE_BINDLESS: "1"
         run: time just test-rhi
       - name: Check where the vendored build kept its Slang clone
         run: just check-vendored-shared-folder

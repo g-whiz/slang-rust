@@ -6,7 +6,7 @@
 //! those of this crate. When this crate moves to a later wgpu, a minor release
 //! can change this module, or replace it with a module that has the number of
 //! that wgpu in its name. A program that uses it therefore pins the minor
-//! version of this crate, such as with the requirement `~1.0`. No other item
+//! version of this crate, such as with the requirement `~2.0`. No other item
 //! of this crate names a type of wgpu.
 //!
 //! The module is available only with the Cargo feature `unstable-wgpu-30`,

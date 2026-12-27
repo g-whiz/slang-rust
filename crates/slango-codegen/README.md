@@ -9,7 +9,7 @@ slango-codegen is the generator of [slango-macros](https://github.com/g-whiz/sla
 
 ```toml
 [dependencies]
-slango-codegen = "1.0"
+slango-codegen = "2.0"
 ```
 
 ## Example

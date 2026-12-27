@@ -8,6 +8,7 @@ use crate::acceleration::micromap::{MicromapData, OpacityStates};
 use crate::acceleration::{BUILD_BLAS, Geometries, OpacityMicromapEntry, OpacityMicromapIndex};
 use crate::error::Result;
 use crate::rhi_backend::device::Device;
+use crate::rhi_backend::error::Call;
 
 /// The micromap of slang-rhi of one geometry of triangles, with what a build
 /// and each update of the structure need to link it.
@@ -47,7 +48,7 @@ impl BuiltMicromap {
                 None,
             )
             .map_err(failed)?;
-        device.submit(BUILD_BLAS, |encoder| {
+        device.submit(BUILD_BLAS, Call::Other, |encoder| {
             encoder.build_micromap(&desc, &micromap, &scratch)
         })?;
         Ok(Self { micromap, link })

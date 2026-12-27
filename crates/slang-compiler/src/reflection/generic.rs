@@ -9,10 +9,10 @@ use slang_compiler_sys::{
     spReflectionGeneric_GetTypeParameter, spReflectionGeneric_GetTypeParameterConstraintCount,
     spReflectionGeneric_GetTypeParameterConstraintType, spReflectionGeneric_GetTypeParameterCount,
     spReflectionGeneric_GetValueParameter, spReflectionGeneric_GetValueParameterCount,
-    spReflectionGeneric_applySpecializations,
+    spReflectionGeneric_applySpecializations, spReflectionGeneric_asDecl,
 };
 
-use super::{DeclKind, Positions, Type, Variable, count, index};
+use super::{Decl, DeclKind, Positions, Type, Variable, count, index};
 use crate::component::other_session;
 use crate::error::{Error, ErrorKind, Operation, Result};
 use crate::guard;
@@ -129,6 +129,28 @@ impl<'a> Generic<'a> {
 
     pub(super) fn raw(self) -> *mut SlangReflectionGeneric {
         self.raw.as_ptr()
+    }
+
+    /// Returns the declaration of the module that declares the generic, or `None`
+    /// when Slang returns no declaration for the generic.
+    pub(super) fn module(self) -> Option<Decl<'a>> {
+        let raw = guard::call("Generic::module", || {
+            // SAFETY: `self.raw` is a live generic of `self.session`, which
+            // keeps it alive for `'a`, used only on this thread, and the call
+            // runs with the Slang call guard raised.
+            unsafe {
+                guard::abort_on_exception("spReflectionGeneric_asDecl", || {
+                    #[expect(
+                        ffi_unwind_calls,
+                        reason = "Slang is C++, and the call runs inside the abort of an escaping exception"
+                    )]
+                    spReflectionGeneric_asDecl(self.raw.as_ptr())
+                })
+            }
+        });
+        // SAFETY: Slang returned a declaration of the same session.
+        let decl = unsafe { Decl::from_output(raw, self.session) };
+        std::iter::successors(decl, |decl| decl.parent()).last()
     }
 
     /// Checks that `parameter` belongs to the session of this generic and is

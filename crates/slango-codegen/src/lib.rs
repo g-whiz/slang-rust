@@ -28,8 +28,10 @@
 //! `ray_tracing_pipeline_with` gets the method of the kernel and only
 //! `ray_tracing_pipeline` for its pipelines.
 //!
-//! These items, and those of a kernel that uses an acceleration structure, the
-//! geometry that rays are traced through, exist only in a program whose
+//! These items, those of a kernel that uses an acceleration structure, the
+//! geometry that rays are traced through, and those that take a descriptor
+//! handle, a value through which a shader reaches a buffer, a texture, a
+//! sampler, or an acceleration structure, exist only in a program whose
 //! `slango` has the feature `rhi`. Hidden macros of `slango` leave them out of
 //! a program with the feature `wgpu`, so the generator returns the same code
 //! for both.
@@ -59,13 +61,13 @@
 //! whose `slango` has the feature `rhi` gets that error.
 //!
 //! The same holds for a parameter or a field without a Rust type that belongs
-//! to a kernel that uses an acceleration structure, or to the items for ray
-//! tracing pipelines, because these exist only with the feature `rhi`. The
-//! generator leaves that kernel or those items out, with every struct that
-//! only they use, and the `compile_error!` holds the text of the error. Every
-//! kernel takes each global parameter, so such a global parameter is still an
-//! [`Error`] when the file also has a kernel that uses no acceleration
-//! structure. What `slango` itself refuses, such as a 64-bit scalar or a
+//! to a kernel that uses an acceleration structure or takes a descriptor
+//! handle, or to the items for ray tracing pipelines, because these exist only
+//! with the feature `rhi`. The generator leaves that kernel or those items out,
+//! with every struct that only they use, and the `compile_error!` holds the
+//! text of the error. Every kernel takes each global parameter, so such a
+//! global parameter is still an [`Error`] when the file also has a kernel that
+//! does neither. What `slango` itself refuses, such as a 64-bit scalar or a
 //! pointer, is always an [`Error`].
 //!
 //! # Examples
@@ -122,22 +124,6 @@
 //!
 //! The promise does not cover items that the documentation hides.
 //!
-//! # Changes from 1.0.0
-//!
-//! For a kernel that uses two parameters with one path, [`generate`] now fails
-//! with the kind [`ErrorKind::Compile`], where it failed with
-//! [`ErrorKind::NameConflict`] in most cases. It also fails with the kind
-//! [`ErrorKind::Unsupported`] for a buffer that a generated struct cannot
-//! hold, where it returned code that named a missing field. The section of the
-//! same name in the crate documentation of `slango-macros` has the details of
-//! both and lists the changes of the generated items.
-//!
-//! For some parameters without a Rust type, [`generate`] now returns code with
-//! a `compile_error!` instead of an error, as the start of this page describes.
-//! A caller that matches on [`ErrorKind::Unsupported`] therefore gets [`Ok`]
-//! for such a file. Only the build of the generated code with the feature
-//! `rhi` of `slango` reports the parameter.
-//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! [`generate`] refuses some Slang files that the published release
@@ -147,6 +133,39 @@
 //!
 //! A file that cannot be read now fails with the kind [`ErrorKind::Io`], where
 //! it failed with [`ErrorKind::Compile`].
+//!
+//! # Changes from 1.0.0
+//!
+//! The code that [`generate`] returns differs for a Slang file with a
+//! `DescriptorHandle`, and the build with the feature `rhi` of [`slango`]
+//! refuses some of these files. The section of the same name in the crate
+//! documentation of `slango-macros` lists both, with what a program has to do,
+//! and the other changes of the generated items. Generate the code again,
+//! because its hidden calls into [`slango`] changed.
+//!
+//! The generated structs of every file with a kernel or a ray generation entry
+//! point gained methods, which the same section lists. A program that defines
+//! an inherent method of the same name on one of these structs no longer
+//! compiles.
+//!
+//! [`generate`] still refuses these files, now with another kind:
+//!
+//! - A file with a kernel that uses two parameters with one path fails with
+//!   [`ErrorKind::Compile`], where it failed with [`ErrorKind::NameConflict`]
+//!   in most cases.
+//! - A file whose parameters hold a structure that inherits from another one
+//!   fails with [`ErrorKind::Unsupported`], where it failed with
+//!   [`ErrorKind::NameConflict`].
+//!
+//! [`generate`] now fails with the kind [`ErrorKind::Unsupported`] for a buffer
+//! that a generated struct cannot hold, where it returned code that named a
+//! missing field.
+//!
+//! For some parameters without a Rust type, [`generate`] now returns code with
+//! a `compile_error!` instead of an error, as the start of this page describes.
+//! A caller that matches on [`ErrorKind::Unsupported`] therefore gets [`Ok`]
+//! for such a file. Only the build of the generated code with the feature
+//! `rhi` of `slango` reports the parameter.
 
 mod emit;
 mod error;
@@ -191,8 +210,9 @@ const COMPILE: &str = "generate the bindings of the Slang file";
 ///   UTF-8, or when a kernel uses two parameters with one path, such as a
 ///   global `uniform float x` and a `uniform float x` of its own.
 /// - [`ErrorKind::Unsupported`] when a kernel that uses no acceleration
-///   structure, the geometry that rays are traced through, has a parameter for
-///   which the generator has no Rust type, or takes a structure with a resource
+///   structure, the geometry that rays are traced through, and takes no
+///   descriptor handle has a parameter for which the generator has no Rust
+///   type, or takes a structure with a resource
 ///   or a buffer that its generated struct cannot hold, as the section Limits
 ///   in the crate documentation of `slango-macros` describes. For any other
 ///   kernel and for the items for ray tracing pipelines, the returned code
@@ -266,6 +286,7 @@ fn kind_of(error: &slango::Error) -> ErrorKind {
 ///             parameters: Vec::new(),
 ///             structures: Vec::new(),
 ///         },
+///         pointees: Vec::new(),
 ///     },
 ///     encoded: Vec::new(),
 /// };
@@ -279,8 +300,9 @@ fn kind_of(error: &slango::Error) -> ErrorKind {
 /// Returns an [`Error`] of these kinds:
 ///
 /// - [`ErrorKind::Unsupported`] when a kernel that uses no acceleration
-///   structure, the geometry that rays are traced through, has a parameter for
-///   which the generator has no Rust type, or the path of a file that Slang
+///   structure, the geometry that rays are traced through, and takes no
+///   descriptor handle has a parameter for which the generator has no Rust
+///   type, or the path of a file that Slang
 ///   read is not valid UTF-8. For any other kernel and for the ray tracing
 ///   interface, the returned code holds a `compile_error!` instead, as the
 ///   [crate] documentation describes.

@@ -4,8 +4,9 @@ use crate::__private::ENCODING_VERSION;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{
     self, Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
-    FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
-    SCALAR_SIZE, Scalar, Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
+    FieldType, Handle, HandleType, KernelLayout, MAX_POINTEES, Numbers, PlainValue, Rejection,
+    RenderLayout, RenderStage, Resource, SCALAR_SIZE, Scalar, Shape, Structure, UniformBlock,
+    UniformStructure, UsableRender, Usage,
 };
 use crate::texture::{TexelKind, TextureShape, TextureType};
 
@@ -107,6 +108,10 @@ impl Writer {
         self.bytes.push(value);
     }
 
+    fn bool(&mut self, value: bool) {
+        self.u8(value.into());
+    }
+
     fn u32(&mut self, value: u32) {
         self.bytes.extend_from_slice(&value.to_le_bytes());
     }
@@ -151,6 +156,7 @@ impl Writer {
             bindings,
             immediates,
             structures,
+            uses_heap,
         } = layout;
         self.str(name);
         for size in thread_group_size {
@@ -163,6 +169,7 @@ impl Writer {
             writer.str(path);
             writer.str(name);
         });
+        self.bool(*uses_heap);
         self.words(spirv);
     }
 
@@ -183,11 +190,13 @@ impl Writer {
                     bindings,
                     immediates,
                     attributes,
+                    uses_heap,
                 } = layout;
                 self.u8(0);
                 self.bindings(bindings);
                 self.immediates(immediates.as_ref());
                 self.list(attributes, Self::attribute);
+                self.bool(*uses_heap);
                 self.words(spirv);
             }
             Err(Rejection {
@@ -249,11 +258,13 @@ impl Writer {
                 access,
                 stride,
                 element,
+                pointees,
             } => {
                 self.u8(0);
                 self.access(*access);
                 self.u64(*stride);
                 self.element(element);
+                self.list(pointees, Self::element);
             }
             Resource::UniformBuffer(block) => {
                 self.u8(1);
@@ -311,6 +322,32 @@ impl Writer {
                 self.structure(structure, 0);
             }
             ElementType::Composite => self.u8(3),
+            ElementType::Handle(handle) => {
+                self.u8(4);
+                self.handle(handle);
+            }
+        }
+    }
+
+    fn handle(&mut self, handle: &HandleType) {
+        match handle {
+            HandleType::Buffer {
+                access,
+                stride,
+                pointee,
+            } => {
+                self.u8(0);
+                self.access(*access);
+                self.u64(*stride);
+                self.count(*pointee);
+            }
+            HandleType::Texture => self.u8(1),
+            HandleType::Sampler => self.u8(2),
+            HandleType::AccelerationStructure => self.u8(3),
+            HandleType::Other { name } => {
+                self.u8(4);
+                self.str(name);
+            }
         }
     }
 
@@ -340,6 +377,10 @@ impl Writer {
                     writer.u8(2);
                     writer.str(name);
                 }
+                FieldType::Handle(handle) => {
+                    writer.u8(3);
+                    writer.handle(handle);
+                }
             }
         });
     }
@@ -359,23 +400,50 @@ impl Writer {
             size,
             values,
             pointers: _,
+            handles,
         } = block;
         self.u64(*size);
-        self.list(values, |writer, value| {
-            let PlainValue {
+        self.list(values, Self::plain_value);
+        self.list(handles, |writer, handle| {
+            let Handle {
                 path,
-                offset,
-                size,
-                scalar,
-                scalar_size,
-                shape,
-            } = value;
+                values_before,
+                ty,
+                pointees,
+                numbers,
+            } = handle;
             writer.str(path);
-            writer.u64(*offset);
-            writer.u64(*size);
-            writer.plain_scalar(*scalar, *scalar_size);
-            writer.shape(shape, 0);
+            writer.count(*values_before);
+            writer.handle(ty);
+            writer.list(pointees, Self::element);
+            match numbers {
+                Numbers::None => writer.u32(0),
+                Numbers::Plain(plain) => {
+                    writer.u32(1);
+                    writer.plain_value(plain);
+                }
+                Numbers::Unsupported(what) => {
+                    writer.u32(2);
+                    writer.str(what);
+                }
+            }
         });
+    }
+
+    fn plain_value(&mut self, value: &PlainValue) {
+        let PlainValue {
+            path,
+            offset,
+            size,
+            scalar,
+            scalar_size,
+            shape,
+        } = value;
+        self.str(path);
+        self.u64(*offset);
+        self.u64(*size);
+        self.plain_scalar(*scalar, *scalar_size);
+        self.shape(shape, 0);
     }
 
     fn shape(&mut self, shape: &Shape, depth: u32) {
@@ -476,6 +544,14 @@ impl<'a> Reader<'a> {
         self.array::<1>().map(u8::from_le_bytes)
     }
 
+    fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
     fn u32(&mut self) -> Option<u32> {
         self.array().map(u32::from_le_bytes)
     }
@@ -525,6 +601,7 @@ impl<'a> Reader<'a> {
                 name: reader.string()?,
             })
         })?;
+        let uses_heap = self.bool()?;
         let spirv = self.words()?;
         Some(CompiledKernel {
             layout: KernelLayout {
@@ -533,6 +610,7 @@ impl<'a> Reader<'a> {
                 bindings,
                 immediates,
                 structures,
+                uses_heap,
             },
             spirv,
             cooperative_vectors: false,
@@ -555,12 +633,14 @@ impl<'a> Reader<'a> {
                     _ => return None,
                 };
                 let attributes = self.list(Self::attribute)?;
+                let uses_heap = self.bool()?;
                 let spirv = self.words()?;
                 Ok(UsableRender {
                     layout: RenderLayout {
                         bindings,
                         immediates,
                         attributes,
+                        uses_heap,
                     },
                     spirv,
                 })
@@ -604,10 +684,15 @@ impl<'a> Reader<'a> {
                 let access = self.access()?;
                 let stride = self.u64()?;
                 let element = self.element()?;
+                let pointees = self.pointees()?;
+                if !names_only(&element, pointees.len()) {
+                    return None;
+                }
                 Resource::StorageBuffer {
                     access,
                     stride,
                     element,
+                    pointees,
                 }
             }
             1 => Resource::UniformBuffer(self.block()?),
@@ -647,12 +732,20 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn access(&mut self) -> Option<Access> {
-        match self.u8()? {
-            0 => Some(Access::ReadOnly),
-            1 => Some(Access::ReadWrite),
-            _ => None,
+    /// Reads the element types that the handles of one parameter lead to, each
+    /// of which names only types before it, so that no type leads to itself.
+    /// They are at most as many as the walk describes, because the text of an
+    /// error follows a chain of them by recursion.
+    fn pointees(&mut self) -> Option<Vec<ElementType>> {
+        let pointees = self.list(Self::element)?;
+        if pointees.len() > MAX_POINTEES {
+            return None;
         }
+        pointees
+            .iter()
+            .enumerate()
+            .all(|(position, element)| names_only(element, position))
+            .then_some(pointees)
     }
 
     fn element(&mut self) -> Option<ElementType> {
@@ -666,6 +759,32 @@ impl<'a> Reader<'a> {
             },
             2 => ElementType::Structure(self.structure(0)?),
             3 => ElementType::Composite,
+            4 => ElementType::Handle(self.handle()?),
+            _ => return None,
+        })
+    }
+
+    fn handle(&mut self) -> Option<HandleType> {
+        Some(match self.u8()? {
+            0 => HandleType::Buffer {
+                access: self.access()?,
+                stride: self.u64()?,
+                pointee: usize::try_from(self.u32()?).ok()?,
+            },
+            1 => HandleType::Texture,
+            2 => HandleType::Sampler,
+            3 => HandleType::AccelerationStructure,
+            4 => HandleType::Other {
+                name: self.string()?,
+            },
+            _ => return None,
+        })
+    }
+
+    fn access(&mut self) -> Option<Access> {
+        Some(match self.u8()? {
+            0 => Access::ReadOnly,
+            1 => Access::ReadWrite,
             _ => return None,
         })
     }
@@ -688,6 +807,7 @@ impl<'a> Reader<'a> {
                 2 => FieldType::Other {
                     name: reader.string()?,
                 },
+                3 => FieldType::Handle(reader.handle()?),
                 _ => return None,
             };
             Some(Field { name, offset, ty })
@@ -697,24 +817,48 @@ impl<'a> Reader<'a> {
 
     fn block(&mut self) -> Option<UniformBlock> {
         let size = self.u64()?;
-        let values = self.list(|reader| {
+        let values = self.list(Self::plain_value)?;
+        let handles = self.list(|reader| {
             let path = reader.string()?;
-            let offset = reader.u64()?;
-            let size = reader.u64()?;
-            let (scalar, scalar_size) = reader.plain_scalar()?;
-            Some(PlainValue {
+            let values_before = usize::try_from(reader.u32()?).ok()?;
+            let ty = reader.handle()?;
+            let pointees = reader.pointees()?;
+            if !is_before(&ty, pointees.len()) {
+                return None;
+            }
+            Some(Handle {
                 path,
-                offset,
-                size,
-                scalar,
-                scalar_size,
-                shape: reader.shape(0)?,
+                values_before,
+                ty,
+                pointees,
+                numbers: match reader.u32()? {
+                    0 => Numbers::None,
+                    1 => Numbers::Plain(reader.plain_value()?),
+                    2 => Numbers::Unsupported(reader.string()?),
+                    _ => return None,
+                },
             })
         })?;
         Some(UniformBlock {
             size,
             values,
             pointers: Vec::new(),
+            handles,
+        })
+    }
+
+    fn plain_value(&mut self) -> Option<PlainValue> {
+        let path = self.string()?;
+        let offset = self.u64()?;
+        let size = self.u64()?;
+        let (scalar, scalar_size) = self.plain_scalar()?;
+        Some(PlainValue {
+            path,
+            offset,
+            size,
+            scalar,
+            scalar_size,
+            shape: self.shape(0)?,
         })
     }
 
@@ -762,6 +906,29 @@ impl<'a> Reader<'a> {
             _ => return None,
         })
     }
+}
+
+/// Returns whether every handle in `element` names one of the first `count`
+/// pointees.
+fn names_only(element: &ElementType, count: usize) -> bool {
+    fn in_structure(structure: &Structure, count: usize) -> bool {
+        structure.fields.iter().all(|field| match &field.ty {
+            FieldType::Structure(inner) => in_structure(inner, count),
+            FieldType::Handle(handle) => is_before(handle, count),
+            FieldType::Plain { .. } | FieldType::Other { .. } => true,
+        })
+    }
+    match element {
+        ElementType::Structure(structure) => in_structure(structure, count),
+        ElementType::Handle(handle) => is_before(handle, count),
+        ElementType::Plain { .. } | ElementType::OtherPlain { .. } | ElementType::Composite => true,
+    }
+}
+
+/// Returns whether `handle` names one of the first `count` pointees, or no
+/// buffer.
+fn is_before(handle: &HandleType, count: usize) -> bool {
+    !matches!(handle, HandleType::Buffer { pointee, .. } if *pointee >= count)
 }
 
 fn kind_of_tag(tag: u8) -> Option<ErrorKind> {

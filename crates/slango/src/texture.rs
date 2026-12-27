@@ -22,7 +22,7 @@ pub(crate) use options::{TextureLayout, TextureLimits};
 pub use options::{TextureOptions, TextureShape};
 pub(crate) use parameter::{
     SamplerFacts, TextureFacts, TextureType, UsedTexture, check_bound_sampler, check_bound_texture,
-    check_pairs, check_shared_levels,
+    check_pairs, check_shared_levels, shared_level,
 };
 
 const CREATE: &str = "create a texture";
@@ -677,6 +677,12 @@ impl Texture {
     /// Returns whether the texture was created on `device` or a clone of it,
     /// and not on another [`Device`], even one built from the same wgpu
     /// device.
+    /// Returns a number that this texture and its clones share and that no
+    /// other texture that is alive at the same time has.
+    pub(crate) fn identity(&self) -> usize {
+        Rc::as_ptr(&self.identity).addr()
+    }
+
     pub(crate) fn is_on(&self, device: &Device) -> bool {
         self.device == *device
     }

@@ -287,26 +287,70 @@
 //!   acceleration structure that the generated code uses. An array counts as
 //!   set once one of its elements is set, because Slang reports the use of the
 //!   whole array. A shader that reads another element needs that one set as
-//!   well, which the crate does not check.
+//!   well, which the crate checks only for the elements that can hold a
+//!   `DescriptorHandle`, as below.
 //!
 //! The crate does not check that a plain value, such as a `float`, is set. On
 //! Vulkan, it does not check that a pointer is set either, because Slang does
 //! not report the use of uniform data, so set each pointer that the shader
 //! reads.
 //!
+//! A `DescriptorHandle`, which the section
+//! [Resource tables](#resource-tables) describes, is needed when the generated
+//! code reaches any resource through a handle. The rule then covers every
+//! parameter of this type that the program declares, and every element of an
+//! array of structured buffers with handles in their contents, or of constant
+//! buffers that lead to a handle, because an element that is not set reads as the
+//! handle zero. Such an array cannot be bound when Slang does not give its
+//! length. No call sets a handle in an array of handles or in an array of
+//! structures, so keep such handles in a structured buffer.
+//!
+//! # Resource tables
+//!
+//! A program can put many buffers, textures, samplers, and acceleration
+//! structures into a [`ResourceTable`], and a shader picks among them by a
+//! value of the type `DescriptorHandle<T>`, instead of a parameter for each of
+//! them. Slang calls these resources bindless.
+//! [`Device::create_resource_table`] creates a table on a device whose
+//! [`DeviceInfo::bindless`] returns `true`, and
+//! [`CommandEncoder::attach_resource_table`] makes its entries available to
+//! the later passes of an encoder. A handle reaches the shader through a
+//! parameter, with [`ShaderObject::set_descriptor_handle`], or through the
+//! contents of a structured buffer, with [`Device::create_buffer_with_handles`]
+//! or [`CommandEncoder::upload_buffer_with_handles`].
+//!
+//! The crate checks each of these handles against the attached tables and the
+//! type that the shader declares, when a closure binds it and again when
+//! [`CommandQueue::submit`] receives the commands. It does not check which
+//! handle a shader picks, as [`CommandEncoder::attach_resource_table`] states.
+//! A creation of a pipeline whose code reaches a resource through a handle
+//! fails with [`ErrorKind::Unsupported`] on a device without bindless
+//! resources.
+//!
+//! On Direct3D 12, the tables have been tested only with WARP, the software
+//! adapter of Windows. In the WARP of Windows with the file version
+//! 10.0.26100.33648 and in version 1.0.13 of the `NuGet` package
+//! `Microsoft.Direct3D.WARP`, closest-hit and miss shaders read 0 through every
+//! handle, without an error. The changelog of version 1.0.14 names a fix for hit,
+//! miss, and intersection shaders. The crate does not guard against the defect,
+//! so bind the resources that these shaders read as parameters on an older WARP.
+//! For tests, the `d3d10warp.dll` of version 1.0.14 or later beside the
+//! executable also avoids it, but the licence of the package forbids its
+//! distribution.
+//!
 //! # What the crate does not cover
 //!
 //! The crate wraps the compute path, the path of a draw, ray tracing with
 //! acceleration structures, ray queries, and ray tracing pipelines, the
-//! matrices of cooperative vectors, fences, indirect dispatches and draws,
-//! timestamps, read-backs, and debug groups only. It has no surfaces or
-//! windows, mapped buffers, indirect dispatches of rays, or queries other than
-//! timestamps and that of the compacted size of an acceleration structure. Its
-//! only copy commands are the uploads into a buffer and into a texture, the
-//! read-back of a buffer, the copy of an acceleration structure, and the
-//! conversion of matrices, and it has no clear commands. A program that needs
-//! one of them calls the raw bindings of `slang-rhi-sys` under their safety
-//! contract. These limits also apply:
+//! matrices of cooperative vectors, resource tables, fences, indirect
+//! dispatches and draws, timestamps, read-backs, and debug groups only. It has
+//! no surfaces or windows, mapped buffers, indirect dispatches of rays, or
+//! queries other than timestamps and that of the compacted size of an
+//! acceleration structure. Its only copy commands are the uploads into a
+//! buffer and into a texture, the read-back of a buffer, the copy of an
+//! acceleration structure, and the conversion of matrices, and it has no clear
+//! commands. A program that needs one of them calls the raw bindings of
+//! `slang-rhi-sys` under their safety contract. These limits also apply:
 //!
 //! - A device opens only with [`DeviceType::Vulkan`] on Linux and
 //!   [`DeviceType::D3d12`] on Windows, or with [`DeviceType::Default`], which
@@ -330,8 +374,8 @@
 //! - On Vulkan and D3D12, slang-rhi changes the state of every later layer of a
 //!   mip level together with the state of a layer. A bind that reads one layer
 //!   and writes an earlier layer of the same mip level is therefore not handled
-//!   correctly, and the crate does not refuse it. Bind different mip levels or
-//!   textures instead.
+//!   correctly, and the crate does not refuse it. The same holds for the entries
+//!   of a resource table. Use different mip levels or textures instead.
 //! - On Vulkan, slang-rhi orders no two uploads into one layer of one mip level
 //!   that follow each other, as [`CommandEncoder::upload_texture`] states.
 //! - On Vulkan, a texture created without initial data has undefined
@@ -422,8 +466,11 @@
 //! - A bind of a program with an array of resources that has no length, such
 //!   as `StructuredBuffer<float> table[]`, or whose length is a link-time
 //!   constant, declared with `extern static const`, aborts the process inside
-//!   slang-rhi. The crate does not refuse such a program. An array of plain
-//!   numbers with a link-time length works.
+//!   slang-rhi. On the CPU, an array of `DescriptorHandle` with a link-time
+//!   length does so too, also when the kernel does not use the array or only
+//!   another entry point does. The crate does not refuse such a program. An
+//!   array of handles with a fixed length works, and so does an array of plain
+//!   numbers with a link-time length.
 //! - A build of an acceleration structure does not read its indices, so an
 //!   index past the vertex count of its geometry reaches the device, which is
 //!   not valid use of the graphics API.
@@ -466,6 +513,11 @@
 //!   through a pointer, and it does not recognize an address that a shader
 //!   computes from an integer or reads from the contents of a buffer, as
 //!   [`ShaderObject::set_data`] states.
+//! - Do not load a shader that declares a resource as a field of a buffer
+//!   element, or a buffer of buffers, for a device of the type CPU or CUDA.
+//!   The crate does not check the accesses through such a resource, and the
+//!   shader can access memory outside its buffers, on the CPU that of the
+//!   program. On Vulkan, Slang refuses such a shader.
 //! - Slang reports no size of a ray payload or of hit attributes, and
 //!   slang-rhi reports no limit of the recursion of rays, so the crate checks
 //!   neither the payload and attribute structures of the entry points of a
@@ -755,11 +807,42 @@
 //!
 //! # Changes from 1.0.0
 //!
-//! A program that was written for `1.0.0` needs a change only when it creates a
+//! A program that was written for `1.0.0` needs a change when it creates a
 //! buffer with [`BufferUsage::all`], which now holds
 //! [`BufferUsage::MICROMAP_BUILD_INPUT`]. [`Device::create_buffer`] refuses
 //! that use on a device without opacity micromaps, so name each use that the
-//! buffer has instead. The crate gained these calls:
+//! buffer has instead.
+//!
+//! The crate gained [resource tables](#resource-tables), which give a shader the
+//! resources behind a `DescriptorHandle`. The release `1.0.0` did not check a
+//! handle, and took it for the bytes that [`ShaderObject::set_data`] wrote.
+//! These changes apply to a program whose generated code reaches a resource
+//! through a handle:
+//!
+//! - [`ShaderObject::set_data`] fails when its bytes cover a handle. Add the
+//!   resource to a [`ResourceTable`], and set the handle that the table returns
+//!   with [`ShaderObject::set_descriptor_handle`].
+//! - A bind of the pipeline fails when a handle that the program declares is not
+//!   set, and a draw or a dispatch fails without a table. Attach the table with
+//!   [`CommandEncoder::attach_resource_table`] before the pass.
+//! - A bind of a structured buffer with handles in its contents fails when the
+//!   crate does not know them. Write the buffer with
+//!   [`Device::create_buffer_with_handles`] or
+//!   [`CommandEncoder::upload_buffer_with_handles`].
+//! - A bind of the pipeline fails when a parameter can lead to a handle that the
+//!   crate does not find, also when no shader uses the parameter.
+//!   [`CommandEncoder::attach_resource_table`] lists these parameters, such as
+//!   an interface, a `Tuple` or an `Optional` with a handle, and a read-write
+//!   structured buffer of handles. Declare a structure instead of the `Tuple` or
+//!   the `Optional`, and keep handles in read-only structured buffers.
+//! - A program cannot set a parameter that is an array of handles or of
+//!   structures with handles, so its bind fails. Keep these handles in a
+//!   read-only structured buffer.
+//! - The creation of the pipeline fails with [`ErrorKind::Unsupported`] on a
+//!   device whose [`DeviceInfo::bindless`] returns `false`, such as a CPU device.
+//!
+//! The crate also gained these calls, which change nothing for a program that
+//! was written for `1.0.0`:
 //!
 //! - Textures: [`TextureDesc`] describes textures of every shape of
 //!   [`TextureDimension`] with several mip levels, and [`Format`] has more
@@ -819,6 +902,8 @@
 //!   `CreateMicromapData`, `GetMicromapSizes`, `CreateMicromap`,
 //!   `BuildMicromap`, `CreateOpacityMicromapLinkData`, and
 //!   `LinkOpacityMicromap`.
+//! - Resource tables: `CreateResourceTable`, `GetDescriptorHandle`,
+//!   `AttachResourceTable`, and `SetDescriptorHandle`.
 
 #![expect(
     unsafe_code,
@@ -827,6 +912,7 @@
 
 mod acceleration;
 mod buffer;
+mod buffer_handles;
 mod callback;
 mod command;
 mod compile_session;
@@ -851,6 +937,7 @@ mod ray_tracing;
 mod readback;
 mod render_pass;
 mod render_pipeline;
+mod resource_table;
 mod sampler;
 mod shader_object;
 mod texture;
@@ -897,6 +984,7 @@ pub use render_pipeline::{
     Blend, CullMode, InputSlotClass, MAX_VERTEX_STREAMS, RenderPipeline, RenderPipelineDesc,
     VertexFormat, VertexStreamDesc,
 };
+pub use resource_table::{BindlessLimits, DescriptorHandle, DescriptorHandleKind, ResourceTable};
 pub use sampler::{
     ComparisonFunc, Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode,
 };

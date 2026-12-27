@@ -879,6 +879,8 @@ pub(crate) const SLANG_RHI: RuleSet = RuleSet {
         wrapped("rhi::IRenderPassEncoder::drawIndirect"),
         wrapped("rhi::ICommandEncoder::buildMicromap"),
         wrapped("rhi::IAccelerationStructure::getHandle"),
+        wrapped("rhi::ICommandEncoder::setTextureState"),
+        wrapped("rhi::IBuffer::getDescriptorHandle"),
         wrapped("rhi::ICommandEncoder::uploadTextureData"),
     ],
     without_default: &[

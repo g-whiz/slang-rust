@@ -1,0 +1,516 @@
+---
+source: crates/slango-codegen/tests/codegen/ffi.rs
+expression: "bindings(\"handle_order.slang\")"
+---
+const _: &str = ::core::include_str!("<shaders>/handle_order.slang");
+::slango::__private::wgpu_only! {
+    const _: () = ::core::assert!(
+        ::slango::__private::ENCODING_VERSION == 5,
+        "the bindings were generated for another version of slango, so the versions of slango and slango-macros differ"
+    );
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `wgpu`: its layout snapshot with its SPIR-V, encoded when
+        /// the crate was built.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            encoded: b"<encoded snapshot>",
+        };
+    }
+}
+::slango::__private::rhi_only! {
+    impl Shader {
+        /// The module of the bindings for slango with the feature
+        /// `rhi`: the Slang source of the module and of each module
+        /// that it imports, each after the modules that it imports,
+        /// which a load compiles for the device.
+        const EMBEDDED: ::slango::__private::Embedded<'static> = ::slango::__private::Embedded {
+            sources: &[
+                ::slango::__private::EmbeddedSource {
+                    name: "handle_order",
+                    path: "<shaders>/handle_order.slang",
+                    text: ::core::include_str!("<shaders>/handle_order.slang"),
+                },
+            ],
+        };
+    }
+}
+::slango::__private::rhi_only! {
+    /// The Slang structure `View` as the element of a structured buffer, a buffer in GPU memory that holds an array of elements of one type.
+    ///
+    /// The structure holds a descriptor handle, a value that names a
+    /// buffer, a texture, a sampler, or an acceleration structure. The
+    /// struct has no default value, because only a
+    /// [`slango::ResourceTable`] issues handles.
+    ///
+    /// Each public field holds the field of the same name. A private
+    /// field of zero size rules out a struct expression, so a value is
+    /// created with [`Self::new`].
+    ///
+    /// The struct is larger than the structure in GPU memory, because
+    /// a handle also names the table that issued it. A
+    /// [`slango::Buffer`] of the struct holds the bytes that the
+    /// shader reads and binds to a structured buffer of the structure.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct View {
+        /// The field `weights` of the Slang structure.
+        pub weights: ::slango::BufferHandle<f32>,
+        /// The field `scale` of the Slang structure.
+        pub scale: f32,
+        /// The field `image` of the Slang structure.
+        pub image: ::slango::TextureHandle,
+        /// The field `point` of the Slang structure.
+        pub point: ::slango::SamplerHandle,
+        /// The field `index` of the Slang structure.
+        pub index: u32,
+        _padding0: [u8; 0],
+    }
+    impl View {
+        /// Returns the structure with the given fields.
+        #[must_use]
+        pub const fn new(
+            weights: ::slango::BufferHandle<f32>,
+            scale: f32,
+            image: ::slango::TextureHandle,
+            point: ::slango::SamplerHandle,
+            index: u32,
+        ) -> Self {
+            Self {
+                weights,
+                scale,
+                image,
+                point,
+                index,
+                _padding0: [],
+            }
+        }
+    }
+    impl ::slango::__private::StructElement for View {
+        const SLANG_NAME: &'static str = "View";
+        const STRIDE: usize = 32;
+        const FIELDS: &'static [::slango::__private::StructField] = &[
+            ::slango::__private::StructField {
+                name: "weights",
+                offset: 0,
+                ty: ::slango::__private::StructFieldType::Handle(
+                    "DescriptorHandle<StructuredBuffer<float>>",
+                    ::slango::__private::HandleFieldType::of::<::slango::BufferHandle<f32>>(),
+                ),
+            },
+            ::slango::__private::StructField {
+                name: "scale",
+                offset: 8,
+                ty: ::slango::__private::StructFieldType::Plain("float"),
+            },
+            ::slango::__private::StructField {
+                name: "image",
+                offset: 12,
+                ty: ::slango::__private::StructFieldType::Handle(
+                    "DescriptorHandle<Texture2D>",
+                    ::slango::__private::HandleFieldType::of::<::slango::TextureHandle>(),
+                ),
+            },
+            ::slango::__private::StructField {
+                name: "point",
+                offset: 20,
+                ty: ::slango::__private::StructFieldType::Handle(
+                    "DescriptorHandle<SamplerState>",
+                    ::slango::__private::HandleFieldType::of::<::slango::SamplerHandle>(),
+                ),
+            },
+            ::slango::__private::StructField {
+                name: "index",
+                offset: 28,
+                ty: ::slango::__private::StructFieldType::Plain("uint"),
+            },
+        ];
+        fn write_bytes(&self, out: &mut ::std::vec::Vec<u8>) {
+            out.extend_from_slice(
+                &::slango::__private::HandleElement::to_bytes(self.weights),
+            );
+            out.extend_from_slice(&self.scale.to_le_bytes());
+            out.extend_from_slice(&::slango::__private::HandleElement::to_bytes(self.image));
+            out.extend_from_slice(&::slango::__private::HandleElement::to_bytes(self.point));
+            out.extend_from_slice(&self.index.to_le_bytes());
+        }
+        fn read_bytes(bytes: &[u8]) -> ::core::option::Option<Self> {
+            if bytes.len() != 32 {
+                return ::core::option::Option::None;
+            }
+            ::core::option::Option::Some(Self {
+                weights: <::slango::BufferHandle<
+                    f32,
+                > as ::slango::__private::HandleElement>::from_bytes(
+                    *bytes.get(0..)?.first_chunk()?,
+                ),
+                scale: f32::from_le_bytes(*bytes.get(8..)?.first_chunk()?),
+                image: <::slango::TextureHandle as ::slango::__private::HandleElement>::from_bytes(
+                    *bytes.get(12..)?.first_chunk()?,
+                ),
+                point: <::slango::SamplerHandle as ::slango::__private::HandleElement>::from_bytes(
+                    *bytes.get(20..)?.first_chunk()?,
+                ),
+                index: u32::from_le_bytes(*bytes.get(28..)?.first_chunk()?),
+                _padding0: [],
+            })
+        }
+        fn handles(
+            &self,
+            base: usize,
+            out: &mut ::std::vec::Vec<(usize, ::slango::ResourceHandle)>,
+        ) {
+            out.push((base, ::core::convert::Into::into(self.weights)));
+            out.push((base + 12, ::core::convert::Into::into(self.image)));
+            out.push((base + 20, ::core::convert::Into::into(self.point)));
+        }
+    }
+}
+::slango::__private::rhi_only! {
+    /// The arguments of the kernel `weighViews`, one field for each parameter.
+    ///
+    /// Each field holds the value or the resource that the call gives the
+    /// parameter of the same name. A parameter that the compiled kernel
+    /// does not use has a field too, so the fields do not change when the
+    /// compiler drops a parameter.
+    #[derive(Clone, Copy, Debug)]
+    pub struct WeighViewsArgs<'a> {
+        /// The resource table that issued the descriptor handles, the values through which the kernel reaches resources, and that keeps those resources alive.
+        pub resources: &'a ::slango::ResourceTable,
+        /// The value of the parameter `view`, whose fields the call sets one by one.
+        pub view: View,
+        /// The buffer bound to the parameter `views`, which the kernel reads.
+        pub views: &'a ::slango::Buffer<View>,
+        /// The buffer bound to the parameter `output`, which the kernel reads and writes.
+        pub output: &'a ::slango::Buffer<[f32; 4]>,
+    }
+    /// The kernel `weighViews` of the module, which [`WeighViewsArgs`] gives its arguments.
+    ///
+    /// A kernel is a function of the module that runs on many threads of
+    /// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+    ///
+    /// The methods `record_indirect` and `dispatch_indirect`, which read
+    /// the number of thread groups from a buffer, exist only with the
+    /// feature `rhi` of `slango`.
+    #[derive(Clone, Debug)]
+    pub struct WeighViews {
+        kernel: ::slango::Kernel,
+    }
+    impl WeighViews {
+        /// The number of threads in each thread group, a set of threads
+        /// that run together on the GPU, along x, y, and z, which the
+        /// `[numthreads]` attribute of the kernel sets.
+        pub const THREAD_GROUP_SIZE: [u32; 3] = [1, 1, 1];
+        /// Runs the kernel with `args` on at least `elements` threads
+        /// along x, y, and z, in as many thread groups as that needs.
+        ///
+        /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+        /// run together.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch`] gives, such as a buffer of another
+        /// device.
+        pub fn dispatch(
+            &self,
+            args: &WeighViewsArgs<'_>,
+            elements: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .resources(args.resources)
+                .handle("view.weights", args.view.weights)
+                .set("view.scale", args.view.scale)
+                .handle("view.image", args.view.image)
+                .handle("view.point", args.view.point)
+                .set("view.index", args.view.index)
+                .bind("views", args.views)
+                .bind("output", args.output)
+                .dispatch(elements)
+        }
+        /// Runs the kernel with `args` on `groups` thread groups along x, y,
+        /// and z.
+        ///
+        /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+        /// run together.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch_groups`] gives, such as a buffer of
+        /// another device.
+        pub fn dispatch_groups(
+            &self,
+            args: &WeighViewsArgs<'_>,
+            groups: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .resources(args.resources)
+                .handle("view.weights", args.view.weights)
+                .set("view.scale", args.view.scale)
+                .handle("view.image", args.view.image)
+                .handle("view.point", args.view.point)
+                .set("view.index", args.view.index)
+                .bind("views", args.views)
+                .bind("output", args.output)
+                .dispatch_groups(groups)
+        }
+        /// Adds a run of the kernel with `args` to `batch`, on at least
+        /// `elements` threads along x, y, and z, in as many thread groups
+        /// as that needs.
+        ///
+        /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+        /// run together.
+        ///
+        /// A [`slango::Batch`] holds commands that the GPU runs in one
+        /// submission, in the order in which they were added. The kernel runs
+        /// once the batch is submitted.
+        ///
+        /// Batches need the feature `rhi` of `slango`. With the feature `wgpu`,
+        /// [`slango::Device::batch`] fails with
+        /// [`slango::ErrorKind::Unsupported`].
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::record`] gives, such as a batch of another
+        /// device.
+        pub fn record(
+            &self,
+            batch: &mut ::slango::Batch,
+            args: &WeighViewsArgs<'_>,
+            elements: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .resources(args.resources)
+                .handle("view.weights", args.view.weights)
+                .set("view.scale", args.view.scale)
+                .handle("view.image", args.view.image)
+                .handle("view.point", args.view.point)
+                .set("view.index", args.view.index)
+                .bind("views", args.views)
+                .bind("output", args.output)
+                .record(batch, elements)
+        }
+        /// Adds a run of the kernel with `args` to `batch`, on `groups`
+        /// thread groups along x, y, and z.
+        ///
+        /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+        /// run together.
+        ///
+        /// A [`slango::Batch`] holds commands that the GPU runs in one
+        /// submission, in the order in which they were added. The kernel runs
+        /// once the batch is submitted.
+        ///
+        /// Batches need the feature `rhi` of `slango`. With the feature `wgpu`,
+        /// [`slango::Device::batch`] fails with
+        /// [`slango::ErrorKind::Unsupported`].
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::record_groups`] gives, such as a batch of
+        /// another device.
+        pub fn record_groups(
+            &self,
+            batch: &mut ::slango::Batch,
+            args: &WeighViewsArgs<'_>,
+            groups: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .resources(args.resources)
+                .handle("view.weights", args.view.weights)
+                .set("view.scale", args.view.scale)
+                .handle("view.image", args.view.image)
+                .handle("view.point", args.view.point)
+                .set("view.index", args.view.index)
+                .bind("views", args.views)
+                .bind("output", args.output)
+                .record_groups(batch, groups)
+        }
+        /// Returns the kernel, for a call that sets its parameters by
+        /// name.
+        #[must_use]
+        pub fn kernel(&self) -> &::slango::Kernel {
+            &self.kernel
+        }
+    }
+    impl WeighViews {
+        /// Adds a run of the kernel with `args` to `batch`, on as many
+        /// thread groups as the element `index` of the buffer `indirect`
+        /// gives when the command runs.
+        ///
+        /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+        /// run together.
+        ///
+        /// A [`slango::Batch`] holds commands that the GPU runs in one
+        /// submission, in the order in which they were added. The kernel runs
+        /// once the batch is submitted.
+        ///
+        /// The element holds the counts of thread groups along x, y, and
+        /// z as three 32-bit integers, so that an earlier command of the
+        /// batch can compute them. `slango` cannot check the counts, so
+        /// `promise` states that this command keeps the contract of
+        /// [`slango::IndirectPromise::new`].
+        ///
+        /// This method exists only when `slango` is built with its feature
+        /// `rhi`.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::record_indirect`] gives, such as an element
+        /// type that is not three 32-bit integers.
+        pub fn record_indirect<T: ::slango::Element>(
+            &self,
+            batch: &mut ::slango::Batch,
+            args: &WeighViewsArgs<'_>,
+            indirect: &::slango::Buffer<T>,
+            index: usize,
+            promise: ::slango::IndirectPromise,
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .resources(args.resources)
+                .handle("view.weights", args.view.weights)
+                .set("view.scale", args.view.scale)
+                .handle("view.image", args.view.image)
+                .handle("view.point", args.view.point)
+                .set("view.index", args.view.index)
+                .bind("views", args.views)
+                .bind("output", args.output)
+                .record_indirect(batch, indirect, index, promise)
+        }
+        /// Runs the kernel with `args` on as many thread groups as the
+        /// element `index` of the buffer `indirect` gives when the kernel
+        /// runs.
+        ///
+        /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+        /// run together.
+        ///
+        /// The element and `promise` are those of
+        /// [`Self::record_indirect`].
+        ///
+        /// This method exists only when `slango` is built with its feature
+        /// `rhi`.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch_indirect`] gives, such as an element
+        /// type that is not three 32-bit integers.
+        pub fn dispatch_indirect<T: ::slango::Element>(
+            &self,
+            args: &WeighViewsArgs<'_>,
+            indirect: &::slango::Buffer<T>,
+            index: usize,
+            promise: ::slango::IndirectPromise,
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .resources(args.resources)
+                .handle("view.weights", args.view.weights)
+                .set("view.scale", args.view.scale)
+                .handle("view.image", args.view.image)
+                .handle("view.point", args.view.point)
+                .set("view.index", args.view.index)
+                .bind("views", args.views)
+                .bind("output", args.output)
+                .dispatch_indirect(indirect, index, promise)
+        }
+    }
+    impl Shader {
+        /// Returns the kernel `weighViews`.
+        ///
+        /// The load of the module created the kernel, so the call only
+        /// looks it up and returns a handle to it, which a program can
+        /// keep.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Module::kernel`] gives, such as one of the kind
+        /// [`Unsupported`](::slango::ErrorKind::Unsupported) when the
+        /// device cannot run the kernel.
+        pub fn weigh_views(&self) -> ::slango::Result<WeighViews> {
+            ::core::result::Result::Ok(WeighViews {
+                kernel: ::core::clone::Clone::clone(self.module.kernel("weighViews")?),
+            })
+        }
+    }
+}
+/// The Slang module of the bindings, compiled when the crate was
+/// built, with a typed kernel for each of its compute entry points.
+///
+/// A kernel is a function of the module that runs on many threads of
+/// the GPU at once. [`Shader::load`] creates the module on a device,
+/// a method returns each kernel, and a kernel runs with typed
+/// arguments.
+///
+/// The method `weigh_views` returns the kernel `weighViews`, which takes descriptor handles, so the method exists only with the feature `rhi` of `slango`.
+#[derive(Clone, Debug)]
+pub struct Shader {
+    module: ::slango::Module,
+}
+impl Shader {
+    /// Loads the module on `device`.
+    ///
+    /// With the feature `wgpu` of `slango`, the load creates the code
+    /// that was compiled when the crate was built, with no call into
+    /// Slang. With the feature `rhi`, it compiles the Slang source of
+    /// the module and of the modules that it imports, embedded when
+    /// the crate was built, for the device.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] when `slango` cannot load the
+    /// module on the device, for the reasons that
+    /// [`slango::Device::load_module`] gives, or when the version of
+    /// `slango` differs from the one that generated the bindings.
+    pub fn load(device: &::slango::Device) -> ::slango::Result<Self> {
+        let module = ::slango::__private::load_embedded(device, &Self::EMBEDDED)?;
+        ::core::result::Result::Ok(Self { module })
+    }
+    /// Returns the module, for what the typed kernels do not offer,
+    /// such as its render pipelines.
+    #[must_use]
+    pub fn module(&self) -> &::slango::Module {
+        &self.module
+    }
+}
+::slango::__private::rhi_only! {
+    impl Shader {
+        /// Loads the Slang modules of the bindings into `session`: each
+        /// module that the Slang file imports, and the module of the
+        /// file as the last.
+        ///
+        /// Link them with the modules of a user, and pass the result to
+        /// [`Shader::from_module`].
+        ///
+        /// This method exists only when `slango` is built with its feature
+        /// `rhi`.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::LinkSession::load_from_source`] gives.
+        pub fn link_modules(
+            session: &::slango::LinkSession,
+        ) -> ::slango::Result<::std::vec::Vec<::slango::LinkModule>> {
+            Self::EMBEDDED.link_modules(session)
+        }
+        /// Returns the bindings of `module`, the result of a link that
+        /// lists the modules of [`Shader::link_modules`].
+        ///
+        /// The method of a kernel that `module` does not have fails.
+        ///
+        /// This method exists only when `slango` is built with its feature
+        /// `rhi`.
+        #[must_use]
+        pub fn from_module(module: ::slango::Module) -> Self {
+            Self { module }
+        }
+    }
+}

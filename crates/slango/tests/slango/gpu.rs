@@ -14,6 +14,7 @@ mod adam;
 mod address;
 #[cfg(test)]
 mod batch;
+mod bindless;
 mod buffer;
 mod call;
 #[cfg(test)]

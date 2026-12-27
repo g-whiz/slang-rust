@@ -9,9 +9,10 @@ Most programs start with the crate slango and use it to do these things:
 - Run compute kernels and draw with render pipelines.
 - Call plain Slang functions over tensors, compute their gradients, and train small neural networks.
 - Trace rays, and run compute kernels on CUDA or on the central processing unit (CPU).
+- Use bindless resources, with which a shader chooses among many textures, buffers, and samplers while it runs.
 - Submit several commands in one batch, let the GPU decide how much work a command does, read results back without blocking, measure GPU time, and name commands for a graphics debugger.
 
-slango uses [wgpu](https://wgpu.rs) by default. With its feature `rhi`, it uses [slang-rhi](https://github.com/shader-slang/slang-rhi), the render hardware interface of Slang, instead. Ray tracing and batches need `rhi`, and CUDA and the CPU need further features, which turn `rhi` on. Rays can hit triangles and boxes and, on a device that offers them, spheres, linear swept spheres, and triangles with opacity micromaps.
+slango uses [wgpu](https://wgpu.rs) by default. With its feature `rhi`, it uses [slang-rhi](https://github.com/shader-slang/slang-rhi), the render hardware interface of Slang, instead. Ray tracing, bindless resources, and batches need `rhi`, and CUDA and the CPU need further features, which turn `rhi` on. Rays can hit triangles and boxes and, on a device that offers them, spheres, linear swept spheres, and triangles with opacity micromaps.
 
 Other crates generate typed Rust bindings to a Slang file, compile shaders without a GPU, and show what a shader draws in a [Slint](https://slint.dev) user interface.
 

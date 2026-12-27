@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::time::Duration;
 
 use super::buffer::Buffer;
@@ -7,7 +6,7 @@ use super::kernel::Kernel;
 use super::ray_tracing::RayTracingPipeline;
 use super::render::RenderPipeline;
 use crate::batch::CREATE;
-use crate::call::{CallArgument, Plan, Subject};
+use crate::call::{Given, Plan, Subject};
 use crate::draw::{Counts, Recording};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Binding, KernelLayout};
@@ -49,7 +48,7 @@ impl Batch {
         _subject: Subject<'_>,
         _layout: &KernelLayout,
         _plan: &Plan,
-        _arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        _given: Given<'_, '_>,
         _groups: [u32; 3],
     ) -> Result<()> {
         match *self {}
@@ -75,7 +74,7 @@ impl Batch {
         _subject: Subject<'_>,
         _bindings: &[Binding],
         _plan: &Plan,
-        _arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        _given: Given<'_, '_>,
         _ray_generation: usize,
         _size: [u32; 3],
     ) -> Result<()> {

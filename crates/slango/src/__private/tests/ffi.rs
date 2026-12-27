@@ -6,14 +6,16 @@ use slang_compiler::{
 
 use super::super::interface::describe;
 use super::super::{
-    Access, ElementType, FieldType, Interface, KernelInterface, Parameter, ParameterKind,
-    Precompiled, RayTracingEntryPoint, RayTracingInterface, RayTracingStage, Scalar, Shape,
-    Structure, UniformStructure, ValueType, precompile_file, slang_type, slang_value_type,
+    Access, ElementType, FieldType, HandleType, Interface, KernelInterface, Parameter,
+    ParameterKind, Pointee, Precompiled, RayTracingEntryPoint, RayTracingInterface,
+    RayTracingStage, Scalar, Shape, Structure, UniformStructure, ValueType, precompile_file,
+    slang_handle_type, slang_type, slang_value_type,
 };
 use crate::encoding::decode;
 use crate::error::{ErrorKind, Result};
 use crate::layout::{
-    self, Compilation, Compiled, Messages, PackedStructures, RayTracingRecords, Source, UsageSource,
+    self, Compilation, Compiled, Messages, PackedParameters, PackedStructures, RayTracingRecords,
+    Source, UsageSource,
 };
 use crate::module::SourceFile;
 
@@ -90,6 +92,7 @@ fn the_description_of_a_kernel_names_each_parameter_with_its_kind_and_type() {
     assert_eq!(
         interface.kernels,
         [KernelInterface {
+            uses_bindless: false,
             name: "scale".to_owned(),
             thread_group_size: [64, 1, 1],
             parameters: vec![
@@ -98,6 +101,7 @@ fn the_description_of_a_kernel_names_each_parameter_with_its_kind_and_type() {
                 parameter(
                     "data",
                     ParameterKind::Buffer {
+                        used: true,
                         access: Access::ReadWrite,
                         element: ElementType::Plain {
                             scalar: Scalar::Float32,
@@ -128,6 +132,7 @@ fn element_structures(name: &str) -> (Structure, Structure) {
                 ..
             } => Some((structure, packed)),
             ParameterKind::Value(_)
+            | ParameterKind::Handle(_)
             | ParameterKind::Buffer { .. }
             | ParameterKind::Texture { .. }
             | ParameterKind::Sampler { .. }
@@ -206,24 +211,26 @@ fn a_missing_file_is_an_io_error_and_broken_source_a_compile_error() {
 /// Returns the type of the elements of a structured buffer without its
 /// layout: the name of a plain type, or the name of a structure with the name
 /// and the type of each of its fields.
-fn element_text(element: &ElementType) -> String {
+fn element_text(element: &ElementType, pointees: &[Pointee]) -> String {
     match element {
         ElementType::Plain { scalar, components } => slang_type(*scalar, *components),
         ElementType::OtherPlain { name } => name.clone(),
-        ElementType::Structure(structure) => structure_text(structure),
+        ElementType::Structure(structure) => structure_text(structure, pointees),
         ElementType::Composite => "composite".to_owned(),
+        ElementType::Handle(handle) => slang_handle_type(handle, pointees),
     }
 }
 
-fn structure_text(structure: &Structure) -> String {
+fn structure_text(structure: &Structure, pointees: &[Pointee]) -> String {
     let fields: Vec<String> = structure
         .fields
         .iter()
         .map(|field| {
             let ty = match &field.ty {
                 FieldType::Value(value) => slang_value_type(value),
-                FieldType::Structure(inner) => structure_text(inner),
+                FieldType::Structure(inner) => structure_text(inner, pointees),
                 FieldType::Other { name } => name.clone(),
+                FieldType::Handle(handle) => slang_handle_type(handle, pointees),
             };
             format!("{ty} {}", field.name)
         })
@@ -233,15 +240,16 @@ fn structure_text(structure: &Structure) -> String {
 
 /// Returns the path, the kind, and the type of each of `parameters` without
 /// any offset, size, or stride.
-fn parameter_texts(parameters: &[Parameter]) -> Vec<String> {
+fn parameter_texts(parameters: &[Parameter], pointees: &[Pointee]) -> Vec<String> {
     parameters
         .iter()
         .map(|parameter| {
             let kind = match &parameter.kind {
                 ParameterKind::Value(value) => slang_value_type(value),
+                ParameterKind::Handle(handle) => slang_handle_type(handle, pointees),
                 ParameterKind::Buffer {
                     access, element, ..
-                } => format!("{access:?} buffer of {}", element_text(element)),
+                } => format!("{access:?} buffer of {}", element_text(element, pointees)),
                 ParameterKind::Texture { .. } => "texture".to_owned(),
                 ParameterKind::Sampler { .. } => "sampler".to_owned(),
                 ParameterKind::AccelerationStructure { used } => {
@@ -268,7 +276,7 @@ fn stages(interface: &Interface) -> Vec<(&str, RayTracingStage)> {
         .ray_tracing
         .entry_points
         .iter()
-        .map(|RayTracingEntryPoint { name, stage }| (name.as_str(), *stage))
+        .map(|RayTracingEntryPoint { name, stage, .. }| (name.as_str(), *stage))
         .collect()
 }
 
@@ -298,7 +306,7 @@ fn the_description_lists_the_ray_tracing_entry_points_and_every_global_parameter
         .collect();
     assert_eq!(kernels, ["clearResults"]);
     assert_eq!(
-        parameter_texts(&parameters),
+        parameter_texts(&parameters, &[]),
         [
             "camera.position: float3",
             "camera.lens.centre: float2",
@@ -450,7 +458,7 @@ void castRays()
         ]
     );
     assert_eq!(
-        parameter_texts(&interface.ray_tracing.parameters),
+        parameter_texts(&interface.ray_tracing.parameters, &[]),
         [
             "results: ReadWrite buffer of float",
             "scene: acceleration structure, used: true",
@@ -633,6 +641,7 @@ fn a_refused_ray_tracing_entry_point_does_not_fail_a_module_without_a_ray_genera
             interface.ray_tracing,
             RayTracingInterface {
                 entry_points: vec![RayTracingEntryPoint {
+                    uses_bindless: false,
                     name: "missFirst".to_owned(),
                     stage: RayTracingStage::Miss,
                 }],
@@ -699,7 +708,7 @@ fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
     };
     let packed = PackedStructures {
         kernels: Vec::new(),
-        ray_tracing: Vec::new(),
+        ray_tracing: PackedParameters::default(),
     };
     describe(&compilation, &packed)
         .expect("the description")
@@ -709,7 +718,7 @@ fn ray_tracing_in(name: &str, target: Target) -> RayTracingInterface {
 /// Returns the sorted texts of the parameters and the structures of a
 /// description, whose order follows the bindings of its target.
 fn sorted_texts(interface: &RayTracingInterface) -> Vec<String> {
-    let mut texts = parameter_texts(&interface.parameters);
+    let mut texts = parameter_texts(&interface.parameters, &[]);
     texts.extend(
         interface
             .structures
@@ -762,6 +771,180 @@ void run(uint3 id : SV_DispatchThreadID, uniform float* values) { values[id.x] =
             "{error}"
         );
     }
+}
+
+#[test]
+fn the_values_and_the_handles_of_a_block_keep_the_order_of_their_declaration() {
+    let interface = precompile_text(
+        r#"
+struct View
+{
+    DescriptorHandle<SamplerState> point;
+    float scale;
+    DescriptorHandle<Texture2D> image;
+    DescriptorHandle<StructuredBuffer<uint>> counts;
+    uint2 size;
+};
+
+ConstantBuffer<View> view;
+StructuredBuffer<View> views;
+
+cbuffer Placed
+{
+    float later : packoffset(c1);
+    DescriptorHandle<SamplerState> between : packoffset(c2);
+    float earlier : packoffset(c0);
+};
+RWStructuredBuffer<float4> output;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run(uint3 id : SV_DispatchThreadID, uniform DescriptorHandle<Texture2D> first, uniform float last)
+{
+    output[0] = first.SampleLevel(view.point, float2(0.5), 0.0) * last * later * earlier
+        + views[id.x].scale;
+}
+"#,
+    )
+    .expect("the module compiles")
+    .interface;
+    let [run] = &interface.kernels[..] else {
+        panic!("one kernel in {interface:#?}");
+    };
+    let within = |prefix: &str| {
+        run.parameters
+            .iter()
+            .filter_map(|parameter| parameter.path.strip_prefix(prefix))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        within("view."),
+        ["point", "scale", "image", "counts", "size"]
+    );
+    assert_eq!(within("Placed."), ["later", "between", "earlier"]);
+    let paths = within("");
+    assert!(paths.ends_with(&["first", "last"]), "{paths:?}");
+    let element = run
+        .parameters
+        .iter()
+        .find_map(|parameter| match &parameter.kind {
+            ParameterKind::Buffer {
+                element: ElementType::Structure(structure),
+                ..
+            } => Some(structure),
+            _ => None,
+        });
+    let element = element.expect("the buffer of structures");
+    let names: Vec<&str> = element.fields.iter().map(|field| &*field.name).collect();
+    assert_eq!(names, within("view."));
+}
+
+#[test]
+fn the_description_names_each_handle_with_the_type_and_both_layouts_of_its_elements() {
+    let interface = precompile("handles.slang").interface;
+    let [shade, ignore] = &interface.kernels[..] else {
+        panic!("two kernels in {interface:#?}");
+    };
+    assert_eq!((shade.name.as_str(), shade.uses_bindless), ("shade", true));
+    assert_eq!(
+        (ignore.name.as_str(), ignore.uses_bindless),
+        ("ignore", false)
+    );
+    let mut texts = parameter_texts(&shade.parameters, &interface.pointees);
+    texts.sort();
+    assert_eq!(
+        texts,
+        [
+            "comparison: DescriptorHandle<SamplerComparisonState>",
+            "counters: DescriptorHandle<RWStructuredBuffer<uint>>",
+            "groups: DescriptorHandle<RWStructuredBuffer<matrix or array>>",
+            "images: DescriptorHandle<Texture2D<vector<float,4>>>[2]",
+            "materials: ReadOnly buffer of Material { uint count, DescriptorHandle<StructuredBuffer<float4>> values, DescriptorHandle<Texture2D> image, float3 tint }",
+            "matrices: DescriptorHandle<StructuredBuffer<matrix or array>>",
+            "nodes: DescriptorHandle<StructuredBuffer<Node>>",
+            "others: DescriptorHandle<StructuredBuffer<Material>>",
+            "output: ReadWrite buffer of float",
+            "pairs: DescriptorHandle<StructuredBuffer<DescriptorHandle<Texture2D<vector<float,4>>>[2]>>",
+            "settings.filter: DescriptorHandle<SamplerState>",
+            "settings.scale: float",
+        ]
+    );
+    assert!(
+        shade
+            .structures
+            .contains(&uniform_structure("settings", "Settings"))
+    );
+    let kind = |path: &str| {
+        shade
+            .parameters
+            .iter()
+            .find(|parameter| parameter.path == path)
+            .map(|parameter| &parameter.kind)
+    };
+    let Some(ParameterKind::Buffer {
+        element: ElementType::Structure(bound),
+        packed: Some(bound_packed),
+        used: true,
+        ..
+    }) = kind("materials")
+    else {
+        panic!("{:#?}", kind("materials"));
+    };
+    let pointee = |path: &str| match kind(path) {
+        Some(ParameterKind::Handle(HandleType::Buffer { pointee, .. })) => {
+            &interface.pointees[*pointee]
+        }
+        other => panic!("{other:#?}"),
+    };
+    let Pointee { element, packed } = pointee("others");
+    assert_eq!(*element, ElementType::Structure(bound.clone()));
+    assert_eq!(packed.as_ref(), Some(bound_packed));
+    assert_eq!(
+        (bound_packed.size, fields(bound_packed)),
+        (
+            32,
+            vec![("count", 0), ("values", 4), ("image", 12), ("tint", 20)]
+        )
+    );
+    let ElementType::Structure(node) = &pointee("nodes").element else {
+        panic!("{:#?}", pointee("nodes"));
+    };
+    assert_eq!(node.name, "Node");
+    assert!(
+        matches!(
+            node.fields.first().map(|field| &field.ty),
+            Some(FieldType::Handle(HandleType::Other { .. }))
+        ),
+        "{node:#?}"
+    );
+}
+
+/// A module whose structure `Level0` leads through `count` levels of buffers,
+/// each of which two handles of the level before name.
+fn levels(count: usize) -> String {
+    let structures = (0..count).rev().fold(String::new(), |text, level| {
+        let next = format!("DescriptorHandle<StructuredBuffer<Level{}>>", level + 1);
+        text + &format!("struct Level{level} {{ {next} a; {next} b; float v; }};\n")
+    });
+    format!(
+        "struct Level{count} {{ float v; }};\n{structures}StructuredBuffer<Level0> levels;\nRWStructuredBuffer<float> results;\n[shader(\"compute\")] [numthreads(1, 1, 1)] void run() {{ results[0] = levels[0].a[0].b[0].v; }}\n"
+    )
+}
+
+#[test]
+fn a_module_whose_buffers_two_handles_each_name_is_described_once() {
+    let Precompiled { interface, encoded } =
+        precompile_text(&levels(40)).expect("the description ends");
+    assert_eq!(interface.pointees.len(), 40);
+    assert!(
+        interface
+            .pointees
+            .iter()
+            .all(|pointee| pointee.packed.is_some())
+    );
+    assert!(encoded.len() < 100_000, "{} bytes", encoded.len());
+    assert!(format!("{interface:?}").len() < 200_000);
+    decode(&encoded).expect("the snapshot decodes");
 }
 
 #[test]

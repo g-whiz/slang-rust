@@ -11,11 +11,16 @@ use std::error::Error;
 use slango::{
     Blas, BlasGeometry, BlasOptions, Buffer, Device, ErrorKind, HitGroup, Instance, InstanceFlags,
     Kernel, OpacityMicromapEntry, OpacityMicromapIndex, RayTracingPipeline,
-    RayTracingPipelineFlags, Tlas, TlasOptions,
+    RayTracingPipelineFlags, ResourceTable, Tlas, TlasOptions,
 };
 
-use super::{assert_data_refused, refused, triangle};
-use crate::common::{RayTracingFeature, kernel, load, ray_tracing_device};
+use super::{
+    assert_data_refused, assert_gained_geometry_is_refused, refused, triangle,
+    with_scene_behind_a_handle,
+};
+use crate::common::{
+    RayTracingFeature, bindless_ray_tracing_device, kernel, load, ray_tracing_device,
+};
 
 const QUERY_NEEDS: &[RayTracingFeature] = &[
     RayTracingFeature::AccelerationStructures,
@@ -255,7 +260,15 @@ fn cast(device: &Device, pipeline: &RayTracingPipeline, tlas: &Tlas) -> slango::
 
 /// Creates the pipeline of [`PROGRAM`] with the flags `flags`.
 fn pipeline(device: &Device, flags: RayTracingPipelineFlags) -> RayTracingPipeline {
-    RayTracingPipeline::builder(&load(device, PROGRAM))
+    pipeline_of(device, PROGRAM, flags)
+}
+
+fn pipeline_of(
+    device: &Device,
+    program: &str,
+    flags: RayTracingPipelineFlags,
+) -> RayTracingPipeline {
+    RayTracingPipeline::builder(&load(device, program))
         .ray_generation("rayGen")
         .miss("miss")
         .hit_group(
@@ -280,6 +293,47 @@ fn assert_needs_the_flag(device: &Device, without: &RayTracingPipeline, tlas: &T
         ),
         "{text}"
     );
+}
+
+#[test]
+fn a_trace_reads_each_state_of_a_micromap_through_a_handle() {
+    let name = "a_trace_reads_each_state_of_a_micromap_through_a_handle";
+    let Some(device) = bindless_ray_tracing_device(name, PIPELINE_NEEDS) else {
+        return;
+    };
+    let program = with_scene_behind_a_handle(PROGRAM);
+    let blas = mixed(&device, &BlasOptions::default());
+    let mut table = ResourceTable::new(&device).expect("the table is created");
+    let [handle, forced] = [
+        InstanceFlags::empty(),
+        InstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE,
+    ]
+    .map(|flags| {
+        table
+            .add_tlas(&alone(&device, &blas, flags))
+            .expect("the table takes the structure")
+    });
+    let cast = |flags, handle| {
+        let pipeline = pipeline_of(&device, &program, flags);
+        traced(&device, 0.0, |origins, results, size| {
+            pipeline
+                .trace("rayGen")
+                .resources(&table)
+                .handle("scene", handle)
+                .bind("origins", origins)
+                .bind("results", results)
+                .dispatch(size)
+        })
+    };
+    let without = cast(RayTracingPipelineFlags::empty(), handle);
+    let text = refused(without, ErrorKind::InvalidArgument);
+    for part in ["in a resource table of the trace", "OPACITY_MICROMAPS of"] {
+        assert!(text.contains(part), "`{text}` lacks `{part}`");
+    }
+    for (handle, expected) in [(handle, STATES), (forced, FORCED_STATES)] {
+        let rays = cast(RayTracingPipelineFlags::OPACITY_MICROMAPS, handle);
+        assert_eq!(rays.expect("the rays are traced"), expected);
+    }
 }
 
 /// Traces every state of a micromap on `device` through a pipeline, with and
@@ -436,7 +490,7 @@ fn a_submission_fails_when_an_update_adds_a_micromap_after_the_recording() -> sl
     let source = error.source().expect("the error of slang-rhi").to_string();
     assert!(
         source.contains(
-            "the contents of a bound acceleration structure need the ray tracing pipeline flags OPACITY_MICROMAPS, which the pipeline that traces it does not have"
+            "need the ray tracing pipeline flags OPACITY_MICROMAPS, which the pipeline that traces it does not have"
         ),
         "{source}"
     );
@@ -451,6 +505,35 @@ fn a_submission_fails_when_an_update_adds_a_micromap_after_the_recording() -> sl
         "{text}"
     );
     Ok(())
+}
+
+#[test]
+fn a_submission_fails_when_a_structure_of_a_table_gains_a_micromap_after_the_recording()
+-> slango::Result<()> {
+    let Some(device) = bindless_ray_tracing_device(
+        "a_submission_fails_when_a_structure_of_a_table_gains_a_micromap_after_the_recording",
+        PIPELINE_NEEDS,
+    ) else {
+        return Ok(());
+    };
+    let program = with_scene_behind_a_handle(PROGRAM);
+    let [with_flag, without] = [
+        RayTracingPipelineFlags::OPACITY_MICROMAPS,
+        RayTracingPipelineFlags::empty(),
+    ]
+    .map(|flags| pipeline_of(&device, &program, flags));
+    let plain = Blas::new(
+        &device,
+        &[BlasGeometry::triangles(&row(8))],
+        &BlasOptions::default(),
+    )?;
+    let blas = mixed(&device, &BlasOptions::default());
+    assert_gained_geometry_is_refused(
+        &device,
+        [&with_flag, &without],
+        [&plain, &blas],
+        &Buffer::from_slice(&device, &[7_u32])?,
+    )
 }
 
 #[test]

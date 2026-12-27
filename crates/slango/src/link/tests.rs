@@ -59,6 +59,7 @@ fn block(values: &[&str], pointers: &[&str]) -> UniformBlock {
                 pointee_size: 4,
             })
             .collect(),
+        handles: Vec::new(),
     }
 }
 

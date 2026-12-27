@@ -1,3 +1,5 @@
+#[cfg(feature = "rhi")]
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use slango::{
@@ -162,6 +164,118 @@ fn with_ray_tracing(
     None
 }
 
+/// Creates the device of the tests on the default adapter for the test of
+/// bindless resources `test`, or prints the line of a skip and returns `None`
+/// when the device offers none.
+///
+/// The test fails instead of skipping when `SLANG_RUST_REQUIRE_BINDLESS` is
+/// `1`, and it fails as every test of the tier does when it finds no adapter
+/// or the device does not open.
+#[cfg(feature = "rhi")]
+pub(crate) fn bindless_device(test: &str) -> Option<Device> {
+    with_bindless(test, device_on(AdapterSelection::Default))
+}
+
+/// Returns `device` for the test of bindless resources `test`, or prints the
+/// line of a skip and returns `None` when the device offers none, as
+/// [`bindless_device`] does.
+#[cfg(feature = "rhi")]
+pub(crate) fn with_bindless(test: &str, device: Device) -> Option<Device> {
+    if device.supports_bindless() {
+        return Some(device);
+    }
+    skip_unless_required(
+        "SLANG_RUST_REQUIRE_BINDLESS",
+        &format!(
+            "slango bindless test skipped: {test} needs bindless resources, which {} lacks",
+            device.adapter_name()
+        ),
+    );
+    None
+}
+
+/// Creates the device of the tests on the default adapter for the test of
+/// ray tracing through handles `test`, which skips as [`bindless_device`] does
+/// and as [`ray_tracing_device`] does for the features `needs`.
+#[cfg(feature = "rhi")]
+pub(crate) fn bindless_ray_tracing_device(
+    test: &str,
+    needs: &[RayTracingFeature],
+) -> Option<Device> {
+    with_ray_tracing(
+        test,
+        bindless_device(test)?,
+        needs,
+        OPTIONAL_ON_THE_DEFAULT_ADAPTER,
+    )
+}
+
+/// Returns the path and the file version of the `d3d10warp.dll` in this process
+/// when `adapter` is the software adapter of Direct3D 12, or `None` on another
+/// adapter and when PowerShell gives neither.
+#[cfg(feature = "rhi")]
+fn loaded_warp(adapter: &str) -> Option<(String, String)> {
+    if !cfg!(windows) || adapter != "Microsoft Basic Render Driver" {
+        return None;
+    }
+    let command = format!(
+        "Get-Process -Id {} | Select-Object -ExpandProperty Modules | Where-Object ModuleName -eq 'd3d10warp.dll' | ForEach-Object {{ $_.FileName + '|' + $_.FileVersionInfo.FileVersion }}",
+        std::process::id()
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (path, version) = text.lines().next()?.split_once('|')?;
+    Some((path.to_owned(), version.trim().to_owned()))
+}
+
+/// Returns whether the WARP of the file version `version` reads zeros through
+/// handles in closest-hit and miss shaders.
+///
+/// The WARP package has versions such as `1.0.14.0`. Its release 1.0.13 reads
+/// zeros, and 1.0.14 reads the right values. The WARP of Windows has the version
+/// of Windows. The version 10.0.26100.33648 reads zeros, and no other WARP of
+/// Windows was tested, so the function gives `true` up to the build 26100 and
+/// `false` for a newer one. A version of another form gives `false`, so that a
+/// test runs on it.
+#[cfg(feature = "rhi")]
+pub(crate) fn warp_reads_zeros_in_hit_and_miss_shaders(version: &str) -> bool {
+    let numbers: Vec<u32> = version
+        .split(['.', ' '])
+        .map_while(|number| number.parse().ok())
+        .collect();
+    match numbers[..] {
+        [1, 0, release, ..] => release < 14,
+        [10, 0, build, ..] => build <= 26100,
+        _ => false,
+    }
+}
+
+/// Prints one line and returns `true` when the test `test` cannot run, because
+/// the adapter of `device` is a WARP that reads zeros through handles in
+/// closest-hit and miss shaders.
+#[cfg(feature = "rhi")]
+pub(crate) fn skips_on_old_warp(device: &Device, test: &str) -> bool {
+    let warp = loaded_warp(device.adapter_name());
+    let Some((path, version)) = warp else {
+        return false;
+    };
+    let _ignored = writeln!(
+        std::io::stderr(),
+        "{test} found the WARP {version} at {path}"
+    );
+    if !warp_reads_zeros_in_hit_and_miss_shaders(&version) {
+        return false;
+    }
+    let _ignored = writeln!(
+        std::io::stderr(),
+        "slango bindless test skipped: {test} needs a WARP that reads through handles in closest-hit and miss shaders, as the package does from 1.0.14 on, and this one is {version}"
+    );
+    true
+}
+
 /// The environment variable that makes a test of cooperative vectors fail
 /// instead of skipping on a device that lacks a part that it needs.
 #[cfg(feature = "rhi")]
@@ -254,8 +368,8 @@ const OPTIX_INCLUDE_DIR: &str = "SLANG_RUST_OPTIX_INCLUDE_DIR";
 /// when the device lacks a feature of `needs`.
 ///
 /// The test fails instead of skipping for every feature of `needs` when
-/// `SLANG_RUST_REQUIRE_RAY_TRACING` is `1`. It also fails when slang-rhi lists a CUDA adapter and
-/// `SLANG_RUST_OPTIX_INCLUDE_DIR` is unset.
+/// `SLANG_RUST_REQUIRE_RAY_TRACING` is `1`. It also fails when slang-rhi lists
+/// a CUDA adapter and `SLANG_RUST_OPTIX_INCLUDE_DIR` is unset.
 #[cfg(feature = "optix")]
 pub(crate) fn optix_device(test: &str, needs: &[RayTracingFeature]) -> Option<Device> {
     let device = cuda_device_with(test, |options| {

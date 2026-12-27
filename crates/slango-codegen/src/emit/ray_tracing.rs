@@ -64,6 +64,7 @@ pub(super) fn items(
     ray_tracing: &RayTracingInterface,
     kernels: &[KernelInterface],
     plan: &Plan,
+    omitted: Option<&TokenStream>,
     types: &mut Scope,
     shader_items: &mut Scope,
 ) -> Result<TokenStream> {
@@ -96,7 +97,7 @@ pub(super) fn items(
 
     let hit_group = hit_group();
     let options = options();
-    let pipeline = pipeline(&args_name, plan);
+    let pipeline = pipeline(&args_name, plan, omitted);
     let methods = pipeline_methods(entry_points, kernels);
     Ok(quote! {
         ::slango::__private::rhi_only! {
@@ -359,8 +360,9 @@ fn options() -> TokenStream {
 }
 
 /// Returns the arguments struct of a trace and the struct
-/// `ShaderRayTracingPipeline`.
-fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
+/// `ShaderRayTracingPipeline`, with `omitted` in the documentation of the
+/// arguments.
+fn pipeline(args_name: &Ident, plan: &Plan, omitted: Option<&TokenStream>) -> TokenStream {
     let declarations = plan.declarations();
     let lifetime = plan.lifetime();
     let elided = plan.elided();
@@ -370,6 +372,7 @@ fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
     quote! {
         /// The arguments of a trace, one field for each global parameter of
         /// the module.
+        #omitted
         #[derive(Clone, Copy, Debug)]
         pub struct #args_name #lifetime {
             #declarations

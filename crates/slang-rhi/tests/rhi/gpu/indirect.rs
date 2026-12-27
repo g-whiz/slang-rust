@@ -616,7 +616,7 @@ fn an_indirect_dispatch_is_refused_after_a_bind_of_a_texture_that_no_shader_can_
                 usage | TextureUsage::UNORDERED_ACCESS,
             )
             .with_mip_count(2),
-            "bind a view of one",
+            "use a view of one",
         ),
     ] {
         check_refused_bind(

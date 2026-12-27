@@ -8,7 +8,7 @@
 
 ## Abstract
 
-This document specifies milestone M6: the crate `slango-macros`, the library crate `slango-codegen`, and the changes to `slango` that both need. The procedural macro `shader!` of `slango-macros` compiles a Slang file during the compilation of a Rust crate and generates typed Rust bindings to its compute kernels, and `slango-codegen` holds the generator. The document starts from the facts about compiling Slang inside a procedural macro and, on those facts, defines the generated items and the hidden module of `slango` through which they reach the runtime core. For M10, the generated code carries the loading path and the struct layouts of each backend of `slango` inside hidden helper macros of `slango`, which keep only those of the backend that the program's `slango` is built with: the precompiled SPIR-V and the std430 structs on the backend `wgpu`, and the embedded Slang source of the shader and of every module that it imports, compiled when the module loads, with packed structs on the backend `rhi`. For M18, the generated code also holds typed bindings for ray tracing pipelines, which exist on the backend `rhi` only, and a typed kernel can take an acceleration structure. For M19, a program on the backend `rhi` can link the embedded shader with modules that its user supplies and keep the typed bindings. For M22, typed kernels and ray tracing pipelines record into a batch of `slango`, and typed kernels run indirectly.
+This document specifies milestone M6: the crate `slango-macros`, the library crate `slango-codegen`, and the changes to `slango` that both need. The procedural macro `shader!` of `slango-macros` compiles a Slang file during the compilation of a Rust crate and generates typed Rust bindings to its compute kernels, and `slango-codegen` holds the generator. The document starts from the facts about compiling Slang inside a procedural macro and, on those facts, defines the generated items and the hidden module of `slango` through which they reach the runtime core. For M10, the generated code carries the loading path and the struct layouts of each backend of `slango` inside hidden helper macros of `slango`, which keep only those of the backend that the program's `slango` is built with: the precompiled SPIR-V and the std430 structs on the backend `wgpu`, and the embedded Slang source of the shader and of every module that it imports, compiled when the module loads, with packed structs on the backend `rhi`. For M18, the generated code also holds typed bindings for ray tracing pipelines, which exist on the backend `rhi` only, and a typed kernel can take an acceleration structure. For M19, a program on the backend `rhi` can link the embedded shader with modules that its user supplies and keep the typed bindings. For M21, the generated code also takes descriptor handles and the resource tables that issue them, on the backend `rhi` only. For M22, typed kernels and ray tracing pipelines record into a batch of `slango`, and typed kernels run indirectly.
 
 ## 1. Introduction
 
@@ -303,8 +303,8 @@ This illustration shows the dependencies of such a program:
 
 ```toml
 [dependencies]
-slango = { version = "1.0", features = ["vendored"] }
-slango-macros = { version = "1.0", features = ["vendored"] }
+slango = { version = "2.0", features = ["vendored"] }
+slango-macros = { version = "2.0", features = ["vendored"] }
 ```
 
 The vendored recipes check part of this. `test-vendored` runs the tests of the modules `bindings` and `structs` of `slango-macros` with only the feature `vendored` of `slango-macros` and without a Vulkan SDK (TOOL-7 of `docs/design/tooling.md`). They pass only when the feature reaches `slang-compiler` through `slango-codegen` and `slango`, and they show that the macro expands with a statically linked Slang.
@@ -332,7 +332,13 @@ A program outside the workspace with `slango` on the backend `rhi` and `slango-m
 
 This check changes the behaviour of `slango` for every user, macro or not.
 
-SLM-5. The layout snapshot MUST record the element type of each structured buffer in its storage buffer record. When the recorded element is a scalar or a vector, `Call::bind` and `Draw::bind` MUST report `ErrorKind::InvalidArgument` naming the parameter unless the Rust element type has the same scalar and component count. When the recorded element is a structure, they MUST keep the check of the stride alone, except for a type that implements `StructElement`, which SLM-26 also checks by the path, offset, and type of each field, and for the arguments of indirect commands (Section 8.7 of `docs/design/slango.md`). A type that implements `StructElement` MUST NOT bind to an element that is not a structure.
+SLM-5. The layout snapshot MUST record the element type of each structured buffer in its storage buffer record. When the recorded element is a scalar or a vector, `Call::bind` and `Draw::bind` MUST report `ErrorKind::InvalidArgument` naming the parameter unless the Rust element type has the same scalar and component count. A type that implements `StructElement` MUST NOT bind to an element that is not a structure.
+
+When the recorded element is a structure, they MUST keep the check of the stride alone, with three exceptions:
+
+- SLM-26 also checks a type that implements `StructElement` by the path, offset, and type of each field.
+- SLO-115 of `docs/design/slango.md` checks an element that holds a descriptor handle.
+- Section 8.7 of that design states the check of the arguments of indirect commands.
 
 A check of the stride alone reads wrong values without an error (Section 1.1), while a buffer of structures must stay usable without the macro.
 
@@ -355,14 +361,15 @@ SLM-6. `slango` MUST provide the module `#[doc(hidden)] pub mod __private`, thro
 
 The module holds:
 
-- `precompile_file(&Path) -> Result<Precompiled>`, which reads the file once and compiles it exactly as `Device::load_module` does on the backend `wgpu`, with the same session, search path, and reflection walk (SLO-5 and SLO-7 of `docs/design/slango.md`). A file that cannot be read as text fails with `ErrorKind::Io`, and a path that is not valid UTF-8, or a kernel that uses two parameters with one path (SLO-105 of `docs/design/slango.md`), with `ErrorKind::InvalidArgument`. It returns a `Precompiled`, which holds the interface description and the encoded snapshot. It also compiles the file a second time, in a session with the SPIR-V target, the scalar layout, and row-major matrices, and runs the same walk there without metadata, so the walk reads type layouts only, treats every binding as used, and generates no code. It finds each element structure by the name of its kernel and the path of its parameter, and adds that packed layout to the description (SLM-26). `precompile_file` exists in both builds of `slango`, and the macro calls it in its own copy, which has the feature `wgpu` (Section 4.3).
-- The types of the interface description: kernels with their name, thread group size, and parameters, each parameter with its path, kind, and type, including the Slang name of a structure and the element type of a structured buffer, and the files that Slang read. `ParameterKind::Buffer` holds, beside the access and the element, `packed: Option<Structure>`, the packed layout of an element structure. `Interface::modules` lists every module of the session, the shader included, in the order of `Session::loaded_modules`, each as a `LoadedModule` with its module name, its path, and the files that it read.
+- `precompile_file(&Path) -> Result<Precompiled>`, which reads the file once and compiles it exactly as `Device::load_module` does on the backend `wgpu`, with the same session, search path, and reflection walk (SLO-5 and SLO-7 of `docs/design/slango.md`). A file that cannot be read as text fails with `ErrorKind::Io`, and a path that is not valid UTF-8, or a kernel that uses two parameters with one path (SLO-105 of `docs/design/slango.md`), with `ErrorKind::InvalidArgument`. It returns a `Precompiled`, which holds the interface description and the encoded snapshot. It also compiles the file a second time, in a session with the SPIR-V target, the scalar layout, and row-major matrices, and runs the same walk there without metadata, so the walk reads type layouts only, treats every binding as used, and generates no code. It adds the packed layout of each element structure to the description (SLM-26, Section 5.5). `precompile_file` exists in both builds of `slango`, and the macro calls it in its own copy, which has the feature `wgpu` (Section 4.3).
+- The types of the interface description: kernels with their name, thread group size, and parameters, each parameter with its path, kind, and type, including the Slang name of a structure and the element type of a structured buffer, and the files that Slang read. `ParameterKind::Buffer` holds, beside the access and the element, `packed: Option<Structure>`, the packed layout of an element structure. `Interface::pointees` lists the elements of the buffers that the handles of all parameters lead to, each as a `Pointee` with the same `element` and `packed`. `HandleType::Buffer` holds an index into this list, in which each `Pointee` names only earlier ones. `Interface::modules` lists every module of the session, the shader included, in the order of `Session::loaded_modules`, each as a `LoadedModule` with its module name, its path, and the files that it read.
 - `Embedded<'a>` and `load_embedded(&Device, &Embedded<'_>) -> Result<Module>`. `Embedded` is defined in the backend module of the build (SLO-34 of `docs/design/slango.md`), so it is `{ encoded: &'a [u8] }` in a build with `wgpu` and `{ sources: &'a [EmbeddedSource<'a>] }` in a build with `rhi`. The generated code writes `Embedded<'static>`, and the lifetime lets the tests of `slango` build one from a `Precompiled` at run time. On the backend `wgpu`, `load_embedded` decodes the encoded snapshot and loads it with no call into Slang. On the backend `rhi`, it compiles the embedded sources in a session of their own, keeps the imported modules in the `Module`, and loads the shader through the load of SLO-37 of `docs/design/slango.md`. An empty list of sources fails with `ErrorKind::InvalidArgument`.
 - `EmbeddedSource<'a>`, with the module name, the path, and the text of one embedded source, and `StructField` with `StructFieldType`, the field records of SLM-26. They are plain data in the shared part of the module and exist in both builds, because a shared module holds no backend `cfg`.
 - The helper macros `wgpu_only!` and `rhi_only!` of SLM-25.
 - `ENCODING_VERSION`, the version of the encoding (Section 5.3).
 - The trait for generated structs (Section 5.4).
 - `slang_type`, which names the Slang type of a scalar or a vector, such as `float3`. `slango` uses it for the same type in its own errors, so the generator names a type exactly as the check of a bound buffer does.
+- `pointee`, which returns the `Pointee` at an index of `Interface::pointees`. It panics with an internal error when the index names none, because only a wrong description holds such an index.
 
 Behind the module, loading is split into `layout::compile` and a crate-private load from the snapshot, which Section 7.1 of `docs/design/slango.md` describes. The encoder and the decoder of the snapshot are crate-private, and only the backend `wgpu` decodes.
 
@@ -373,7 +380,7 @@ The interface description has these properties:
 - Its types are public types of `__private` that mirror the crate-private layout types, because the layout types stay crate-private (Section 5.3). They are not `#[non_exhaustive]`, so that tests can build them with literals and match them exhaustively.
 - It describes each compute entry point and each ray tracing entry point (Section 5.5) and leaves out the vertex and fragment entry points, for which the generated code offers nothing (Section 7.5).
 - The parameters of a kernel follow the order of its bindings, by set and binding. The plain values of each uniform buffer stand at the place of that buffer, and the `uniform` parameters of the entry point come last. The parameters that the compiled code does not use are listed too (Section 7.1).
-- A plain value inside a structure is listed under its dotted path. Each structure among the plain values is listed once more with its path and Slang name, so the generator rebuilds the nesting from the paths (Section 3.9). The element of a constant buffer or a parameter block is listed the same way when it is a named structure that holds plain values only at every depth, so that the generator gives the whole buffer one field (Section 7.2).
+- A plain value inside a structure is listed under its dotted path. Each structure among the plain values is listed once more with its path and Slang name, so the generator rebuilds the nesting from the paths (Section 3.9). The element of a constant buffer or a parameter block is listed the same way when it is a named structure that holds only plain values and descriptor handles at every depth, so that the generator gives the whole buffer one field (Section 7.2).
 - The files that Slang read are part of the description and not of the encoded snapshot, so the encoded bytes embed no path of the build machine.
 
 ### 5.3. The Encoding
@@ -386,9 +393,10 @@ The layout types stay crate-private. The generated code also asserts at compile 
 
 The encoding has these properties:
 
-- The bytes start with an 8-byte magic header, followed by `ENCODING_VERSION`, which is 5, as a little-endian `u32`. Version 5 adds the shape and the scalar kind of a sampled texture, the storage texture, and the comparison of a sampler (SLO-94 of `docs/design/slango.md`). The version changes whenever the bytes of the encoding, or the meaning of any of them, change.
+- The bytes start with an 8-byte magic header, followed by `ENCODING_VERSION`, which is 5, as a little-endian `u32`. Version 5 adds the handles of SLM-53, each with a tag for what the snapshot records in its place (SLO-117 of `docs/design/slango.md`): 0 for nothing, 1 for a plain value, and 2 for the reason why `slango` cannot write one. The `slango` part of M20 adds the shape and the scalar kind of a sampled texture, the storage texture, and the comparison of a sampler (SLO-94 of that design). The version changes whenever the bytes of the encoding, or the meaning of any of them, change.
 - The decoder also rejects truncated or malformed bytes with `ErrorKind::InvalidArgument`. The decoder does not panic and bounds every count by the bytes left before it allocates.
 - The decoder accepts at most 256 levels of nested arrays or structures, and only bindings in descriptor sets up to 255, so that a load creates a bounded number of bind group layouts.
+- The encoding writes the list `pointees` of each storage buffer and each handle parameter (Section 7.1 of `docs/design/slango.md`). The decoder rejects a handle whose index names no element type in the list, and a handle in the list that names its own element type or a later one, because a snapshot could otherwise hold a type that leads to itself. It also rejects a list of more than 128 types, the limit of the walk (Section 8.9 of that design), because the code that writes the text of an error follows a chain of them by recursion, and a very long chain would overflow the stack. The encoder checks neither the indexes nor the length, because the walk gives only earlier indexes and at most 128 types.
 - The encoder returns `ErrorKind::UnsupportedParameter` for a snapshot that the decoder would reject, such as one with a count above `u32::MAX` or a binding in a descriptor set above 255. So it never writes bytes that the decoder refuses.
 
 Section 10 lists the tests of the encoding.
@@ -399,7 +407,7 @@ SLM-8. `slango` MUST provide in `__private` the trait `StructElement`, with the 
 
 Generated structs need the sealed traits, and the hidden trait is the only way in that does not unseal them for users. Its supertraits are `Copy`, `Send`, `Sync`, and `'static`.
 
-`FIELDS: &'static [StructField]` lists every field at every depth, each nested field after the field that holds it. A `StructField` holds the dotted path of the field from the struct, such as `motion.drag`, its offset from the start of the struct in bytes, and its type, a `StructFieldType`. The type is `Plain` with the Slang type of a plain value as `slang_value_type` names it, such as `float3` or `int[4]`, or `Structure` with the Slang name of a nested structure, whose fields follow under its path. Nested fields are listed as well, because a nested structure can differ inside while the stride and the outer offsets are equal, which is the sounder reading of SLM-26 (Hard Rule 7 of `AGENTS.md`).
+`FIELDS: &'static [StructField]` lists every field at every depth, each nested field after the field that holds it. A `StructField` holds the dotted path of the field from the struct, such as `motion.drag`, its offset from the start of the struct in bytes, and its type, a `StructFieldType`. The type is `Plain` with the Slang type of a plain value as `slang_value_type` names it, such as `float3` or `int[4]`, `Structure` with the Slang name of a nested structure, whose fields follow under its path, or `Handle` with the Slang type of a descriptor handle and its Rust type as a `HandleFieldType` (SLM-51). Nested fields are listed as well, because a nested structure can differ inside while the stride and the outer offsets are equal, which is the sounder reading of SLM-26 (Hard Rule 7 of `AGENTS.md`).
 
 The seal stays sound. `slango` has no unsafe code (SLO-2 of `docs/design/slango.md`), so a wrong implementation of `StructElement`, written by hand against the documentation, can produce only wrong bytes or an error, never undefined behaviour. A user who implements a hidden trait is outside the API, as with any `__private` item.
 
@@ -417,7 +425,7 @@ These types of `__private` hold the description. They derive what the other type
 
 ```rust
 pub struct Interface {
-    // ... kernels, dependencies, and modules
+    // ... kernels, dependencies, modules, and pointees
     pub ray_tracing: RayTracingInterface,
 }
 
@@ -456,9 +464,9 @@ pub enum ParameterKind {
 
 `precompile_file` walks the ray tracing entry points in both of its compiles with every binding taken as used, so neither walk generates code for them. The walk of the kernels keeps its metadata.
 
-The first compile gives the std430 layout of each element structure and the second its packed layout, which `packed_structures` finds by the path of the ray tracing parameter, as it finds that of a kernel by the name of the kernel and the path.
+The first compile gives the std430 layout of each element structure and the second its packed layout. The description finds a parameter of the second compile by its path, and for a kernel also by the name of the kernel. It finds the structures behind the handles of the parameter by walking both layouts side by side, because such a structure has no path of its own.
 
-For this, `layout::walk_program` takes the usage source of the ray tracing entry points apart from that of the kernels, and `RayTracingLayout` keeps the uniform structures of the walk beside its bindings. `layout::compile` takes whether to collect the records of the ray tracing entry points, whose bindings then all count as used, and `Compilation` holds the records. `packed_structures` returns the structures of the kernels and those of the ray tracing parameters in one struct, `PackedStructures`.
+For this, `layout::walk_program` takes the usage source of the ray tracing entry points apart from that of the kernels, and `RayTracingLayout` keeps the uniform structures of the walk beside its bindings. `layout::compile` takes whether to collect the records of the ray tracing entry points, whose bindings then all count as used, and `Compilation` holds the records. `packed_structures` returns one struct, `PackedStructures`, with the parameters of each kernel and those of the ray tracing entry points, each as a `PackedParameters`.
 
 Only the paths, kinds, and types of the ray tracing parameters reach the generated code, and they were equal on every target that was compared (Section 3.11). The offsets come from the walk of the load, as for a kernel (Section 7.1).
 
@@ -617,7 +625,7 @@ The packed layout comes from the scalar layout of SPIR-V, which the macro can co
 
 The second compile of `precompile_file` reads only type layouts, so it generates no code and needs no `dxcompiler`. It costs one more compile of the module in each expansion of the macro, about 0.2 s (Section 3.10). It does not define the preprocessor macros that a device defines for its graphics API, such as `__VULKAN__` or `__D3D12__`. Where the structures or the kernels of a file depend on them, the generated bindings can differ from what the load reflects, and the load or the check of this requirement fails with an error of `slango` instead of running with a wrong layout (Section 14.6).
 
-The arguments struct `XxxArgs<'a>` has one public field for every parameter of the kernel, including a parameter that the compiled code does not use, so the generated API does not change when an optimization drops a parameter. The one exception is an acceleration structure or a byte-address buffer that the kernel declares and does not use (SLM-29). The struct has the lifetime only when it holds a reference.
+The arguments struct `XxxArgs<'a>` has one public field for every parameter of the kernel, including a parameter that the compiled code does not use, so the generated API does not change when an optimization drops a parameter. The exceptions are an acceleration structure or a byte-address buffer that the kernel declares and does not use (SLM-29), and a descriptor handle in the case of SLM-50. The struct has the lifetime only when it holds a reference.
 
 ### 7.2. Parameters
 
@@ -636,7 +644,7 @@ SLM-17. The generator MUST map each parameter to a field as this table shows, an
 | A sampler, `SamplerState` or `SamplerComparisonState` | `&'a slango::Sampler` | `sampler` |
 | A `RaytracingAccelerationStructure` that the kernel uses, or that a module with ray tracing items declares (SLM-29, SLM-33) | `&'a slango::Tlas` | `tlas` |
 
-The table also holds for the global parameters of the ray tracing entry points (SLM-33), whose setters are those of `slango::Trace`.
+The table also holds for the global parameters of the ray tracing entry points (SLM-33), whose setters are those of `slango::Trace`. Section 7.13 adds the rows for descriptor handles.
 
 SLM-45. The generator MUST map every texture parameter to the one field type `&'a slango::Texture`, and the documentation of the field MUST state the Slang type of the parameter and whether the kernel only reads it or also writes it. The type does not tell the shapes apart, so the documentation is what tells a program which texture to create, and `slango` checks the texture at the dispatch (SLO-95 of `docs/design/slango.md`). The documentation of a sampler field MUST state whether the sampler needs a comparison.
 
@@ -644,7 +652,7 @@ With one type for all textures, a program can pass the handle that `Texture::lev
 
 A constant buffer or a parameter block has one of two forms:
 
-- When its element is a named structure that holds plain values only at every depth, the whole buffer is one field of the generated struct, such as `block: Settings`. A program can then build the value once and pass it to several kernels.
+- When its element is a named structure that holds plain values only at every depth, the whole buffer is one field of the generated struct, such as `block: Settings`. A program can then build the value once and pass it to several kernels. Section 7.13 states when a structure that also holds descriptor handles is one field.
 - Otherwise, each member becomes a field of its own under its path, such as `block_scale` for `block.scale`. This holds for a `cbuffer`, whose element has no name, and for an element that holds a resource at any depth, which no plain struct can carry. A nested structure of plain values in such an element keeps a field of its own struct, such as `lookup_range` for `lookup.range`. The generator refuses a buffer of this form inside a uniform structure (Section 7.5).
 
 The dispatch sets each plain value by its path in both forms (Section 7.1 of `docs/design/slango.md`). The documentation of each buffer field says whether the kernel reads it or reads and writes it.
@@ -737,19 +745,20 @@ The generator reports each of these as an error of the kind `Unsupported` (SLM-2
 - A parameter that `precompile_file` of `slango` rejects with `UnsupportedParameter`, such as a 64-bit or 16-bit scalar value. The error of `slango` is the source.
 - A kernel that uses a byte-address buffer or cooperative vectors, which `precompile_file` rejects with `Unsupported`. The error of `slango` is the source.
 - A field of an element structure, at any depth of nesting, of a type that Section 7.3 does not list. Examples are a `bool`, a vector or an array of `bool`, a matrix, and a field of another type, such as `half` or `double`. An array whose stride differs from the size of its element, such as `float3 a[2]`, is also unsupported.
+- A structure that inherits from another, as the element of a buffer, as a uniform, or behind a handle, because the generator makes no struct for it.
 - A structured buffer of a structure of 0 bytes, because `StructElement` needs a stride above zero.
 - An element structure with a field that starts inside the field before it, with a size that ends before its last field, or with an offset or array size that overflows the computation of its layout. These checks do not guard against Slang. The interface description is public and can be built by hand, and the generator computes the padding from it with checked arithmetic.
-- A resource, such as a texture, or a constant buffer or a parameter block that holds more than plain values, at any depth inside a uniform structure. The generated struct holds plain values only. The message says to declare the resource, or the whole buffer, outside the structure. An acceleration structure or a byte-address buffer that the kernel does not use is no error at any depth, because it needs no argument.
+- A resource, such as a texture, or a constant buffer or a parameter block that holds more than plain values and descriptor handles, at any depth inside a uniform structure. The generated struct holds plain values and descriptor handles only. The message says to declare the resource, or the whole buffer, outside the structure. An acceleration structure or a byte-address buffer that the kernel does not use is no error at any depth, because it needs no argument.
 - A ray tracing entry point that SLM-28 refuses, such as one with a `uniform` parameter of its own. The error of `slango` is the source.
 - The path of a file that Slang read that is not valid UTF-8, which the tracking of SLM-11 cannot write.
 
-A structure that is not a uniform structure gets no generated struct, so its members, resources included, become fields of the arguments struct under their paths. Section 7.2 has the rule for the element of a buffer. Inside a uniform structure, a buffer that holds plain values only is a field of the generated struct.
+A structure that is not a uniform structure gets no generated struct, so its members, resources included, become fields of the arguments struct under their paths. Section 7.2 has the rule for the element of a buffer. Inside a uniform structure, a buffer that holds only plain values and descriptor handles is a field of the generated struct.
 
-The exception covers a refusal of the generator itself for a kernel that uses an acceleration structure or for the ray tracing items (Section 7.8). The items of both exist on the backend `rhi` only, so a program on the backend `wgpu` does not need them.
+The exception covers a refusal of the generator itself for a kernel that uses an acceleration structure or takes descriptor handles, or for the ray tracing items (Section 7.8). A kernel takes handles when its code uses the bindless heap or a structured buffer that holds handles. All these items exist on the backend `rhi` only, so a program on the backend `wgpu` does not need them.
 
 The function `bindings` leaves the kernel or the ray tracing items out, with every struct that only they use, and the documentation of `Shader` does not name them. For each kernel left out, and for the ray tracing items, the generated code holds one `compile_error!` with the text of the error inside `rhi_only!`. The build with `rhi` therefore fails with that text, and the build with `wgpu` compiles.
 
-A global parameter belongs to every kernel. When a module also has a kernel that uses no acceleration structure, an unsupported global parameter is therefore an error on both backends. The refusals whose source is an error of `slango`, and that of a path that is not valid UTF-8, are always errors on both.
+A global parameter belongs to every kernel. When a module also has a kernel that uses no acceleration structure and takes no handles, an unsupported global parameter of that kernel is therefore an error on both backends. The refusals whose source is an error of `slango`, such as that of a `Tuple` that can hide a handle (SLO-115 of `docs/design/slango.md`), and that of a path that is not valid UTF-8, are always errors on both.
 
 A module with render entry points compiles, and the generated code offers nothing for them. A user reaches them through `Shader::module`. A module with a generic entry point compiles too, and Section 7.11 states how a program runs it.
 
@@ -975,7 +984,7 @@ The documentation of the elided fields MUST state these facts, which are those o
 
 The generated code offers no lookup of the position of a hit group. The one order of `hit_groups` is the order of the shader table, which the user also writes into the instances.
 
-SLM-33. `RayTracingArgs` MUST have one public field for every global parameter of the module, by the table of SLM-17 and the naming rules of Section 7.4, whether an entry point uses the parameter or not, because a trace on CUDA fails when an unused parameter is missing, and Vulkan accepts an argument for one (Section 3.11). It derives what an arguments struct of a kernel derives, and its documentation is "The arguments of a trace, one field for each global parameter of the module." The documentation of a field says `a ray tracing entry point` where that of a kernel says `the kernel`.
+SLM-33. `RayTracingArgs` MUST have one public field for every global parameter of the module, by the table of SLM-17 and the naming rules of Section 7.4, whether an entry point uses the parameter or not, because a trace on CUDA fails when an unused parameter is missing, and Vulkan accepts an argument for one (Section 3.11). SLM-50 leaves out some descriptor handles. The struct derives what an arguments struct of a kernel derives, and its documentation is "The arguments of a trace, one field for each global parameter of the module." The documentation of a field says `a ray tracing entry point` where that of a kernel says `the kernel`.
 
 SLM-34. `ShaderRayTracingPipeline` MUST hold the `slango::RayTracingPipeline` and offer `trace`, which sets every argument with the public setter and its literal path and dispatches, and `pipeline`, which returns the pipeline of `slango` for what the typed form does not offer:
 
@@ -1230,6 +1239,54 @@ These methods change neither the interface description nor the encoded snapshot,
 
 For the structure in which a shader writes the arguments of an indirect command, the macro generates a struct of its own, and the arguments struct of that kernel takes a buffer of it. The parameter `indirect` is generic over its element type, so the program passes the same buffer to the indirect command, and `slango` checks the layout of the element (SLO-123 of `docs/design/slango.md`).
 
+### 7.13. Bindless Resources
+
+This section adds the descriptor handles of M21 to the generated code. The generator MUST find a handle by its declared type, as SLO-115 of `docs/design/slango.md` states, because the type of the layout shows a plain `uint2`.
+
+SLM-50. The generator MUST map a `DescriptorHandle` to the handle type of Section 8.9 of `docs/design/slango.md`, for a parameter of a kernel or of the ray tracing entry points and for the element of a structured buffer:
+
+| Slang parameter | Field type | Set with |
+| --- | --- | --- |
+| `DescriptorHandle<StructuredBuffer<S>>` or `DescriptorHandle<RWStructuredBuffer<S>>` | `slango::BufferHandle<T>` or `slango::RwBufferHandle<T>`, with `T` the element type of Section 7.2 for `S` | `handle` |
+| `DescriptorHandle<Texture2D>`, with a texture that gives `float` values | `slango::TextureHandle` | `handle` |
+| `DescriptorHandle<SamplerState>` or `DescriptorHandle<RaytracingAccelerationStructure>` | `slango::SamplerHandle` or `slango::TlasHandle` | `handle` |
+| A structured buffer of one of these | `&'a slango::Buffer<H>`, with `H` the handle type | `bind` |
+
+A parameter that is a handle, and a buffer of handles that the code does not use, MUST get no field when the kernel does not use the bindless heap or, for `RayTracingArgs`, when no ray tracing entry point does. Such code needs neither (SLO-117 of that design), and a field would name a value that a device without bindless resources cannot create.
+
+A structure of plain values and handles, as a `uniform` parameter or as the element of a constant buffer or a parameter block, MUST be one field when the code uses the bindless heap, like a structure without handles (Section 7.2). Otherwise its handles get no field, so each other member MUST be a field of its own, such as `frame_exposure` for `frame.exposure`.
+
+Where the code uses the heap, a `DescriptorHandle` of any other type is unsupported input (Section 7.5), and so is a parameter that is an array of handles, because no call can set one (SLO-117 of that design).
+
+SLM-51. A generated struct MUST accept a handle as a field at any depth. The generator MUST refuse an array of handles in it, because no Rust handle matches one (Section 8.9 of that design).
+
+The generator MUST refuse a kernel that uses a structured buffer whose element is or holds a handle without a Rust type or an array of handles, even when the kernel does not use the bindless heap, because the field for the buffer needs a Rust element type. The exception of Section 7.5 covers this refusal.
+
+`FIELDS` MUST list each handle with its Rust type, which names the elements of its buffer. The check of SLM-26 MUST compare that type with the reflected one, because two structures with one Slang name can differ (SLO-115 of that design). The Slang type of the field appears in the messages only.
+
+A handle in Rust holds more than its native value (SLO-113 of that design), so it is larger than the 8 bytes that the shader reads. These rules of Section 7.3 therefore change for a struct that holds a handle:
+
+- The struct has no padding for its gaps, and no assertion compares its size and offsets with the layout. `write_bytes` and `read_bytes` place each field at its reflected offset, and the check of SLM-26 compares these offsets at the call. The generated code MUST take the alignment of a handle as 4 (SLO-113 of that design), because its offset need not be a multiple of 8.
+- The struct does not implement `Default`, because a handle of zeros would name a descriptor that no table issued.
+
+SLM-52. The arguments struct of a kernel whose code uses the bindless heap MUST have the field `resources: &'a slango::ResourceTable`, and so MUST `RayTracingArgs` when a ray tracing entry point uses it. The generated dispatch MUST pass it to `resources`, so that a program cannot forget the table that such a kernel needs (SLO-116 of that design). A parameter whose Rust name is also `resources` is then a name conflict (SLM-19).
+
+A program with several tables for one call uses the runtime API.
+
+SLM-53. The interface description MUST show a handle with the type of its resource, as a parameter, as an element, and as a field. For a type that no Rust handle names, such as a texture other than a `Texture2D` of `float` values, it holds only the Slang name. It MUST also record whether each kernel and ray tracing entry point uses the bindless heap, because SLM-50 and SLM-52 depend on it. `ENCODING_VERSION` MUST be 5, because the handles change the bytes of the encoding (Section 5.3), and a load could otherwise decode old bytes wrongly.
+
+SLM-54. Every generated item that names a handle or a resource table MUST sit inside `rhi_only!`, because the backend `wgpu` runs no kernel that uses a handle (Section 6.11 of `docs/design/slango.md`). `precompile_file` MUST describe such a kernel instead of refusing it, as it does for an acceleration structure (SLM-27), because the macro reads the interface with its own copy of `slango`, which has the backend `wgpu`.
+
+The encoded snapshot MUST hold such a kernel, so that the load on the backend `wgpu` rejects that kernel alone and `Shader::load` works for the others, as it does for a kernel that uses an acceleration structure (Section 5.5).
+
+These tests cover the section:
+
+- Unit tests of `slango-codegen` for each row of SLM-50, a kernel that ignores a handle and gets no field for it, a struct with a handle at an offset that is not a multiple of 8, a plain `uint2` that does not become a handle, the field `resources` and its conflict, the place inside `rhi_only!`, and a structure that only handles name, which is generated once for any number of handles.
+- Unit tests of the exception of Section 7.5 for a kernel that takes handles, beside a kernel that keeps its method on both backends: each handle without a Rust type, in `a_handle_without_a_handle_type_is_a_compile_error_with_the_feature_rhi_only`, and a texture beside a handle in a buffer inside a uniform structure, in `a_handle_in_a_buffer_inside_a_uniform_structure_is_accepted_when_the_buffer_has_a_struct`. The second test also accepts the buffer without the texture.
+- `ffi` tests of `__private` in `slango` for the description of each type of handle, with both layouts of the elements of its buffer, and for 40 levels of buffers that two handles each name, which `Interface::pointees` lists once each.
+- A snapshot of a shader with handles.
+- `gpu` tests of the examples package on the backend `rhi`, which run a kernel and a dispatch of rays with handles through the typed bindings, with the helper of SLO-119 of `docs/design/slango.md`.
+
 ## 8. Errors
 
 `slango-macros` has no error type, because a procedural macro crate exports only macros. It turns every failure into a compile error (SLM-14).
@@ -1292,6 +1349,7 @@ Further `ffi` tests of `slango-codegen` check:
 - A shader that includes files in each way, in `includes.slang`, whose expansion holds one `compile_error!` for each file, which names it, and an `import` through a path with `..` and through a symbolic link, which is no include.
 - A `float3` buffer and a `double` uniform.
 - A field of each unsupported kind that a shader can declare, `bool`, a matrix, `float3 a[2]`, `half`, and `double`, with each message.
+- A structure that inherits from another, as an element, as a uniform, and behind a handle, with the message.
 - Two structures of one name in two namespaces, with the conflict.
 - A kernel with a byte-address buffer that it does not use, in `byte_address.slang`, which gets a method outside both helper macros and no field for the buffer, and one that uses such a buffer, in `byte_address_used.slang`, which fails with kind `Unsupported`.
 - A kernel that uses a pointer, in `pointer.slang`, which fails with kind `Unsupported`.
@@ -1330,7 +1388,8 @@ The inputs of the `gpu` tests are dyadic rationals, so an adapter with or withou
 `slango` has these tests of the changes of Section 5:
 
 - Unit tests and `gpu` tests of SLM-5 for each kind of mismatch of a scalar or vector element, and for a built-in element of the same stride bound to a structure.
-- Pure tests of the encoding. They decode every record and variant of the snapshot back to itself, including uniform buffers with arrays, immediates, sampled and storage textures of every shape, samplers of both kinds, and render records, and reject every truncation of an encoding.
+- Pure tests of the encoding. They decode every record and variant of the snapshot back to itself, including uniform buffers with arrays, immediates, sampled and storage textures of every shape, samplers of both kinds, handles of each type, and render records, and reject every truncation of an encoding.
+- Pure tests of the list `pointees`, whose encoding grows linearly with the number of its types. A handle that names its own type, a later one, or a missing one does not decode, and neither does a list of more than 128 types.
 - A pure test that sets each byte of an encoding to 0 or 255 and checks that it either fails to decode or decodes to a snapshot that encodes to the same bytes.
 - A test that pins the bytes of the encoding to `ENCODING_VERSION`, which guards the version rule of Section 5.3.
 - An `ffi` test that compiles each test shader of `slango` with `precompile_file` and checks that the decoded snapshot equals the snapshot that `Device::load_module` builds, render records included.
@@ -1507,11 +1566,12 @@ The crate documentation of `slango-macros` MUST state what changes for a program
 
 The section "Changes from 1.0.0" does not name the version that carries its changes, because the release procedure chooses it (TOOL-37 of `docs/design/tooling.md`). It covers these changes:
 
-- The generated structs have the new methods of Sections 7.11 and 7.12. An inherent method that a program defines under one of these names on the same struct is a duplicate definition, so the program no longer compiles.
+- The generated structs have the new methods of Sections 7.11 and 7.12, and `Shader` has the new method `ray_tracing_pipeline_with` of M23 (SLM-60). An inherent method that a program defines under one of these names on the same struct is a duplicate definition, so the program no longer compiles.
 - The error for a kernel that uses two parameters with one path names the kernel and the path (Section 5.2). In most cases, the release `1.0.0` reported two items that become one Rust name instead. No program that compiled is affected.
 - The generator refuses a buffer that a generated struct cannot hold (Section 7.5). The release `1.0.0` generated code that named a missing field, so rustc failed inside that code. A file that compiled with the feature `wgpu` of `slango` still does, through the exception of that section, but without the structs that only the items left out use, so a program that names one of them there no longer compiles.
 - On the backend `wgpu`, a file whose only unsupported parameters fall under the exception of Section 7.5 now compiles. The release `1.0.0` refused it.
 - The generator now accepts a uniform structure with a direct member that is an acceleration structure or a byte-address buffer when the kernel does not use that member. The release `1.0.0` refused it.
+- A `DescriptorHandle` has a handle type of `slango`, where the release `1.0.0` took it for a `uint2`. A program that uses the generated items of a file with handles can therefore stop compiling. SLM-50 to SLM-52 and SLM-54 state the new items and the refusals.
 
 The section "Changes from 0.2.0-alpha.1" covers what the release `1.0.0` changed:
 
@@ -1526,6 +1586,8 @@ The section "Changes from 0.2.0-alpha.1" covers what the release `1.0.0` changed
 - A file with a ray generation entry point that compiled before can fail now, for three reasons. The walk rejects a ray tracing entry point (SLM-28), a global parameter has a type that the bindings do not support (Section 7.5), or a name conflicts or is reserved (Section 7.4). The conflicting names can be those of the ray tracing items, the global parameters, the structures, and the fields of a structure, even in a file without a kernel. Such a file still loads with `Device::load_module`, except a file with a kernel and a global buffer of the shader record. `load_module` refuses that file on Vulkan and on the backend `wgpu`, while a CUDA device loads it (Section 5.5).
 - The first of these reasons covers a file whose kernels use a global push-constant buffer beside a ray generation entry point, which no longer compiles. Move its ray tracing entry points to a file of their own.
 - A file with a kernel and a global buffer of the shader record no longer compiles, with or without a ray generation entry point, because the walk of the kernel refuses the buffer. Move its kernels to a file without the buffer.
+
+The section "Changes from 1.0.0" of the crate documentation of `slango-macros` is the one list of what changes after that release for a program whose Slang file has a `DescriptorHandle`. It also names the replacement for a structured buffer that the generator refuses (Section 7.13). The section of the same name in `slango-codegen` cites it.
 
 ## 15. References
 
@@ -1544,7 +1606,7 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-2 | 4.2 | `slango-codegen` requires `slango`, and `slango-macros` requires `slango-codegen`, with exact versions. |
 | SLM-3 | 4.2 | Use `syn` 2 and `prettyplease` 0.2, and no `proc-macro-error`. |
 | SLM-4 | 4.2 | No unsafe code and no logs in either crate. |
-| SLM-5 | 5.1 | The snapshot records each structured buffer's element type, and `bind` rejects a mismatched scalar or vector element, keeps the stride check for a structure, and binds a generated struct only to a structure. |
+| SLM-5 | 5.1 | The snapshot records each structured buffer's element type, and `bind` rejects a mismatched scalar or vector element, keeps the stride check for a structure that neither holds a descriptor handle nor has the arguments of an indirect command, and binds a generated struct only to a structure. |
 | SLM-6 | 5.2 | `slango` provides the hidden, unstable module `__private` for generated code. |
 | SLM-7 | 5.3 | The encoding is private, little-endian, and versioned, and a wrong version fails the load. |
 | SLM-8 | 5.4 | The hidden trait `StructElement` gives generated structs `BufferElement` and `Element`, and neither `Value` nor `VertexElement`. |
@@ -1571,10 +1633,15 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-30 | 7.8 | The ray tracing items sit at the top level inside `rhi_only!`, only for a module with a ray generation entry point, and the documentation names the feature `rhi`. |
 | SLM-31 | 7.8 | Each of the six ray tracing stages has an enumeration of its entry points with `name`, also when the module has none of the stage. |
 | SLM-32 | 7.8 | `ShaderHitGroup` and `RayTracingPipelineOptions` state the whole pipeline through `new` and setters, with no assumed size, `Shader::ray_tracing_pipeline` passes each stated field to the builder unchanged, and the documentation of each size and of the order of the groups states what is not checked. |
-| SLM-33 | 7.8 | `RayTracingArgs` has a field for every global parameter, used or not. |
+| SLM-33 | 7.8 | `RayTracingArgs` has a field for every global parameter, used or not, apart from the handles that SLM-50 leaves out. |
 | SLM-34 | 7.8 | `ShaderRayTracingPipeline` traces through the public API with literal paths and offers the pipeline of `slango`. |
 | SLM-40 | 7.11 | On the backend `rhi`, `Shader::link_modules` loads the embedded sources into a link session, and `Shader::from_module` puts the typed bindings over a linked module. The method of a kernel replaces the link method of the same name. |
 | SLM-45 | 7.2 | Every texture parameter is a field `&Texture`, whose documentation states the Slang type and the access. |
+| SLM-50 | 7.13 | A `DescriptorHandle` parameter and a buffer of handles map to the handle types of `slango`. Code that does not use the bindless heap gets no field for a handle. |
+| SLM-51 | 7.13 | A generated struct can hold a handle and no array of handles, with `FIELDS` that give its Rust type, and then has no layout assertions and no `Default`. |
+| SLM-52 | 7.13 | The arguments of a kernel or a ray tracing pipeline that uses the bindless heap have the field `resources` for the table. |
+| SLM-53 | 7.13 | The interface description shows handles and the use of the bindless heap, and `ENCODING_VERSION` is 5. |
+| SLM-54 | 7.13 | Every generated item that names a handle or a table sits inside `rhi_only!`, and `precompile_file` describes and encodes a kernel with handles, which the backend `wgpu` rejects alone. |
 | SLM-55 | 7.12 | Each kernel struct records into a batch and runs indirectly through the public call API with literal paths. The indirect methods take an `IndirectPromise` and sit inside `rhi_only!`. |
 | SLM-56 | 7.12 | `ShaderRayTracingPipeline` records a trace into a batch. |
 | SLM-60 | 7.8 | `Shader::ray_tracing_pipeline_with` passes the filled builder to a closure before the build, and `ray_tracing_pipeline` calls it with the identity. The generator leaves it out when a kernel has its name. |

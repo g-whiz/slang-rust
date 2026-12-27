@@ -1413,6 +1413,10 @@ impl CommandEncoder {
         let raw_desc = build.desc();
         let raw_scratch = buffer_at(scratch.as_non_null(), 0, operation)?;
         let destination = micromap.raw.as_ptr();
+        self.recording()
+            .borrow_mut()
+            .handles_mut()
+            .overwrite(scratch.handles());
         let encoder = self.as_ptr();
         guard::call("ICommandEncoder::buildMicromap", || {
             // SAFETY: `encoder` is live while `self` lives and records no
@@ -1442,13 +1446,13 @@ impl CommandEncoder {
 mod tests {
     use super::super::{
         AccelerationStructureBuildFlags, AccelerationStructureGeometryFlags,
-        AccelerationStructureInstanceFlags, BottomLevels, Built, InputFacts, Recording, Shape,
-        SharedState, SourceRead, StateUpdate, TriangleFacts, TriangleShape, check_instance_flags,
-        check_supported, tests::check_bottom_level_build,
+        AccelerationStructureInstanceFlags, BottomLevels, Built, InputFacts, Recording, Retained,
+        Shape, SharedState, SourceRead, StateProbe, StateUpdate, TriangleFacts, TriangleShape,
+        check_instance_flags, check_reads, check_supported, tests::check_bottom_level_build,
     };
     use super::*;
     use crate::error::ErrorKind;
-    use crate::fake::{Event, FakeMicromap, Log};
+    use crate::fake::{Event, FakeAccelerationStructure, FakeMicromap, Log};
     use crate::ray_tracing::RayTracingPipelineFlags;
 
     const LINK: Operation = Operation::BuildAccelerationStructure;
@@ -2298,6 +2302,34 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_of_a_table_that_names_a_linked_micromap_needs_the_pipeline_flag() {
+        let log = Log::new();
+        let state = SharedState::default();
+        state.borrow_mut().built = Some(Rc::new(linked(micromap(&log, "micromap"))));
+        let raw = FakeAccelerationStructure::create(&log, "bottom");
+        // SAFETY: the new fake structure carries one reference, which `adopt`
+        // takes.
+        let structure = unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null");
+        let bottom = Retained { structure, state };
+        let raw = FakeAccelerationStructure::create(&log, "top");
+        let top = StateProbe::default();
+        top.build_with(RayTracingPipelineFlags::empty(), &[bottom])
+            .apply();
+        // SAFETY: as above.
+        let entry = top.retained(unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null"));
+        let trace = |flags| {
+            let mut recording = Recording::default();
+            recording.retain_entries([&entry].into_iter());
+            recording.mark_entries_traced(flags);
+            check_reads(&[recording])
+        };
+        trace(RayTracingPipelineFlags::OPACITY_MICROMAPS).expect("the pipeline has the flag");
+        let error = trace(RayTracingPipelineFlags::SPHERES).expect_err("it lacks the flag");
+        assert_eq!(error.operation(), Operation::Submit);
+        assert!(error.to_string().contains("OPACITY_MICROMAPS"), "{error}");
+    }
+
+    #[test]
     fn a_structure_keeps_the_index_values_of_a_link_only_for_updates() {
         let log = Log::new();
         let facts = LinkFacts {
@@ -2745,6 +2777,8 @@ mod tests {
             }];
             assert_eq!(builds(&log), recorded);
             assert_eq!(micromap.histogram(), None);
+            assert!(scratch.handles().is_overwritten());
+            assert!(!data.handles().is_overwritten());
 
             let error = build().record(&encoder).expect_err("a second build");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);

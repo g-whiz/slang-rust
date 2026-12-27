@@ -5,8 +5,9 @@ use crate::__private::ENCODING_VERSION;
 use crate::error::{Error, ErrorKind};
 use crate::layout::{
     Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
-    FieldType, KernelLayout, PlainValue, Rejection, RenderLayout, RenderStage, Resource, Scalar,
-    Shape, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
+    FieldType, Handle, HandleType, KernelLayout, MAX_POINTEES, Numbers, PlainValue, Rejection,
+    RenderLayout, RenderStage, Resource, Scalar, Shape, Structure, UniformBlock, UniformStructure,
+    UsableRender, Usage,
 };
 use crate::texture::{TexelKind, TextureShape, TextureType};
 
@@ -70,6 +71,55 @@ fn value(path: &str, offset: u64, scalar: Scalar, shape: Shape) -> PlainValue {
     }
 }
 
+/// The element types that the handles of [`handle_types`] lead to, among them
+/// some that hold a handle themselves.
+fn pointees() -> Vec<ElementType> {
+    vec![
+        ElementType::Plain {
+            scalar: Scalar::Float32,
+            components: 2,
+        },
+        ElementType::Structure(Structure {
+            name: "Node".to_owned(),
+            size: 16,
+            fields: vec![
+                field("image", 0, FieldType::Handle(HandleType::Texture)),
+                field("points", 8, FieldType::Handle(to_buffer(0))),
+            ],
+        }),
+        ElementType::Handle(to_buffer(1)),
+        ElementType::Composite,
+    ]
+}
+
+fn to_buffer(pointee: usize) -> HandleType {
+    HandleType::Buffer {
+        access: Access::ReadOnly,
+        stride: 8,
+        pointee,
+    }
+}
+
+/// Every type of a handle, with each access to a buffer.
+fn handle_types() -> Vec<HandleType> {
+    vec![
+        HandleType::Texture,
+        HandleType::Sampler,
+        HandleType::AccelerationStructure,
+        HandleType::Other {
+            name: "DescriptorHandle<SamplerComparisonState>".to_owned(),
+        },
+        to_buffer(0),
+        to_buffer(1),
+        to_buffer(2),
+        HandleType::Buffer {
+            access: Access::ReadWrite,
+            stride: 16,
+            pointee: 3,
+        },
+    ]
+}
+
 /// Every scalar type with every shape, as the values of one block.
 fn full_block() -> UniformBlock {
     let mut values = Vec::new();
@@ -92,10 +142,33 @@ fn full_block() -> UniformBlock {
             Shape::Vector { length: 3 },
         )
     });
+    let last = values.len();
     UniformBlock {
         size: 1024,
         values,
         pointers: Vec::new(),
+        handles: [0, 0, 1, 2, 3, 3, last]
+            .into_iter()
+            .chain(std::iter::repeat(last))
+            .zip(handle_types())
+            .enumerate()
+            .map(|(index, (values_before, ty))| Handle {
+                path: format!("params.h{index}"),
+                values_before,
+                ty,
+                pointees: pointees(),
+                numbers: match index % 3 {
+                    0 => Numbers::Plain(value(
+                        &format!("params.h{index}"),
+                        1008,
+                        Scalar::Uint32,
+                        Shape::Vector { length: 2 },
+                    )),
+                    1 => Numbers::None,
+                    _ => Numbers::Unsupported("an array without a fixed length".to_owned()),
+                },
+            })
+            .collect(),
     }
 }
 
@@ -104,6 +177,7 @@ fn empty_block() -> UniformBlock {
         size: 0,
         values: Vec::new(),
         pointers: Vec::new(),
+        handles: Vec::new(),
     }
 }
 
@@ -161,9 +235,14 @@ fn structure() -> Structure {
             name: "half".to_owned(),
         },
     ));
+    fields.extend(
+        (0_u64..)
+            .zip(handle_types())
+            .map(|(index, ty)| field(&format!("h{index}"), 116 + index * 8, FieldType::Handle(ty))),
+    );
     Structure {
         name: "Particle".to_owned(),
-        size: 128,
+        size: 176,
         fields,
     }
 }
@@ -179,6 +258,7 @@ fn elements() -> Vec<ElementType> {
     });
     elements.push(ElementType::Structure(structure()));
     elements.push(ElementType::Composite);
+    elements.extend(handle_types().into_iter().map(ElementType::Handle));
     elements
 }
 
@@ -199,6 +279,7 @@ fn bindings() -> Vec<Binding> {
     for access in [Access::ReadOnly, Access::ReadWrite] {
         for element in elements() {
             resources.push(Resource::StorageBuffer {
+                pointees: pointees(),
                 access,
                 stride: 16,
                 element,
@@ -244,6 +325,7 @@ fn bindings() -> Vec<Binding> {
 fn kernel(name: &str, bindings: Vec<Binding>, immediates: Option<UniformBlock>) -> CompiledKernel {
     CompiledKernel {
         layout: KernelLayout {
+            uses_heap: name == "scale",
             name: name.to_owned(),
             thread_group_size: [64, 1, u32::MAX],
             bindings,
@@ -287,6 +369,7 @@ fn usable(name: &str, stage: RenderStage, attributes: Vec<Attribute>) -> Compile
         stage,
         usable: Ok(UsableRender {
             layout: RenderLayout {
+                uses_heap: stage == RenderStage::Fragment,
                 bindings: bindings(),
                 immediates: Some(full_block()),
                 attributes,
@@ -346,8 +429,8 @@ const WRITTEN_LAYERS: Resource = Resource::Texture(TextureType {
 });
 
 /// A small snapshot with one storage buffer of a structure, one uniform
-/// buffer, immediates, and one rejected render record, for the tests that
-/// decode every variation of its bytes.
+/// buffer with a handle, immediates, and one rejected render record, for the
+/// tests that decode every variation of its bytes.
 fn small() -> Compiled {
     let bindings = vec![
         binding(
@@ -355,6 +438,7 @@ fn small() -> Compiled {
             0,
             Usage::Used,
             Resource::StorageBuffer {
+                pointees: Vec::new(),
                 access: Access::ReadWrite,
                 stride: 16,
                 element: ElementType::Structure(Structure {
@@ -391,6 +475,18 @@ fn small() -> Compiled {
                     ),
                 ],
                 pointers: Vec::new(),
+                handles: vec![Handle {
+                    path: "h".to_owned(),
+                    values_before: 1,
+                    ty: to_buffer(0),
+                    pointees: vec![ElementType::Composite],
+                    numbers: Numbers::Plain(value(
+                        "h",
+                        8,
+                        Scalar::Uint32,
+                        Shape::Vector { length: 2 },
+                    )),
+                }],
             }),
         ),
         binding("w", 2, Usage::Used, WRITTEN_LAYERS),
@@ -400,6 +496,7 @@ fn small() -> Compiled {
         size: 4,
         values: vec![value("n", 0, Scalar::Uint32, Shape::Scalar)],
         pointers: Vec::new(),
+        handles: Vec::new(),
     };
     Compiled {
         kernels: vec![kernel("k", bindings, Some(immediates))],
@@ -418,6 +515,7 @@ fn small_render() -> Compiled {
             stage: RenderStage::Vertex,
             usable: Ok(UsableRender {
                 layout: RenderLayout {
+                    uses_heap: false,
                     bindings: vec![
                         binding("t", 0, Usage::Used, Resource::FLOAT_TEXTURE),
                         binding("s", 1, Usage::Used, Resource::Sampler { compares: true }),
@@ -426,6 +524,7 @@ fn small_render() -> Compiled {
                         size: 4,
                         values: vec![value("n", 0, Scalar::Uint32, Shape::Scalar)],
                         pointers: Vec::new(),
+                        handles: Vec::new(),
                     }),
                     attributes: vec![Attribute {
                         path: "p".to_owned(),
@@ -553,20 +652,22 @@ fn the_encoding_starts_with_the_magic_bytes_and_the_little_endian_version() {
 }
 
 /// The encoding of [`small`] in hexadecimal, 32 bytes to a line.
-const SMALL_ENCODING: [&str; 13] = [
+const SMALL_ENCODING: [&str; 15] = [
     "736c616e676f00530500000001000000010000006b4000000001000000ffffff",
     "ff04000000090000007061727469636c65730000000000000000000001100000",
     "0000000000020100000050100000000000000001000000010000007000000000",
     "0000000000030302000000000000000800000000000000010200000000000000",
-    "010000000100000001012c000000000000000200000001000000660000000000",
-    "00000004000000000000000300010000006d1000000000000000140000000000",
-    "0000030202000000030000001000000000000000010000007702000000020000",
-    "0000020102010100000063000000000300000000030101040000000000000001",
-    "000000010000006e000000000000000004000000000000000200020000000600",
-    "0000706172616d7306000000506172616d730c000000706172616d732e696e6e",
-    "657205000000496e6e657204000000030223070006010000000000ffffffff01",
-    "00000001000000720101042400000074686520706172616d6574657220607060",
-    "206f66206072602069732072656a656374656400000000",
+    "00000000010000000100000001012c0000000000000002000000010000006600",
+    "0000000000000004000000000000000300010000006d10000000000000001400",
+    "0000000000000302020000000300000010000000000000000100000001000000",
+    "6801000000000008000000000000000000000001000000030100000001000000",
+    "6808000000000000000c00000000000000020102000000010000007702000000",
+    "0200000000020102010100000063000000000300000000030101040000000000",
+    "000001000000010000006e000000000000000004000000000000000200000000",
+    "000200000006000000706172616d7306000000506172616d730c000000706172",
+    "616d732e696e6e657205000000496e6e65720004000000030223070006010000",
+    "000000ffffffff0100000001000000720101042400000074686520706172616d",
+    "6574657220607060206f66206072602069732072656a656374656400000000",
 ];
 
 #[test]
@@ -769,9 +870,126 @@ fn with_value_shape(shape: Shape) -> Compiled {
                 size: 4,
                 values: vec![value("v", 0, Scalar::Float32, shape)],
                 pointers: Vec::new(),
+                handles: Vec::new(),
             }),
         )],
         render: Vec::new(),
+    }
+}
+
+/// A snapshot with the parameters `list`, a buffer of handles, and `next`, a
+/// handle, which both lead to `pointees` through the last of them.
+fn with_pointees(pointees: &[ElementType]) -> Compiled {
+    let outermost = pointees.len().saturating_sub(1);
+    let mut block = empty_block();
+    block.handles.push(Handle {
+        path: "next".to_owned(),
+        values_before: 0,
+        ty: to_buffer(outermost),
+        pointees: pointees.to_vec(),
+        numbers: Numbers::None,
+    });
+    let list = Resource::StorageBuffer {
+        access: Access::ReadOnly,
+        stride: 8,
+        element: ElementType::Handle(to_buffer(outermost)),
+        pointees: pointees.to_vec(),
+    };
+    Compiled {
+        kernels: vec![kernel(
+            "k",
+            vec![binding("list", 0, Usage::Used, list)],
+            Some(block),
+        )],
+        render: Vec::new(),
+    }
+}
+
+/// A structure with two handles of the buffer of the elements at `pointee`.
+fn pair_of_handles(pointee: usize) -> ElementType {
+    ElementType::Structure(Structure {
+        name: "Pair".to_owned(),
+        size: 16,
+        fields: vec![
+            field("a", 0, FieldType::Handle(to_buffer(pointee))),
+            field("b", 8, FieldType::Handle(to_buffer(pointee))),
+        ],
+    })
+}
+
+#[test]
+fn buffers_that_two_handles_each_lead_to_encode_once() {
+    let snapshot = |count: usize| {
+        let pointees: Vec<ElementType> = std::iter::once(ElementType::Composite)
+            .chain((0..count).map(pair_of_handles))
+            .collect();
+        with_pointees(&pointees)
+    };
+    let length = |compiled| encode(compiled).expect("the snapshot encodes").len();
+    let (empty, one, many) = (snapshot(0), snapshot(1), snapshot(MAX_POINTEES - 1));
+    assert_eq!(round_trip(&many), many);
+    let step = length(&one) - length(&empty);
+    assert_eq!(length(&many), length(&empty) + (MAX_POINTEES - 1) * step);
+    assert!(format!("{many:?}").len() < 1_000_000);
+}
+
+#[test]
+fn a_handle_that_names_itself_a_later_type_or_none_does_not_decode() {
+    let nested = |pointee| {
+        ElementType::Structure(Structure {
+            name: "Outer".to_owned(),
+            size: 16,
+            fields: vec![field(
+                "inner",
+                0,
+                FieldType::Structure(Structure {
+                    name: "Inner".to_owned(),
+                    size: 16,
+                    fields: vec![field("next", 0, FieldType::Handle(to_buffer(pointee)))],
+                }),
+            )],
+        })
+    };
+    for pointees in [
+        vec![ElementType::Handle(to_buffer(0))],
+        vec![pair_of_handles(1), ElementType::Composite],
+        vec![ElementType::Composite, nested(1)],
+        vec![ElementType::Composite, nested(usize::MAX >> 32)],
+        Vec::new(),
+    ] {
+        let mut buffer = with_pointees(&pointees);
+        buffer.kernels[0].layout.immediates = None;
+        let mut handle = with_pointees(&pointees);
+        handle.kernels[0].layout.bindings.clear();
+        for compiled in [buffer, handle] {
+            let bytes = encode(&compiled).expect("the snapshot encodes");
+            assert_eq!(rejection(&bytes).kind(), ErrorKind::InvalidArgument);
+        }
+    }
+    let valid = with_pointees(&[ElementType::Composite, nested(0)]);
+    assert_eq!(round_trip(&valid), valid);
+}
+
+#[test]
+fn more_buffer_types_than_a_parameter_can_lead_to_do_not_decode() {
+    let chain = |length: usize| {
+        (0..length)
+            .map(|position| match position.checked_sub(1) {
+                Some(before) => ElementType::Handle(to_buffer(before)),
+                None => ElementType::Composite,
+            })
+            .collect::<Vec<_>>()
+    };
+    let longest = with_pointees(&chain(MAX_POINTEES));
+    assert_eq!(round_trip(&longest), longest);
+    let pointees = chain(MAX_POINTEES + 1);
+    let mut buffer = with_pointees(&pointees);
+    buffer.kernels[0].layout.immediates = None;
+    let mut handle = with_pointees(&pointees);
+    handle.kernels[0].layout.bindings.clear();
+    for compiled in [buffer, handle] {
+        let bytes = encode(&compiled).expect("the snapshot encodes");
+        assert_eq!(rejection(&bytes).kind(), ErrorKind::InvalidArgument);
     }
 }
 
@@ -784,6 +1002,7 @@ fn with_element(structure: Structure) -> Compiled {
                 0,
                 Usage::Used,
                 Resource::StorageBuffer {
+                    pointees: Vec::new(),
                     access: Access::ReadOnly,
                     stride: 4,
                     element: ElementType::Structure(structure),

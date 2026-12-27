@@ -9,7 +9,7 @@ slang-compiler-sys provides the raw, unsafe Rust bindings to the [Slang](https:/
 
 ```toml
 [dependencies]
-slang-compiler-sys = "1.0"
+slang-compiler-sys = "2.0"
 ```
 
 ## Requirements

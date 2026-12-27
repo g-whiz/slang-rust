@@ -1,8 +1,8 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::path::PathBuf;
 
-use slang_compiler::reflection::{EntryPointLayout, ProgramLayout, Type};
+use slang_compiler::reflection::{EntryPointLayout, ProgramLayout, Type, Variable};
 use slang_compiler::reflection::{
     LayoutSize, LayoutUnits, ResourceAccess, ResourceBaseShape, ScalarType, TypeKind, TypeLayout,
     VariableLayout,
@@ -22,6 +22,10 @@ pub(crate) use composition::{
     Composition, EntryComponent, GenericEntryPoint, entry_point_role, entry_points_of,
     generic_entry_point, is_generic,
 };
+
+mod handle;
+
+pub(crate) use handle::MAX_POINTEES;
 
 const LOAD: &str = "load a Slang module";
 
@@ -43,6 +47,9 @@ pub(crate) struct KernelLayout {
     /// The structures among the plain values of the kernel, in the order of
     /// the walk, which the generator of typed bindings reads.
     pub(crate) structures: Vec<UniformStructure>,
+    /// Whether the code reads the bindless heap, through which a shader reaches
+    /// the resource of a `DescriptorHandle`.
+    pub(crate) uses_heap: bool,
 }
 
 /// A structure among the plain values of a kernel, whose fields are the
@@ -74,7 +81,8 @@ impl AsRef<Self> for Binding {
 
 impl Binding {
     /// Returns the paths at which a program can set the binding: those of the
-    /// plain values and the pointers of a block, or that of a resource.
+    /// plain values, the pointers, and the handles of a block, or that of a
+    /// resource.
     pub(crate) fn settable_paths(&self) -> impl Iterator<Item = &str> {
         let (block, resource) = match &self.resource {
             Resource::UniformBuffer(block) => (Some(block), None),
@@ -117,6 +125,9 @@ pub(crate) enum Resource {
         access: Access,
         stride: u64,
         element: ElementType,
+        /// The element types of the buffers that the handles in the elements
+        /// lead to, as [`HandleType::Buffer`] names them.
+        pointees: Vec<ElementType>,
     },
     UniformBuffer(UniformBlock),
     /// A texture that a shader reads, such as a `Texture2D`, or also writes,
@@ -171,6 +182,37 @@ pub(crate) enum ElementType {
     /// vector, nor a structure, whose bound buffer is checked by its stride
     /// alone.
     Composite,
+    /// A `DescriptorHandle`.
+    Handle(HandleType),
+}
+
+/// The type of a `DescriptorHandle<T>`, by its `T`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HandleType {
+    /// A `StructuredBuffer` or an `RWStructuredBuffer`, with the stride of
+    /// its elements and the position of their type among the `pointees` of the
+    /// parameter that holds the handle. A type of the pointees names only
+    /// types before it.
+    ///
+    /// The type is not in place, because many handles can lead to one buffer
+    /// type, and a copy for each would double with every level of buffers.
+    Buffer {
+        access: Access,
+        stride: u64,
+        pointee: usize,
+    },
+    /// A `Texture2D` whose result type has the scalar type `float`.
+    Texture,
+    /// A `SamplerState`.
+    Sampler,
+    /// A `RaytracingAccelerationStructure`.
+    AccelerationStructure,
+    /// Any other `T`, a buffer whose elements lead back to it, or an array
+    /// that holds handles, with the name that Slang gives the whole type. Behind
+    /// more than one handle, the name leaves out the type arguments. No handle
+    /// of Rust has this type. The handles of a parameter whose buffer types have
+    /// no end also reach this type after a fixed number of them.
+    Other { name: String },
 }
 
 /// A structure that is the element of a structured buffer, with its layout
@@ -202,6 +244,8 @@ pub(crate) enum FieldType {
         shape: Shape,
     },
     Structure(Structure),
+    /// A `DescriptorHandle`.
+    Handle(HandleType),
     /// Any other type, with the name that Slang gives it.
     Other {
         name: String,
@@ -218,14 +262,45 @@ pub(crate) struct UniformBlock {
     /// address of a buffer. Only a kernel of the backend rhi can use one, so
     /// the encoding of a module leaves them out.
     pub(crate) pointers: Vec<Pointer>,
+    /// The handles of the block, each of which takes 8 bytes.
+    pub(crate) handles: Vec<Handle>,
+}
+
+/// A `DescriptorHandle` of a block of plain values, or an array of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Handle {
+    pub(crate) path: String,
+    /// How many of the plain values of the block the shader declares before
+    /// the handle.
+    pub(crate) values_before: usize,
+    pub(crate) ty: HandleType,
+    /// The element types of the buffers that the handle leads to, as
+    /// [`HandleType::Buffer`] names them.
+    pub(crate) pointees: Vec<ElementType>,
+    pub(crate) numbers: Numbers,
+}
+
+/// The plain numbers that the layout has in the place of a handle, which code
+/// that does not read the bindless heap takes instead of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Numbers {
+    /// The numbers of a handle or of an array of them, such as a `uint2`.
+    Plain(PlainValue),
+    /// None, on a target that lays a handle out in another way.
+    None,
+    /// Numbers that the crate cannot write, of an array of handles, with what
+    /// the array is, such as "an array whose length is a link-time constant".
+    Unsupported(String),
 }
 
 impl UniformBlock {
-    /// Returns the paths of the plain values and then of the pointers.
+    /// Returns the paths of the plain values, then of the pointers, and then of
+    /// the handles.
     pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
         let values = self.values.iter().map(|value| value.path.as_str());
         let pointers = self.pointers.iter().map(|pointer| pointer.path.as_str());
-        values.chain(pointers)
+        let handles = self.handles.iter().map(|handle| handle.path.as_str());
+        values.chain(pointers).chain(handles)
     }
 }
 
@@ -395,6 +470,9 @@ pub(crate) struct RayTracingLayout {
     /// The structures among the global plain values, in the order of the
     /// walk, which the generator of typed bindings reads.
     pub(crate) structures: Vec<UniformStructure>,
+    /// Whether the code reads the bindless heap, through which a shader reaches
+    /// the resource of a `DescriptorHandle`.
+    pub(crate) uses_heap: bool,
 }
 
 /// The layout snapshot of one vertex or fragment entry point, the owned facts
@@ -410,6 +488,9 @@ pub(crate) struct RenderLayout {
     /// The vertex attributes, ordered as the walk visits them, which is
     /// empty for a fragment entry point.
     pub(crate) attributes: Vec<Attribute>,
+    /// Whether the code reads the bindless heap, through which a shader reaches
+    /// the resource of a `DescriptorHandle`.
+    pub(crate) uses_heap: bool,
 }
 
 /// One vertex attribute of a vertex entry point.
@@ -743,8 +824,8 @@ impl Role {
 }
 
 /// Asks [`compile`] for the records of the entry points of the ray tracing
-/// stages, with every binding taken as used, so that it generates no code for
-/// them.
+/// stages, with every binding taken as used, so that it generates code only
+/// for those with a handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RayTracingRecords;
 
@@ -815,26 +896,57 @@ pub(crate) fn compile_program(
     Ok((Compiled { kernels, render }, records(traced)))
 }
 
-/// The structure that is the element of one structured buffer, with the
-/// parameter path of the buffer.
-pub(crate) type ElementStructure = (String, Structure);
-
-/// The structures that are the elements of the structured buffers of a
-/// module, with the offsets and the sizes of the packed layout.
+/// The parameters of a module that lead to structured buffers, with the
+/// offsets and the sizes of the packed layout.
 #[derive(Debug)]
 pub(crate) struct PackedStructures {
-    /// The structures of each kernel, by the name of the kernel.
-    pub(crate) kernels: Vec<(String, Vec<ElementStructure>)>,
-    /// The structures of the global parameters that every entry point of a
-    /// ray tracing stage shares, which is empty when the module has no such
-    /// entry point that a program can use.
-    pub(crate) ray_tracing: Vec<ElementStructure>,
+    /// The parameters of each kernel, by the name of the kernel.
+    pub(crate) kernels: Vec<(String, PackedParameters)>,
+    /// The global parameters that every entry point of a ray tracing stage
+    /// shares, which are empty when the module has no such entry point that a
+    /// program can use.
+    pub(crate) ray_tracing: PackedParameters,
+}
+
+/// The parameters of one entry point in the packed layout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PackedParameters {
+    pub(crate) bindings: Vec<Binding>,
+    pub(crate) immediates: Option<UniformBlock>,
+}
+
+impl PackedParameters {
+    /// Returns the element type of the structured buffer at `path`, with the
+    /// element types that its handles lead to.
+    pub(crate) fn element(&self, path: &str) -> Option<(&ElementType, &[ElementType])> {
+        self.bindings
+            .iter()
+            .find_map(|binding| match &binding.resource {
+                Resource::StorageBuffer {
+                    element, pointees, ..
+                } if binding.path == path => Some((element, pointees.as_slice())),
+                _ => None,
+            })
+    }
+
+    /// Returns the handle at `path` in a block of plain values.
+    pub(crate) fn handle(&self, path: &str) -> Option<&Handle> {
+        self.bindings
+            .iter()
+            .filter_map(|binding| match &binding.resource {
+                Resource::UniformBuffer(block) => Some(block),
+                _ => None,
+            })
+            .chain(&self.immediates)
+            .flat_map(|block| &block.handles)
+            .find(|handle| handle.path == path)
+    }
 }
 
 /// Compiles Slang source for SPIR-V with the scalar layout of buffers and
 /// the row-major matrix layout, as slang-rhi compiles for Vulkan, and
-/// returns the structures that are the elements of its structured buffers
-/// with that layout.
+/// returns the parameters that lead to its structured buffers with that
+/// layout.
 ///
 /// It reads the layouts of types only, and generates no code, so it reaches
 /// no downstream compiler.
@@ -847,37 +959,31 @@ pub(crate) fn packed_structures(source: &Source<'_>) -> Result<PackedStructures>
     let (kernels, _) = walk_program(
         &linked.program,
         linked.target,
-        UsageSource::AllUsed,
+        UsageSource::ReflectionOnly,
         |_, (layout, ..)| Ok(layout),
         |_, _, _| (),
-        Some((UsageSource::AllUsed, &mut traced)),
+        Some((UsageSource::ReflectionOnly, &mut traced)),
         &messages,
     )?;
     Ok(PackedStructures {
         kernels: kernels
             .into_iter()
-            .map(|kernel| (kernel.name, element_structures(kernel.bindings)))
+            .map(|kernel| {
+                let parameters = PackedParameters {
+                    bindings: kernel.bindings,
+                    immediates: kernel.immediates,
+                };
+                (kernel.name, parameters)
+            })
             .collect(),
         ray_tracing: records(traced)
             .into_iter()
             .find_map(|record| record.usable.ok())
-            .map_or_else(Vec::new, |layout| element_structures(layout.bindings)),
+            .map_or_else(PackedParameters::default, |layout| PackedParameters {
+                bindings: layout.bindings,
+                immediates: None,
+            }),
     })
-}
-
-/// Returns the structure that is the element of each structured buffer of
-/// `bindings`.
-fn element_structures(bindings: Vec<Binding>) -> Vec<ElementStructure> {
-    bindings
-        .into_iter()
-        .filter_map(|binding| match binding.resource {
-            Resource::StorageBuffer {
-                element: ElementType::Structure(structure),
-                ..
-            } => Some((binding.path, structure)),
-            _ => None,
-        })
-        .collect()
 }
 
 /// One entry point of a linked program, with what its records read.
@@ -1111,10 +1217,16 @@ pub(crate) enum UsageSource {
     /// The metadata of the entry point, which generates its code for the
     /// target.
     Metadata,
-    /// Nowhere: every binding counts as used, and the walk generates no code.
-    /// The metadata of the targets PTX and host-callable reports every
-    /// binding as unused, so a walk that read it would bind nothing.
+    /// Nowhere: every binding counts as used, and the walk generates code only
+    /// for an entry point with a handle, whose metadata tells whether the code
+    /// reads the bindless heap. The metadata of the targets PTX and
+    /// host-callable reports every binding as unused, so a walk that read it
+    /// would bind nothing.
     AllUsed,
+    /// Nowhere, as for [`UsageSource::AllUsed`], and the walk generates no
+    /// code at all, so every entry point counts as one that does not read the
+    /// bindless heap.
+    ReflectionOnly,
     /// The metadata of the entry point, for a target such as DXIL for which
     /// Slang compiles no pointers. The walk first looks for a declared pointer
     /// with reflection alone, and generates no code for an entry point that
@@ -1137,7 +1249,7 @@ fn refuse_declared_pointer(at: &LinkedEntryPoint<'_>, name: &str, role: Role) ->
 /// program of `layout`, or `None` without one before the first parameter that
 /// the walk refuses, which the walk of a kernel reports.
 pub(crate) fn global_pointer(layout: ProgramLayout<'_>) -> Option<String> {
-    let mut walk = Walk::new("", Role::Kernel, None);
+    let mut walk = Walk::new(layout, "", Role::Kernel, None);
     match walk.globals(layout) {
         Ok(()) | Err(_) => walk.pointer,
     }
@@ -1189,10 +1301,12 @@ fn kernel_layout(
     let walked = |metadata| walk(at.layout, at.entry_point, metadata, &name, Role::Kernel);
     let declared = match usage {
         UsageSource::Metadata => None,
-        UsageSource::AllUsed | UsageSource::MetadataWithoutPointers => Some(walked(None)?),
+        UsageSource::AllUsed
+        | UsageSource::ReflectionOnly
+        | UsageSource::MetadataWithoutPointers => Some(walked(None)?),
     };
     let generates = match (&declared, usage) {
-        (_, UsageSource::AllUsed) => false,
+        (_, UsageSource::AllUsed | UsageSource::ReflectionOnly) => false,
         (Some(declared), _) => declared.pointer.is_none(),
         (None, _) => true,
     };
@@ -1207,15 +1321,35 @@ fn kernel_layout(
         walk.narrow(y, "", "a thread group size")?,
         walk.narrow(z, "", "a thread group size")?,
     ];
+    let uses_heap = match &code {
+        Some(code) => walk.uses_heap(&code.metadata)?,
+        None => usage == UsageSource::AllUsed && heap_use(at, &walk)?,
+    };
     let (places, pointer) = (walk.places, walk.pointer);
     let layout = KernelLayout {
         thread_group_size,
         bindings: walk.bindings,
         immediates: walk.immediates,
         structures: walk.structures,
+        uses_heap,
         name,
     };
     Ok((layout, places, code, pointer))
+}
+
+/// Returns whether the code of the entry point `at`, whose walk `walk` read no
+/// metadata, reads the bindless heap. It generates the code only when the walk
+/// met a handle or a buffer that can hide one, without which no parameter
+/// leads to the heap.
+fn heap_use(at: &LinkedEntryPoint<'_>, walk: &Walk<'_>) -> Result<bool> {
+    if !walk.declares_handle.get() && walk.unchecked.is_empty() {
+        return Ok(false);
+    }
+    let metadata = at
+        .program
+        .entry_point_metadata(at.index, at.target)
+        .map_err(Error::compile)?;
+    walk.uses_heap(&at.messages.keep(metadata))
 }
 
 /// Walks each entry point of `program`, such as a module linked with all its
@@ -1235,9 +1369,9 @@ fn kernel_layout(
 /// the vector of `ray_tracing`. With [`UsageSource::Metadata`], it is the one
 /// that the metadata of the target reports, and the walk generates the code
 /// of the entry point for the target, which its metadata needs. With
-/// [`UsageSource::AllUsed`], every binding is used, and the walk generates no
-/// code. A failure of a kernel fails the walk. `messages` keeps the messages
-/// of Slang.
+/// [`UsageSource::AllUsed`], every binding is used, and the walk generates
+/// code only for an entry point with a handle. A failure of a kernel fails the
+/// walk. `messages` keeps the messages of Slang.
 pub(crate) fn walk_program<K, R>(
     program: &LinkedProgram,
     target: TargetIndex,
@@ -1316,8 +1450,12 @@ fn ray_tracing_entry(
             return Err(pointer_declared(role, &name, path));
         }
         let code = match usage {
-            UsageSource::AllUsed => None,
+            UsageSource::AllUsed | UsageSource::ReflectionOnly => None,
             UsageSource::Metadata | UsageSource::MetadataWithoutPointers => Some(generate(at)?),
+        };
+        let uses_heap = match &code {
+            Some(code) => checked.uses_heap(&code.metadata)?,
+            None => usage == UsageSource::AllUsed && heap_use(at, &checked)?,
         };
         let used = match &code {
             None => checked,
@@ -1326,17 +1464,19 @@ fn ray_tracing_entry(
         refuse_pointer(role, &name, &used.bindings, None)?;
         let vectors = code.as_ref().is_some_and(|code| code.cooperative_vectors);
         refuse_cooperative(role, &name, &used.bindings, vectors)?;
-        Ok((used.bindings, used.places, used.structures))
+        let layout = RayTracingLayout {
+            bindings: used.bindings,
+            structures: used.structures,
+            uses_heap,
+        };
+        Ok((layout, used.places))
     });
     match walked {
-        Ok((bindings, places, structures)) => {
+        Ok((layout, places)) => {
             let record = CompiledRayTracing {
                 name,
                 stage,
-                usable: Ok(RayTracingLayout {
-                    bindings,
-                    structures,
-                }),
+                usable: Ok(layout),
             };
             (at.index, record, places)
         }
@@ -1424,10 +1564,12 @@ pub(crate) fn render_entry(
         let walk = walk(at.layout, at.entry_point, Some(&code.metadata), &name, role)?;
         refuse_pointer(role, &name, &walk.bindings, walk.immediates.as_ref())?;
         refuse_cooperative(role, &name, &walk.bindings, code.cooperative_vectors)?;
+        let uses_heap = walk.uses_heap(&code.metadata)?;
         let layout = RenderLayout {
             bindings: walk.bindings,
             immediates: walk.immediates,
             attributes: walk.attributes,
+            uses_heap,
         };
         Ok((layout, walk.places, walk.semantics))
     });
@@ -1522,19 +1664,20 @@ fn rejection(error: &Error, role: Role, name: &str) -> Rejection {
 /// by set and binding. Without `metadata`, every binding and attribute counts
 /// as used.
 fn walk<'a>(
-    layout: ProgramLayout<'_>,
+    layout: ProgramLayout<'a>,
     entry_point: EntryPointLayout<'_>,
     metadata: Option<&'a Metadata>,
     name: &'a str,
     role: Role,
 ) -> Result<Walk<'a>> {
-    let mut walk = Walk::new(name, role, metadata);
+    let mut walk = Walk::new(layout, name, role, metadata);
     walk.globals(layout)?;
     if matches!(role, Role::RayTracing(_)) {
         walk.ray_tracing_parameters(entry_point)?;
     } else if let Some(parameters) = entry_point.var_layout() {
         walk.in_entry_point = true;
-        walk.variable(parameters, "", Position::default(), None)?;
+        let declared = declared_type(parameters);
+        walk.variable(parameters, declared, "", Position::default(), None)?;
         walk.in_entry_point = false;
     }
     if matches!(role, Role::Vertex) {
@@ -1589,6 +1732,9 @@ pub(crate) fn attribute_type(scalar: ScalarType, components: u64) -> Option<(Sca
 const GENERATED_NAME: &str = "SLANG_";
 
 struct Walk<'a> {
+    /// The layout of the program, which lays out the elements of the buffer
+    /// that a handle names.
+    program: ProgramLayout<'a>,
     entry_point: &'a str,
     role: Role,
     /// The metadata of the entry point, from which the walk reads the usage
@@ -1604,6 +1750,13 @@ struct Walk<'a> {
     structures: Vec<UniformStructure>,
     /// The path of the first pointer that the walk met.
     pointer: Option<String>,
+    /// Whether the walk met a handle, also in the elements of a buffer or in
+    /// what a pointer points to.
+    declares_handle: Cell<bool>,
+    /// The parameters that lead to handles that no call can check.
+    unchecked: Vec<handle::Unchecked>,
+    /// The buffers that the handles of the current parameter name.
+    pointees: RefCell<handle::Pointees>,
     /// Whether the walk is at the parameters of the entry point, whose
     /// outermost block holds its `uniform` parameters, which become the
     /// immediates also on a target that does not place them in push
@@ -1616,8 +1769,14 @@ struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     /// Returns a walk at the start of the global parameters.
-    fn new(entry_point: &'a str, role: Role, metadata: Option<&'a Metadata>) -> Self {
+    fn new(
+        program: ProgramLayout<'a>,
+        entry_point: &'a str,
+        role: Role,
+        metadata: Option<&'a Metadata>,
+    ) -> Self {
         Self {
+            program,
             entry_point,
             role,
             metadata,
@@ -1628,6 +1787,9 @@ impl<'a> Walk<'a> {
             semantics: Vec::new(),
             structures: Vec::new(),
             pointer: None,
+            declares_handle: Cell::new(false),
+            unchecked: Vec::new(),
+            pointees: RefCell::default(),
             in_entry_point: false,
             structure_depth: 0,
         }
@@ -1638,7 +1800,10 @@ impl Walk<'_> {
     /// Walks the global parameters of the program of `layout`.
     fn globals(&mut self, layout: ProgramLayout<'_>) -> Result<()> {
         match layout.global_params_var_layout() {
-            Some(globals) => self.variable(globals, "", Position::default(), None),
+            Some(globals) => {
+                let declared = declared_type(globals);
+                self.variable(globals, declared, "", Position::default(), None)
+            }
             None => Ok(()),
         }
     }
@@ -1658,9 +1823,12 @@ impl Walk<'_> {
         })
     }
 
+    /// Walks the parameter, or the part of one, `variable` at `path`, whose
+    /// declared type is `declared`.
     fn variable(
         &mut self,
         variable: VariableLayout<'_>,
+        declared: Option<Type<'_>>,
         path: &str,
         base: Position,
         block: Option<&mut UniformBlock>,
@@ -1669,6 +1837,27 @@ impl Walk<'_> {
             return Err(self.unsupported(path, "Slang reports no layout for it"));
         };
         let here = base.descend(offsets(variable));
+        if let Some(ty) = self.handle(declared, path)? {
+            let Some(block) = block else {
+                return Err(self.unsupported(path, "a handle outside a constant buffer"));
+            };
+            let numbers = if handle::is_laid_out_as_numbers(layout)? {
+                match self.plain_value(layout, path, here) {
+                    Ok(plain) => Numbers::Plain(plain),
+                    Err(error) => Numbers::Unsupported(self.problem(path, error)?),
+                }
+            } else {
+                Numbers::None
+            };
+            block.handles.push(Handle {
+                path: path.to_owned(),
+                values_before: block.values.len(),
+                ty,
+                pointees: self.take_pointees(),
+                numbers,
+            });
+            return Ok(());
+        }
         match layout.kind().map_err(Error::compile)? {
             TypeKind::Struct => {
                 if block.is_some() {
@@ -1700,9 +1889,9 @@ impl Walk<'_> {
                     return Err(self.unsupported(path, "a plain value outside a constant buffer"));
                 };
                 block.values.push(value);
-                Ok(())
+                self.note_unchecked_value(layout, declared, path)
             }
-            TypeKind::Pointer => self.pointer(layout, path, block),
+            TypeKind::Pointer => self.pointer(layout, declared, path, block),
             other => Err(self.unsupported(path, &format!("a parameter of kind {other:?}"))),
         }
     }
@@ -1713,11 +1902,13 @@ impl Walk<'_> {
     fn pointer(
         &mut self,
         layout: TypeLayout<'_>,
+        declared: Option<Type<'_>>,
         path: &str,
         block: Option<&mut UniformBlock>,
     ) -> Result<()> {
         let size = self.finite(layout.size(ParameterCategory::Uniform), path)?;
         self.pointer.get_or_insert_with(|| path.to_owned());
+        self.note_unchecked_value(layout, declared, path)?;
         match (block, size) {
             (_, 0) => Ok(()),
             (Some(block), 8) => {
@@ -1760,7 +1951,8 @@ impl Walk<'_> {
                 ));
             }
             let field_path = join(path, &name);
-            self.variable(field, &field_path, here, block.as_deref_mut())?;
+            let declared = declared_type(field);
+            self.variable(field, declared, &field_path, here, block.as_deref_mut())?;
         }
         Ok(())
     }
@@ -1792,16 +1984,19 @@ impl Walk<'_> {
             here
         };
         let size = self.finite(element_layout.size(ParameterCategory::Uniform), path)?;
+        let unchecked = self.unchecked.len();
         let mut block = UniformBlock {
             size,
             values: Vec::new(),
             pointers: Vec::new(),
+            handles: Vec::new(),
         };
         if element_layout.kind().map_err(Error::compile)? == TypeKind::Struct {
             let here = inner.block_element().descend(offsets(element));
             let (structures, resources) = (self.structures.len(), self.bindings.len());
             self.fields(element_layout, path, here, Some(&mut block))?;
-            let is_plain = self.bindings.len() == resources && !block.values.is_empty();
+            let holds_values = !block.values.is_empty() || !block.handles.is_empty();
+            let is_plain = self.bindings.len() == resources && holds_values;
             if is_plain && block.pointers.is_empty() && !path.is_empty() {
                 let name = self.structure_name(element_layout, path)?;
                 if !name.starts_with(GENERATED_NAME) {
@@ -1811,7 +2006,9 @@ impl Walk<'_> {
                 }
             }
         } else {
-            self.variable(element, path, inner.block_element(), Some(&mut block))?;
+            let declared = layout.ty().and_then(Type::element_type);
+            let here = inner.block_element();
+            self.variable(element, declared, path, here, Some(&mut block))?;
         }
         let is_push_constant = categories(layout)?.contains(&ParameterCategory::PushConstantBuffer)
             || (self.in_entry_point && path.is_empty());
@@ -1831,6 +2028,7 @@ impl Walk<'_> {
                 Some(container) => categories(container)?,
                 None => Vec::new(),
             };
+            self.locate_unchecked(unchecked, &categories, at);
             self.push_binding(path, at, &categories, Resource::UniformBuffer(block))?;
         }
         Ok(())
@@ -1880,15 +2078,19 @@ impl Walk<'_> {
             return Err(self.unsupported(path, "Slang reports no layout for its elements"));
         };
         let stride = self.finite(element.stride(ParameterCategory::Uniform), path)?;
-        let element = self.element_type(element, path)?;
+        let categories = categories(layout)?;
+        self.note_unchecked(ty, element, path, &categories, here)?;
+        let element = self.element_type(element, ty.structured_buffer_element(), path)?;
+        let pointees = self.take_pointees();
         self.push_binding(
             path,
             here,
-            &categories(layout)?,
+            &categories,
             Resource::StorageBuffer {
                 access,
                 stride,
                 element,
+                pointees,
             },
         )
     }
@@ -1909,8 +2111,16 @@ impl Walk<'_> {
     }
 
     /// Returns the element type of a structured buffer whose elements have
-    /// the layout `element`.
-    fn element_type(&self, element: TypeLayout<'_>, path: &str) -> Result<ElementType> {
+    /// the layout `element` and the declared type `declared`.
+    fn element_type(
+        &self,
+        element: TypeLayout<'_>,
+        declared: Option<Type<'_>>,
+        path: &str,
+    ) -> Result<ElementType> {
+        if let Some(handle) = self.element_handle(element, declared, path)? {
+            return Ok(ElementType::Handle(handle));
+        }
         let kind = element.kind().map_err(Error::compile)?;
         if kind == TypeKind::Struct {
             return self.structure(element, path).map(ElementType::Structure);
@@ -1927,7 +2137,7 @@ impl Walk<'_> {
             1
         };
         let Some(scalar) = Scalar::from_slang(ty.scalar_type().map_err(Error::compile)?) else {
-            let name = ty.full_name().map_err(Error::compile)?;
+            let name = self.type_name(ty)?;
             return Ok(ElementType::OtherPlain { name });
         };
         Ok(ElementType::Plain { scalar, components })
@@ -1945,16 +2155,25 @@ impl Walk<'_> {
                 return Err(self.unsupported(path, "a structure whose field has no layout"));
             };
             let offset = self.finite(field.offset(ParameterCategory::Uniform), path)?;
-            let ty = self.field_type(field_layout, path)?;
+            let ty = self.field_type(field_layout, declared_type(field), path)?;
             fields.push(Field { name, offset, ty });
         }
         Ok(Structure { name, size, fields })
     }
 
-    /// Returns the type of a field of a structure in the structured buffer at
-    /// `path`. A type that a plain value cannot have is recorded by its
-    /// Slang name, because only the generator of typed bindings reads it.
-    fn field_type(&self, layout: TypeLayout<'_>, path: &str) -> Result<FieldType> {
+    /// Returns the type of a field of the declared type `declared` of a
+    /// structure in the structured buffer at `path`. A type that a plain value
+    /// cannot have is recorded by its Slang name, because only the generator of
+    /// typed bindings reads it.
+    fn field_type(
+        &self,
+        layout: TypeLayout<'_>,
+        declared: Option<Type<'_>>,
+        path: &str,
+    ) -> Result<FieldType> {
+        if let Some(handle) = self.element_handle(layout, declared, path)? {
+            return Ok(FieldType::Handle(handle));
+        }
         if layout.kind().map_err(Error::compile)? == TypeKind::Struct {
             return self.structure(layout, path).map(FieldType::Structure);
         }
@@ -1964,7 +2183,7 @@ impl Walk<'_> {
                 let Some(ty) = layout.ty() else {
                     return Err(self.unsupported(path, "a structure whose field has no type"));
                 };
-                let name = ty.full_name().map_err(Error::compile)?;
+                let name = self.type_name(ty)?;
                 Ok(FieldType::Other { name })
             }
             Err(error) => Err(error),
@@ -1978,7 +2197,7 @@ impl Walk<'_> {
         };
         match ty.name().map_err(Error::compile)? {
             Some(name) => Ok(name.to_owned()),
-            None => ty.full_name().map_err(Error::compile),
+            None => self.type_name(ty),
         }
     }
 
@@ -2134,8 +2353,8 @@ impl Walk<'_> {
         path: &str,
         here: Position,
     ) -> Result<PlainValue> {
-        let size = self.finite(layout.size(ParameterCategory::Uniform), path)?;
         let (scalar, shape) = self.value_type(layout, path)?;
+        let size = self.finite(layout.size(ParameterCategory::Uniform), path)?;
         let scalar_size = if scalar == Scalar::Bool && size > 0 {
             self.bool_size(layout, path)?
         } else {
@@ -2311,18 +2530,47 @@ impl Walk<'_> {
     }
 
     fn unsupported(&self, path: &str, what: &str) -> Error {
+        let [before, after] = self.around_problem(path);
+        Error::new(ErrorKind::UnsupportedParameter, LOAD)
+            .with_detail(format!("{before}{what}{after}"))
+    }
+
+    /// Returns what the parameter at `path` is from `error`, an error of
+    /// [`Walk::unsupported`], without the name of the entry point, because the
+    /// entry points of a pipeline have equal layouts of the parameters that
+    /// they share. It fails with any other error.
+    fn problem(&self, path: &str, error: Error) -> Result<String> {
+        let [before, after] = self.around_problem(path);
+        let what = error
+            .detail()
+            .and_then(|detail| detail.strip_prefix(&before)?.strip_suffix(&after))
+            .filter(|_| error.kind() == ErrorKind::UnsupportedParameter)
+            .map(str::to_owned);
+        what.ok_or(error)
+    }
+
+    /// Returns the text of the error of [`Walk::unsupported`] before and after
+    /// what the parameter at `path` is.
+    fn around_problem(&self, path: &str) -> [String; 2] {
         let entry_point = self.entry_point;
         let noun = self.role.noun();
-        Error::new(ErrorKind::UnsupportedParameter, LOAD).with_detail(format!(
-            "the parameter `{path}` of the {noun} `{entry_point}` is {what}, which slango does not support"
-        ))
+        [
+            format!("the parameter `{path}` of the {noun} `{entry_point}` is "),
+            ", which slango does not support".to_owned(),
+        ]
     }
+}
+
+/// Returns the declared type of `variable`, which the type of its layout does
+/// not tell for a handle.
+fn declared_type(variable: VariableLayout<'_>) -> Option<Type<'_>> {
+    variable.variable().and_then(Variable::ty)
 }
 
 fn name_of(variable: VariableLayout<'_>) -> Result<String> {
     Ok(variable
         .variable()
-        .map(slang_compiler::reflection::Variable::name)
+        .map(Variable::name)
         .transpose()
         .map_err(Error::compile)?
         .flatten()

@@ -34,8 +34,9 @@ use super::{
     portable, scratch, set_scene, submit_build, top_level, triangle,
 };
 use crate::common::{
-    Messages, RayTracingFeature, bytes, float_buffer, link_all, pipeline, ray_tracing_device, read,
-    record, record_rays, run, run_rays, set_buffer, shader_buffer, submit,
+    Messages, RayTracingFeature, bindless_device, bytes, float_buffer, link_all, pipeline,
+    ray_tracing_device, read, record, record_rays, run, run_rays, set_buffer, shader_buffer,
+    submit,
 };
 
 /// The program of the ray tracing pipeline.
@@ -776,7 +777,21 @@ fn ray_count() -> u32 {
 
 /// The pipeline of [`PROGRAM`] and its shader table.
 fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, ShaderTable) {
-    let linked = link_all(device.slang_session(), "micromap", PROGRAM, &ENTRY_POINTS);
+    pipeline_and_table_from(
+        device,
+        ("micromap", PROGRAM),
+        RayTracingPipelineFlags::OPACITY_MICROMAPS,
+    )
+}
+
+/// The pipeline of the module `name` with the entry points of [`PROGRAM`] and
+/// the flags `flags`, with its shader table.
+fn pipeline_and_table_from(
+    device: &Device,
+    (name, source): (&str, &str),
+    flags: RayTracingPipelineFlags,
+) -> (RayTracingPipeline, ShaderTable) {
+    let linked = link_all(device.slang_session(), name, source, &ENTRY_POINTS);
     let program = device
         .create_shader_program(&linked)
         .expect("slang-rhi creates the shader program");
@@ -790,8 +805,7 @@ fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, ShaderTable) {
     pipeline_and_table_of(
         device,
         &program,
-        &RayTracingPipelineDesc::new(&groups, sizes)
-            .with_flags(RayTracingPipelineFlags::OPACITY_MICROMAPS),
+        &RayTracingPipelineDesc::new(&groups, sizes).with_flags(flags),
         &ShaderTableDesc::new(&["rayGen"])
             .with_miss(&["miss"])
             .with_hit_groups(&["triangles"]),
@@ -834,15 +848,21 @@ fn with_queries(device: &Device, check: impl FnOnce(&Device, Trace<'_>)) {
 /// skip it without micromaps.
 fn micromap_device(test: &str, needs: &[RayTracingFeature]) -> Option<(Device, Messages)> {
     let (device, messages) = ray_tracing_device(test, needs)?;
-    if device.info().opacity_micromaps() {
-        return Some((device, messages));
+    has_micromaps(test, &device).then_some((device, messages))
+}
+
+/// Returns whether `device` has opacity micromaps, and prints that the test
+/// `test` skips without them.
+fn has_micromaps(test: &str, device: &Device) -> bool {
+    let offered = device.info().opacity_micromaps();
+    if !offered {
+        let _ignored = writeln!(
+            std::io::stderr(),
+            "slang-rhi test of micromaps skipped: {test} needs opacity micromaps, which {} lacks",
+            device.info().adapter_name()
+        );
     }
-    let _ignored = writeln!(
-        std::io::stderr(),
-        "slang-rhi test of micromaps skipped: {test} needs opacity micromaps, which {} lacks",
-        device.info().adapter_name()
-    );
-    None
+    offered
 }
 
 /// Runs `check` on the device of the test `test` with ray queries.
@@ -933,6 +953,69 @@ fn rays_of_a_pipeline_without_the_flag_of_micromaps_are_refused() {
         check_a_pipeline_without_the_flag(&device);
         assert_eq!(messages.errors(), []);
     }
+}
+
+#[test]
+fn rays_meet_the_states_of_a_micromap_that_they_reach_only_through_a_handle() {
+    let test = "rays_meet_the_states_of_a_micromap_that_they_reach_only_through_a_handle";
+    let Some((device, messages)) = bindless_device(test, PIPELINE_NEEDS) else {
+        return;
+    };
+    if !has_micromaps(test, &device) {
+        return;
+    }
+    let data = data(&device);
+    let micromap = built_micromap(&device, &MicromapBuildDesc::from_data(&data));
+    let link = OpacityMicromapLinkData::linear(&data, 0, 4).expect("the entries exist");
+    let link = OpacityMicromapLink::from_data(&micromap, &link).expect("the same data");
+    let scene = top(&device, &linked(&device, link), NO_FLAGS);
+    let mut table = device
+        .create_resource_table()
+        .expect("the device creates a table");
+    let handle = table
+        .add_acceleration_structure(&scene)
+        .expect("the structure joins the table");
+    let source = PROGRAM.replace(
+        "RaytracingAccelerationStructure scene;",
+        "uniform DescriptorHandle<RaytracingAccelerationStructure> scene;",
+    );
+    let queue = device.queue().expect("the device has a queue");
+    let (origins, results) = ray_buffers(&device, 0.0);
+    let trace = |name: &str, flags| {
+        let (pipeline, shaders) = pipeline_and_table_from(&device, (name, &source), flags);
+        let mut encoder = queue
+            .create_command_encoder()
+            .expect("slang-rhi creates an encoder");
+        encoder
+            .attach_resource_table(&table)
+            .expect("the table attaches");
+        let program = (&pipeline, &shaders, 0);
+        record_rays(&mut encoder, program, [ray_count(), 1, 1], |root| {
+            set_buffer(root, "origins", &origins)?;
+            set_buffer(root, "results", &results)?;
+            let offset = root.offset_of("scene")?;
+            root.set_descriptor_handle(offset, &handle)
+        });
+        queue.submit([encoder.finish().expect("the encoder finishes")])
+    };
+    let error = assert_refused(
+        trace("micromapWithoutFlag", RayTracingPipelineFlags::empty()),
+        ErrorKind::InvalidArgument,
+        Operation::Submit,
+        "a pipeline without the flag",
+    );
+    assert!(error.to_string().contains("OPACITY_MICROMAPS"), "{error}");
+    assert_eq!(read(&device, &results), [7.0; 3 * RAYS.len()]);
+
+    trace(
+        "micromapByHandle",
+        RayTracingPipelineFlags::OPACITY_MICROMAPS,
+    )
+    .expect("the pipeline has the flag");
+    queue.wait_on_host().expect("the queue finishes the work");
+    let values = read(&device, &results);
+    assert_states(values.as_chunks::<3>().0, &LINEAR, "through a handle");
+    assert_eq!(messages.errors(), []);
 }
 
 #[test]

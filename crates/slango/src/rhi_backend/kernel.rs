@@ -8,9 +8,12 @@ use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
 use super::indirect::Counts;
-use crate::call::{Address, Argument, Bound, CallArgument, Dispatch, Plan, Source, Subject};
+use crate::call::{
+    Address, Argument, Bound, CallArgument, Dispatch, Entry, Given, Plan, Source, Subject,
+};
 use crate::error::{Error, ErrorKind, Result};
-use crate::layout::{Binding, KernelLayout, Place, Resource, UniformBlock, Usage};
+use crate::layout::{Binding, KernelLayout, Numbers, Place, Resource, UniformBlock, Usage};
+use crate::resource_table::ResourceTable;
 use crate::texture::TextureFormat;
 
 const LOAD: &str = "load a Slang module";
@@ -41,9 +44,8 @@ pub(super) enum Failure {
     /// slang-rhi failed.
     Rhi(slang_rhi::Error),
     /// slang-rhi refused the texture of this format for the parameter at the
-    /// path, such as
-    /// one of another format than the parameter declares or Slang derives for
-    /// it.
+    /// path, such as one of another format than the parameter declares or Slang
+    /// derives for it.
     Texture(String, TextureFormat, slang_rhi::Error),
     /// The shader objects hold no parameter at the path, although the layout
     /// snapshot, which comes from the same program, holds one.
@@ -59,9 +61,31 @@ impl From<slang_rhi::Error> for Failure {
     }
 }
 
+/// Whether an earlier command attached a resource table to the encoder of a
+/// command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EarlierTables {
+    None,
+    Attached,
+}
+
+impl EarlierTables {
+    /// Returns the condition and the remedy for a conflict with a table that an
+    /// earlier command attached, when there can be one.
+    fn remedy(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Attached => Some(
+                "if it did so because of a resource table that an earlier command of the batch attached, record the command in another batch",
+            ),
+        }
+    }
+}
+
 impl Failure {
     /// Returns the error of the work of `subject` for this failure.
-    pub(super) fn into_error(self, subject: Subject<'_>) -> Error {
+    /// `uses_heap` tells whether the shaders reach resources through handles.
+    fn into_error(self, subject: Subject<'_>, uses_heap: bool, earlier: EarlierTables) -> Error {
         match self {
             Self::Missing(path) => mismatch(
                 subject,
@@ -71,21 +95,56 @@ impl Failure {
             Self::Texture(path, format, error)
                 if error.kind() == slang_rhi::ErrorKind::InvalidArgument =>
             {
+                let earlier_table = earlier
+                    .remedy()
+                    .map_or_default(|remedy| format!(", or {remedy}"));
                 Error::new(ErrorKind::InvalidArgument, subject.operation())
                     .with_detail(format!(
-                        "the texture of the format {format:?} bound to the parameter `{path}` of {subject} does not suit it, so bind a texture of the format of the parameter, or add `[format(\"...\")]` with the format of the texture to its declaration"
+                        "slang-rhi refused the texture of the format {format:?} bound to the parameter `{path}` of {subject}, so bind a texture of the format of the parameter, or add `[format(\"...\")]` with the format of the texture to its declaration{earlier_table}"
                     ))
                     .with_source(error)
             }
-            Self::Rhi(error) | Self::Texture(_, _, error) => rejected(subject, error),
+            Self::Rhi(error) | Self::Texture(_, _, error) => {
+                rejected(subject, uses_heap, earlier, error)
+            }
         }
     }
 }
 
-/// Returns the error of the work of `subject` for an error of slang-rhi.
-fn rejected(subject: Subject<'_>, error: slang_rhi::Error) -> Error {
-    from_rhi(subject.operation(), Call::Other, error).with_detail(format!(
-        "slang-rhi rejected the {} of {subject}",
+/// Returns the error of the work of `subject` for an error of slang-rhi,
+/// which, for shaders that reach resources through handles as `uses_heap`
+/// tells, also checks the handles in the buffers, and the bound resources against the
+/// tables that an earlier command of the batch attached, as `earlier` tells.
+///
+/// The text of slang-rhi names its own methods for a buffer whose handles it
+/// does not know. No part of the error but the text tells that case, or a
+/// conflict with a table, from the other invalid arguments, so each of them
+/// also names [`Buffer::write`], and a new batch, with the condition for it.
+///
+/// [`Buffer::write`]: crate::Buffer::write
+fn rejected(
+    subject: Subject<'_>,
+    uses_heap: bool,
+    earlier: EarlierTables,
+    error: slang_rhi::Error,
+) -> Error {
+    let call = if uses_heap || earlier == EarlierTables::Attached {
+        Call::Handles
+    } else {
+        Call::Other
+    };
+    let is_refused = error.kind() == slang_rhi::ErrorKind::InvalidArgument;
+    let unknown_handles = uses_heap.then_some(
+        "if it did so because the handles of a buffer are not known, write every element of that buffer with `Buffer::write`",
+    );
+    let advice: String = [", and ", ", or "]
+        .into_iter()
+        .zip(unknown_handles.into_iter().chain(earlier.remedy()))
+        .filter(|_| is_refused)
+        .flat_map(|(joiner, remedy)| [joiner, remedy])
+        .collect();
+    from_rhi(subject.operation(), call, error).with_detail(format!(
+        "slang-rhi rejected the {} of {subject}{advice}",
         subject.request()
     ))
 }
@@ -141,13 +200,14 @@ impl Kernel {
         layout: &KernelLayout,
         dispatches: &[Dispatch<'_, '_>],
     ) -> Result<()> {
-        submit_work(device, subject, |encoder| {
+        let uses_heap = dispatches.iter().any(|dispatch| dispatch.plan.uses_heap);
+        submit_work(device, subject, uses_heap, |encoder| {
             dispatches.iter().try_for_each(|dispatch| {
                 self.record_pass(
                     encoder,
                     layout,
                     dispatch.plan,
-                    dispatch.arguments,
+                    dispatch.given,
                     Counts::Given(dispatch.groups),
                 )
             })
@@ -155,8 +215,8 @@ impl Kernel {
     }
 
     /// Records one compute pass with one dispatch of `groups`, its counts of
-    /// thread groups, with the arguments of `plan` written into the shader
-    /// objects of the pipeline.
+    /// thread groups, with the tables of `given` attached and the arguments of
+    /// `plan` written into the shader objects of the pipeline.
     ///
     /// With an address among them, a global barrier before and after the pass
     /// orders the accesses through it, which slang-rhi does not see.
@@ -165,9 +225,10 @@ impl Kernel {
         encoder: &mut CommandEncoder,
         layout: &KernelLayout,
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         groups: Counts<'_, [u32; 3]>,
     ) -> std::result::Result<(), Failure> {
+        attach(encoder, given.tables)?;
         let has_addresses = !plan.addresses.is_empty();
         if has_addresses {
             encoder.global_barrier();
@@ -179,15 +240,8 @@ impl Kernel {
                     &layout.bindings,
                     &self.objects.scopes,
                     plan,
-                    arguments,
+                    given.arguments,
                     layout.immediates.as_ref(),
-                )?;
-                write_addresses(
-                    root,
-                    &layout.bindings,
-                    &self.objects.scopes,
-                    &plan.addresses,
-                    arguments,
                 )
             })?;
             match groups {
@@ -213,25 +267,41 @@ impl Batch {
         subject: Subject<'_>,
         layout: &KernelLayout,
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         groups: [u32; 3],
     ) -> Result<()> {
-        self.record(subject, |_device, encoder| {
-            kernel.record_pass(encoder, layout, plan, arguments, Counts::Given(groups))
+        self.record(subject, plan.uses_heap, given.tables, |_device, encoder| {
+            kernel.record_pass(encoder, layout, plan, given, Counts::Given(groups))
         })
     }
 }
 
-/// Records the work of `subject` with `record` in `encoder`.
+/// Attaches `tables` to `encoder`, whose next commands then reach the entries
+/// that the tables have now through their handles.
+pub(super) fn attach(
+    encoder: &mut CommandEncoder,
+    tables: &[&ResourceTable],
+) -> std::result::Result<(), Failure> {
+    for table in tables {
+        encoder.attach_resource_table(table.backend().rhi_table())?;
+    }
+    Ok(())
+}
+
+/// Records the work of `subject` with `record` in `encoder`, where `uses_heap`
+/// tells whether its shaders reach resources through handles, and `earlier`
+/// whether an earlier command attached a table to `encoder`.
 ///
 /// A failure that `record` returns becomes an error of `subject`, after which
 /// `encoder` can hold a part of the work.
 pub(super) fn record_work(
     encoder: &mut CommandEncoder,
     subject: Subject<'_>,
+    uses_heap: bool,
+    earlier: EarlierTables,
     record: impl FnOnce(&mut CommandEncoder) -> std::result::Result<(), Failure>,
 ) -> Result<()> {
-    record(encoder).map_err(|failure| failure.into_error(subject))
+    record(encoder).map_err(|failure| failure.into_error(subject, uses_heap, earlier))
 }
 
 /// Records the work of `subject` with `record`, as [`record_work`] does, in a
@@ -241,11 +311,18 @@ pub(super) fn record_work(
 pub(super) fn submit_work(
     device: &Device,
     subject: Subject<'_>,
+    uses_heap: bool,
     record: impl FnOnce(&mut CommandEncoder) -> std::result::Result<(), Failure>,
 ) -> Result<()> {
-    let rejected = |error| rejected(subject, error);
+    let rejected = |error| rejected(subject, uses_heap, EarlierTables::None, error);
     let mut encoder = device.queue().create_command_encoder().map_err(rejected)?;
-    record_work(&mut encoder, subject, record)?;
+    record_work(
+        &mut encoder,
+        subject,
+        uses_heap,
+        EarlierTables::None,
+        record,
+    )?;
     let commands = encoder.finish().map_err(rejected)?;
     device.queue().submit([commands]).map_err(rejected)
 }
@@ -287,7 +364,9 @@ pub(super) fn unaddressable<'b>(
                 || block
                     .pointers
                     .iter()
-                    .any(|pointer| pointer.path == binding.path))
+                    .map(|pointer| &pointer.path)
+                    .chain(block.handles.iter().map(|handle| &handle.path))
+                    .any(|path| *path == binding.path))
         {
             return Some((
                 &binding.path,
@@ -298,7 +377,7 @@ pub(super) fn unaddressable<'b>(
     None
 }
 
-/// Writes each used binding of `plan` into the root object `root` of a
+/// Writes each used binding, address, and handle of `plan` into the root object `root` of a
 /// pipeline whose bindings are `bindings`, or into the object of an entry
 /// point for a binding whose scope in `scopes` is that entry point, and the
 /// immediates of the block `immediates` into the object of the first entry
@@ -324,42 +403,42 @@ pub(super) fn write<P: AsRef<Binding>>(
         match scope {
             Some(index) => {
                 let mut entry_point = root.entry_point(*index)?;
-                write_entry(&mut entry_point, binding, &entry.source, arguments)?;
+                write_entry(&mut entry_point, binding, entry, plan, arguments)?;
             }
-            None => write_entry(root, binding, &entry.source, arguments)?,
+            None => write_entry(root, binding, entry, plan, arguments)?,
         }
     }
     if let Some(block) = immediates
         && !plan.immediates.is_empty()
     {
         let mut entry_point = root.entry_point(0)?;
-        write_values(&mut entry_point, "", block, &plan.immediates)?;
+        write_values(&mut entry_point, "", block, plan, &plan.immediates)?;
     }
-    Ok(())
+    write_fields(root, bindings, scopes, &plan.addresses, arguments)?;
+    write_fields(root, bindings, scopes, &plan.handles, arguments)
 }
 
-/// Writes the address of the buffer of each of `addresses` into its pointer,
-/// which sits in a block of `bindings` in the scope of `scopes`, or in the
-/// immediates of the first entry point.
-fn write_addresses(
+/// Writes the address of the buffer or the handle of the argument of each of
+/// `fields` into its parameter, which sits in a block of `bindings` in the
+/// scope of `scopes`, or in the immediates of the first entry point.
+fn write_fields<P: AsRef<Binding>>(
     root: &mut ShaderObject<'_>,
-    bindings: &[Binding],
+    bindings: &[P],
     scopes: &[Scope],
-    addresses: &[Address],
+    fields: &[Address],
     arguments: &[(Cow<'_, str>, CallArgument<'_>)],
 ) -> std::result::Result<(), Failure> {
-    for address in addresses {
-        let Some((path, Argument::Address(bound))) = arguments.get(address.argument) else {
+    for address in fields {
+        let Some((path, argument)) = arguments.get(address.argument) else {
             return Err(Failure::Mismatch(format!(
-                "the call has no address at the position {} of its arguments",
+                "the call has no argument at the position {}",
                 address.argument
             )));
         };
-        let buffer = rhi_buffer(bound, path)?;
         let (block, scope) = match address.binding {
             None => ("", Some(0)),
             Some(index) => match (bindings.get(index), scopes.get(index)) {
-                (Some(binding), Some(scope)) => (binding.path.as_str(), *scope),
+                (Some(binding), Some(scope)) => (binding.as_ref().path.as_str(), *scope),
                 _ => return Err(Failure::Missing(path.to_string())),
             },
         };
@@ -369,7 +448,31 @@ fn write_addresses(
                 let offset = object
                     .find_offset(field)?
                     .ok_or_else(|| Failure::Missing(path.to_string()))?;
-                Ok(object.set_buffer_address(offset, buffer, 0)?)
+                match argument {
+                    Argument::Address(bound) => {
+                        object.set_buffer_address(offset, rhi_buffer(bound, path)?, 0)?;
+                    }
+                    Argument::Handle(handle) => {
+                        let handle = handle.backend().ok_or_else(|| {
+                            Failure::Mismatch(format!(
+                                "the handle for the parameter `{path}` names no resource table"
+                            ))
+                        })?;
+                        object.set_descriptor_handle(offset, handle)?;
+                    }
+                    Argument::Value(_)
+                    | Argument::Buffer(_)
+                    | Argument::Texture(_)
+                    | Argument::Sampler(_)
+                    | Argument::Tlas(_)
+                    | Argument::Gradient(_)
+                    | Argument::CooperativeVectorMatrix(_) => {
+                        return Err(Failure::Mismatch(format!(
+                            "the argument for the parameter `{path}` is neither the address of a buffer nor a handle"
+                        )));
+                    }
+                }
+                Ok(())
             })
         };
         match scope {
@@ -393,16 +496,17 @@ fn rhi_buffer<'b>(
     })
 }
 
-/// Writes the bytes or the argument of `source` into the parameter of
+/// Writes the bytes or the argument of `entry` of `plan` into the parameter of
 /// `binding`, whose path starts at `object`.
 fn write_entry(
     object: &mut ShaderObject<'_>,
     binding: &Binding,
-    source: &Source,
+    entry: &Entry,
+    plan: &Plan,
     arguments: &[(Cow<'_, str>, CallArgument<'_>)],
 ) -> std::result::Result<(), Failure> {
     let path = binding.path.as_str();
-    match source {
+    match &entry.source {
         Source::Uniform(bytes) => {
             let Resource::UniformBuffer(block) = &binding.resource else {
                 return Err(Failure::Mismatch(format!(
@@ -410,7 +514,7 @@ fn write_entry(
                 )));
             };
             descend(object, &segments(path), path, |object| {
-                write_values(object, path, block, bytes)
+                write_values(object, path, block, plan, bytes)
             })
         }
         Source::Argument(index) => {
@@ -457,7 +561,10 @@ fn bind(
             Argument::CooperativeVectorMatrix(bound) => {
                 object.set_buffer(offset, bound.handle.rhi_buffer())?;
             }
-            Argument::Value(_) | Argument::Gradient(Err(_)) | Argument::Address(_) => {}
+            Argument::Value(_)
+            | Argument::Gradient(Err(_))
+            | Argument::Address(_)
+            | Argument::Handle(_) => {}
         }
         Ok(())
     })
@@ -484,14 +591,22 @@ fn descend<R>(
 
 /// Writes the bytes of `block`, the uniform block at the parameter path
 /// `prefix`, into `object`, the object of that block, as one write for each
-/// of its [`written_fields`].
+/// of its [`written_fields`], and as one for each handle that is a plain value
+/// because the code of `plan` does not read the bindless heap.
 fn write_values(
     object: &mut ShaderObject<'_>,
     prefix: &str,
     block: &UniformBlock,
+    plan: &Plan,
     bytes: &[u8],
 ) -> std::result::Result<(), Failure> {
-    for field in written_fields(prefix, block).map_err(Failure::Missing)? {
+    let handles = block
+        .handles
+        .iter()
+        .filter(|handle| !plan.uses_heap && matches!(handle.numbers, Numbers::Plain(_)))
+        .filter_map(|handle| relative(prefix, &handle.path));
+    let fields = written_fields(prefix, block).map_err(Failure::Missing)?;
+    for field in fields.into_iter().chain(handles) {
         let path = if prefix.is_empty() {
             field.to_owned()
         } else {
@@ -524,8 +639,8 @@ fn write_values(
 /// path of a value that does not start with `prefix`.
 ///
 /// A write fills a top-level field as a whole, apart from a structure with a
-/// pointer inside, whose plain values each get a write of their own, because
-/// slang-rhi takes no bytes that cover a pointer.
+/// pointer or a handle inside, whose plain values each get a write of their
+/// own, because slang-rhi takes no bytes that cover a pointer or a handle.
 fn written_fields<'b>(
     prefix: &str,
     block: &'b UniformBlock,
@@ -536,10 +651,15 @@ fn written_fields<'b>(
             return Err(value.path.clone());
         };
         let top = path.split('.').next().unwrap_or(path);
-        let holds_a_pointer = block.pointers.iter().any(|pointer| {
-            relative(prefix, &pointer.path).and_then(|path| path.split('.').next()) == Some(top)
+        let mut separate = block
+            .pointers
+            .iter()
+            .map(|pointer| &pointer.path)
+            .chain(block.handles.iter().map(|handle| &handle.path));
+        let is_split = separate.any(|separate| {
+            relative(prefix, separate).and_then(|path| path.split('.').next()) == Some(top)
         });
-        let field = if holds_a_pointer { path } else { top };
+        let field = if is_split { path } else { top };
         if !fields.contains(&field) {
             fields.push(field);
         }

@@ -16,6 +16,7 @@ use common::{
     open_device, queue, release_blob, submit_and_wait,
 };
 
+mod bindless;
 mod common;
 mod ray_query;
 

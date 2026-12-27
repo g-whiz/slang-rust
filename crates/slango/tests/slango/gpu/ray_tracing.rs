@@ -1,5 +1,8 @@
 #[cfg(feature = "rhi")]
-use slango::{Aabb, Buffer, BuildPreference, Device, Instance, InstanceFlags, Kernel};
+use slango::{
+    Aabb, Batch, Buffer, BuildPreference, Device, Element, Instance, InstanceFlags, Kernel,
+    RayTracingPipeline, ResourceTable,
+};
 use slango::{
     AdapterSelection, Blas, BlasGeometry, BlasOptions, ErrorKind, RenderPipeline,
     RenderPipelineOptions, Tlas, TlasOptions,
@@ -112,6 +115,22 @@ void busy(uint3 id : SV_DispatchThreadID)
 #[cfg(feature = "rhi")]
 pub(super) fn triangle(x: f32, z: f32) -> [[f32; 3]; 3] {
     [[x, 0.0, z], [x + 1.0, 0.0, z], [x, 1.0, z]]
+}
+
+/// Returns `program`, whose ray generation entry point traces the parameter
+/// `scene`, with a descriptor handle in the place of that parameter.
+#[cfg(feature = "rhi")]
+fn with_scene_behind_a_handle(program: &str) -> String {
+    let replaced = |program: &str, from: &str, to: &str| {
+        assert_eq!(program.matches(from).count(), 1, "{from}");
+        program.replace(from, to)
+    };
+    let program = replaced(
+        program,
+        "RaytracingAccelerationStructure scene;",
+        "uniform DescriptorHandle<RaytracingAccelerationStructure> scene;",
+    );
+    replaced(&program, "TraceRay(scene,", "TraceRay(*scene,")
 }
 
 /// Builds a bottom-level structure of a column of triangles and a top-level
@@ -289,6 +308,74 @@ fn assert_data_refused(
     );
     let source = std::error::Error::source(&error).expect("the error of slang-rhi");
     assert!(source.is::<slang_rhi::Error>(), "{source}");
+}
+
+/// Checks the traces of a top-level structure that a program reaches through a
+/// resource table and that names `plain` when a batch records them and `blas`
+/// when the batch is submitted.
+///
+/// `with_flag` and `without` are pipelines of one program with and without the
+/// flag that `blas` needs. The program traces the handle `scene` from
+/// `origins`, and writes to `results`. A batch is refused, and writes nothing,
+/// when a trace through `without` is among its commands, whatever pipeline
+/// traces the same table before or after it.
+#[cfg(feature = "rhi")]
+fn assert_gained_geometry_is_refused<T: Element + PartialEq + std::fmt::Debug>(
+    device: &Device,
+    [with_flag, without]: [&RayTracingPipeline; 2],
+    [plain, blas]: [&Blas; 2],
+    results: &Buffer<T>,
+) -> slango::Result<()> {
+    let options = TlasOptions::default().with_allow_update(true);
+    let tlas = Tlas::new(device, &[Instance::new(plain)], &options)?;
+    let mut table = ResourceTable::new(device)?;
+    let scene = table.add_tlas(&tlas)?;
+    let origins = Buffer::from_slice(device, &[[0.0_f32, 0.0, 0.0, 1.0]])?;
+    let trace = |pipeline: &RayTracingPipeline, batch: &mut Batch| {
+        pipeline
+            .trace("rayGen")
+            .resources(&table)
+            .handle("scene", scene)
+            .bind("origins", &origins)
+            .bind("results", results)
+            .record(batch, [1, 1, 1])
+    };
+    let recorded = |pipelines: &[&RayTracingPipeline]| {
+        let mut batch = device.batch()?;
+        for pipeline in pipelines {
+            trace(pipeline, &mut batch)?;
+        }
+        Ok::<Batch, slango::Error>(batch)
+    };
+    let before = results.read()?;
+    let allowed = recorded(&[with_flag, with_flag])?;
+    let lacking = [
+        recorded(&[without])?,
+        recorded(&[with_flag, without])?,
+        recorded(&[without, with_flag])?,
+    ];
+
+    tlas.update(&[Instance::new(blas)])?;
+    for batch in lacking {
+        let error = batch.submit().expect_err("a pipeline lacks the flag");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{error}");
+        let source = std::error::Error::source(&error).map(ToString::to_string);
+        assert!(
+            source.is_some_and(|text| text.contains("need the ray tracing pipeline flags")),
+            "{error}"
+        );
+        assert_eq!(results.read()?, before);
+    }
+    allowed.submit()?;
+
+    let mut batch = recorded(&[with_flag])?;
+    let text = refused(trace(without, &mut batch), ErrorKind::InvalidArgument);
+    assert!(
+        text.contains("an acceleration structure in a resource table of the trace"),
+        "{text}"
+    );
+    batch.submit()?;
+    Ok(())
 }
 
 /// Returns the message of the error of `result`, after it checks that the

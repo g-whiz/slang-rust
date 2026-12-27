@@ -454,11 +454,11 @@ TOOL-12. The recipes `test`, `test-gpu`, and `test-hw-gpu` MUST pass when their 
 
 Every nextest command of Section 4.8 of the coding standard therefore passes `--no-tests=warn`, with which an empty run passes and nextest still prints that no test ran. A recipe keeps that option, except in the departures that TOOL-7, TOOL-52, and TOOL-55 permit.
 
-Each `gpu` test of the integration-test binary of `slango` prints the adapter that it ran on. This override in the `default` profile changes no filter and keeps that output, so that the log of a CI run records the adapter of each runner. It also covers the module named `gpu` inside the crate and the tests in `function::generate::tests::ffi`, which print the line of a skip when Slang finds no downstream compiler for a target:
+Each `gpu` test of the integration-test binary of `slango` prints the adapter that it ran on. This override in the `default` profile changes no filter and keeps that output, so that the log of a CI run records the adapter of each runner. It also covers the module named `gpu` inside the crate and the tests in `function::generate::tests::ffi` and of unused arrays of handles, which print the line of a skip when Slang finds no downstream compiler for a target:
 
 ```toml
 [[profile.default.overrides]]
-filter = "package(slango) & test(/(^|::)gpu::|^function::generate::tests::ffi::/)"
+filter = "package(slango) & test(/(^|::)gpu::|^function::generate::tests::ffi::|^layout::tests::ffi::targets::an_unused_array_of_handles_/)"
 success-output = "final"
 ```
 
@@ -478,11 +478,17 @@ filter = "package(slang-rhi) & test(/^gpu::ray_tracing::/)"
 success-output = "final"
 ```
 
-A fourth override keeps the output of two modules of the test binary of the examples package. They are `gpu::path_tracer`, with the `gpu` tests of example 6, `path-tracer` (Section 13.9 of `docs/design/slango.md`), and `gpu::generated::ray_tracing`, with those of the generated ray tracing items (Section 10 of `docs/design/slango-macros.md`). A test of either module that skips prints the line of ARCH-38 or ARCH-39 of the architecture design:
+A fourth override keeps the output of three modules of the test binary of the examples package:
+
+- `gpu::path_tracer`, with the `gpu` tests of example 6, `path-tracer` (Section 13.9 of `docs/design/slango.md`). A test that skips prints the line of ARCH-38 or ARCH-39 of the architecture design.
+- `gpu::generated::ray_tracing`, with the tests of the generated ray tracing items (Section 10 of `docs/design/slango-macros.md`), which print the same lines.
+- `gpu::generated::handles`, with the tests of the generated descriptor handles (Section 7.13 of that design), which print the line of ARCH-62.
+
+This is the override:
 
 ```toml
 [[profile.default.overrides]]
-filter = "package(slang-rust-examples) & test(/^gpu::(path_tracer|generated::ray_tracing)::/)"
+filter = "package(slang-rust-examples) & test(/^gpu::(path_tracer|generated::(ray_tracing|handles))::/)"
 success-output = "final"
 ```
 
@@ -507,6 +513,18 @@ A seventh override keeps the output of the tests of cooperative vectors of `slan
 ```toml
 [[profile.default.overrides]]
 filter = "package(slang-rhi) & test(/^gpu::cooperative_vector::/)"
+success-output = "final"
+```
+
+Two more overrides keep the output of the tests of bindless resources, which print their adapter when they run and the line of ARCH-62 or ARCH-83 of the architecture design when they skip. They cover the module `gpu::bindless` of the test binary of `slang-rhi-sys` and the module `gpu::resource_table` of that of `slang-rhi`:
+
+```toml
+[[profile.default.overrides]]
+filter = "package(slang-rhi-sys) & test(/^gpu::bindless::/)"
+success-output = "final"
+
+[[profile.default.overrides]]
+filter = "package(slang-rhi) & test(/^gpu::resource_table::/)"
 success-output = "final"
 ```
 
@@ -1141,6 +1159,11 @@ The steps that run the vendored recipes start them under the shell keyword `time
 
 From M14, step 13 runs with the variable of TOOL-58 on Linux and Windows. The job adds no step for WARP, because the built-in WARP of the Windows image offers ray tracing (TOOL-57 in Section 7.6).
 
+Step 13 also sets `SLANG_RUST_REQUIRE_BINDLESS` to `1` on Linux and Windows, so that a test of bindless resources that skips for lack of the feature fails the run (ARCH-62 of the architecture design). The adapters of both platforms offer bindless resources:
+
+- On Linux, the adapter is llvmpipe, the device of lavapipe, of Mesa 26.2.4. On the development machine, llvmpipe of Mesa 25.0.7 already offers them.
+- On Windows, the adapter is the Microsoft Basic Render Driver on D3D12. slang-rhi reports the feature on it. Three tests skip on its WARP although the variable is set (ARCH-83 of the architecture design).
+
 From M15, steps 10 and 13 build the features `cuda`, `optix`, and `cpu` through the recipes (TOOL-60), and the job gains no step for them (Section 7.7).
 
 No step sets up the developer environment of the Microsoft toolchain or sets `CC` or `CXX`, and no step changes how rustc links. A developer environment exported to the later steps sets `VCINSTALLDIR`, which makes rustc take `link.exe` from `PATH`, and in the Bash of the Windows runner the `link` of Git's tools comes first there. The build script gives the environment of the Microsoft toolchain only to the `cmake` runs (SCS-68).
@@ -1228,7 +1251,7 @@ nuget.org publishes a hash of each package as SHA-512 in base64, which its catal
 
 With the fallback, the version, its checksum, and the path of the file inside the package stay in the workflow beside the version and the checksums of the Vulkan SDK (Section 7.3) and change together, and the WARP of the Windows tests follows the recorded version. Without the fallback, that WARP follows the image, as lavapipe does on Linux.
 
-TOOL-58. The job `vendored` MUST set the environment variable `SLANG_RUST_REQUIRE_RAY_TRACING` to `1` for the step of `test-rhi` on Linux and on Windows, after the fallback step of TOOL-57 when a change adds it, so that every test of ray tracing fails instead of skipping (ARCH-38 of the architecture design), except one that ARCH-82 of that design lets skip. The owner has yet to confirm ARCH-82. No other job and no recipe sets it.
+TOOL-58. The job `vendored` MUST set the environment variable `SLANG_RUST_REQUIRE_RAY_TRACING` to `1` for the step of `test-rhi` on Linux and on Windows, after the fallback step of TOOL-57 when a change adds it, so that every test of ray tracing fails instead of skipping (ARCH-38 of the architecture design), except one that ARCH-82 or ARCH-83 of that design lets skip. The owner has yet to confirm ARCH-82. No other job and no recipe sets it.
 
 The adapters of both platforms offer ray tracing, as the probe of TOOL-59 established for Windows, so a skip under ARCH-38 in CI means that an image or a driver lost a feature, and the variable makes that a failure of the run. By the owner's decision 10 of Section 4.8 of `docs/design/slango.md`, only CI sets the variable. A developer runs `test-rhi` without it, so a test on a device without ray tracing skips with the line of ARCH-38. A developer MAY set it by hand to make such a skip fail, for example in the development container, whose NVIDIA RTX 4070 and lavapipe offer ray tracing (Section 3.12 of `docs/design/slango.md`). The help comment of `test-rhi` names the variable and what it does. The variable passes through `vendored_environment`, which removes only the variables that it names (TOOL-7).
 
@@ -2291,9 +2314,10 @@ This table lists every environment variable that the recipes, the hooks, or the 
 | `DYLD_LIBRARY_PATH` | The dynamic loader on macOS, when a test binary starts, and the `justfile`, which reads its earlier value | The recipes that run compiled code which loads Slang set it on their own command line to `$VULKAN_SDK/lib` followed by any earlier value (Section 3.2). Outside a recipe, it is unset unless the developer sets it. On a macOS CI runner, `install-vulkan-sdk` sets it to `$VULKAN_SDK/lib` followed by any earlier value (Section 7.3), so the directory appears twice in a recipe there. Whether the assignment on the command line reaches a test binary on a Mac with System Integrity Protection enabled is SA-7 of `docs/design/slang-compiler-sys.md`. |
 | `PATH` | The dynamic loader on Windows, when a test binary starts, and every shell | On a Windows CI runner, `install-vulkan-sdk` adds `$VULKAN_SDK\Bin`, which holds `slang-compiler.dll`, and on Linux and macOS runners it adds `$VULKAN_SDK/bin` (Section 7.3). |
 | `CLAUDE_PROJECT_DIR` | The hook in `.claude/settings.json` | Set by Claude Code. The hook does not run outside it. |
-| `SLANG_RUST_REQUIRE_RAY_TRACING` | The helpers of the `gpu` tests of ray tracing of `slang-rhi-sys`, `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-38 of the architecture design) | Unset, so a test of ray tracing on a device without its feature skips with one line. With `1`, which the job `vendored` sets for `test-rhi` (TOOL-58), the test fails instead, unless ARCH-82 of that design lets it skip. No recipe sets it. |
+| `SLANG_RUST_REQUIRE_RAY_TRACING` | The helpers of the `gpu` tests of ray tracing of `slang-rhi-sys`, `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-38 of the architecture design) | Unset, so a test of ray tracing on a device without its feature skips with one line. With `1`, which the job `vendored` sets for `test-rhi` (TOOL-58), the test fails instead, unless ARCH-82 or ARCH-83 of that design lets it skip. No recipe sets it. |
 | `SLANG_RUST_REQUIRE_CUDA` | The helpers of the `gpu` tests of the CUDA device of `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-39 of the architecture design) | Unset, so a test of the CUDA device on a machine without a CUDA adapter skips with one line. With `1`, the test fails instead. No recipe and no job sets it (TOOL-61). A developer sets it on a machine with an NVIDIA adapter |
 | `SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS` | The helpers of the `gpu` tests of cooperative vectors of `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-40 of the architecture design) | Unset, so a test on a device without cooperative vectors skips with one line. With `1`, the test fails instead. No recipe and no job sets it (TOOL-62) |
+| `SLANG_RUST_REQUIRE_BINDLESS` | The helpers of the `gpu` tests of bindless resources of `slang-rhi-sys`, `slang-rhi`, `slango`, and the examples package, which `test-rhi` runs (ARCH-62 of the architecture design) | Unset, so a test on a device without bindless resources skips with one line. With `1`, the test fails instead, unless ARCH-83 of that design lets it skip. Section 7.4 states where CI sets it, and no recipe sets it |
 | `SLANG_RUST_OPTIX_INCLUDE_DIR` | The `gpu` tests of OptiX of `slang-rhi`, `slango`, and the examples package (RHI-48 of `docs/design/slang-rhi.md`) | `test-rhi` sets it to the OptiX headers of the clone in the shared folder when it is unset (TOOL-60). A test of OptiX that finds a CUDA adapter and no value fails with a message that names it |
 | `VK_INSTANCE_LAYERS`, `VK_LAYER_PATH`, `VK_ADD_LAYER_PATH` | `test-rhi-validation` | Unset, so the recipe names only the validation layer and adds its directory through `VK_ADD_LAYER_PATH` (Section 3.1). When they are set, the recipe keeps their values ahead of its own. An empty value counts as unset |
 | `VK_DRIVER_FILES` | The Vulkan loader, in every recipe that runs a test on Vulkan | Unset, so the loader finds the installed drivers. A developer sets it to the file `lvp_icd.json` to run the tests on lavapipe |

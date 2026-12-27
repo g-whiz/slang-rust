@@ -49,6 +49,15 @@ const GROUP: &str = "group commands of a batch";
 /// buffers and textures when it runs. The batch keeps everything that its
 /// commands use, so the program can drop its own handles at any time.
 ///
+/// A [`ResourceTable`](crate::ResourceTable) that a command attaches stays
+/// attached for every later command of the batch, also for one that does not
+/// name it. No later command can use an entry of the table in another way,
+/// such as write a buffer that the table holds for reading only, or draw into
+/// a texture that it holds. Record such a command before the first one with
+/// the table, or in another batch. A recorded command holds the table as it was,
+/// and the documentation of [`ResourceTable`](crate::ResourceTable) says when to
+/// add its entries.
+///
 /// A call that does not take the batch is not part of it.
 /// [`Buffer::write`](crate::Buffer::write),
 /// [`Buffer::read`](crate::Buffer::read),
@@ -66,8 +75,9 @@ const GROUP: &str = "group commands of a batch";
 /// is recorded, the batch can hold a part of that command, so every later
 /// call with it fails with [`ErrorKind::Backend`], [`Batch::submit`]
 /// included. slang-rhi itself refuses a texture whose format does not suit its
-/// parameter, and a draw that samples or writes its own target, so the program
-/// records the commands again in a new batch after these mistakes.
+/// parameter, a draw that samples or writes its own target, and a command that
+/// conflicts with the table of an earlier one, so the program records the
+/// commands again in a new batch after these mistakes.
 ///
 /// A batch that is dropped runs nothing. A batch is neither [`Send`] nor
 /// [`Sync`], because it stays on the thread that created its [`Device`]. This
@@ -283,11 +293,34 @@ impl Batch {
     ///   pipeline lacks.
     ///
     /// The kind is the same when slang-rhi reports an error while it submits
-    /// the batch. On Direct3D 12 and on a device of the type
+    /// the batch.
+    ///
+    /// On Direct3D 12 and on a device of the type
     /// `DeviceType::Cuda`, the GPU can then have run a part of the batch or all
     /// of it, so the contents of every buffer and texture that the batch writes
     /// are unspecified. This was read in the source of slang-rhi and not
     /// observed.
+    ///
+    /// When any command of the batch reaches resources through handles, the
+    /// kind is [`ErrorKind::InvalidArgument`] whenever slang-rhi refuses what
+    /// the batch holds. That includes a [`Blas`](crate::Blas) or a
+    /// [`Tlas`](crate::Tlas) that was updated since the recording, as described
+    /// above. Every dispatch, draw, and trace counts as one that reads each
+    /// [`Tlas`](crate::Tlas) in its own tables and in those of the earlier
+    /// commands of the batch.
+    ///
+    /// This call can also refuse a trace that
+    /// [`Trace::record`](crate::Trace::record) accepted, because `record`
+    /// checks only the tables of the trace itself. That happens when the trace
+    /// reaches resources through handles, and an earlier command attached a
+    /// table with spheres, linear swept spheres, or an opacity micromap whose
+    /// flag the pipeline of the trace lacks. Set the flag, or record the trace
+    /// in another batch.
+    ///
+    /// The refusals also include a write of a buffer of handles after a command
+    /// that reads them was recorded, when it gives the buffer a handle of a
+    /// table that neither this command nor an earlier one of the batch
+    /// attached, or one of an entry that joined its table after the recording.
     pub fn submit(self) -> Result<Submission> {
         Ok(Submission {
             inner: self.inner.submit()?,

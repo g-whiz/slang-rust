@@ -1,11 +1,13 @@
 use super::sealed::{SealedBufferElement, SealedValue};
 use super::{
     BufferElement, BufferElementType, Element, Marshalled, PlainType, Value, arguments_mismatch,
-    check, element_mismatch, marshal, write,
+    check, element_mismatch, marshal, same_type, write,
 };
+use crate::__private::{HandleFieldType, StructElement, StructField, StructFieldType};
 use crate::error::ErrorKind;
 use crate::indirect::{DispatchArguments, DrawArguments, DrawIndexedArguments};
 use crate::layout::{ElementType, Field, FieldType, PlainValue, Scalar, Shape, Structure};
+use crate::resource_table::{BufferHandle, RwBufferHandle, SamplerHandle, TextureHandle};
 
 mod ffi;
 
@@ -678,7 +680,7 @@ fn element(scalar: Scalar, components: u32) -> ElementType {
 }
 
 fn bound_to<T: Element>(element: &ElementType) -> Option<String> {
-    element_mismatch(&T::element_type(), element)
+    element_mismatch(&T::element_type(), element, &[])
 }
 
 #[test]
@@ -837,4 +839,204 @@ fn arguments_differ_from_a_composite_element() {
             "has elements that are not a structure, and the bound buffer has elements of the Rust type `DrawArguments`"
         )
     );
+}
+
+/// The name, the fields, and the stride of a generated struct.
+type Definition = (&'static str, &'static [StructField], usize);
+
+const fn struct_field(name: &'static str, offset: usize, ty: StructFieldType) -> StructField {
+    StructField { name, offset, ty }
+}
+
+const FLOAT: StructFieldType = StructFieldType::Plain("float");
+
+const IMAGE: StructFieldType =
+    StructFieldType::Handle("Image", HandleFieldType::of::<TextureHandle>());
+
+const LIST: StructFieldType =
+    StructFieldType::Handle("List", HandleFieldType::of::<BufferHandle<f32>>());
+
+const BASE: [StructField; 3] = [
+    struct_field("a", 0, FLOAT),
+    struct_field("b", 8, IMAGE),
+    struct_field("c", 16, LIST),
+];
+
+/// A struct and then others that differ from it in one property each, with that
+/// property.
+const DEFINITIONS: [(&str, Definition); 11] = [
+    ("nothing", ("S", &BASE, 24)),
+    ("the name", ("T", &BASE, 24)),
+    ("the number of fields", ("S", &[BASE[0], BASE[1]], 24)),
+    (
+        "the name of a field",
+        ("S", &[struct_field("d", 0, FLOAT), BASE[1], BASE[2]], 24),
+    ),
+    (
+        "the offset of a field",
+        ("S", &[struct_field("a", 4, FLOAT), BASE[1], BASE[2]], 24),
+    ),
+    (
+        "the type of a plain field",
+        (
+            "S",
+            &[
+                struct_field("a", 0, StructFieldType::Plain("uint")),
+                BASE[1],
+                BASE[2],
+            ],
+            24,
+        ),
+    ),
+    (
+        "the Slang type of a handle",
+        (
+            "S",
+            &[
+                BASE[0],
+                struct_field(
+                    "b",
+                    8,
+                    StructFieldType::Handle("Other", HandleFieldType::of::<TextureHandle>()),
+                ),
+                BASE[2],
+            ],
+            24,
+        ),
+    ),
+    (
+        "the Rust type of a handle",
+        (
+            "S",
+            &[
+                BASE[0],
+                struct_field(
+                    "b",
+                    8,
+                    StructFieldType::Handle("Image", HandleFieldType::of::<SamplerHandle>()),
+                ),
+                BASE[2],
+            ],
+            24,
+        ),
+    ),
+    (
+        "the elements of a buffer behind a handle",
+        (
+            "S",
+            &[
+                BASE[0],
+                BASE[1],
+                struct_field(
+                    "c",
+                    16,
+                    StructFieldType::Handle("List", HandleFieldType::of::<BufferHandle<u32>>()),
+                ),
+            ],
+            24,
+        ),
+    ),
+    (
+        "the access to a buffer behind a handle",
+        (
+            "S",
+            &[
+                BASE[0],
+                BASE[1],
+                struct_field(
+                    "c",
+                    16,
+                    StructFieldType::Handle("List", HandleFieldType::of::<RwBufferHandle<f32>>()),
+                ),
+            ],
+            24,
+        ),
+    ),
+    ("the stride", ("S", &BASE, 32)),
+];
+
+/// The struct of the definition at the position `N` of [`DEFINITIONS`].
+#[derive(Clone, Copy)]
+struct Defined<const N: usize>;
+
+impl<const N: usize> StructElement for Defined<N> {
+    const SLANG_NAME: &'static str = DEFINITIONS[N].1.0;
+    const STRIDE: usize = DEFINITIONS[N].1.2;
+    const FIELDS: &'static [StructField] = DEFINITIONS[N].1.1;
+
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        out.resize(out.len() + <Self as StructElement>::STRIDE, 0);
+    }
+
+    fn read_bytes(_bytes: &[u8]) -> Option<Self> {
+        None
+    }
+}
+
+/// A struct whose second handle is that of a buffer of `T`.
+#[derive(Clone, Copy)]
+struct Behind<T>(std::marker::PhantomData<fn() -> T>);
+
+impl<T: StructElement> StructElement for Behind<T> {
+    const SLANG_NAME: &'static str = "Behind";
+    const STRIDE: usize = 16;
+    const FIELDS: &'static [StructField] = &[
+        struct_field("image", 0, IMAGE),
+        struct_field(
+            "next",
+            8,
+            StructFieldType::Handle("Next", HandleFieldType::of::<BufferHandle<T>>()),
+        ),
+    ];
+
+    fn write_bytes(&self, out: &mut Vec<u8>) {
+        out.resize(out.len() + <Self as StructElement>::STRIDE, 0);
+    }
+
+    fn read_bytes(_bytes: &[u8]) -> Option<Self> {
+        None
+    }
+}
+
+/// Returns the property at the position `N` of [`DEFINITIONS`], and whether the
+/// struct there equals the first one: the structs themselves, and behind one and
+/// two handles.
+fn compared<const N: usize>() -> (&'static str, [bool; 3]) {
+    fn same<T: BufferElement, U: BufferElement>() -> bool {
+        same_type(&T::element_type(), &U::element_type())
+    }
+    (
+        DEFINITIONS[N].0,
+        [
+            same::<Defined<0>, Defined<N>>(),
+            same::<Behind<Defined<0>>, Behind<Defined<N>>>(),
+            same::<Behind<Behind<Defined<0>>>, Behind<Behind<Defined<N>>>>(),
+        ],
+    )
+}
+
+#[test]
+fn structs_that_differ_in_one_property_differ_at_every_depth() {
+    let all = [
+        compared::<0>(),
+        compared::<1>(),
+        compared::<2>(),
+        compared::<3>(),
+        compared::<4>(),
+        compared::<5>(),
+        compared::<6>(),
+        compared::<7>(),
+        compared::<8>(),
+        compared::<9>(),
+        compared::<10>(),
+    ];
+    assert_eq!(all.len(), DEFINITIONS.len());
+    for (property, same) in all {
+        let expected = match property {
+            "nothing" => [true; 3],
+            "the stride" => [true, false, false],
+            _ => [false; 3],
+        };
+        assert_eq!(same, expected, "{property}");
+    }
 }

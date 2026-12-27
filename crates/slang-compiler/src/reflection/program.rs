@@ -521,6 +521,17 @@ impl<'a> ProgramLayout<'a> {
     /// Slang's limit, Slang stops at the limit and reports the size of the
     /// type as [`LayoutSize::Unknown`].
     ///
+    /// Slang can end the process with an invalid memory access when `ty` is an
+    /// `extern` type, or a global type parameter that a `type_param` declares,
+    /// or names one at any depth, such as in a field, a base structure, or the
+    /// element of a buffer. This is a defect of Slang, which looks such a type up
+    /// in the program and computes this layout without one, and it can also occur
+    /// when the program gives the type a definition. The same can happen when
+    /// `ty` names an `extern` constant as the length of an array. The crate does
+    /// not check for either. Take the layout of a value of the type from the
+    /// layout of the parameter that holds it instead, such as with
+    /// [`VariableLayout::type_layout`] and [`TypeLayout::element_type_layout`].
+    ///
     /// # Examples
     ///
     /// This example reads the size in bytes of a type found by its name:

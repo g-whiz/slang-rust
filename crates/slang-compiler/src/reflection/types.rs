@@ -3,17 +3,17 @@ use std::hash::{Hash, Hasher};
 use std::ptr::{self, NonNull};
 
 use slang_compiler_sys::{
-    ISlangBlob, SlangInt, SlangReflectionFunction, SlangReflectionType, TypeReflection,
-    spReflectionFunction_FindModifier, spReflectionFunction_FindUserAttributeByName,
-    spReflectionFunction_GetGenericContainer, spReflectionFunction_GetName,
-    spReflectionFunction_GetParameter, spReflectionFunction_GetParameterCount,
-    spReflectionFunction_GetResultType, spReflectionFunction_GetUserAttributeCount,
-    spReflectionFunction_applySpecializations, spReflectionFunction_asDecl,
-    spReflectionFunction_getOverload, spReflectionFunction_getOverloadCount,
-    spReflectionFunction_isOverloaded, spReflectionFunction_specializeWithArgTypes,
-    spReflectionType_GetColumnCount, spReflectionType_GetElementCount,
-    spReflectionType_GetElementType, spReflectionType_GetFieldByIndex,
-    spReflectionType_GetFieldCount, spReflectionType_GetFullName,
+    ContainerType, ISession, ISlangBlob, SlangInt, SlangReflectionFunction, SlangReflectionType,
+    TypeReflection, spReflectionFunction_FindModifier,
+    spReflectionFunction_FindUserAttributeByName, spReflectionFunction_GetGenericContainer,
+    spReflectionFunction_GetName, spReflectionFunction_GetParameter,
+    spReflectionFunction_GetParameterCount, spReflectionFunction_GetResultType,
+    spReflectionFunction_GetUserAttributeCount, spReflectionFunction_applySpecializations,
+    spReflectionFunction_asDecl, spReflectionFunction_getOverload,
+    spReflectionFunction_getOverloadCount, spReflectionFunction_isOverloaded,
+    spReflectionFunction_specializeWithArgTypes, spReflectionType_GetColumnCount,
+    spReflectionType_GetElementCount, spReflectionType_GetElementType,
+    spReflectionType_GetFieldByIndex, spReflectionType_GetFieldCount, spReflectionType_GetFullName,
     spReflectionType_GetGenericContainer, spReflectionType_GetKind, spReflectionType_GetName,
     spReflectionType_GetResourceAccess, spReflectionType_GetResourceResultType,
     spReflectionType_GetResourceShape, spReflectionType_GetRowCount,
@@ -21,8 +21,8 @@ use slang_compiler_sys::{
 };
 
 use super::{
-    Attribute, Decl, Generic, LayoutSize, ModifierId, Positions, ResourceAccess, ResourceShape,
-    ScalarType, TypeKind, UserAttributes, Variable, count, index,
+    Attribute, Decl, Generic, LayoutSize, ModifierId, Positions, ResourceAccess, ResourceBaseShape,
+    ResourceShape, ScalarType, TypeKind, UserAttributes, Variable, count, index,
 };
 use crate::blob;
 use crate::component::other_session;
@@ -756,6 +756,255 @@ impl<'a> Type<'a> {
         });
         // SAFETY: Slang returned a generic of the same session.
         unsafe { Generic::from_output(raw, self.session) }
+    }
+
+    /// Returns the first type argument of a type whose declaration sits in a
+    /// generic, such as `float` for the type `Box<float>`, or `None` for any
+    /// other type and when Slang gives no argument.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Type::is_descriptor_handle`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Generic::concrete_type`] when that call fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    pub fn first_type_argument(self) -> Result<Option<Type<'a>>> {
+        let Some(generic) = self.generic_container() else {
+            return Ok(None);
+        };
+        match generic.type_parameters().next() {
+            Some(parameter) => generic.concrete_type(parameter),
+            None => Ok(None),
+        }
+    }
+
+    /// Returns whether the type is a `DescriptorHandle<T>`, the value through
+    /// which a shader reaches a resource `T` in the bindless heap, the
+    /// descriptors that a program shares among all its parameters.
+    ///
+    /// [`Type::first_type_argument`] returns the `T`. Only the declared type of
+    /// a variable, which [`Variable::ty`](super::Variable::ty) returns, tells a
+    /// handle from other values, because Slang lays a handle out as the numbers
+    /// that [`Type::represents_descriptor_handle`] describes. A structure of the
+    /// shader with the name `DescriptorHandle` is no handle.
+    ///
+    /// # Examples
+    ///
+    /// This example returns the name of the resource type of a handle:
+    ///
+    /// ```
+    /// use slang_compiler::reflection::Type;
+    ///
+    /// fn resource_name(ty: Type<'_>) -> slang_compiler::Result<Option<String>> {
+    ///     if !ty.is_descriptor_handle()? {
+    ///         return Ok(None);
+    ///     }
+    ///     ty.first_type_argument()?.map(|resource| resource.full_name()).transpose()
+    /// }
+    /// # let _ = resource_name;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidUtf8`](crate::ErrorKind::InvalidUtf8) when the name of
+    /// the type is not valid UTF-8.
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    pub fn is_descriptor_handle(self) -> Result<bool> {
+        self.is_core_struct("DescriptorHandle")
+    }
+
+    /// Returns whether the type has the representation of a
+    /// `DescriptorHandle<T>` in the layout of a program, which is a `uint2` or a
+    /// `uint64_t`.
+    ///
+    /// Where a layout has no declared type, such as in a `Tuple`, a value of
+    /// such a type can be a handle or plain numbers.
+    ///
+    /// # Examples
+    ///
+    /// This example tells whether a field can hold a handle that the source
+    /// does not show, because the field has no declared type:
+    ///
+    /// ```
+    /// use slang_compiler::reflection::{Type, VariableLayout};
+    ///
+    /// fn can_hide_handle(field: VariableLayout<'_>) -> bool {
+    ///     let declared = field.variable().and_then(|variable| variable.ty());
+    ///     let laid_out = field.type_layout().and_then(|layout| layout.ty());
+    ///     declared.is_none() && laid_out.is_some_and(Type::represents_descriptor_handle)
+    /// }
+    /// # let _ = can_hide_handle;
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    #[must_use]
+    pub fn represents_descriptor_handle(self) -> bool {
+        let is = |scalar| self.scalar_type().ok() == Some(scalar);
+        match self.kind() {
+            Ok(TypeKind::Scalar) => is(ScalarType::Uint64),
+            Ok(TypeKind::Vector) => {
+                self.element_count() == LayoutSize::Finite(2) && is(ScalarType::Uint32)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns the `T` of an `Optional<T>`, or `None` for any other type, such
+    /// as a structure of the shader with that name, and when Slang gives no `T`.
+    ///
+    /// # Examples
+    ///
+    /// This example removes every `Optional` around a type:
+    ///
+    /// ```
+    /// use slang_compiler::reflection::Type;
+    ///
+    /// fn unwrapped(mut ty: Type<'_>) -> slang_compiler::Result<Type<'_>> {
+    ///     while let Some(value) = ty.optional_value()? {
+    ///         ty = value;
+    ///     }
+    ///     Ok(ty)
+    /// }
+    /// # let _ = unwrapped;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidUtf8`](crate::ErrorKind::InvalidUtf8) when the name of
+    /// the type is not valid UTF-8.
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    pub fn optional_value(self) -> Result<Option<Type<'a>>> {
+        if self.is_core_struct("Optional")? {
+            self.first_type_argument()
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Returns whether the type is the generic structure `name` of the core module
+    /// of Slang, and not one that a shader declares with the same name.
+    ///
+    /// The structured buffer that Slang creates for any type comes from the core
+    /// module, whatever the shader declares.
+    fn is_core_struct(self, name: &str) -> Result<bool> {
+        if self.kind().ok() != Some(TypeKind::Struct) || self.name()? != Some(name) {
+            return Ok(false);
+        }
+        let module = |ty: Self| ty.generic_container()?.module();
+        let own = module(self);
+        Ok(own.is_some() && own == self.structured_buffer_of().and_then(module))
+    }
+
+    /// Returns the type `StructuredBuffer` with this type as its element, or
+    /// `None` when Slang returns none.
+    fn structured_buffer_of(self) -> Option<Type<'a>> {
+        let raw = guard::call("Type::structured_buffer_of", || {
+            // SAFETY: `self.raw` is a live type of `self.session`, both used only
+            // on this thread, Slang takes a null pointer for diagnostics that the
+            // caller does not want, and the call runs with the Slang call guard
+            // raised.
+            unsafe {
+                guard::abort_on_exception("ISession::getContainerType", || {
+                    ISession::getContainerType(
+                        self.session.raw().as_ptr(),
+                        self.raw.as_ptr(),
+                        ContainerType::StructuredBuffer,
+                        ptr::null_mut(),
+                    )
+                })
+            }
+        });
+        // SAFETY: Slang returned a type of the same session.
+        unsafe { Self::from_output(raw.cast(), self.session) }
+    }
+
+    /// Returns whether the type is a structured buffer, such as a
+    /// `StructuredBuffer<Material>` or an `RWStructuredBuffer<Material>`.
+    ///
+    /// A structured buffer is a buffer that holds an array of elements of one
+    /// type. Use this before [`Type::structured_buffer_element`] to tell a
+    /// buffer whose element Slang does not give from any other type.
+    ///
+    /// # Examples
+    ///
+    /// This example counts the structured buffers among the fields of a type:
+    ///
+    /// ```
+    /// use slang_compiler::reflection::{Type, Variable};
+    ///
+    /// fn buffer_count(ty: Type<'_>) -> usize {
+    ///     ty.fields()
+    ///         .filter_map(Variable::ty)
+    ///         .filter(|field| field.is_structured_buffer())
+    ///         .count()
+    /// }
+    /// # let _ = buffer_count;
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    #[must_use]
+    pub fn is_structured_buffer(self) -> bool {
+        self.kind().ok() == Some(TypeKind::Resource)
+            && self.resource_shape().base().ok() == Some(ResourceBaseShape::StructuredBuffer)
+    }
+
+    /// Returns the type of the elements of a structured buffer, such as
+    /// `Material` for a `RWStructuredBuffer<Material>`, or `None` for any other
+    /// type and when Slang gives no element.
+    ///
+    /// # Examples
+    ///
+    /// This example lists the fields of the elements of a buffer:
+    ///
+    /// ```
+    /// use slang_compiler::reflection::Type;
+    ///
+    /// fn field_count(buffer: Type<'_>) -> usize {
+    ///     buffer
+    ///         .structured_buffer_element()
+    ///         .map_or(0, |element| element.fields().count())
+    /// }
+    /// # let _ = field_count;
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when it is called while another call of this crate into Slang
+    /// is in progress on the same thread, because Slang is not reentrant. Only
+    /// code that Slang calls back during such a call can do that.
+    #[must_use]
+    pub fn structured_buffer_element(self) -> Option<Type<'a>> {
+        if !self.is_structured_buffer() {
+            return None;
+        }
+        self.element_type().or_else(|| self.resource_result_type())
     }
 
     /// Returns this type with the arguments of `generic` put in place of the

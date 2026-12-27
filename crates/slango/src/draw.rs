@@ -1,18 +1,20 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::slice;
 
 use crate::backend;
 use crate::buffer::Buffer;
 use crate::call::{
-    self, Argument, Arguments, CallArgument, Parameters, Plan, Read, Subject, buffer_argument,
-    insert, sampler_argument, texture_argument,
+    self, Argument, Arguments, Attached, CallArgument, Heap, Parameters, Plan, Read, Subject,
+    attach, attached, buffer_argument, insert, sampler_argument, texture_argument,
 };
 use crate::error::Result;
 use crate::layout::{Scalar, slang_type};
 use crate::marshal::{self, Element, PlainType, Value, VertexElement};
 use crate::render::{PipelineBinding, PipelineSnapshot, RenderPipeline, StepMode};
+use crate::resource_table::{ResourceHandle, ResourceTable};
 use crate::sampler::Sampler;
 use crate::texture::{Texture, TextureFormat, TextureShape};
 
@@ -80,6 +82,7 @@ mod record;
 pub struct Draw<'a> {
     pub(crate) pipeline: &'a RenderPipeline,
     pub(crate) arguments: Vec<(Cow<'a, str>, CallArgument<'a>)>,
+    pub(crate) tables: Vec<&'a ResourceTable>,
     pub(crate) vertices: Vec<(Cow<'a, str>, BoundVertex<&'a backend::Buffer>)>,
     target: Option<BoundTarget<&'a backend::Texture>>,
     clear: Option<[f32; 4]>,
@@ -98,6 +101,14 @@ pub(crate) struct Recording<'r, 'a> {
     pub(crate) bindings: &'r [PipelineBinding],
     pub(crate) plan: &'r DrawPlan,
     pub(crate) arguments: &'r [(Cow<'a, str>, CallArgument<'a>)],
+    #[cfg_attr(
+        not(feature = "rhi"),
+        expect(
+            dead_code,
+            reason = "no table exists with the backend wgpu, so it attaches none"
+        )
+    )]
+    pub(crate) tables: &'r [&'a ResourceTable],
     pub(crate) vertices: &'r [(Cow<'a, str>, BoundVertex<&'a backend::Buffer>)],
     pub(crate) target: Option<&'r BoundTarget<&'a backend::Texture>>,
     pub(crate) clear: Option<[f32; 4]>,
@@ -134,11 +145,14 @@ pub(crate) struct BoundVertex<B> {
 pub(crate) struct BoundTarget<V> {
     pub(crate) handle: V,
     pub(crate) shape: TextureShape,
-    pub(crate) mip_levels: u32,
+    /// The mip levels of the texture that the handle covers.
+    pub(crate) levels: Range<u32>,
     pub(crate) format: TextureFormat,
     pub(crate) size: [u32; 2],
     pub(crate) attachable: bool,
     pub(crate) on_device: bool,
+    /// The identity of the texture, which its clones share.
+    pub(crate) identity: usize,
 }
 
 /// The index buffer of an indexed draw, with the facts that the checks of a
@@ -265,6 +279,7 @@ impl RenderPipeline {
         Draw {
             pipeline: self,
             arguments: Vec::new(),
+            tables: Vec::new(),
             vertices: Vec::new(),
             target: None,
             clear: None,
@@ -343,6 +358,44 @@ impl<'a> Draw<'a> {
     pub fn sampler(&mut self, path: impl Into<Cow<'a, str>>, sampler: &'a Sampler) -> &mut Self {
         let argument = sampler_argument(sampler, &self.pipeline.device);
         insert(&mut self.arguments, path.into(), argument);
+        self
+    }
+
+    /// Attaches a resource table, whose entries the shaders reach through
+    /// handles, as [`Call::resources`](crate::Call::resources) describes.
+    ///
+    /// The mip level of a target cannot be a part of an entry of the table, and
+    /// a vertex or index buffer cannot be an entry for reading and writing. A draw
+    /// whose shaders reach resources through handles cannot take a table with
+    /// an acceleration structure.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ResourceTable`], whose
+    /// [`Call::resources`](crate::Call::resources) works the same way.
+    pub fn resources(&mut self, table: &'a ResourceTable) -> &mut Self {
+        attach(&mut self.tables, table);
+        self
+    }
+
+    /// Gives a handle of a [`ResourceTable`] to the `DescriptorHandle`
+    /// parameter at a parameter path, as [`Call::handle`](crate::Call::handle)
+    /// describes.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`ResourceTable::add_texture`], whose
+    /// [`Call::handle`](crate::Call::handle) works the same way.
+    pub fn handle(
+        &mut self,
+        path: impl Into<Cow<'a, str>>,
+        handle: impl Into<ResourceHandle>,
+    ) -> &mut Self {
+        insert(
+            &mut self.arguments,
+            path.into(),
+            Argument::Handle(handle.into()),
+        );
         self
     }
 
@@ -566,7 +619,9 @@ impl<'a> Draw<'a> {
     ///   outside 0.0 to 1.0, vertex buffers of the attributes that step per
     ///   vertex, or of those that step per instance, with different lengths,
     ///   and a count of vertices or instances larger than the length of those
-    ///   buffers.
+    ///   buffers. A target that is an entry of a [`ResourceTable`] of the draw
+    ///   is rejected too, and so is a table with an acceleration structure
+    ///   when the shaders reach resources through handles.
     /// - [`ErrorKind::UnsupportedParameter`](crate::ErrorKind::UnsupportedParameter)
     ///   when the reflected layout of a plain value does not hold the value.
     /// - [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), with the
@@ -630,6 +685,7 @@ impl<'a> Draw<'a> {
         plan_draw(
             &self.pipeline.snapshot,
             &self.arguments,
+            &attached(&self.tables, &self.pipeline.device),
             &self.vertices,
             &self.targets(),
             count,
@@ -670,6 +726,7 @@ impl<'a> Draw<'a> {
             bindings: &snapshot.bindings,
             plan,
             arguments: &self.arguments,
+            tables: &self.tables,
             vertices: &self.vertices,
             target: self.target.as_ref(),
             clear: self.clear,
@@ -732,11 +789,12 @@ fn bound_target<'a>(
     BoundTarget {
         handle: texture.backend(),
         shape: texture.shape(),
-        mip_levels: texture.mip_levels(),
+        levels: texture.facts().mip_levels(),
         format: texture.format(),
         size: texture.size(),
         attachable: texture.is_attachable(),
         on_device: texture.is_on(&pipeline.device),
+        identity: texture.identity(),
     }
 }
 
@@ -779,7 +837,8 @@ pub(crate) fn element_type<T: VertexElement>() -> (Scalar, u32) {
 ///    when the pipeline has a depth format, belongs to the device, has that
 ///    format, can be drawn into, and has the size of the colour target. The
 ///    depth to which the draw clears the depth target, when it is given, is
-///    from 0.0 to 1.0, also when the draw has no depth target.
+///    from 0.0 to 1.0, also when the draw has no depth target. No target is
+///    an entry of a table of the draw.
 /// 4. The used vertex buffers that step per vertex have one length, and so
 ///    do those that step per instance. The index buffer of an indexed draw
 ///    belongs to the device and is not empty. The count of vertices, or of
@@ -792,6 +851,7 @@ pub(crate) fn element_type<T: VertexElement>() -> (Scalar, u32) {
 pub(crate) fn plan_draw<N: AsRef<str>, B, V, S, A, M>(
     snapshot: &PipelineSnapshot,
     arguments: &Arguments<N, B, V, S, A, M>,
+    tables: &[Attached<'_>],
     vertices: &[(N, BoundVertex<B>)],
     targets: &Targets<'_, V>,
     count: Count,
@@ -801,7 +861,7 @@ pub(crate) fn plan_draw<N: AsRef<str>, B, V, S, A, M>(
         Count::Vertices(_) => None,
         Count::Indices { buffer, .. } => Some(buffer),
     };
-    let (plan, lengths) = plan_sources(snapshot, arguments, vertices, targets, index)?;
+    let (plan, lengths) = plan_sources(snapshot, arguments, tables, vertices, targets, index)?;
     check_counts(subject(snapshot), &lengths, count, instances)?;
     Ok(plan)
 }
@@ -812,15 +872,21 @@ pub(crate) fn plan_draw<N: AsRef<str>, B, V, S, A, M>(
 pub(crate) fn plan_sources<N: AsRef<str>, B, V, S, A, M>(
     snapshot: &PipelineSnapshot,
     arguments: &Arguments<N, B, V, S, A, M>,
+    tables: &[Attached<'_>],
     vertices: &[(N, BoundVertex<B>)],
     targets: &Targets<'_, V>,
     index: Option<BoundIndex>,
 ) -> Result<(DrawPlan, Lengths)> {
     let subject = subject(snapshot);
+    let heap = Heap {
+        uses: snapshot.uses_heap,
+        tables,
+    };
     let parameters = Parameters {
         subject,
         bindings: &snapshot.bindings,
         immediates: None,
+        heap,
     };
     let checked = call::check_arguments(parameters, arguments)?;
     check_vertices(snapshot, subject, vertices)?;
@@ -828,6 +894,7 @@ pub(crate) fn plan_sources<N: AsRef<str>, B, V, S, A, M>(
     let plan = call::finish(parameters, arguments, checked, &reads)?;
     let vertex_buffers = require_vertices(snapshot, subject, vertices)?;
     check_targets(snapshot, subject, targets.colour, targets.depth)?;
+    check_target_entries(subject, heap, targets)?;
     check_clear_depth(subject, targets.clear_depth)?;
     let lengths = lengths(snapshot, subject, vertices)?;
     if let Some(index) = index {
@@ -970,6 +1037,25 @@ fn check_targets<V>(
     }
 }
 
+/// Fails with [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
+/// when a target is also an entry of an attached table, whose shaders may
+/// sample it.
+fn check_target_entries<V>(
+    subject: Subject<'_>,
+    heap: Heap<'_>,
+    targets: &Targets<'_, V>,
+) -> Result<()> {
+    for (what, target) in [("colour", targets.colour), ("depth", targets.depth)] {
+        let written = target.and_then(|target| heap.texture_level(target.identity, &target.levels));
+        if let Some(level) = written {
+            return Err(subject.invalid(format!(
+                "the {what} target of the draw with {subject}, of which the draw writes the mip level {level}, is an entry of a resource table of the draw, so draw into another texture or attach a table without it"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn check_clear_depth(subject: Subject<'_>, clear_depth: Option<f32>) -> Result<()> {
     match clear_depth {
         Some(depth) if !(0.0..=1.0).contains(&depth) => Err(subject.invalid(format!(
@@ -996,10 +1082,10 @@ fn check_target<V>(
             target.shape.slang_name()
         )));
     }
-    if target.mip_levels != 1 {
+    if target.levels.len() != 1 {
         return Err(subject.invalid(format!(
             "the {what} target of the draw with {subject} has {} mip levels, and a draw draws into one, so give the handle that `Texture::level` returns",
-            target.mip_levels
+            target.levels.len()
         )));
     }
     if target.format != format {

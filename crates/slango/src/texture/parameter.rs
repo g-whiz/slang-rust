@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 
 use super::{TexelKind, TextureFormat, TextureShape};
 use crate::backend;
@@ -55,6 +56,19 @@ pub(crate) struct SamplerFacts {
     /// Whether the sampler filters texels or mip levels.
     pub(crate) linear: bool,
     pub(crate) compares: bool,
+}
+
+impl TextureFacts {
+    /// Returns the mip levels of the texture that the handle covers.
+    pub(crate) fn mip_levels(&self) -> Range<u32> {
+        self.first_level..self.first_level + self.levels
+    }
+}
+
+/// Returns the first mip level that is in both ranges.
+pub(crate) fn shared_level(left: &Range<u32>, right: &Range<u32>) -> Option<u32> {
+    let level = left.start.max(right.start);
+    (level < left.end.min(right.end)).then_some(level)
 }
 
 #[cfg(test)]
@@ -164,12 +178,10 @@ pub(crate) fn check_shared_levels(
     };
     for (read_only, _, read) in of(Access::ReadOnly) {
         for (read_write, _, written) in of(Access::ReadWrite) {
-            let level = read.first_level.max(written.first_level);
-            let shared = read.identity == written.identity
-                && [read, written]
-                    .iter()
-                    .all(|facts| level < facts.first_level + facts.levels);
-            if shared {
+            let shared = (read.identity == written.identity)
+                .then(|| shared_level(&read.mip_levels(), &written.mip_levels()))
+                .flatten();
+            if let Some(level) = shared {
                 let request = subject.request();
                 return Err(subject.invalid(format!(
                     "the mip level {level} of one texture is bound to the read-only parameter `{read_only}` and to the read-write parameter `{read_write}` of {subject}, and a mip level cannot be both read only and written in one {request}, so bind separate levels or textures"

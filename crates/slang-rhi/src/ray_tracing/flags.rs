@@ -19,6 +19,11 @@ bitflags::bitflags! {
     /// not read. A structure counts neither when its bind failed nor when no
     /// dispatch used the bind. A dispatch with an extent of 0 uses none.
     ///
+    /// When the code of the pipeline reaches resources through handles, the
+    /// check also takes the dispatch to trace every acceleration structure of
+    /// the resource tables that are attached to the pass, because the shader
+    /// chooses the handle.
+    ///
     /// Each flag needs a feature of the device, and
     /// [`Device::create_ray_tracing_pipeline`](crate::Device::create_ray_tracing_pipeline)
     /// refuses a flag without its feature.

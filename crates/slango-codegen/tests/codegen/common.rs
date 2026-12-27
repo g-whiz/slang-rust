@@ -57,7 +57,7 @@ pub(crate) fn failure(name: &str) -> (ErrorKind, String, Vec<String>) {
 
 /// Returns the `compile_error!` messages of the bindings of the shader at
 /// `path`.
-pub(crate) fn include_errors(path: &Path) -> Vec<String> {
+pub(crate) fn compile_errors(path: &Path) -> Vec<String> {
     let text = generate(path)
         .expect("the bindings of the shader")
         .to_string();

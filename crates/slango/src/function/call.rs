@@ -927,7 +927,7 @@ impl<'a> FunctionCall<'a> {
             .map(|(path, argument)| (&**path, argument.facts()))
             .chain(returned.map(|view| (name.as_str(), Argument::Buffer(view.bound.clone()))))
             .collect();
-        let plan = call::plan(subject, &kernel.layout, &facts)?;
+        let plan = call::plan(subject, &kernel.layout, &facts, &[])?;
         Ok(Prepared {
             kernel,
             groups: shaped.grid.groups,
@@ -956,7 +956,10 @@ impl<'a> FunctionCall<'a> {
             &prepared.kernel,
             &[call::Dispatch {
                 plan: &prepared.plan,
-                arguments: &arguments,
+                given: call::Given {
+                    arguments: &arguments,
+                    tables: &[],
+                },
                 groups: prepared.groups,
             }],
         )

@@ -43,7 +43,7 @@ const PROGRAM: &str = r#"
 struct Payload
 {
     float4 value : read(caller) : write(caller, closesthit, miss);
-    float face : read(caller) : write(caller, closesthit);
+    float face : read(caller, closesthit) : write(caller, closesthit);
     float anyHit : read(caller) : write(caller, anyhit);
 };
 

@@ -6,6 +6,7 @@
 //! this crate at exactly its own version, so no other code can depend on
 //! them.
 
+use std::fmt;
 use std::path::Path;
 
 pub use crate::backend::Embedded;
@@ -13,7 +14,9 @@ use crate::device::Device;
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{KernelLayout, Messages, RayTracingRecords, Source};
 use crate::link::ambiguous_kernel;
+use crate::marshal::{self, BufferElementType, Element};
 use crate::module::{Module, SourceFile};
+use crate::resource_table::ResourceHandle;
 use crate::{encoding, layout};
 pub use crate::{rhi_only, wgpu_only};
 
@@ -21,11 +24,14 @@ mod interface;
 
 const PRECOMPILE: &str = "compile a Slang module ahead of time";
 
-pub(crate) use interface::slang_layout_type;
 pub use interface::{
-    Access, ElementType, Field, FieldType, Interface, KernelInterface, LoadedModule, Parameter,
-    ParameterKind, RayTracingEntryPoint, RayTracingInterface, RayTracingStage, Scalar, Shape,
-    Structure, UniformStructure, ValueType, slang_type, slang_value_type,
+    Access, ElementType, Field, FieldType, HandleType, Interface, KernelInterface, LoadedModule,
+    Parameter, ParameterKind, Pointee, RayTracingEntryPoint, RayTracingInterface, RayTracingStage,
+    Scalar, Shape, Structure, UniformStructure, ValueType, pointee, slang_handle_type, slang_type,
+    slang_value_type,
+};
+pub(crate) use interface::{
+    COMPOSITE, slang_buffer_handle, slang_layout_handle, slang_layout_type,
 };
 
 /// The version of the encoding of a layout snapshot that this crate writes
@@ -92,6 +98,54 @@ pub enum StructFieldType {
     /// by a name, so a structure of another name with the same fields
     /// matches.
     Structure(&'static str),
+    /// A `DescriptorHandle`, with the name of its Slang type as
+    /// [`slang_handle_type`] gives it, such as `DescriptorHandle<Texture2D>`,
+    /// and its Rust type.
+    ///
+    /// The check of a bound buffer compares the Rust type, with the elements
+    /// of the buffer that it names, and the name only appears in its errors.
+    Handle(&'static str, HandleFieldType),
+}
+
+/// The Rust type of a [`StructFieldType::Handle`].
+#[derive(Clone, Copy)]
+pub struct HandleFieldType(fn() -> BufferElementType);
+
+impl HandleFieldType {
+    /// Returns the type of the handle type `H`.
+    #[must_use]
+    pub const fn of<H: HandleElement + Element>() -> Self {
+        Self(H::element_type)
+    }
+
+    pub(crate) fn element_type(self) -> BufferElementType {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for HandleFieldType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&marshal::rust_type_name(&self.element_type()))
+    }
+}
+
+impl PartialEq for HandleFieldType {
+    fn eq(&self, other: &Self) -> bool {
+        marshal::same_type(&self.element_type(), &other.element_type())
+    }
+}
+
+impl Eq for HandleFieldType {}
+
+/// A handle of a [`ResourceTable`](crate::ResourceTable), which a
+/// [`StructElement`] holds as a field.
+pub trait HandleElement: Copy + Into<ResourceHandle> {
+    /// Returns the 8 bytes that a shader reads as the handle.
+    fn to_bytes(self) -> [u8; 8];
+
+    /// Returns the handle of the 8 bytes `bytes`, which names no table, so no
+    /// call and no buffer takes it.
+    fn from_bytes(bytes: [u8; 8]) -> Self;
 }
 
 /// A Rust struct that `slango-macros` generates for a Slang structure that is
@@ -112,7 +166,8 @@ pub enum StructFieldType {
 ///
 /// An implementation that does not hold to this contract cannot cause
 /// undefined behaviour, because this crate has no unsafe code, but its
-/// buffers hold wrong bytes, and a creation or a read of them can fail. The
+/// buffers hold wrong bytes, and a creation or a read of them, or a call that
+/// binds them, can fail. The
 /// trait is used only as a generic bound, not as a trait object.
 pub trait StructElement: Copy + Send + Sync + 'static {
     /// The name of the structure in the Slang source.
@@ -136,6 +191,15 @@ pub trait StructElement: Copy + Send + Sync + 'static {
     /// [`StructElement::write_bytes`] writes, and returns `None` when `bytes`
     /// has another length.
     fn read_bytes(bytes: &[u8]) -> Option<Self>;
+
+    /// Appends each handle that the value holds to `_out`, with `_base` plus
+    /// its offset in the struct, in the order of the offsets, those of the
+    /// nested structures included.
+    ///
+    /// The bytes of a handle do not name its table, so a buffer needs the
+    /// handles beside them. A struct without a handle appends nothing, as the
+    /// provided method does.
+    fn handles(&self, _base: usize, _out: &mut Vec<(usize, ResourceHandle)>) {}
 }
 
 /// A Slang module compiled ahead of time: the description of its kernels and
@@ -174,7 +238,8 @@ pub struct Precompiled {
 /// also names each module that the file imports, with the files that Slang
 /// read for it.
 ///
-/// No code is generated for a ray tracing entry point, so the description
+/// Code is generated for a ray tracing entry point only to tell whether it
+/// reaches a resource through a handle that it declares, so the description
 /// holds every global parameter of the module for them, whether or not one of
 /// them uses it, and the encoded snapshot holds no ray tracing entry point.
 ///

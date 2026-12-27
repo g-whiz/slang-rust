@@ -1161,6 +1161,10 @@ impl CommandEncoder {
         )?;
         check_disjoint(&destinations, "destination")?;
         check_disjoint(&sources, "source")?;
+        self.recording()
+            .borrow_mut()
+            .handles_mut()
+            .overwrite(destination.handles());
         // SAFETY: the encoder is live while `self` lives, and no pass of it is
         // open, because every pass ends before its method returns or unwinds.
         // Its device offers cooperative vectors, which only a Vulkan device

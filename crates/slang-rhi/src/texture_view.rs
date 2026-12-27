@@ -200,6 +200,10 @@ impl TextureView {
         self.raw.as_non_null()
     }
 
+    pub(crate) fn owned(&self) -> Owned<ITextureView> {
+        self.raw.clone()
+    }
+
     pub(crate) fn texture(&self) -> &Texture {
         &self.texture
     }

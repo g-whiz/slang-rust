@@ -537,6 +537,42 @@ void total() { output[0] = weights[COUNT - 1]; }
 }
 
 #[test]
+fn a_kernel_reads_elements_of_a_type_that_the_link_gives() -> slango::Result<()> {
+    let device = device();
+    let module = load(
+        &device,
+        r#"
+interface IShape { uint area(); };
+struct Square : IShape { uint side; uint area() { return side * side; } };
+extern struct Given : IShape = Square;
+struct Scaled { Given shape; };
+struct Shifted : Scaled { uint first; uint second; uint third; };
+
+StructuredBuffer<Given> shapes;
+StructuredBuffer<Shifted> shifted;
+RWStructuredBuffer<uint> output;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void run() { output[0] = shapes[1].area() + shifted[1].shape.area() + shifted[1].third; }
+"#,
+    );
+    let output = Buffer::<u32>::zeroed(&device, 1)?;
+    module
+        .kernel("run")?
+        .call()
+        .bind("shapes", &Buffer::from_slice(&device, &[2_u32, 3])?)
+        .bind(
+            "shifted",
+            &Buffer::from_slice(&device, &[[0_u32; 4], [10, 0, 0, 1000]])?,
+        )
+        .bind("output", &output)
+        .dispatch([1, 1, 1])?;
+    assert_eq!(output.read()?, [1109]);
+    Ok(())
+}
+
+#[test]
 fn an_array_with_a_link_time_length_is_unsupported() {
     assert_an_array_with_a_link_time_length_is_unsupported(&device());
 }

@@ -50,6 +50,8 @@ mod render;
 #[cfg(test)]
 mod required;
 #[cfg(test)]
+mod resource_table;
+#[cfg(test)]
 mod textures;
 #[cfg(test)]
 mod timestamp;

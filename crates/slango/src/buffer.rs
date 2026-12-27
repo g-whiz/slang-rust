@@ -6,7 +6,7 @@ use std::rc::Rc;
 use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
-use crate::marshal::{BufferElement, bytes_of};
+use crate::marshal::{self, BufferElement, bytes_of};
 
 const CREATE: &str = "create a buffer";
 const READ: &str = "read a buffer";
@@ -88,15 +88,24 @@ impl<T: BufferElement> Buffer<T> {
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
     /// element type has a size of zero bytes or the buffer would be larger
-    /// than the device allows, and of kind [`ErrorKind::Backend`] when the
-    /// backend reports an error, such as a lack of memory, while it creates
+    /// than the device allows, or when an element holds a handle that was read
+    /// back from a buffer or that belongs to a
+    /// [`ResourceTable`](crate::ResourceTable) of another device, and of kind
+    /// [`ErrorKind::Backend`] when the backend reports an error, such as a lack of memory, while it creates
     /// the buffer.
     pub fn from_slice(device: &Device, elements: &[T]) -> Result<Self> {
         let size = checked_size(device, elements.len(), T::STRIDE)?;
         if elements.is_empty() {
             return Self::zeroed(device, 0);
         }
-        let inner = backend::Buffer::from_elements(device.backend(), elements, size)?;
+        let inner = if marshal::holds_handles(&T::element_type()) {
+            let handles = issued_handles(elements, CREATE)?;
+            let bytes = bytes_of(elements);
+            let stride = byte_count(T::STRIDE);
+            backend::Buffer::with_handles(device.backend(), &bytes, stride, &handles)?
+        } else {
+            backend::Buffer::from_elements(device.backend(), elements, size)?
+        };
         Ok(Self::created(device, inner, elements.len(), size))
     }
 
@@ -187,6 +196,11 @@ impl<T: BufferElement> Buffer<T> {
 
     /// Replaces every element of the buffer by those of `elements`, in place.
     ///
+    /// When the elements hold handles, a later call needs only the
+    /// [`ResourceTable`](crate::ResourceTable)s of the new handles. Write the
+    /// handles again after a call that can write the buffer, because the
+    /// buffer then counts as one without handles.
+    ///
     /// The method creates no buffer, so every argument that names this buffer
     /// or a clone of it stays valid. A run submitted before still uses the
     /// old elements, and a later one uses the new ones. To replace only some
@@ -212,7 +226,8 @@ impl<T: BufferElement> Buffer<T> {
     /// # Errors
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
-    /// length of `elements` is not [`Buffer::len`], and of kind
+    /// length of `elements` is not [`Buffer::len`], or an element holds a
+    /// handle that [`Buffer::from_slice`] refuses, and of kind
     /// [`ErrorKind::Backend`] when the backend reports an error, such as a
     /// lack of memory.
     pub fn write(&self, elements: &[T]) -> Result<()> {
@@ -228,7 +243,19 @@ impl<T: BufferElement> Buffer<T> {
         if elements.is_empty() {
             return Ok(());
         }
-        self.write_runs(WRITE, std::iter::once((0, bytes_of(elements).as_slice())))
+        let bytes = bytes_of(elements);
+        if marshal::holds_handles(&T::element_type()) {
+            let handles = issued_handles(elements, WRITE)?;
+            let stride = byte_count(T::STRIDE);
+            return self.inner.write_with_handles(
+                self.device.backend(),
+                WRITE,
+                &bytes,
+                stride,
+                &handles,
+            );
+        }
+        self.write_runs(WRITE, std::iter::once((0, bytes.as_slice())))
     }
 
     /// Replaces elements in place, after every submission made before and
@@ -337,6 +364,25 @@ impl<T> fmt::Debug for Buffer<T> {
             .field("len", &self.len)
             .finish_non_exhaustive()
     }
+}
+
+/// Returns each handle that `elements` hold, with its offset in their bytes,
+/// and fails with [`ErrorKind::InvalidArgument`] for a handle that names no
+/// table.
+fn issued_handles<T: BufferElement>(
+    elements: &[T],
+    operation: &'static str,
+) -> Result<Vec<(u64, backend::DescriptorHandle)>> {
+    marshal::handles_of(elements)
+        .into_iter()
+        .map(|(offset, handle)| match handle.backend() {
+            Some(handle) => Ok((byte_count(offset), *handle)),
+            None => Err(Error::new(ErrorKind::InvalidArgument, operation).with_detail(format!(
+                "the element {} holds a handle that was read back from a buffer and names no resource table, so use the one that the table returned",
+                offset.checked_div(T::STRIDE).unwrap_or_default()
+            ))),
+        })
+        .collect()
 }
 
 /// Returns the `len` elements whose bytes the backend read from a buffer for

@@ -227,7 +227,7 @@ impl IndirectPromise {
     ///   When that method returns `None`, the limit of the graphics API
     ///   applies.
     /// - For a dispatch, its shader neither reads nor writes the argument
-    ///   buffer, through a parameter or an address. slang-rhi moves the buffer
+    ///   buffer, through a parameter, an address, or a handle. slang-rhi moves the buffer
     ///   into the state for arguments before the dispatch, so its next barrier
     ///   does not cover an access of the shader. That is a data race on Vulkan
     ///   and a wrong resource state on Direct3D 12.
@@ -236,7 +236,7 @@ impl IndirectPromise {
     ///   indices that the arguments name lie inside the buffers that are set in
     ///   the pass.
     /// - For a draw, no shader of the same render pass reads or writes the
-    ///   argument buffer, through a parameter or an address.
+    ///   argument buffer, through a parameter, an address, or a handle.
     ///
     /// Breaking any of these is undefined behaviour.
     #[must_use]

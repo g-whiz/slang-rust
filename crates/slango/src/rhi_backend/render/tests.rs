@@ -110,6 +110,7 @@ fn uniform(size: u64) -> Resource {
         size,
         values: Vec::new(),
         pointers: Vec::new(),
+        handles: Vec::new(),
     })
 }
 

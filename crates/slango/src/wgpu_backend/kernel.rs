@@ -109,7 +109,12 @@ impl Kernel {
     ) -> Result<()> {
         if !self.derived {
             for dispatch in dispatches {
-                check_sampled(subject, &layout.bindings, dispatch.plan, dispatch.arguments)?;
+                check_sampled(
+                    subject,
+                    &layout.bindings,
+                    dispatch.plan,
+                    dispatch.given.arguments,
+                )?;
             }
         }
         submit_work(device, subject, Some(&layout.name), |encoder| {
@@ -128,7 +133,7 @@ impl Kernel {
     ) {
         let Dispatch {
             plan,
-            arguments,
+            given,
             groups: [x, y, z],
         } = *dispatch;
         let name = layout.name.as_str();
@@ -138,7 +143,7 @@ impl Kernel {
             &layout.bindings,
             plan,
             &self.bind_group_layouts,
-            arguments,
+            given.arguments,
         );
         let mut pass = encoder.begin_compute_pass(&::wgpu::ComputePassDescriptor {
             label: Some(name),

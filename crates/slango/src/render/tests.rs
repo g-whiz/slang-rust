@@ -58,6 +58,7 @@ fn uniform(size: u64) -> Resource {
         size,
         values: Vec::new(),
         pointers: Vec::new(),
+        handles: Vec::new(),
     })
 }
 
@@ -80,6 +81,7 @@ fn attribute(
 fn usable(bindings: Vec<Binding>, attributes: Vec<Attribute>) -> UsableRender {
     UsableRender {
         layout: RenderLayout {
+            uses_heap: false,
             bindings,
             immediates: None,
             attributes,
@@ -251,6 +253,7 @@ fn uniform_parameters_of_either_entry_point_are_unsupported() {
         size: 16,
         values: Vec::new(),
         pointers: Vec::new(),
+        handles: Vec::new(),
     });
     let options = RenderPipelineOptions::default();
     assert_error(
@@ -405,6 +408,7 @@ fn the_options_are_checked_after_the_uniform_parameters() {
         size: 4,
         values: Vec::new(),
         pointers: Vec::new(),
+        handles: Vec::new(),
     });
     let options = RenderPipelineOptions {
         instance_attributes: vec!["missing".to_owned()],
@@ -426,6 +430,7 @@ fn merged(binding: Binding, visibility: Stages) -> PipelineBinding {
 #[test]
 fn a_binding_is_visible_to_exactly_the_stages_that_use_it() {
     let storage = Resource::StorageBuffer {
+        pointees: Vec::new(),
         access: Access::ReadOnly,
         stride: 16,
         element: ElementType::Composite,

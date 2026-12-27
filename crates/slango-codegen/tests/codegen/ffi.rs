@@ -6,7 +6,7 @@ use slango::__private::{
 };
 use slango_codegen::{ErrorKind, generate};
 
-use crate::common::{bindings, failure, include_errors, same_file, shader, shaders};
+use crate::common::{bindings, compile_errors, failure, same_file, shader, shaders};
 
 #[test]
 fn generate_includes_each_file_by_its_absolute_path_and_embeds_the_encoded_snapshot() {
@@ -74,6 +74,7 @@ fn an_imported_file_is_among_the_files_read_and_included() {
                 access: Access::ReadWrite,
                 element: ElementType::Plain { scalar: Scalar::Float32, components: 1 },
                 packed: None,
+                used: true,
             }
     ));
     let text = bindings("imports.slang");
@@ -242,6 +243,80 @@ fn the_shader_of_the_path_tracer_gives_its_kernel_and_the_items_of_its_pipelines
 }
 
 #[test]
+fn a_handle_at_each_place_gives_its_handle_type_and_the_field_for_the_resource_table() {
+    insta::assert_snapshot!(bindings("handles.slang"));
+}
+
+#[test]
+fn a_structure_with_a_handle_before_a_value_serves_as_a_uniform_and_as_an_element() {
+    insta::assert_snapshot!(bindings("handle_order.slang"));
+}
+
+#[test]
+fn a_uint2_and_a_structure_named_descriptor_handle_stay_plain_values() {
+    let text = bindings("no_handles.slang");
+    for line in [
+        "pub table: &'a ::slango::Buffer<DescriptorHandle>,",
+        "pub offset: [u32; 2],",
+        "pub index: [u32; 2],",
+        ".set(\"offset\", args.offset)",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("ResourceTable"), "{text}");
+    assert!(!text.contains("StructFieldType::Handle"), "{text}");
+}
+
+#[test]
+fn a_used_handle_that_slango_has_no_type_for_is_a_compile_error_that_names_it() {
+    for (name, parameter, ty) in [
+        ("handle_array.slang", "choices", "Texture2D"),
+        ("handle_combined.slang", "choice", "Sampler2D"),
+        (
+            "handle_comparison_sampler.slang",
+            "choice",
+            "SamplerComparisonState",
+        ),
+        ("handle_read_write_texture.slang", "choice", "RWTexture2D"),
+    ] {
+        let errors = compile_errors(&shader(name));
+        let [text] = errors.as_slice() else {
+            panic!("{name}: {errors:?}");
+        };
+        assert!(
+            text.starts_with(&format!(
+                "cannot generate the bindings: the parameter `{parameter}` of the kernel `sampleImage` is not supported, because it is the descriptor handle `DescriptorHandle<{ty}"
+            )) && text.ends_with("which has no handle type in slango"),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_handle_in_a_buffer_beside_a_value_is_a_field_and_one_beside_a_texture_is_refused() {
+    let text = bindings("handle_beside_value.slang");
+    for line in [
+        "pub image: ::slango::TextureHandle,",
+        "pub material: Material,",
+        ".handle(\"scene.material.image\", args.scene.material.image)",
+        ".set(\"scene.bias\", args.scene_bias)",
+        ".set(\"scene.material.factor\", args.scene_material_factor)",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("compile_error"), "{text}");
+    let errors = compile_errors(&shader("handle_beside_texture.slang"));
+    let [text] = errors.as_slice() else {
+        panic!("{errors:?}");
+    };
+    assert!(
+        text.contains("the parameter `scene.material.mask` of the kernel `shade`")
+            && text.contains("declare it outside the structure"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_64_bit_scalar_is_unsupported() {
     let (kind, text, causes) = failure("double.slang");
     assert_eq!(kind, ErrorKind::Unsupported);
@@ -289,6 +364,31 @@ fn each_field_kind_that_a_generated_struct_does_not_support_is_unsupported() {
         );
         assert_eq!(causes, Vec::<String>::new(), "{name}");
     }
+}
+
+#[test]
+fn a_structure_that_inherits_from_another_is_unsupported() {
+    for (name, parameter) in [
+        ("inherited_element.slang", "particles"),
+        ("inherited_uniform.slang", "particle"),
+    ] {
+        let (kind, text, causes) = failure(name);
+        assert_eq!(kind, ErrorKind::Unsupported, "{name}: {text}");
+        assert_eq!(
+            text,
+            format!(
+                "cannot generate the bindings: the parameter `{parameter}` of the kernel `move` is not supported, because the structure `Particle` inherits from another structure, and such a structure has no generated struct"
+            ),
+            "{name}"
+        );
+        assert_eq!(causes, Vec::<String>::new(), "{name}");
+    }
+    assert_eq!(
+        compile_errors(&shader("inherited_handle.slang")),
+        [
+            "cannot generate the bindings: the parameter `entries` of the kernel `move` is not supported, because the structure `Particle` inherits from another structure, and such a structure has no generated struct"
+        ]
+    );
 }
 
 #[test]
@@ -457,7 +557,7 @@ fn the_modules_of_an_import_are_recorded_and_embedded_with_the_shader_last() {
 
 #[test]
 fn each_way_to_include_a_file_is_a_compile_error_that_names_the_file() {
-    let errors = include_errors(&shader("includes.slang"));
+    let errors = compile_errors(&shader("includes.slang"));
     assert_eq!(errors.len(), 2, "{errors:?}");
     for file in ["textual.slang", "part.slang"] {
         assert!(
@@ -473,7 +573,7 @@ fn each_way_to_include_a_file_is_a_compile_error_that_names_the_file() {
 #[test]
 fn an_import_through_a_path_with_parent_components_is_no_include() {
     let path = shaders().join("../shaders/imports.slang");
-    assert_eq!(include_errors(&path), Vec::<String>::new());
+    assert_eq!(compile_errors(&path), Vec::<String>::new());
 }
 
 #[cfg(unix)]
@@ -485,7 +585,7 @@ fn an_import_through_a_symbolic_link_is_embedded_before_the_shader_and_is_no_inc
     }
     std::os::unix::fs::symlink(shaders(), &directory).expect("a symbolic link");
     let path = directory.join("imports.slang");
-    assert_eq!(include_errors(&path), Vec::<String>::new());
+    assert_eq!(compile_errors(&path), Vec::<String>::new());
     let text = generate(&path)
         .expect("the bindings of the shader")
         .to_string();

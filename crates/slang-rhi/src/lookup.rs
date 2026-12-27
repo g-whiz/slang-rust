@@ -2,6 +2,7 @@ use std::ffi::CStr;
 use std::ops::Range;
 use std::ptr::NonNull;
 
+use slang_compiler::reflection::{ResourceAccess, Type};
 use slang_compiler_sys::{
     ISlangBlob, SLANG_UNBOUNDED_SIZE, SLANG_UNKNOWN_SIZE, SlangBindingType, SlangImageFormat,
     SlangParameterCategory, SlangReflectionType, SlangReflectionTypeLayout,
@@ -481,9 +482,7 @@ impl ElementLayout {
         leaf: NonNull<SlangReflectionType>,
     ) -> Option<SlangImageFormat> {
         match self.image_format(index)? {
-            SlangImageFormat::SLANG_IMAGE_FORMAT_unknown => {
-                format_of_type(leaf_format_argument(leaf), leaf_full_name(leaf).as_deref())
-            }
+            SlangImageFormat::SLANG_IMAGE_FORMAT_unknown => leaf_format(leaf),
             declared => Some(declared),
         }
     }
@@ -693,11 +692,10 @@ fn elements_in(range: &Range<usize>, stride: usize) -> Vec<(usize, Range<usize>)
     elements
 }
 
-/// Returns the resource shape of the type `ty`, a type that the live type
-/// layout of an `ElementLayout` owns.
+/// Returns the resource shape of the live type `ty`.
 fn leaf_shape(ty: NonNull<SlangReflectionType>) -> SlangResourceShape {
     guard::call("spReflectionType_GetResourceShape", || {
-        // SAFETY: `ty` is a live type of the live type layout.
+        // SAFETY: `ty` is a live type.
         unsafe {
             #[expect(
                 ffi_unwind_calls,
@@ -713,8 +711,7 @@ fn leaf_shape(ty: NonNull<SlangReflectionType>) -> SlangResourceShape {
 fn leaf_full_name(ty: NonNull<SlangReflectionType>) -> Option<String> {
     let mut out: *mut ISlangBlob = std::ptr::null_mut();
     let result = guard::call("spReflectionType_GetFullName", || {
-        // SAFETY: `ty` is a live type of the live type layout, and `out` is a
-        // live out-pointer.
+        // SAFETY: `ty` is a live type, and `out` is a live out-pointer.
         unsafe {
             #[expect(
                 ffi_unwind_calls,
@@ -767,12 +764,11 @@ fn variable_name<'a>(variable: NonNull<SlangReflectionVariable>) -> Option<&'a C
     })
 }
 
-/// Returns the argument of the type `ty`, a type that the live type layout of an
-/// `ElementLayout` owns, for the parameter `format` of the generic texture of
-/// Slang, or `None` when the type has no such parameter.
+/// Returns the argument of the live type `ty` for the parameter `format` of the
+/// generic texture of Slang, or `None` when the type has no such parameter.
 fn leaf_format_argument(ty: NonNull<SlangReflectionType>) -> Option<i64> {
     let generic = guard::call("spReflectionType_GetGenericContainer", || {
-        // SAFETY: `ty` is a live type of the live type layout.
+        // SAFETY: `ty` is a live type.
         unsafe {
             #[expect(
                 ffi_unwind_calls,
@@ -823,6 +819,29 @@ fn leaf_format_argument(ty: NonNull<SlangReflectionType>) -> Option<i64> {
     })
 }
 
+/// Returns what a texture of the resource type `ty` is, whose variable declares no
+/// format. The format is the unknown one where [`needs_format`] asks for none.
+pub(crate) fn texture_type_of(ty: Type<'_>) -> TextureType {
+    let leaf = ty.as_raw().cast::<SlangReflectionType>();
+    let binding_type = match ty.resource_access() {
+        Ok(ResourceAccess::Read) => SlangBindingType::SLANG_BINDING_TYPE_TEXTURE,
+        _ => SlangBindingType::SLANG_BINDING_TYPE_MUTABLE_TETURE,
+    };
+    let result = leaf_result(leaf);
+    let declared = if needs_format(binding_type, texel_kind(result)) {
+        leaf_format(leaf)
+    } else {
+        Some(SlangImageFormat::SLANG_IMAGE_FORMAT_unknown)
+    };
+    texture_type(leaf_shape(leaf), result, declared)
+}
+
+/// Returns the format that Slang gives a texture of the live type `ty` whose
+/// variable declares none, as [`format_of_type`] does.
+fn leaf_format(ty: NonNull<SlangReflectionType>) -> Option<SlangImageFormat> {
+    format_of_type(leaf_format_argument(ty), leaf_full_name(ty).as_deref())
+}
+
 /// Returns the format that Slang gives a texture whose variable
 /// declares none and whose type has the format argument `argument` and the name
 /// `name`, or the unknown format when the type gives none either. Returns `None`
@@ -865,12 +884,11 @@ fn normalized_format(name: &str) -> SlangImageFormat {
     }
 }
 
-/// Returns the scalar type of the elements of the resource type `ty`, a type
-/// that the live type layout of an `ElementLayout` owns, or `None` when it
-/// has no result type.
+/// Returns the scalar type of the elements of the live resource type `ty`, or
+/// `None` when it has no result type.
 fn leaf_result(ty: NonNull<SlangReflectionType>) -> Option<SlangScalarType> {
     let result = guard::call("spReflectionType_GetResourceResultType", || {
-        // SAFETY: `ty` is a live type of the live type layout.
+        // SAFETY: `ty` is a live type.
         unsafe {
             #[expect(
                 ffi_unwind_calls,
@@ -893,11 +911,10 @@ fn leaf_result(ty: NonNull<SlangReflectionType>) -> Option<SlangScalarType> {
     }))
 }
 
-/// Returns whether the type `ty`, a type that the live type layout of an
-/// `ElementLayout` owns, is a comparison sampler, by its name.
+/// Returns whether the live type `ty` is a comparison sampler, by its name.
 fn leaf_is_comparison_sampler(ty: NonNull<SlangReflectionType>) -> bool {
     let name = guard::call("spReflectionType_GetName", || {
-        // SAFETY: `ty` is a live type of the live type layout.
+        // SAFETY: `ty` is a live type.
         unsafe {
             #[expect(
                 ffi_unwind_calls,

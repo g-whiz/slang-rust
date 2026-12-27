@@ -9,8 +9,8 @@ slango-macros provides the procedural macro `shader!`, which compiles a [Slang](
 
 ```toml
 [dependencies]
-slango = "1.0"
-slango-macros = "1.0"
+slango = "2.0"
+slango-macros = "2.0"
 ```
 
 ## Example

@@ -3,8 +3,9 @@ use std::fmt::Write as _;
 
 use super::super::{
     Access, Attribute, Binding, Compiled, CompiledKernel, CompiledRender, ElementType, Field,
-    FieldType, KernelLayout, Messages, PlainValue, Rejection, RenderLayout, RenderStage, Resource,
-    Scalar, Shape, Source, Structure, UniformBlock, UniformStructure, UsableRender, Usage,
+    FieldType, Handle, HandleType, KernelLayout, MAX_POINTEES, Messages, Numbers, PlainValue,
+    Rejection, RenderLayout, RenderStage, Resource, Scalar, Shape, Source, Structure, UniformBlock,
+    UniformStructure, UsableRender, Usage,
 };
 use crate::texture::{TexelKind, TextureShape, TextureType};
 use crate::{ErrorKind, Result};
@@ -59,16 +60,34 @@ fn shape(shape: &Shape) -> String {
     }
 }
 
-fn element_type(element: &ElementType) -> String {
+fn element_type(element: &ElementType, pointees: &[ElementType]) -> String {
     match element {
         ElementType::Plain { scalar, components } => format!("{scalar:?} x{components}"),
         ElementType::OtherPlain { name } => format!("other `{name}`"),
-        ElementType::Structure(structure) => self::structure(structure),
+        ElementType::Structure(structure) => self::structure(structure, pointees),
         ElementType::Composite => "composite".to_owned(),
+        ElementType::Handle(ty) => handle(ty, pointees),
     }
 }
 
-fn structure(structure: &Structure) -> String {
+fn handle(ty: &HandleType, pointees: &[ElementType]) -> String {
+    match ty {
+        HandleType::Buffer {
+            access,
+            stride,
+            pointee,
+        } => format!(
+            "handle of buffer {access:?}, stride {stride}, element {}",
+            element_type(&pointees[*pointee], pointees)
+        ),
+        HandleType::Texture => "handle of texture".to_owned(),
+        HandleType::Sampler => "handle of sampler".to_owned(),
+        HandleType::AccelerationStructure => "handle of acceleration structure".to_owned(),
+        HandleType::Other { name } => format!("other handle `{name}`"),
+    }
+}
+
+fn structure(structure: &Structure, pointees: &[ElementType]) -> String {
     let Structure { name, size, fields } = structure;
     let fields = fields
         .iter()
@@ -77,8 +96,9 @@ fn structure(structure: &Structure) -> String {
                 FieldType::Plain { scalar, shape } => {
                     format!("{scalar:?} {}", self::shape(shape))
                 }
-                FieldType::Structure(inner) => self::structure(inner),
+                FieldType::Structure(inner) => self::structure(inner, pointees),
                 FieldType::Other { name } => format!("other `{name}`"),
+                FieldType::Handle(ty) => handle(ty, pointees),
             };
             format!("+{offset} {name}: {ty}")
         })
@@ -92,6 +112,7 @@ fn render_block(out: &mut String, block: &UniformBlock) {
         size,
         values,
         pointers,
+        handles,
     } = block;
     writeln!(out, "    size {size}").expect("writing to a string");
     for value in values {
@@ -118,6 +139,25 @@ fn render_block(out: &mut String, block: &UniformBlock) {
     for pointer in pointers {
         writeln!(out, "    pointer `{}`", pointer.path).expect("writing to a string");
     }
+    for Handle {
+        path,
+        values_before,
+        ty,
+        pointees,
+        numbers,
+    } in handles
+    {
+        let offset = match numbers {
+            Numbers::Plain(plain) => Some(plain.offset),
+            Numbers::None | Numbers::Unsupported(_) => None,
+        };
+        writeln!(
+            out,
+            "    `{path}` after {values_before} values at {offset:?}: {}",
+            handle(ty, pointees)
+        )
+        .expect("writing to a string");
+    }
 }
 
 fn render_bindings(out: &mut String, bindings: &[Binding], immediates: Option<&UniformBlock>) {
@@ -134,10 +174,11 @@ fn render_bindings(out: &mut String, bindings: &[Binding], immediates: Option<&U
                 access,
                 stride,
                 element,
+                pointees,
             } => writeln!(
                 out,
                 "  set {set} binding {index} `{path}` {usage:?}: storage buffer {access:?}, stride {stride}, element {}",
-                element_type(element)
+                element_type(element, pointees)
             )
             .expect("writing to a string"),
             Resource::UniformBuffer(block) => {
@@ -186,6 +227,7 @@ fn render(kernels: &[KernelLayout]) -> String {
             bindings,
             immediates,
             structures,
+            uses_heap,
         } = kernel;
         writeln!(out, "kernel `{name}` thread group {thread_group_size:?}")
             .expect("writing to a string");
@@ -193,8 +235,15 @@ fn render(kernels: &[KernelLayout]) -> String {
         for UniformStructure { path, name } in structures {
             writeln!(out, "  structure `{path}`: {name}").expect("writing to a string");
         }
+        render_heap(&mut out, *uses_heap);
     }
     out
+}
+
+fn render_heap(out: &mut String, uses_heap: bool) {
+    if uses_heap {
+        writeln!(out, "  uses the bindless heap").expect("writing to a string");
+    }
 }
 
 fn render_entry_points(records: &[CompiledRender]) -> String {
@@ -213,10 +262,12 @@ fn render_entry_points(records: &[CompiledRender]) -> String {
                         bindings,
                         immediates,
                         attributes,
+                        uses_heap,
                     },
                 spirv: _,
             }) => {
                 render_bindings(&mut out, bindings, immediates.as_ref());
+                render_heap(&mut out, *uses_heap);
                 for attribute in attributes {
                     let Attribute {
                         path,
@@ -572,6 +623,7 @@ fn global_plain_values_take_set_0_binding_0_and_shift_the_other_bindings() {
             0,
             1,
             &Resource::StorageBuffer {
+                pointees: Vec::new(),
                 access: Access::ReadOnly,
                 stride: 16,
                 element: ElementType::Plain {
@@ -588,6 +640,7 @@ fn global_plain_values_take_set_0_binding_0_and_shift_the_other_bindings() {
             0,
             2,
             &Resource::StorageBuffer {
+                pointees: Vec::new(),
                 access: Access::ReadWrite,
                 stride: 4,
                 element: ElementType::Plain {
@@ -889,6 +942,538 @@ fn a_kernel_with_another_resource_or_an_array_of_resources_is_unsupported() {
                 "the parameter `{parameter}` of the kernel `run` is {reason}"
             )),
             "{text}"
+        );
+    }
+}
+
+/// Returns a module with the declaration `parameter` and three kernels:
+/// `both`, which reads `read` and a buffer through a handle, `plain`, which
+/// only reads `read`, and `heap`, which only reads through the handle.
+fn beside_a_handle(parameter: &str, read: &str) -> String {
+    let kernel = |name: &str, value: &str| {
+        format!(
+            "[shader(\"compute\")] [numthreads(1, 1, 1)] void {name}() {{ output[0] = {value}; }}"
+        )
+    };
+    let both = kernel("both", &format!("uint({read}) + direct[1]"));
+    let plain = kernel("plain", &format!("uint({read})"));
+    let heap = kernel("heap", "direct[1]");
+    format!(
+        "typealias H = DescriptorHandle<StructuredBuffer<uint>>;
+        struct Holder {{ uint id; H handle; }};
+        interface IShape {{ uint area(); }};
+        struct Square : IShape {{ uint side; uint area() {{ return side; }} }};
+        struct Box<T> {{ T value; }};
+        struct Pair {{ Tuple<float, H> pair; }};
+        {parameter}
+        uniform H direct;
+        RWStructuredBuffer<uint> output;
+        {both}
+        {plain}
+        {heap}"
+    )
+}
+
+/// The source of `beside_a_handle` with only the kernels that `keep` names.
+fn only(source: &str, keep: &[&str]) -> String {
+    source
+        .lines()
+        .filter(|line| {
+            !line.trim_start().starts_with("[shader")
+                || keep
+                    .iter()
+                    .any(|name| line.contains(&format!("void {name}()")))
+        })
+        .fold(String::new(), |text, line| text + line + "\n")
+}
+
+#[test]
+fn a_buffer_that_can_hide_handles_is_refused_only_in_code_that_reads_the_heap() {
+    const HIDDEN: &str = "a descriptor handle where slango cannot check it";
+    let cases = [
+        ("StructuredBuffer<Tuple<H, H>> p;", "p[1]._1[1]"),
+        (
+            "StructuredBuffer<Tuple<Holder, uint>> p;",
+            "p[1]._0.handle[1]",
+        ),
+        ("StructuredBuffer<Optional<H>> p;", "p[1].value[1]"),
+        (
+            "struct Derived : Holder { float x; }; StructuredBuffer<Optional<Derived>> p;",
+            "p[1].value.handle[1]",
+        ),
+        (
+            "StructuredBuffer<Optional<Tuple<uint2, uint>>> p;",
+            "p[1].value._0.x",
+        ),
+        (
+            "struct S { uint id; Tuple<H, uint> pair; }; StructuredBuffer<S> p;",
+            "p[1].pair._0[1]",
+        ),
+        (
+            "StructuredBuffer<Box<Tuple<uint, H>>> p;",
+            "p[1].value._1[1]",
+        ),
+        (
+            "struct S { Tuple<H, H> pairs[2]; }; StructuredBuffer<S> p;",
+            "p[1].pairs[1]._1[1]",
+        ),
+        ("StructuredBuffer<Tuple<uint2, Square>> p;", "p[1]._1.side"),
+        (
+            "struct Node { float x; Node* next; H* handle; }; StructuredBuffer<Node> p;",
+            "(*p[1].handle)[1]",
+        ),
+        (
+            "struct Derived : Pair { float x; }; StructuredBuffer<Derived> p;",
+            "p[1].pair._1[1]",
+        ),
+    ];
+    for (parameter, read) in cases {
+        let source = beside_a_handle(parameter, read);
+        let error = compile("hidden", &only(&source, &["both"])).expect_err(parameter);
+        assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{parameter}");
+        let text = error.to_string();
+        assert!(
+            text.contains("the parameter `p` of the kernel `both` is a `StructuredBuffer<")
+                && text.contains(HIDDEN),
+            "{parameter}: {text}"
+        );
+        let [heap] = &kernels(&only(&source, &["heap"]))[..] else {
+            panic!("one kernel");
+        };
+        assert!(heap.uses_heap, "{parameter}");
+    }
+
+    let flag = beside_a_handle("StructuredBuffer<Optional<H>> p;", "p[1].hasValue");
+    let used = kernels(&only(&flag, &["plain", "heap"]));
+    let used: Vec<bool> = used.iter().map(|kernel| kernel.uses_heap).collect();
+    assert_eq!(used, [false, true]);
+}
+
+#[test]
+fn a_value_that_leads_to_a_handle_is_refused_only_in_code_that_reads_the_heap() {
+    let read_of = "p.value->handle[1]";
+    for (parameter, read, path) in [
+        ("uniform Holder* p;", "p->handle[1]", "p"),
+        (
+            "struct S { Holder* value; }; ConstantBuffer<S> p;",
+            read_of,
+            "p.value",
+        ),
+        (
+            "struct Derived : Holder { float x; }; struct S { Derived* value; }; ConstantBuffer<S> p;",
+            read_of,
+            "p.value",
+        ),
+        (
+            "struct Node { Node* next; Holder* value; }; struct S { Node* value; }; ConstantBuffer<S> p;",
+            "p.value->next->value->handle[1]",
+            "p.value",
+        ),
+        (
+            "struct S { DescriptorHandle<StructuredBuffer<float>>* value; }; ConstantBuffer<S> p;",
+            "(*p.value)[1]",
+            "p.value",
+        ),
+    ] {
+        let source = beside_a_handle(parameter, read);
+        let error = compile("value", &only(&source, &["both"])).expect_err(parameter);
+        assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{parameter}");
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("the parameter `{path}` of the kernel `both` is a value in code that reaches resources through handles")),
+            "{parameter}: {text}"
+        );
+        if path != "p" {
+            let heap = kernel(&only(&source, &["heap"]));
+            assert!(heap.uses_heap, "{parameter}");
+        }
+    }
+}
+
+#[test]
+fn a_type_that_the_link_gives_has_the_layout_of_the_type_that_it_stands_for() {
+    const GIVEN: &str = "extern struct Given : IShape = Square;";
+    for (parameter, read, stride) in [
+        ("StructuredBuffer<Given> p;", "p[1].area()", 4),
+        (
+            "struct S { float at; Given shape; }; StructuredBuffer<S> p;",
+            "p[1].shape.area()",
+            8,
+        ),
+        (
+            "struct S { Given shape; }; struct D : S { float x; }; StructuredBuffer<D> p;",
+            "p[1].shape.area()",
+            8,
+        ),
+        (
+            "StructuredBuffer<Tuple<Given, float>> p;",
+            "p[1]._0.area()",
+            8,
+        ),
+        (
+            "struct S { Given* shape; }; StructuredBuffer<S> p;",
+            "p[1].shape->area()",
+            8,
+        ),
+    ] {
+        let source = beside_a_handle(&format!("{GIVEN} {parameter}"), read);
+        for name in ["plain", "both"] {
+            let kernel = kernel(&only(&source, &[name]));
+            let given = kernel
+                .bindings
+                .iter()
+                .find(|binding| binding.path == "p")
+                .unwrap_or_else(|| panic!("the binding p in {kernel:#?}"));
+            assert!(
+                matches!(&given.resource, Resource::StorageBuffer { stride: given, .. } if *given == stride),
+                "{parameter}: {given:?}"
+            );
+            assert_eq!(kernel.uses_heap, name == "both", "{parameter}");
+        }
+    }
+}
+
+#[test]
+fn a_kernel_whose_only_handles_are_hidden_is_refused() {
+    let error = compile(
+        "hidden",
+        "StructuredBuffer<Tuple<DescriptorHandle<StructuredBuffer<float>>, uint>> p;
+        RWStructuredBuffer<float> output;
+        [shader(\"compute\")] [numthreads(1, 1, 1)] void run() { output[0] = p[1]._0[1]; }",
+    )
+    .expect_err("a hidden handle");
+    assert_eq!(error.kind(), ErrorKind::UnsupportedParameter, "{error}");
+}
+
+#[test]
+fn elements_without_a_hidden_handle_stay_supported_in_code_that_reads_the_heap() {
+    for (parameter, read) in [
+        ("StructuredBuffer<Tuple<float, uint>> p;", "p[1]._1"),
+        ("StructuredBuffer<Tuple<float2, Square>> p;", "p[1]._1.side"),
+        (
+            "struct Derived : Holder { float x; }; StructuredBuffer<Derived> p;",
+            "p[1].handle[1]",
+        ),
+        (
+            "struct Node { uint2 at; Node* next; float* data; }; StructuredBuffer<Node> p;",
+            "p[1].at.x",
+        ),
+        (
+            "StructuredBuffer<DescriptorHandle<StructuredBuffer<Holder>>> p;",
+            "p[1][1].handle[1]",
+        ),
+        ("StructuredBuffer<Optional<float>> p;", "p[1].value"),
+        ("StructuredBuffer<Optional<uint2>> p;", "p[1].value.x"),
+        (
+            "StructuredBuffer<Optional<Box<uint2>>> p;",
+            "p[1].value.value.x",
+        ),
+        (
+            "struct S { Optional<Optional<uint2>> value; }; StructuredBuffer<S> p;",
+            "p[1].value.value.value.x",
+        ),
+        (
+            "struct S { Optional<uint2>* value; }; StructuredBuffer<S> p;",
+            "p[1].value->value.x",
+        ),
+        ("StructuredBuffer<Holder> p;", "p[1].handle[1]"),
+        (
+            "StructuredBuffer<Holder, ScalarDataLayout> p;",
+            "p[1].handle[1]",
+        ),
+        ("StructuredBuffer<Square, CDataLayout> p;", "p[1].side"),
+        ("StructuredBuffer<Square, Std140DataLayout> p;", "p[1].side"),
+        ("StructuredBuffer<Box<H>> p;", "p[1].value[1]"),
+        ("StructuredBuffer<float3x3> p;", "p[1][1].x"),
+        (
+            "enum class Kind { A, B }; struct S { Kind kind; uint sizes[3]; float* data; }; StructuredBuffer<S> p;",
+            "p[1].sizes[1]",
+        ),
+    ] {
+        let source = beside_a_handle(parameter, read);
+        let used: Vec<bool> = compile("shown", &source)
+            .unwrap_or_else(|error| panic!("{parameter}: {error}"))
+            .into_iter()
+            .map(|kernel| kernel.layout.uses_heap)
+            .collect();
+        assert!(used[0] && used[2], "{parameter}: {used:?}");
+    }
+}
+
+#[test]
+fn a_handle_of_a_buffer_that_can_hide_handles_is_described_by_its_elements() {
+    for (parameter, stride) in [
+        ("StructuredBuffer<Tuple<H, H>>", 16),
+        ("StructuredBuffer<Optional<H>>", 16),
+        ("StructuredBuffer<Tuple<float, uint>>", 8),
+        ("StructuredBuffer<Box<uint2>>", 8),
+        ("StructuredBuffer<Holder>", 16),
+        ("StructuredBuffer<Optional<float>>", 8),
+        ("StructuredBuffer<IShape>", 32),
+    ] {
+        let source = beside_a_handle(
+            &format!("struct S {{ DescriptorHandle<{parameter}> h; }}; ConstantBuffer<S> p;"),
+            "0",
+        );
+        let kernel = kernel(&only(&source, &["heap"]));
+        let handle = kernel
+            .bindings
+            .iter()
+            .find_map(|binding| match &binding.resource {
+                Resource::UniformBuffer(block) => {
+                    block.handles.iter().find(|handle| handle.path == "p.h")
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the handle p.h in {kernel:#?}"));
+        assert!(
+            matches!(&handle.ty, HandleType::Buffer { stride: given, .. } if *given == stride),
+            "{parameter}: {:?}",
+            handle.ty
+        );
+        if parameter.contains("IShape") {
+            assert_eq!(handle.pointees, [ElementType::Composite]);
+        }
+    }
+}
+
+/// Returns how many buffers the handle `ty` leads through, where each element
+/// is a structure with one further handle, and the type of the last handle.
+fn chain_of_handles<'l>(
+    mut ty: &'l HandleType,
+    pointees: &'l [ElementType],
+) -> (usize, &'l HandleType) {
+    let mut buffers = 0;
+    while let HandleType::Buffer { pointee, .. } = ty {
+        buffers += 1;
+        let ElementType::Structure(structure) = &pointees[*pointee] else {
+            panic!("the elements {:?}", pointees[*pointee]);
+        };
+        ty = structure
+            .fields
+            .iter()
+            .find_map(|field| match &field.ty {
+                FieldType::Handle(handle) => Some(handle),
+                _ => None,
+            })
+            .expect("a handle in each structure");
+    }
+    (buffers, ty)
+}
+
+#[test]
+fn a_generic_structure_whose_handles_name_ever_new_types_has_an_end() {
+    let source = beside_a_handle(
+        "struct Grow<T> { uint value; DescriptorHandle<StructuredBuffer<Grow<Box<T>>>> next; }; StructuredBuffer<Grow<uint>> p;",
+        "p[1].value",
+    );
+    let kernel = kernel(&only(&source, &["heap"]));
+    let (next, pointees) = kernel
+        .bindings
+        .iter()
+        .find_map(|binding| match &binding.resource {
+            Resource::StorageBuffer {
+                element: ElementType::Structure(structure),
+                pointees,
+                ..
+            } => structure.fields.iter().find_map(|field| match &field.ty {
+                FieldType::Handle(handle) => Some((handle, pointees)),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .expect("the handle in the elements of p");
+    let (buffers, last) = chain_of_handles(next, pointees);
+    assert_eq!(buffers, 128);
+    assert!(
+        matches!(last, HandleType::Other { name } if name == "DescriptorHandle<StructuredBuffer<Grow>>"),
+        "{last:?}"
+    );
+}
+
+/// The element types that the handles in the elements of `p` lead to, for a
+/// module with `declarations` whose kernel reads `p[0].v`.
+fn pointees_of(declarations: &str) -> Vec<ElementType> {
+    let kernel = kernel(&format!(
+        r#"
+        {declarations}
+        RWStructuredBuffer<float> results;
+
+        [shader("compute")]
+        [numthreads(1, 1, 1)]
+        void run() {{ results[0] = p[0].v; }}
+        "#
+    ));
+    match &binding(&kernel, "p").resource {
+        Resource::StorageBuffer { pointees, .. } => pointees.clone(),
+        other => panic!("`p` is not a storage buffer: {other:?}"),
+    }
+}
+
+/// Returns the type of the first field `name` of the structures in `pointees`.
+fn type_of_field<'p>(pointees: &'p [ElementType], name: &str) -> &'p FieldType {
+    pointees
+        .iter()
+        .filter_map(|element| match element {
+            ElementType::Structure(structure) => Some(&structure.fields),
+            _ => None,
+        })
+        .flatten()
+        .find(|field| field.name == name)
+        .map_or_else(
+            || panic!("no field `{name}` in {pointees:?}"),
+            |field| &field.ty,
+        )
+}
+
+#[test]
+fn a_buffer_type_that_two_handles_name_is_described_once() {
+    let mut declarations = "struct L40 { float v; };\n".to_owned();
+    for level in (0..40).rev() {
+        let next = level + 1;
+        writeln!(
+            declarations,
+            "struct L{level} {{ DescriptorHandle<StructuredBuffer<L{next}>> a; DescriptorHandle<StructuredBuffer<L{next}>> b; float v; }};"
+        )
+        .expect("writing to a string");
+    }
+    declarations.push_str("StructuredBuffer<L0> p;");
+    let pointees = pointees_of(&declarations);
+    let names: Vec<&str> = pointees
+        .iter()
+        .map(|element| match element {
+            ElementType::Structure(structure) => structure.name.as_str(),
+            other => panic!("the elements {other:?}"),
+        })
+        .collect();
+    let expected: Vec<String> = (1..=40).rev().map(|level| format!("L{level}")).collect();
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn the_description_of_ever_new_types_ends_after_a_fixed_number_of_them() {
+    for fields in [
+        "DescriptorHandle<StructuredBuffer<N<Pair<T, int>>>> a; DescriptorHandle<StructuredBuffer<N<Pair<T, float>>>> b;",
+        "DescriptorHandle<StructuredBuffer<N<Pair<T, T>>>> a;",
+        "DescriptorHandle<StructuredBuffer<N<Pair<T, T>>>> a; DescriptorHandle<StructuredBuffer<T>> b[2];",
+        "DescriptorHandle<StructuredBuffer<N<Pair<T, T>>>> a; Optional<T> b;",
+        "DescriptorHandle<StructuredBuffer<N<Pair<Pair<Pair<T, T>, Pair<T, T>>, Pair<Pair<T, T>, Pair<T, T>>>>>> a; Optional<T> b;",
+    ] {
+        let pointees = pointees_of(&format!(
+            "struct Pair<T, U> {{ int a; }}; struct N<T> {{ {fields} float v; }}; StructuredBuffer<N<float>> p;"
+        ));
+        assert_eq!(pointees.len(), 128, "{fields}");
+        assert!(format!("{pointees:?}").len() < 1_000_000, "{fields}");
+    }
+}
+
+#[test]
+fn a_type_at_the_end_of_a_chain_of_handles_leaves_out_its_long_type_arguments() {
+    for last in [
+        "Optional<T> last;",
+        "DescriptorHandle<RWStructuredBuffer<DescriptorHandle<StructuredBuffer<T>>>> last;",
+        "DescriptorHandle<StructuredBuffer<T>> last[2];",
+        "DescriptorHandle<ConstantBuffer<T>> last;",
+    ] {
+        let mut declarations =
+            format!("struct Pair<T, U> {{ float a; }}; struct L40<T> {{ {last} float v; }};\n");
+        for level in (0..40).rev() {
+            let next = level + 1;
+            writeln!(
+                declarations,
+                "struct L{level}<T> {{ DescriptorHandle<StructuredBuffer<L{next}<Pair<T, T>>>> a; float v; }};"
+            )
+            .expect("writing to a string");
+        }
+        declarations.push_str("StructuredBuffer<L0<float>> p;");
+        let pointees = pointees_of(&declarations);
+        assert!(pointees.len() >= 40, "{last}: {}", pointees.len());
+        assert!(format!("{pointees:?}").len() < 100_000, "{last}");
+    }
+}
+
+#[test]
+fn an_array_behind_a_chain_of_handles_has_the_name_of_its_elements_and_its_lengths() {
+    let pointees = pointees_of(
+        "struct Arrays { DescriptorHandle<Texture2D> maps[2][3]; double weights[4]; DescriptorHandle<StructuredBuffer<float2[5]>> rows; float v; };
+        struct Middle { DescriptorHandle<StructuredBuffer<Arrays>> next; Arrays near; float v; };
+        struct First { DescriptorHandle<StructuredBuffer<Middle>> next; float v; };
+        StructuredBuffer<First> p;",
+    );
+    match type_of_field(&pointees, "rows") {
+        FieldType::Handle(HandleType::Buffer {
+            stride, pointee, ..
+        }) => {
+            assert_eq!(
+                (*stride, &pointees[*pointee]),
+                (40, &ElementType::Composite)
+            );
+        }
+        other => panic!("`rows` is not a handle of a buffer: {other:?}"),
+    }
+    let names = |fields: &[Field]| -> Vec<String> {
+        fields
+            .iter()
+            .filter_map(|field| match &field.ty {
+                FieldType::Other { name } | FieldType::Handle(HandleType::Other { name }) => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut found = Vec::new();
+    for element in &pointees {
+        if let ElementType::Structure(structure) = element {
+            found.push(names(&structure.fields));
+            for field in &structure.fields {
+                if let FieldType::Structure(inner) = &field.ty {
+                    found.push(names(&inner.fields));
+                }
+            }
+        }
+    }
+    let far = ["DescriptorHandle[3][2]", "double[4]"];
+    let near = [
+        "DescriptorHandle<Texture2D<vector<float,4>>>[3][2]",
+        "double[4]",
+    ];
+    assert_eq!(
+        found,
+        [
+            far.map(str::to_owned).to_vec(),
+            vec![],
+            near.map(str::to_owned).to_vec()
+        ]
+    );
+}
+
+#[test]
+fn an_array_past_the_last_described_type_has_the_name_of_its_elements_and_its_lengths() {
+    let mut declarations = String::new();
+    let mut fields = String::new();
+    for index in 0..MAX_POINTEES {
+        writeln!(declarations, "struct S{index} {{ float v; }};").expect("writing to a string");
+        writeln!(
+            fields,
+            "DescriptorHandle<StructuredBuffer<S{index}>> s{index};"
+        )
+        .expect("writing to a string");
+    }
+    for (length, name) in [("5", "vector[5]"), ("COUNT", "vector[]")] {
+        let pointees = pointees_of(&format!(
+        "{declarations}
+        extern static const int COUNT = 2;
+        struct All {{ {fields} DescriptorHandle<StructuredBuffer<float2[{length}]>> rows; float v; }};
+        struct First {{ DescriptorHandle<StructuredBuffer<All>> next; float v; }};
+        StructuredBuffer<First> p;"
+    ));
+        let expected = HandleType::Other {
+            name: format!("DescriptorHandle<StructuredBuffer<{name}>>"),
+        };
+        assert_eq!(
+            type_of_field(&pointees, "rows"),
+            &FieldType::Handle(expected)
         );
     }
 }
@@ -1539,6 +2124,7 @@ fn a_float_texture_and_a_sampler_are_bindings_of_render_entry_points_and_kernels
                 0,
                 3,
                 &Resource::StorageBuffer {
+                    pointees: Vec::new(),
                     access: Access::ReadWrite,
                     stride: 16,
                     element: ElementType::Plain {

@@ -16,10 +16,10 @@ use slang_rhi::{
     AccelerationStructure, AccelerationStructureBuildFlags,
     AccelerationStructureBuildInputLinearSweptSpheres, AccelerationStructureBuildInputSpheres,
     AccelerationStructureBuildInputs, AccelerationStructureInstanceDesc, AccelerationStructureKind,
-    BuiltInIntersection, Device, ErrorKind, HitGroupDesc, LinearSweptSpheresData,
+    BuiltInIntersection, CommandEncoder, Device, ErrorKind, HitGroupDesc, LinearSweptSpheresData,
     LinearSweptSpheresIndexingMode, Operation, RayTracingPipeline, RayTracingPipelineDesc,
-    RayTracingPipelineFlags, RayTracingSizes, ShaderTable, ShaderTableDesc, SphereData,
-    SphereVertices,
+    RayTracingPipelineFlags, RayTracingSizes, ShaderObject, ShaderTable, ShaderTableDesc,
+    SphereData, SphereVertices,
 };
 
 #[cfg(feature = "optix")]
@@ -36,8 +36,8 @@ use super::{create, scratch, update};
 #[cfg(feature = "optix")]
 use crate::common::submit;
 use crate::common::{
-    bytes, float_buffer, link_all, ray_tracing_device, read, record, record_rays, run_rays,
-    set_buffer, shader_buffer,
+    bindless_device, bytes, float_buffer, link_all, ray_tracing_device, read, record, record_rays,
+    run_rays, set_buffer, shader_buffer,
 };
 
 /// The program that traces the scene.
@@ -50,7 +50,7 @@ struct Payload
 {
     float4 hit : read(caller) : write(caller, closesthit);
     float4 first : read(caller) : write(caller, closesthit);
-    float4 second : read(caller) : write(caller, closesthit);
+    float4 second : read(caller, closesthit) : write(caller, closesthit);
     float4 padding : read(caller) : write(caller);
 };
 
@@ -176,7 +176,21 @@ fn expected() -> Vec<[f32; 12]> {
 }
 
 fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, ShaderTable) {
-    let linked = link_all(device.slang_session(), "spheres", PROGRAM, &ENTRY_POINTS);
+    pipeline_and_table_from(
+        device,
+        ("spheres", PROGRAM),
+        RayTracingPipelineFlags::SPHERES | RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES,
+    )
+}
+
+/// The pipeline of the module `name` with the entry points of [`PROGRAM`] and
+/// the flags `flags`, with its shader table.
+fn pipeline_and_table_from(
+    device: &Device,
+    (name, source): (&str, &str),
+    flags: RayTracingPipelineFlags,
+) -> (RayTracingPipeline, ShaderTable) {
+    let linked = link_all(device.slang_session(), name, source, &ENTRY_POINTS);
     let program = device
         .create_shader_program(&linked)
         .expect("slang-rhi creates the shader program");
@@ -195,9 +209,7 @@ fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, ShaderTable) {
     pipeline_and_table_of(
         device,
         &program,
-        &RayTracingPipelineDesc::new(&groups, sizes).with_flags(
-            RayTracingPipelineFlags::SPHERES | RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES,
-        ),
+        &RayTracingPipelineDesc::new(&groups, sizes).with_flags(flags),
         &ShaderTableDesc::new(&["rayGen"])
             .with_miss(&["miss"])
             .with_hit_groups(&["spheres", "strands"]),
@@ -262,13 +274,27 @@ fn trace_rays(
     (pipeline, table): (&RayTracingPipeline, &ShaderTable),
     scene: &AccelerationStructure,
 ) -> Vec<[f32; 12]> {
-    let origins: Vec<f32> = RAYS.iter().flat_map(|(origin, _)| *origin).collect();
-    let origins = shader_buffer(device, &bytes(&origins));
-    let results = float_buffer(device, &[7.0; 12 * RAYS.len()]);
     let queue = device.queue().expect("the device has a queue");
     let encoder = queue
         .create_command_encoder()
         .expect("slang-rhi creates an encoder");
+    trace_rays_with(device, encoder, (pipeline, table), |root| {
+        set_scene(root, scene)
+    })
+}
+
+/// Traces [`RAYS`] with `encoder` against the scene that `set` sets, and
+/// returns the values of each.
+fn trace_rays_with(
+    device: &Device,
+    encoder: CommandEncoder,
+    (pipeline, table): (&RayTracingPipeline, &ShaderTable),
+    set: impl FnOnce(&mut ShaderObject<'_>) -> slang_rhi::Result<()>,
+) -> Vec<[f32; 12]> {
+    let origins: Vec<f32> = RAYS.iter().flat_map(|(origin, _)| *origin).collect();
+    let origins = shader_buffer(device, &bytes(&origins));
+    let results = float_buffer(device, &[7.0; 12 * RAYS.len()]);
+    let queue = device.queue().expect("the device has a queue");
     let count = u32::try_from(RAYS.len()).expect("a few rays");
     run_rays(
         &queue,
@@ -278,7 +304,7 @@ fn trace_rays(
         |root| {
             set_buffer(root, "origins", &origins)?;
             set_buffer(root, "results", &results)?;
-            set_scene(root, scene)
+            set(root)
         },
     );
     let results = read(device, &results);
@@ -292,7 +318,11 @@ fn assert_rays(
     pipeline_and_table: (&RayTracingPipeline, &ShaderTable),
     scene: &AccelerationStructure,
 ) {
-    let results = trace_rays(device, pipeline_and_table, scene);
+    assert_values(&trace_rays(device, pipeline_and_table, scene));
+}
+
+/// Asserts the values `results` of each of [`RAYS`].
+fn assert_values(results: &[[f32; 12]]) {
     for (ray, (actual, expected)) in results.iter().zip(expected()).enumerate() {
         for (value, target) in actual.iter().zip(expected) {
             assert!(
@@ -609,6 +639,74 @@ fn rays_hit_spheres_and_strands_at_the_computed_distances() {
         assert_geometry_hits(&device);
         assert_eq!(messages.errors(), []);
     }
+}
+
+#[test]
+fn rays_hit_spheres_and_strands_of_a_structure_that_they_reach_through_a_handle() {
+    let test = "rays_hit_spheres_and_strands_of_a_structure_that_they_reach_through_a_handle";
+    let Some((device, messages)) = bindless_device(test, PIPELINE_NEEDS) else {
+        return;
+    };
+    if !has_spheres(test, &device) {
+        return;
+    }
+    let spheres = sphere_data(&device);
+    let strand = strand_data(&device, LinearSweptSpheresIndexingMode::Successive);
+    let scene = scene(
+        &device,
+        &AccelerationStructureBuildInputSpheres::from_data(&spheres),
+        &AccelerationStructureBuildInputLinearSweptSpheres::from_data(&strand),
+    );
+    let mut table = device
+        .create_resource_table()
+        .expect("the device creates a table");
+    let handle = table
+        .add_acceleration_structure(&scene)
+        .expect("the structure joins the table");
+    let source = PROGRAM.replace(
+        "RaytracingAccelerationStructure scene;",
+        "uniform DescriptorHandle<RaytracingAccelerationStructure> scene;",
+    );
+    let queue = device.queue().expect("the device has a queue");
+    let encoder = || {
+        let mut encoder = queue
+            .create_command_encoder()
+            .expect("slang-rhi creates an encoder");
+        encoder
+            .attach_resource_table(&table)
+            .expect("the table attaches");
+        encoder
+    };
+    let set = |root: &mut ShaderObject<'_>| {
+        let offset = root.offset_of("scene")?;
+        root.set_descriptor_handle(offset, &handle)
+    };
+    let both = RayTracingPipelineFlags::SPHERES | RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES;
+    let (pipeline, shaders) = pipeline_and_table_from(&device, ("spheresByHandle", &source), both);
+    let results = trace_rays_with(&device, encoder(), (&pipeline, &shaders), set);
+    assert_values(&results);
+
+    let origins = shader_buffer(&device, &[0; 8]);
+    let results = float_buffer(&device, &[7.0; 12]);
+    let (pipeline, shaders) = pipeline_and_table_from(
+        &device,
+        ("spheresWithoutFlag", &source),
+        RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES,
+    );
+    let mut encoder = encoder();
+    record_rays(&mut encoder, (&pipeline, &shaders, 0), [1, 1, 1], |root| {
+        set_buffer(root, "origins", &origins)?;
+        set_buffer(root, "results", &results)?;
+        set(root)
+    });
+    let error = assert_refused(
+        queue.submit([encoder.finish().expect("the encoder finishes")]),
+        ErrorKind::InvalidArgument,
+        Operation::Submit,
+        "a pipeline without the flag of spheres",
+    );
+    assert!(error.to_string().contains("flags SPHERES,"), "{error}");
+    assert_eq!(messages.errors(), []);
 }
 
 #[test]

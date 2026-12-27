@@ -878,6 +878,10 @@ impl Texture {
         self.raw.as_non_null()
     }
 
+    pub(crate) fn owned(&self) -> Owned<ITexture> {
+        self.raw.clone()
+    }
+
     /// Returns the default view of the texture, which covers all of it.
     pub(crate) fn default_view(&self) -> NonNull<ITextureView> {
         self.view.as_non_null()

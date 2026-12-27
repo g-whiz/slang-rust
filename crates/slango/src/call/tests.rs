@@ -1,3 +1,5 @@
+mod heap;
+
 use std::error::Error as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -22,7 +24,7 @@ fn plan<N: AsRef<str>, B, V, S, A, M>(
     layout: &KernelLayout,
     arguments: &Arguments<N, B, V, S, A, M>,
 ) -> Result<Plan> {
-    super::plan(Subject::Kernel(&layout.name), layout, arguments)
+    super::plan(Subject::Kernel(&layout.name), layout, arguments, &[])
 }
 
 fn plain(path: &str, offset: u64, size: u64, scalar: Scalar, shape: Shape) -> PlainValue {
@@ -50,6 +52,7 @@ fn storage(
         index,
         usage,
         resource: Resource::StorageBuffer {
+            pointees: Vec::new(),
             access: Access::ReadWrite,
             stride,
             element,
@@ -76,6 +79,7 @@ fn uniform(path: &str, set: u32, index: u32, usage: Usage, block: UniformBlock) 
 /// at set 2, and an `int` immediate.
 fn layout() -> KernelLayout {
     KernelLayout {
+        uses_heap: false,
         name: "scale".to_owned(),
         thread_group_size: [64, 1, 1],
         bindings: vec![
@@ -91,6 +95,7 @@ fn layout() -> KernelLayout {
                         plain("count", 4, 4, Scalar::Uint32, Shape::Scalar),
                     ],
                     pointers: Vec::new(),
+                    handles: Vec::new(),
                 },
             ),
             storage(
@@ -122,6 +127,7 @@ fn layout() -> KernelLayout {
             size: 16,
             values: vec![plain("offset", 0, 4, Scalar::Int32, Shape::Scalar)],
             pointers: Vec::new(),
+            handles: Vec::new(),
         }),
         structures: Vec::new(),
     }
@@ -181,6 +187,8 @@ fn a_complete_call_binds_each_used_binding_and_fills_its_blocks() {
     assert_eq!(
         plan,
         Plan {
+            handles: Vec::new(),
+            uses_heap: false,
             entries: vec![
                 Entry {
                     binding: 0,
@@ -279,6 +287,7 @@ fn the_path_of_a_structure_or_an_array_names_a_part_that_can_be_set() {
                 plain("spots[0].colour", 16, 4, Scalar::Float32, Shape::Scalar),
             ],
             pointers: Vec::new(),
+            handles: Vec::new(),
         }),
         ..layout()
     };
@@ -647,6 +656,7 @@ fn a_bound_buffer_over_the_storage_size_of_the_device_is_refused() {
 #[test]
 fn a_kernel_without_parameters_has_no_groups_and_no_immediates() {
     let layout = KernelLayout {
+        uses_heap: false,
         name: "empty".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings: Vec::new(),
@@ -656,6 +666,8 @@ fn a_kernel_without_parameters_has_no_groups_and_no_immediates() {
     assert_eq!(
         plan::<&str, (), (), (), (), ()>(&layout, &[]).expect("nothing to give"),
         Plan {
+            handles: Vec::new(),
+            uses_heap: false,
             entries: Vec::new(),
             immediates: Vec::new(),
             addresses: Vec::new()
@@ -715,6 +727,7 @@ fn resource(path: &str, index: u32, usage: Usage, resource: Resource) -> Binding
 /// sampler after them.
 fn textured() -> KernelLayout {
     KernelLayout {
+        uses_heap: false,
         name: "sample".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings: vec![
@@ -787,6 +800,8 @@ fn a_texture_and_a_sampler_are_bound_from_their_arguments() {
     assert_eq!(
         plan,
         Plan {
+            handles: Vec::new(),
+            uses_heap: false,
             entries: vec![
                 Entry {
                     binding: 0,
@@ -1011,6 +1026,7 @@ fn shading() -> KernelLayout {
         ],
         immediates: None,
         structures: Vec::new(),
+        uses_heap: false,
     }
 }
 
@@ -1137,12 +1153,14 @@ fn copy_layout() -> KernelLayout {
         index,
         usage: Usage::Used,
         resource: Resource::StorageBuffer {
+            pointees: Vec::new(),
             access,
             stride: 4,
             element: plain_element(Scalar::Float32, 1),
         },
     };
     KernelLayout {
+        uses_heap: false,
         name: "copy".to_owned(),
         thread_group_size: [64, 1, 1],
         bindings: vec![
@@ -1190,6 +1208,7 @@ fn a_buffer_of_an_unused_parameter_is_not_compared_with_the_read_write_parameter
         index,
         usage: Usage::Unused,
         resource: Resource::StorageBuffer {
+            pointees: Vec::new(),
             access,
             stride: 4,
             element: plain_element(Scalar::Float32, 1),
@@ -1231,6 +1250,7 @@ fn a_missing_argument_is_reported_before_a_shared_buffer() {
 /// after them.
 fn queried() -> KernelLayout {
     KernelLayout {
+        uses_heap: false,
         name: "query".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings: vec![
@@ -1271,6 +1291,8 @@ fn an_acceleration_structure_is_bound_from_its_argument() {
     assert_eq!(
         plan(&queried(), &arguments).expect("the arguments match"),
         Plan {
+            handles: Vec::new(),
+            uses_heap: false,
             entries: vec![
                 Entry {
                     binding: 0,
@@ -1384,6 +1406,7 @@ fn cooperative() -> KernelLayout {
         )
     };
     KernelLayout {
+        uses_heap: false,
         name: "train".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings: vec![
@@ -1536,6 +1559,7 @@ fn accumulating() -> KernelLayout {
         *access = Access::ReadOnly;
     }
     KernelLayout {
+        uses_heap: false,
         name: "accumulate".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings: vec![
@@ -1634,6 +1658,7 @@ fn a_gradient_that_the_kernel_also_only_reads_is_an_invalid_argument() {
 /// point, and a buffer.
 fn pointing() -> KernelLayout {
     let block = |values, pointers: &[&str]| UniformBlock {
+        handles: Vec::new(),
         size: 16,
         values,
         pointers: pointers
@@ -1646,6 +1671,7 @@ fn pointing() -> KernelLayout {
     };
     let count = plain("count", 8, 4, Scalar::Uint32, Shape::Scalar);
     KernelLayout {
+        uses_heap: false,
         name: "pointing".to_owned(),
         thread_group_size: [1, 1, 1],
         bindings: vec![

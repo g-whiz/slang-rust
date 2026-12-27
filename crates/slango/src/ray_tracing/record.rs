@@ -57,7 +57,7 @@ impl Trace<'_> {
             subject,
             &pipeline.snapshot.bindings,
             &plan,
-            &self.arguments,
+            self.given(),
             index,
             size,
         )

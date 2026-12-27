@@ -109,6 +109,17 @@ impl Device {
             Some(adapter) => desc.with_adapter(adapter),
             None => desc.with_device_type(device_type),
         };
+        let desc = match options.bindless_limits {
+            Some(limits) => desc.with_bindless_limits(
+                slang_rhi::BindlessLimits::new()
+                    .with_buffers(limits.buffers)
+                    .with_textures(limits.textures)
+                    .with_samplers(limits.samplers)
+                    .with_combined_texture_samplers(limits.combined_texture_samplers)
+                    .with_acceleration_structures(limits.acceleration_structures),
+            ),
+            None => desc,
+        };
         let desc = desc.with_debug_labels(options.debug_labels);
         #[cfg(feature = "optix")]
         let desc = match &options.optix_include_dir {
@@ -315,6 +326,7 @@ impl Device {
     pub(super) fn submit(
         &self,
         operation: &'static str,
+        call: Call,
         record: impl FnOnce(&mut CommandEncoder) -> slang_rhi::Result<()>,
     ) -> Result<()> {
         let submit = || {
@@ -322,7 +334,7 @@ impl Device {
             record(&mut encoder)?;
             self.queue().submit([encoder.finish()?])
         };
-        submit().map_err(|error| from_rhi(operation, Call::Other, error))
+        submit().map_err(|error| from_rhi(operation, call, error))
     }
 }
 

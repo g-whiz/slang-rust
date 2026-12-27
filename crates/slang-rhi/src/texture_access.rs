@@ -18,7 +18,7 @@ pub(crate) struct Subresources {
 impl Subresources {
     /// Returns the mip level and the layer of the first subresource that the
     /// two ranges have in common.
-    fn shared(self, other: Self) -> Option<(u32, u32)> {
+    pub(crate) fn shared(self, other: Self) -> Option<(u32, u32)> {
         let first = |start: u32, count: u32, other_start: u32, other_count: u32| {
             let first = start.max(other_start);
             (first < start.saturating_add(count) && first < other_start.saturating_add(other_count))

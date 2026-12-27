@@ -11,7 +11,7 @@ A program that uses the raw bindings of [slang-compiler-sys](https://github.com/
 
 ```toml
 [dependencies]
-slang-glslang-sys = "1.0"
+slang-glslang-sys = "2.0"
 ```
 
 ## Requirements

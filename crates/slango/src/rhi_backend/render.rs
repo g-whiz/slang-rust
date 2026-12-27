@@ -12,7 +12,7 @@ use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
 use super::indirect::Counts;
-use super::kernel::{Failure, Scope, submit_work, unaddressable, write};
+use super::kernel::{Failure, Scope, attach, submit_work, unaddressable, write};
 use super::module::{Module, RenderEntryPoint};
 use super::texture::to_rhi;
 use crate::backend;
@@ -149,6 +149,14 @@ impl RenderPipeline {
             [(vertex_record, vertex), (fragment_record, fragment)],
             names,
         )?;
+        if snapshot.uses_heap
+            && let Some(lack) = device.lacks_bindless()
+        {
+            return Err(names.error(
+                ErrorKind::Unsupported,
+                &format!("an entry point reaches a resource through a handle, and {lack}"),
+            ));
+        }
         let scopes = keys.iter().map(scope).collect();
         let (streams, buffers) = streams(&snapshot.inputs, &semantics, names)?;
         let session = module.compile_session();
@@ -199,7 +207,10 @@ impl RenderPipeline {
         subject: Subject<'_>,
         recordings: &[(Recording<'_, '_>, draw::Counts)],
     ) -> Result<()> {
-        submit_work(device, subject, |encoder| {
+        let uses_heap = recordings
+            .iter()
+            .any(|(recording, _counts)| recording.plan.plan.uses_heap);
+        submit_work(device, subject, uses_heap, |encoder| {
             recordings.iter().try_for_each(|(recording, counts)| {
                 self.record_pass(device, encoder, recording, Counts::Given(*counts))
             })
@@ -215,7 +226,8 @@ impl RenderPipeline {
         recording: &Recording<'_, '_>,
         counts: Counts<'_, draw::Counts>,
     ) -> Result<()> {
-        submit_work(device, subject, |encoder| {
+        let uses_heap = recording.plan.plan.uses_heap;
+        submit_work(device, subject, uses_heap, |encoder| {
             self.record_pass(device, encoder, recording, counts)
         })
     }
@@ -233,6 +245,7 @@ impl RenderPipeline {
             bindings,
             plan,
             arguments,
+            tables,
             vertices,
             target,
             clear,
@@ -272,6 +285,7 @@ impl RenderPipeline {
             })?),
             None => None,
         };
+        attach(encoder, tables)?;
         encoder.render_pass(&pass, |pass| {
             pass.bind_pipeline(&self.objects.pipeline, |root| {
                 write(
@@ -330,9 +344,12 @@ impl Batch {
         recording: &Recording<'_, '_>,
         counts: Counts<'_, draw::Counts>,
     ) -> Result<()> {
-        self.record(subject, |device, encoder| {
-            pipeline.record_pass(device, encoder, recording, counts)
-        })
+        self.record(
+            subject,
+            recording.plan.plan.uses_heap,
+            recording.tables,
+            |device, encoder| pipeline.record_pass(device, encoder, recording, counts),
+        )
     }
 }
 

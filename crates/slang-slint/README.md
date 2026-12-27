@@ -9,7 +9,7 @@ slang-slint shows what a [Slang](https://shader-slang.org) render pipeline of [s
 
 ```toml
 [dependencies]
-slang-slint = "1.0"
+slang-slint = "2.0"
 ```
 
 The API of this crate names Slint's types, so the program and this crate share one version of slint, 1.18 or 1.19. A requirement such as `slint = "1"` works. With a requirement that excludes these versions, such as `slint = "~1.17"`, Cargo fails with ``failed to select a version for `slint` ``.

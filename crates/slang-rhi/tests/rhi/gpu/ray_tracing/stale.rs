@@ -38,7 +38,8 @@ const STALE: &str = "built, updated, or copied into after the command was record
 
 /// The reason of the refusal of a bound top-level structure that names a
 /// changed bottom-level structure.
-const STALE_TOP: &str = "a bound top-level acceleration structure is stale";
+const STALE_TOP: &str =
+    "a top-level acceleration structure that is bound or in an attached resource table is stale";
 
 /// The reason of the refusal of an instance buffer whose handles are old.
 const OLD_HANDLE: &str = "an instance buffer holds the handle";

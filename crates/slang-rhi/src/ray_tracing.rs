@@ -19,6 +19,7 @@ use crate::guard;
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::program::{EntryPointRecord, ShaderProgram, diagnostics};
+use crate::resource_table::{HeapUse, check_heap_use, prepare_pass};
 use crate::shader_object::{self, Pass, ShaderObject};
 
 use self::built_in::check_built_in_intersection;
@@ -538,6 +539,8 @@ struct Bound {
     /// shader objects of the pipeline bound, nested ones included. The objects
     /// exist only during the bind, so no later binding is one of theirs.
     structures: Range<usize>,
+    flags: RayTracingPipelineFlags,
+    heap: HeapUse,
 }
 
 /// The C strings of a hit group, which the descriptor of slang-rhi points
@@ -972,6 +975,10 @@ impl Device {
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), with the messages of
     /// Slang as its diagnostics, when slang-rhi cannot compile the program or
     /// create the pipeline.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the code
+    /// reaches a resource through a `DescriptorHandle` and
+    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false.
     pub fn create_ray_tracing_pipeline(
         &self,
         program: &ShaderProgram,
@@ -995,6 +1002,7 @@ impl Device {
             desc.flags,
             self.info().device_type(),
         )?;
+        program.check_heap(operation)?;
         let raw_groups: Vec<slang_rhi_sys::HitGroupDesc> =
             names.iter().map(HitGroupNames::to_raw).collect();
         let raw_desc = slang_rhi_sys::RayTracingPipelineDesc {
@@ -1175,6 +1183,10 @@ impl CommandEncoder {
     /// the error that `f` returns, and an error of kind
     /// [`ErrorKind::Failed`](crate::ErrorKind::Failed) when slang-rhi begins
     /// no pass.
+    /// Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// an attached resource table does not fit the pass, as
+    /// [`CommandEncoder::attach_resource_table`] states.
     pub fn ray_tracing_pass<R, E: From<Error>>(
         &mut self,
         f: impl FnOnce(&mut RayTracingPassEncoder<'_>) -> std::result::Result<R, E>,
@@ -1187,6 +1199,18 @@ impl CommandEncoder {
         )?;
         let device_ptr = device.as_non_null();
         let max_extents = device.max_ray_extents();
+        // SAFETY: the encoder is live while `self` lives, it is not finished,
+        // because `finish` consumes it, no pass of it is open, because every
+        // pass ends before its method returns or unwinds, and
+        // `attach_resource_table` takes only tables of its device.
+        unsafe {
+            prepare_pass(
+                self.as_non_null(),
+                self.recording(),
+                &[],
+                Operation::BeginRayTracingPass,
+            )
+        }?;
         let encoder = self.as_ptr();
         let pass = guard::call("ICommandEncoder::beginRayTracingPass", || {
             // SAFETY: `encoder` is live while `self` lives, and no other pass
@@ -1314,10 +1338,10 @@ impl RayTracingPassEncoder<'_> {
     }
 
     /// Binds the pipeline `pipeline` of the flags `flags` with the table
-    /// `table` of `ray_generation_count` ray generation records, both of the device of
-    /// the pass, which the caller keeps alive through the call, runs `f` with
-    /// its root object, and marks the pass as bound only when `f` returns a
-    /// value.
+    /// `table` of `ray_generation_count` ray generation records, both of the
+    /// device of the pass, which the caller keeps alive through the call, runs
+    /// `f` with its root object, and marks the pass as bound only when `f`
+    /// returns a value.
     fn bind<R, E: From<Error>>(
         &mut self,
         (pipeline, flags, parameters): (
@@ -1359,6 +1383,8 @@ impl RayTracingPassEncoder<'_> {
         self.bound = Some(Bound {
             ray_generation_count,
             structures: first..self.recording.borrow().bindings(),
+            flags,
+            heap: parameters.heap(),
         });
         Ok(value)
     }
@@ -1383,7 +1409,10 @@ impl RayTracingPassEncoder<'_> {
     /// records of the table, when an extent is larger than the largest number
     /// of thread groups of a compute dispatch times the largest size of a
     /// thread group along its axis, or when the three extents give more than
-    /// 2^26 rays.
+    /// 2^26 rays. Returns an error of kind
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument) when
+    /// the pipeline reaches resources through handles and no resource table is
+    /// attached to the encoder.
     pub fn dispatch_rays(&mut self, ray_generation: u32, size: [u32; 3]) -> Result<()> {
         let Some(bound) = &self.bound else {
             return Err(Error::invalid(
@@ -1391,6 +1420,14 @@ impl RayTracingPassEncoder<'_> {
                 "no pipeline is bound in the pass",
             ));
         };
+        check_heap_use(
+            bound.heap,
+            Pass::RayTracing {
+                recording: self.recording,
+                flags: bound.flags,
+            },
+            Operation::DispatchRays,
+        )?;
         check_rays(
             ray_generation,
             bound.ray_generation_count,
@@ -1400,9 +1437,13 @@ impl RayTracingPassEncoder<'_> {
         if size.contains(&0) {
             return Ok(());
         }
-        self.recording
-            .borrow_mut()
-            .mark_traced(bound.structures.clone());
+        {
+            let mut recording = self.recording.borrow_mut();
+            recording.mark_traced(bound.structures.clone());
+            if bound.heap == HeapUse::Reads {
+                recording.mark_entries_traced(bound.flags);
+            }
+        }
         let pass = self.raw.as_ptr();
         let [width, height, depth] = size;
         guard::call("IRayTracingPassEncoder::dispatchRays", || {
@@ -1434,13 +1475,14 @@ mod tests {
         ray_extents, run_ray_tracing_pass,
     };
     use crate::ErrorKind;
-    use crate::acceleration::{Retained, StateProbe, check_reads};
+    use crate::acceleration::{Recording, Retained, StateProbe, check_reads};
     use crate::device::DeviceType;
     use crate::error::{Error, Operation};
-    use crate::fake::{Event, FakeAccelerationStructure, FakeRayTracingPass, Log};
+    use crate::fake::{Event, FakeAccelerationStructure, FakeEncoder, FakeRayTracingPass, Log};
     use crate::owned::Owned;
     use crate::parameters::Parameters;
     use crate::program::EntryPointRecord;
+    use crate::resource_table::{FakeTable, prepare_pass};
 
     /// The flags of a pipeline that traces only triangles and boxes.
     const NO_FLAGS: RayTracingPipelineFlags = RayTracingPipelineFlags::empty();
@@ -1574,6 +1616,36 @@ mod tests {
         };
         assert_invalid(result, Operation::DispatchRays, "no pipeline is bound");
         assert_eq!(log.events(), [Event::call("pass", "end")]);
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRayTracingPass::release_raw(pass) };
+    }
+
+    #[test]
+    fn a_pipeline_that_reads_the_heap_dispatches_no_rays_without_an_attached_table() {
+        let log = Log::new();
+        let pass = FakeRayTracingPass::create(&log, "pass");
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline or the table pointer.
+        let result = unsafe {
+            run_ray_tracing_pass(pass, device(), EXTENTS, &RefCell::default(), |pass| {
+                pass.bind(
+                    (
+                        ptr::without_provenance_mut(64),
+                        NO_FLAGS,
+                        &Parameters::default().with_heap(&[]),
+                    ),
+                    ptr::without_provenance_mut(96),
+                    1,
+                    |_root| crate::Result::Ok(()),
+                )?;
+                pass.dispatch_rays(0, [1, 1, 1])
+            })
+        };
+        assert_invalid(
+            result,
+            Operation::DispatchRays,
+            "no resource table is attached",
+        );
         // SAFETY: the test owns the reference of `create` and releases it once.
         unsafe { FakeRayTracingPass::release_raw(pass) };
     }
@@ -1947,6 +2019,14 @@ mod tests {
         )
     }
 
+    /// Returns a fake structure with the state of `probe`.
+    fn retained(log: &Log, probe: &StateProbe) -> Retained {
+        let raw = FakeAccelerationStructure::create(log, "structure");
+        // SAFETY: the new fake structure carries one reference, which `adopt`
+        // takes.
+        probe.retained(unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null"))
+    }
+
     /// Commands of a pass that may bind a structure of triangles and one of
     /// spheres, in this order.
     type Commands = fn(&mut RayTracingPassEncoder<'_>, &Retained, &Retained) -> crate::Result<()>;
@@ -1959,13 +2039,7 @@ mod tests {
         spheres
             .build_with(RayTracingPipelineFlags::SPHERES, &[])
             .apply();
-        let retained = |probe: &StateProbe| {
-            let raw = FakeAccelerationStructure::create(&log, "structure");
-            // SAFETY: the new fake structure carries one reference, which
-            // `adopt` takes.
-            probe.retained(unsafe { Owned::adopt(raw.as_ptr()) }.expect("non-null"))
-        };
-        let (plain, spheres) = (retained(&plain), retained(&spheres));
+        let (plain, spheres) = (retained(&log, &plain), retained(&log, &spheres));
         let recording = RefCell::default();
         let pass = FakeRayTracingPass::create(&log, "pass");
         // SAFETY: the fake pass lives until the test releases it below,
@@ -2081,6 +2155,142 @@ mod tests {
         for (what, commands) in cases {
             assert!(!is_refused(commands), "{what}");
         }
+    }
+
+    /// Runs `commands` in a pass with an attached table of `structures`, and
+    /// returns its recording.
+    fn pass_with_entries(
+        log: &Log,
+        structures: &[&Retained],
+        commands: impl FnOnce(&mut RayTracingPassEncoder<'_>) -> crate::Result<()>,
+    ) -> Recording {
+        let mut table = FakeTable::new(1);
+        for (structure, value) in structures.iter().zip(1..) {
+            table.add_structure(value, structure);
+        }
+        let recording: RefCell<Recording> = RefCell::default();
+        *recording.borrow_mut().attachments_mut() = table.attached();
+        let encoder = FakeEncoder::create(log, "encoder");
+        let pass = FakeRayTracingPass::create(log, "pass");
+        let operation = Operation::BeginRayTracingPass;
+        // SAFETY: the fake encoder lives until the test releases it below, and
+        // it has no pass.
+        unsafe { prepare_pass(encoder, &recording, &[], operation) }.expect("the entries agree");
+        // SAFETY: as in the tests above. The fake pass never reads the
+        // pipeline or the table pointer.
+        unsafe { run_ray_tracing_pass(pass, device(), EXTENTS, &recording, commands) }
+            .expect("the commands record");
+        // SAFETY: the test owns the reference of `create` and releases it once.
+        unsafe { FakeRayTracingPass::release_raw(pass) };
+        // SAFETY: as above.
+        unsafe { FakeEncoder::release_raw(encoder) };
+        recording.into_inner()
+    }
+
+    /// Binds a pipeline of the flags `flags` with `parameters`, which binds no
+    /// structure, and dispatches `size` rays.
+    fn trace(
+        pass: &mut RayTracingPassEncoder<'_>,
+        flags: RayTracingPipelineFlags,
+        parameters: &Parameters,
+        size: [u32; 3],
+    ) -> crate::Result<()> {
+        pass.bind(
+            (ptr::without_provenance_mut(64), flags, parameters),
+            ptr::without_provenance_mut(96),
+            1,
+            |_root| crate::Result::Ok(()),
+        )?;
+        pass.dispatch_rays(0, size)
+    }
+
+    #[track_caller]
+    fn assert_lacks(recordings: &[Recording], missing: &str) {
+        assert_invalid(
+            check_reads(recordings),
+            Operation::Submit,
+            &format!("need the ray tracing pipeline flags {missing}, which"),
+        );
+    }
+
+    #[test]
+    fn a_submission_checks_the_flags_against_each_entry_that_a_pipeline_can_reach() {
+        const SPHERES: RayTracingPipelineFlags = RayTracingPipelineFlags::SPHERES;
+        const STRANDS: RayTracingPipelineFlags = RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES;
+        const RAYS: [u32; 3] = [1, 1, 1];
+        let log = Log::new();
+        let heap = Parameters::default().with_heap(&[]);
+        let plain = retained(&log, &StateProbe::default());
+        for (flag, name) in [(SPHERES, "SPHERES"), (STRANDS, "LINEAR_SWEPT_SPHERES")] {
+            let (probe, bottom) = (StateProbe::default(), StateProbe::default());
+            bottom.build_with(flag, &[]).apply();
+            probe
+                .build_with(NO_FLAGS, &[retained(&log, &bottom)])
+                .apply();
+            let entry = retained(&log, &probe);
+            let traced = |flags: &[RayTracingPipelineFlags]| {
+                pass_with_entries(&log, &[&plain, &entry], |pass| {
+                    flags
+                        .iter()
+                        .try_for_each(|flags| trace(pass, *flags, &heap, RAYS))
+                })
+            };
+            check_reads(&[traced(&[flag])]).expect("the pipeline has the flag");
+            check_reads(&[traced(&[flag, SPHERES | STRANDS])]).expect("both have the flag");
+            assert_lacks(&[traced(&[NO_FLAGS])], name);
+            assert_lacks(&[traced(&[SPHERES | STRANDS, NO_FLAGS])], name);
+            assert_lacks(&[traced(&[NO_FLAGS, flag])], name);
+            assert_lacks(&[traced(&[flag]), traced(&[NO_FLAGS])], name);
+        }
+    }
+
+    #[test]
+    fn a_submission_checks_no_flags_against_an_entry_that_no_dispatch_can_reach() {
+        const RAYS: [u32; 3] = [1, 1, 1];
+        let log = Log::new();
+        let probe = StateProbe::default();
+        probe
+            .build_with(RayTracingPipelineFlags::SPHERES, &[])
+            .apply();
+        let entry = retained(&log, &probe);
+        let (heap, bound) = (Parameters::default().with_heap(&[]), Parameters::default());
+        for (what, parameters, size) in [
+            ("a pipeline without handles", &bound, RAYS),
+            ("an empty dispatch", &heap, [1, 0, 1]),
+        ] {
+            let recording = pass_with_entries(&log, &[&entry], |pass| {
+                trace(pass, NO_FLAGS, parameters, size)
+            });
+            check_reads(&[recording]).expect(what);
+        }
+    }
+
+    #[test]
+    fn a_submission_checks_the_flags_against_the_contents_of_an_entry_at_its_pass() {
+        const RAYS: [u32; 3] = [1, 1, 1];
+        let log = Log::new();
+        let heap = Parameters::default().with_heap(&[]);
+        let (top, bottom) = (StateProbe::default(), StateProbe::default());
+        let names = [retained(&log, &bottom)];
+        bottom.recording().apply();
+        top.build_with(NO_FLAGS, &names).apply();
+        let entry = retained(&log, &top);
+        let traced =
+            || pass_with_entries(&log, &[&entry], |pass| trace(pass, NO_FLAGS, &heap, RAYS));
+        let rebuilt = || {
+            [
+                bottom.build_with(RayTracingPipelineFlags::SPHERES, &[]),
+                top.build_with(NO_FLAGS, &names),
+            ]
+        };
+        let recorded = traced();
+        check_reads(std::slice::from_ref(&recorded)).expect("no contents need a flag");
+        let [first, second] = rebuilt();
+        assert_lacks(&[first, second, traced()], "SPHERES");
+        let [first, second] = rebuilt();
+        check_reads(&[traced(), first, second]).expect("the rebuild follows the pass");
+        rebuilt().into_iter().for_each(Recording::apply);
+        assert_lacks(&[recorded], "SPHERES");
     }
 
     fn failure() -> Error {

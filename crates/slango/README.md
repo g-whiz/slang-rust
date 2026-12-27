@@ -15,7 +15,7 @@ The crate builds on [slang-compiler](https://github.com/g-whiz/slang-rust/blob/m
 
 ```toml
 [dependencies]
-slango = "1.0"
+slango = "2.0"
 ```
 
 A library that depends on slango leaves the choice of the backend to the program, so it turns the default features off and forwards them:
@@ -27,7 +27,7 @@ rhi = ["slango/rhi"]
 wgpu = ["slango/wgpu"]
 
 [dependencies]
-slango = { version = "1.0", default-features = false }
+slango = { version = "2.0", default-features = false }
 ```
 
 [Choosing a backend](https://g-whiz.github.io/slang-rust/slango/#choosing-a-backend) in the API documentation says why.

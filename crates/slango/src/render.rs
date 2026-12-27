@@ -142,7 +142,10 @@ impl RenderPipeline {
     ///   parameters and uses two parameters with one path, the kind is
     ///   [`ErrorKind::InvalidArgument`]. On Direct3D 12, a pointer that the entry
     ///   point or its module declares is enough, and cooperative vectors that
-    ///   meet no matrix are plain vectors, which the pipeline accepts.
+    ///   meet no matrix are plain vectors, which the pipeline accepts. With
+    ///   the feature `wgpu`, it is also returned when either entry point
+    ///   reaches a resource through a handle of a
+    ///   [`ResourceTable`](crate::ResourceTable).
     /// - [`ErrorKind::Compile`] when Slang failed on either entry point while
     ///   the module was loaded.
     ///   [`Error::diagnostics`](crate::Error::diagnostics) returns the messages
@@ -171,7 +174,10 @@ impl RenderPipeline {
     ///   Direct3D 12 for entry points that use both a `ConstantBuffer` and a
     ///   global `uniform`, which a defect of slang-rhi makes fail.
     /// - [`ErrorKind::Unsupported`] on a device of the type `DeviceType::Cuda`
-    ///   or `DeviceType::Cpu`, which has no render pipelines.
+    ///   or `DeviceType::Cpu`, which has no render pipelines, and when an
+    ///   entry point reaches a resource through a handle and
+    ///   [`Device::supports_bindless`](crate::Device::supports_bindless)
+    ///   returns `false`.
     pub fn new(
         module: &Module,
         vertex: &str,
@@ -468,6 +474,8 @@ pub(crate) struct PipelineSnapshot {
     /// The vertex attributes of the vertex entry point, ordered by location.
     pub(crate) inputs: Vec<VertexInput>,
     pub(crate) options: RenderPipelineOptions,
+    /// Whether an entry point reads the bindless heap.
+    pub(crate) uses_heap: bool,
 }
 
 /// One binding of a render pipeline with the stages that use it, which are
@@ -687,6 +695,7 @@ fn snapshot<K: Ord + fmt::Display>(
         bindings,
         inputs,
         options: options.clone(),
+        uses_heap: vertex.layout.uses_heap || fragment.layout.uses_heap,
     };
     Ok((snapshot, keys))
 }

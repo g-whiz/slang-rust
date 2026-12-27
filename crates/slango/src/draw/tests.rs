@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{BoundIndex, BoundTarget, BoundVertex, Count, DrawPlan, Targets, plan_draw};
-use crate::call::{Argument, Bound, BoundSampler, BoundTexture, Entry, Plan, Source};
+use crate::call::{Argument, Attached, Bound, BoundSampler, BoundTexture, Entry, Plan, Source};
 use crate::error::ErrorKind;
 use crate::layout::{
     Access, Attribute, Binding, ElementType, PlainValue, Resource, Scalar, Shape, UniformBlock,
@@ -11,6 +11,7 @@ use crate::marshal::{BufferElementType, Value, marshal};
 use crate::render::{
     PipelineBinding, PipelineSnapshot, RenderPipelineOptions, Stages, StepMode, VertexInput,
 };
+use crate::resource_table::{Contents, RawHandle};
 use crate::texture::{DepthFormat, SamplerFacts, TextureFacts, TextureFormat, TextureShape};
 
 type Arg = Argument<(), (), (), (), ()>;
@@ -69,6 +70,7 @@ fn snapshot(depth_format: Option<DepthFormat>) -> PipelineSnapshot {
         ..RenderPipelineOptions::default()
     };
     PipelineSnapshot {
+        uses_heap: false,
         vertex: "vsMain".to_owned(),
         fragment: "fsMain".to_owned(),
         bindings: vec![
@@ -101,6 +103,7 @@ fn snapshot(depth_format: Option<DepthFormat>) -> PipelineSnapshot {
                         },
                     ],
                     pointers: Vec::new(),
+                    handles: Vec::new(),
                 }),
             ),
             binding("image", 1, Stages::FRAGMENT, Resource::FLOAT_TEXTURE),
@@ -110,6 +113,7 @@ fn snapshot(depth_format: Option<DepthFormat>) -> PipelineSnapshot {
                 3,
                 Stages::default(),
                 Resource::StorageBuffer {
+                    pointees: Vec::new(),
                     access: Access::ReadOnly,
                     stride: 4,
                     element: ElementType::Plain {
@@ -212,9 +216,10 @@ fn vertices() -> Vec<(&'static str, BoundVertex<()>)> {
 
 fn target(format: TextureFormat, size: [u32; 2]) -> BoundTarget<()> {
     BoundTarget {
+        identity: 0,
         handle: (),
         shape: TextureShape::D2,
-        mip_levels: 1,
+        levels: 0..1,
         format,
         size,
         attachable: true,
@@ -241,6 +246,7 @@ struct Case {
     clear_depth: Option<f32>,
     count: Count,
     instances: u32,
+    table: Contents,
 }
 
 impl Case {
@@ -254,6 +260,7 @@ impl Case {
             clear_depth: None,
             count: Count::Vertices(3),
             instances: 2,
+            table: Contents::default(),
         }
     }
 
@@ -282,6 +289,10 @@ impl Case {
         plan_draw(
             &self.snapshot,
             &self.arguments,
+            &[Attached {
+                contents: &self.table,
+                on_device: true,
+            }],
             &self.vertices,
             &Targets {
                 colour: self.target.as_ref(),
@@ -321,6 +332,8 @@ fn a_complete_draw_binds_the_used_bindings_and_each_used_attribute_at_its_slot()
         plan,
         DrawPlan {
             plan: Plan {
+                handles: Vec::new(),
+                uses_heap: false,
                 entries: vec![
                     Entry {
                         binding: 0,
@@ -641,7 +654,7 @@ fn a_target_of_another_shape_or_of_several_mip_levels_is_an_invalid_argument() {
         )
     );
     case.target = Some(BoundTarget {
-        mip_levels: 3,
+        levels: 0..3,
         ..colour()
     });
     assert_eq!(
@@ -902,6 +915,7 @@ fn a_value_that_its_reflected_layout_cannot_hold_is_an_unsupported_parameter() {
 fn one_buffer_bound_read_only_and_read_write_is_rejected_as_for_a_call() {
     let mut case = Case::new();
     let storage = |access| Resource::StorageBuffer {
+        pointees: Vec::new(),
         access,
         stride: 4,
         element: ElementType::Plain {
@@ -949,6 +963,7 @@ fn one_buffer_bound_read_only_and_read_write_is_rejected_as_for_a_call() {
 fn case_with_storage() -> Case {
     let mut case = Case::new();
     let storage = |access| Resource::StorageBuffer {
+        pointees: Vec::new(),
         access,
         stride: 4,
         element: ElementType::Plain {
@@ -1080,4 +1095,53 @@ fn an_index_buffer_bound_to_a_read_only_parameter_is_valid() {
     rebind(&mut case, "samples", index);
     case.plan()
         .expect("an index buffer may also be read as a parameter");
+}
+
+#[test]
+fn a_target_that_is_an_entry_of_a_table_is_rejected() {
+    for what in ["colour", "depth"] {
+        let mut case = Case::with_depth();
+        let identity = fresh_identity();
+        case.table.textures.insert(
+            identity,
+            [0..1, 2..4]
+                .map(|levels| (levels, RawHandle::default()))
+                .to_vec(),
+        );
+        case.plan().expect("no target is an entry");
+        let target = match what {
+            "colour" => &mut case.target,
+            _ => &mut case.depth,
+        };
+        let target = target.as_mut().expect("the target");
+        target.identity = identity;
+        target.levels = 1..2;
+        case.plan()
+            .expect("the entry covers other mip levels than the target");
+        let target = match what {
+            "colour" => &mut case.target,
+            _ => &mut case.depth,
+        };
+        target.as_mut().expect("the target").levels = 3..4;
+        let (kind, text) = case.rejected();
+        assert_eq!(kind, ErrorKind::InvalidArgument);
+        assert!(text.contains(&format!("the {what} target")), "{text}");
+        assert!(text.contains("the mip level 3"), "{text}");
+    }
+}
+
+#[test]
+fn a_vertex_buffer_that_is_an_entry_that_shaders_write_is_rejected() {
+    let mut case = Case::new();
+    let entry = fresh_identity();
+    case.vertices[1].1.identity = entry;
+    case.table.buffers.insert(entry, Access::ReadOnly);
+    case.plan().expect("both only read the buffer");
+    case.table.buffers.insert(entry, Access::ReadWrite);
+    let (kind, text) = case.rejected();
+    assert_eq!(kind, ErrorKind::InvalidArgument);
+    assert!(
+        text.contains("the vertex buffer of the attribute `input.position`"),
+        "{text}"
+    );
 }

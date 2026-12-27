@@ -2,6 +2,7 @@ use slang_compiler::reflection::ScalarType;
 
 use slang_compiler::Diagnostics;
 
+use super::handle::counts_as_use;
 use super::{
     Attribute, Binding, CompiledRender, KernelLayout, LOAD, Offsets, Position, Registers,
     Rejection, RenderLayout, RenderStage, Resource, Role, Scalar, Usage, attribute_type,
@@ -10,6 +11,24 @@ use super::{
 use crate::error::{COMPILE, Error, ErrorKind};
 
 mod ffi;
+
+#[test]
+fn a_declared_handle_counts_as_a_use_of_the_heap_only_without_an_answer_of_slang() {
+    for (reported, declares_handle, expected) in [
+        (Some(true), true, true),
+        (Some(true), false, true),
+        (Some(false), true, false),
+        (Some(false), false, false),
+        (None, true, true),
+        (None, false, false),
+    ] {
+        assert_eq!(
+            counts_as_use(reported, declares_handle),
+            expected,
+            "{reported:?} {declares_handle}"
+        );
+    }
+}
 
 fn offsets(set: u64, binding: u64, byte: u64, register_space: u64) -> Offsets {
     Offsets {
@@ -135,6 +154,7 @@ fn the_layout_snapshot_is_send_and_sync() {
 
 fn empty_layout() -> RenderLayout {
     RenderLayout {
+        uses_heap: false,
         bindings: Vec::new(),
         immediates: None,
         attributes: Vec::new(),

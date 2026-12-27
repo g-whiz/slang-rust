@@ -11,8 +11,9 @@ use crate::buffer::{Buffer, byte_count};
 use crate::call::{self, Argument, Bound, Call, CallArgument, Plan, Read, Source, Subject};
 use crate::draw::{self, BoundIndex, Draw, DrawPlan};
 use crate::error::Result;
-use crate::layout::Scalar;
+use crate::layout::{Access, Scalar};
 use crate::marshal::{self, BufferElementType, Element};
+use crate::resource_table::ResourceTable;
 
 /// Where a command gets its counts.
 #[derive(Clone, Copy)]
@@ -128,6 +129,7 @@ impl Call<'_> {
     /// - `index` is not below the length of `arguments`.
     /// - `arguments` is also bound to a parameter that the kernel uses, or
     ///   gives its address to one.
+    /// - `arguments` is an entry for reading and writing of a table of the call.
     ///
     /// The kind is [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported)
     /// on a device of the type `DeviceType::Cpu`.
@@ -148,15 +150,20 @@ impl Call<'_> {
         let subject = self.subject();
         let batch = batch.for_command(&kernel.device, subject.operation())?;
         let (plan, arguments) = self.prepare_indirect(arguments, index, promise)?;
-        batch.record(subject, |_device, encoder| {
-            kernel.inner.record_pass(
-                encoder,
-                &kernel.layout,
-                &plan,
-                &self.arguments,
-                Counts::Read(arguments),
-            )
-        })
+        batch.record(
+            subject,
+            plan.uses_heap,
+            self.given().tables,
+            |_device, encoder| {
+                kernel.inner.record_pass(
+                    encoder,
+                    &kernel.layout,
+                    &plan,
+                    self.given(),
+                    Counts::Read(arguments),
+                )
+            },
+        )
     }
 
     /// Runs the kernel in as many thread groups as the element `index` of
@@ -211,12 +218,13 @@ impl Call<'_> {
     ) -> Result<()> {
         let kernel = self.kernel;
         let (plan, arguments) = self.prepare_indirect(arguments, index, promise)?;
-        kernel::submit_work(kernel.device.backend(), self.subject(), |encoder| {
+        let device = kernel.device.backend();
+        kernel::submit_work(device, self.subject(), plan.uses_heap, |encoder| {
             kernel.inner.record_pass(
                 encoder,
                 &kernel.layout,
                 &plan,
-                &self.arguments,
+                self.given(),
                 Counts::Read(arguments),
             )
         })
@@ -236,8 +244,14 @@ impl Call<'_> {
             .device
             .backend()
             .check_indirect_dispatch(subject.operation())?;
-        let plan = call::prepare(subject, kernel, &self.arguments)?;
+        let plan = call::prepare(subject, kernel, self.given())?;
         let bound = call::bound(arguments, &kernel.device);
+        check_entry(
+            subject,
+            Command::Dispatch,
+            bound.identity,
+            self.given().tables,
+        )?;
         let uses = bound_buffers(&plan, &self.arguments);
         let arguments = locate(subject, Command::Dispatch, &bound, index, &uses, promise)?;
         Ok((plan, arguments))
@@ -314,6 +328,7 @@ impl Draw<'_> {
     /// - `index` is not below the length of `arguments`.
     /// - `arguments` is also bound to a parameter or a vertex attribute that
     ///   the pipeline uses.
+    /// - `arguments` is an entry for reading and writing of a table of the draw.
     pub fn record_indirect<T: Element>(
         &self,
         batch: &mut Batch,
@@ -462,6 +477,7 @@ impl Draw<'_> {
         let (plan, _lengths) = draw::plan_sources(
             snapshot,
             &self.arguments,
+            &call::attached(&self.tables, &self.pipeline.device),
             &self.vertices,
             &self.targets(),
             indices,
@@ -471,6 +487,7 @@ impl Draw<'_> {
             Some(_) => Command::DrawIndexed,
         };
         let bound = call::bound(arguments, &self.pipeline.device);
+        check_entry(self.subject(), command, bound.identity, &self.tables)?;
         let mut uses = bound_buffers(&plan.plan, &self.arguments);
         uses.extend(draw::reads(snapshot, &self.vertices, indices));
         let arguments = locate(self.subject(), command, &bound, index, &uses, promise)?;
@@ -584,11 +601,35 @@ fn check<B>(
     )))
 }
 
+/// Fails with [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument)
+/// when the argument buffer `identity` of `command` is an entry of one of
+/// `tables` that shaders write.
+///
+/// slang-rhi keeps such an entry in the state of a buffer that shaders write.
+/// The state of an entry that they only read includes that of an argument
+/// buffer.
+fn check_entry(
+    subject: Subject<'_>,
+    command: Command,
+    identity: usize,
+    tables: &[&ResourceTable],
+) -> Result<()> {
+    let contents = tables.iter().map(|table| table.contents());
+    if call::entry_access(contents, identity) == Some(Access::ReadWrite) {
+        return Err(subject.invalid(format!(
+            "one buffer holds the arguments of {command} of {subject} and is an entry that shaders write of a resource table of the {}, so use separate buffers or add it to the table with `add_buffer`",
+            subject.request()
+        )));
+    }
+    Ok(())
+}
+
 /// Returns whether an element of the type `element` holds a signed or unsigned
 /// 32-bit integer at the byte `offset`, which lies in the element.
 fn holds_integer(element: &BufferElementType, offset: usize) -> bool {
     match element {
         BufferElementType::Plain(ty) => is_integer(ty.scalar),
+        BufferElementType::Handle(_) => false,
         BufferElementType::Arguments { scalars, .. } => scalars
             .get(offset / size_of::<u32>())
             .is_some_and(|scalar| is_integer(*scalar)),

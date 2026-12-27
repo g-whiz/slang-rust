@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::rc::Rc;
 
 use slang_rhi::{
@@ -10,10 +9,10 @@ use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
 use super::geometry_features::{rhi_flags, rhi_intersection};
-use super::kernel::{Failure, Scope, submit_work, unaddressable, write};
+use super::kernel::{Failure, Scope, attach, submit_work, unaddressable, write};
 use super::module::{Module, RayTracingEntryPoint};
 use super::render::BindingKey;
-use crate::call::{CallArgument, Plan, Subject};
+use crate::call::{Given, Plan, Subject};
 use crate::error::{Error, ErrorKind, Result};
 use crate::layout::{Binding, Messages, RayTracingLayout, RayTracingStage};
 use crate::ray_tracing::{CREATE, HitGroup, RayTracingSnapshot};
@@ -60,6 +59,15 @@ impl RayTracingPipeline {
             .map(|((stage, name), layout)| Ok((entry_point(module, *stage, name)?, *layout)))
             .collect::<Result<Vec<_>>>()?;
         check_addressable(&entries)?;
+        if snapshot.uses_heap
+            && let Some(lack) = device.lacks_bindless()
+        {
+            return Err(
+                Error::new(ErrorKind::Unsupported, CREATE).with_detail(format!(
+                    "an entry point of the pipeline reaches a resource through a handle, and {lack}"
+                )),
+            );
+        }
         let session = module.compile_session();
         let linked = module.composition().link(
             entries.iter().map(|(entry, _)| entry.index),
@@ -167,25 +175,26 @@ impl RayTracingPipeline {
         subject: Subject<'_>,
         bindings: &[Binding],
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         ray_generation: usize,
         size: [u32; 3],
     ) -> Result<()> {
-        submit_work(device, subject, |encoder| {
-            self.record_pass(encoder, bindings, plan, arguments, ray_generation, size)
+        submit_work(device, subject, plan.uses_heap, |encoder| {
+            self.record_pass(encoder, bindings, plan, given, ray_generation, size)
         })
     }
 
     /// Records one ray tracing pass with one dispatch of `size` rays from the
     /// ray generation record at the position `ray_generation` of the shader
-    /// table, with the arguments of `plan` written into the root object of the
-    /// pipeline, whose bindings are `bindings`.
+    /// table, with the tables of `given` attached and the arguments of `plan`
+    /// written into the root object of the pipeline, whose bindings are
+    /// `bindings`.
     fn record_pass(
         &self,
         encoder: &mut CommandEncoder,
         bindings: &[Binding],
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         ray_generation: usize,
         size: [u32; 3],
     ) -> std::result::Result<(), Failure> {
@@ -194,9 +203,17 @@ impl RayTracingPipeline {
                 "the ray generation record {ray_generation} is past the records that slang-rhi addresses"
             ))
         })?;
+        attach(encoder, given.tables)?;
         encoder.ray_tracing_pass(|pass| {
             pass.bind_pipeline(&self.objects.pipeline, &self.objects.table, |root| {
-                write(root, bindings, &self.objects.scopes, plan, arguments, None)
+                write(
+                    root,
+                    bindings,
+                    &self.objects.scopes,
+                    plan,
+                    given.arguments,
+                    None,
+                )
             })?;
             pass.dispatch_rays(index, size).map_err(Failure::from)
         })
@@ -215,12 +232,12 @@ impl Batch {
         subject: Subject<'_>,
         bindings: &[Binding],
         plan: &Plan,
-        arguments: &[(Cow<'_, str>, CallArgument<'_>)],
+        given: Given<'_, '_>,
         ray_generation: usize,
         size: [u32; 3],
     ) -> Result<()> {
-        self.record(subject, |_device, encoder| {
-            pipeline.record_pass(encoder, bindings, plan, arguments, ray_generation, size)
+        self.record(subject, plan.uses_heap, given.tables, |_device, encoder| {
+            pipeline.record_pass(encoder, bindings, plan, given, ray_generation, size)
         })
     }
 }

@@ -92,7 +92,7 @@ impl CooperativeVectorMatrix {
 
     /// Sets every element of the matrix to 0.
     pub(crate) fn clear(&self, device: &Device) -> Result<()> {
-        device.submit(CLEAR, |encoder| {
+        device.submit(CLEAR, Call::Other, |encoder| {
             encoder.upload_buffer(&self.buffer, 0, &self.zeros)
         })
     }
@@ -103,7 +103,7 @@ impl CooperativeVectorMatrix {
         let Some(buffer) = source.buffer().backend().rhi_buffer() else {
             return Err(empty(LOAD));
         };
-        device.submit(LOAD, |encoder| {
+        device.submit(LOAD, Call::Other, |encoder| {
             encoder.convert_cooperative_vector_matrices(
                 &self.buffer,
                 buffer,
@@ -121,7 +121,7 @@ impl CooperativeVectorMatrix {
         let Some(buffer) = target.buffer().backend().rhi_buffer() else {
             return Err(empty(STORE));
         };
-        device.submit(STORE, |encoder| {
+        device.submit(STORE, Call::Other, |encoder| {
             encoder.convert_cooperative_vector_matrices(
                 buffer,
                 &self.buffer,

@@ -91,6 +91,10 @@
 //!   - [`ICommandEncoder::uploadTextureData`], which takes the subresources,
 //!     the offset, and the extent as pointers to a [`SubresourceRange`], an
 //!     [`Offset3D`], and an [`Extent3D`].
+//!   - [`ICommandEncoder::setTextureState`], which takes the subresources as a
+//!     pointer to a [`SubresourceRange`].
+//!   - [`IBuffer::getDescriptorHandle`], which takes the range as a pointer to
+//!     a [`BufferRange`].
 //!   - [`IComputePassEncoder::dispatchComputeIndirect`], which takes the
 //!     argument buffer as a pointer to a [`BufferOffsetPair`].
 //!   - [`IRenderPassEncoder::drawIndirect`] and
@@ -306,6 +310,7 @@
 //! [`ICommandEncoder::buildMicromap`],
 //! [`IAccelerationStructure::getHandle`],
 //! [`ICommandEncoder::uploadTextureData`],
+//! [`ICommandEncoder::setTextureState`], [`IBuffer::getDescriptorHandle`],
 //! [`IComputePassEncoder::dispatchComputeIndirect`],
 //! [`IRenderPassEncoder::drawIndirect`], and
 //! [`IRenderPassEncoder::drawIndexedIndirect`] call a C++ wrapper function

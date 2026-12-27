@@ -1,9 +1,10 @@
 use super::super::{HitGroup, Lists, check_lists};
 use super::{BuiltInIntersection, RayTracingPipelineFlags, check_traced_geometry};
 use crate::acceleration::{Needs, ReadUpdates};
-use crate::call::{Argument, BoundTlas, Subject};
+use crate::call::{Argument, Attached, BoundTlas, Heap, Subject};
 use crate::error::ErrorKind;
 use crate::marshal::marshal;
+use crate::resource_table::{Contents, Structure};
 
 /// Returns lists that pass every check, with the hit groups `spheres`, which
 /// has a closest-hit entry point, and `boxes`, which has an intersection entry
@@ -105,7 +106,12 @@ fn a_trace_is_refused_for_the_flags_that_the_bound_structure_needs_at_the_dispat
             }),
         ),
     ];
-    let check = |flags| check_traced_geometry(Subject::RayTracing("rayGen"), flags, &arguments);
+    let heap = Heap {
+        uses: true,
+        tables: &[],
+    };
+    let check =
+        |flags| check_traced_geometry(Subject::RayTracing("rayGen"), flags, &arguments, heap);
     check(RayTracingPipelineFlags::empty()).expect("triangles need no flag");
     needs.set(RayTracingPipelineFlags::SPHERES | RayTracingPipelineFlags::OPACITY_MICROMAPS);
     check(RayTracingPipelineFlags::all()).expect("the pipeline has every flag");
@@ -128,6 +134,48 @@ fn a_trace_is_refused_for_the_flags_that_the_bound_structure_needs_at_the_dispat
             format!(
                 "cannot trace rays with a ray tracing pipeline: the acceleration structure bound to the parameter `scene` of the ray tracing pipeline traced from `rayGen` holds geometry that needs {missing} of `RayTracingPipelineFlags`, which the pipeline lacks, so set it with `RayTracingPipelineBuilder::flags`"
             )
+        );
+    }
+}
+
+#[test]
+fn a_trace_that_reads_the_heap_is_refused_for_the_flags_of_every_structure_in_its_tables() {
+    type Arg = Argument<(), (), (), (), ()>;
+    let needs = Needs::default();
+    let table = |needs: &[&Needs]| Contents {
+        structures: needs
+            .iter()
+            .map(|needs| Structure {
+                needs: (*needs).clone(),
+                ..Structure::default()
+            })
+            .collect(),
+        ..Contents::default()
+    };
+    let contents = [table(&[]), table(&[&Needs::default(), &needs])];
+    let tables = contents.each_ref().map(|contents| Attached {
+        contents,
+        on_device: true,
+    });
+    let check = |uses, flags| {
+        let arguments: [(&str, Arg); 0] = [];
+        let heap = Heap {
+            uses,
+            tables: &tables,
+        };
+        check_traced_geometry(Subject::RayTracing("rayGen"), flags, &arguments, heap)
+    };
+    let none = RayTracingPipelineFlags::empty();
+    check(true, none).expect("triangles need no flag");
+    needs.set(RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES);
+    check(false, none).expect("the code reaches no entry");
+    check(true, RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES).expect("the flag is set");
+    for flags in [none, RayTracingPipelineFlags::SPHERES] {
+        let error = check(true, flags).expect_err("a flag is missing");
+        assert_eq!(error.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.to_string(),
+            "cannot trace rays with a ray tracing pipeline: an acceleration structure in a resource table of the trace of the ray tracing pipeline traced from `rayGen` holds geometry that needs LINEAR_SWEPT_SPHERES of `RayTracingPipelineFlags`, which the pipeline lacks, so set it with `RayTracingPipelineBuilder::flags`"
         );
     }
 }

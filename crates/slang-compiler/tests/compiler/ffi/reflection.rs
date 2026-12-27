@@ -1974,3 +1974,194 @@ fn reflection_handles_of_other_declarations_arguments_or_sessions_differ() {
     assert_ne!(named_type(other, "Plain"), plain);
     assert_ne!(function(other, "twice"), twice);
 }
+
+/// A program with values in which a handle can lie.
+const HANDLES: &str = r#"
+struct Box<T> { T value; };
+struct Handles
+{
+    DescriptorHandle<Texture2D<float4>> image;
+    Optional<float> maybe;
+    Box<int> boxed;
+    uint2 pair;
+    uint64_t wide;
+    uint3 triple;
+    int2 numbers;
+    Tuple<float, DescriptorHandle<Texture2D<float4>>> hidden;
+};
+struct Item { float gain; };
+ParameterBlock<Handles> handles;
+StructuredBuffer<Item> items;
+RWStructuredBuffer<float> results;
+ByteAddressBuffer bytes;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void process()
+{
+    results[0] = handles.maybe.value + items[0].gain + asfloat(bytes.Load(0));
+}
+"#;
+
+#[test]
+fn a_type_tells_a_descriptor_handle_an_optional_and_a_structured_buffer_from_other_types() {
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = spirv_session(&global);
+    let program = link(&session, "handles", HANDLES, "process");
+    let layout = program
+        .layout(session.target_index(0).expect("a target"))
+        .expect("Slang lays out the program")
+        .into_value();
+    let name = |ty: Option<Type<'_>>| ty.map(|ty| ty.full_name().expect("a name"));
+    let holder = layout
+        .find_type_by_name("Handles")
+        .expect("no NUL byte")
+        .expect("the program defines the type");
+    let described: Vec<_> = holder
+        .fields()
+        .map(|field| {
+            let ty = field.ty().expect("a type");
+            (
+                field.name().expect("UTF-8").expect("a name"),
+                ty.is_descriptor_handle().expect("a name in UTF-8"),
+                name(ty.first_type_argument().expect("an argument")),
+                name(ty.optional_value().expect("a name in UTF-8")),
+                ty.represents_descriptor_handle(),
+            )
+        })
+        .collect();
+    let text = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        described,
+        [
+            (
+                "image",
+                true,
+                text("Texture2D<vector<float,4>>"),
+                None,
+                false
+            ),
+            ("maybe", false, text("float"), text("float"), false),
+            ("boxed", false, text("int"), None, false),
+            ("pair", false, text("uint"), None, true),
+            ("wide", false, None, None, true),
+            ("triple", false, text("uint"), None, false),
+            ("numbers", false, text("int"), None, false),
+            ("hidden", false, None, None, false),
+        ]
+    );
+    let parameter = |name| {
+        scene_parameter(layout, name)
+            .variable()
+            .and_then(Variable::ty)
+    };
+    let buffers = ["items", "results", "bytes", "handles"]
+        .map(|name| parameter(name).expect("a type").is_structured_buffer());
+    assert_eq!(buffers, [true, true, false, false]);
+    let element = |name| parameter(name).expect("a type").structured_buffer_element();
+    assert_eq!(name(element("items")), text("Item"));
+    assert_eq!(name(element("results")), text("float"));
+    assert_eq!(name(element("bytes")), None);
+    assert_eq!(name(element("handles")), None);
+}
+
+/// Returns, for the type of each parameter of a kernel, its name, whether it is
+/// a `DescriptorHandle`, and the value that it holds as an `Optional`, where the
+/// kernel imports the module `library` of the source `library`.
+fn told_types(library: &str, declarations: &str) -> Vec<(String, bool, Option<String>)> {
+    let global = GlobalSession::new().expect("Slang creates a global session");
+    let session = spirv_session(&global);
+    let _library = session
+        .load_module_from_source("library", "library.slang", library)
+        .expect("the library compiles")
+        .into_value();
+    let source = format!(
+        "import library;\n{declarations}\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid process() {{}}\n"
+    );
+    let program = link(&session, "kernel", &source, "process");
+    let layout = program
+        .layout(session.target_index(0).expect("a target"))
+        .expect("Slang lays out the program")
+        .into_value();
+    layout
+        .parameter_layouts()
+        .map(|parameter| {
+            let variable = parameter.variable().expect("a variable");
+            let ty = variable.ty().expect("a type");
+            let value = ty.optional_value().expect("a name in UTF-8");
+            (
+                variable.name().expect("UTF-8").expect("a name").to_owned(),
+                ty.is_descriptor_handle().expect("a name in UTF-8"),
+                value.map(|value| value.full_name().expect("a name")),
+            )
+        })
+        .collect()
+}
+
+const LIBRARY: &str = "
+public struct Base { public uint2 held; };
+public namespace Empty
+{
+    public struct DescriptorHandle<T> {};
+    public struct Optional<T> {};
+}
+public namespace Own
+{
+    public struct DescriptorHandle<T> { public uint2 held; };
+    public struct Optional<T> { public T held; };
+}
+public namespace Inherited
+{
+    public struct DescriptorHandle<T> : Base {};
+    public struct Optional<T> : Base {};
+}
+";
+
+#[test]
+fn a_structure_of_the_shader_with_the_name_of_a_core_type_is_no_core_type() {
+    let namespaces = LIBRARY.replace("public namespace ", "public namespace Local");
+    let namespaces = namespaces.replace("Base", "LocalBase");
+    let parameters = [
+        "Empty",
+        "Own",
+        "Inherited",
+        "LocalEmpty",
+        "LocalOwn",
+        "LocalInherited",
+    ]
+    .map(|namespace| {
+        format!(
+            "uniform {namespace}.DescriptorHandle<Texture2D> handle{namespace};\n\
+                 uniform {namespace}.Optional<float> optional{namespace};\n"
+        )
+    })
+    .concat();
+    let core = "uniform DescriptorHandle<Texture2D> handle;\nuniform Optional<float> optional;\n";
+    let types = told_types(LIBRARY, &format!("{namespaces}{parameters}{core}"));
+    assert_eq!(types.len(), 14);
+    for (name, is_handle, value) in types {
+        assert_eq!(is_handle, name == "handle", "{name}");
+        let expected = (name == "optional").then_some("float");
+        assert_eq!(value.as_deref(), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_structure_at_the_level_of_a_module_with_the_name_of_a_core_type_is_no_core_type() {
+    for content in ["{ };", "{ uint2 held; };", ": Base { };"] {
+        let own = format!(
+            "public struct Base {{ uint2 held; }};\n\
+             public struct DescriptorHandle<T> {content}\npublic struct Optional<T> {content}\n"
+        );
+        let parameters =
+            "uniform DescriptorHandle<Texture2D> handle;\nuniform Optional<float> optional;";
+        let expected = [
+            ("handle".to_owned(), false, None),
+            ("optional".to_owned(), false, None),
+        ];
+        let local = told_types("", &format!("{own}{parameters}"));
+        assert_eq!(local, expected, "{content}");
+        let imported = told_types(&own, parameters);
+        assert_eq!(imported, expected, "imported: {content}");
+    }
+}

@@ -109,6 +109,14 @@ impl Error {
         error
     }
 
+    /// Returns the error with the explanation `detail` of its result code.
+    pub(crate) fn with_detail(self, detail: impl Into<String>) -> Self {
+        Self {
+            detail: Some(detail.into()),
+            ..self
+        }
+    }
+
     /// Returns the error of a failed call of `slang-compiler`.
     pub(crate) fn slang(operation: Operation, source: slang_compiler::Error) -> Self {
         let mut error = Self::new(ErrorKind::Slang, operation);
@@ -492,6 +500,19 @@ pub enum Operation {
     /// The creation of a link to a micromap from its data, by
     /// [`OpacityMicromapLink::from_data`](crate::OpacityMicromapLink::from_data).
     LinkOpacityMicromap,
+    /// A call of
+    /// [`Device::create_resource_table`](crate::Device::create_resource_table).
+    CreateResourceTable,
+    /// A call of a method of [`ResourceTable`](crate::ResourceTable) that adds
+    /// an entry, such as
+    /// [`ResourceTable::add_buffer`](crate::ResourceTable::add_buffer).
+    GetDescriptorHandle,
+    /// A call of
+    /// [`CommandEncoder::attach_resource_table`](crate::CommandEncoder::attach_resource_table).
+    AttachResourceTable,
+    /// A call of
+    /// [`ShaderObject::set_descriptor_handle`](crate::ShaderObject::set_descriptor_handle).
+    SetDescriptorHandle,
 }
 
 impl Operation {
@@ -573,6 +594,10 @@ impl Operation {
             Self::BuildMicromap => "build a micromap",
             Self::CreateOpacityMicromapLinkData => "create the data of a link to a micromap",
             Self::LinkOpacityMicromap => "link a micromap",
+            Self::CreateResourceTable => "create a resource table",
+            Self::GetDescriptorHandle => "add a resource to a resource table",
+            Self::AttachResourceTable => "attach a resource table",
+            Self::SetDescriptorHandle => "set a descriptor handle",
         }
     }
 }

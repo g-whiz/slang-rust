@@ -11,11 +11,14 @@
 use slango::{
     Blas, BlasGeometry, BlasOptions, Buffer, BuildPreference, BuiltInIntersection, Device,
     ErrorKind, HitGroup, Instance, LinearSweptSpheresIndexing, RayTracingPipeline,
-    RayTracingPipelineFlags, Tlas, TlasOptions,
+    RayTracingPipelineFlags, ResourceTable, Tlas, TlasOptions,
 };
 
-use super::{assert_data_refused, refused};
-use crate::common::{RayTracingFeature, load, ray_tracing_device};
+use super::{
+    assert_data_refused, assert_gained_geometry_is_refused, refused, triangle,
+    with_scene_behind_a_handle,
+};
+use crate::common::{RayTracingFeature, bindless_ray_tracing_device, load, ray_tracing_device};
 
 pub(crate) const SPHERE_NEEDS: &[RayTracingFeature] = &[
     RayTracingFeature::AccelerationStructures,
@@ -115,9 +118,22 @@ struct Tracer<'d> {
     device: &'d Device,
     program: String,
     intersection: BuiltInIntersection,
+    /// Whether the program reaches the structure through a handle of a
+    /// resource table.
+    in_table: bool,
 }
 
 impl Tracer<'_> {
+    /// Returns the tracer with a program that reaches the structure through a
+    /// handle of a resource table.
+    fn through_a_table(self) -> Self {
+        Self {
+            program: with_scene_behind_a_handle(&self.program),
+            in_table: true,
+            ..self
+        }
+    }
+
     /// Creates the pipeline of the program, with the built-in intersection and
     /// its flag `flags`, or with neither when `flags` is empty.
     fn pipeline(&self, flags: RayTracingPipelineFlags) -> RayTracingPipeline {
@@ -160,9 +176,16 @@ impl Tracer<'_> {
         let count = u32::try_from(origins.len()).expect("a count of rays");
         let results = Buffer::<[f32; 4]>::zeroed(self.device, origins.len() * 3)?;
         let origins = Buffer::from_slice(self.device, &origins)?;
-        pipeline
-            .trace("rayGen")
-            .tlas("scene", tlas)
+        let mut table = None;
+        let mut trace = pipeline.trace("rayGen");
+        if self.in_table {
+            let table = table.insert(ResourceTable::new(self.device)?);
+            let handle = table.add_tlas(tlas)?;
+            trace.resources(table).handle("scene", handle);
+        } else {
+            trace.tlas("scene", tlas);
+        }
+        trace
             .bind("origins", &origins)
             .bind("results", &results)
             .dispatch([count, 1, 1])?;
@@ -178,8 +201,13 @@ impl Tracer<'_> {
             self.trace(&pipeline, tlas, &[0.0]),
             ErrorKind::InvalidArgument,
         );
+        let place = if self.in_table {
+            "in a resource table of the trace"
+        } else {
+            "bound to the parameter `scene`"
+        };
         let problem = format!(
-            "the parameter `scene` of the ray tracing pipeline traced from `rayGen` holds geometry that needs {name} of"
+            "{place} of the ray tracing pipeline traced from `rayGen` holds geometry that needs {name} of"
         );
         assert!(text.contains(&problem), "{text}");
     }
@@ -219,6 +247,7 @@ fn sphere_tracer(device: &Device) -> Tracer<'_> {
         device,
         program: format!("{PROGRAM}{SPHERE_HIT}"),
         intersection: BuiltInIntersection::Spheres,
+        in_table: false,
     }
 }
 
@@ -259,7 +288,17 @@ fn moved_sphere_hits() -> [Written; 4] {
 /// any-hit entry point runs only for the spheres that are not opaque, and that
 /// a pipeline without the flag is refused.
 pub(crate) fn assert_spheres_are_hit(device: &Device) {
-    let tracer = sphere_tracer(device);
+    assert_sphere_tracer_hits(&sphere_tracer(device));
+}
+
+/// Checks the same as [`assert_spheres_are_hit`] for spheres that the program
+/// reaches only through a resource table.
+pub(crate) fn assert_spheres_of_a_table_are_hit(device: &Device) {
+    assert_sphere_tracer_hits(&sphere_tracer(device).through_a_table());
+}
+
+fn assert_sphere_tracer_hits(tracer: &Tracer<'_>) {
+    let device = tracer.device;
     let pipeline = tracer.pipeline(RayTracingPipelineFlags::SPHERES);
     let hits = sphere_hits();
     for (opaque, expected) in [(true, hits.to_vec()), (false, with_candidates(&hits))] {
@@ -288,6 +327,7 @@ fn segment_tracer(device: &Device) -> Tracer<'_> {
         device,
         program: format!("{PROGRAM}{SEGMENT_HIT}"),
         intersection: BuiltInIntersection::LinearSweptSpheres,
+        in_table: false,
     }
 }
 
@@ -348,7 +388,17 @@ fn farther_segment_hits() -> [Written; 3] {
 /// entry point runs only for the segments that are not opaque, and that a
 /// pipeline without the flag is refused.
 pub(crate) fn assert_segments_are_hit(device: &Device) {
-    let tracer = segment_tracer(device);
+    assert_segment_tracer_hits(&segment_tracer(device));
+}
+
+/// Checks the same as [`assert_segments_are_hit`] for segments that the
+/// program reaches only through a resource table.
+pub(crate) fn assert_segments_of_a_table_are_hit(device: &Device) {
+    assert_segment_tracer_hits(&segment_tracer(device).through_a_table());
+}
+
+fn assert_segment_tracer_hits(tracer: &Tracer<'_>) {
+    let device = tracer.device;
     let pipeline = tracer.pipeline(RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES);
     let hits = segment_hits();
     for (opaque, expected) in [(true, hits.to_vec()), (false, with_candidates(&hits))] {
@@ -589,6 +639,56 @@ fn a_trace_hits_linear_swept_spheres_and_needs_their_flag() {
     ) {
         assert_segments_are_hit(&device);
     }
+}
+
+#[test]
+fn a_trace_hits_spheres_of_a_table_and_needs_their_flag() {
+    if let Some(device) = bindless_ray_tracing_device(
+        "a_trace_hits_spheres_of_a_table_and_needs_their_flag",
+        SPHERE_NEEDS,
+    ) {
+        assert_spheres_of_a_table_are_hit(&device);
+    }
+}
+
+#[test]
+fn a_trace_hits_linear_swept_spheres_of_a_table_and_needs_their_flag() {
+    if let Some(device) = bindless_ray_tracing_device(
+        "a_trace_hits_linear_swept_spheres_of_a_table_and_needs_their_flag",
+        SEGMENT_NEEDS,
+    ) {
+        assert_segments_of_a_table_are_hit(&device);
+    }
+}
+
+#[test]
+fn a_submission_fails_when_a_structure_of_a_table_gains_spheres_after_the_recording()
+-> slango::Result<()> {
+    let Some(device) = bindless_ray_tracing_device(
+        "a_submission_fails_when_a_structure_of_a_table_gains_spheres_after_the_recording",
+        SPHERE_NEEDS,
+    ) else {
+        return Ok(());
+    };
+    let tracer = sphere_tracer(&device).through_a_table();
+    let with_flag = tracer.pipeline(RayTracingPipelineFlags::SPHERES);
+    let without = tracer.pipeline(RayTracingPipelineFlags::empty());
+    let plain = Blas::new(
+        &device,
+        &[BlasGeometry::triangles(&triangle(20.0, 1.0))],
+        &BlasOptions::default(),
+    )?;
+    let spheres = Blas::new(
+        &device,
+        &[BlasGeometry::spheres(&SPHERES, &SPHERE_RADII)],
+        &BlasOptions::default(),
+    )?;
+    assert_gained_geometry_is_refused(
+        &device,
+        [&with_flag, &without],
+        [&plain, &spheres],
+        &Buffer::<[f32; 4]>::from_slice(&device, &[[7.0; 4]; 3])?,
+    )
 }
 
 #[test]

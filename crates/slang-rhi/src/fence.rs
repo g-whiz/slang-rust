@@ -693,6 +693,7 @@ unsafe fn wait_for(
 
 #[cfg(test)]
 mod tests {
+    use std::mem::ManuallyDrop;
     use std::ptr::NonNull;
     use std::time::Duration;
 
@@ -705,6 +706,7 @@ mod tests {
     use crate::error::{Operation, Result};
     use crate::fake::{Event, FakeCommandBuffer, FakeDevice, FakeFence, FakeQueue, Log};
     use crate::owned::Owned;
+    use crate::resource_table::SubmittedViews;
 
     const FAR: u64 = 1_073_741_823;
 
@@ -760,12 +762,23 @@ mod tests {
         }
     }
 
+    /// Returns `queue` as an owning pointer that never releases the reference of
+    /// the test.
+    fn lent(queue: NonNull<ICommandQueue>) -> ManuallyDrop<Owned<ICommandQueue>> {
+        // SAFETY: the test passes a live fake queue and keeps its reference,
+        // which the pointer that is never dropped does not release.
+        let queue = unsafe { Owned::adopt(queue.as_ptr()) }.expect("non-null");
+        ManuallyDrop::new(queue)
+    }
+
     /// Checks `desc` and submits it without a command buffer.
     fn submit(queue: NonNull<ICommandQueue>, desc: &SubmitDesc<'_>) -> Result<()> {
         desc.check(device(8))?;
+        let queue = lent(queue);
+        let views = SubmittedViews::default();
         // SAFETY: the fake queue is live, no command buffer is passed, and the
         // description passed its check.
-        unsafe { submit_recorded(queue, Vec::new(), Vec::new(), desc) }
+        unsafe { submit_recorded(&queue, Vec::new(), Vec::new(), &views, desc) }
     }
 
     fn assert_refused(desc: &SubmitDesc<'_>, reason: &str) {
@@ -854,8 +867,16 @@ mod tests {
         let before = log.events().len();
         // SAFETY: the fake queue is live, the fake command buffer has no
         // device that the queue checks, and the description passed its check.
-        unsafe { submit_recorded(queue, vec![commands], Vec::new(), &desc) }
-            .expect("the queue receives the work");
+        unsafe {
+            submit_recorded(
+                &lent(queue),
+                vec![commands],
+                Vec::new(),
+                &SubmittedViews::default(),
+                &desc,
+            )
+        }
+        .expect("the queue receives the work");
         assert_eq!(
             log.events()[before..],
             [

@@ -24,6 +24,7 @@ pub(super) const API: &str = "D3D12";
 pub(super) const API: &str = "Vulkan";
 
 const REQUIRE_RAY_TRACING: &str = "SLANG_RUST_REQUIRE_RAY_TRACING";
+const REQUIRE_BINDLESS: &str = "SLANG_RUST_REQUIRE_BINDLESS";
 
 #[repr(C)]
 struct Callback {
@@ -165,6 +166,24 @@ pub(super) fn open_device(adapter: *mut IAdapter) -> Device {
 }
 
 pub(super) fn ray_tracing_device(test: &str, features: &[(Feature, &str)]) -> Option<Device> {
+    feature_device(test, "ray tracing", REQUIRE_RAY_TRACING, features)
+}
+
+pub(super) fn bindless_device(test: &str) -> Option<Device> {
+    feature_device(
+        test,
+        "bindless",
+        REQUIRE_BINDLESS,
+        &[(Feature::Bindless, "bindless")],
+    )
+}
+
+fn feature_device(
+    test: &str,
+    topic: &str,
+    variable: &str,
+    features: &[(Feature, &str)],
+) -> Option<Device> {
     let device = open_device(ptr::null_mut());
     let adapter = device.adapter_name();
     let missing = features.iter().find(|(feature, _)| {
@@ -180,11 +199,11 @@ pub(super) fn ray_tracing_device(test: &str, features: &[(Feature, &str)]) -> Op
     };
     device.release();
     let line = format!(
-        "slang-rhi-sys ray tracing test skipped: {test} needs {feature}, which {adapter} lacks"
+        "slang-rhi-sys {topic} test skipped: {test} needs {feature}, which {adapter} lacks"
     );
     assert!(
-        std::env::var_os(REQUIRE_RAY_TRACING).is_none_or(|value| value != "1"),
-        "{line}, and {REQUIRE_RAY_TRACING} is 1"
+        std::env::var_os(variable).is_none_or(|value| value != "1"),
+        "{line}, and {variable} is 1"
     );
     let _ignored = writeln!(std::io::stderr(), "{line}");
     None

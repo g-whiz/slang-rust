@@ -9,39 +9,41 @@ use slango::__private::{
 use crate::names::snake_case;
 use crate::{ErrorKind, generate_precompiled};
 
-fn value(scalar: Scalar, shape: Shape) -> ParameterKind {
+pub(super) fn value(scalar: Scalar, shape: Shape) -> ParameterKind {
     ParameterKind::Value(ValueType { scalar, shape })
 }
 
-fn scalar(scalar: Scalar) -> ParameterKind {
+pub(super) fn scalar(scalar: Scalar) -> ParameterKind {
     value(scalar, Shape::Scalar)
 }
 
-fn buffer(access: Access, scalar: Scalar, components: u32) -> ParameterKind {
+pub(super) fn buffer(access: Access, scalar: Scalar, components: u32) -> ParameterKind {
     ParameterKind::Buffer {
         access,
         element: ElementType::Plain { scalar, components },
         packed: None,
+        used: true,
     }
 }
 
-fn parameter(path: &str, kind: ParameterKind) -> Parameter {
+pub(super) fn parameter(path: &str, kind: ParameterKind) -> Parameter {
     Parameter {
         path: path.to_owned(),
         kind,
     }
 }
 
-fn kernel(name: &str, parameters: Vec<Parameter>) -> KernelInterface {
+pub(super) fn kernel(name: &str, parameters: Vec<Parameter>) -> KernelInterface {
     KernelInterface {
         name: name.to_owned(),
         thread_group_size: [64, 1, 1],
         parameters,
         structures: Vec::new(),
+        uses_bindless: false,
     }
 }
 
-fn precompiled(kernels: Vec<KernelInterface>) -> Precompiled {
+pub(super) fn precompiled(kernels: Vec<KernelInterface>) -> Precompiled {
     Precompiled {
         interface: Interface {
             kernels,
@@ -56,17 +58,18 @@ fn precompiled(kernels: Vec<KernelInterface>) -> Precompiled {
                 parameters: Vec::new(),
                 structures: Vec::new(),
             },
+            pointees: Vec::new(),
         },
         encoded: vec![1, 2, 3],
     }
 }
 
-fn format(precompiled: &Precompiled) -> String {
+pub(super) fn format(precompiled: &Precompiled) -> String {
     let tokens = generate_precompiled(precompiled).expect("the bindings of the interface");
     super::pretty::unparse(tokens)
 }
 
-fn error(precompiled: &Precompiled) -> (ErrorKind, String) {
+pub(super) fn error(precompiled: &Precompiled) -> (ErrorKind, String) {
     let error = generate_precompiled(precompiled).expect_err("the generator rejects the interface");
     (error.kind(), error.to_string())
 }
@@ -682,6 +685,7 @@ fn a_buffer_without_a_built_in_element_type_is_unsupported() {
                     access: Access::ReadWrite,
                     element,
                     packed: None,
+                    used: true,
                 },
             )],
         )]);
@@ -978,7 +982,7 @@ const STAGES: [(RayTracingStage, &str); 6] = [
     (RayTracingStage::Callable, "shade_surface"),
 ];
 
-fn ray_tracing(
+pub(super) fn ray_tracing(
     entry_points: &[(RayTracingStage, &str)],
     parameters: Vec<Parameter>,
     kernels: Vec<KernelInterface>,
@@ -990,6 +994,7 @@ fn ray_tracing(
             .map(|(stage, name)| RayTracingEntryPoint {
                 name: (*name).to_owned(),
                 stage: *stage,
+                uses_bindless: false,
             })
             .collect(),
         parameters,
@@ -1332,6 +1337,7 @@ fn an_unsupported_parameter_of_a_trace_is_a_compile_error_with_the_feature_rhi_o
                 access: Access::ReadOnly,
                 element: ElementType::Structure(empty),
                 packed: None,
+                used: true,
             },
             "it is a structured buffer of the structure `Empty`, whose size is 0 bytes",
         ),

@@ -154,6 +154,51 @@
 //! files the macro refuses, and which files do not load on a CUDA or CPU
 //! device.
 //!
+//! # Descriptor handles
+//!
+//! A `DescriptorHandle` is a Slang value of 8 bytes that names a buffer, a
+//! texture, a sampler, or an acceleration structure, so a shader can choose
+//! one resource of many while it runs. A program adds the resources to a
+//! [`slango::ResourceTable`](../slango/struct.ResourceTable.html), which
+//! returns a handle for each, and gives the handles to a kernel or a trace.
+//!
+//! The macro gives each handle its type of `slango`, such as
+//! [`slango::TextureHandle`](../slango/type.TextureHandle.html), as an
+//! argument, as the element of a structured buffer, and as a field of a
+//! structure. The arguments struct of a kernel whose code reads a resource
+//! through a handle has the field `resources` for the table, so a program
+//! cannot forget it.
+//!
+//! This example adds up the colours of many textures. The kernel reads
+//! `textures` as a `StructuredBuffer<DescriptorHandle<Texture2D>>`. The items
+//! need the feature `rhi` of `slango`, and a doctest has no Slang file beside
+//! it, so the example is not a doctest:
+//!
+//! ```text
+//! mod blend {
+//!     slango_macros::shader!("blend.slang");
+//! }
+//!
+//! fn blend(device: &slango::Device, images: &[slango::Texture]) -> slango::Result<Vec<[f32; 4]>> {
+//!     let mut table = slango::ResourceTable::new(device)?;
+//!     let handles = images
+//!         .iter()
+//!         .map(|image| table.add_texture(image))
+//!         .collect::<slango::Result<Vec<_>>>()?;
+//!     let textures = slango::Buffer::from_slice(device, &handles)?;
+//!     let sums = slango::Buffer::<[f32; 4]>::zeroed(device, 64 * 64)?;
+//!     let args = blend::BlendArgs { resources: &table, textures: &textures, sums: &sums };
+//!     blend::Shader::load(device)?.blend()?.dispatch(&args, [64, 64, 1])?;
+//!     sums.read()
+//! }
+//! ```
+//!
+//! Every generated item that takes a handle exists only with the feature `rhi`
+//! of `slango`, and the device has to offer bindless resources, which
+//! [`slango::Device::supports_bindless`](../slango/struct.Device.html#method.supports_bindless)
+//! reports. On another device, the method of a kernel that reads a resource
+//! through a handle fails with the error kind `Unsupported` of `slango`.
+//!
 //! # Compile errors
 //!
 //! The macro reports every failure as a compile error at the call. The
@@ -249,15 +294,14 @@
 //!   structure in one Slang file, or import the modules that hold their code
 //!   into one.
 //! - A structure that holds a plain value, such as a `float`, becomes a
-//!   generated struct, which holds plain values only. So does a global
-//!   structure beside a global plain value, and a structure that is a
-//!   parameter of an entry point beside a plain parameter of that entry point.
-//!   A value inside a `ConstantBuffer` of its own does not count. The macro
-//!   refuses a texture or another resource at any depth inside such a
-//!   structure, and a `ConstantBuffer` or `ParameterBlock` that holds more
-//!   than plain values. It leaves out an acceleration structure, a
-//!   `ByteAddressBuffer`, or an `RWByteAddressBuffer` that the kernel does not
-//!   use, at any depth.
+//!   generated struct, which holds only plain values and descriptor handles. So
+//!   does a global structure beside a global plain value, and a structure that
+//!   is a parameter of an entry point beside a plain parameter of that entry
+//!   point. A value inside a `ConstantBuffer` of its own does not count. The
+//!   macro refuses a texture or another resource at any depth inside such a
+//!   structure, and a `ConstantBuffer` or `ParameterBlock` that holds more than
+//!   these. It leaves out an acceleration structure, a `ByteAddressBuffer`, or
+//!   an `RWByteAddressBuffer` that the kernel does not use, at any depth.
 //!
 //!   The macro refuses this file, because `scene` holds `bias` and a buffer
 //!   with a texture:
@@ -313,11 +357,15 @@
 //! - A generic entry point gets no item, because it has no code until a link
 //!   gives it its types. Reach its specialization through `Shader::module`.
 //! - The method, the kernel struct, and the arguments struct of a kernel that
-//!   uses an acceleration structure, the methods `record_indirect` and
+//!   uses an acceleration structure or takes descriptor handles, the struct of
+//!   a structure that holds a handle, the methods `record_indirect` and
 //!   `dispatch_indirect` of every kernel struct, and every item for ray
 //!   tracing pipelines, exist only with the feature `rhi` of `slango`. With the
 //!   feature `wgpu`, a program that names one of them fails to compile with an
 //!   error such as `E0432` or `E0599`, whose text does not name the feature.
+//! - The field `resources` takes one resource table. A call with handles of
+//!   several tables uses the runtime API of `slango`, which the method
+//!   `kernel` or `pipeline` of the generated struct gives.
 //! - Three limits that a `RayTracingPipelineOptions` states are not checked
 //!   against the Slang file. They are the size of the
 //!   [ray payload](../slango/struct.RayTracingPipelineBuilder.html#method.max_payload_size),
@@ -375,8 +423,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "1.0", features = ["vendored"] }
-//! slango-macros = { version = "1.0", features = ["vendored"] }
+//! slango = { version = "2.0", features = ["vendored"] }
+//! slango-macros = { version = "2.0", features = ["vendored"] }
 //! ```
 //!
 //! Both copies of Slang are built once from one source tree, because the
@@ -414,8 +462,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! slango = { version = "1.0", default-features = false, features = ["rhi"] }
-//! slango-macros = { version = "1.0", features = ["vendored"] }
+//! slango = { version = "2.0", default-features = false, features = ["rhi"] }
+//! slango-macros = { version = "2.0", features = ["vendored"] }
 //! ```
 //!
 //! The macro's copy of `slango` keeps the backend `wgpu`, because it only
@@ -462,46 +510,6 @@
 //!
 //! The generated items follow the Slang file. A change of the file can change
 //! them, whatever the version of this crate.
-//!
-//! # Changes from 1.0.0
-//!
-//! The generated structs gained methods. A program that defines an inherent
-//! method of its own with the name of one of them on the same struct no longer
-//! compiles, because the name is then defined twice. Rename that method. The
-//! new methods are these:
-//!
-//! - `record` and `record_groups` of each kernel struct and, with the feature
-//!   `rhi` of `slango`, `record_indirect` and `dispatch_indirect`.
-//! - `record` of `ShaderRayTracingPipeline`.
-//! - `Shader::ray_tracing_pipeline_with`. When a kernel has this name, `Shader`
-//!   has the method that returns the kernel instead.
-//! - `Shader::link_modules` and `Shader::from_module`, with the feature `rhi`
-//!   of `slango`. When a kernel has one of these names, `Shader` has the
-//!   method that returns the kernel, and not the link method of that name.
-//!
-//! The macro now reports a kernel that uses two parameters with one path with
-//! an error that names the kernel and the path. In most cases, the release
-//! `1.0.0` reported two items that become one Rust name instead. Rename one of
-//! the two parameters.
-//!
-//! The macro now refuses a `ConstantBuffer` or `ParameterBlock` that holds
-//! more than plain values inside a structure that becomes a generated struct,
-//! and [Limits](#limits) shows what to write instead. With the release
-//! `1.0.0`, the compiler reported a missing field inside the generated code.
-//! A file that compiled with the feature `wgpu` of `slango` still does. With
-//! that feature, it no longer has a generated struct that only the items left
-//! out use, as the documentation of [`shader!`] describes, so a program that
-//! names such a struct there no longer compiles.
-//!
-//! With the feature `wgpu`, the macro no longer refuses a parameter without a
-//! Rust type, such as a structured buffer of `float3`, when only a kernel that
-//! uses an acceleration structure or the items for ray tracing pipelines take
-//! it. The documentation of [`shader!`] has the rule.
-//!
-//! A structure that becomes a generated struct can now have a member that is
-//! an acceleration structure, a `ByteAddressBuffer`, or an
-//! `RWByteAddressBuffer` when the kernel does not use that member. The release
-//! `1.0.0` refused it.
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
@@ -591,6 +599,81 @@
 //!
 //! The generated items for ray tracing pipelines are new, as
 //! [Ray tracing](#ray-tracing) describes.
+//!
+//! # Changes from 1.0.0
+//!
+//! The generated structs gained methods. A program that defines an inherent
+//! method of its own with the name of one of them on the same struct no longer
+//! compiles, because the name is then defined twice. Rename that method. The
+//! new methods are these:
+//!
+//! - `record` and `record_groups` of each kernel struct and, with the feature
+//!   `rhi` of `slango`, `record_indirect` and `dispatch_indirect`.
+//! - `record` of `ShaderRayTracingPipeline`.
+//! - `Shader::ray_tracing_pipeline_with`. When a kernel has this name, `Shader`
+//!   has the method that returns the kernel instead.
+//! - `Shader::link_modules` and `Shader::from_module`, with the feature `rhi`
+//!   of `slango`. When a kernel has one of these names, `Shader` has the
+//!   method that returns the kernel, and not the link method of that name.
+//!
+//! The macro now reports a kernel that uses two parameters with one path with
+//! an error that names the kernel and the path. In most cases, the release
+//! `1.0.0` reported two items that become one Rust name instead. Rename one of
+//! the two parameters.
+//!
+//! The macro now refuses a `ConstantBuffer` or `ParameterBlock` that holds
+//! more than plain values and descriptor handles inside a structure that
+//! becomes a generated struct, and [Limits](#limits) shows what to write
+//! instead. With the release `1.0.0`, the compiler reported a missing field
+//! inside the generated code. A file that compiled with the feature `wgpu` of
+//! `slango` still does. With that feature, it no longer has a generated struct
+//! that only the items left out use, as the documentation of [`shader!`]
+//! describes, so a program that names such a struct there no longer compiles.
+//!
+//! With the feature `wgpu`, the macro no longer refuses a parameter without a
+//! Rust type, such as a structured buffer of `float3`, when only a kernel that
+//! uses an acceleration structure or takes descriptor handles, or the items
+//! for ray tracing pipelines, take it. The documentation of [`shader!`] has the
+//! rule.
+//!
+//! A structure that becomes a generated struct can now have a member that is
+//! an acceleration structure, a `ByteAddressBuffer`, or an
+//! `RWByteAddressBuffer` when the kernel does not use that member. The release
+//! `1.0.0` refused it.
+//!
+//! The release `1.0.0` of this crate took a `DescriptorHandle` in a Slang file
+//! for a `uint2`. The macro now gives a handle its own type, which changes the
+//! generated items of such a file, as [Descriptor handles](#descriptor-handles)
+//! describes:
+//!
+//! - A handle among the parameters of a kernel had a field `[u32; 2]`. When the
+//!   kernel reads a resource through any handle, the field now has a handle
+//!   type of `slango`, such as `slango::TextureHandle`, and the arguments have
+//!   the field `resources`. Give both the table and its handles. Any other
+//!   kernel has no field for the handle, so remove it from the struct
+//!   expression.
+//! - A structure of plain values with a handle was one field of the arguments,
+//!   such as `frame`. Where the arguments have no field for the handle, each
+//!   other field of the structure is now a field of its own, such as
+//!   `frame_exposure`, so set these.
+//! - The struct of a structure in a structured buffer has a field of the handle
+//!   type instead of `[u32; 2]`, and no implementation of [`Default`]. Create it
+//!   with `new`. The struct exists only with the feature `rhi` of `slango`, and
+//!   so does each kernel that uses a buffer of it. For a program with the
+//!   feature `wgpu`, declare the field as a `uint2` in the Slang file.
+//! - With the feature `rhi`, the macro refuses a file with a kernel that reads
+//!   a resource through a handle and has a handle for which `slango` has no
+//!   type, such as one of a `TextureCube`, among its parameters. With both
+//!   features, it also refuses such a kernel with a parameter that can hide a
+//!   handle, such as a structured buffer of a `Tuple` with a `uint2`. Move the
+//!   kernel to a file of its own, and load that file with
+//!   [`slango::Device::load_module`](../slango/struct.Device.html#method.load_module)
+//!   when `slango` accepts it.
+//! - With the feature `rhi`, the macro refuses a file with a kernel that uses a
+//!   structured buffer of handles for which `slango` has no type, of arrays of
+//!   handles, or of a structure with a field of either, even when the kernel
+//!   reads no resource through a handle. Where no kernel reads through such a
+//!   handle, declare it as a `uint2`.
 
 use proc_macro::TokenStream;
 use quote::quote;
@@ -657,8 +740,9 @@ const EXPECTED_PATH: &str =
 ///   reference to the `Shader`.
 ///
 ///   The method, the kernel struct, and the arguments struct of a kernel that
-///   uses an acceleration structure exist only with the feature `rhi` of
-///   `slango`.
+///   uses an acceleration structure or takes a descriptor handle, a value of 8
+///   bytes that names a buffer, a texture, a sampler, or an acceleration
+///   structure, exist only with the feature `rhi` of `slango`.
 ///
 ///   The methods `record` and `record_groups` of the kernel struct add the
 ///   same runs to a [`slango::Batch`](../slango/struct.Batch.html), which
@@ -682,14 +766,28 @@ const EXPECTED_PATH: &str =
 ///   structure among the values or the elements of a structured buffer has
 ///   the generated struct of that structure as its type.
 ///
+///   A `DescriptorHandle` is a
+///   [`slango::BufferHandle`](../slango/type.BufferHandle.html), a
+///   [`slango::RwBufferHandle`](../slango/type.RwBufferHandle.html), a
+///   [`slango::TextureHandle`](../slango/type.TextureHandle.html), a
+///   [`slango::SamplerHandle`](../slango/type.SamplerHandle.html), or a
+///   [`slango::TlasHandle`](../slango/type.TlasHandle.html), also as the
+///   element of a structured buffer. A kernel whose code reads a resource
+///   through a handle has the field `resources`, a
+///   [`&slango::ResourceTable`](../slango/struct.ResourceTable.html). Any
+///   other kernel has no field for a handle, for a buffer of handles that it
+///   does not use, or for a structure among the values that holds a handle,
+///   and has a field for each other member of that structure.
+///
 ///   A constant buffer or a parameter block whose element is a structure with
 ///   a name in the file, such as `ConstantBuffer<Settings> block;`, is one
 ///   field of the struct of that structure, such as `block: Settings`, when
-///   the structure and those inside it hold plain values only. In every other
-///   case, such as a `cbuffer` or a parameter block that also holds a
-///   texture, each member is a field of its own, such as `block_scale`. The
-///   section Limits of the [crate] states where the macro refuses such a
-///   buffer.
+///   the structure and those inside it hold only plain values and, for a
+///   kernel whose code reads a resource through a handle, descriptor handles.
+///   In every other case, such as a `cbuffer` or a parameter block that also
+///   holds a texture, each member is a field of its own, such as
+///   `block_scale`. The section Limits of the [crate] states where the macro
+///   refuses such a buffer.
 /// - For a file with a ray generation entry point, a function marked
 ///   `[shader("raygeneration")]` that starts the tracing of rays, the items for
 ///   its ray tracing pipelines, which exist only with the feature `rhi` of
@@ -716,7 +814,8 @@ const EXPECTED_PATH: &str =
 ///     [`slango::RayTracingPipeline`](../slango/struct.RayTracingPipeline.html).
 ///   - `RayTracingArgs`, the arguments of a trace, with one public field for
 ///     each global parameter of the file, by the rules of the arguments of a
-///     kernel. A parameter that no entry point uses has a field too.
+///     kernel. A parameter that no entry point uses has a field too, except
+///     a handle when no entry point reads a resource through one.
 /// - For each Slang structure that a kernel or a trace takes, a struct whose
 ///   name is the name of the structure in upper camel case, with one public
 ///   field for each field of the structure and a `const fn new` that takes
@@ -724,6 +823,10 @@ const EXPECTED_PATH: &str =
 ///   in every `bool`, and `Eq` and `Hash` when neither it nor a structure
 ///   inside it holds an `f32`. Each structure is generated once, however many
 ///   kernels and traces take it.
+///
+///   The struct of a structure that holds a descriptor handle, also in a
+///   structure inside it, exists only with the feature `rhi` of `slango`. It
+///   has no `Default`, because only a resource table issues a handle.
 ///
 /// Every generated name splits the Slang name into words at `_` and `.`,
 /// between a lowercase letter or a digit and an uppercase letter, and before
@@ -768,12 +871,19 @@ const EXPECTED_PATH: &str =
 /// let wide = layouts::Wide { a: 0.0, b: 0.0, c: 0.0, d: 0.0, e: 0, f: 0, g: 0, h: 0 };
 /// ```
 ///
+/// The struct of an element that holds a descriptor handle has fields at
+/// offsets of its own and no assertion, because a handle in Rust also names the
+/// table that issued it and is larger than its 8 bytes in GPU memory. A
+/// `slango::Buffer` of it still holds the layout that Slang gives the
+/// structure, and only `new` creates a value.
+///
 /// A structure that is only a value has no padding, because a dispatch sets
 /// each of its fields by its path through the runtime API of `slango`, so
 /// every check of `slango` still runs. All its fields are public, so a struct
 /// expression compiles, but it stops compiling when a structured buffer of
-/// the file takes the structure as its element. `new` and `default` are the
-/// stable ways to create a value of every generated struct of a structure.
+/// the file takes the structure as its element. `new`, and `default` where the
+/// struct has it, are the stable ways to create a value of every generated
+/// struct of a structure.
 ///
 /// The generated code follows the backend of the `slango` of the calling
 /// crate, which a build has exactly one of:
@@ -819,6 +929,12 @@ const EXPECTED_PATH: &str =
 /// - A parameter for which the macro has no Rust type, such as a structured
 ///   buffer of `float3`, a 64-bit scalar, or a texture inside a structure
 ///   that becomes a generated struct.
+/// - In code that reads a resource through a descriptor handle, a handle of any
+///   type but a structured buffer, a `Texture2D` with `float` results, a
+///   `SamplerState`, or an acceleration structure. Examples are a handle of a
+///   comparison sampler, of a combined texture and sampler, or of a read-write
+///   texture, and an array of handles. Use a structured buffer of handles in
+///   place of an array.
 /// - A kernel that uses a pointer, a `ByteAddressBuffer`, an
 ///   `RWByteAddressBuffer`, or cooperative vectors. A program loads such a file
 ///   with
@@ -836,21 +952,23 @@ const EXPECTED_PATH: &str =
 /// - Two Slang names that give the same Rust name, such as two different
 ///   structures of one name, a Slang name that gives the name of another
 ///   generated item, such as a kernel `miss` in a file with a ray generation
-///   entry point, a name reserved for a later version, as the section
+///   entry point or a parameter `resources` of a kernel that has the field for
+///   the resource table, a name reserved for a later version, as the section
 ///   Versions of the [crate] lists them, or a Slang name that gives no usable
 ///   Rust name, such as `self`.
 ///
-/// A parameter or a field without a Rust type is an error only with the
-/// feature `rhi` of `slango` when it belongs to a kernel that uses an
-/// acceleration structure or to the items for ray tracing pipelines, because
-/// these exist only with that feature. With the feature `wgpu`, the file
-/// compiles. The generated code then leaves out every struct that only they
-/// use, and the documentation of `Shader` does not name the kernel.
+/// A parameter or a field without a Rust type is an error only with the feature
+/// `rhi` of `slango` when it belongs to a kernel that uses an acceleration
+/// structure or takes descriptor handles, or to the items for ray tracing
+/// pipelines, because these exist only with that feature. With the feature
+/// `wgpu`, the file compiles. The generated code then leaves out every struct
+/// that only they use, and the documentation of `Shader` does not name the
+/// kernel.
 ///
 /// Every kernel takes each global parameter, so a global parameter without a
 /// Rust type is an error with both features when the file also has a kernel
-/// that uses no acceleration structure. What `slango` itself refuses, such as
-/// a 64-bit scalar or a pointer, is always an error with both features.
+/// that does neither. What `slango` itself refuses, such as a 64-bit scalar or
+/// a pointer, is always an error with both features.
 ///
 /// # Examples
 ///

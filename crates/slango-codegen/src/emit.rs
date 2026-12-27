@@ -2,16 +2,19 @@ use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::slice;
 
 use slango::__private::{
-    Access, ElementType, Interface, KernelInterface, LoadedModule, Parameter, ParameterKind,
-    Precompiled, RayTracingStage, Scalar, UniformStructure, slang_type,
+    Access, Interface, KernelInterface, LoadedModule, Parameter, ParameterKind, Pointee,
+    Precompiled, RayTracingInterface, RayTracingStage, UniformStructure, slang_type,
 };
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::names::{Scope, ident, snake_case, upper_camel_case};
-use types::{GENERATE, Inputs, Owner, scalar_type, struct_type, unsupported, value_type};
+use handles::{element_type, handle_type};
+use types::{GENERATE, Inputs, Owner, struct_type, unsupported, value_type};
 
+mod handles;
 #[cfg(test)]
 mod pretty;
 mod ray_tracing;
@@ -45,6 +48,7 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         dependencies,
         modules,
         ray_tracing,
+        pointees,
     } = interface;
     let tracking = dependencies
         .iter()
@@ -58,43 +62,19 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         .iter()
         .any(|entry_point| entry_point.stage == RayTracingStage::RayGeneration)
         .then_some(ray_tracing);
-    let mut refusals = Vec::new();
-    let mut plan = |inputs: Inputs<'_>, is_rhi_only: bool| {
-        let checked = if is_rhi_only {
-            structs::Structures::collect(&[inputs]).map(drop)
-        } else {
-            Ok(())
-        };
-        match checked.and_then(|()| plan_arguments(inputs)) {
-            Err(error) if is_rhi_only && error.kind() == ErrorKind::Unsupported => {
-                refusals.push(error.to_string());
-                Ok(None)
-            }
-            planned => planned.map(Some),
-        }
-    };
-    let mut planned = Vec::with_capacity(kernels.len());
-    for kernel in kernels {
-        let is_rhi_only = uses_acceleration_structure(kernel);
-        if let Some(plan) = plan(Inputs::of_kernel(kernel), is_rhi_only)? {
-            planned.push((kernel, plan));
-        }
-    }
-    let ray_tracing = match ray_tracing {
-        Some(items) => plan(Inputs::of_ray_tracing(items), true)?.map(|plan| (items, plan)),
-        None => None,
-    };
+    let Planned {
+        kernels: planned,
+        ray_tracing,
+        refusals,
+    } = Planned::new(kernels, ray_tracing, pointees)?;
     let embedded = embedded(encoded, modules, &refusals)?;
     let inputs: Vec<Inputs<'_>> = planned
         .iter()
-        .map(|(kernel, _)| Inputs::of_kernel(kernel))
-        .chain(
-            ray_tracing
-                .iter()
-                .map(|(items, _)| Inputs::of_ray_tracing(items)),
-        )
+        .map(|(_, inputs, _)| inputs)
+        .chain(ray_tracing.iter().map(|(_, inputs, _)| inputs))
+        .cloned()
         .collect();
-    let structures = structs::Structures::collect(&inputs)?;
+    let structures = structs::Structures::collect(&inputs, pointees)?;
     let mut types = Scope::reserving(&["Shader"], "the struct `Shader`");
     types.reserve(&RESERVED_TYPES, "a type reserved for a later version");
     let mut shader_items = Scope::reserving(&SHADER_ITEMS, "an item of `Shader`");
@@ -103,8 +83,16 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         "an item of `Shader` reserved for a later version",
     );
     let ray_tracing = ray_tracing
-        .map(|(items, plan)| {
-            ray_tracing::items(items, kernels, &plan, &mut types, &mut shader_items)
+        .map(|(items, inputs, plan)| {
+            let omitted = omitted_handles(&inputs, "the code of the ray tracing entry points");
+            ray_tracing::items(
+                items,
+                kernels,
+                &plan,
+                omitted.as_ref(),
+                &mut types,
+                &mut shader_items,
+            )
         })
         .transpose()?;
     let ray_tracing_doc = ray_tracing.as_ref().map(|_| {
@@ -322,6 +310,58 @@ fn embedded(encoded: &[u8], modules: &[LoadedModule], refusals: &[String]) -> Re
     })
 }
 
+/// The arguments of the items that a module gets.
+struct Planned<'a> {
+    kernels: Vec<PlannedKernel<'a>>,
+    ray_tracing: Option<(&'a RayTracingInterface, Inputs<'a>, Plan)>,
+    /// The errors of the items that only the backend rhi has and that are left
+    /// out because the generator does not support what they take.
+    refusals: Vec<String>,
+}
+
+impl<'a> Planned<'a> {
+    fn new(
+        kernels: &'a [KernelInterface],
+        ray_tracing: Option<&'a RayTracingInterface>,
+        pointees: &'a [Pointee],
+    ) -> Result<Self> {
+        let mut refusals = Vec::new();
+        let mut plan = |inputs: &Inputs<'a>, is_rhi_only: bool| {
+            let structures = structs::Structures::collect(slice::from_ref(inputs), pointees);
+            match structures.and_then(|_| plan_arguments(inputs)) {
+                Err(error) if is_rhi_only && error.kind() == ErrorKind::Unsupported => {
+                    refusals.push(error.to_string());
+                    Ok(None)
+                }
+                planned => planned.map(Some),
+            }
+        };
+        let mut planned = Vec::with_capacity(kernels.len());
+        for kernel in kernels {
+            let inputs = Inputs::of_kernel(kernel, pointees);
+            let is_rhi_only = rhi_only_reason(kernel, &inputs).is_some();
+            if let Some(plan) = plan(&inputs, is_rhi_only)? {
+                planned.push((kernel, inputs, plan));
+            }
+        }
+        let ray_tracing = match ray_tracing {
+            Some(items) => {
+                let inputs = Inputs::of_ray_tracing(items, pointees);
+                plan(&inputs, true)?.map(|plan| (items, inputs, plan))
+            }
+            None => None,
+        };
+        Ok(Self {
+            kernels: planned,
+            ray_tracing,
+            refusals,
+        })
+    }
+}
+
+/// A kernel with its inputs and the plan of its arguments.
+type PlannedKernel<'a> = (&'a KernelInterface, Inputs<'a>, Plan);
+
 /// The generated code of the kernels of a module.
 struct Kernels {
     /// The items of each kernel.
@@ -332,17 +372,16 @@ struct Kernels {
 }
 
 impl Kernels {
-    /// Generates the code of `kernels`, each with the plan of its arguments,
-    /// and takes the names of their types in `types` and those of their
-    /// methods in `shader_items`.
+    /// Generates the code of `kernels` and takes the names of their types in
+    /// `types` and those of their methods in `shader_items`.
     fn generate(
-        kernels: Vec<(&KernelInterface, Plan)>,
+        kernels: Vec<PlannedKernel<'_>>,
         types: &mut Scope,
         shader_items: &mut Scope,
     ) -> Result<Self> {
         let mut items = Vec::with_capacity(kernels.len());
         let mut methods = Vec::with_capacity(kernels.len());
-        for (kernel, plan) in kernels {
+        for (kernel, inputs, plan) in kernels {
             let slang_name = &kernel.name;
             let what = format!("the kernel `{slang_name}`");
             let name = upper_camel_case(slang_name);
@@ -355,15 +394,15 @@ impl Kernels {
             let KernelItems {
                 items: kernel_items,
                 indirect,
-            } = kernel_items(kernel, plan, &type_name, &args_name);
+            } = kernel_items(kernel, &inputs, plan, &type_name, &args_name);
             let method = kernel_method(slang_name, &method_name, &type_name);
             let method_name = method_name.to_string();
-            let doc = if uses_acceleration_structure(kernel) {
+            let doc = if let Some(reason) = rhi_only_reason(kernel, &inputs) {
                 items.push(quote! {
                     ::slango::__private::rhi_only! { #kernel_items #indirect #method }
                 });
                 format!(
-                    " The method `{method_name}` returns the kernel `{slang_name}`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`."
+                    " The method `{method_name}` returns the kernel `{slang_name}`, which {reason}, so the method exists only with the feature `rhi` of `slango`."
                 )
             } else {
                 items.push(quote! {
@@ -382,9 +421,23 @@ impl Kernels {
     }
 }
 
-/// Returns whether the code of a kernel uses an acceleration structure, so
-/// that its items exist for the backend rhi only, because the backend wgpu
-/// runs no such kernel.
+/// Returns why the items of a kernel with `inputs` exist for the backend rhi
+/// only, as a phrase that follows the kernel, or [`None`] when they exist for
+/// both backends.
+///
+/// The backend wgpu runs no kernel that uses an acceleration structure and
+/// creates no descriptor handle.
+fn rhi_only_reason(kernel: &KernelInterface, inputs: &Inputs<'_>) -> Option<&'static str> {
+    if uses_acceleration_structure(kernel) {
+        Some("uses an acceleration structure")
+    } else if inputs.takes_handles() {
+        Some("takes descriptor handles")
+    } else {
+        None
+    }
+}
+
+/// Returns whether the code of a kernel uses an acceleration structure.
 fn uses_acceleration_structure(kernel: &KernelInterface) -> bool {
     kernel.parameters.iter().any(|parameter| {
         matches!(
@@ -436,7 +489,8 @@ struct Argument {
 /// give each parameter its value, in the order of the parameters. An
 /// acceleration structure or a byte-address buffer that a kernel does not use
 /// has neither, because no device needs it set and a program with the backend
-/// wgpu cannot create what it takes.
+/// wgpu cannot create what it takes. The resource table of code that uses the
+/// bindless heap comes first in both.
 struct Plan {
     arguments: Vec<Argument>,
     calls: Vec<TokenStream>,
@@ -509,12 +563,15 @@ impl Outermost<'_> {
 
 /// Returns the fields of the arguments of one owner and the calls that set
 /// its parameters from them.
-fn plan_arguments(inputs: Inputs<'_>) -> Result<Plan> {
+fn plan_arguments(inputs: &Inputs<'_>) -> Result<Plan> {
     let Inputs {
         owner,
         parameters,
         structures,
+        uses_bindless,
+        ..
     } = inputs;
+    let owner = *owner;
     let mut outermost: Vec<Outermost<'_>> = structures
         .iter()
         .filter(|structure| {
@@ -530,11 +587,18 @@ fn plan_arguments(inputs: Inputs<'_>) -> Result<Plan> {
     let mut scope = Scope::default();
     let mut arguments = Vec::with_capacity(parameters.len());
     let mut calls = Vec::with_capacity(parameters.len());
+    if *uses_bindless {
+        let argument = resources_argument(owner, &mut scope)?;
+        let field = &argument.name;
+        calls.push(quote!(.resources(args.#field)));
+        arguments.push(argument);
+    }
     for parameter in parameters {
         if has_no_argument(parameter) {
             continue;
         }
         let path = &parameter.path;
+        let method = format_ident!("{}", call_method(&parameter.kind));
         let found = outermost
             .iter_mut()
             .find_map(|outer| inside(path, &outer.structure.path).map(|rest| (outer, rest)));
@@ -545,11 +609,10 @@ fn plan_arguments(inputs: Inputs<'_>) -> Result<Plan> {
                 .split('.')
                 .map(|part| ident(&snake_case(part), &what))
                 .collect::<Result<Vec<_>>>()?;
-            calls.push(quote!(.set(#path, args.#field #(.#access)*)));
+            calls.push(quote!(.#method(#path, args.#field #(.#access)*)));
         } else {
-            let argument = argument(owner, parameter, &mut scope)?;
+            let argument = argument(inputs, parameter, &mut scope)?;
             let field = &argument.name;
-            let method = format_ident!("{}", call_method(&parameter.kind));
             calls.push(quote!(.#method(#path, args.#field)));
             arguments.push(argument);
         }
@@ -572,6 +635,34 @@ fn has_no_argument(parameter: &Parameter) -> bool {
     )
 }
 
+/// Returns the field for the resource table, which code that uses the bindless
+/// heap needs whatever its parameters are.
+fn resources_argument(owner: Owner<'_>, scope: &mut Scope) -> Result<Argument> {
+    Ok(Argument {
+        name: scope.take(
+            "resources".to_owned(),
+            format!("the resource table of {owner}"),
+        )?,
+        ty: quote!(&'a ::slango::ResourceTable),
+        doc: format!(
+            " The resource table that issued the descriptor handles, the values through which {} reaches resources, and that keeps those resources alive.",
+            owner.reader()
+        ),
+        borrows: true,
+    })
+}
+
+/// Returns the paragraph of the documentation of the arguments struct that
+/// names the descriptor handles without a field, when there are any.
+fn omitted_handles(inputs: &Inputs<'_>, code: &str) -> Option<TokenStream> {
+    inputs.omits_handles.then(|| {
+        let doc = format!(
+            " A descriptor handle, a value that names a resource, has no field, and neither has a buffer of handles that {code} does not use, because {code} reaches no resource through a handle."
+        );
+        quote!(#[doc = ""] #[doc = #doc])
+    })
+}
+
 /// The items of one kernel, apart from its method of `Shader`.
 struct KernelItems {
     /// The arguments struct and the kernel struct with the methods that both
@@ -584,6 +675,7 @@ struct KernelItems {
 
 fn kernel_items(
     kernel: &KernelInterface,
+    inputs: &Inputs<'_>,
     plan: Plan,
     type_name: &Ident,
     args_name: &Ident,
@@ -591,10 +683,11 @@ fn kernel_items(
     let KernelInterface {
         name,
         thread_group_size,
-        parameters,
         ..
     } = kernel;
-    let exception = parameters.iter().any(has_no_argument).then(|| {
+    let omitted = omitted_handles(inputs, "the kernel");
+    let unused = |parameter: &&Parameter| has_no_argument(parameter);
+    let exception = inputs.parameters.iter().any(unused).then(|| {
         quote! {
             /// The one exception is an acceleration structure or a
             /// byte-address buffer that the kernel does not use, which has
@@ -689,6 +782,7 @@ fn kernel_items(
         /// does not use has a field too, so the fields do not change when the
         /// compiler drops a parameter.
         #exception
+        #omitted
         #[derive(Clone, Copy, Debug)]
         pub struct #args_name #lifetime {
             #declarations
@@ -815,9 +909,15 @@ fn kernel_items(
     KernelItems { items, indirect }
 }
 
-fn argument(owner: Owner<'_>, parameter: &Parameter, scope: &mut Scope) -> Result<Argument> {
+fn argument(inputs: &Inputs<'_>, parameter: &Parameter, scope: &mut Scope) -> Result<Argument> {
+    let Inputs {
+        owner, pointees, ..
+    } = *inputs;
     let reader = owner.reader();
     let Parameter { path, kind } = parameter;
+    let refused = |refusal: handles::Refusal| {
+        refusal.into_error(|text| unsupported(owner, path, &format!("it is {text}")))
+    };
     let (ty, doc, borrows) = match kind {
         ParameterKind::Value(value) => (
             value_type(value),
@@ -827,7 +927,7 @@ fn argument(owner: Owner<'_>, parameter: &Parameter, scope: &mut Scope) -> Resul
         ParameterKind::Buffer {
             access, element, ..
         } => {
-            let element = element_type(owner, path, element)?;
+            let element = element_type(element, pointees).map_err(refused)?;
             let access = match access {
                 Access::ReadOnly => "reads",
                 Access::ReadWrite => "reads and writes",
@@ -838,6 +938,13 @@ fn argument(owner: Owner<'_>, parameter: &Parameter, scope: &mut Scope) -> Resul
                 true,
             )
         }
+        ParameterKind::Handle(handle) => (
+            handle_type(handle, pointees).map_err(refused)?,
+            format!(
+                " The descriptor handle for the parameter `{path}`, through which {reader} reaches a resource of [`resources`](Self::resources)."
+            ),
+            false,
+        ),
         ParameterKind::Texture {
             access,
             name,
@@ -899,6 +1006,7 @@ fn call_method(kind: &ParameterKind) -> &'static str {
     match kind {
         ParameterKind::Value(_) => "set",
         ParameterKind::Buffer { .. } => "bind",
+        ParameterKind::Handle(_) => "handle",
         ParameterKind::Texture { .. } => "texture",
         ParameterKind::Sampler { .. } => "sampler",
         ParameterKind::AccelerationStructure { .. } => "tlas",
@@ -939,32 +1047,6 @@ fn parameter_description(owner: Owner<'_>, path: &str) -> String {
 /// `outer`, or `None` when `path` is not inside it.
 fn inside<'a>(path: &'a str, outer: &str) -> Option<&'a str> {
     path.strip_prefix(outer)?.strip_prefix('.')
-}
-
-/// Returns the Rust type of the elements of the structured buffer at `path`,
-/// or an error when no element type of `slango` and no generated struct
-/// matches them.
-fn element_type(owner: Owner<'_>, path: &str, element: &ElementType) -> Result<TokenStream> {
-    let reason = match element {
-        ElementType::Plain { scalar, components } => {
-            let rust = match scalar {
-                Scalar::Int32 | Scalar::Uint32 | Scalar::Float32 => Some(scalar_type(*scalar)),
-                Scalar::Bool => None,
-            };
-            match (rust, components) {
-                (Some(rust), 1) => return Ok(rust),
-                (Some(rust), 4) => return Ok(quote!([#rust; 4])),
-                _ => no_element(&slang_type(*scalar, *components)),
-            }
-        }
-        ElementType::OtherPlain { name } => no_element(name),
-        ElementType::Structure(structure) => return struct_type(&structure.name),
-        ElementType::Composite => {
-            "it is a structured buffer of a matrix, an array, or another composite type, which has no built-in element type in slango"
-                .to_owned()
-        }
-    };
-    Err(unsupported(owner, path, &reason))
 }
 
 /// Returns the text of a path of a file that Slang read, or an error when it
@@ -1048,10 +1130,6 @@ fn included_files<'a>(modules: &[&'a LoadedModule]) -> Vec<(&'a LoadedModule, &'
 /// A path that names no file stands for itself.
 fn identity(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
-}
-
-fn no_element(name: &str) -> String {
-    format!("it is a structured buffer of `{name}`, which has no built-in element type in slango")
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ use slang_rhi_sys::{
 };
 
 use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region, check_region};
+use crate::buffer_handles::HandleEvents;
 use crate::command::CommandEncoder;
 use crate::device::{Device, DeviceInfo, DeviceType};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
@@ -29,6 +30,7 @@ use crate::guard;
 use crate::owned::Owned;
 use crate::query::{create_pool, is_resolved, read_results};
 use crate::ray_tracing::RayTracingPipelineFlags;
+use crate::resource_table::Attachments;
 
 use self::micromap::{LinkFacts, LinkShape, MicromapBuild, RawLinks, check_link, check_link_form};
 use self::spheres::{
@@ -654,6 +656,11 @@ impl StateProbe {
 
 #[cfg(test)]
 impl Retained {
+    /// Returns the address of the structure.
+    pub(crate) fn address(&self) -> usize {
+        self.structure.as_non_null().addr().get()
+    }
+
     /// Keeps `structure` with a state of its own that names nothing.
     pub(crate) fn of(structure: Owned<IAccelerationStructure>) -> Self {
         Self {
@@ -663,10 +670,11 @@ impl Retained {
     }
 }
 
-/// A structure that a shader object binds, with the number of structures that
-/// the command encoder wrote before the binding, and the flags of the ray
-/// tracing pipeline that it is bound for, or `None` for a ray query, which
-/// needs no flags on Vulkan.
+/// A structure that a shader object binds, or that is an entry of a resource
+/// table attached to a pass, with the number of structures that the command
+/// encoder wrote before the binding, and the flags of the ray tracing pipeline
+/// that it is bound for, or `None` for a ray query, which needs no flags on
+/// Vulkan.
 #[derive(Debug)]
 struct Binding {
     written: usize,
@@ -688,17 +696,58 @@ impl Binding {
 /// structures and micromaps that its builds and copies write, the changes of
 /// state that a submission of its command buffer applies, and the structures
 /// that its shader objects bind. It also keeps the buffers whose addresses the
-/// shader objects hold, because slang-rhi keeps no reference to such a buffer.
+/// shader objects hold, because slang-rhi keeps no reference to such a buffer,
+/// and the entries of the resource tables that the encoder holds.
 #[derive(Debug, Default)]
 pub(crate) struct Recording {
     written: Vec<NonNull<IAccelerationStructure>>,
     updates: Vec<StateUpdate>,
     micromaps: Vec<MicromapBuild>,
     retained: Vec<Binding>,
+    /// The places in `retained` of the entries of the attached resource tables
+    /// that the last pass can reach.
+    entries: Range<usize>,
     addressed: Vec<Owned<IBuffer>>,
+    attachments: Attachments,
+    handles: HandleEvents,
 }
 
 impl Recording {
+    /// Returns the writes of buffers and the binds of buffers with handles.
+    pub(crate) fn handles(&self) -> &HandleEvents {
+        &self.handles
+    }
+
+    pub(crate) fn handles_mut(&mut self) -> &mut HandleEvents {
+        &mut self.handles
+    }
+
+    pub(crate) fn attachments(&self) -> &Attachments {
+        &self.attachments
+    }
+
+    pub(crate) fn attachments_mut(&mut self) -> &mut Attachments {
+        &mut self.attachments
+    }
+
+    /// Checks that no earlier command of the recording writes `structure`, an
+    /// entry of an attached resource table, or a bottom-level structure that it
+    /// names, for the pass that `operation` begins.
+    pub(crate) fn check_entry(&self, structure: &Retained, operation: Operation) -> Result<()> {
+        let what = "an acceleration structure of an attached resource table";
+        check_not_written(self, structure.structure.as_non_null(), what, operation)?;
+        for bottom_level in &structure.state.borrow().bottom_levels {
+            let raw = bottom_level.structure.structure.as_non_null();
+            check_not_written(
+                self,
+                raw,
+                "a bottom-level structure that an acceleration structure of an attached resource table names",
+                operation,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn retain_buffer(&mut self, buffer: Owned<IBuffer>) {
         self.addressed.push(buffer);
     }
@@ -719,8 +768,32 @@ impl Recording {
         });
     }
 
-    /// Returns the count of the structures that the shader objects have bound
-    /// so far.
+    /// Keeps `structures`, the entries of the attached resource tables, for the
+    /// pass that begins.
+    pub(crate) fn retain_entries<'s>(&mut self, structures: impl Iterator<Item = &'s Retained>) {
+        let first = self.bindings();
+        for structure in structures {
+            self.retain(structure.clone(), None);
+        }
+        self.entries = first..self.bindings();
+    }
+
+    /// Records that a ray tracing pipeline of the flags `flags`, whose code
+    /// reaches resources through handles, dispatches rays in the last pass, so
+    /// that a submission checks the flags against the contents of every entry
+    /// that [`Recording::retain_entries`] kept for the pass.
+    ///
+    /// Each pipeline of the pass needs the flags of these contents, so an entry
+    /// keeps only the flags that all of them have.
+    pub(crate) fn mark_entries_traced(&mut self, flags: RayTracingPipelineFlags) {
+        for entry in &mut self.retained[self.entries.clone()] {
+            entry.pipeline_flags = Some(entry.traced_flags().unwrap_or(flags) & flags);
+            entry.traced = true;
+        }
+    }
+
+    /// Returns the count of the structures that the encoder has kept for its
+    /// passes so far.
     pub(crate) fn bindings(&self) -> usize {
         self.retained.len()
     }
@@ -757,7 +830,10 @@ impl Recording {
             updates,
             micromaps,
             retained,
+            entries: _,
             addressed,
+            attachments,
+            handles,
         } = self;
         for micromap in micromaps {
             micromap.apply();
@@ -765,7 +841,8 @@ impl Recording {
         for update in updates {
             update.apply();
         }
-        drop((retained, addressed));
+        handles.apply();
+        drop((retained, addressed, attachments));
     }
 }
 
@@ -918,7 +995,7 @@ pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
                 let Some(needed_flags) = changes.needed_flags(bound) else {
                     return Err(Error::invalid(
                         operation,
-                        "a bound top-level acceleration structure is stale, because a bottom-level structure that it names was built, updated, or copied into after the build or the update that read it, so update or rebuild the top-level structure before the trace",
+                        "a top-level acceleration structure that is bound or in an attached resource table is stale, because a bottom-level structure that it names was built, updated, or copied into after the build or the update that read it, so update or rebuild the top-level structure before the trace",
                     ));
                 };
                 if let Some(pipeline_flags) = bound.traced_flags() {
@@ -961,7 +1038,7 @@ fn check_pipeline_flags(
         Err(Error::invalid(
             Operation::Submit,
             format!(
-                "the contents of a bound acceleration structure need the ray tracing pipeline flags {}, which the pipeline that traces it does not have, so create the pipeline with them",
+                "the contents of an acceleration structure that is bound or in an attached resource table need the ray tracing pipeline flags {}, which the pipeline that traces it does not have, so create the pipeline with them",
                 missing.names()
             ),
         ))
@@ -1111,6 +1188,12 @@ impl AccelerationStructure {
         recording: &Recording,
     ) -> Result<()> {
         check_bindable(&self.facts(), device, recording)
+    }
+
+    /// Checks that a resource table of the device `device` can take the
+    /// structure as an entry.
+    pub(crate) fn check_entry(&self, device: NonNull<IDevice>) -> Result<()> {
+        check_traceable(&self.facts(), device, Operation::GetDescriptorHandle)
     }
 
     fn facts(&self) -> StructureFacts {
@@ -2591,14 +2674,13 @@ fn check_built<'f>(
     })
 }
 
-/// Checks that a shader object of `device`, whose command encoder holds
-/// `recording`, can bind the structure of `facts`.
-fn check_bindable(
+/// Checks that a shader of the device `device` can trace the structure of
+/// `facts`, a top-level one that a submitted command buffer built.
+fn check_traceable(
     facts: &StructureFacts,
     device: NonNull<IDevice>,
-    recording: &Recording,
+    operation: Operation,
 ) -> Result<()> {
-    let operation = Operation::SetAccelerationStructure;
     check_device(
         facts.device,
         device,
@@ -2611,7 +2693,18 @@ fn check_bindable(
             "a shader binds only a top-level acceleration structure",
         ));
     }
-    check_built(facts, "the acceleration structure", operation)?;
+    check_built(facts, "the acceleration structure", operation).map(drop)
+}
+
+/// Checks that a shader object of `device`, whose command encoder holds
+/// `recording`, can bind the structure of `facts`.
+fn check_bindable(
+    facts: &StructureFacts,
+    device: NonNull<IDevice>,
+    recording: &Recording,
+) -> Result<()> {
+    let operation = Operation::SetAccelerationStructure;
+    check_traceable(facts, device, operation)?;
     check_not_written(
         recording,
         facts.raw,
@@ -3680,6 +3773,10 @@ impl CommandEncoder {
         let (query_count, query_desc) = query
             .as_ref()
             .map_or((0, ptr::null()), |query| (1, ptr::from_ref(query)));
+        self.recording()
+            .borrow_mut()
+            .handles_mut()
+            .overwrite(build.scratch.handles());
         let encoder = self.as_ptr();
         guard::call("ICommandEncoder::buildAccelerationStructure", || {
             // SAFETY: `encoder` is live while `self` lives and records no
@@ -5367,6 +5464,32 @@ mod tests {
         check_reads(std::slice::from_ref(&before)).expect("the write follows the binding");
         before.retain(top.clone(), None);
         assert_stale(&[before]);
+    }
+
+    #[test]
+    fn check_entry_refuses_a_structure_after_a_write_of_it_or_of_one_that_it_names() {
+        let log = Log::new();
+        let (bottom, top) = (kept(&log, "bottom"), kept(&log, "top"));
+        let other = kept(&log, "other");
+        build_over(&top.state, vec![bottom.clone()]).apply();
+        let operation = Operation::BeginRayTracingPass;
+        let after_write = |written: &Retained| {
+            let mut recording = Recording::default();
+            recording.record(
+                written.structure.as_non_null(),
+                update(&written.state, Vec::new(), None),
+            );
+            recording.check_entry(&top, operation)
+        };
+        after_write(&other).expect("the entry does not name it");
+        let error = after_write(&top).expect_err("the entry is written");
+        assert_invalid_with(
+            &error,
+            operation,
+            "an acceleration structure of an attached resource table is written",
+        );
+        let error = after_write(&bottom).expect_err("what the entry names is written");
+        assert_invalid_with(&error, operation, "a bottom-level structure that an");
     }
 
     #[test]

@@ -7,11 +7,12 @@ use slang_compiler_sys::{IComponentType, ISlangBlob};
 use slang_rhi_sys::{IComputePipeline, IDevice, IShaderProgram};
 
 use crate::device::{Device, DeviceType, within_limit};
-use crate::error::{self, Error, Operation, Result};
+use crate::error::{self, Error, Operation, Result, check_feature};
 use crate::guard;
 use crate::owned::Owned;
 use crate::parameters::Parameters;
 use crate::render_pipeline::{InputType, Numbers, VertexInput};
+use crate::resource_table::HeapUse;
 
 /// A shader program of a device, which holds a linked Slang program for that
 /// device.
@@ -111,12 +112,24 @@ impl ShaderProgram {
         &self.entry_point_records
     }
 
+    /// Checks that the device offers bindless resources when the generated
+    /// code of the program reaches a resource through a handle.
+    ///
+    /// A failure to compile the code passes, because the creation of the pipeline
+    /// then reports it with its diagnostics.
+    pub(crate) fn check_heap(&self, operation: Operation) -> Result<()> {
+        if self.device.info().bindless() {
+            return Ok(());
+        }
+        refuse_heap(self.parameters.heap_use(&self.linked), operation)
+    }
+
     /// Returns the parameters that a bind of a pipeline of the program has to
     /// set, after the creation of the pipeline has generated the code of the
     /// program, whose metadata says which parameters the code uses. The errors
     /// are those of `operation`.
     pub(crate) fn required_parameters(&self, operation: Operation) -> Result<Rc<Parameters>> {
-        if !self.parameters.depend_on_usage() {
+        if !self.parameters.depend_on_usage() && !self.device.info().bindless() {
             return Ok(Rc::clone(&self.parameters));
         }
         self.parameters
@@ -540,6 +553,10 @@ impl Device {
     /// [`ErrorKind::Compile`](crate::ErrorKind::Compile), with the messages of
     /// Slang as its diagnostics, when slang-rhi cannot compile the program or
     /// create the pipeline.
+    /// Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the code
+    /// reaches a resource through a `DescriptorHandle` and
+    /// [`DeviceInfo::bindless`](crate::DeviceInfo::bindless) is false.
     pub fn create_compute_pipeline(&self, program: &ShaderProgram) -> Result<ComputePipeline> {
         if program.device.as_non_null() != self.as_non_null() {
             return Err(Error::invalid(
@@ -555,6 +572,7 @@ impl Device {
         };
         let (max_size, max_threads) = self.thread_group_limits();
         check_thread_group_size(size, max_size, max_threads)?;
+        program.check_heap(Operation::CreateComputePipeline)?;
         let desc = slang_rhi_sys::ComputePipelineDesc {
             program: program.raw.as_ptr(),
             ..slang_rhi_sys::ComputePipelineDesc::default()
@@ -585,12 +603,57 @@ impl Device {
     }
 }
 
+/// Returns an error of `operation` when `heap`, which says whether code reads the
+/// bindless heap, does not let a device without bindless resources run the code.
+///
+/// A failure other than one to compile the code is returned, because it leaves
+/// unknown whether the code reads through a handle.
+fn refuse_heap(heap: slang_compiler::Result<HeapUse>, operation: Operation) -> Result<()> {
+    match heap {
+        Ok(HeapUse::Reads) => check_feature(false, "Bindless", operation),
+        Ok(HeapUse::None) => Ok(()),
+        Err(error) if error.kind() == slang_compiler::ErrorKind::Compile => Ok(()),
+        Err(error) => Err(Error::slang(operation, error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use slang_compiler::Stage;
 
     use super::{EntryPoints, check_thread_group_size, classify_entry_points, diagnostics};
     use crate::ErrorKind;
+
+    mod ffi {
+        use slang_compiler::{CompileTarget, GlobalSession, Session, Target};
+
+        use crate::ErrorKind;
+        use crate::error::Operation;
+        use crate::program::refuse_heap;
+        use crate::resource_table::HeapUse;
+
+        #[test]
+        fn a_device_without_bindless_resources_takes_code_only_when_it_reads_no_handle() {
+            const OPERATION: Operation = Operation::CreateComputePipeline;
+            let global = GlobalSession::new().expect("Slang creates a global session");
+            let session = Session::builder(&global)
+                .target(Target::new(CompileTarget::Spirv))
+                .build()
+                .expect("Slang creates a session");
+            let load = |name: &str| {
+                session
+                    .load_module_from_source(name, "broken.slang", "void main() { missing(); }")
+                    .expect_err("the call fails")
+            };
+            refuse_heap(Ok(HeapUse::None), OPERATION).expect("the code reads no handle");
+            refuse_heap(Err(load("broken")), OPERATION).expect("the pipeline reports it");
+            let error = refuse_heap(Ok(HeapUse::Reads), OPERATION).expect_err("a handle is read");
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            let error = refuse_heap(Err(load("a\0b")), OPERATION).expect_err("the use is unknown");
+            assert_eq!(error.kind(), ErrorKind::Slang);
+            assert_eq!(error.operation(), OPERATION);
+        }
+    }
 
     #[test]
     fn classify_entry_points_tells_a_kernel_a_vertex_and_fragment_pair_and_the_rest() {
