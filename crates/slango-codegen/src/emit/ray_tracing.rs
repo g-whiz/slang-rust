@@ -2,8 +2,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use slango::__private::{RayTracingEntryPoint, RayTracingInterface, RayTracingStage};
 
-use super::types::Inputs;
-use super::{Plan, plan_arguments};
+use super::Plan;
 use crate::error::Result;
 use crate::names::{Scope, upper_camel_case};
 
@@ -58,6 +57,7 @@ fn if_present(
 /// existing item.
 pub(super) fn items(
     ray_tracing: &RayTracingInterface,
+    plan: &Plan,
     types: &mut Scope,
     shader_items: &mut Scope,
 ) -> Result<TokenStream> {
@@ -90,10 +90,7 @@ pub(super) fn items(
 
     let hit_group = hit_group();
     let options = options();
-    let pipeline = pipeline(
-        &args_name,
-        &plan_arguments(Inputs::of_ray_tracing(ray_tracing))?,
-    );
+    let pipeline = pipeline(&args_name, plan);
     let method = pipeline_method(entry_points);
     Ok(quote! {
         ::slango::__private::rhi_only! {

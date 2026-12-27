@@ -323,7 +323,8 @@ pub(super) fn build_top(
 }
 
 /// Updates the existing structure `structure`, whose build had `ALLOW_UPDATE`
-/// as its only flag, in place from `inputs` and waits.
+/// as its only flag, in place from `inputs`, with a global barrier after it,
+/// and waits.
 fn update(
     queue: &CommandQueue,
     structure: &AccelerationStructure,
@@ -338,6 +339,7 @@ fn update(
                     .with_mode(AccelerationStructureBuildMode::Update { source: structure }),
             )
             .expect("the update records");
+        encoder.global_barrier();
     });
 }
 

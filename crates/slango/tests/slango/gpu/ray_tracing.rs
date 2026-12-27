@@ -81,6 +81,27 @@ void query()
 void fill() { values[0] = 7.0; }
 "#;
 
+/// A kernel that keeps the GPU busy, so that the commands submitted right
+/// after it are still waiting when the host submits the next ones.
+#[cfg(feature = "rhi")]
+const BUSY: &str = r#"
+RWStructuredBuffer<uint> values;
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void busy(uint3 id : SV_DispatchThreadID)
+{
+    uint value = id.x + 1;
+    for (uint i = 0; i < 4000000; i++)
+    {
+        value ^= value << 13;
+        value ^= value >> 17;
+        value ^= value << 5;
+    }
+    values[id.x] = value;
+}
+"#;
+
 /// The unit triangle at the depth `z`, over the lower left half of the
 /// square from (0, 0) to (1, 1).
 #[cfg(feature = "rhi")]
@@ -427,6 +448,46 @@ fn an_update_of_a_blas_and_of_a_tlas_moves_what_a_query_hits() {
         query.trace(&tlas, &rays, 0xFF),
         [MISS, MISS, hit(1.0, 0, 0, 4)]
     );
+}
+
+#[cfg(feature = "rhi")]
+#[test]
+fn a_batch_traces_what_the_updates_right_before_it_wrote() -> slango::Result<()> {
+    let Some(query) = Query::new("a_batch_traces_what_the_updates_right_before_it_wrote") else {
+        return Ok(());
+    };
+    let device = &query.device;
+    let updatable = BlasOptions::default().with_allow_update(true);
+    let blas = query.blas(&[BlasGeometry::triangles(&triangle(0.0, 1.0))], &updatable);
+    let options = TlasOptions::default().with_allow_update(true);
+    let tlas = query.tlas(&[Instance::new(&blas)], &options);
+    let busy = kernel(device, BUSY, "busy");
+    let values = Buffer::<u32>::zeroed(device, 64)?;
+    let origins = Buffer::from_slice(device, &[[2.25, 0.25, 0.0, 1.0_f32]])?;
+    let distances = Buffer::<f32>::zeroed(device, 1)?;
+    let ids = Buffer::<[u32; 4]>::zeroed(device, 1)?;
+
+    busy.call().bind("values", &values).dispatch([64, 1, 1])?;
+    for x in [4.0, 2.0] {
+        blas.update(&[BlasGeometry::triangles(&triangle(x, 1.0))])?;
+    }
+    for id in [5, 6] {
+        tlas.update(&[Instance::new(&blas).with_id(id)])?;
+    }
+    let mut batch = device.batch()?;
+    query
+        .kernel
+        .call()
+        .tlas("scene", &tlas)
+        .bind("origins", &origins)
+        .bind("distances", &distances)
+        .bind("ids", &ids)
+        .set("mask", 0xFF_u32)
+        .record(&mut batch, [1, 1, 1])?;
+    batch.submit()?;
+    assert_eq!(distances.read()?, [1.0]);
+    assert_eq!(ids.read()?, [[0, 0, 6, 0]]);
+    Ok(())
 }
 
 #[cfg(feature = "rhi")]

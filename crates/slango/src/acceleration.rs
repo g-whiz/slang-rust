@@ -755,7 +755,14 @@ impl Blas {
     /// instances name it still names it. A program builds its top-level
     /// structures again from the compacted copies to free the memory of the
     /// originals. The call waits until the device has finished every earlier
-    /// submission, to read the compacted size of the last build or update.
+    /// submission, to read the compacted size that the device recorded for the
+    /// last build or update.
+    ///
+    /// On Vulkan, that size can be wrong when the last change of the structure
+    /// was an [`update`](Self::update), because the device reads the size
+    /// without waiting for the update. The copy can then go into a structure
+    /// that is too small for it. To avoid this, build the structure again with
+    /// [`Blas::new`] and compact the new one.
     ///
     /// On WARP, the software adapter of Windows, rays can miss geometry of the
     /// copy after the copy is updated, without an error, as the section
@@ -1070,7 +1077,13 @@ impl Tlas {
     /// structure stays as it is. A copy of a stale structure is stale, and a
     /// later update of the structure leaves the copy as it is. The call waits
     /// until the device has finished every earlier submission, to read the
-    /// compacted size of the last build or update.
+    /// compacted size that the device recorded for the last build or update.
+    ///
+    /// On Vulkan, that size can be wrong when the last change of the structure
+    /// was an [`update`](Self::update), because the device reads the size
+    /// without waiting for the update. The copy can then go into a structure
+    /// that is too small for it. To avoid this, build the structure again with
+    /// [`Tlas::new`] and compact the new one.
     ///
     /// On WARP, the software adapter of Windows, rays can miss geometry of the
     /// copy after the copy is updated, without an error, as the section

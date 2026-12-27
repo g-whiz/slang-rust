@@ -203,6 +203,22 @@ fn a_kernel_that_uses_two_parameters_of_one_name_is_refused_with_its_path() {
 }
 
 #[test]
+fn a_texture_in_a_constant_buffer_beside_a_value_of_its_structure_or_a_global_one_is_unsupported() {
+    for name in [
+        "texture_beside_value.slang",
+        "texture_beside_global_value.slang",
+    ] {
+        let (kind, text, _) = failure(name);
+        assert_eq!(kind, ErrorKind::Unsupported, "{name}");
+        assert!(
+            text.contains("the parameter `scene.material.image` of the kernel `shade`")
+                && text.contains("declare it outside the structure"),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
 fn a_file_with_only_ray_tracing_entry_points_gives_the_items_of_its_pipelines() {
     insta::assert_snapshot!(bindings("ray_tracing.slang"));
 }

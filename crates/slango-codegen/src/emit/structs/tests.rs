@@ -801,22 +801,23 @@ fn an_element_whose_size_ends_before_its_last_field_is_unsupported() {
     );
 }
 
+fn image(path: &str) -> Parameter {
+    Parameter {
+        path: path.to_owned(),
+        kind: ParameterKind::Texture {
+            access: Access::ReadOnly,
+            name: "Texture2D".to_owned(),
+            scalar: Scalar::Float32,
+        },
+    }
+}
+
 #[test]
 fn a_resource_inside_a_uniform_structure_is_unsupported() {
     let kernel = with_structures(
         kernel(
             "sample",
-            vec![
-                leaf("material.scale", float(1)),
-                Parameter {
-                    path: "material.image".to_owned(),
-                    kind: ParameterKind::Texture {
-                        access: Access::ReadOnly,
-                        name: "Texture2D".to_owned(),
-                        scalar: Scalar::Float32,
-                    },
-                },
-            ],
+            vec![leaf("material.scale", float(1)), image("material.image")],
         ),
         vec![uniform("material", "Material")],
     );
@@ -824,9 +825,107 @@ fn a_resource_inside_a_uniform_structure_is_unsupported() {
         error(vec![kernel]),
         (
             ErrorKind::Unsupported,
-            "cannot generate the bindings: the parameter `material.image` of the kernel `sample` is not supported, because it is a resource inside the structure `Material`, which a generated struct does not hold".to_owned()
+            "cannot generate the bindings: the parameter `material.image` of the kernel `sample` is not supported, because it is a resource inside the structure `Material`, which a generated struct does not hold, so declare it outside the structure".to_owned()
         )
     );
+}
+
+#[test]
+fn a_resource_in_a_buffer_inside_a_uniform_structure_is_unsupported() {
+    let kernel = with_structures(
+        kernel(
+            "sample",
+            vec![
+                leaf("scene.bias", float(1)),
+                leaf("scene.material.scale", float(1)),
+                image("scene.material.image"),
+            ],
+        ),
+        vec![uniform("scene", "Scene")],
+    );
+    assert_eq!(
+        error(vec![kernel]),
+        (
+            ErrorKind::Unsupported,
+            "cannot generate the bindings: the parameter `scene.material.image` of the kernel `sample` is not supported, because it is a resource inside the structure `Scene`, which a generated struct does not hold, so declare it outside the structure".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_resource_two_levels_deep_in_a_uniform_structure_is_unsupported() {
+    let kernel = with_structures(
+        kernel(
+            "sample",
+            vec![
+                leaf("scene.bias", float(1)),
+                leaf("scene.object.weight", float(1)),
+                leaf("scene.object.material.scale", float(1)),
+                image("scene.object.material.image"),
+            ],
+        ),
+        vec![uniform("scene", "Scene"), uniform("scene.object", "Object")],
+    );
+    let (kind, text) = error(vec![kernel]);
+    assert_eq!(kind, ErrorKind::Unsupported);
+    assert!(
+        text.contains("the parameter `scene.object.material.image` of the kernel `sample`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_value_beside_a_structure_in_a_buffer_inside_a_uniform_structure_is_unsupported() {
+    let kernel = with_structures(
+        kernel(
+            "sample",
+            vec![
+                leaf("scene.bias", float(1)),
+                leaf("scene.object.weight", float(1)),
+                leaf("scene.object.material.scale", float(1)),
+            ],
+        ),
+        vec![
+            uniform("scene", "Scene"),
+            uniform("scene.object.material", "Material"),
+        ],
+    );
+    assert_eq!(
+        error(vec![kernel]),
+        (
+            ErrorKind::Unsupported,
+            "cannot generate the bindings: the parameter `scene.object.weight` of the kernel `sample` is not supported, because it is in a buffer that holds more than plain values inside the structure `Scene`, which a generated struct does not hold, so declare the buffer outside the structure".to_owned()
+        )
+    );
+}
+
+#[test]
+fn an_unused_resource_at_any_depth_inside_a_uniform_structure_is_left_out() {
+    for path in ["scene.unused", "scene.world.unused"] {
+        for kind in [
+            ParameterKind::AccelerationStructure { used: false },
+            ParameterKind::UnusedCooperativeMatrix,
+        ] {
+            let unused = Parameter {
+                path: path.to_owned(),
+                kind,
+            };
+            let kernel = with_structures(
+                kernel("sample", vec![leaf("scene.bias", float(1)), unused]),
+                vec![uniform("scene", "Scene")],
+            );
+            let text = format(vec![kernel]);
+            assert_contains(
+                &text,
+                &[
+                    "pub const fn new(bias: f32) -> Self {",
+                    ".set(\"scene.bias\", args.scene.bias)",
+                ],
+            );
+            assert!(!text.contains("unused:"), "{path}\n{text}");
+            assert!(!text.contains(path), "{path}\n{text}");
+        }
+    }
 }
 
 #[test]

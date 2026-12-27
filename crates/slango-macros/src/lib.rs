@@ -168,7 +168,8 @@
 //!
 //! The generated code is part of what this crate promises: a later minor
 //! version keeps the names, the signatures, and the fields that the macro
-//! generates for a Slang file. It can add these:
+//! generates for a Slang file, apart from the structs that
+//! [Changes from 1.0.0](#changes-from-100) names. It can add these:
 //!
 //! - Methods and trait implementations of the generated types, and new items.
 //!   Reach the items through the module that holds them or import them by
@@ -235,6 +236,39 @@
 //!   compile error `E0308`. Keep the kernels that share a buffer of a
 //!   structure in one Slang file, or import the modules that hold their code
 //!   into one.
+//! - A structure that holds a plain value, such as a `float`, becomes a
+//!   generated struct, which holds plain values only. So does a global
+//!   structure beside a global plain value, and a structure that is a
+//!   parameter of an entry point beside a plain parameter of that entry point.
+//!   A value inside a `ConstantBuffer` of its own does not count. The macro
+//!   refuses a texture or another resource at any depth inside such a
+//!   structure, and a `ConstantBuffer` or `ParameterBlock` that holds more
+//!   than plain values. It leaves out an acceleration structure, a
+//!   `ByteAddressBuffer`, or an `RWByteAddressBuffer` that the kernel does not
+//!   use, at any depth.
+//!
+//!   The macro refuses this file, because `scene` holds `bias` and a buffer
+//!   with a texture:
+//!
+//!   ```slang
+//!   struct Material { float factor; Texture2D<float4> image; };
+//!   struct Scene { float bias; ConstantBuffer<Material> material; };
+//!   uniform Scene scene;
+//!   ```
+//!
+//!   Declare the resource, or the whole buffer, outside the structure. A
+//!   buffer there can hold both plain values and resources:
+//!
+//!   ```slang
+//!   struct Material { float factor; Texture2D<float4> image; };
+//!   struct Scene { float bias; };
+//!   uniform Scene scene;
+//!   ConstantBuffer<Material> material;
+//!   ```
+//!
+//!   The documentation of [`shader!`] states when the refusal applies only
+//!   with the feature `rhi` of `slango`.
+//!
 //! - A release build compiles `slango` and its dependencies twice, once for
 //!   the program and once for the macro, which runs inside the compiler.
 //! - The program loads the Slang library when it starts, through `slango`,
@@ -410,7 +444,9 @@
 //! The promise of Semantic Versioning covers the input that [`shader!`]
 //! accepts and the generated items that its documentation describes, with
 //! their names, fields, and signatures. The rest of the generated code can
-//! change in a minor release.
+//! change in a minor release. [Changes from 1.0.0](#changes-from-100) states
+//! one exception to the promise, for some structs with the feature `wgpu` of
+//! `slango`.
 //!
 //! The generated items follow the Slang file. A change of the file can change
 //! them, whatever the version of this crate.
@@ -433,6 +469,25 @@
 //! an error that names the kernel and the path. In most cases, the release
 //! `1.0.0` reported two items that become one Rust name instead. Rename one of
 //! the two parameters.
+//!
+//! The macro now refuses a `ConstantBuffer` or `ParameterBlock` that holds
+//! more than plain values inside a structure that becomes a generated struct,
+//! and [Limits](#limits) shows what to write instead. With the release
+//! `1.0.0`, the compiler reported a missing field inside the generated code.
+//! A file that compiled with the feature `wgpu` of `slango` still does. With
+//! that feature, it no longer has a generated struct that only the items left
+//! out use, as the documentation of [`shader!`] describes, so a program that
+//! names such a struct there no longer compiles.
+//!
+//! With the feature `wgpu`, the macro no longer refuses a parameter without a
+//! Rust type, such as a structured buffer of `float3`, when only a kernel that
+//! uses an acceleration structure or the items for ray tracing pipelines take
+//! it. The documentation of [`shader!`] has the rule.
+//!
+//! A structure that becomes a generated struct can now have a member that is
+//! an acceleration structure, a `ByteAddressBuffer`, or an
+//! `RWByteAddressBuffer` when the kernel does not use that member. The release
+//! `1.0.0` refused it.
 //!
 //! # Changes from 0.2.0-alpha.1
 //!
@@ -618,7 +673,9 @@ const EXPECTED_PATH: &str =
 ///   field of the struct of that structure, such as `block: Settings`, when
 ///   the structure and those inside it hold plain values only. In every other
 ///   case, such as a `cbuffer` or a parameter block that also holds a
-///   texture, each member is a field of its own, such as `block_scale`.
+///   texture, each member is a field of its own, such as `block_scale`. The
+///   section Limits of the [crate] states where the macro refuses such a
+///   buffer.
 /// - For a file with a ray generation entry point, a function marked
 ///   `[shader("raygeneration")]` that starts the tracing of rays, the items for
 ///   its ray tracing pipelines, which exist only with the feature `rhi` of
@@ -742,7 +799,8 @@ const EXPECTED_PATH: &str =
 ///   module that it imports includes with `#include` or `__include`. Such a
 ///   file works with the feature `wgpu`.
 /// - A parameter for which the macro has no Rust type, such as a structured
-///   buffer of `float3` or a 64-bit scalar.
+///   buffer of `float3`, a 64-bit scalar, or a texture inside a structure
+///   that becomes a generated struct.
 /// - A kernel that uses a pointer, a `ByteAddressBuffer`, an
 ///   `RWByteAddressBuffer`, or cooperative vectors. A program loads such a file
 ///   with
@@ -763,6 +821,18 @@ const EXPECTED_PATH: &str =
 ///   entry point, a name reserved for a later version, as the section
 ///   Versions of the [crate] lists them, or a Slang name that gives no usable
 ///   Rust name, such as `self`.
+///
+/// A parameter or a field without a Rust type is an error only with the
+/// feature `rhi` of `slango` when it belongs to a kernel that uses an
+/// acceleration structure or to the items for ray tracing pipelines, because
+/// these exist only with that feature. With the feature `wgpu`, the file
+/// compiles. The generated code then leaves out every struct that only they
+/// use, and the documentation of `Shader` does not name the kernel.
+///
+/// Every kernel takes each global parameter, so a global parameter without a
+/// Rust type is an error with both features when the file also has a kernel
+/// that uses no acceleration structure. What `slango` itself refuses, such as
+/// a 64-bit scalar or a pointer, is always an error with both features.
 ///
 /// # Examples
 ///

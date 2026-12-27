@@ -298,7 +298,8 @@ fn triangle_at(
     (structure, scratch)
 }
 
-/// Records a build of `structure` with [`FLAGS`], or its update in place.
+/// Records a build of `structure` with [`FLAGS`], or its update in place and
+/// a global barrier after it.
 fn record_build(
     encoder: &mut CommandEncoder,
     structure: &AccelerationStructure,
@@ -314,6 +315,9 @@ fn record_build(
     encoder
         .build_acceleration_structure(&build)
         .expect("the build records");
+    if update {
+        encoder.global_barrier();
+    }
 }
 
 /// Checks that a trace of a top-level structure, and of a copy of it, is

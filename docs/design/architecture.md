@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-26 |
+| Date | 2026-12-27 |
 | Applies to | The whole workspace |
 
 ## Abstract
@@ -1126,7 +1126,7 @@ M19, M20, and M22 are additive to the released API, so they need no place before
 - Exit criteria:
   - Every check passes, including the `gpu` tests of Section 11.10.9 of `docs/design/slang-rhi.md` and of SLO-99, on lavapipe and on WARP in CI, and on the CUDA device in the development container with `SLANG_RUST_REQUIRE_CUDA=1`.
   - The assumptions RHA-32 and RHA-34 of `docs/design/slang-rhi.md` and SOA-44 of `docs/design/slango.md` are settled.
-  - The tests ran once by hand under the Khronos validation layer without an error, when the layer is installed.
+  - The recipe `test-rhi-validation` passes, when the Khronos validation layer is installed.
   - `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.25. M22: Commands and Synchronization

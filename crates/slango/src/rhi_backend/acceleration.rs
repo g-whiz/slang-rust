@@ -5,8 +5,8 @@ use slang_rhi::{
     AccelerationStructureBuildInputProceduralPrimitives, AccelerationStructureBuildInputTriangles,
     AccelerationStructureBuildInputs, AccelerationStructureBuildMode,
     AccelerationStructureCopyMode, AccelerationStructureGeometryFlags, AccelerationStructureKind,
-    AccelerationStructureSizes, BufferDesc, BufferUsage, CompactedSizeQuery, DeviceType,
-    InstanceBuffer,
+    AccelerationStructureSizes, BufferDesc, BufferUsage, CommandEncoder, CompactedSizeQuery,
+    DeviceType, InstanceBuffer,
 };
 
 use super::device::Device;
@@ -267,7 +267,8 @@ fn geometry_flags(opaque: bool) -> AccelerationStructureGeometryFlags {
 ///
 /// Each build has its own scratch buffer and command buffer, because
 /// slang-rhi orders no two builds of one command buffer that share a scratch
-/// buffer on Vulkan.
+/// buffer on Vulkan. A global barrier follows an update, because slang-rhi
+/// orders no later read with an update in place there.
 fn record(
     device: &Device,
     destination: &Structure,
@@ -304,8 +305,31 @@ fn record(
         build = build.with_compacted_size_query(query);
     }
     device.submit(operation, |encoder| {
-        encoder.build_acceleration_structure(&build)
+        record_ordered(
+            encoder,
+            source,
+            |encoder| encoder.build_acceleration_structure(&build),
+            CommandEncoder::global_barrier,
+        )
     })
+}
+
+/// Records the build that `build` records, and after it the barrier that
+/// `barrier` records when the build is an update of `source`.
+///
+/// It takes the two calls as functions, so that a test without a device can
+/// observe their order.
+fn record_ordered<E, S>(
+    encoder: &mut E,
+    source: Option<&S>,
+    build: impl FnOnce(&mut E) -> slang_rhi::Result<()>,
+    barrier: impl FnOnce(&mut E),
+) -> slang_rhi::Result<()> {
+    build(encoder)?;
+    if source.is_some() {
+        barrier(encoder);
+    }
+    Ok(())
 }
 
 /// Copies the data of the checked geometries into buffers of build inputs on

@@ -5,6 +5,7 @@ use slango::__private::{
     ValueType, slang_value_type,
 };
 
+use super::has_no_argument;
 use super::types::{Inputs, Owner, scalar_type, struct_type, unsupported, value_type};
 use crate::error::{Error, ErrorKind, Result};
 use crate::names::{NAME, Scope, snake_case, upper_camel_case};
@@ -356,28 +357,61 @@ impl<'a> Structures<'a> {
         }
     }
 
+    /// Records a structure among the plain values of `inputs` with a member
+    /// for each value and each structure directly inside it.
+    ///
+    /// A buffer inside it that holds plain values only is a structure of
+    /// `inputs` too. Any other buffer inside it gives no member through which
+    /// the arguments could reach what the buffer holds, so a parameter in one
+    /// is not supported, unless it needs no argument.
     fn uniform(&mut self, inputs: &Inputs<'a>, structure: &'a UniformStructure) -> Result<()> {
         let prefix = format!("{}.", structure.path);
         let child = |path: &'a str| {
             path.strip_prefix(prefix.as_str())
                 .filter(|rest| !rest.contains('.'))
         };
+        let is_unreachable = |path: &str| {
+            path.strip_prefix(prefix.as_str())
+                .and_then(|rest| rest.split_once('.'))
+                .is_some_and(|(name, _)| {
+                    !inputs
+                        .structures
+                        .iter()
+                        .any(|inner| inner.path.strip_prefix(prefix.as_str()) == Some(name))
+                })
+        };
+        let refuse = |path: &str, what: &str, moved: &str| {
+            unsupported(
+                inputs.owner,
+                path,
+                &format!(
+                    "it is {what} inside the structure `{}`, which a generated struct does not hold, so declare {moved} outside the structure",
+                    structure.name
+                ),
+            )
+        };
         let mut children = Vec::new();
+        let mut unreachable = None;
         for (position, parameter) in inputs.parameters.iter().enumerate() {
-            let Some(name) = child(&parameter.path) else {
+            let path = &parameter.path;
+            let member = child(path);
+            if has_no_argument(parameter) || (member.is_none() && !is_unreachable(path)) {
                 continue;
-            };
+            }
             let ParameterKind::Value(value) = &parameter.kind else {
-                return Err(unsupported(
-                    inputs.owner,
-                    &parameter.path,
-                    &format!(
-                        "it is a resource inside the structure `{}`, which a generated struct does not hold",
-                        structure.name
-                    ),
-                ));
+                return Err(refuse(path, "a resource", "it"));
             };
-            children.push((position, Member::value(name, value)));
+            match member {
+                Some(name) => children.push((position, Member::value(name, value))),
+                None => unreachable = unreachable.or(Some(path)),
+            }
+        }
+        if let Some(path) = unreachable {
+            return Err(refuse(
+                path,
+                "in a buffer that holds more than plain values",
+                "the buffer",
+            ));
         }
         for inner in inputs.structures {
             let Some(name) = child(&inner.path) else {

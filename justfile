@@ -304,7 +304,91 @@ test-rhi:
         exit 1
     fi
 
-# Run Clippy and build the API documentation of the packages of rhi_packages and of slango with its feature rhi in place of wgpu, run Clippy and build the documentation of the examples package with its features rhi and vendored, then run Clippy and build the API documentation of the packages of rhi_packages and of slango once more with the features of rhi_device_features and, for slango, neural, and then run Clippy on the examples package once more with its features optix and vendored. It builds in target/vendored, without VULKAN_SDK and without a loader path, fails on any warning, and runs on Linux and on x86_64 Windows, where the crates build. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes
+# Run the tests of the gpu tier of the packages of rhi_packages, and then those of slango with its features rhi and neural in place of wgpu, on Vulkan under the Khronos validation layer with synchronization validation, in target/vendored, on Linux only. It turns on the heuristic for shader accesses, without which the layer does not report a missing barrier between two shaders that access one image. A nextest filter expression as the argument selects among these tests, and a filter that selects no test of one of the two runs leaves that run out. The recipe fails when a test fails, when the layer reports an error, when the loader did not insert the layer, and when the loader did not find a layer that VK_INSTANCE_LAYERS names, and it prints each error with the test that caused it. It takes the layer from the Vulkan SDK that VULKAN_SDK names, keeps the layers that VK_INSTANCE_LAYERS names ahead of it, searches the directories that VK_LAYER_PATH names, or without it those that VK_ADD_LAYER_PATH names and the default ones, and runs on the device that VK_DRIVER_FILES selects. The output of each run stays in target/vendored/validation-rhi.log and target/vendored/validation-slango.log
+[group('rust')]
+test-rhi-validation filter="all()":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "{{ os() }}" != linux ]]; then
+        printf 'test-rhi-validation: the recipe finds the validation layer only in the Vulkan SDK for Linux, so it runs only there\n' >&2
+        exit 1
+    fi
+    filter="$1"
+    layer=VK_LAYER_KHRONOS_validation
+    if [[ -z "${VULKAN_SDK:-}" ]]; then
+        printf 'test-rhi-validation: VULKAN_SDK is not set, so install the Vulkan SDK, which holds the Khronos validation layer, and set VULKAN_SDK to its directory\n' >&2
+        exit 1
+    fi
+    layers="${VULKAN_SDK}/share/vulkan/explicit_layer.d"
+    if [[ ! -f "${layers}/VkLayer_khronos_validation.json" ]]; then
+        printf 'test-rhi-validation: %s/VkLayer_khronos_validation.json does not exist, so install a Vulkan SDK with the Khronos validation layer and set VULKAN_SDK to its directory\n' "${layers}" >&2
+        exit 1
+    fi
+    read -r -a names <<<"{{ rhi_packages }}"
+    packages=()
+    for name in "${names[@]}"; do
+        packages+=(-p "${name}")
+    done
+    if [[ -n "${VK_LAYER_PATH:-}" ]]; then
+        search="VK_LAYER_PATH=${VK_LAYER_PATH}:${layers}"
+    else
+        unset VK_LAYER_PATH
+        search="VK_ADD_LAYER_PATH=${VK_ADD_LAYER_PATH:+${VK_ADD_LAYER_PATH}:}${layers}"
+    fi
+    settings=(
+        "${search}"
+        "VK_INSTANCE_LAYERS=${VK_INSTANCE_LAYERS:+${VK_INSTANCE_LAYERS}:}${layer}"
+        "VK_LOADER_DEBUG=error,layer"
+        VK_LAYER_VALIDATE_SYNC=true
+        VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=true
+        VK_LAYER_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG
+        VK_LAYER_LOG_FILENAME=stdout
+        VK_LAYER_REPORT_FLAGS=error
+    )
+    problems=()
+    ran=0
+    run() {
+        local label="$1" log="target/vendored/validation-$1.log" status=0
+        shift
+        {{ vendored_environment }} cargo nextest run "$@" --profile gpu --no-run
+        {{ vendored_environment }} "${settings[@]}" cargo nextest run "$@" --profile gpu --color never --no-tests=fail --no-fail-fast --success-output immediate --failure-output immediate -E "test(/(^|::)gpu::/) & (${filter})" 2>&1 | tee "${log}" | { grep -vF '[Vulkan Loader]' || true; } || status=$?
+        if ((status == 4)); then
+            printf 'test-rhi-validation: the filter selects no test of the run %s\n' "${label}" >&2
+            return
+        fi
+        ran=$((ran + 1))
+        if ((status != 0)); then
+            problems+=("cargo nextest failed with status ${status} in the run ${label}, see ${log}")
+        fi
+        if ! grep -qF "Insert instance layer \"${layer}\"" "${log}"; then
+            problems+=("the Vulkan loader did not insert ${layer} in the run ${label}, see ${log}")
+        fi
+        local missing
+        missing="$(sed -n 's/.*Layer "\([^"]*\)" was not found but was requested by env var VK_INSTANCE_LAYERS.*/\1/p' "${log}" | sort -u | paste -sd ' ')"
+        if [[ -n "${missing}" ]]; then
+            problems+=("the Vulkan loader did not find these layers that VK_INSTANCE_LAYERS names, in the run ${label}, see ${log}: ${missing}")
+        fi
+        if grep -qF 'Validation Error' "${log}"; then
+            problems+=("${layer} reported an error in the run ${label}, see ${log}")
+            awk '
+                /^ +[A-Z][A-Z-]* +\[ *[0-9.]+s\]/ { test = $0; sub(/^.*\] +(\([^)]*\) +)?/, "", test) }
+                /Validation Error/ { printf "\n%s:\n", test; shown = 1 }
+                /^ *$/ { shown = 0 }
+                shown
+            ' "${log}" >&2
+        fi
+    }
+    run rhi "${packages[@]}"
+    run slango -p slango --no-default-features --features rhi,neural
+    if ((ran == 0)); then
+        problems+=("the filter selects no test")
+    fi
+    if ((${#problems[@]} > 0)); then
+        printf 'test-rhi-validation: %s\n' "${problems[@]}" >&2
+        exit 1
+    fi
+
+# Run Clippy and build the API documentation of the packages of rhi_packages and of slango with its feature rhi in place of wgpu, run Clippy and build the documentation of the examples package with its features rhi and vendored, build the documentation of the snapshots of the code that slango-codegen generates, as source files and once for each backend, because rustdoc reports no broken link in the output of a macro, then run Clippy and build the API documentation of the packages of rhi_packages and of slango once more with the features of rhi_device_features and, for slango, neural, and then run Clippy on the examples package once more with its features optix and vendored. It builds in target/vendored, without VULKAN_SDK and without a loader path, fails on any warning, and runs on Linux and on x86_64 Windows, where the crates build. Its first run clones the recorded Slang commit, which needs network access, and builds Slang and slang-rhi from source, which takes several minutes
 [group('checks')]
 check-rhi:
     #!/usr/bin/env bash
@@ -327,6 +411,21 @@ check-rhi:
     {{ vendored_environment }} cargo doc -p slango --no-deps --no-default-features --features rhi
     {{ vendored_environment }} cargo clippy -p slang-rust-examples --no-default-features --features rhi,vendored --all-targets
     {{ vendored_environment }} cargo doc -p slang-rust-examples --no-deps --no-default-features --features rhi,vendored
+    generated=target/vendored/generated-docs
+    rm -rf "${generated}"
+    mkdir -p "${generated}/src"
+    cp Cargo.lock "${generated}/"
+    printf '%s\n' '[package]' 'name = "generated-docs"' 'edition = "2024"' '[features]' 'rhi = ["slango/rhi"]' 'wgpu = ["slango/vendored", "slango/wgpu"]' '[dependencies]' 'slango = { path = "../../../crates/slango", default-features = false }' '[workspace]' >"${generated}/Cargo.toml"
+    printf '%s\n' '#![expect(rustdoc::redundant_explicit_links, reason = "the macro names the item in full, because the calling crate can define one of the same name")]' >"${generated}/src/lib.rs"
+    count=0
+    for snapshot in crates/slango-codegen/tests/codegen/snapshots/*.snap; do
+        count=$((count + 1))
+        printf 'pub mod shader_%s;\n' "${count}" >>"${generated}/src/lib.rs"
+        sed -e '1,/^expression: /d' -e '/^---$/d' -e 's/include_str!("[^"]*")/concat!()/' "${snapshot}" >"${generated}/src/shader_${count}.rs"
+    done
+    for backend in wgpu rhi; do
+        {{ vendored_environment }} cargo doc --manifest-path "${generated}/Cargo.toml" --no-deps --document-private-items --features "${backend}"
+    done
     {{ vendored_environment }} cargo clippy "${packages[@]}" --features "slang-rhi/{{ replace(rhi_device_features, ",", ",slang-rhi/") }}" --all-targets
     {{ vendored_environment }} cargo clippy -p slango --no-default-features --features "{{ rhi_device_features }},neural" --all-targets
     {{ vendored_environment }} cargo doc "${packages[@]}" --no-deps --features "slang-rhi/{{ replace(rhi_device_features, ",", ",slang-rhi/") }}"

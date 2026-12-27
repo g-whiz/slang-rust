@@ -1233,6 +1233,10 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   feature `rhi` only: the generated `Shader::link_modules` loads the file
 //!   into a [`LinkSession`], and `Shader::from_module` returns the `Shader` of a
 //!   linked module.
+//!
+//! On Vulkan, a later ray query, trace, update, or build that reads a [`Blas`]
+//! or a [`Tlas`] now waits on the device for an earlier update of it. The
+//! release `1.0.0` did not order the two correctly.
 
 #[cfg(not(any(
     all(feature = "wgpu", not(feature = "rhi")),

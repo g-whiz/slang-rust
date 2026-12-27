@@ -1,6 +1,6 @@
 use slang_rhi::{AccelerationStructureBuildFlags, AccelerationStructureGeometryFlags, DeviceType};
 
-use super::{build_flags, check_references, geometry_flags, instance_flags};
+use super::{build_flags, check_references, geometry_flags, instance_flags, record_ordered};
 use crate::acceleration::{BuildOptions, BuildPreference, InstanceFlags};
 use crate::error::ErrorKind;
 
@@ -98,4 +98,24 @@ fn only_a_cuda_device_refuses_an_update_with_another_bottom_level_structure() {
     for device_type in [DeviceType::Vulkan, DeviceType::D3d12] {
         check_references(device_type, Some(2)).expect("an update may change the structure");
     }
+}
+
+#[test]
+fn a_barrier_follows_an_update_and_no_first_build() {
+    let recorded = |source: Option<&()>| {
+        let mut calls = Vec::new();
+        record_ordered(
+            &mut calls,
+            source,
+            |calls| {
+                calls.push("build");
+                Ok(())
+            },
+            |calls| calls.push("barrier"),
+        )
+        .expect("the build is recorded");
+        calls
+    };
+    assert_eq!(recorded(Some(&())), ["build", "barrier"], "an update");
+    assert_eq!(recorded(None), ["build"], "a first build");
 }

@@ -766,6 +766,88 @@ fn a_kernel_that_uses_an_acceleration_structure_is_a_method_on_the_backend_rhi_o
 }
 
 #[test]
+fn an_unsupported_parameter_beside_an_acceleration_structure_leaves_the_other_kernels() {
+    let mut trace = kernel(
+        "traceQueries",
+        vec![
+            scene(true),
+            parameter("holder.weight", scalar(Scalar::Float32)),
+            parameter("holder.material.factor", scalar(Scalar::Float32)),
+        ],
+    );
+    trace.structures = vec![UniformStructure {
+        path: "holder".to_owned(),
+        name: "Holder".to_owned(),
+    }];
+    let text = format(&precompiled(vec![saxpy(), trace]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    let error =
+        "the parameter `holder.material.factor` of the kernel `traceQueries` is not supported";
+    assert!(rhi.contains(error), "{text}");
+    assert_eq!(text.matches("::core::compile_error!").count(), 1, "{text}");
+    assert!(!outside.contains("compile_error"), "{text}");
+    assert!(!text.contains("TraceQueries"), "{text}");
+    assert!(
+        outside.contains("pub fn saxpy(&self) -> ::slango::Result<Saxpy> {"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_kernel_that_does_not_use_the_acceleration_structure_of_a_uniform_structure_is_generated() {
+    let with_bvh = |name: &str, used: bool| {
+        let mut kernel = kernel(
+            name,
+            vec![
+                parameter("scene.bias", scalar(Scalar::Float32)),
+                parameter("scene.bvh", ParameterKind::AccelerationStructure { used }),
+            ],
+        );
+        kernel.structures = vec![UniformStructure {
+            path: "scene".to_owned(),
+            name: "Scene".to_owned(),
+        }];
+        kernel
+    };
+    let text = format(&precompiled(vec![
+        with_bvh("traceQueries", true),
+        with_bvh("clearResults", false),
+    ]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for line in [
+        "pub const fn new(bias: f32) -> Self {",
+        "pub fn clear_results(&self) -> ::slango::Result<ClearResults> {",
+        ".set(\"scene.bias\", args.scene.bias)",
+    ] {
+        assert!(outside.contains(line), "{line}\n{text}");
+    }
+    assert!(!text.contains("args.scene.bvh"), "{text}");
+    assert!(
+        rhi.contains("the parameter `scene.bvh` of the kernel `traceQueries` is not supported"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_unsupported_parameter_that_a_plain_kernel_shares_with_rhi_only_items_is_an_error() {
+    let points = || parameter("points", buffer(Access::ReadOnly, Scalar::Float32, 3));
+    let plain = || kernel("clearResults", vec![points(), results()]);
+    let trace = kernel("traceQueries", vec![scene(true), points()]);
+    for precompiled in [
+        ray_tracing(&STAGES, vec![scene(true), points()], vec![plain()]),
+        precompiled(vec![trace, plain()]),
+    ] {
+        assert_eq!(
+            error(&precompiled),
+            (
+                ErrorKind::Unsupported,
+                "cannot generate the bindings: the parameter `points` of the kernel `clearResults` is not supported, because it is a structured buffer of `float3`, which has no built-in element type in slango".to_owned()
+            )
+        );
+    }
+}
+
+#[test]
 fn a_kernel_that_does_not_use_its_acceleration_structure_has_no_argument_for_it() {
     let text = format(&precompiled(vec![kernel(
         "clearResults",
@@ -1201,7 +1283,7 @@ fn a_structure_named_like_a_ray_tracing_item_conflicts() {
 }
 
 #[test]
-fn an_unsupported_parameter_of_a_trace_names_the_ray_tracing_entry_points() {
+fn an_unsupported_parameter_of_a_trace_is_a_compile_error_with_the_feature_rhi_only() {
     let empty = Structure {
         name: "Empty".to_owned(),
         size: 0,
@@ -1222,19 +1304,18 @@ fn an_unsupported_parameter_of_a_trace_names_the_ray_tracing_entry_points() {
         ),
     ];
     for (kind, reason) in cases {
-        assert_eq!(
-            error(&ray_tracing(
-                &STAGES,
-                vec![parameter("data", kind)],
-                Vec::new()
-            )),
-            (
-                ErrorKind::Unsupported,
-                format!(
-                    "cannot generate the bindings: the parameter `data` of the ray tracing entry points is not supported, because {reason}"
-                )
-            )
+        let text = format(&ray_tracing(
+            &STAGES,
+            vec![parameter("data", kind)],
+            Vec::new(),
+        ));
+        let error = format!(
+            "\"cannot generate the bindings: the parameter `data` of the ray tracing entry points is not supported, because {reason}\""
         );
+        assert!(rhi_form(&text).contains(&error), "{error}\n{text}");
+        assert_eq!(text.matches("::core::compile_error!").count(), 1, "{text}");
+        assert!(!outside_helpers(&text).contains("compile_error"), "{text}");
+        assert!(!text.contains("RayTracingArgs"), "{text}");
     }
 }
 

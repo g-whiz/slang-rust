@@ -53,16 +53,46 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
             Ok(quote! { const _: &str = ::core::include_str!(#path); })
         })
         .collect::<Result<Vec<_>>>()?;
-    let embedded = embedded(encoded, modules)?;
     let ray_tracing = ray_tracing
         .entry_points
         .iter()
         .any(|entry_point| entry_point.stage == RayTracingStage::RayGeneration)
         .then_some(ray_tracing);
-    let inputs: Vec<Inputs<'_>> = kernels
+    let mut refusals = Vec::new();
+    let mut plan = |inputs: Inputs<'_>, is_rhi_only: bool| {
+        let checked = if is_rhi_only {
+            structs::Structures::collect(&[inputs]).map(drop)
+        } else {
+            Ok(())
+        };
+        match checked.and_then(|()| plan_arguments(inputs)) {
+            Err(error) if is_rhi_only && error.kind() == ErrorKind::Unsupported => {
+                refusals.push(error.to_string());
+                Ok(None)
+            }
+            planned => planned.map(Some),
+        }
+    };
+    let mut planned = Vec::with_capacity(kernels.len());
+    for kernel in kernels {
+        let is_rhi_only = uses_acceleration_structure(kernel);
+        if let Some(plan) = plan(Inputs::of_kernel(kernel), is_rhi_only)? {
+            planned.push((kernel, plan));
+        }
+    }
+    let ray_tracing = match ray_tracing {
+        Some(items) => plan(Inputs::of_ray_tracing(items), true)?.map(|plan| (items, plan)),
+        None => None,
+    };
+    let embedded = embedded(encoded, modules, &refusals)?;
+    let inputs: Vec<Inputs<'_>> = planned
         .iter()
-        .map(Inputs::of_kernel)
-        .chain(ray_tracing.map(Inputs::of_ray_tracing))
+        .map(|(kernel, _)| Inputs::of_kernel(kernel))
+        .chain(
+            ray_tracing
+                .iter()
+                .map(|(items, _)| Inputs::of_ray_tracing(items)),
+        )
         .collect();
     let structures = structs::Structures::collect(&inputs)?;
     let mut types = Scope::reserving(&["Shader"], "the struct `Shader`");
@@ -73,7 +103,7 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         "an item of `Shader` reserved for a later version",
     );
     let ray_tracing = ray_tracing
-        .map(|ray_tracing| ray_tracing::items(ray_tracing, &mut types, &mut shader_items))
+        .map(|(items, plan)| ray_tracing::items(items, &plan, &mut types, &mut shader_items))
         .transpose()?;
     let ray_tracing_doc = ray_tracing.as_ref().map(|_| {
         quote! {
@@ -83,7 +113,7 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
             /// `slango` is built with its feature `rhi`.
         }
     });
-    let Kernels { items, methods } = Kernels::generate(kernels, &mut types, &mut shader_items)?;
+    let Kernels { items, methods } = Kernels::generate(planned, &mut types, &mut shader_items)?;
     let structure_items = structures.items(&mut types)?;
     let link_methods = link_methods(kernels);
 
@@ -227,8 +257,9 @@ fn link_methods(kernels: &[KernelInterface]) -> Option<TokenStream> {
 }
 
 /// Returns the private constant `EMBEDDED` of `Shader` for each backend, which
-/// holds what `Shader::load` gives `slango` on that backend.
-fn embedded(encoded: &[u8], modules: &[LoadedModule]) -> Result<TokenStream> {
+/// holds what `Shader::load` gives `slango` on that backend, and the errors
+/// that only the backend rhi reports, among them `refusals`.
+fn embedded(encoded: &[u8], modules: &[LoadedModule], refusals: &[String]) -> Result<TokenStream> {
     let version = Literal::u32_unsuffixed(slango::__private::ENCODING_VERSION);
     let encoded = Literal::byte_string(encoded);
     let modules = in_import_order(modules)?;
@@ -273,6 +304,7 @@ fn embedded(encoded: &[u8], modules: &[LoadedModule]) -> Result<TokenStream> {
 
         ::slango::__private::rhi_only! {
             #(#include_errors)*
+            #(::core::compile_error!(#refusals);)*
 
             impl Shader {
                 /// The module of the bindings for slango with the feature
@@ -298,16 +330,17 @@ struct Kernels {
 }
 
 impl Kernels {
-    /// Generates the code of `kernels`, and takes the names of their types
-    /// in `types` and those of their methods in `shader_items`.
+    /// Generates the code of `kernels`, each with the plan of its arguments,
+    /// and takes the names of their types in `types` and those of their
+    /// methods in `shader_items`.
     fn generate(
-        kernels: &[KernelInterface],
+        kernels: Vec<(&KernelInterface, Plan)>,
         types: &mut Scope,
         shader_items: &mut Scope,
     ) -> Result<Self> {
         let mut items = Vec::with_capacity(kernels.len());
         let mut methods = Vec::with_capacity(kernels.len());
-        for kernel in kernels {
+        for (kernel, plan) in kernels {
             let slang_name = &kernel.name;
             let what = format!("the kernel `{slang_name}`");
             let name = upper_camel_case(slang_name);
@@ -320,7 +353,7 @@ impl Kernels {
             let KernelItems {
                 items: kernel_items,
                 indirect,
-            } = kernel_items(kernel, &type_name, &args_name)?;
+            } = kernel_items(kernel, plan, &type_name, &args_name);
             let method = kernel_method(slang_name, &method_name, &type_name);
             let method_name = method_name.to_string();
             let doc = if uses_acceleration_structure(kernel) {
@@ -549,10 +582,10 @@ struct KernelItems {
 
 fn kernel_items(
     kernel: &KernelInterface,
+    plan: Plan,
     type_name: &Ident,
     args_name: &Ident,
-) -> Result<KernelItems> {
-    let plan = plan_arguments(Inputs::of_kernel(kernel))?;
+) -> KernelItems {
     let KernelInterface {
         name,
         thread_group_size,
@@ -777,7 +810,7 @@ fn kernel_items(
             }
         }
     };
-    Ok(KernelItems { items, indirect })
+    KernelItems { items, indirect }
 }
 
 fn argument(owner: Owner<'_>, parameter: &Parameter, scope: &mut Scope) -> Result<Argument> {

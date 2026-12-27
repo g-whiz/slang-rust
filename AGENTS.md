@@ -440,6 +440,7 @@ This table names the recipes for each kind of change. The sections after it stat
 | Unsafe code of `slang-compiler` | `check-miri` |
 | Unsafe code of `slang-rhi` | `check-miri-rhi` |
 | `slang-rhi-sys`, `slang-rhi`, `slango`, `slango-codegen`, `slango-macros`, the examples, `slang-bindgen`, or the submodules of `slang-src` | `check-rhi`, `test-rhi` |
+| Barriers or the recording of commands in `slang-rhi` or `slango` | `test-rhi-validation`, with the limits that Section 3.1 of `docs/design/tooling.md` states |
 | `slang-src`, a build script, the loader, or a forward of the feature `vendored` | `check-vendored`, `test-vendored`, `check-vendored-shared-folder` |
 | A manifest | `check-deny`, `check-unused-deps`, `check-toml`, and `check-package` once committed |
 | Cargo features | `check-features`, `check-feature-docs` |

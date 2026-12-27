@@ -142,6 +142,8 @@ pub enum ErrorKind {
     /// or a byte-address buffer. The detail, or the source error, names the
     /// kernel, the parameter and the field when there is one, and the reason.
     /// Change the shader, or use the runtime API of `slango` for the kernel.
+    /// The [crate] documentation states when the generated code holds a
+    /// `compile_error!` instead.
     Unsupported,
     /// Two names of the Slang module give the same Rust name, or a name gives
     /// a Rust name that cannot be used, such as `self`. The detail names the
