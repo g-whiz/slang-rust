@@ -1408,7 +1408,13 @@ No exception covers a subtree such as that of winit. Such an exception would sto
 | `windows-sys@0.59.0` | `rustix` 0.38 of winit | 0.52.0 and 0.61.2, which have their own entries, and 0.101, of `rustix` 1 and `polling` |
 | `windows-sys@0.61.2` | `errno` 0.3, `tempfile` 3, `winapi-util` 0.1, and `arboard` 3 of `i-slint-backend-winit` | 0.52.0 and 0.59.0, which have their own entries, and 0.101, of `rustix` 1 and `polling` |
 
-The `ignore` list of the `[advisories]` table holds six advisories by the owner's decisions, each with its reason, as TOOL-26 permits. Each is for a crate that is unmaintained, with no upgrade available and no vulnerability reported. TOOL-31 fails the check once an entry no longer applies, so each entry is removed when its condition holds:
+The `ignore` list of the `[advisories]` table holds seven advisories by the owner's decisions, each with its reason, as TOOL-26 permits. Six are for crates that are unmaintained, with no upgrade available and no vulnerability reported.
+
+The seventh, RUSTSEC-2026-0724, is for a vulnerability in `zbus`, a denial of service with a CVSS score of 5.5. A message with an unknown header field makes `zbus` stop reading from the D-Bus connection, so a local peer that may send messages to the program can cut it off from the bus. The fix is in `zbus` 6.9.0, and no 5.x release has it, while the newest winit backend of Slint requires `zbus` 5.
+
+The exception is acceptable because no published crate brings `zbus`, and only the unpublished examples package enables the winit backend. The backend uses `zbus` only to read the desktop settings, such as the colour scheme (read, `xdg_desktop_settings.rs` of `i-slint-backend-winit` 1.19.1), so an example that is cut off from the bus only misses changes of these settings. The advisory rates the effect on confidentiality and integrity as none.
+
+TOOL-31 fails the check once an entry no longer applies, so each entry is removed when its condition holds:
 
 | Advisory | Crate | How it enters | Removed when |
 | --- | --- | --- | --- |
@@ -1418,8 +1424,9 @@ The `ignore` list of the `[advisories]` table holds six advisories by the owner'
 | RUSTSEC-2026-0372 | `zvariant_derive` 5.15 | As for RUSTSEC-2026-0370 | `Cargo.lock` no longer holds `zvariant_derive` 5.15, as for RUSTSEC-2026-0370 |
 | RUSTSEC-2026-0192 | `ttf-parser` 0.25 | Slint's winit backend, through `sctk-adwaita` 0.10, in the unpublished examples package only | `Cargo.lock` no longer holds `ttf-parser` 0.25, such as after a release of winit or Slint without `sctk-adwaita` 0.10 |
 | RUSTSEC-2026-0543 | `chrono` 0.4.46. The advisory affects every version of `chrono` | `i-slint-core` 1.19.1, which `slint` 1.19.1 requires in `slang-slint` and the unpublished examples package. No published crate depends on it | A release of Slint no longer depends on `chrono` |
+| RUSTSEC-2026-0724, a vulnerability | `zbus` 5.19 | As for RUSTSEC-2026-0370. `i-slint-backend-winit` 1.19.1 requires `^5.14.0` | A release of Slint has a winit backend that allows `zbus` 6.9 or later |
 
-The `[advisories]` table sets `unmaintained = "all"`, so cargo-deny reports every unmaintained crate in the graph, transitive dependencies included. The scope is explicit because its default differs between versions. CI installs the latest cargo-deny, which was 0.20.2 in run 46203225513 on 2026-11-28, and the development container has 0.22.0, whose default `workspace` reports only the direct dependencies of a workspace crate. All six crates above are transitive, so under that default none of the six entries matched an advisory, and TOOL-31 turned each into an error. With the explicit scope, both versions report the same advisories, and the check stays as strict as under 0.20.2.
+The `[advisories]` table sets `unmaintained = "all"`, so cargo-deny reports every unmaintained crate in the graph, transitive dependencies included. The scope is explicit because its default differs between versions. CI installs the latest cargo-deny, which was 0.20.2 in run 46203225513 on 2026-11-28, and the development container has 0.22.0, whose default `workspace` reports only the direct dependencies of a workspace crate. The six unmaintained crates above are all transitive, so under that default none of their entries matched an advisory, and TOOL-31 turned each into an error. With the explicit scope, both versions report the same advisories, and the check stays as strict as under 0.20.2.
 
 A Linux build of Slint links fontconfig, so the Linux jobs install its development files (Section 7.1). `check-deny` fetches the advisory database on every run, so it needs network access (Section 14.6).
 

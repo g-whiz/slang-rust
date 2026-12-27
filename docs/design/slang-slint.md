@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-25 |
+| Date | 2026-12-27 |
 | Applies to | `crates/slang-slint` and the Slint example |
 
 ## Abstract
@@ -152,8 +152,9 @@ The licence expression of Slint's crates is `GPL-3.0-only OR LicenseRef-Slint-Ro
 
 The library alone, with the features of SLS-1, brings seven of the crates of Slint, no crate under a BSD or BSL licence, some duplicate versions, and the advisory RUSTSEC-2026-0441 for the unmaintained `pin-utils` (run). It also brings the advisory RUSTSEC-2026-0543 for `chrono`, which is unmaintained in every version. `chrono` 0.4.46 enters through `i-slint-core`, which `slint` requires, in version 1.19.1 as well (run). Cargo resolves the lock file with every feature of every package, so the lock file also holds optional dependencies of Slint that are not built.
 
-The windowing backend on winit and the FemtoVG renderer on wgpu, which the examples package enables for example 4, bring the rest (run). They bring crates under `BSD-2-Clause`, `BSD-3-Clause`, and `BSL-1.0` and more duplicate versions. They also bring four advisories, each for an unmaintained crate with no upgrade available and no vulnerability reported:
+The windowing backend on winit and the FemtoVG renderer on wgpu, which the examples package enables for example 4, bring the rest (run). They bring crates under `BSD-2-Clause`, `BSD-3-Clause`, and `BSL-1.0` and more duplicate versions. They also bring five advisories. The first is for a vulnerability, and the other four are for unmaintained crates with no upgrade available and no vulnerability reported:
 
+- RUSTSEC-2026-0724, for a denial of service in `zbus` 5.19, which no 5.x release fixes. Section 8 of `docs/design/tooling.md` describes it and states why the exception is acceptable.
 - RUSTSEC-2026-0370, RUSTSEC-2026-0371, and RUSTSEC-2026-0372, for `zvariant`, `zbus_names`, and `zvariant_derive`. They enter through `zbus` 5.19, which `i-slint-backend-winit` requires, in version 1.19.1 as well, unconditionally on every target that is neither Windows, Apple, Android, nor WebAssembly (read). So no feature set avoids them on Linux.
 - RUSTSEC-2026-0192, for `ttf-parser` 0.25. It enters through `owned_ttf_parser` and `ab_glyph` of `sctk-adwaita` 0.10, which draws the window decorations of winit 0.30 on Wayland. The feature `wayland` of `i-slint-backend-winit` turns on winit's feature `wayland-csd-adwaita`, which brings `sctk-adwaita` (read).
 
@@ -209,7 +210,7 @@ SLS-5. The section `Licence` of `crates/slang-slint/README.md` MUST state this c
 
 `deny.toml` accepts `GPL-3.0-or-later` for `slang-slint` alone, through an exception. It admits `GPL-3.0-only`, which the Slint crates of `slang-slint` and the examples package need, with the evidence of compatibility with `GPL-3.0-or-later` that TOOL-24 requires, and skips each duplicate version that the library brings under TOOL-26.
 
-It admits `BSD-2-Clause`, `BSD-3-Clause`, and `BSL-1.0` only for the backend and the renderer of the examples package (Section 3.6). Section 8 of `docs/design/tooling.md` records each entry, the evidence, and the owner's exceptions for six advisories.
+It admits `BSD-2-Clause`, `BSD-3-Clause`, and `BSL-1.0` only for the backend and the renderer of the examples package (Section 3.6). Section 8 of `docs/design/tooling.md` records each entry, the evidence, and the owner's exceptions for seven advisories.
 
 ## 5. The Device
 
@@ -452,7 +453,9 @@ The threat model treats the shader source, the file paths, and the sizes that a 
 
 Slint adds many crates to the build graph (Section 3.6) and links fontconfig and the libraries that it uses. `Cargo.lock` fixes their versions, and `cargo-deny` checks their advisories, licences, and sources (Section 4.2).
 
-By the owner's decisions, it ignores six advisories, each for an unmaintained crate with no reported vulnerability. Two are for `pin-utils` and `chrono`, which the library brings, and four come only with the Slint backend of the unpublished examples package (Section 3.6).
+By the owner's decisions, it ignores seven advisories. Six are for unmaintained crates with no reported vulnerability. Two of these are for `pin-utils` and `chrono`, which the library brings, and four come only with the Slint backend of the unpublished examples package (Section 3.6).
+
+The seventh is for a vulnerability, the denial of service in `zbus` that Section 8 of `docs/design/tooling.md` describes. It also comes only with that backend. `slang-slint` does not bring `zbus`, but a program that enables the winit backend of Slint on Linux does, and is then affected as well.
 
 These attacks are out of scope, because a program that runs them has chosen to: a malicious shader, and a shader or a file that reaches a defect of Slang, naga, wgpu, Slint, or a driver (Section 1.6).
 
