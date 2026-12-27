@@ -44,6 +44,16 @@ impl Device {
         Ok(())
     }
 
+    /// Succeeds, because every device of the backend draws into textures.
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the device of the backend rhi reads its device type and can fail, and both backends offer the same method"
+    )]
+    pub(crate) fn check_mip_generation(&self, _operation: &'static str) -> Result<()> {
+        Ok(())
+    }
+
     pub(crate) fn new(options: &DeviceOptions) -> Result<Self> {
         let adapter = select_adapter(&instance(), &options.adapter)?;
         request_device(&adapter)

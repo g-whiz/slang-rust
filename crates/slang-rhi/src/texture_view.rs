@@ -3,6 +3,7 @@ use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{ITexture, ITextureView};
 
+use crate::device::DeviceType;
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
@@ -117,6 +118,30 @@ fn part(range: Option<&Range<u32>>, count: u32, what: &str) -> Result<(u32, u32)
         })
 }
 
+/// Checks that a device of the type `device_type` offers a view of the range
+/// `range` of a texture of the shape `dimension` with the range `whole`.
+///
+/// On CUDA, slang-rhi ends the process when a shader object takes a view of
+/// some of the mip levels of a cube that is not in an array of cubes.
+fn check_offered(
+    device_type: DeviceType,
+    dimension: TextureDimension,
+    range: Subresources,
+    whole: Subresources,
+) -> Result<()> {
+    if device_type == DeviceType::Cuda
+        && dimension == TextureDimension::Cube
+        && (range.mip, range.mip_count) != (whole.mip, whole.mip_count)
+    {
+        Err(Error::unsupported(
+            Operation::CreateTextureView,
+            "a device of the type Cuda offers no view of only some of the mip levels of a cube that is not in an array of cubes",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Returns the raw descriptor of a view of `range`, which has the format of
 /// its texture.
 fn raw_desc(range: Subresources) -> slang_rhi_sys::TextureViewDesc {
@@ -217,11 +242,27 @@ impl Texture {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when a range of `desc` is empty or ends
     /// past the mip levels or the layers of the texture, or when a view of
-    /// cubes does not cover whole cubes. Returns the error that slang-rhi
-    /// reports for the creation.
+    /// cubes does not cover whole cubes. Returns an error of kind
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
+    /// call into slang-rhi, for a view that the device does not offer, and the
+    /// error that slang-rhi reports for the creation.
+    ///
+    /// # Platform support
+    ///
+    /// A device of the type [`DeviceType::Cuda`] offers no view of only some of
+    /// the mip levels of a cube. To read one level there, bind the whole
+    /// texture and name the level in the shader with `SampleLevel`. An array of
+    /// cubes has no such limit, even with one cube.
     pub fn view(&self, desc: &TextureViewDesc) -> Result<TextureView> {
         let operation = Operation::CreateTextureView;
-        let range = desc.resolve(self.dimension(), self.subresources())?;
+        let whole = self.subresources();
+        let range = desc.resolve(self.dimension(), whole)?;
+        check_offered(
+            self.device().info().device_type(),
+            self.dimension(),
+            range,
+            whole,
+        )?;
         let raw_desc = raw_desc(range);
         let texture = self.as_non_null().as_ptr();
         let mut out: *mut ITextureView = ptr::null_mut();
@@ -246,8 +287,9 @@ impl Texture {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextureViewDesc, raw_desc};
+    use super::{TextureViewDesc, check_offered, raw_desc};
     use crate::ErrorKind;
+    use crate::device::DeviceType;
     use crate::error::Operation;
     use crate::texture::TextureDimension;
     use crate::texture_access::Subresources;
@@ -323,6 +365,36 @@ mod tests {
             let error = desc.resolve(dimension, whole).expect_err("refused");
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{desc:?}");
             assert_eq!(error.operation(), Operation::CreateTextureView);
+        }
+    }
+
+    #[test]
+    fn check_offered_refuses_a_part_of_the_mip_levels_of_a_cube_on_cuda_only() {
+        let whole = range(0, 3, 0, 12);
+        let (cuda, vulkan) = (DeviceType::Cuda, DeviceType::Vulkan);
+        let cube = range(0, 3, 0, 6);
+        check_offered(cuda, TextureDimension::Cube, cube, cube).expect("every level");
+        for part in [range(0, 1, 0, 6), range(0, 2, 0, 6), range(1, 2, 0, 6)] {
+            check_offered(vulkan, TextureDimension::Cube, part, cube).expect("Vulkan offers it");
+            let error =
+                check_offered(cuda, TextureDimension::Cube, part, cube).expect_err("some levels");
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            assert_eq!(error.operation(), Operation::CreateTextureView);
+        }
+        for dimension in [
+            TextureDimension::D2,
+            TextureDimension::D2Array,
+            TextureDimension::D3,
+            TextureDimension::CubeArray,
+        ] {
+            for part in [
+                whole,
+                range(0, 1, 0, 12),
+                range(1, 2, 0, 12),
+                range(1, 1, 6, 6),
+            ] {
+                check_offered(cuda, dimension, part, whole).expect("only a cube is refused");
+            }
         }
     }
 

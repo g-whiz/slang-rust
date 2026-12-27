@@ -8,6 +8,7 @@ use crate::error::{self, Error, Operation, Result};
 use crate::format::{Format, FormatSupport, check_written};
 use crate::guard;
 use crate::owned::Owned;
+use crate::sampler::{Sampler, SamplerDesc, TextureAddressingMode, TextureFilteringMode};
 use crate::texture_access::Subresources;
 
 bitflags::bitflags! {
@@ -519,22 +520,6 @@ fn check_usage(desc: &TextureDesc) -> Result<()> {
     Ok(())
 }
 
-/// Checks that a device of the type `device_type` offers the texture of the
-/// description `desc`.
-///
-/// On CUDA, slang-rhi gives the texture object of a texture a largest level
-/// of detail of 0, so a shader reads only the first mip level.
-fn check_offered(desc: &TextureDesc, device_type: DeviceType) -> Result<()> {
-    if device_type == DeviceType::Cuda && desc.mip_count() > 1 {
-        Err(Error::unsupported(
-            Operation::CreateTexture,
-            "a device of the type Cuda offers no texture with more than one mip level",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
 /// Checks that `data`, one entry for each mip level of each layer, holds every
 /// texel of a texture of the valid description `desc`, and returns the raw
 /// record of each entry.
@@ -912,6 +897,10 @@ impl Texture {
         &self.desc
     }
 
+    pub(crate) fn device(&self) -> &Device {
+        &self.device
+    }
+
     /// Returns whether the device blends the texels of the format.
     pub(crate) fn filterable(&self) -> bool {
         self.filterable
@@ -1001,8 +990,8 @@ impl Device {
     ///
     /// # Platform support
     ///
-    /// On CUDA, a texture has one mip level, and no shader writes it. Any other
-    /// description is refused as unsupported.
+    /// On CUDA, no shader writes a texture, so a description with the use
+    /// [`TextureUsage::UNORDERED_ACCESS`] is refused as unsupported.
     pub fn create_texture(&self, desc: &TextureDesc, initial: Option<&[u8]>) -> Result<Texture> {
         let support = self.check_texture(desc)?;
         let records = match initial {
@@ -1065,13 +1054,32 @@ impl Device {
         let device_type = self.info().device_type();
         error::check_device_type(device_type, operation)?;
         check_desc(desc, self.texture_limits())?;
-        check_offered(desc, device_type)?;
         if desc.usage.contains(TextureUsage::UNORDERED_ACCESS) {
             check_written(device_type)?;
         }
         let support = self.supported(desc.format, operation)?;
         check_support(device_type, desc.format, desc.usage, support)?;
         Ok(support)
+    }
+
+    /// Returns the sampler for the raw descriptor of a texture of the
+    /// description `desc`, which has one for several mip levels on CUDA.
+    ///
+    /// On CUDA, a shader reads a texture with the settings of this sampler, and
+    /// not with those of the sampler that it names. Without a sampler in the
+    /// descriptor, slang-rhi limits the level of detail to 0. The filters and
+    /// the address modes here are those that it uses then.
+    fn described_sampler(&self, desc: &TextureDesc) -> Result<Option<Sampler>> {
+        if self.info().device_type() != DeviceType::Cuda || desc.mip_count() == 1 {
+            return Ok(None);
+        }
+        let linear = TextureFilteringMode::Linear;
+        let desc = SamplerDesc::new()
+            .with_min_filter(linear)
+            .with_mag_filter(linear)
+            .with_mip_filter(linear)
+            .with_address_modes([TextureAddressingMode::Wrap; 3]);
+        self.create_sampler(&desc).map(Some)
     }
 
     /// Creates a texture of the checked description `desc`, whose initial data
@@ -1084,7 +1092,11 @@ impl Device {
         records: &[SubresourceData],
         support: FormatSupport,
     ) -> Result<Texture> {
-        let raw_desc = desc.to_raw()?;
+        let mut raw_desc = desc.to_raw()?;
+        let sampler = self.described_sampler(desc)?;
+        if let Some(sampler) = &sampler {
+            raw_desc.sampler = sampler.as_non_null().as_ptr();
+        }
         let data = if records.is_empty() {
             ptr::null()
         } else {
@@ -1095,11 +1107,13 @@ impl Device {
         let result = guard::call("IDevice::createTexture", || {
             // SAFETY: `device` is live while `self` lives, `raw_desc` is a
             // live descriptor of a texture that the device can create by the
-            // checks of the callers, `data` is null or points to one live
-            // record for each mip level of each layer, in the order that
-            // slang-rhi reads, whose rows and slices cover exactly the bytes
-            // of a slice that the callers borrow and that slang-rhi copies
-            // before it returns, and `out` is a live out-pointer.
+            // checks of the callers, its sampler is null or that of `sampler`,
+            // which belongs to the device, lives until the function returns,
+            // and gets a reference from the texture, `data` is null or points
+            // to one live record for each mip level of each layer, in the
+            // order that slang-rhi reads, whose rows and slices cover exactly
+            // the bytes of a slice that the callers borrow and that slang-rhi
+            // copies before it returns, and `out` is a live out-pointer.
             unsafe { IDevice::createTexture(device, &raw const raw_desc, data, &raw mut out) }
         });
         error::check(Operation::CreateTexture, result, None)?;
@@ -1249,7 +1263,7 @@ mod tests {
 
     use super::{
         PackedLayout, TextureDesc, TextureDimension, TextureUsage, check_desc, check_initial,
-        check_level, check_offered, check_readable, check_single, check_support, copy_rows,
+        check_level, check_readable, check_single, check_support, copy_rows,
     };
     use crate::ErrorKind;
     use crate::device::{DeviceType, TextureLimits};
@@ -1399,17 +1413,6 @@ mod tests {
         assert_eq!(huge.packed(0), None);
         let cubes = TextureDesc::new_cube_array(4, 3, Format::R8Unorm, READ);
         assert_eq!(cubes.layer_count(), Some(18));
-    }
-
-    #[test]
-    fn check_offered_refuses_mip_levels_on_cuda_only() {
-        let one = TextureDesc::new([4, 4], Format::Rgba8Unorm, READ);
-        let two = one.with_mip_count(2);
-        check_offered(&one, DeviceType::Cuda).expect("one level");
-        check_offered(&two, DeviceType::Vulkan).expect("Vulkan samples each level");
-        let error = check_offered(&two, DeviceType::Cuda).expect_err("two levels");
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert_eq!(error.operation(), Operation::CreateTexture);
     }
 
     #[test]

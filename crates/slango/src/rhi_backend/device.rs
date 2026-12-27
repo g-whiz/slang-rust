@@ -236,6 +236,13 @@ impl Device {
     }
 
     /// Fails with [`ErrorKind::Unsupported`] before any call into slang-rhi
+    /// when the device type of the device has neither the draws nor the
+    /// kernels that write mip levels, which `operation` generates.
+    pub(crate) fn check_mip_generation(&self, operation: &'static str) -> Result<()> {
+        refuse(self.shared.device_type, Offer::MipGeneration, operation)
+    }
+
+    /// Fails with [`ErrorKind::Unsupported`] before any call into slang-rhi
     /// when the device type of the device has no indirect dispatches, one of
     /// which `operation` makes.
     pub(super) fn check_indirect_dispatch(&self, operation: &'static str) -> Result<()> {
@@ -374,6 +381,9 @@ enum Offer {
     Rendering,
     /// Textures and samplers, which the CPU does not offer.
     Textures,
+    /// The generation of mip levels by a draw or by a kernel that writes a
+    /// texture, which neither CUDA nor the CPU offers.
+    MipGeneration,
     /// Dispatches whose arguments the device reads from a buffer, which the CPU
     /// does not offer.
     IndirectDispatch,
@@ -398,11 +408,18 @@ fn lacks(device_type: DeviceType, offer: Offer) -> Option<(&'static str, &'stati
         #[cfg(feature = "cuda")]
         (DeviceType::Cuda, Offer::Rendering) => Some(("CUDA", "render pipelines")),
         #[cfg(feature = "cuda")]
+        (DeviceType::Cuda, Offer::MipGeneration) => Some((
+            "CUDA",
+            "render pipelines and no textures that a kernel writes",
+        )),
+        #[cfg(feature = "cuda")]
         (DeviceType::Cuda, Offer::Textures | Offer::IndirectDispatch) => None,
         #[cfg(feature = "cpu")]
         (DeviceType::Cpu, Offer::Rendering) => Some(("CPU", "render pipelines")),
         #[cfg(feature = "cpu")]
-        (DeviceType::Cpu, Offer::Textures) => Some(("CPU", "textures or samplers")),
+        (DeviceType::Cpu, Offer::Textures | Offer::MipGeneration) => {
+            Some(("CPU", "textures or samplers"))
+        }
         #[cfg(feature = "cpu")]
         (DeviceType::Cpu, Offer::IndirectDispatch) => Some(("CPU", "indirect dispatches")),
     }

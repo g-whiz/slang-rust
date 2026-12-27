@@ -91,3 +91,23 @@ fn only_a_cpu_device_refuses_indirect_dispatches() {
         "cannot call a kernel: a device of the type CPU offers no indirect dispatches"
     );
 }
+
+#[test]
+fn a_device_without_draws_and_written_textures_refuses_the_generation_of_mip_levels() {
+    let refusal = |device_type| refuse(device_type, Offer::MipGeneration, "generate");
+    assert!(refusal(DeviceType::Platform).is_ok());
+    #[cfg(feature = "cuda")]
+    assert_eq!(
+        refusal(DeviceType::Cuda)
+            .expect_err("CUDA writes no texture")
+            .to_string(),
+        "cannot generate: a device of the type CUDA offers no render pipelines and no textures that a kernel writes"
+    );
+    #[cfg(feature = "cpu")]
+    assert_eq!(
+        refusal(DeviceType::Cpu)
+            .expect_err("the CPU has no textures")
+            .to_string(),
+        "cannot generate: a device of the type CPU offers no textures or samplers"
+    );
+}

@@ -1220,7 +1220,9 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   [`TextureOptions`] with a [`TextureShape`]. [`Texture::level`] returns a
 //!   handle to one mip level, and [`Texture::generate_mip_levels`],
 //!   [`Texture::write_level`], and [`Texture::read_level`] fill and read the
-//!   levels.
+//!   levels. On a CUDA device, [`Texture::generate_mip_levels`] fails with
+//!   [`ErrorKind::Unsupported`] for a texture of several levels, and so does
+//!   [`Texture::level`] for a [`TextureShape::Cube`] of several levels.
 //! - More formats of [`TextureFormat`] and [`ColourFormat`], among them
 //!   floating-point and integer ones. [`Device::format_support`] reports what
 //!   the device does with a format, as a [`FormatSupport`].

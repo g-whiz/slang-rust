@@ -547,11 +547,15 @@
 //! resources, such as `uniform float g[2];` beside
 //! `RWStructuredBuffer<float> a[2];`.
 //!
-//! A texture on CUDA has one mip level and one of the formats that
-//! [`Device::format_support`] reports there, and no shader writes it.
-//! Samplers have no effect on the values that a shader reads, and a texture of
-//! integers needs `Load` or samples at the texel centres, as
-//! [`ShaderObject::set_sampler`] states.
+//! A texture on CUDA has one of the formats that [`Device::format_support`]
+//! reports there, and no shader writes it. [`Texture::view`] refuses a view of
+//! only some of the mip levels of a [`TextureDimension::Cube`] as unsupported
+//! there. To read one level of such a cube, bind the whole texture and name the
+//! level in the shader with `SampleLevel`. An array of cubes has no such limit.
+//!
+//! Samplers have no effect on the values that a shader reads on CUDA, also
+//! between two mip levels, and a texture of integers needs `Load` or samples at
+//! the texel centres, as [`ShaderObject::set_sampler`] states.
 //!
 //! `Gather` is the method of a texture that returns one component of each of
 //! the four texels around a coordinate. Its result is not specified on CUDA,
@@ -766,7 +770,8 @@
 //!   [`Texture::view`] returns a [`TextureView`] of a part of a texture, which
 //!   [`ShaderObject::set_texture_view`] and [`RenderPassDesc::colour_view`]
 //!   take. A shader writes a texture with the new usage
-//!   [`TextureUsage::UNORDERED_ACCESS`].
+//!   [`TextureUsage::UNORDERED_ACCESS`]. [CUDA and CPU
+//!   devices](#cuda-and-cpu-devices) states the limits on CUDA.
 //! - Samplers: [`SamplerDesc::with_comparison`] compares with a
 //!   [`ComparisonFunc`], and [`SamplerDesc::with_level_range`] limits the mip
 //!   levels.

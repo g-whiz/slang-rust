@@ -44,6 +44,7 @@ use crate::common::{
 
 #[cfg(feature = "optix")]
 mod optix;
+mod textures;
 
 #[test]
 fn every_kind_of_parameter_reaches_a_kernel_on_cuda() {

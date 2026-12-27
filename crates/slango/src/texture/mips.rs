@@ -204,21 +204,27 @@ impl Texture {
     ///
     /// - [`ErrorKind::Unsupported`] for a cube or an array of cubes, for a
     ///   three-dimensional texture without [`TextureOptions::with_storage`],
-    ///   and for a format whose texels the device cannot filter, such as every
+    ///   for a format whose texels the device cannot filter, such as every
     ///   format of integers, or, for a two-dimensional texture or an array of
-    ///   them, that the device cannot draw into.
+    ///   them, that the device cannot draw into, and for every texture on a
+    ///   device that generates no mip levels.
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
     ///   prepares or submits the work, which is one submission for all levels.
+    ///
+    /// # Platform support
+    ///
+    /// A device of the type `DeviceType::Cuda` generates no mip levels, because
+    /// it offers no render pipelines and no texture that a kernel writes. Write
+    /// the levels with [`Texture::write_level`] there.
     ///
     /// [`TextureOptions::with_storage`]: crate::TextureOptions::with_storage
     pub fn generate_mip_levels(&self) -> Result<()> {
         if self.mip_levels() == 1 {
             return Ok(());
         }
-        let support = self
-            .device
-            .backend()
-            .format_support(GENERATE, self.format())?;
+        let backend = self.device.backend();
+        backend.check_mip_generation(GENERATE)?;
+        let support = backend.format_support(GENERATE, self.format())?;
         let drawn = target(
             self.shape(),
             self.format(),

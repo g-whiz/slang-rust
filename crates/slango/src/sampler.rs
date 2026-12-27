@@ -92,9 +92,13 @@ impl Sampler {
     /// On a device of the type `DeviceType::Cuda`, the sampler has no effect on
     /// the values that a shader reads. A shader reads textures of floating-point
     /// and normalized formats there with linear filters and repeating
-    /// coordinates, whatever the options say. To read exact texels, call `Load`
-    /// in the shader, or sample at the centres of the texels. For a cube, only
-    /// the sample is possible, because Slang rejects `Load` of a cube for CUDA.
+    /// coordinates, whatever the options say. For these formats, a level of
+    /// detail between two mip levels gives a linear blend of both, whatever mip
+    /// filter and range of levels the options have.
+    ///
+    /// To read exact texels, call `Load` in the shader, or sample at the centres
+    /// of the texels of one level. For a cube, only the sample is possible,
+    /// because Slang rejects `Load` of a cube for CUDA.
     ///
     /// Always read a texture of integers in one of these two ways there. The
     /// value of a sample away from the centres is not specified, even with

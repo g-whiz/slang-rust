@@ -454,8 +454,17 @@ impl Texture {
     /// # Errors
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::InvalidArgument`] when the
-    /// texture has no such level, and of kind [`ErrorKind::Backend`] when the
-    /// backend reports an error while it creates the handle.
+    /// texture has no such level, of kind [`ErrorKind::Unsupported`] when the
+    /// device offers no handle to one level of the texture, and of kind
+    /// [`ErrorKind::Backend`] when the backend reports an error while it
+    /// creates the handle.
+    ///
+    /// # Platform support
+    ///
+    /// A device of the type `DeviceType::Cuda` offers no handle to one level of
+    /// a cube with several mip levels. To read one level there, bind the whole
+    /// texture and name the level in the shader with `SampleLevel`. An array of
+    /// cubes has no such limit, even with one cube.
     pub fn level(&self, level: u32) -> Result<Self> {
         self.check_level(level, LEVEL)?;
         if self.layout.mip_levels == 1 {

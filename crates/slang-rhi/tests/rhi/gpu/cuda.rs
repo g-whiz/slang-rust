@@ -6,9 +6,10 @@
 //! `SLANG_RUST_REQUIRE_CUDA` is `1`. No shader here names an entry
 //! point `main`, which slang-rhi does not find on CUDA.
 //!
-//! The submodule `textures` tests the reads of formats of integers and of views
-//! of some layers. The submodule `optix`, which compiles with the feature
-//! `optix`, tests the OptiX headers of a device and ray tracing through OptiX.
+//! The submodule `textures` tests the reads of formats of integers, of views of
+//! some layers, and of mip levels. The submodule `optix`, which compiles with
+//! the feature `optix`, tests the OptiX headers of a device and ray tracing
+//! through OptiX.
 
 use slang_rhi::{
     ColourLoadOp, ComparisonFunc, CompileSessionDesc, DeviceType, ErrorKind, Format, FormatSupport,
@@ -362,7 +363,6 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
         assert_eq!(error.operation(), operation, "{error}");
     };
     for desc in [
-        TextureDesc::new([4, 4], format, usage).with_mip_count(2),
         TextureDesc::new([4, 4], Format::Bgra8Unorm, usage),
         TextureDesc::new([4, 4], Format::R11G11B10Float, usage),
     ] {

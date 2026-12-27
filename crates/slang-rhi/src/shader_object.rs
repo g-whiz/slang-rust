@@ -1538,9 +1538,12 @@ impl ShaderObject<'_> {
     ///
     /// # Platform support
     ///
-    /// On CUDA, slang-rhi ignores the sampler, and a shader reads textures of
-    /// floating-point and normalized formats with linear filters and repeating
-    /// coordinates.
+    /// On CUDA, slang-rhi ignores the sampler, because the texture holds
+    /// settings of its own. A shader reads textures of floating-point and
+    /// normalized formats there with linear filters and repeating coordinates.
+    /// For these formats, a level of detail between two mip levels gives a
+    /// linear blend of both, whatever the filter between mip levels of the
+    /// sampler is. The range of levels of the sampler limits no texture.
     ///
     /// The value of a sample of a texture of integers away from the texel
     /// centres is not specified there, even with the filter `Point`, because

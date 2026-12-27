@@ -1,12 +1,13 @@
-//! The tests of the formats of integers and of the views of some layers of a
-//! texture, which kernels read on CUDA.
+//! The tests of the formats of integers, of the views of some layers, and of the
+//! mip levels of a texture, which kernels read on CUDA.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use slang_rhi::{
-    BufferDesc, BufferUsage, ComputePipeline, Device, Format, FormatSupport, SamplerDesc,
-    ShaderObject, ShaderOffset, Texture, TextureAddressingMode, TextureDesc, TextureFilteringMode,
-    TextureUsage, TextureView, TextureViewDesc,
+    BufferDesc, BufferUsage, ComputePipeline, Device, ErrorKind, Format, FormatSupport, Operation,
+    SamplerDesc, ShaderObject, ShaderOffset, Texture, TextureAddressingMode, TextureDesc,
+    TextureFilteringMode, TextureUsage, TextureView, TextureViewDesc,
 };
 
 use crate::common::{cuda_device, pipeline_entry, read_bytes, run, set_buffer, submit};
@@ -120,6 +121,9 @@ const VIEWED: [Texel; 9] = [
     R32_SINT,
 ];
 
+/// The formats of the textures with several mip levels.
+const LEVELLED: [Texel; 4] = [RGBA32_FLOAT, RGBA8_UNORM, RGBA8_UNORM_SRGB, R32_UINT];
+
 const FILTERED: [Texel; 3] = [RGBA32_FLOAT, RGBA8_UNORM, RGBA8_UNORM_SRGB];
 
 /// The largest error of a blend of values from 0 to 1. It leaves room for the
@@ -140,7 +144,7 @@ impl Texel {
             (Encoding::HalfFloat, _) => 0x0400 + number * 7919 % 0x7800,
             (_, 0) => u32::MAX,
             (_, 1) => 0,
-            _ => hash ^ (hash >> 16),
+            _ => hash ^ (hash >> 16) ^ (hash >> 24),
         };
         value.to_le_bytes()[..self.size].to_vec()
     }
@@ -233,7 +237,8 @@ enum Shape {
     Array,
     Volume,
     Cube,
-    CubeArray,
+    /// An array of this number of cubes.
+    CubeArray(u32),
 }
 
 impl Shape {
@@ -242,8 +247,8 @@ impl Shape {
         match self {
             Self::Flat => [4, 2, 1],
             Self::Array | Self::Volume => [4, 2, 5],
-            Self::Cube => [2, 2, 6],
-            Self::CubeArray => [2, 2, 24],
+            Self::Cube => [4, 4, 6],
+            Self::CubeArray(cubes) => [4, 4, 6 * cubes],
         }
     }
 
@@ -254,45 +259,88 @@ impl Shape {
             Self::Array => TextureDesc::new_2d_array([width, height], layers, format, USAGE),
             Self::Volume => TextureDesc::new_3d([width, height, layers], format, USAGE),
             Self::Cube => TextureDesc::new_cube(width, format, USAGE),
-            Self::CubeArray => TextureDesc::new_cube_array(width, layers / 6, format, USAGE),
+            Self::CubeArray(cubes) => TextureDesc::new_cube_array(width, cubes, format, USAGE),
         }
     }
 
+    /// Returns the size of the mip level `level`, as [`Shape::size`] does.
+    fn extent(self, level: u32) -> [u32; 3] {
+        let [width, height, layers] = self.size();
+        let half = |texels: u32| (texels >> level).max(1);
+        let layers = match self {
+            Self::Volume => half(layers),
+            _ => layers,
+        };
+        [half(width), half(height), layers]
+    }
+
     /// Returns the type of the parameter and the expression that reads the
-    /// texel `thread.xy` of the layer or slice `thread.z`.
-    fn access(self) -> (&'static str, &'static str) {
+    /// texel `thread.xy` of the layer or slice `thread.z` at the level `shader_level`.
+    fn access(self, shader_level: u32) -> (&'static str, String) {
         match self {
-            Self::Flat => ("Texture2D", "image.Load(int3(int2(thread.xy), 0))"),
-            Self::Array => ("Texture2DArray", "image.Load(int4(int3(thread), 0))"),
-            Self::Volume => ("Texture3D", "image.Load(int4(int3(thread), 0))"),
+            Self::Flat => (
+                "Texture2D",
+                format!("image.Load(int3(int2(thread.xy), {shader_level}))"),
+            ),
+            Self::Array => (
+                "Texture2DArray",
+                format!("image.Load(int4(int3(thread), {shader_level}))"),
+            ),
+            Self::Volume => (
+                "Texture3D",
+                format!("image.Load(int4(int3(thread), {shader_level}))"),
+            ),
             Self::Cube => (
                 "TextureCube",
-                "image.SampleLevel(state, direction(thread), 0.0)",
+                format!("image.SampleLevel(state, direction(thread), {shader_level}.0)"),
             ),
-            Self::CubeArray => (
+            Self::CubeArray(_) => (
                 "TextureCubeArray",
-                "image.SampleLevel(state, float4(direction(thread), thread.z / 6), 0.0)",
+                format!(
+                    "image.SampleLevel(state, float4(direction(thread), thread.z / 6), {shader_level}.0)"
+                ),
             ),
         }
     }
 
     /// Returns a texture of the shape and its layers, or the slices of a volume.
     fn filled(self, device: &Device, texel: &Texel) -> (Texture, Vec<Vec<u8>>) {
-        let layers = texel.layers(self.texels(), length(self.size()[2]), 0);
-        let volume = layers.concat();
-        let data: Vec<&[u8]> = match self {
-            Self::Volume => vec![&volume],
-            _ => layers.iter().map(Vec::as_slice).collect(),
-        };
-        let texture = device
-            .create_texture_with_data(&self.desc(texel.format), &data)
-            .expect("slang-rhi creates the texture");
-        (texture, layers)
+        let (texture, mut levels) = self.filled_levels(device, texel, 1);
+        (texture, levels.remove(0))
     }
 
-    /// Returns the number of texels of a layer or slice.
-    fn texels(self) -> usize {
-        let [width, height, _] = self.size();
+    /// Returns a texture of the shape with `count` mip levels, and the layers
+    /// or the slices of each level.
+    fn filled_levels(
+        self,
+        device: &Device,
+        texel: &Texel,
+        count: u32,
+    ) -> (Texture, Vec<Vec<Vec<u8>>>) {
+        let levels: Vec<Vec<Vec<u8>>> = (0..count)
+            .map(|level| {
+                let layers = length(self.extent(level)[2]);
+                texel.layers(self.texels(level), layers, 2000 * level)
+            })
+            .collect();
+        let volumes: Vec<Vec<u8>> = levels.iter().map(|slices| slices.concat()).collect();
+        let data: Vec<&[u8]> = match self {
+            Self::Volume => volumes.iter().map(Vec::as_slice).collect(),
+            _ => (0..levels[0].len())
+                .flat_map(|layer| levels.iter().map(move |layers| layers[layer].as_slice()))
+                .collect(),
+        };
+        let desc = self.desc(texel.format).with_mip_count(count);
+        let texture = device
+            .create_texture_with_data(&desc, &data)
+            .expect("slang-rhi creates the texture");
+        (texture, levels)
+    }
+
+    /// Returns the number of texels of a layer or slice of the mip level
+    /// `level`.
+    fn texels(self, level: u32) -> usize {
+        let [width, height, _] = self.extent(level);
         length(width * height)
     }
 }
@@ -343,13 +391,25 @@ fn run_reads(
 /// from the layers `layers` of it through `view`.
 fn read_texels(
     device: &Device,
-    (texel, shape): (&Texel, Shape),
+    kind: (&Texel, Shape),
     texture: &Texture,
     view: Option<(&TextureView, &Range<u32>)>,
 ) -> Vec<u32> {
-    let [width, height, all] = shape.size();
+    read_level(device, kind, texture, view, (0, 0))
+}
+
+/// Reads the mip level `level` of the texture as [`read_texels`] does, which the
+/// shader counts as the level `shader_level` of what it reads.
+fn read_level(
+    device: &Device,
+    (texel, shape): (&Texel, Shape),
+    texture: &Texture,
+    view: Option<(&TextureView, &Range<u32>)>,
+    (level, shader_level): (u32, u32),
+) -> Vec<u32> {
+    let [width, height, all] = shape.extent(level);
     let count = view.map_or(all, |(_, layers)| layers.end - layers.start);
-    let (parameter, access) = shape.access();
+    let (parameter, access) = shape.access(shader_level);
     let Texel {
         attribute,
         element,
@@ -398,7 +458,7 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
 "#,
         stores = stores.join("\n"),
     );
-    let name = format!("read_{:?}_{parameter}", texel.format);
+    let name = format!("read_{:?}_{parameter}_{level}_{shader_level}", texel.format);
     let pipeline = pipeline_entry(device, &name, &source, "computeMain");
     let point = SamplerDesc::new()
         .with_min_filter(TextureFilteringMode::Point)
@@ -406,13 +466,26 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
     run_reads(
         device,
         (&pipeline, [width, height, count]),
-        shape.texels() * length(count) * components,
+        shape.texels(level) * length(count) * components,
         &point,
         |root, image| match view {
             Some((view, _)) => root.set_texture_view(image, view),
             None => root.set_texture(image, texture),
         },
     )
+}
+
+/// Asserts that a kernel reads each of the mip levels `levels` of `texture`.
+fn assert_reads_every_level(
+    device: &Device,
+    (texel, shape): (&Texel, Shape),
+    texture: &Texture,
+    levels: &[Vec<Vec<u8>>],
+) {
+    for (level, layers) in (0..).zip(levels) {
+        let actual = read_level(device, (texel, shape), texture, None, (level, level));
+        texel.assert_read(&layers.concat(), &actual, &format!("{shape:?} {level}"));
+    }
 }
 
 /// Asserts that views of `ranges` of the layers of a texture of the shape
@@ -455,7 +528,12 @@ fn a_kernel_reads_integers_from_an_array_a_volume_and_cubes_on_cuda() {
     ) else {
         return;
     };
-    for shape in [Shape::Array, Shape::Volume, Shape::Cube, Shape::CubeArray] {
+    for shape in [
+        Shape::Array,
+        Shape::Volume,
+        Shape::Cube,
+        Shape::CubeArray(4),
+    ] {
         let (texture, layers) = shape.filled(&device, &R32_UINT);
         let actual = read_texels(&device, (&R32_UINT, shape), &texture, None);
         R32_UINT.assert_read(&layers.concat(), &actual, &format!("{shape:?}"));
@@ -474,16 +552,43 @@ fn a_view_of_some_layers_of_an_array_reads_those_layers_on_cuda() {
     assert_eq!(messages.errors(), []);
 }
 
-/// Returns the values from 0 to 1 of a texel of an array with 5 layers. The first
-/// value differs by 1 between neighbours, also across the edges, and the second
-/// one by at least 0.25 between layers.
-fn filtered_texel([x, y]: [u16; 2], layer: u16) -> [f32; 4] {
+/// Returns the values from 0 to 1 of the texel at `x` and `y`, both below 4, of
+/// the layer or the mip level `slice`, which is at most 4. The first value
+/// differs by 1 between neighbours, also across the edges, and the second one
+/// by at least 0.25 between layers or levels.
+fn filtered_texel([x, y]: [u16; 2], slice: u16) -> [f32; 4] {
     [
         f32::from((x + y) % 2),
-        f32::from(layer) / 4.0,
+        f32::from(slice) / 4.0,
         f32::from(x) / 4.0,
-        f32::from(y),
+        f32::from(y) / 4.0,
     ]
+}
+
+/// Asserts that the bits `actual`, which a shader sampled from a texture of the
+/// format of `texel`, are close to the values `expected`, each with what it is.
+fn assert_blends(texel: &Texel, expected: &[(String, f32)], actual: Vec<u32>) {
+    assert_eq!(actual.len(), expected.len());
+    for ((what, expected), bits) in expected.iter().zip(actual) {
+        let actual = f32::from_bits(bits);
+        assert!(
+            (actual - expected).abs() < FILTER_TOLERANCE,
+            "{:?}, {what}: {actual} instead of {expected}",
+            texel.format
+        );
+    }
+}
+
+/// Returns a sampler whose filters, address modes, and range of levels all differ
+/// from the settings of a texture. On CUDA, a shader reads a texture with the
+/// settings of the texture, and not with those of the sampler that it names.
+fn unlike_the_texture() -> SamplerDesc {
+    SamplerDesc::new()
+        .with_min_filter(TextureFilteringMode::Point)
+        .with_mag_filter(TextureFilteringMode::Point)
+        .with_mip_filter(TextureFilteringMode::Point)
+        .with_address_modes([TextureAddressingMode::ClampToEdge; 3])
+        .with_level_range(0.0, 0.0)
 }
 
 #[test]
@@ -545,7 +650,7 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
                         let far = stored([(x + right) % 4, (y + down) % 2], layer);
                         for c in 0..4 {
                             let what = format!(
-                                "the component {c} from {x}, {y} towards {right}, {down} in the layer {layer}"
+                                "the component {c} from {x}, {y} towards {right}, {down} in the layer {layer} of {range:?}"
                             );
                             expected.push((what, f32::midpoint(near[c].1, far[c].1)));
                         }
@@ -560,14 +665,7 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
                 &sampler,
                 |root, image| root.set_texture_view(image, &part),
             );
-            for ((what, expected), bits) in expected.iter().zip(actual) {
-                let actual = f32::from_bits(bits);
-                assert!(
-                    (actual - expected).abs() < FILTER_TOLERANCE,
-                    "{:?} {range:?}, {what}: {actual} instead of {expected}",
-                    texel.format
-                );
-            }
+            assert_blends(texel, &expected, actual);
         }
     }
     assert_eq!(messages.errors(), []);
@@ -580,7 +678,7 @@ fn a_view_of_some_cubes_of_an_array_reads_those_cubes_on_cuda() {
     ) else {
         return;
     };
-    assert_views_read_their_layers(&device, Shape::CubeArray, &[12..18, 6..18]);
+    assert_views_read_their_layers(&device, Shape::CubeArray(4), &[12..18, 6..18]);
     assert_eq!(messages.errors(), []);
 }
 
@@ -606,13 +704,332 @@ fn an_upload_into_one_layer_reaches_the_texture_and_its_views_on_cuda() {
             }
         };
         assert_layers(&layers, "before the upload");
-        layers[2] = texel.layers(shape.texels(), 1, 1000).concat();
+        layers[2] = texel.layers(shape.texels(0), 1, 1000).concat();
         submit(&queue, |encoder| {
             encoder
                 .upload_texture(&texture, 0, 2, &layers[2])
                 .expect("the upload records");
         });
         assert_layers(&layers, "after the upload");
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn an_upload_into_one_mip_level_changes_no_other_level_on_cuda() {
+    let Some((device, messages)) = cuda_device(
+        "gpu::cuda::textures::an_upload_into_one_mip_level_changes_no_other_level_on_cuda",
+    ) else {
+        return;
+    };
+    let queue = device.queue().expect("the device has a queue");
+    for shape in [
+        Shape::Flat,
+        Shape::Array,
+        Shape::Volume,
+        Shape::Cube,
+        Shape::CubeArray(4),
+    ] {
+        let kind = (&R32_UINT, shape);
+        let (texture, mut levels) = shape.filled_levels(&device, &R32_UINT, 3);
+        let slices = length(shape.extent(1)[2]);
+        let (layer, part) = match shape {
+            Shape::Volume => (0, 0..slices),
+            _ => (slices - 1, slices - 1..slices),
+        };
+        let uploaded = R32_UINT.layers(shape.texels(1), part.len(), 7000);
+        submit(&queue, |encoder| {
+            let layer = u32::try_from(layer).expect("the texture is small");
+            encoder
+                .upload_texture(&texture, 1, layer, &uploaded.concat())
+                .expect("the upload records");
+        });
+        levels[1].splice(part, uploaded);
+        assert_reads_every_level(&device, kind, &texture, &levels);
+        for (mip, layers) in (0..).zip(&levels) {
+            let layers = match shape {
+                Shape::Volume => &vec![layers.concat()],
+                _ => layers,
+            };
+            for (layer, expected) in (0..).zip(layers) {
+                let mut actual = vec![0; expected.len()];
+                device
+                    .read_texture_level(&texture, mip, layer, &mut actual)
+                    .expect("slang-rhi reads the level back");
+                assert_eq!(&actual, expected, "{shape:?} {mip} {layer}");
+            }
+        }
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+/// Asserts that a kernel reads each of the mip levels `mips` of the layers
+/// `layers` of `texture`, or of all layers, through a view of them. `levels`
+/// holds the layers of every level.
+fn assert_view_reads_its_levels(
+    device: &Device,
+    (texel, shape): (&Texel, Shape),
+    (texture, levels): (&Texture, &[Vec<Vec<u8>>]),
+    mips: &Range<u32>,
+    layers: Option<&Range<u32>>,
+) {
+    let desc = TextureViewDesc::new().with_mips(mips.clone());
+    let desc = match layers {
+        Some(layers) => desc.with_layers(layers.clone()),
+        None => desc,
+    };
+    let part = texture.view(&desc).expect("slang-rhi creates the view");
+    for level in mips.clone() {
+        let range = layers.map_or(0..shape.extent(level)[2], Range::clone);
+        let view = Some((&part, &range));
+        let place = (level, level - mips.start);
+        let actual = read_level(device, (texel, shape), texture, view, place);
+        let expected = levels[length(level)][length(range.start)..length(range.end)].concat();
+        let what = format!("{shape:?} {level} through a view of {mips:?} and {layers:?}");
+        texel.assert_read(&expected, &actual, &what);
+    }
+}
+
+#[test]
+fn a_kernel_reads_every_mip_level_of_a_texture_and_of_a_view_on_cuda() {
+    let Some((device, messages)) = cuda_device(
+        "gpu::cuda::textures::a_kernel_reads_every_mip_level_of_a_texture_and_of_a_view_on_cuda",
+    ) else {
+        return;
+    };
+    for texel in &LEVELLED {
+        for shape in [Shape::Flat, Shape::Array, Shape::Volume] {
+            let (texture, levels) = shape.filled_levels(&device, texel, 3);
+            assert_reads_every_level(&device, (texel, shape), &texture, &levels);
+            for mips in [1..3, 0..1, 2..3] {
+                let source = (&texture, levels.as_slice());
+                assert_view_reads_its_levels(&device, (texel, shape), source, &mips, None);
+            }
+        }
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_kernel_reads_every_mip_level_of_cubes_on_cuda() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::textures::a_kernel_reads_every_mip_level_of_cubes_on_cuda")
+    else {
+        return;
+    };
+    for texel in &LEVELLED {
+        for shape in [Shape::Cube, Shape::CubeArray(4)] {
+            let (texture, levels) = shape.filled_levels(&device, texel, 3);
+            assert_reads_every_level(&device, (texel, shape), &texture, &levels);
+        }
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_view_of_some_cubes_reads_every_mip_level_of_those_cubes_on_cuda() {
+    let Some((device, messages)) = cuda_device(
+        "gpu::cuda::textures::a_view_of_some_cubes_reads_every_mip_level_of_those_cubes_on_cuda",
+    ) else {
+        return;
+    };
+    let shape = Shape::CubeArray(4);
+    for texel in &LEVELLED {
+        let (texture, levels) = shape.filled_levels(&device, texel, 3);
+        let range = 6..18;
+        let part = view(&texture, range.clone());
+        for (level, layers) in (0..).zip(&levels) {
+            let view = Some((&part, &range));
+            let actual = read_level(&device, (texel, shape), &texture, view, (level, level));
+            texel.assert_read(
+                &layers[6..18].concat(),
+                &actual,
+                &format!("{shape:?} {range:?} {level}"),
+            );
+        }
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_view_of_some_mip_levels_of_an_array_of_cubes_reads_those_levels_on_cuda() {
+    let Some((device, messages)) = cuda_device(
+        "gpu::cuda::textures::a_view_of_some_mip_levels_of_an_array_of_cubes_reads_those_levels_on_cuda",
+    ) else {
+        return;
+    };
+    for texel in &LEVELLED {
+        for cubes in [1, 2] {
+            let shape = Shape::CubeArray(cubes);
+            let (texture, levels) = shape.filled_levels(&device, texel, 3);
+            let bytes = levels.concat().concat();
+            let texels: Vec<&[u8]> = bytes.chunks(texel.components * texel.size).collect();
+            let distinct: HashSet<&[u8]> = texels.iter().copied().collect();
+            assert_eq!(distinct.len(), texels.len(), "every texel differs");
+            let source = (&texture, levels.as_slice());
+            for mips in [1..3, 1..2, 0..2] {
+                assert_view_reads_its_levels(&device, (texel, shape), source, &mips, None);
+            }
+            if cubes == 2 {
+                let second = Some(&(6..12));
+                assert_view_reads_its_levels(&device, (texel, shape), source, &(1..3), second);
+            }
+        }
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_level_between_two_mip_levels_blends_them_on_cuda() {
+    const BLEND: &str = r#"
+Texture2D<float> image;
+SamplerState state;
+RWStructuredBuffer<float> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    values[thread.x] = image.SampleLevel(state, float2(0.5, 0.5), 0.25 * thread.x);
+}
+"#;
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::textures::a_level_between_two_mip_levels_blends_them_on_cuda")
+    else {
+        return;
+    };
+    let levels = [(16, 1.0_f32), (4, 2.0), (1, 4.0)]
+        .map(|(texels, value)| value.to_le_bytes().repeat(texels));
+    let texture = device
+        .create_texture_with_data(
+            &TextureDesc::new([4, 4], Format::R32Float, USAGE).with_mip_count(3),
+            &levels.each_ref().map(Vec::as_slice),
+        )
+        .expect("slang-rhi creates the texture");
+    let part = texture
+        .view(&TextureViewDesc::new().with_mips(1..3))
+        .expect("slang-rhi creates the view");
+    let pipeline = pipeline_entry(&device, "blend", BLEND, "computeMain");
+    let sample = |view: Option<&TextureView>| -> Vec<f32> {
+        let kernel = (&pipeline, [10, 1, 1]);
+        let values = run_reads(
+            &device,
+            kernel,
+            10,
+            &unlike_the_texture(),
+            |root, image| match view {
+                Some(view) => root.set_texture_view(image, view),
+                None => root.set_texture(image, &texture),
+            },
+        );
+        values.into_iter().map(f32::from_bits).collect()
+    };
+    assert_eq!(
+        sample(None),
+        [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0, 4.0]
+    );
+    assert_eq!(
+        sample(Some(&part)),
+        [2.0, 2.5, 3.0, 3.5, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0]
+    );
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn the_first_two_mip_levels_blend_their_texels_also_across_their_edges_on_cuda() {
+    const BLEND: &str = r#"
+Texture2D<float4> image;
+SamplerState state;
+RWStructuredBuffer<uint> values;
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void computeMain(uint3 thread : SV_DispatchThreadID)
+{
+    uint level = thread.z / 2;
+    float2 offset = thread.z % 2 == 0 ? float2(1.0, 0.5) : float2(0.5, 1.0);
+    float2 place = (float2(thread.xy) + offset) / float(4 >> level);
+    float4 texel = image.SampleLevel(state, place, float(level));
+    uint first = ((thread.z * 4 + thread.y) * 4 + thread.x) * 4;
+    values[first + 0] = asuint(texel[0]);
+    values[first + 1] = asuint(texel[1]);
+    values[first + 2] = asuint(texel[2]);
+    values[first + 3] = asuint(texel[3]);
+}
+"#;
+    let Some((device, messages)) = cuda_device(
+        "gpu::cuda::textures::the_first_two_mip_levels_blend_their_texels_also_across_their_edges_on_cuda",
+    ) else {
+        return;
+    };
+    let pipeline = pipeline_entry(&device, "blend", BLEND, "computeMain");
+    let places = |size: u16| (0..size).flat_map(move |y| (0..size).map(move |x| [x, y]));
+    for texel in &FILTERED {
+        let stored = |place: [u16; 2], level: u16| {
+            let values = filtered_texel(place, level);
+            [0, 1, 2, 3].map(|c| texel.stored(c, values[c]))
+        };
+        let levels: [Vec<u8>; 3] = [0, 1, 2].map(|level| {
+            places(4 >> level)
+                .flat_map(|place| stored(place, level))
+                .flat_map(|(bytes, _)| bytes)
+                .collect()
+        });
+        let texture = device
+            .create_texture_with_data(
+                &TextureDesc::new([4, 4], texel.format, USAGE).with_mip_count(3),
+                &levels.each_ref().map(Vec::as_slice),
+            )
+            .expect("slang-rhi creates the texture");
+        let mut expected = Vec::new();
+        for level in [0, 1] {
+            let size = 4 >> level;
+            for [right, down] in [[1, 0], [0, 1]] {
+                for [x, y] in places(4) {
+                    let near = stored([x % size, y % size], level);
+                    let far = stored([(x + right) % size, (y + down) % size], level);
+                    for c in 0..4 {
+                        let what = format!(
+                            "the component {c} from {x}, {y} towards {right}, {down} in the level {level}"
+                        );
+                        expected.push((what, f32::midpoint(near[c].1, far[c].1)));
+                    }
+                }
+            }
+        }
+        let actual = run_reads(
+            &device,
+            (&pipeline, [4, 4, 4]),
+            expected.len(),
+            &unlike_the_texture(),
+            |root, image| root.set_texture(image, &texture),
+        );
+        assert_blends(texel, &expected, actual);
+    }
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_view_of_some_mip_levels_of_a_cube_is_refused_on_cuda() {
+    let Some((device, messages)) =
+        cuda_device("gpu::cuda::textures::a_view_of_some_mip_levels_of_a_cube_is_refused_on_cuda")
+    else {
+        return;
+    };
+    let desc = Shape::Cube.desc(Format::R32Float).with_mip_count(3);
+    let texture = device
+        .create_texture(&desc, None)
+        .expect("slang-rhi creates the texture");
+    texture
+        .view(&TextureViewDesc::new().with_mips(0..3))
+        .expect("the view covers every mip level");
+    for mips in [0..1, 0..2, 1..3] {
+        let error = texture
+            .view(&TextureViewDesc::new().with_mips(mips))
+            .map(drop)
+            .expect_err("the view leaves out mip levels");
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+        assert_eq!(error.operation(), Operation::CreateTextureView);
     }
     assert_eq!(messages.errors(), []);
 }
