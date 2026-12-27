@@ -1,10 +1,15 @@
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use slango::__private::{RayTracingEntryPoint, RayTracingInterface, RayTracingStage};
+use slango::__private::{
+    KernelInterface, RayTracingEntryPoint, RayTracingInterface, RayTracingStage,
+};
 
 use super::Plan;
 use crate::error::Result;
-use crate::names::{Scope, upper_camel_case};
+use crate::names::{Scope, snake_case, upper_camel_case};
+
+/// The method of `Shader` that a kernel of the same Rust name replaces.
+const PIPELINE_WITH: &str = "ray_tracing_pipeline_with";
 
 const STAGES: [RayTracingStage; 6] = [
     RayTracingStage::RayGeneration,
@@ -57,6 +62,7 @@ fn if_present(
 /// existing item.
 pub(super) fn items(
     ray_tracing: &RayTracingInterface,
+    kernels: &[KernelInterface],
     plan: &Plan,
     types: &mut Scope,
     shader_items: &mut Scope,
@@ -91,7 +97,7 @@ pub(super) fn items(
     let hit_group = hit_group();
     let options = options();
     let pipeline = pipeline(&args_name, plan);
-    let method = pipeline_method(entry_points);
+    let methods = pipeline_methods(entry_points, kernels);
     Ok(quote! {
         ::slango::__private::rhi_only! {
             #(#enumerations)*
@@ -102,7 +108,7 @@ pub(super) fn items(
 
             #pipeline
 
-            #method
+            #methods
         }
     })
 }
@@ -265,6 +271,9 @@ fn options() -> TokenStream {
             /// is too small is not valid use of the graphics API and can
             /// pass without an error. On Direct3D 12, a payload structure
             /// carries `[raypayload]` and an access qualifier on each field.
+            /// On CUDA, a payload structure of some sizes needs padding, as
+            /// [`RayTracingPipelineBuilder::max_payload_size`](::slango::RayTracingPipelineBuilder::max_payload_size)
+            /// describes.
             pub max_payload_size: ::core::option::Option<u32>,
             /// The size in bytes of the largest hit attributes, from 4 to 32
             /// and a multiple of 4, which is required.
@@ -435,12 +444,13 @@ fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
     }
 }
 
-/// Returns the method of `Shader` that passes each field of a
-/// `RayTracingPipelineOptions` to the builder of `slango`.
+/// Returns the statements that pass each field of a
+/// `RayTracingPipelineOptions` but the recursion to `builder`, a new builder
+/// of `slango`.
 ///
 /// The methods of the builder name a missing size, so an absent size is left
 /// to `slango` to report.
-fn pipeline_method(entry_points: &[RayTracingEntryPoint]) -> TokenStream {
+fn filled_builder(entry_points: &[RayTracingEntryPoint]) -> TokenStream {
     let statement = |stage, statement| if_present(entry_points, stage, statement);
     let miss = statement(
         RayTracingStage::Miss,
@@ -485,6 +495,83 @@ fn pipeline_method(entry_points: &[RayTracingEntryPoint]) -> TokenStream {
     let named = quote!(#closest_hit #any_hit #intersection);
     let mutable = (!named.is_empty()).then(|| quote!(mut));
     quote! {
+        let mut builder = ::slango::RayTracingPipeline::builder(&self.module);
+        for entry in options.ray_generation {
+            builder = builder.ray_generation(entry.name());
+        }
+        #miss
+        #callable
+        for group in options.hit_groups {
+            let #mutable hit_group = ::slango::HitGroup::new(group.name);
+            #named
+            builder = builder.hit_group(hit_group);
+        }
+        if let ::core::option::Option::Some(bytes) = options.max_payload_size {
+            builder = builder.max_payload_size(bytes);
+        }
+        if let ::core::option::Option::Some(bytes) = options.max_attribute_size {
+            builder = builder.max_attribute_size(bytes);
+        }
+    }
+}
+
+/// Returns the methods of `Shader` that create a pipeline from a
+/// `RayTracingPipelineOptions`, one of them with a closure that changes the
+/// builder of `slango` before the pipeline is created.
+///
+/// A kernel with the Rust name of the method with the closure keeps the name,
+/// and the module then gets only the other method.
+fn pipeline_methods(
+    entry_points: &[RayTracingEntryPoint],
+    kernels: &[KernelInterface],
+) -> TokenStream {
+    let builder = filled_builder(entry_points);
+    let created = quote! {
+        let pipeline = builder.build()?;
+        ::core::result::Result::Ok(ShaderRayTracingPipeline { pipeline })
+    };
+    let is_replaced = kernels
+        .iter()
+        .any(|kernel| snake_case(&kernel.name) == PIPELINE_WITH);
+    let (pipeline_body, pipeline_with) = if is_replaced {
+        let body = quote! {
+            #builder
+            let builder = builder.max_recursion(options.max_recursion);
+            #created
+        };
+        (body, None)
+    } else {
+        let method = quote! {
+            /// Creates a ray tracing pipeline and its shader table, as
+            /// [`ray_tracing_pipeline`](Self::ray_tracing_pipeline) does, after
+            /// `configure` changed the builder of the pipeline.
+            ///
+            /// `configure` takes the builder with every field of `options` and
+            /// returns it with further settings of `slango` that the options do
+            /// not have, such as
+            /// [`flags`](::slango::RayTracingPipelineBuilder::flags) and
+            /// [`built_in_intersection`](::slango::RayTracingPipelineBuilder::built_in_intersection).
+            ///
+            /// # Errors
+            ///
+            /// Returns the errors of
+            /// [`ray_tracing_pipeline`](Self::ray_tracing_pipeline).
+            pub fn ray_tracing_pipeline_with(
+                &self,
+                options: &RayTracingPipelineOptions<'_>,
+                configure: impl FnOnce(
+                    ::slango::RayTracingPipelineBuilder<'_>,
+                ) -> ::slango::RayTracingPipelineBuilder<'_>,
+            ) -> ::slango::Result<ShaderRayTracingPipeline> {
+                #builder
+                let builder = configure(builder.max_recursion(options.max_recursion));
+                #created
+            }
+        };
+        let body = quote!(self.ray_tracing_pipeline_with(options, |builder| builder));
+        (body, Some(method))
+    };
+    quote! {
         impl Shader {
             /// Creates a ray tracing pipeline and its shader table.
             ///
@@ -501,26 +588,10 @@ fn pipeline_method(entry_points: &[RayTracingEntryPoint]) -> TokenStream {
                 &self,
                 options: &RayTracingPipelineOptions<'_>,
             ) -> ::slango::Result<ShaderRayTracingPipeline> {
-                let mut builder = ::slango::RayTracingPipeline::builder(&self.module);
-                for entry in options.ray_generation {
-                    builder = builder.ray_generation(entry.name());
-                }
-                #miss
-                #callable
-                for group in options.hit_groups {
-                    let #mutable hit_group = ::slango::HitGroup::new(group.name);
-                    #named
-                    builder = builder.hit_group(hit_group);
-                }
-                if let ::core::option::Option::Some(bytes) = options.max_payload_size {
-                    builder = builder.max_payload_size(bytes);
-                }
-                if let ::core::option::Option::Some(bytes) = options.max_attribute_size {
-                    builder = builder.max_attribute_size(bytes);
-                }
-                let pipeline = builder.max_recursion(options.max_recursion).build()?;
-                ::core::result::Result::Ok(ShaderRayTracingPipeline { pipeline })
+                #pipeline_body
             }
+
+            #pipeline_with
         }
     }
 }

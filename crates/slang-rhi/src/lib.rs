@@ -432,6 +432,13 @@
 //!   builds of one command buffer into one structure.
 //!   [`CommandEncoder::build_acceleration_structure`] states what a program
 //!   does instead. The crate does not refuse these uses.
+//! - On a CUDA device, every ray misses a structure of linear swept spheres
+//!   that was built with
+//!   [`AccelerationStructureBuildFlags::PREFER_FAST_BUILD`], without an error.
+//!   Build it with [`AccelerationStructureBuildFlags::PREFER_FAST_TRACE`] or
+//!   without a preference. Other flags on linear swept spheres, and any flag
+//!   on spheres, may also lead to a wrong trace, as
+//!   [`AccelerationStructureBuildFlags`] states.
 //! - On WARP, the software adapter of Windows, rays can miss geometry of an
 //!   acceleration structure after an update of a compacted or cloned copy, or
 //!   after an update into another structure, without an error.
@@ -583,7 +590,9 @@
 //! - OptiX refuses a ray tracing pipeline whose payload is larger than the
 //!   payload size of its [`RayTracingPipelineDesc`], with the kind
 //!   [`ErrorKind::Compile`], where Vulkan runs it. Slang rounds a payload
-//!   with a `float4` field up to a multiple of 16 bytes.
+//!   with a `float4` field up to a multiple of 16 bytes, and
+//!   [`RayTracingSizes::max_payload_size`] names the payloads that a program
+//!   has to pad.
 //! - Slang does not compile `TraceRayInline` for CUDA, and slang-rhi reports
 //!   no ray queries there, so a compute kernel on CUDA cannot trace rays.
 //!
@@ -591,6 +600,38 @@
 //! pipeline is created, so the creation needs the OptiX headers that
 //! `DeviceDesc::with_optix_include_dir` names. Without them, it fails with the
 //! kind [`ErrorKind::Compile`] and the message of NVRTC.
+//!
+//! # Spheres, linear swept spheres, and opacity micromaps
+//!
+//! Three features of ray tracing are optional. [`DeviceInfo::spheres`],
+//! [`DeviceInfo::linear_swept_spheres`], and [`DeviceInfo::opacity_micromaps`]
+//! report them, and each use of a feature that the device lacks fails with
+//! [`ErrorKind::Unsupported`] before any call into slang-rhi. No Direct3D 12
+//! device offers any of the three.
+//!
+//! - A geometry of spheres or of linear swept spheres comes from host data
+//!   through [`SphereData`] or [`LinearSweptSpheresData`].
+//! - An opacity [`Micromap`] comes from host data through [`MicromapData`], and
+//!   [`OpacityMicromapLinkData`] says which entry each triangle uses. These
+//!   take subdivision levels up to 3 on Vulkan and up to 12 on CUDA. A micromap
+//!   is built at most once, so a program that needs other contents creates
+//!   another.
+//! - A ray tracing pipeline that traces one of the three needs its flag of
+//!   [`RayTracingPipelineFlags`], and [`CommandQueue::submit`] refuses a pass
+//!   that lacks it. A ray query on Vulkan needs no flag.
+//!
+//! The data types check their values, so a program that uses them needs no
+//! unsafe code. The unsafe functions, such as [`SphereVertices::new`] and
+//! [`MicromapBuildDesc::new`], take buffers whose contents the crate cannot
+//! read.
+//!
+//! The shader decides which hit group a ray reaches. The crate cannot detect a
+//! sphere or a linear swept sphere that a ray reaches through a hit group
+//! without the matching [`BuiltInIntersection`], which is not valid use of the
+//! graphics API.
+//!
+//! The support of spheres and of linear swept spheres on Vulkan is untested,
+//! because no test of this crate has run them on Vulkan hardware.
 //!
 //! # Features
 //!
@@ -710,8 +751,11 @@
 //!
 //! # Changes from 1.0.0
 //!
-//! The crate gained these calls. A program that was written for `1.0.0` needs
-//! no change:
+//! A program that was written for `1.0.0` needs a change only when it creates a
+//! buffer with [`BufferUsage::all`], which now holds
+//! [`BufferUsage::MICROMAP_BUILD_INPUT`]. [`Device::create_buffer`] refuses
+//! that use on a device without opacity micromaps, so name each use that the
+//! buffer has instead. The crate gained these calls:
 //!
 //! - Textures: [`TextureDesc`] describes textures of every shape of
 //!   [`TextureDimension`] with several mip levels, and [`Format`] has more
@@ -746,6 +790,12 @@
 //!   [`CommandEncoder::pop_debug_group`], and
 //!   [`CommandEncoder::insert_debug_marker`] name parts of a command buffer,
 //!   and [`DeviceDesc::with_debug_labels`] turns the names on for Vulkan.
+//! - Ray tracing: [`SphereData`] and [`LinearSweptSpheresData`] give new kinds
+//!   of geometry, [`CommandEncoder::build_micromap`] builds a [`Micromap`],
+//!   and [`RayTracingPipelineDesc::with_flags`] and
+//!   [`HitGroupDesc::with_built_in_intersection`] let a pipeline trace them, as
+//!   [Spheres, linear swept spheres, and opacity micromaps](#spheres-linear-swept-spheres-and-opacity-micromaps)
+//!   describes.
 //!
 //! [`Operation`] gained a variant for each new call that reports errors of
 //! its own:
@@ -760,6 +810,10 @@
 //! - Read-backs: `RecordReadback` and `ReadReadback`.
 //! - Debug groups: `PushDebugGroup`, `PopDebugGroup`, and
 //!   `InsertDebugMarker`.
+//! - Ray tracing: `CreateSphereData`, `CreateLinearSweptSpheresData`,
+//!   `CreateMicromapData`, `GetMicromapSizes`, `CreateMicromap`,
+//!   `BuildMicromap`, `CreateOpacityMicromapLinkData`, and
+//!   `LinkOpacityMicromap`.
 
 #![expect(
     unsafe_code,
@@ -779,6 +833,7 @@ mod error;
 mod fake;
 mod fence;
 mod format;
+mod geometry_feature;
 mod guard;
 mod indirect;
 mod instance;
@@ -801,11 +856,17 @@ mod timestamp;
 
 pub use acceleration::{
     AccelerationStructure, AccelerationStructureBuildDesc, AccelerationStructureBuildFlags,
-    AccelerationStructureBuildInputProceduralPrimitives, AccelerationStructureBuildInputTriangles,
-    AccelerationStructureBuildInputs, AccelerationStructureBuildMode,
-    AccelerationStructureCopyMode, AccelerationStructureGeometryFlags,
-    AccelerationStructureInstanceDesc, AccelerationStructureInstanceFlags,
-    AccelerationStructureKind, AccelerationStructureSizes, CompactedSizeQuery, InstanceBuffer,
+    AccelerationStructureBuildInputLinearSweptSpheres,
+    AccelerationStructureBuildInputProceduralPrimitives, AccelerationStructureBuildInputSpheres,
+    AccelerationStructureBuildInputTriangles, AccelerationStructureBuildInputs,
+    AccelerationStructureBuildMode, AccelerationStructureCopyMode,
+    AccelerationStructureGeometryFlags, AccelerationStructureInstanceDesc,
+    AccelerationStructureInstanceFlags, AccelerationStructureKind, AccelerationStructureSizes,
+    CompactedSizeQuery, InstanceBuffer, LinearSweptSpheresData, LinearSweptSpheresEndCaps,
+    LinearSweptSpheresIndexingMode, Micromap, MicromapBuildDesc, MicromapBuildFlags, MicromapData,
+    MicromapEntry, MicromapSizes, MicromapTriangle, MicromapUsage, OpacityMicromapFormat,
+    OpacityMicromapIndex, OpacityMicromapLink, OpacityMicromapLinkData,
+    OpacityMicromapSpecialIndex, SphereData, SphereVertices,
 };
 pub use buffer::{Buffer, BufferDesc, BufferUsage, MemoryType};
 pub use callback::{DebugMessage, DebugMessageSource, DebugMessageType};
@@ -822,8 +883,8 @@ pub use format::{Format, FormatSupport};
 pub use indirect::{DispatchArguments, DrawArguments, DrawIndexedArguments, IndirectPromise};
 pub use program::{ComputePipeline, ShaderProgram};
 pub use ray_tracing::{
-    HitGroupDesc, RayTracingPassEncoder, RayTracingPipeline, RayTracingPipelineDesc,
-    RayTracingSizes, ShaderTable, ShaderTableDesc,
+    BuiltInIntersection, HitGroupDesc, RayTracingPassEncoder, RayTracingPipeline,
+    RayTracingPipelineDesc, RayTracingPipelineFlags, RayTracingSizes, ShaderTable, ShaderTableDesc,
 };
 pub use readback::Readback;
 pub use render_pass::{ColourLoadOp, DepthLoadOp, RenderPassDesc, RenderPassEncoder};

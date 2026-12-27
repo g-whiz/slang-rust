@@ -1,6 +1,13 @@
+mod micromap;
+mod micromap_data;
+mod sphere_data;
+mod spheres;
+mod upload;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem;
+use std::ops::Range;
 use std::ptr::{self, NonNull};
 use std::rc::{Rc, Weak};
 use std::slice;
@@ -15,11 +22,32 @@ use slang_rhi_sys::{
 
 use crate::buffer::{Buffer, BufferDesc, BufferUsage, MemoryType, Region, check_region};
 use crate::command::CommandEncoder;
-use crate::device::{Device, DeviceType};
+use crate::device::{Device, DeviceInfo, DeviceType};
 use crate::error::{self, Error, Operation, Result, check_device, check_feature};
+use crate::geometry_feature::GeometryFeature;
 use crate::guard;
 use crate::owned::Owned;
 use crate::query::{create_pool, is_resolved, read_results};
+use crate::ray_tracing::RayTracingPipelineFlags;
+
+use self::micromap::{LinkFacts, LinkShape, MicromapBuild, RawLinks, check_link, check_link_form};
+use self::spheres::{
+    SphereFacts, SphereShape, SweptSphereFacts, SweptSphereShape, check_spheres,
+    check_swept_sphere_form, check_swept_spheres,
+};
+
+pub use self::micromap::{
+    Micromap, MicromapBuildDesc, MicromapBuildFlags, MicromapSizes, MicromapTriangle,
+    MicromapUsage, OpacityMicromapFormat, OpacityMicromapLink, OpacityMicromapSpecialIndex,
+};
+pub use self::micromap_data::{
+    MicromapData, MicromapEntry, OpacityMicromapIndex, OpacityMicromapLinkData,
+};
+pub use self::sphere_data::{LinearSweptSpheresData, SphereData};
+pub use self::spheres::{
+    AccelerationStructureBuildInputLinearSweptSpheres, AccelerationStructureBuildInputSpheres,
+    LinearSweptSpheresEndCaps, LinearSweptSpheresIndexingMode, SphereVertices,
+};
 
 /// The size in bytes of one vertex that a build reads, three `f32` values.
 const VERTEX_SIZE: u32 = 12;
@@ -35,9 +63,10 @@ const INSTANCE_FIELD_LIMIT: u32 = 1 << 24;
 
 /// The kind of an acceleration structure.
 ///
-/// A bottom-level structure holds geometry, triangles or axis-aligned boxes,
-/// and a top-level structure holds instances of bottom-level structures,
-/// which a ray query or a ray tracing pipeline traces rays against.
+/// A bottom-level structure holds geometry, triangles, axis-aligned boxes,
+/// spheres, or linear swept spheres, and a top-level structure holds instances
+/// of bottom-level structures, which a ray query or a ray tracing pipeline
+/// traces rays against.
 ///
 /// The enumeration is non-exhaustive, so a later version can add kinds, and a
 /// `match` on it needs a wildcard arm.
@@ -49,7 +78,8 @@ const INSTANCE_FIELD_LIMIT: u32 = 1 << 24;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AccelerationStructureKind {
-    /// A structure of triangles or axis-aligned boxes.
+    /// A structure of triangles, axis-aligned boxes, spheres, or linear swept
+    /// spheres.
     BottomLevel,
     /// A structure of instances of bottom-level structures.
     TopLevel,
@@ -75,6 +105,16 @@ bitflags::bitflags! {
     /// [`AccelerationStructureBuildFlags::PREFER_FAST_TRACE`] and
     /// [`AccelerationStructureBuildFlags::PREFER_FAST_BUILD`] exclude each
     /// other, because Vulkan forbids the pair.
+    ///
+    /// On a CUDA device, every ray misses a structure of linear swept spheres
+    /// that was built with
+    /// [`AccelerationStructureBuildFlags::PREFER_FAST_BUILD`], without an
+    /// error. Build it with
+    /// [`AccelerationStructureBuildFlags::PREFER_FAST_TRACE`] or without a
+    /// preference. Other flags on linear swept spheres, and any flag on
+    /// spheres, may also lead to a wrong trace there. slang-rhi creates the
+    /// built-in intersection of both without build flags, which may be the
+    /// cause. The crate does not refuse the flags.
     ///
     /// # Examples
     ///
@@ -149,6 +189,10 @@ bitflags::bitflags! {
         const FORCE_OPAQUE = 1 << 2;
         /// No geometry of the instance counts as opaque.
         const NO_OPAQUE = 1 << 3;
+        /// Each unknown state of an opacity micromap counts as the opaque or
+        /// the transparent state that it is close to. The device needs
+        /// [`DeviceInfo::opacity_micromaps`].
+        const FORCE_OPACITY_MICROMAP_2_STATE = 1 << 4;
     }
 }
 
@@ -236,11 +280,15 @@ impl AccelerationStructureSizes {
 }
 
 /// The shape of one geometry of triangles, which an update must keep.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// The shape keeps the micromap of the geometry alive for as long as a
+/// structure has contents of the shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TriangleShape {
     vertex_count: u32,
     index_count: Option<u32>,
     flags: AccelerationStructureGeometryFlags,
+    micromap: Option<LinkShape>,
 }
 
 /// The shape of one geometry of boxes, which an update must keep.
@@ -255,14 +303,61 @@ struct AabbShape {
 enum Shape {
     Triangles(Vec<TriangleShape>),
     Aabbs(Vec<AabbShape>),
+    Spheres(Vec<SphereShape>),
+    SweptSpheres(Vec<SweptSphereShape>),
     Instances(u32),
 }
 
 impl Shape {
     fn kind(&self) -> AccelerationStructureKind {
         match self {
-            Self::Triangles(_) | Self::Aabbs(_) => AccelerationStructureKind::BottomLevel,
+            Self::Triangles(_) | Self::Aabbs(_) | Self::Spheres(_) | Self::SweptSpheres(_) => {
+                AccelerationStructureKind::BottomLevel
+            }
             Self::Instances(_) => AccelerationStructureKind::TopLevel,
+        }
+    }
+
+    /// Returns the shape that a structure keeps after a build with `flags`.
+    ///
+    /// Only an update compares the values of the indices, so the shape drops
+    /// them when the structure does not allow one.
+    fn kept_after(mut self, flags: AccelerationStructureBuildFlags) -> Self {
+        if flags.contains(AccelerationStructureBuildFlags::ALLOW_UPDATE) {
+            return self;
+        }
+        match &mut self {
+            Self::Triangles(geometries) => geometries
+                .iter_mut()
+                .filter_map(|geometry| geometry.micromap.as_mut())
+                .for_each(LinkShape::drop_index_values),
+            Self::SweptSpheres(geometries) => geometries
+                .iter_mut()
+                .for_each(SweptSphereShape::drop_index_values),
+            Self::Aabbs(_) | Self::Spheres(_) | Self::Instances(_) => {}
+        }
+        self
+    }
+
+    /// Returns the flags that a ray tracing pipeline needs to trace contents
+    /// of the shape, without those that the bottom-level structures of its
+    /// instances need.
+    ///
+    /// This is the one place that states the need of each kind of contents.
+    fn needed_flags(&self) -> RayTracingPipelineFlags {
+        match self {
+            Self::Triangles(geometries)
+                if geometries
+                    .iter()
+                    .any(|geometry| geometry.micromap.is_some()) =>
+            {
+                RayTracingPipelineFlags::OPACITY_MICROMAPS
+            }
+            Self::Spheres(_) => RayTracingPipelineFlags::SPHERES,
+            Self::SweptSpheres(_) => RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES,
+            Self::Triangles(_) | Self::Aabbs(_) | Self::Instances(_) => {
+                RayTracingPipelineFlags::empty()
+            }
         }
     }
 }
@@ -274,6 +369,20 @@ struct Built {
     shape: Shape,
     flags: AccelerationStructureBuildFlags,
     handles: InstanceHandles,
+    /// The flags that [`Shape::needed_flags`] returns for the shape, which
+    /// each submission that traces the structure reads.
+    needed_flags: RayTracingPipelineFlags,
+}
+
+impl Built {
+    fn new(shape: Shape, flags: AccelerationStructureBuildFlags, handles: InstanceHandles) -> Self {
+        Self {
+            needed_flags: shape.needed_flags(),
+            shape,
+            flags,
+            handles,
+        }
+    }
 }
 
 /// The handle that an instance record of OptiX holds: the state of the
@@ -302,7 +411,7 @@ type InstanceHandles = Option<Rc<[InstanceHandle]>>;
 /// structure name.
 #[derive(Debug, Default)]
 struct StructureState {
-    built: Option<Built>,
+    built: Option<Rc<Built>>,
     generation: u64,
     /// The number of builds and copies after which OptiX may have given the
     /// structure another handle, which are all but the updates in place.
@@ -434,9 +543,11 @@ impl StateUpdate {
             let mut current = state.borrow_mut();
             current.generation = current.generation.wrapping_add(1);
             current.handle = current.handle.wrapping_add(new_handles);
-            current.built = Some(built);
             current.compacted_size = None;
-            let replaced = mem::replace(&mut current.bottom_levels, bottom_levels);
+            let replaced = (
+                current.built.replace(Rc::new(built)),
+                mem::replace(&mut current.bottom_levels, bottom_levels),
+            );
             (current.generation, replaced)
         };
         drop(replaced);
@@ -472,27 +583,60 @@ pub(crate) struct StateProbe(SharedState);
 impl StateProbe {
     /// Returns a recording of one build of the structure.
     pub(crate) fn recording(&self) -> Recording {
-        self.recording_from(None)
+        self.build_with(RayTracingPipelineFlags::empty(), &[])
+    }
+
+    /// Returns a recording of one build of the structure, whose contents need
+    /// at most the one pipeline flag `needed_flag` themselves, which is not
+    /// that of micromaps, and name `structures`.
+    pub(crate) fn build_with(
+        &self,
+        needed_flag: RayTracingPipelineFlags,
+        structures: &[Retained],
+    ) -> Recording {
+        let shape = [
+            Shape::Instances(1),
+            Shape::Spheres(Vec::new()),
+            Shape::SweptSpheres(Vec::new()),
+        ]
+        .into_iter()
+        .find(|shape| shape.needed_flags() == needed_flag)
+        .expect("a kind of contents needs the flag");
+        self.recording_from(None, shape, structures)
     }
 
     /// Returns a recording of one update of the structure in place, which
     /// reads its contents.
     pub(crate) fn update_in_place(&self) -> Recording {
-        self.recording_from(Some(SourceRead::of(&self.0)))
+        self.recording_from(Some(SourceRead::of(&self.0)), Shape::Instances(1), &[])
     }
 
-    fn recording_from(&self, source: Option<SourceRead>) -> Recording {
+    /// Returns `structure` with the state of the probe.
+    pub(crate) fn retained(&self, structure: Owned<IAccelerationStructure>) -> Retained {
+        Retained {
+            structure,
+            state: Rc::clone(&self.0),
+        }
+    }
+
+    fn recording_from(
+        &self,
+        source: Option<SourceRead>,
+        shape: Shape,
+        structures: &[Retained],
+    ) -> Recording {
         let mut recording = Recording::default();
         recording.record(
             NonNull::dangling(),
             StateUpdate {
                 state: Rc::clone(&self.0),
-                built: Built {
-                    shape: Shape::Instances(1),
-                    flags: AccelerationStructureBuildFlags::empty(),
-                    handles: None,
-                },
-                bottom_levels: BottomLevels::Read(Vec::new()),
+                built: Built::new(shape, AccelerationStructureBuildFlags::empty(), None),
+                bottom_levels: BottomLevels::Read(
+                    structures
+                        .iter()
+                        .map(|structure| RecordLayout::Standard.named(structure.clone()))
+                        .collect(),
+                ),
                 query: None,
                 source,
             },
@@ -519,19 +663,38 @@ impl Retained {
     }
 }
 
+/// A structure that a shader object binds, with the number of structures that
+/// the command encoder wrote before the binding, and the flags of the ray
+/// tracing pipeline that it is bound for, or `None` for a ray query, which
+/// needs no flags on Vulkan.
+#[derive(Debug)]
+struct Binding {
+    written: usize,
+    structure: Retained,
+    pipeline_flags: Option<RayTracingPipelineFlags>,
+    /// Whether the pipeline dispatched rays with the binding.
+    traced: bool,
+}
+
+impl Binding {
+    /// Returns the flags of the ray tracing pipeline that dispatched rays
+    /// with the binding, or `None` when none did.
+    fn traced_flags(&self) -> Option<RayTracingPipelineFlags> {
+        self.pipeline_flags.filter(|_| self.traced)
+    }
+}
+
 /// What a command encoder records about acceleration structures: the
-/// structures that its builds and copies write, the changes of state that a
-/// submission of its command buffer applies, and the structures that its
-/// shader objects bind. It also keeps the buffers whose addresses the shader
-/// objects hold, because slang-rhi keeps no reference to such a buffer.
-///
-/// Each bound structure comes with the number of structures in `written` at
-/// its binding.
+/// structures and micromaps that its builds and copies write, the changes of
+/// state that a submission of its command buffer applies, and the structures
+/// that its shader objects bind. It also keeps the buffers whose addresses the
+/// shader objects hold, because slang-rhi keeps no reference to such a buffer.
 #[derive(Debug, Default)]
 pub(crate) struct Recording {
     written: Vec<NonNull<IAccelerationStructure>>,
     updates: Vec<StateUpdate>,
-    retained: Vec<(usize, Retained)>,
+    micromaps: Vec<MicromapBuild>,
+    retained: Vec<Binding>,
     addressed: Vec<Owned<IBuffer>>,
 }
 
@@ -540,8 +703,35 @@ impl Recording {
         self.addressed.push(buffer);
     }
 
-    pub(crate) fn retain(&mut self, retained: Retained) {
-        self.retained.push((self.written.len(), retained));
+    /// Keeps the structure `structure`, which a shader object binds for a ray
+    /// tracing pipeline of the flags `pipeline_flags`, or for ray queries when
+    /// it is `None`.
+    pub(crate) fn retain(
+        &mut self,
+        structure: Retained,
+        pipeline_flags: Option<RayTracingPipelineFlags>,
+    ) {
+        self.retained.push(Binding {
+            written: self.written.len(),
+            structure,
+            pipeline_flags,
+            traced: false,
+        });
+    }
+
+    /// Returns the count of the structures that the shader objects have bound
+    /// so far.
+    pub(crate) fn bindings(&self) -> usize {
+        self.retained.len()
+    }
+
+    /// Records that a ray tracing pipeline dispatches rays with the structures
+    /// that were bound at the places `bindings`, so that a submission checks
+    /// the flags of the pipeline against their contents.
+    pub(crate) fn mark_traced(&mut self, bindings: Range<usize>) {
+        for binding in &mut self.retained[bindings] {
+            binding.traced = true;
+        }
     }
 
     fn writes(&self, structure: NonNull<IAccelerationStructure>) -> bool {
@@ -553,6 +743,10 @@ impl Recording {
         self.updates.push(update);
     }
 
+    fn record_micromap(&mut self, build: MicromapBuild) {
+        self.micromaps.push(build);
+    }
+
     /// Applies the changes of state in the order of their recording, after
     /// the queue has received the command buffer, and then releases the
     /// structures and buffers that the recording kept, so that slang-rhi
@@ -561,9 +755,13 @@ impl Recording {
         let Self {
             written: _,
             updates,
+            micromaps,
             retained,
             addressed,
         } = self;
+        for micromap in micromaps {
+            micromap.apply();
+        }
         for update in updates {
             update.apply();
         }
@@ -572,13 +770,14 @@ impl Recording {
 }
 
 /// The changes that the earlier commands of a submission make to one
-/// structure: their count, and the bottom-level structures that the last of
-/// them gives it.
+/// structure: their count, and the bottom-level structures and the needed
+/// pipeline flags of the contents that the last of them gives it.
 #[derive(Debug, Default)]
 struct Pending {
     count: u64,
     handles: u64,
     bottom_levels: Vec<BottomLevel>,
+    needed_flags: RayTracingPipelineFlags,
 }
 
 /// The changes that the earlier commands of a submission make, by the state
@@ -620,17 +819,60 @@ impl Changes {
         })
     }
 
-    /// Returns whether the structure of `state` names a bottom-level
-    /// structure that a command changed after the build that read it.
-    fn is_stale(&self, state: &SharedState) -> bool {
-        let committed = state.borrow();
-        let bottom_levels = self
-            .0
+    /// Returns the bottom-level structures that the structure of `state`,
+    /// whose contents before the submission are `committed`, names after the
+    /// earlier commands.
+    fn bottom_levels<'c>(
+        &'c self,
+        state: &SharedState,
+        committed: &'c StructureState,
+    ) -> &'c [BottomLevel] {
+        self.0
             .get(&Rc::as_ptr(state))
-            .map_or(&committed.bottom_levels, |pending| &pending.bottom_levels);
-        bottom_levels.iter().any(|bottom_level| {
-            self.generation(&bottom_level.structure.state) != bottom_level.generation
-        })
+            .map_or(&committed.bottom_levels, |pending| &pending.bottom_levels)
+    }
+
+    /// Returns the flags that a ray tracing pipeline needs to trace the
+    /// contents that the structure of `state` itself has after the earlier
+    /// commands.
+    fn own_flags(&self, state: &SharedState) -> RayTracingPipelineFlags {
+        self.0.get(&Rc::as_ptr(state)).map_or_else(
+            || {
+                let committed = state.borrow();
+                committed
+                    .built
+                    .as_ref()
+                    .map_or_else(RayTracingPipelineFlags::empty, |built| built.needed_flags)
+            },
+            |pending| pending.needed_flags,
+        )
+    }
+
+    /// Returns the flags that the ray tracing pipeline which traces the
+    /// structure of `bound` needs: those of its own contents and those of each
+    /// bottom-level structure that it names, or no flags when no ray tracing
+    /// pipeline traces it. Returns `None` for a stale structure, which names a
+    /// bottom-level structure that a command changed after the build that read
+    /// it.
+    ///
+    /// A bottom-level structure that has not changed since still has the
+    /// contents that the build read, so its current flags are those that the
+    /// trace needs.
+    fn needed_flags(&self, bound: &Binding) -> Option<RayTracingPipelineFlags> {
+        let own_flags = |state: &SharedState| {
+            bound
+                .traced_flags()
+                .map_or_else(RayTracingPipelineFlags::empty, |_| self.own_flags(state))
+        };
+        let state = &bound.structure.state;
+        self.bottom_levels(state, &state.borrow()).iter().try_fold(
+            own_flags(state),
+            |flags, bottom_level| {
+                let state = &bottom_level.structure.state;
+                (self.generation(state) == bottom_level.generation)
+                    .then(|| flags | own_flags(state))
+            },
+        )
     }
 
     /// Adds the change that `update` makes.
@@ -643,6 +885,7 @@ impl Changes {
         pending.count = pending.count.wrapping_add(1);
         pending.handles = pending.handles.wrapping_add(update.new_handles());
         pending.bottom_levels = bottom_levels;
+        pending.needed_flags = update.built.needed_flags;
     }
 }
 
@@ -659,6 +902,10 @@ impl Changes {
 /// they name must have the contents that the build of the bound structure
 /// read.
 ///
+/// A ray tracing pipeline that dispatches rays with a bound structure must
+/// also have every flag that the contents of the structure, and of the
+/// bottom-level structures that it names, need.
+///
 /// The changes that earlier commands of the submission make count as made,
 /// and those of later commands do not.
 pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
@@ -667,12 +914,15 @@ pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
     for recording in recordings {
         let mut bound = recording.retained.iter().peekable();
         for position in 0..=recording.updates.len() {
-            while let Some((_, bound)) = bound.next_if(|(written, _)| *written == position) {
-                if changes.is_stale(&bound.state) {
+            while let Some(bound) = bound.next_if(|bound| bound.written == position) {
+                let Some(needed_flags) = changes.needed_flags(bound) else {
                     return Err(Error::invalid(
                         operation,
                         "a bound top-level acceleration structure is stale, because a bottom-level structure that it names was built, updated, or copied into after the build or the update that read it, so update or rebuild the top-level structure before the trace",
                     ));
+                };
+                if let Some(pipeline_flags) = bound.traced_flags() {
+                    check_pipeline_flags(pipeline_flags, needed_flags)?;
                 }
             }
             let Some(update) = recording.updates.get(position) else {
@@ -698,6 +948,26 @@ pub(crate) fn check_reads(recordings: &[Recording]) -> Result<()> {
     Ok(())
 }
 
+/// Checks that a pipeline of the flags `present` has every flag of `needed`,
+/// which the contents of a structure that it traces need.
+fn check_pipeline_flags(
+    present: RayTracingPipelineFlags,
+    needed: RayTracingPipelineFlags,
+) -> Result<()> {
+    let missing = needed - present;
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            Operation::Submit,
+            format!(
+                "the contents of a bound acceleration structure need the ray tracing pipeline flags {}, which the pipeline that traces it does not have, so create the pipeline with them",
+                missing.names()
+            ),
+        ))
+    }
+}
+
 /// What the checks read of an acceleration structure.
 #[derive(Clone, Debug)]
 struct StructureFacts {
@@ -705,7 +975,7 @@ struct StructureFacts {
     device: NonNull<IDevice>,
     kind: AccelerationStructureKind,
     size: u64,
-    built: Option<Built>,
+    built: Option<Rc<Built>>,
     compacted_size: Option<u64>,
     bottom_levels: Vec<NonNull<IAccelerationStructure>>,
 }
@@ -726,7 +996,8 @@ struct StructureFacts {
 /// contents name them only by their addresses on the device. So a program
 /// may drop the [`InstanceBuffer`] of a build and every handle of its
 /// bottom-level structures, and still trace rays against the top-level
-/// structure.
+/// structure. A structure keeps every [`Micromap`] that its contents link in
+/// the same way.
 ///
 /// A top-level structure also holds the bounds that these bottom-level
 /// structures had when its last build or update ran. It is stale once one of
@@ -734,6 +1005,12 @@ struct StructureFacts {
 /// [`CommandQueue::submit`](crate::CommandQueue::submit) refuses a command
 /// buffer that traces a stale structure, so update or build the top-level
 /// structure after each change of a structure that it names.
+///
+/// [`CommandQueue::submit`](crate::CommandQueue::submit) also refuses a
+/// command buffer in which a ray tracing pipeline traces a structure whose
+/// contents, or those of a bottom-level structure that it names, need a flag
+/// that the pipeline lacks, as
+/// [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags) describes.
 ///
 /// An update and a copy are recorded for the contents that their source has
 /// then, so [`CommandQueue::submit`](crate::CommandQueue::submit) refuses a
@@ -874,6 +1151,9 @@ impl AccelerationStructure {
 /// values in a buffer with the same use, every three indices name the
 /// vertices of a triangle.
 ///
+/// A geometry can link an opacity [`Micromap`], which gives parts of each
+/// triangle an opacity.
+///
 /// The crate does not read the indices, so an index past the vertex count of
 /// the geometry reaches the device, which is not valid use of the graphics
 /// API.
@@ -890,6 +1170,7 @@ pub struct AccelerationStructureBuildInputTriangles<'a> {
     offset: u64,
     indices: Option<(&'a Buffer, u32)>,
     flags: AccelerationStructureGeometryFlags,
+    micromap: Option<OpacityMicromapLink<'a>>,
 }
 
 impl<'a> AccelerationStructureBuildInputTriangles<'a> {
@@ -911,6 +1192,7 @@ impl<'a> AccelerationStructureBuildInputTriangles<'a> {
             offset: 0,
             indices: None,
             flags: AccelerationStructureGeometryFlags::empty(),
+            micromap: None,
         }
     }
 
@@ -962,6 +1244,24 @@ impl<'a> AccelerationStructureBuildInputTriangles<'a> {
     #[must_use]
     pub fn with_flags(self, flags: AccelerationStructureGeometryFlags) -> Self {
         Self { flags, ..self }
+    }
+
+    /// Returns a copy that links an opacity micromap as `link` describes.
+    ///
+    /// The device needs [`DeviceInfo::opacity_micromaps`]. A ray tracing
+    /// pipeline that traces the structure needs
+    /// [`RayTracingPipelineFlags::OPACITY_MICROMAPS`]. A ray query on Vulkan
+    /// needs no flag.
+    ///
+    /// # Examples
+    ///
+    /// See the example of [`Micromap`].
+    #[must_use]
+    pub fn with_opacity_micromap(self, link: OpacityMicromapLink<'a>) -> Self {
+        Self {
+            micromap: Some(link),
+            ..self
+        }
     }
 }
 
@@ -1068,6 +1368,12 @@ pub enum AccelerationStructureBuildInputs<'a> {
         /// The number of instances that the build reads.
         count: u32,
     },
+    /// Geometries of spheres, for a bottom-level structure on a device that
+    /// [`DeviceInfo::spheres`] reports.
+    Spheres(&'a [AccelerationStructureBuildInputSpheres<'a>]),
+    /// Geometries of linear swept spheres, for a bottom-level structure on a
+    /// device that [`DeviceInfo::linear_swept_spheres`] reports.
+    LinearSweptSpheres(&'a [AccelerationStructureBuildInputLinearSweptSpheres<'a>]),
 }
 
 /// Whether a build creates the contents of its structure or updates them.
@@ -1087,6 +1393,12 @@ pub enum AccelerationStructureBuildMode<'a> {
     /// build had [`AccelerationStructureBuildFlags::ALLOW_UPDATE`], with
     /// inputs of the same shape and the same flags, into the destination,
     /// which is `source` or a structure of the same kind.
+    ///
+    /// An update moves vertices and keeps the indices of each micromap link,
+    /// which the graphics APIs let no such update change, and those of linear
+    /// swept spheres, which the update rules of Vulkan fix. Build the structure
+    /// again with [`AccelerationStructureBuildMode::Build`] to change an
+    /// index.
     ///
     /// On Vulkan and Direct3D 12, an update may change every field of an
     /// instance, the bottom-level structure that it names included. On CUDA,
@@ -1796,7 +2108,7 @@ fn record_compacted_size(target: &QueryTarget, size: u64) {
 }
 
 /// What the checks read of a geometry of triangles.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct TriangleFacts {
     vertices: Region,
     offset: u64,
@@ -1804,6 +2116,7 @@ struct TriangleFacts {
     count: u32,
     indices: Option<(Region, u32)>,
     flags: AccelerationStructureGeometryFlags,
+    micromap: Option<LinkFacts>,
 }
 
 /// What the checks read of a geometry of boxes.
@@ -1821,6 +2134,8 @@ struct AabbFacts {
 enum InputFacts {
     Triangles(Vec<TriangleFacts>),
     Aabbs(Vec<AabbFacts>),
+    Spheres(Vec<SphereFacts>),
+    SweptSpheres(Vec<SweptSphereFacts>),
     Instances {
         device: NonNull<IDevice>,
         available: u32,
@@ -1831,22 +2146,33 @@ enum InputFacts {
 }
 
 impl AccelerationStructureBuildInputs<'_> {
-    /// Returns the vertex, index, and box buffers that a build of the inputs
-    /// reads. The buffer of an [`InstanceBuffer`] is missing, because no
-    /// caller can name it as another buffer of a build.
+    /// Returns the buffers of geometry that a build of the inputs reads. The
+    /// buffer of an [`InstanceBuffer`] is missing, because no caller can name
+    /// it as another buffer of a build.
     fn buffers(&self) -> Vec<NonNull<IBuffer>> {
         match *self {
             Self::Triangles(geometries) => geometries
                 .iter()
                 .flat_map(|geometry| {
                     let indices = geometry.indices.map(|(indices, _)| indices);
-                    std::iter::once(geometry.vertices).chain(indices)
+                    let link = geometry.micromap.and_then(|link| link.index_buffer());
+                    std::iter::once(geometry.vertices)
+                        .chain(indices)
+                        .map(Buffer::as_non_null)
+                        .chain(link)
                 })
-                .map(Buffer::as_non_null)
                 .collect(),
             Self::ProceduralPrimitives(geometries) => geometries
                 .iter()
                 .map(|geometry| geometry.boxes.as_non_null())
+                .collect(),
+            Self::Spheres(geometries) => geometries
+                .iter()
+                .flat_map(AccelerationStructureBuildInputSpheres::buffers)
+                .collect(),
+            Self::LinearSweptSpheres(geometries) => geometries
+                .iter()
+                .flat_map(AccelerationStructureBuildInputLinearSweptSpheres::buffers)
                 .collect(),
             Self::Instances { .. } => Vec::new(),
         }
@@ -1868,6 +2194,7 @@ impl InputFacts {
                             .indices
                             .map(|(indices, count)| (Region::of(indices), count)),
                         flags: geometry.flags,
+                        micromap: geometry.micromap.map(|link| link.facts()),
                     })
                     .collect(),
             ),
@@ -1881,6 +2208,18 @@ impl InputFacts {
                         count: geometry.count,
                         flags: geometry.flags,
                     })
+                    .collect(),
+            ),
+            AccelerationStructureBuildInputs::Spheres(geometries) => Self::Spheres(
+                geometries
+                    .iter()
+                    .map(AccelerationStructureBuildInputSpheres::facts)
+                    .collect(),
+            ),
+            AccelerationStructureBuildInputs::LinearSweptSpheres(geometries) => Self::SweptSpheres(
+                geometries
+                    .iter()
+                    .map(AccelerationStructureBuildInputLinearSweptSpheres::facts)
                     .collect(),
             ),
             AccelerationStructureBuildInputs::Instances { buffer, count } => Self::Instances {
@@ -2063,10 +2402,18 @@ fn check_triangles(
             ),
         ));
     }
+    let index_count = facts.indices.map(|(_, count)| count);
+    let triangle_count = index_count.unwrap_or(facts.count) / 3;
+    let micromap = facts
+        .micromap
+        .as_ref()
+        .map(|link| check_link(link, triangle_count, device, operation))
+        .transpose()?;
     Ok(TriangleShape {
         vertex_count: facts.count,
-        index_count: facts.indices.map(|(_, count)| count),
+        index_count,
         flags: facts.flags,
+        micromap,
     })
 }
 
@@ -2104,6 +2451,42 @@ fn check_aabbs(
     })
 }
 
+/// Checks that the device of `info` offers the features that `inputs` use,
+/// beyond acceleration structures, and takes their form.
+fn check_supported(inputs: &InputFacts, info: &DeviceInfo, operation: Operation) -> Result<()> {
+    match inputs {
+        InputFacts::Triangles(geometries) => geometries
+            .iter()
+            .filter_map(|geometry| geometry.micromap.as_ref())
+            .try_for_each(|link| {
+                GeometryFeature::OPACITY_MICROMAPS.check(info, operation)?;
+                check_link_form(link, info.device_type(), operation)
+            }),
+        InputFacts::Spheres(_) => GeometryFeature::SPHERES.check(info, operation),
+        InputFacts::SweptSpheres(geometries) => {
+            GeometryFeature::LINEAR_SWEPT_SPHERES.check(info, operation)?;
+            geometries.iter().try_for_each(|geometry| {
+                check_swept_sphere_form(geometry, info.device_type(), operation)
+            })
+        }
+        InputFacts::Aabbs(_) | InputFacts::Instances { .. } => Ok(()),
+    }
+}
+
+/// Checks that the device of `info` offers the features that the flags `flags`
+/// of the instances of a new instance buffer use.
+fn check_instance_flags(
+    flags: impl IntoIterator<Item = AccelerationStructureInstanceFlags>,
+    info: &DeviceInfo,
+) -> Result<()> {
+    if flags.into_iter().any(|flags| {
+        flags.contains(AccelerationStructureInstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE)
+    }) {
+        GeometryFeature::OPACITY_MICROMAPS.check(info, Operation::CreateInstanceBuffer)?;
+    }
+    Ok(())
+}
+
 /// Checks the inputs of a build on `device` and returns their shape.
 fn check_inputs(
     facts: &InputFacts,
@@ -2121,6 +2504,18 @@ fn check_inputs(
             geometries
                 .iter()
                 .map(|geometry| check_aabbs(geometry, device, operation))
+                .collect::<Result<_>>()?,
+        ),
+        InputFacts::Spheres(geometries) => Shape::Spheres(
+            geometries
+                .iter()
+                .map(|geometry| check_spheres(geometry, device, operation))
+                .collect::<Result<_>>()?,
+        ),
+        InputFacts::SweptSpheres(geometries) => Shape::SweptSpheres(
+            geometries
+                .iter()
+                .map(|geometry| check_swept_spheres(geometry, device, operation))
                 .collect::<Result<_>>()?,
         ),
         InputFacts::Instances {
@@ -2144,6 +2539,8 @@ fn check_inputs(
     let geometries = match &shape {
         Shape::Triangles(geometries) => geometries.len(),
         Shape::Aabbs(geometries) => geometries.len(),
+        Shape::Spheres(geometries) => geometries.len(),
+        Shape::SweptSpheres(geometries) => geometries.len(),
         Shape::Instances(_) => 1,
     };
     if geometries == 0 {
@@ -2186,7 +2583,7 @@ fn check_built<'f>(
     what: &str,
     operation: Operation,
 ) -> Result<&'f Built> {
-    facts.built.as_ref().ok_or_else(|| {
+    facts.built.as_deref().ok_or_else(|| {
         Error::invalid(
             operation,
             format!("{what} is not built by a submitted command buffer"),
@@ -2294,7 +2691,7 @@ fn check_build(
     if facts.input_buffers.contains(&facts.scratch_buffer) {
         return Err(Error::invalid(
             operation,
-            "the scratch buffer is also a vertex, index, or box buffer of the build",
+            "the scratch buffer is also a buffer that the build reads",
         ));
     }
     if let Some(source) = &facts.source {
@@ -2356,7 +2753,7 @@ fn check_update(
     if built.shape != *shape {
         return Err(Error::invalid(
             operation,
-            "the inputs of the update differ in shape from those of the build of the source: the kind and number of geometries, their counts and flags, and whether they have indices",
+            "the inputs of the update differ in shape from those of the build of the source: the kind and number of geometries, their counts, flags, modes, and end caps, whether they have indices, the index values of linear swept spheres and of links to micromaps, and their links to micromaps",
         ));
     }
     if source.raw != facts.destination.raw && source.kind != facts.destination.kind {
@@ -2571,34 +2968,57 @@ fn check_instance(
     Ok(())
 }
 
+/// Returns the raw position `offset` bytes into `buffer`.
+fn buffer_at(
+    buffer: NonNull<IBuffer>,
+    offset: u64,
+    operation: Operation,
+) -> Result<BufferOffsetPair> {
+    let offset = usize::try_from(offset).map_err(|_overflow| {
+        Error::invalid(
+            operation,
+            "an offset of a geometry does not fit the platform",
+        )
+    })?;
+    Ok(BufferOffsetPair {
+        buffer: buffer.as_ptr(),
+        offset,
+    })
+}
+
 /// The raw inputs of a build, which point to the buffers of the inputs that
-/// they were made from.
+/// they were made from, and the storage of the links that they point to.
 struct RawInputs {
     inputs: Vec<AccelerationStructureBuildInput>,
+    #[expect(
+        dead_code,
+        reason = "the inputs point to the links, and nothing else reads them"
+    )]
+    links: RawLinks,
 }
 
 impl RawInputs {
     /// Converts checked inputs to the raw inputs of slang-rhi.
     fn new(inputs: &AccelerationStructureBuildInputs<'_>, operation: Operation) -> Result<Self> {
-        let offset = |offset: u64| {
-            usize::try_from(offset).map_err(|_overflow| {
-                Error::invalid(
-                    operation,
-                    "an offset of a geometry does not fit the platform",
-                )
-            })
+        let pair = |buffer: &Buffer, at: u64| buffer_at(buffer.as_non_null(), at, operation);
+        let link_facts: Vec<Option<LinkFacts>> = match *inputs {
+            AccelerationStructureBuildInputs::Triangles(geometries) => geometries
+                .iter()
+                .map(|geometry| geometry.micromap.map(|link| link.facts()))
+                .collect(),
+            AccelerationStructureBuildInputs::ProceduralPrimitives(_)
+            | AccelerationStructureBuildInputs::Spheres(_)
+            | AccelerationStructureBuildInputs::LinearSweptSpheres(_)
+            | AccelerationStructureBuildInputs::Instances { .. } => Vec::new(),
         };
-        let pair = |buffer: &Buffer, at: u64| -> Result<BufferOffsetPair> {
-            Ok(BufferOffsetPair {
-                buffer: buffer.as_non_null().as_ptr(),
-                offset: offset(at)?,
-            })
-        };
+        let links = RawLinks::new(link_facts.iter().map(Option::as_ref), operation)?;
         let inputs = match *inputs {
             AccelerationStructureBuildInputs::Triangles(geometries) => geometries
                 .iter()
-                .map(|geometry| {
+                .enumerate()
+                .map(|(index, geometry)| {
                     let mut triangles = slang_rhi_sys::AccelerationStructureBuildInputTriangles {
+                        next: links.next(index),
                         vertexBufferCount: 1,
                         vertexFormat: slang_rhi_sys::Format::RGB32Float,
                         vertexCount: geometry.vertex_count,
@@ -2637,6 +3057,28 @@ impl RawInputs {
                     })
                 })
                 .collect::<Result<_>>()?,
+            AccelerationStructureBuildInputs::Spheres(geometries) => geometries
+                .iter()
+                .map(|geometry| {
+                    Ok(AccelerationStructureBuildInput {
+                        r#type: AccelerationStructureBuildInputType::Spheres,
+                        anon0: AccelerationStructureBuildInput_anon0 {
+                            spheres: geometry.to_raw(operation)?,
+                        },
+                    })
+                })
+                .collect::<Result<_>>()?,
+            AccelerationStructureBuildInputs::LinearSweptSpheres(geometries) => geometries
+                .iter()
+                .map(|geometry| {
+                    Ok(AccelerationStructureBuildInput {
+                        r#type: AccelerationStructureBuildInputType::LinearSweptSpheres,
+                        anon0: AccelerationStructureBuildInput_anon0 {
+                            linearSweptSpheres: geometry.to_raw(operation)?,
+                        },
+                    })
+                })
+                .collect::<Result<_>>()?,
             AccelerationStructureBuildInputs::Instances { buffer, count } => {
                 vec![AccelerationStructureBuildInput {
                     r#type: AccelerationStructureBuildInputType::Instances,
@@ -2648,7 +3090,7 @@ impl RawInputs {
                 }]
             }
         };
-        Ok(Self { inputs })
+        Ok(Self { inputs, links })
     }
 
     /// Returns the descriptor of a build or an update of these inputs with
@@ -2693,7 +3135,11 @@ impl Device {
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
     /// call into slang-rhi, when the device offers no acceleration
-    /// structures. Returns an error of kind
+    /// structures or not the kind of geometry of the inputs, or when a CUDA
+    /// device does not take their form: a micromap link without indices from a
+    /// base above 0, or linear swept spheres in another mode than
+    /// [`LinearSweptSpheresIndexingMode::Successive`] or with other end caps
+    /// than [`LinearSweptSpheresEndCaps::Chained`]. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when the flags hold an unknown bit or
     /// both preferences, or when the inputs break a rule of
@@ -2711,7 +3157,9 @@ impl Device {
             operation,
         )?;
         check_flags(flags, operation)?;
-        check_inputs(&InputFacts::of(inputs), self.as_non_null(), operation)?;
+        let facts = InputFacts::of(inputs);
+        check_supported(&facts, self.info(), operation)?;
+        check_inputs(&facts, self.as_non_null(), operation)?;
         let raw = RawInputs::new(inputs, operation)?;
         self.sizes(&raw, flags, false, operation)
     }
@@ -2876,6 +3324,7 @@ impl Device {
                 )
             })?;
         let device = self.as_non_null();
+        check_instance_flags(instances.iter().map(|instance| instance.flags), self.info())?;
         for instance in instances {
             check_instance(
                 &instance.structure.facts(),
@@ -3104,7 +3553,11 @@ impl CommandEncoder {
     /// Returns an error of kind
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
     /// call into slang-rhi, when the device offers no acceleration
-    /// structures. Returns an error of kind
+    /// structures or not the kind of geometry of the inputs, or when a CUDA
+    /// device does not take their form: a micromap link without indices from a
+    /// base above 0, or linear swept spheres in another mode than
+    /// [`LinearSweptSpheresIndexingMode::Successive`] or with other end caps
+    /// than [`LinearSweptSpheresEndCaps::Chained`]. Returns an error of kind
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before the build reaches slang-rhi, when one of these does not hold:
     ///
@@ -3112,26 +3565,42 @@ impl CommandEncoder {
     ///   device of the encoder.
     /// - The flags hold no unknown bit and not both preferences.
     /// - The inputs have at least one geometry, and each count is above 0.
-    ///   The kind of the destination is bottom-level for triangles and boxes
-    ///   and top-level for instances.
+    ///   The kind of the destination is top-level for instances and
+    ///   bottom-level for every other input.
     /// - The geometry flags hold no unknown bit.
-    /// - Each vertex, index, and box buffer has the use
+    /// - Each buffer of a geometry has the use
     ///   [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`], and each
     ///   geometry fits its buffer. A stride is at least the size of one
     ///   element, and the stride and the offset are multiples of 4 for
-    ///   vertices and of 8 for boxes. An index count is a multiple of 3
+    ///   vertices and spheres and of 8 for boxes. For triangles, an index
+    ///   count is a multiple of 3
     ///   above 0, and the index buffer holds that many `u32` indices from
     ///   its start. Without indices, a vertex count is a multiple of 3.
+    /// - The indices of linear swept spheres have a count above 0, which is a
+    ///   multiple of 2 in the mode [`LinearSweptSpheresIndexingMode::List`],
+    ///   and fit their buffer.
+    /// - The micromap that a geometry links is built, and the usage of the link
+    ///   is not empty, holds each pair of a subdivision level and a format
+    ///   once, holds only pairs of the micromap, and has only counts above 0
+    ///   and levels up to 12. Without indices, its sum is the number of
+    ///   triangles, and the entries end within the micromap. With indices,
+    ///   the sum is at most the number of triangles, and the index buffer
+    ///   holds one `u32` for each triangle. The data of a link was created for
+    ///   the number of triangles of the geometry.
     /// - The build reads at most the instances of its instance buffer.
     /// - The scratch buffer has the use [`BufferUsage::UNORDERED_ACCESS`] and
-    ///   [`MemoryType::DeviceLocal`] memory, and is not a vertex, index, or
-    ///   box buffer of the build. It and the destination hold the sizes that
+    ///   [`MemoryType::DeviceLocal`] memory, and is not a buffer of a geometry
+    ///   of the build. It and the destination hold the sizes that
     ///   slang-rhi reports for the build. The destination of an update may
     ///   also have the size of the source.
     /// - For an update, the source is built, its build had
     ///   [`AccelerationStructureBuildFlags::ALLOW_UPDATE`] and the same flags,
-    ///   the inputs have the shape of that build, and the destination is the
-    ///   source or a structure of the same kind. On CUDA, each instance has
+    ///   the inputs have the shape of that build and link the same micromaps in
+    ///   the same way, and the destination is the source or a structure of the
+    ///   same kind. The indices of links and of linear swept spheres have the
+    ///   same values as in that build when both come from host data, and an
+    ///   update does not replace indices from host data with those of a raw
+    ///   buffer, or the reverse. On CUDA, each instance has
     ///   the handle that [`AccelerationStructureBuildMode::Update`] asks for.
     /// - A query comes with
     ///   [`AccelerationStructureBuildFlags::ALLOW_COMPACTION`].
@@ -3144,10 +3613,30 @@ impl CommandEncoder {
         &mut self,
         build: &AccelerationStructureBuildDesc<'_>,
     ) -> Result<()> {
+        let device = self.device();
+        self.record_build(build, device.info(), |raw, update| {
+            device.sizes(
+                raw,
+                build.flags,
+                update,
+                Operation::BuildAccelerationStructure,
+            )
+        })
+    }
+
+    /// Checks and records the build or update `build`, for a device that
+    /// offers what `info` holds and whose sizes for the raw inputs of a build
+    /// or, when its second argument is `true`, of an update `sizes` returns.
+    fn record_build(
+        &self,
+        build: &AccelerationStructureBuildDesc<'_>,
+        info: &DeviceInfo,
+        sizes: impl FnOnce(&RawInputs, bool) -> Result<AccelerationStructureSizes>,
+    ) -> Result<()> {
         let operation = Operation::BuildAccelerationStructure;
         let device = self.device();
         check_feature(
-            device.info().acceleration_structures(),
+            info.acceleration_structures(),
             "AccelerationStructure",
             operation,
         )?;
@@ -3165,10 +3654,11 @@ impl CommandEncoder {
             query: build.query.map(|query| query.device.as_non_null()),
             inputs: InputFacts::of(&build.inputs),
         };
+        check_supported(&facts.inputs, info, operation)?;
         let shape = check_build(&facts, device.as_non_null(), &self.recording().borrow())?;
         let update = source.is_some();
         let raw = RawInputs::new(&build.inputs, operation)?;
-        let sizes = device.sizes(&raw, build.flags, update, operation)?;
+        let sizes = sizes(&raw, update)?;
         check_sizes(
             build.destination.size,
             build.scratch.size(),
@@ -3220,18 +3710,16 @@ impl CommandEncoder {
                 buffer.handles.clone(),
             ),
             AccelerationStructureBuildInputs::Triangles(_)
-            | AccelerationStructureBuildInputs::ProceduralPrimitives(_) => (Vec::new(), None),
+            | AccelerationStructureBuildInputs::ProceduralPrimitives(_)
+            | AccelerationStructureBuildInputs::Spheres(_)
+            | AccelerationStructureBuildInputs::LinearSweptSpheres(_) => (Vec::new(), None),
         };
         let bottom_levels = BottomLevels::Read(bottom_levels);
         self.recording().borrow_mut().record(
             build.destination.as_non_null(),
             StateUpdate {
                 state: Rc::clone(&build.destination.state),
-                built: Built {
-                    shape,
-                    flags: build.flags,
-                    handles,
-                },
+                built: Built::new(shape.kept_after(build.flags), build.flags, handles),
                 bottom_levels,
                 query: build.query.map(|query| Rc::clone(&query.target)),
                 source: source.map(|source| SourceRead::of(&source.state)),
@@ -3332,6 +3820,10 @@ impl CommandEncoder {
 }
 
 #[cfg(test)]
+#[cfg(feature = "cpu")]
+mod ffi;
+
+#[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::mem::offset_of;
@@ -3348,10 +3840,10 @@ mod tests {
         AccelerationStructureGeometryFlags, AccelerationStructureInstanceFlags,
         AccelerationStructureKind, AccelerationStructureSizes, BottomLevel, BottomLevels,
         BuildFacts, Built, InputFacts, InstanceHandles, InstanceRecord, QueryTarget, RecordLayout,
-        Recording, Region, Retained, Shape, SharedState, SharedTarget, SourceRead, StateUpdate,
-        StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build, check_copy,
-        check_flags, check_handle, check_instance, check_reads, check_sizes, check_span, named_by,
-        optix_record, record_compacted_size, write_optix_record,
+        Recording, Region, Retained, Shape, SharedState, SharedTarget, SourceRead, StateProbe,
+        StateUpdate, StructureFacts, TriangleFacts, TriangleShape, check_bindable, check_build,
+        check_copy, check_flags, check_handle, check_instance, check_reads, check_sizes,
+        check_span, named_by, optix_record, record_compacted_size, write_optix_record,
     };
     use crate::ErrorKind;
     use crate::buffer::{BufferUsage, MemoryType};
@@ -3359,6 +3851,7 @@ mod tests {
     use crate::error::{Error, Operation};
     use crate::fake::{Event, FakeAccelerationStructure, Log};
     use crate::owned::Owned;
+    use crate::ray_tracing::RayTracingPipelineFlags;
 
     fn assert_send_sync<T: Send + Sync + 'static>() {}
 
@@ -3389,6 +3882,7 @@ mod tests {
             vertex_count: 3,
             index_count: None,
             flags: AccelerationStructureGeometryFlags::OPAQUE,
+            micromap: None,
         }])
     }
 
@@ -3402,18 +3896,14 @@ mod tests {
             device: device(8),
             kind,
             size: 1024,
-            built,
+            built: built.map(Rc::new),
             compacted_size: None,
             bottom_levels: Vec::new(),
         }
     }
 
     fn built(shape: Shape, flags: AccelerationStructureBuildFlags) -> Built {
-        Built {
-            shape,
-            flags,
-            handles: None,
-        }
+        Built::new(shape, flags, None)
     }
 
     fn region(size: u64) -> Region {
@@ -3433,7 +3923,27 @@ mod tests {
             count,
             indices: None,
             flags: AccelerationStructureGeometryFlags::OPAQUE,
+            micromap: None,
         }
+    }
+
+    /// Returns the result of the check of a build of a bottom-level structure
+    /// from `inputs`, which updates the contents `source` in place when it is
+    /// given.
+    pub(super) fn check_bottom_level_build(
+        inputs: InputFacts,
+        source: Option<Shape>,
+    ) -> crate::Result<Shape> {
+        let flags = AccelerationStructureBuildFlags::ALLOW_UPDATE;
+        let destination = facts(
+            16,
+            AccelerationStructureKind::BottomLevel,
+            source.map(|shape| built(shape, flags)),
+        );
+        let mut build = build_of(inputs, destination.clone());
+        build.flags = flags;
+        build.source = destination.built.is_some().then_some(destination);
+        check_build(&build, device(8), &Recording::default())
     }
 
     fn build_of(inputs: InputFacts, destination: StructureFacts) -> BuildFacts {
@@ -3596,6 +4106,7 @@ mod tests {
                 vertex_count: 3,
                 index_count: Some(6),
                 flags: AccelerationStructureGeometryFlags::OPAQUE,
+                micromap: None,
             }])
         );
         let boxes = AabbFacts {
@@ -3919,7 +4430,7 @@ mod tests {
         assert_invalid_with(
             &error,
             operation,
-            "the scratch buffer is also a vertex, index, or box buffer",
+            "the scratch buffer is also a buffer that the build reads",
         );
         let mut facts_of = build_of(one(), bottom());
         facts_of.query = Some(device(8));
@@ -3985,6 +4496,7 @@ mod tests {
                     vertex_count: 6,
                     index_count: None,
                     flags: AccelerationStructureGeometryFlags::OPAQUE,
+                    micromap: None,
                 }]),
                 AccelerationStructureBuildFlags::ALLOW_UPDATE,
             )),
@@ -4027,10 +4539,7 @@ mod tests {
         count: u32,
     ) -> crate::Result<Shape> {
         let flags = AccelerationStructureBuildFlags::ALLOW_UPDATE;
-        let contents = Built {
-            handles: kept.clone(),
-            ..built(Shape::Instances(count), flags)
-        };
+        let contents = Built::new(Shape::Instances(count), flags, kept.clone());
         let top = facts(16, AccelerationStructureKind::TopLevel, Some(contents));
         let instances = InputFacts::Instances {
             device: device(8),
@@ -4332,6 +4841,23 @@ mod tests {
     }
 
     #[test]
+    fn each_shape_needs_the_pipeline_flag_of_its_geometry() {
+        for shape in [triangle_shape(), Shape::Aabbs(Vec::new())] {
+            assert_eq!(shape.needed_flags(), RayTracingPipelineFlags::empty());
+        }
+        for (shape, flag) in [
+            (Shape::Spheres(Vec::new()), RayTracingPipelineFlags::SPHERES),
+            (
+                Shape::SweptSpheres(Vec::new()),
+                RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES,
+            ),
+        ] {
+            assert_eq!(shape.needed_flags(), flag);
+            assert_eq!(shape.kind(), AccelerationStructureKind::BottomLevel);
+        }
+    }
+
+    #[test]
     fn check_instance_refuses_each_invalid_field() {
         let operation = Operation::CreateInstanceBuffer;
         let identity = [
@@ -4396,7 +4922,7 @@ mod tests {
                 identity,
                 0,
                 0,
-                AccelerationStructureInstanceFlags::from_bits_retain(1 << 4),
+                AccelerationStructureInstanceFlags::from_bits_retain(1 << 5),
             ),
             (
                 identity,
@@ -4558,6 +5084,11 @@ mod tests {
                 8,
                 "ENFORCE_ANYHIT",
             ),
+            (
+                AccelerationStructureInstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE,
+                16,
+                "FORCE_OPACITY_MICROMAP_2_STATE",
+            ),
         ];
         for (flag, bit, name) in optix {
             let record = optix_record([[0.0; 4]; 3], 0, 0, 0, flag, 1);
@@ -4661,11 +5192,10 @@ mod tests {
     ) -> StateUpdate {
         StateUpdate {
             state: Rc::clone(state),
-            built: Built {
-                shape: Shape::Instances(1),
-                flags: AccelerationStructureBuildFlags::ALLOW_COMPACTION,
-                handles: None,
-            },
+            built: built(
+                Shape::Instances(1),
+                AccelerationStructureBuildFlags::ALLOW_COMPACTION,
+            ),
             bottom_levels: read_by(RecordLayout::Standard, bottom_levels),
             query,
             source: None,
@@ -4764,7 +5294,7 @@ mod tests {
     /// Returns a recording of a pass that binds `structure`.
     fn bind(structure: &Retained) -> Recording {
         let mut recording = Recording::default();
-        recording.retain(structure.clone());
+        recording.retain(structure.clone(), Some(RayTracingPipelineFlags::empty()));
         recording
     }
 
@@ -4835,7 +5365,7 @@ mod tests {
         let mut before = bind(&top);
         write(&mut before);
         check_reads(std::slice::from_ref(&before)).expect("the write follows the binding");
-        before.retain(top.clone());
+        before.retain(top.clone(), None);
         assert_stale(&[before]);
     }
 
@@ -4861,6 +5391,142 @@ mod tests {
         assert_stale(&[bind(&copy)]);
         copied().apply();
         check_reads(&[bind(&copy)]).expect("the copy has the contents of the new build");
+    }
+
+    /// Returns a recording of a trace of `structure` by a pipeline of the
+    /// flags `flags`.
+    fn trace(structure: &Retained, flags: RayTracingPipelineFlags) -> Recording {
+        let mut recording = Recording::default();
+        recording.retain(structure.clone(), Some(flags));
+        recording.mark_traced(0..1);
+        recording
+    }
+
+    #[test]
+    fn check_reads_checks_the_flags_only_of_traced_bindings_and_staleness_of_all() {
+        const NONE: RayTracingPipelineFlags = RayTracingPipelineFlags::empty();
+        let log = Log::new();
+        let (bottom, top) = (kept(&log, "bottom"), StateProbe::default());
+        let top_level = top.retained(owned(&log, "top"));
+        top.build_with(
+            RayTracingPipelineFlags::SPHERES,
+            std::slice::from_ref(&bottom),
+        )
+        .apply();
+        let untraced = || {
+            let mut recording = Recording::default();
+            recording.retain(top_level.clone(), Some(NONE));
+            recording
+        };
+        check_reads(&[untraced()]).expect("no dispatch traces the structure");
+
+        let mut second = untraced();
+        second.retain(kept(&log, "plain"), Some(NONE));
+        assert_eq!(second.bindings(), 2);
+        second.mark_traced(1..2);
+        check_reads(std::slice::from_ref(&second))
+            .expect("the dispatch traces the other structure");
+        second.mark_traced(0..1);
+        assert_lacks(&[second], "SPHERES");
+
+        build_over(&bottom.state, Vec::new()).apply();
+        assert_stale(&[untraced()]);
+    }
+
+    /// Checks that the submission of `recordings` is refused for exactly the
+    /// missing pipeline flags `missing`.
+    fn assert_lacks(recordings: &[Recording], missing: &str) {
+        let error = check_reads(recordings).expect_err("the pipeline lacks a flag");
+        assert_invalid_with(
+            &error,
+            Operation::Submit,
+            &format!("need the ray tracing pipeline flags {missing}, which"),
+        );
+    }
+
+    #[test]
+    fn check_reads_refuses_a_pipeline_without_a_flag_that_the_traced_contents_need() {
+        const NONE: RayTracingPipelineFlags = RayTracingPipelineFlags::empty();
+        const SPHERES: RayTracingPipelineFlags = RayTracingPipelineFlags::SPHERES;
+        const STRANDS: RayTracingPipelineFlags = RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES;
+        let log = Log::new();
+        let (bottom, top) = (StateProbe::default(), StateProbe::default());
+        let bottom_level = bottom.retained(owned(&log, "bottom"));
+        let plain = kept(&log, "plain");
+        let top_level = top.retained(owned(&log, "top"));
+        let names = [plain, bottom_level.clone()];
+        let build_bottom = |flags| bottom.build_with(flags, &[]);
+        let build_top = |flags| top.build_with(flags, &names);
+
+        check_reads(&[build_top(NONE), trace(&top_level, NONE)]).expect("no contents need a flag");
+        assert_lacks(
+            &[
+                build_bottom(SPHERES),
+                build_top(NONE),
+                trace(&top_level, NONE),
+            ],
+            "SPHERES",
+        );
+        assert_lacks(
+            &[build_top(STRANDS), trace(&top_level, SPHERES)],
+            "LINEAR_SWEPT_SPHERES",
+        );
+        build_bottom(SPHERES).apply();
+        build_top(STRANDS).apply();
+        assert_lacks(&[trace(&top_level, NONE)], "SPHERES | LINEAR_SWEPT_SPHERES");
+        assert_lacks(&[trace(&top_level, STRANDS)], "SPHERES");
+        assert_lacks(&[trace(&top_level, SPHERES)], "LINEAR_SWEPT_SPHERES");
+        check_reads(&[trace(&top_level, SPHERES | STRANDS)]).expect("the pipeline has both");
+        check_reads(&[trace(&top_level, RayTracingPipelineFlags::all())])
+            .expect("the pipeline has more flags than the contents need");
+        let mut query = Recording::default();
+        query.retain(top_level.clone(), None);
+        check_reads(&[query]).expect("a ray query needs no flag");
+
+        check_reads(&[build_bottom(NONE), build_top(NONE), trace(&top_level, NONE)])
+            .expect("the same submission replaces the contents that need a flag");
+        assert_lacks(
+            &[trace(&top_level, SPHERES), build_top(NONE)],
+            "LINEAR_SWEPT_SPHERES",
+        );
+    }
+
+    #[test]
+    fn a_copy_needs_the_pipeline_flags_that_the_contents_of_its_source_need() {
+        const NONE: RayTracingPipelineFlags = RayTracingPipelineFlags::empty();
+        let log = Log::new();
+        let bottom = StateProbe::default();
+        let names = [bottom.retained(owned(&log, "bottom"))];
+        let (top, copy) = (StateProbe::default(), kept(&log, "copy"));
+        bottom
+            .build_with(RayTracingPipelineFlags::SPHERES, &[])
+            .apply();
+        top.build_with(RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES, &names)
+            .apply();
+        let source = top.retained(owned(&log, "top")).state;
+        let read_source = |destination: &SharedState| {
+            let mut recording = Recording::default();
+            let state = source.borrow();
+            recording.record(
+                structure(64),
+                StateUpdate {
+                    built: state
+                        .built
+                        .as_deref()
+                        .cloned()
+                        .expect("the source is built"),
+                    bottom_levels: BottomLevels::Copied(state.bottom_levels.clone()),
+                    source: Some(SourceRead::of(&source)),
+                    ..update(destination, Vec::new(), None)
+                },
+            );
+            recording
+        };
+        let both = "SPHERES | LINEAR_SWEPT_SPHERES";
+        assert_lacks(&[read_source(&copy.state), trace(&copy, NONE)], both);
+        read_source(&copy.state).apply();
+        assert_lacks(&[trace(&copy, NONE)], both);
+        check_reads(&[trace(&copy, RayTracingPipelineFlags::all())]).expect("it has the flags");
     }
 
     #[test]
@@ -4949,12 +5615,11 @@ mod tests {
         assert_eq!(current.generation, 2);
         assert_eq!(current.compacted_size, None);
         assert_eq!(
-            current.built,
-            Some(Built {
-                shape: Shape::Instances(1),
-                flags: AccelerationStructureBuildFlags::ALLOW_COMPACTION,
-                handles: None,
-            })
+            current.built.as_deref(),
+            Some(&built(
+                Shape::Instances(1),
+                AccelerationStructureBuildFlags::ALLOW_COMPACTION,
+            ))
         );
         drop(current);
         let target: Option<QueryTarget> = query.borrow().clone();
@@ -4981,10 +5646,13 @@ mod tests {
         });
         let top = owned(&log, "top");
         let mut recording = Recording::default();
-        recording.retain(Retained {
-            structure: top.clone(),
-            state: Rc::clone(&state),
-        });
+        recording.retain(
+            Retained {
+                structure: top.clone(),
+                state: Rc::clone(&state),
+            },
+            None,
+        );
         drop(top);
         drop(state);
         assert_eq!(

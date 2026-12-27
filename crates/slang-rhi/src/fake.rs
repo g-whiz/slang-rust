@@ -1,6 +1,6 @@
 //! A fake of the interfaces `IAccelerationStructure`, `IBuffer`,
 //! `ICommandBuffer`, `ICommandEncoder`, `ICommandQueue`,
-//! `IComputePassEncoder`, `IDevice`, `IFence`, `IQueryPool`,
+//! `IComputePassEncoder`, `IDevice`, `IFence`, `IMicromap`, `IQueryPool`,
 //! `IRayTracingPassEncoder`, `IRenderPassEncoder`, `IRenderPipeline`, and
 //! `IShaderObject` of slang-rhi for the tests under Miri.
 //!
@@ -12,6 +12,9 @@
 //! a [`Log`] that the test reads. A call that no test expects aborts the
 //! process.
 
+mod build;
+mod micromap;
+
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_void};
 use std::io::Write as _;
@@ -19,6 +22,8 @@ use std::ptr::{self, NonNull};
 use std::rc::Rc;
 use std::slice;
 
+#[cfg(feature = "cpu")]
+use slang_compiler::GlobalSession;
 use slang_compiler_sys::{ISlangUnknown, ISlangUnknownVtbl, SlangResult, SlangUUID};
 use slang_rhi_sys::{
     Binding, BufferDesc, BufferUsage, CommandBufferDesc, CooperativeVectorComponentType,
@@ -32,6 +37,20 @@ use slang_rhi_sys::{
     IResourceVtbl, IShaderObject, IShaderObjectVtbl, IShaderTable, MarkerColor, MemoryType,
     QueryPoolDesc, QueryResultState, QueryType, RenderState, ShaderOffset, SubmitDesc,
 };
+
+#[cfg(feature = "cpu")]
+use crate::buffer::{self, Buffer};
+#[cfg(feature = "cpu")]
+use crate::command::CommandEncoder;
+#[cfg(feature = "cpu")]
+use crate::device::{Device, DeviceDesc, DeviceType};
+#[cfg(feature = "cpu")]
+use crate::owned::Owned;
+
+#[cfg(feature = "cpu")]
+pub(crate) use self::build::NativeTriangles;
+pub(crate) use self::build::{NativeMicromapBuild, NativeStructureBuild};
+pub(crate) use self::micromap::FakeMicromap;
 
 /// One call that the crate made on a fake object.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +130,18 @@ pub(crate) enum Event {
         destination: &'static str,
         source: &'static str,
         matrices: Vec<(NativeMatrix, NativeMatrix)>,
+    },
+    BuildAccelerationStructure {
+        object: &'static str,
+        build: NativeStructureBuild,
+        destination: &'static str,
+        scratch: (&'static str, usize),
+    },
+    BuildMicromap {
+        object: &'static str,
+        build: NativeMicromapBuild,
+        destination: &'static str,
+        scratch: (&'static str, usize),
     },
     SubmitFences {
         object: &'static str,
@@ -672,24 +703,42 @@ const fn unknown_vtable<S>() -> ISlangUnknownVtbl {
     }
 }
 
-/// A fake `IBuffer`, which holds nothing.
+/// A fake `IBuffer`, which holds only its device address, if it has one.
 pub(crate) struct FakeBuffer;
+
+/// The device address of a fake buffer.
+type BufferState = Option<u64>;
 
 static BUFFER_VTABLE: Shared<IBufferVtbl> = Shared(IBufferVtbl {
     base: IResourceVtbl {
-        base: unknown_vtable::<()>(),
+        base: unknown_vtable::<BufferState>(),
         getNativeHandle: unwinding2(unexpected2),
     },
     getDesc: unwinding1(unexpected1),
     getSharedHandle: unwinding2(unexpected2),
-    getDeviceAddress: unwinding1(unexpected1),
+    getDeviceAddress: unwinding1(buffer_get_device_address),
     getDescriptorHandle: ptr::null(),
 });
+
+unsafe extern "system" fn buffer_get_device_address(this: *mut IBuffer) -> u64 {
+    // SAFETY: `BUFFER_VTABLE` belongs to a live fake buffer only.
+    let object = unsafe { FakeObject::<BufferState>::from_this(this) };
+    object.state.unwrap_or_else(|| unexpected())
+}
 
 impl FakeBuffer {
     /// Creates a fake buffer with one reference, which the caller owns.
     pub(crate) fn create(log: &Log, name: &'static str) -> NonNull<IBuffer> {
-        FakeObject::create((&raw const BUFFER_VTABLE).cast::<c_void>(), log, name, ())
+        Self::with_state(log, name, None)
+    }
+
+    fn with_state(log: &Log, name: &'static str, state: BufferState) -> NonNull<IBuffer> {
+        FakeObject::create(
+            (&raw const BUFFER_VTABLE).cast::<c_void>(),
+            log,
+            name,
+            state,
+        )
     }
 
     /// Releases one reference of a fake buffer.
@@ -1199,8 +1248,9 @@ struct EncoderState {
 }
 
 /// A fake `ICommandEncoder`, which records uploads, copies of buffers,
-/// conversions of matrices, global barriers, timestamps, and debug groups and
-/// markers, and finishes only.
+/// conversions of matrices, global barriers, builds of acceleration structures
+/// of triangles and of micromaps, timestamps, and debug groups and markers, and
+/// finishes only.
 pub(crate) struct FakeEncoder;
 
 static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl {
@@ -1221,8 +1271,8 @@ static ENCODER_VTABLE: Shared<ICommandEncoderVtbl> = Shared(ICommandEncoderVtbl 
     clearTextureSint: ptr::null(),
     clearTextureDepthStencil: ptr::null(),
     resolveQuery: unwinding6(unexpected6),
-    buildAccelerationStructure: ptr::null(),
-    buildMicromap: ptr::null(),
+    buildAccelerationStructure: build::encoder_build_acceleration_structure as *const c_void,
+    buildMicromap: build::encoder_build_micromap as *const c_void,
     copyAccelerationStructure: unwinding4(unexpected4),
     queryAccelerationStructureProperties: unwinding5(unexpected5),
     executeClusterOperation: unwinding2(unexpected2),
@@ -2359,4 +2409,50 @@ impl FakeDevice {
         // SAFETY: the caller guarantees both conditions of `release`.
         unsafe { IDevice::release(raw.as_ptr()) };
     }
+}
+
+/// Opens a CPU device, whose buffers stand for those of any device in a test
+/// that makes no native call with them.
+#[cfg(feature = "cpu")]
+pub(crate) fn cpu_device() -> Device {
+    let session = GlobalSession::new().expect("Slang creates a global session");
+    Device::new(&DeviceDesc::new(session).with_device_type(DeviceType::Cpu))
+        .expect("slang-rhi opens the CPU device")
+}
+
+/// Creates a buffer of `size` bytes on the device of [`cpu_device`].
+#[cfg(feature = "cpu")]
+pub(crate) fn cpu_buffer(device: &Device, size: u64) -> Buffer {
+    device
+        .create_buffer(
+            &buffer::BufferDesc::new(size, buffer::BufferUsage::SHADER_RESOURCE),
+            None,
+        )
+        .expect("slang-rhi creates the buffer")
+}
+
+/// Creates a command encoder of `device` over a fake named `encoder`.
+#[cfg(feature = "cpu")]
+pub(crate) fn fake_encoder(log: &Log, device: &Device) -> CommandEncoder {
+    let raw = FakeEncoder::create(log, "encoder");
+    // SAFETY: the fake encoder has one reference, which this adopts.
+    let raw = unsafe { Owned::adopt(raw.as_ptr()) }.expect("not null");
+    CommandEncoder::of_raw(raw, device)
+}
+
+/// Creates a buffer of `device` with the size and the uses of `description`
+/// over a fake named `name`, which has the device address `address` or
+/// expects no query of it.
+#[cfg(feature = "cpu")]
+pub(crate) fn fake_buffer(
+    log: &Log,
+    device: &Device,
+    name: &'static str,
+    address: Option<u64>,
+    (size, usage): (u64, buffer::BufferUsage),
+) -> Buffer {
+    let raw = FakeBuffer::with_state(log, name, address);
+    // SAFETY: the fake buffer has one reference, which this adopts.
+    let raw = unsafe { Owned::adopt(raw.as_ptr()) }.expect("not null");
+    Buffer::of_raw(raw, device, (size, usage, buffer::MemoryType::DeviceLocal))
 }

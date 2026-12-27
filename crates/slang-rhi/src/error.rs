@@ -466,6 +466,32 @@ pub enum Operation {
     /// The recording of a debug marker, by
     /// [`CommandEncoder::insert_debug_marker`](crate::CommandEncoder::insert_debug_marker).
     InsertDebugMarker,
+    /// The creation of spheres from host data, by
+    /// [`SphereData::new`](crate::SphereData::new).
+    CreateSphereData,
+    /// The creation of linear swept spheres from host data, by
+    /// [`LinearSweptSpheresData::new`](crate::LinearSweptSpheresData::new).
+    CreateLinearSweptSpheresData,
+    /// The creation of the inputs of a micromap from host data, by
+    /// [`MicromapData::new`](crate::MicromapData::new).
+    CreateMicromapData,
+    /// The query of the sizes of a micromap, by
+    /// [`Device::micromap_sizes`](crate::Device::micromap_sizes).
+    GetMicromapSizes,
+    /// The creation of a micromap, by
+    /// [`Device::create_micromap`](crate::Device::create_micromap).
+    CreateMicromap,
+    /// The build of a micromap, by
+    /// [`CommandEncoder::build_micromap`](crate::CommandEncoder::build_micromap).
+    BuildMicromap,
+    /// The creation of the data of a link to a micromap, by
+    /// [`OpacityMicromapLinkData::linear`](crate::OpacityMicromapLinkData::linear)
+    /// or
+    /// [`OpacityMicromapLinkData::indexed`](crate::OpacityMicromapLinkData::indexed).
+    CreateOpacityMicromapLinkData,
+    /// The creation of a link to a micromap from its data, by
+    /// [`OpacityMicromapLink::from_data`](crate::OpacityMicromapLink::from_data).
+    LinkOpacityMicromap,
 }
 
 impl Operation {
@@ -539,6 +565,14 @@ impl Operation {
             Self::PushDebugGroup => "begin a debug group",
             Self::PopDebugGroup => "end a debug group",
             Self::InsertDebugMarker => "insert a debug marker",
+            Self::CreateSphereData => "create the data of spheres",
+            Self::CreateLinearSweptSpheresData => "create the data of linear swept spheres",
+            Self::CreateMicromapData => "create the data of a micromap",
+            Self::GetMicromapSizes => "get the sizes of a micromap",
+            Self::CreateMicromap => "create a micromap",
+            Self::BuildMicromap => "build a micromap",
+            Self::CreateOpacityMicromapLinkData => "create the data of a link to a micromap",
+            Self::LinkOpacityMicromap => "link a micromap",
         }
     }
 }

@@ -6,7 +6,7 @@ use super::{
     Plan, Source, Subject, check_storage_sizes, check_workgroups, insert, workgroup_counts,
 };
 use crate::__private::{StructElement, StructField, StructFieldType};
-use crate::acceleration::{ReadUpdates, Updates};
+use crate::acceleration::{Needs, ReadUpdates, Updates};
 use crate::cooperative::CooperativeVectorMatrixLayout;
 use crate::error::{ErrorKind, Result};
 use crate::layout::{
@@ -1254,6 +1254,7 @@ fn tlas(on_device: bool) -> Arg {
     Argument::Tlas(BoundTlas {
         handle: (),
         updates: ReadUpdates::default(),
+        needs: Needs::default(),
         on_device,
     })
 }
@@ -1327,6 +1328,7 @@ fn an_acceleration_structure_that_goes_stale_after_it_was_bound_is_an_invalid_ar
             Argument::Tlas(BoundTlas {
                 handle: (),
                 updates: read.clone(),
+                needs: Needs::default(),
                 on_device: true,
             }),
         ),

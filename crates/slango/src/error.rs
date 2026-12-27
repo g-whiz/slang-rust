@@ -321,11 +321,20 @@ pub enum ErrorKind {
     ///   on a device that lacks the part of ray tracing that the call needs.
     ///   [`Device::ray_tracing_support`](crate::Device::ray_tracing_support)
     ///   reports what a device offers. This covers the build of an acceleration
-    ///   structure, the creation of a ray tracing pipeline, and
+    ///   structure, also of one with spheres, linear swept spheres, or opacity
+    ///   micromaps that the device lacks, the creation of a ray tracing
+    ///   pipeline, and
     ///   [`Module::kernel`](crate::Module::kernel) for a kernel that uses an
     ///   acceleration structure.
     /// - On a CUDA device, [`Tlas::update`](crate::Tlas::update) with an instance
-    ///   that names another [`Blas`](crate::Blas) than before.
+    ///   that names another [`Blas`](crate::Blas) than before, and
+    ///   [`Blas::new`](crate::Blas::new) with linear swept spheres in the mode
+    ///   [`LinearSweptSpheresIndexing::List`](crate::LinearSweptSpheresIndexing::List)
+    ///   or without end caps.
+    /// - [`Blas::new`](crate::Blas::new) on any device with an entry of an
+    ///   opacity micromap above the largest level of the device type, which
+    ///   [`OpacityMicromapEntry`](crate::OpacityMicromapEntry) states.
+    ///   slang-rhi refuses it, so the source error is that of slang-rhi.
     /// - A function that uses an acceleration structure, for which
     ///   [`FunctionCall::run`](crate::FunctionCall::run) returns this kind on
     ///   every device.

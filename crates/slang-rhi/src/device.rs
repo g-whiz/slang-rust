@@ -637,6 +637,10 @@ impl fmt::Debug for DeviceDesc {
 ///
 /// See the example of [`Device::info`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each value is a feature that a device offers independently of the others"
+)]
 pub struct DeviceInfo {
     device_type: DeviceType,
     api_name: String,
@@ -651,6 +655,9 @@ pub struct DeviceInfo {
     acceleration_structures: bool,
     ray_tracing: bool,
     ray_queries: bool,
+    spheres: bool,
+    linear_swept_spheres: bool,
+    opacity_micromaps: bool,
     cooperative_vectors: CooperativeVectorSupport,
     timestamp_frequency: u64,
 }
@@ -940,6 +947,76 @@ impl DeviceInfo {
     #[must_use]
     pub fn ray_queries(&self) -> bool {
         self.ray_queries
+    }
+
+    /// Returns whether the device offers acceleration structures of spheres,
+    /// which
+    /// [`RayTracingPipelineFlags::SPHERES`](crate::RayTracingPipelineFlags::SPHERES)
+    /// needs.
+    ///
+    /// On Vulkan, the device offers them with the extension
+    /// `VK_NV_ray_tracing_linear_swept_spheres`, and on CUDA in a build with
+    /// the feature `optix` from OptiX 9.0. A Direct3D 12 device does not offer
+    /// them, because slang-rhi finds them there only through NVAPI, the driver
+    /// library of NVIDIA, which this crate builds slang-rhi without. A CPU
+    /// device does not offer them either.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags).
+    #[must_use]
+    pub fn spheres(&self) -> bool {
+        self.spheres
+    }
+
+    /// Returns whether the device offers acceleration structures of linear
+    /// swept spheres, which
+    /// [`RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES`](crate::RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES)
+    /// needs.
+    ///
+    /// The conditions on each graphics API are those of
+    /// [`DeviceInfo::spheres`], so a Direct3D 12 or CPU device does not offer
+    /// them. A Vulkan device reports the two features apart, so it can offer
+    /// one without the other.
+    ///
+    /// # Examples
+    ///
+    /// This example tells which of the two features a device offers. It needs
+    /// a GPU driver at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slang_rhi::slang_compiler::GlobalSession;
+    /// use slang_rhi::{Device, DeviceDesc};
+    ///
+    /// let device = Device::new(&DeviceDesc::new(GlobalSession::new()?))?;
+    /// let info = device.info();
+    /// println!("spheres: {}", info.spheres());
+    /// println!("linear swept spheres: {}", info.linear_swept_spheres());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn linear_swept_spheres(&self) -> bool {
+        self.linear_swept_spheres
+    }
+
+    /// Returns whether the device offers opacity micromaps, which
+    /// [`RayTracingPipelineFlags::OPACITY_MICROMAPS`](crate::RayTracingPipelineFlags::OPACITY_MICROMAPS)
+    /// needs.
+    ///
+    /// On Vulkan, the device offers them with the extension
+    /// `VK_EXT_opacity_micromap`, and on CUDA in a build with the feature
+    /// `optix`. A CPU device does not offer them. Neither does a Direct3D 12
+    /// device, whatever its raytracing tier, because a ray query that meets a
+    /// micromap there needs a flag that Slang does not emit.
+    ///
+    /// # Examples
+    ///
+    /// See the example of
+    /// [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags).
+    #[must_use]
+    pub fn opacity_micromaps(&self) -> bool {
+        self.opacity_micromaps
     }
 
     /// Returns whether the device offers cooperative vectors, which
@@ -1390,9 +1467,23 @@ fn read_info(raw: &Owned<IDevice>) -> Result<DeviceInfo> {
         acceleration_structures: traces(Feature::AccelerationStructure),
         ray_tracing: traces(Feature::RayTracing),
         ray_queries: traces(Feature::RayQuery),
+        spheres: traces(Feature::AccelerationStructureSpheres),
+        linear_swept_spheres: traces(Feature::AccelerationStructureLinearSweptSpheres),
+        opacity_micromaps: offers_opacity_micromaps(device_type)
+            && traces(Feature::OpacityMicromap),
         cooperative_vectors,
         timestamp_frequency: info.timestampFrequency,
     })
+}
+
+/// Returns whether a device of the type `device_type` can offer opacity
+/// micromaps, whether or not it reports them.
+///
+/// DirectX Raytracing leaves a ray query undefined that meets a micromap
+/// without `RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS`. Slang does not emit the
+/// flag, and the crate cannot see a ray query inside a ray tracing pipeline.
+fn offers_opacity_micromaps(device_type: DeviceType) -> bool {
+    device_type != DeviceType::D3d12
 }
 
 /// Returns the extended description of a Vulkan device whose instance has the
@@ -1559,6 +1650,47 @@ fn optix_argument(device_type: DeviceType, dir: Option<&Path>) -> Result<Option<
 }
 
 #[cfg(test)]
+impl DeviceInfo {
+    /// The information of a device of the type `device_type` that reports no
+    /// feature and no limit.
+    pub(crate) fn without_features(device_type: DeviceType) -> Self {
+        Self {
+            device_type,
+            api_name: String::new(),
+            adapter_name: String::new(),
+            max_compute_dispatch_thread_groups: [0; 3],
+            max_compute_thread_group_size: [0; 3],
+            max_compute_threads_per_group: 0,
+            max_buffer_size: 0,
+            texture_limits: TextureLimits::default(),
+            max_vertex_streams: 0,
+            max_vertex_input_elements: 0,
+            acceleration_structures: false,
+            ray_tracing: false,
+            ray_queries: false,
+            spheres: false,
+            linear_swept_spheres: false,
+            opacity_micromaps: false,
+            cooperative_vectors: cooperative_vector_support(device_type, false, false),
+            timestamp_frequency: 0,
+        }
+    }
+
+    /// The information of a device of the type `device_type` that offers
+    /// acceleration structures with spheres, linear swept spheres, and opacity
+    /// micromaps.
+    pub(crate) fn offering_geometry(device_type: DeviceType) -> Self {
+        Self {
+            acceleration_structures: true,
+            spheres: true,
+            linear_swept_spheres: true,
+            opacity_micromaps: true,
+            ..Self::without_features(device_type)
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::ffi::c_char;
     #[cfg(feature = "optix")]
@@ -1574,8 +1706,8 @@ mod tests {
     use super::optix_argument;
     use super::{
         Adapter, AdapterType, DeviceInfo, DeviceType, cooperative_vector_support, device_chain,
-        name_from_array, offers_ray_tracing, reported, reported_axes, takes_debug_labels,
-        with_extensions, within_limit,
+        name_from_array, offers_opacity_micromaps, offers_ray_tracing, reported, reported_axes,
+        takes_debug_labels, with_extensions, within_limit,
     };
     use crate::ErrorKind;
     use crate::error::Operation;
@@ -1686,6 +1818,14 @@ mod tests {
     }
 
     #[test]
+    fn no_direct3d_12_device_offers_opacity_micromaps() {
+        assert!(!offers_opacity_micromaps(DeviceType::D3d12));
+        for device_type in [DeviceType::Vulkan, DeviceType::Cuda] {
+            assert!(offers_opacity_micromaps(device_type), "{device_type:?}");
+        }
+    }
+
+    #[test]
     fn only_vulkan_offers_cooperative_vectors_and_their_training_needs_both_reports() {
         for (device_type, feature, training, expected) in [
             (DeviceType::Vulkan, false, false, [false, false]),
@@ -1696,21 +1836,8 @@ mod tests {
             (DeviceType::D3d12, true, true, [false, false]),
         ] {
             let info = DeviceInfo {
-                device_type,
-                api_name: String::new(),
-                adapter_name: String::new(),
-                max_compute_dispatch_thread_groups: [0; 3],
-                max_compute_thread_group_size: [0; 3],
-                max_compute_threads_per_group: 0,
-                max_buffer_size: 0,
-                texture_limits: super::TextureLimits::default(),
-                max_vertex_streams: 0,
-                max_vertex_input_elements: 0,
-                acceleration_structures: false,
-                ray_tracing: false,
-                ray_queries: false,
                 cooperative_vectors: cooperative_vector_support(device_type, feature, training),
-                timestamp_frequency: 0,
+                ..DeviceInfo::without_features(device_type)
             };
             assert_eq!(
                 [

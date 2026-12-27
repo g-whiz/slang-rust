@@ -74,6 +74,10 @@ fn each_flag_of_an_instance_maps_to_the_flag_of_slang_rhi_of_its_name() {
             InstanceFlags::NO_OPAQUE,
             slang_rhi::AccelerationStructureInstanceFlags::NO_OPAQUE,
         ),
+        (
+            InstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE,
+            slang_rhi::AccelerationStructureInstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE,
+        ),
     ];
     for (flags, rhi) in cases {
         assert_eq!(instance_flags(flags), rhi, "{flags:?}");

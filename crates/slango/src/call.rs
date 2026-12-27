@@ -4,7 +4,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::mem;
 
-use crate::acceleration::{ReadUpdates, Tlas};
+use crate::acceleration::{Needs, ReadUpdates, Tlas};
 use crate::backend;
 use crate::buffer::Buffer;
 use crate::cooperative::{CooperativeVectorMatrix, CooperativeVectorMatrixLayout};
@@ -170,6 +170,7 @@ impl<B, V, S, A, M> Argument<B, V, S, A, M> {
             Self::Tlas(bound) => Argument::Tlas(BoundTlas {
                 handle: (),
                 updates: bound.updates.clone(),
+                needs: bound.needs.clone(),
                 on_device: bound.on_device,
             }),
             Self::Address(bound) => Argument::Address(bound.facts()),
@@ -265,6 +266,9 @@ pub(crate) struct BoundTlas<A> {
     /// The updates of its bottom-level structures that the structure has
     /// read, which show at the dispatch whether it is stale.
     pub(crate) updates: ReadUpdates,
+    /// The flags of a ray tracing pipeline that can trace the structure at the
+    /// dispatch.
+    pub(crate) needs: Needs,
     pub(crate) on_device: bool,
 }
 
@@ -986,6 +990,7 @@ pub(crate) fn tlas_argument<'a>(tlas: &'a Tlas, device: &Device) -> CallArgument
     Argument::Tlas(BoundTlas {
         handle: tlas.backend(),
         updates: tlas.updates().clone(),
+        needs: tlas.needs().clone(),
         on_device: tlas.is_on(device),
     })
 }

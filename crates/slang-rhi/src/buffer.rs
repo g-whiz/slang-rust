@@ -30,6 +30,11 @@ bitflags::bitflags! {
     /// its own. A buffer in [`MemoryType::Upload`] memory cannot have
     /// [`BufferUsage::UNORDERED_ACCESS`].
     ///
+    /// Name each use that the buffer has instead of calling
+    /// [`BufferUsage::all`]. Some uses need a feature of the device, a later
+    /// version can add more of them, and [`Device::create_buffer`] refuses a
+    /// buffer with a use that the device does not offer.
+    ///
     /// # Examples
     ///
     /// ```
@@ -59,11 +64,16 @@ bitflags::bitflags! {
         /// [`CommandEncoder::upload_buffer`](crate::CommandEncoder::upload_buffer).
         const COPY_DESTINATION = 1 << 7;
         /// A build of an acceleration structure reads the buffer, as the
-        /// vertices, indices, or boxes of its geometry. Only a device that
+        /// vertices, indices, boxes, or spheres of its geometry. Only a device that
         /// offers acceleration structures, as
         /// [`DeviceInfo::acceleration_structures`](crate::DeviceInfo::acceleration_structures)
         /// reports, creates a buffer with this use.
         const ACCELERATION_STRUCTURE_BUILD_INPUT = 1 << 9;
+        /// A build of a [`Micromap`](crate::Micromap) reads the buffer. Only a
+        /// device that offers opacity micromaps, as
+        /// [`DeviceInfo::opacity_micromaps`](crate::DeviceInfo::opacity_micromaps)
+        /// reports, creates a buffer with this use.
+        const MICROMAP_BUILD_INPUT = 1 << 10;
     }
 }
 
@@ -218,14 +228,23 @@ fn check_desc(desc: &BufferDesc) -> Result<()> {
 }
 
 /// Checks that a buffer with the uses `usage` needs no feature that the
-/// device lacks, where `acceleration_structures` says whether it offers
-/// acceleration structures, because the use of a build input maps to a usage
+/// device lacks, where `acceleration_structures` and `opacity_micromaps` say
+/// whether it offers them, because the use of a build input maps to a usage
 /// bit of an extension of Vulkan.
-fn check_build_input(usage: BufferUsage, acceleration_structures: bool) -> Result<()> {
+fn check_build_input(
+    usage: BufferUsage,
+    acceleration_structures: bool,
+    opacity_micromaps: bool,
+) -> Result<()> {
     if usage.contains(BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT) && !acceleration_structures {
         Err(Error::unsupported(
             Operation::CreateBuffer,
             "the use ACCELERATION_STRUCTURE_BUILD_INPUT needs acceleration structures, which the device does not offer",
+        ))
+    } else if usage.contains(BufferUsage::MICROMAP_BUILD_INPUT) && !opacity_micromaps {
+        Err(Error::unsupported(
+            Operation::CreateBuffer,
+            "the use MICROMAP_BUILD_INPUT needs opacity micromaps, which the device does not offer",
         ))
     } else {
         Ok(())
@@ -324,6 +343,23 @@ impl Buffer {
     #[must_use]
     pub fn usage(&self) -> BufferUsage {
         self.usage
+    }
+
+    /// A buffer over the fake `raw`, of the size, the uses, and the memory
+    /// `description`, which counts as one of `device`.
+    #[cfg(all(test, feature = "cpu"))]
+    pub(crate) fn of_raw(
+        raw: Owned<IBuffer>,
+        device: &Device,
+        (size, usage, memory): (u64, BufferUsage, MemoryType),
+    ) -> Self {
+        Self {
+            raw,
+            device: device.clone(),
+            size,
+            usage,
+            memory,
+        }
     }
 
     pub(crate) fn as_non_null(&self) -> NonNull<IBuffer> {
@@ -473,11 +509,16 @@ impl Device {
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
     /// call into slang-rhi, when the uses hold
     /// [`BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT`] and the device
-    /// offers no acceleration structures. Returns the error that slang-rhi
-    /// reports for the creation.
+    /// offers no acceleration structures, or
+    /// [`BufferUsage::MICROMAP_BUILD_INPUT`] and the device offers no opacity
+    /// micromaps. Returns the error that slang-rhi reports for the creation.
     pub fn create_buffer(&self, desc: &BufferDesc, initial: Option<&[u8]>) -> Result<Buffer> {
         check_desc(desc)?;
-        check_build_input(desc.usage, self.info().acceleration_structures())?;
+        check_build_input(
+            desc.usage,
+            self.info().acceleration_structures(),
+            self.info().opacity_micromaps(),
+        )?;
         if let Some(initial) = initial {
             check_initial(initial.len(), desc.size)?;
         }
@@ -622,21 +663,29 @@ mod tests {
     }
 
     #[test]
-    fn check_build_input_refuses_the_use_of_a_build_input_only_without_acceleration_structures() {
-        check_build_input(BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT, true)
-            .expect("the device offers acceleration structures");
+    fn check_build_input_refuses_the_use_of_a_build_input_only_without_its_feature() {
+        check_build_input(BufferUsage::all(), true, true).expect("the device offers both features");
         check_build_input(
-            BufferUsage::all() - BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
+            BufferUsage::all()
+                - BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT
+                - BufferUsage::MICROMAP_BUILD_INPUT,
+            false,
             false,
         )
-        .expect("no use needs acceleration structures");
-        let error = check_build_input(
-            BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT | BufferUsage::SHADER_RESOURCE,
-            false,
-        )
-        .expect_err("the device offers no acceleration structures");
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert_eq!(error.operation(), Operation::CreateBuffer);
+        .expect("no use needs either feature");
+        for (usage, acceleration_structures, opacity_micromaps) in [
+            (BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT, false, true),
+            (BufferUsage::MICROMAP_BUILD_INPUT, true, false),
+        ] {
+            let error = check_build_input(
+                usage | BufferUsage::SHADER_RESOURCE,
+                acceleration_structures,
+                opacity_micromaps,
+            )
+            .expect_err("the device lacks the feature");
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            assert_eq!(error.operation(), Operation::CreateBuffer);
+        }
     }
 
     #[test]
@@ -783,10 +832,14 @@ mod tests {
                 BufferUsage::ACCELERATION_STRUCTURE_BUILD_INPUT,
                 slang_rhi_sys::BufferUsage::AccelerationStructureBuildInput,
             ),
+            (
+                BufferUsage::MICROMAP_BUILD_INPUT,
+                slang_rhi_sys::BufferUsage::MicromapBuildInput,
+            ),
         ];
         for (flag, raw) in pairs {
             assert_eq!(i32::try_from(flag.bits()).ok(), Some(raw.0), "{flag:?}");
         }
-        assert_eq!(BufferUsage::all().bits().count_ones(), 8);
+        assert_eq!(BufferUsage::all().bits().count_ones(), 9);
     }
 }

@@ -4,7 +4,7 @@ use std::ptr::NonNull;
 use slang_compiler_sys::ISlangBlob;
 use slang_rhi_sys::{
     IAccelerationStructure, IBuffer, ICommandBuffer, ICommandEncoder, ICommandQueue,
-    IComputePipeline, IDevice, IFence, IInputLayout, IQueryPool, IRayTracingPipeline,
+    IComputePipeline, IDevice, IFence, IInputLayout, IMicromap, IQueryPool, IRayTracingPipeline,
     IRenderPipeline, ISampler, IShaderObject, IShaderProgram, IShaderTable, ITexture, ITextureView,
 };
 
@@ -79,6 +79,7 @@ rhi_interfaces!(
     IInputLayout,
     IRenderPipeline,
     IAccelerationStructure,
+    IMicromap,
     IQueryPool,
     IRayTracingPipeline,
     IShaderTable,

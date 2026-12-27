@@ -277,6 +277,10 @@ impl Batch {
     /// - slang-rhi failed earlier while a command of the batch was recorded.
     /// - A [`Blas`](crate::Blas) that a recorded command reads through a
     ///   [`Tlas`](crate::Tlas) was updated since the command was recorded.
+    /// - A [`Tlas`](crate::Tlas) that a recorded trace reads was updated since
+    ///   the trace was recorded, and now holds geometry whose flag of
+    ///   [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags) the
+    ///   pipeline lacks.
     ///
     /// The kind is the same when slang-rhi reports an error while it submits
     /// the batch. On Direct3D 12 and on a device of the type

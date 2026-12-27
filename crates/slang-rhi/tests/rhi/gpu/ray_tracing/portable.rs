@@ -19,18 +19,20 @@
 //! A second ray generation entry point traces nothing and writes the width of
 //! the dispatch for the last ray of each row.
 
+use std::io::Write as _;
+
 use slang_rhi::{
     AccelerationStructure, AccelerationStructureBuildFlags,
     AccelerationStructureBuildInputTriangles, AccelerationStructureBuildInputs,
     AccelerationStructureGeometryFlags, AccelerationStructureInstanceDesc,
     AccelerationStructureInstanceFlags, AccelerationStructureKind, Buffer, Device, ErrorKind,
-    HitGroupDesc, Operation, RayTracingPipeline, RayTracingPipelineDesc, RayTracingSizes,
-    ShaderObject, ShaderTable, ShaderTableDesc,
+    HitGroupDesc, Operation, RayTracingPipeline, RayTracingPipelineDesc, RayTracingPipelineFlags,
+    RayTracingSizes, ShaderObject, ShaderTable, ShaderTableDesc,
 };
 
 use super::{
-    IDENTITY, PIPELINE_NEEDS, TRIANGLE, assert_hits, boxes, build, input_buffer,
-    pipeline_and_table_of, set_scene, top_level, translation, triangle,
+    IDENTITY, PIPELINE_NEEDS, TRIANGLE, assert_hits, assert_refused, boxes, build, input_buffer,
+    set_scene, top_level, translation, triangle,
 };
 use crate::common::{
     float_buffer, link_all, ray_tracing_device, read, run_rays, set_buffer, shader_buffer,
@@ -195,10 +197,17 @@ const MISS_ODD: [f32; 6] = [20.0, 0.0, 0.0, 0.0, 0.0, 0.0];
 /// The pipeline and the shader table of [`PROGRAM`] on `device`, whose ray
 /// generation records are `rayGen` and `rayGenLaunch`, in that order.
 pub(crate) fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, ShaderTable) {
+    pipeline_and_table_with(device, RayTracingPipelineFlags::empty())
+        .expect("slang-rhi creates the pipeline and the table")
+}
+
+/// As [`pipeline_and_table`], with the pipeline flags `flags`.
+fn pipeline_and_table_with(
+    device: &Device,
+    flags: RayTracingPipelineFlags,
+) -> slang_rhi::Result<(RayTracingPipeline, ShaderTable)> {
     let linked = link_all(device.slang_session(), "portable", PROGRAM, &ENTRY_POINTS);
-    let program = device
-        .create_shader_program(&linked)
-        .expect("slang-rhi creates the shader program");
+    let program = device.create_shader_program(&linked)?;
     let groups = [
         HitGroupDesc::new("triangles")
             .with_closest_hit("triangleHit")
@@ -207,21 +216,20 @@ pub(crate) fn pipeline_and_table(device: &Device) -> (RayTracingPipeline, Shader
             .with_intersection("boxIntersect")
             .with_closest_hit("boxHit"),
     ];
-    pipeline_and_table_of(
-        device,
+    let sizes = RayTracingSizes {
+        max_payload_size: PAYLOAD_SIZE,
+        max_attribute_size: ATTRIBUTE_SIZE,
+    };
+    let desc = RayTracingPipelineDesc::new(&groups, sizes).with_flags(flags);
+    let pipeline = device.create_ray_tracing_pipeline(&program, &desc)?;
+    let table = device.create_shader_table(
         &program,
-        &RayTracingPipelineDesc::new(
-            &groups,
-            RayTracingSizes {
-                max_payload_size: PAYLOAD_SIZE,
-                max_attribute_size: ATTRIBUTE_SIZE,
-            },
-        ),
         &ShaderTableDesc::new(&["rayGen", "rayGenLaunch"])
             .with_miss(&["missEven", "missOdd"])
             .with_hit_groups(&["triangles", "boxes"])
             .with_callable(&["addHundred", "addFive"]),
-    )
+    )?;
+    Ok((pipeline, table))
 }
 
 /// Dispatches one ray of `rayGen` along +z from each of `origins` against
@@ -374,8 +382,16 @@ const SCENE_RAYS: [[f32; 3]; 5] = [
 /// 9, the mask 0x02, and the offset of the hit group 1, and the triangle at
 /// x = 8 with the identifier 2^24 - 1 and the mask 0x04.
 pub(crate) fn scene_hits(device: &Device) -> [Vec<[f32; 6]>; 4] {
-    let queue = device.queue().expect("the device has a queue");
     let (pipeline, table) = pipeline_and_table(device);
+    scene_hits_of(device, (&pipeline, &table))
+}
+
+/// Traces the scene of [`scene_hits`] with `pipeline` and `table`.
+fn scene_hits_of(
+    device: &Device,
+    (pipeline, table): (&RayTracingPipeline, &ShaderTable),
+) -> [Vec<[f32; 6]>; 4] {
+    let queue = device.queue().expect("the device has a queue");
     let vertices = input_buffer(device, &TRIANGLE);
     let triangle = triangle(
         device,
@@ -405,7 +421,7 @@ pub(crate) fn scene_hits(device: &Device) -> [Vec<[f32; 6]>; 4] {
         AccelerationStructureBuildFlags::empty(),
     );
     [0xFF, 0x01, 0x02, 0x04]
-        .map(|mask| trace(device, (&pipeline, &table), &top, &SCENE_RAYS, (mask, 0)))
+        .map(|mask| trace(device, (pipeline, table), &top, &SCENE_RAYS, (mask, 0)))
 }
 
 /// Asserts the values that [`scene_hits`] returns. The triangle faces away
@@ -421,6 +437,52 @@ pub(crate) fn assert_scene_hits(hits: &[Vec<[f32; 6]>; 4]) {
         &[MISS_EVEN, box_hit, MISS_EVEN, MISS_ODD, MISS_EVEN],
     );
     assert_hits(&hits[3], &[MISS_EVEN, MISS_ODD, third, MISS_ODD, MISS_EVEN]);
+}
+
+/// Asserts that a pipeline with each flag whose feature the device offers
+/// traces the triangles and boxes of [`scene_hits`] as one without flags does,
+/// and that each other flag is refused as unsupported and names its feature.
+pub(crate) fn assert_each_pipeline_flag_needs_its_feature(device: &Device) {
+    let info = device.info();
+    for (flag, offered, feature) in [
+        (
+            RayTracingPipelineFlags::SPHERES,
+            info.spheres(),
+            "AccelerationStructureSpheres",
+        ),
+        (
+            RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES,
+            info.linear_swept_spheres(),
+            "AccelerationStructureLinearSweptSpheres",
+        ),
+        (
+            RayTracingPipelineFlags::OPACITY_MICROMAPS,
+            info.opacity_micromaps(),
+            "OpacityMicromap",
+        ),
+    ] {
+        let _ignored = writeln!(
+            std::io::stderr(),
+            "{} offers {feature}: {offered}",
+            info.adapter_name()
+        );
+        let created = pipeline_and_table_with(device, flag);
+        if offered {
+            let (pipeline, table) = created.expect("the device offers the feature of the flag");
+            assert_scene_hits(&scene_hits_of(device, (&pipeline, &table)));
+        } else {
+            let error = assert_refused(
+                created,
+                ErrorKind::Unsupported,
+                Operation::CreateRayTracingPipeline,
+                feature,
+            );
+            assert!(
+                error.to_string().contains(&format!("feature {feature},")),
+                "{error}"
+            );
+        }
+    }
 }
 
 /// The flags of the six instances of [`flag_hits`], with whether the
@@ -543,6 +605,18 @@ fn a_portable_pipeline_reads_the_identifier_mask_offset_and_attributes_of_each_i
         return;
     };
     assert_scene_hits(&scene_hits(&device));
+    assert_eq!(messages.errors(), []);
+}
+
+#[test]
+fn a_pipeline_flag_needs_its_feature_and_leaves_triangles_and_boxes_as_they_are() {
+    let Some((device, messages)) = ray_tracing_device(
+        "a_pipeline_flag_needs_its_feature_and_leaves_triangles_and_boxes_as_they_are",
+        PIPELINE_NEEDS,
+    ) else {
+        return;
+    };
+    assert_each_pipeline_flag_needs_its_feature(&device);
     assert_eq!(messages.errors(), []);
 }
 

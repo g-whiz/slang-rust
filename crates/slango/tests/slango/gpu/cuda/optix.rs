@@ -3,8 +3,9 @@
 //! trace the scene of the tests of ray tracing pipelines with its program.
 
 use slango::{
-    Blas, BlasGeometry, BlasOptions, Buffer, ErrorKind, HitGroup, Instance, LinkOptions,
-    LinkSession, RayTracingPipeline, Tlas, TlasOptions,
+    Blas, BlasGeometry, BlasOptions, Buffer, ErrorKind, HitGroup, Instance,
+    LinearSweptSpheresEndCaps, LinearSweptSpheresIndexing, LinkOptions, LinkSession,
+    RayTracingPipeline, Tlas, TlasOptions,
 };
 
 use crate::common::optix_device;
@@ -14,7 +15,7 @@ use crate::gpu::ray_tracing::pipeline::{
     ADD_FIVE_MISS, NEEDS, PLAIN_MISS, RAYS, Scene, TRIANGLE_HIT, assert_each_record_runs,
     assert_results,
 };
-use crate::gpu::ray_tracing::{check_updates_of_compacted_structures, triangle};
+use crate::gpu::ray_tracing::{check_updates_of_compacted_structures, micromap, spheres, triangle};
 
 /// Returns the scene of the test `test` on a CUDA device with OptiX, or
 /// `None` when the test skips.
@@ -205,4 +206,134 @@ fn a_closest_hit_shader_on_optix_shades_with_the_type_of_each_link() {
             .expect("the rays are traced");
         assert_eq!(results.read().expect("the results"), expected, "{name}");
     }
+}
+
+#[test]
+fn a_trace_on_optix_hits_spheres_and_needs_their_flag() {
+    let Some(device) = optix_device(
+        "gpu::cuda::optix::a_trace_on_optix_hits_spheres_and_needs_their_flag",
+        spheres::SPHERE_NEEDS,
+    ) else {
+        return;
+    };
+    spheres::assert_spheres_are_hit(&device);
+    spheres::assert_bad_spheres_are_refused(&device);
+}
+
+#[test]
+fn a_trace_on_optix_hits_linear_swept_spheres_and_needs_their_flag() {
+    let Some(device) = optix_device(
+        "gpu::cuda::optix::a_trace_on_optix_hits_linear_swept_spheres_and_needs_their_flag",
+        spheres::SEGMENT_NEEDS,
+    ) else {
+        return;
+    };
+    spheres::assert_segments_are_hit(&device);
+    spheres::assert_bad_segments_are_refused(&device);
+}
+
+#[test]
+fn optix_refuses_a_list_of_segments_and_segments_without_end_caps() {
+    let Some(device) = optix_device(
+        "gpu::cuda::optix::optix_refuses_a_list_of_segments_and_segments_without_end_caps",
+        spheres::SEGMENT_NEEDS,
+    ) else {
+        return;
+    };
+    let segments = |indexing| {
+        BlasGeometry::linear_swept_spheres(
+            &[[0.0; 3], [1.0; 3], [2.0; 3]],
+            &[1.0; 3],
+            &[0, 1],
+            indexing,
+        )
+    };
+    for (geometry, problem) in [
+        (
+            segments(LinearSweptSpheresIndexing::List),
+            "the indexing mode List",
+        ),
+        (
+            segments(LinearSweptSpheresIndexing::Successive)
+                .with_end_caps(LinearSweptSpheresEndCaps::None),
+            "no end caps",
+        ),
+    ] {
+        let error = Blas::new(&device, &[geometry], &BlasOptions::default())
+            .expect_err("OptiX does not take the geometry");
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(error.to_string().contains(problem), "{error}");
+    }
+}
+
+#[test]
+fn an_update_of_spheres_on_optix_moves_their_hits() {
+    if let Some(device) = optix_device(
+        "gpu::cuda::optix::an_update_of_spheres_on_optix_moves_their_hits",
+        spheres::SPHERE_NEEDS,
+    ) {
+        spheres::assert_updated_spheres_are_hit(&device);
+    }
+}
+
+#[test]
+fn a_compaction_of_spheres_on_optix_keeps_their_hits() {
+    if let Some(device) = optix_device(
+        "gpu::cuda::optix::a_compaction_of_spheres_on_optix_keeps_their_hits",
+        spheres::SPHERE_NEEDS,
+    ) {
+        spheres::assert_compacted_spheres_are_hit(&device);
+    }
+}
+
+#[test]
+fn an_update_of_linear_swept_spheres_on_optix_moves_their_hits() {
+    if let Some(device) = optix_device(
+        "gpu::cuda::optix::an_update_of_linear_swept_spheres_on_optix_moves_their_hits",
+        spheres::SEGMENT_NEEDS,
+    ) {
+        spheres::assert_updated_segments_are_hit(&device);
+    }
+}
+
+#[test]
+fn a_compaction_of_linear_swept_spheres_on_optix_keeps_their_hits() {
+    if let Some(device) = optix_device(
+        "gpu::cuda::optix::a_compaction_of_linear_swept_spheres_on_optix_keeps_their_hits",
+        spheres::SEGMENT_NEEDS,
+    ) {
+        spheres::assert_compacted_segments_are_hit(&device);
+    }
+}
+
+#[test]
+fn an_update_of_compacted_spheres_on_optix_leaves_the_hits_of_the_copy() {
+    if let Some(device) = optix_device(
+        "gpu::cuda::optix::an_update_of_compacted_spheres_on_optix_leaves_the_hits_of_the_copy",
+        spheres::SPHERE_NEEDS,
+    ) {
+        spheres::assert_updated_spheres_leave_their_compacted_copy(&device);
+    }
+}
+
+#[test]
+fn an_update_of_compacted_linear_swept_spheres_on_optix_leaves_the_hits_of_the_copy() {
+    if let Some(device) = optix_device(
+        "gpu::cuda::optix::an_update_of_compacted_linear_swept_spheres_on_optix_leaves_the_hits_of_the_copy",
+        spheres::SEGMENT_NEEDS,
+    ) {
+        spheres::assert_updated_segments_leave_their_compacted_copy(&device);
+    }
+}
+
+#[test]
+fn a_trace_on_optix_reads_each_state_of_a_micromap_and_needs_its_flag() {
+    let Some(device) = optix_device(
+        "gpu::cuda::optix::a_trace_on_optix_reads_each_state_of_a_micromap_and_needs_its_flag",
+        micromap::PIPELINE_NEEDS,
+    ) else {
+        return;
+    };
+    micromap::assert_a_pipeline_reads_each_state(&device);
+    micromap::assert_bad_micromaps_are_refused(&device, 12);
 }

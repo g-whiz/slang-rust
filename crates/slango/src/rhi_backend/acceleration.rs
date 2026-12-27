@@ -11,19 +11,30 @@ use slang_rhi::{
 
 use super::device::Device;
 use super::error::{Call, from_rhi};
+use super::geometry_features::offered;
 use crate::acceleration::{
     BUILD_BLAS, BUILD_TLAS, BuildOptions, BuildPreference, COMPACT, Geometries, InstanceFlags,
     RayTracingSupport, UPDATE,
 };
 use crate::error::{Error, ErrorKind, Result};
 
+mod micromap;
+mod spheres;
+
+use micromap::BuiltMicromap;
+
 /// The acceleration structure of slang-rhi of a [`crate::Blas`] or a
 /// [`crate::Tlas`], with the query of its compacted size when its options
 /// allow a compaction.
 #[derive(Clone, Debug)]
 pub(crate) struct Structure {
-    structure: AccelerationStructure,
+    handle: AccelerationStructure,
     query: Option<Rc<CompactedSizeQuery>>,
+    /// The opacity micromap of each geometry of the build of a bottom-level
+    /// structure that allows an update, by the position of the geometry, which
+    /// an update links again. Every other structure has none, and the handle
+    /// keeps the micromaps that its build linked alive.
+    micromaps: Rc<[Option<BuiltMicromap>]>,
 }
 
 pub(crate) type Blas = Structure;
@@ -42,7 +53,7 @@ pub(crate) fn instance_record(
     hit_group_offset: u32,
     flags: InstanceFlags,
 ) -> InstanceRecord<'_> {
-    slang_rhi::AccelerationStructureInstanceDesc::new(&blas.structure, transform)
+    slang_rhi::AccelerationStructureInstanceDesc::new(&blas.handle, transform)
         .with_id(id)
         .with_mask(mask)
         .with_hit_group_offset(hit_group_offset)
@@ -58,15 +69,23 @@ impl Structure {
         options: BuildOptions,
     ) -> Result<Self> {
         check_feature(device, BUILD_BLAS)?;
-        with_bottom_inputs(device, geometries, BUILD_BLAS, |inputs| {
+        spheres::check_optix(device.info().device_type(), geometries)?;
+        let micromaps = micromap::build(device, geometries)?;
+        let built = with_bottom_inputs(device, geometries, &micromaps, BUILD_BLAS, |inputs| {
             Self::build(
                 device,
                 inputs,
-                options,
+                build_flags(options),
                 AccelerationStructureKind::BottomLevel,
                 BUILD_BLAS,
             )
-        })
+        })?;
+        let micromaps = if options.allow_update {
+            micromaps.into()
+        } else {
+            Rc::default()
+        };
+        Ok(Self { micromaps, ..built })
     }
 
     /// Writes the records of the checked instances to the device, builds a
@@ -81,7 +100,7 @@ impl Structure {
         Self::build(
             device,
             top_inputs(&buffer),
-            options,
+            build_flags(options),
             AccelerationStructureKind::TopLevel,
             BUILD_TLAS,
         )
@@ -91,8 +110,8 @@ impl Structure {
     /// whose shape the caller checked to be that of its build.
     pub(crate) fn update_blas(&self, device: &Device, geometries: &Geometries<'_>) -> Result<()> {
         check_feature(device, UPDATE)?;
-        with_bottom_inputs(device, geometries, UPDATE, |inputs| {
-            record(device, self, inputs, Some(&self.structure), None, UPDATE)
+        with_bottom_inputs(device, geometries, &self.micromaps, UPDATE, |inputs| {
+            record(device, self, inputs, Some(&self.handle), None, UPDATE)
         })
     }
 
@@ -112,7 +131,7 @@ impl Structure {
             device,
             self,
             top_inputs(&buffer),
-            Some(&self.structure),
+            Some(&self.handle),
             None,
             UPDATE,
         )
@@ -137,55 +156,59 @@ impl Structure {
         };
         let (size, mode) = match measured {
             Some(size) => (size, AccelerationStructureCopyMode::Compact),
-            None => (self.structure.size(), AccelerationStructureCopyMode::Clone),
+            None => (self.handle.size(), AccelerationStructureCopyMode::Clone),
         };
         let structure = rhi
-            .create_acceleration_structure(self.structure.kind(), size, self.structure.flags())
+            .create_acceleration_structure(self.handle.kind(), size, self.handle.flags())
             .map_err(|error| failed(COMPACT, error))?;
         let query = rhi
             .create_compacted_size_query()
             .map_err(|error| failed(COMPACT, error))?;
         device.submit(COMPACT, |encoder| {
-            encoder.copy_acceleration_structure(&structure, &self.structure, mode)
+            encoder.copy_acceleration_structure(&structure, &self.handle, mode)
         })?;
         Ok(Self {
-            structure,
+            handle: structure,
             query: Some(Rc::new(query)),
+            micromaps: Rc::clone(&self.micromaps),
         })
     }
 
     /// Creates a structure of the kind `kind` of the size that a build of
-    /// `inputs` needs, with a query of its compacted size when the options
-    /// allow a compaction, and records and submits the build.
+    /// `inputs` needs, with a query of its compacted size when `flags` allow a
+    /// compaction, and records and submits the build.
     fn build(
         device: &Device,
         inputs: AccelerationStructureBuildInputs<'_>,
-        options: BuildOptions,
+        flags: AccelerationStructureBuildFlags,
         kind: AccelerationStructureKind,
         operation: &'static str,
     ) -> Result<Self> {
         let failed = |error| failed(operation, error);
         let rhi = device.rhi_device();
-        let flags = build_flags(options);
         let sizes = rhi
             .acceleration_structure_sizes(&inputs, flags)
             .map_err(failed)?;
         let structure = rhi
             .create_acceleration_structure(kind, sizes.acceleration_structure_size(), flags)
             .map_err(failed)?;
-        let query = if options.allow_compaction {
+        let query = if flags.contains(AccelerationStructureBuildFlags::ALLOW_COMPACTION) {
             Some(Rc::new(rhi.create_compacted_size_query().map_err(failed)?))
         } else {
             None
         };
-        let built = Self { structure, query };
+        let built = Self {
+            handle: structure,
+            query,
+            micromaps: Rc::default(),
+        };
         record(device, &built, inputs, None, Some(sizes), operation)?;
         Ok(built)
     }
 
     /// Returns the acceleration structure of slang-rhi.
     pub(super) fn rhi_structure(&self) -> &AccelerationStructure {
-        &self.structure
+        &self.handle
     }
 }
 
@@ -198,6 +221,7 @@ impl Device {
             info.acceleration_structures(),
             info.ray_tracing(),
             info.ray_queries(),
+            offered(info),
         )
     }
 }
@@ -232,6 +256,15 @@ fn check_references(device_type: DeviceType, other: Option<usize>) -> Result<()>
 
 fn failed(operation: &'static str, error: slang_rhi::Error) -> Error {
     from_rhi(operation, Call::Other, error)
+}
+
+/// Returns the error of a data type of slang-rhi that took the data of the
+/// geometry at `position`, which the detail names, with the error of
+/// slang-rhi, which names the element, as its source.
+fn refused(operation: &'static str, position: usize, error: slang_rhi::Error) -> Error {
+    from_rhi(operation, Call::HostData, error).with_detail(format!(
+        "slang-rhi cannot take the data of the geometry {position} of the bottom-level acceleration structure"
+    ))
 }
 
 /// Returns the build flags of slang-rhi of the options.
@@ -279,7 +312,7 @@ fn record(
 ) -> Result<()> {
     let failed = |error| failed(operation, error);
     let rhi = device.rhi_device();
-    let flags = destination.structure.flags();
+    let flags = destination.handle.flags();
     let sizes = match sizes {
         Some(sizes) => sizes,
         None => rhi
@@ -296,7 +329,7 @@ fn record(
             None,
         )
         .map_err(failed)?;
-    let mut build = AccelerationStructureBuildDesc::new(&destination.structure, inputs, &scratch)
+    let mut build = AccelerationStructureBuildDesc::new(&destination.handle, inputs, &scratch)
         .with_flags(flags);
     if let Some(source) = source {
         build = build.with_mode(AccelerationStructureBuildMode::Update { source });
@@ -333,10 +366,12 @@ fn record_ordered<E, S>(
 }
 
 /// Copies the data of the checked geometries into buffers of build inputs on
-/// the device, and runs `f` with the inputs of a build of them.
+/// the device, and runs `f` with the inputs of a build of them, which link the
+/// micromap at the position of each geometry of `micromaps`.
 fn with_bottom_inputs<R>(
     device: &Device,
     geometries: &Geometries<'_>,
+    micromaps: &[Option<BuiltMicromap>],
     operation: &'static str,
     f: impl FnOnce(AccelerationStructureBuildInputs<'_>) -> Result<R>,
 ) -> Result<R> {
@@ -368,18 +403,25 @@ fn with_bottom_inputs<R>(
             let inputs: Vec<AccelerationStructureBuildInputTriangles<'_>> = list
                 .iter()
                 .zip(&buffers)
-                .map(|(geometry, (vertices, indices))| {
+                .enumerate()
+                .map(|(position, (geometry, (vertices, indices)))| {
                     let triangles = AccelerationStructureBuildInputTriangles::new(
                         vertices,
                         geometry.vertex_count,
                     )
                     .with_flags(geometry_flags(geometry.opaque));
-                    match indices {
+                    let triangles = match indices {
                         Some((indices, count)) => triangles.with_indices(indices, *count),
                         None => triangles,
-                    }
+                    };
+                    Ok(match micromaps.get(position) {
+                        Some(Some(micromap)) => {
+                            triangles.with_opacity_micromap(micromap.link(operation)?)
+                        }
+                        Some(None) | None => triangles,
+                    })
                 })
-                .collect();
+                .collect::<Result<_>>()?;
             f(AccelerationStructureBuildInputs::Triangles(&inputs))
         }
         Geometries::Aabbs(list) => {
@@ -404,6 +446,10 @@ fn with_bottom_inputs<R>(
             f(AccelerationStructureBuildInputs::ProceduralPrimitives(
                 &inputs,
             ))
+        }
+        Geometries::Spheres(list) => spheres::with_spheres(device, list, operation, f),
+        Geometries::LinearSweptSpheres(list) => {
+            spheres::with_linear_swept_spheres(device, list, operation, f)
         }
     }
 }

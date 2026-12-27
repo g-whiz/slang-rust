@@ -539,10 +539,10 @@
 //!
 //! Ray tracing runs on the backend `rhi`, on a device that offers what
 //! [`Device::ray_tracing_support`] reports. A program builds each
-//! bottom-level acceleration structure, a [`Blas`], from triangles or from
-//! axis-aligned boxes in host memory with [`Blas::new`], and a
-//! top-level one, a [`Tlas`], from [`Instance`] values of them with
-//! [`Tlas::new`]. It can update and compact both. After an update of
+//! bottom-level acceleration structure, a [`Blas`], from triangles,
+//! axis-aligned boxes, spheres, or linear swept spheres in host memory with
+//! [`Blas::new`], and a top-level one, a [`Tlas`], from [`Instance`] values of
+//! them with [`Tlas::new`]. It can update and compact both. After an update of
 //! a [`Blas`], it updates each [`Tlas`] that names the [`Blas`], or builds it
 //! again, before the next trace. It traces a [`Tlas`] in one of two ways:
 //!
@@ -552,6 +552,30 @@
 //!   from ray generation, miss, and callable entry points and [`HitGroup`]
 //!   values, and whose [`Trace`] sets the parameters by name and dispatches
 //!   rays.
+//!
+//! Spheres, linear swept spheres, and opacity micromaps, which give the parts
+//! of a triangle their opacity, are each an optional feature of a device.
+//! [`BlasGeometry::spheres`], [`BlasGeometry::linear_swept_spheres`], and
+//! [`BlasGeometry::with_opacity_micromap`] describe them. A pipeline states
+//! which of them it traces with [`RayTracingPipelineBuilder::flags`].
+//!
+//! On Vulkan, spheres and linear swept spheres need the extension
+//! `VK_NV_ray_tracing_linear_swept_spheres`. No Direct3D 12 device and no CPU
+//! device of this crate offers them or opacity micromaps. This project has not
+//! run spheres or linear swept spheres on Vulkan hardware. The way to trace
+//! them without the extension is a CUDA device with OptiX, with the feature
+//! `optix`.
+//!
+//! On a CUDA device, every ray misses a [`Blas`] of linear swept spheres that
+//! was built with [`BuildPreference::FastBuild`], without an error. Build it
+//! with the default, [`BuildPreference::FastTrace`].
+//!
+//! Other options of a [`Blas`] of linear swept spheres, and any options of one
+//! of spheres, may also lead to a wrong trace on a CUDA device. The cause may
+//! be that slang-rhi creates the built-in intersection of both geometries
+//! without build flags, while each preference, an allowed update, and an
+//! allowed compaction set a build flag of the structure. The crate does not
+//! guard against either case.
 //!
 //! On WARP, the software adapter of Windows, rays can miss geometry of a
 //! compacted copy of a [`Blas`] or a [`Tlas`] after an update of the copy,
@@ -1234,6 +1258,18 @@ wgpu. The example `windowed-renderer` does this with winit.
 //!   into a [`LinkSession`], and `Shader::from_module` returns the `Shader` of a
 //!   linked module.
 //!
+//! It also gained these parts for ray tracing, which
+//! [Ray tracing](#ray-tracing) describes:
+//!
+//! - Geometry: [`BlasGeometry::spheres`],
+//!   [`BlasGeometry::linear_swept_spheres`], and
+//!   [`BlasGeometry::with_opacity_micromap`]. [`RayTracingSupport`] reports
+//!   which of them the device offers.
+//! - Pipelines: [`RayTracingPipelineBuilder::flags`] takes the
+//!   [`RayTracingPipelineFlags`] of the geometry that a pipeline traces, and
+//!   [`RayTracingPipelineBuilder::built_in_intersection`] gives a hit group a
+//!   [`BuiltInIntersection`].
+//!
 //! On Vulkan, a later ray query, trace, update, or build that reads a [`Blas`]
 //! or a [`Tlas`] now waits on the device for an earlier update of it. The
 //! release `1.0.0` did not order the two correctly.
@@ -1454,7 +1490,8 @@ use wgpu_backend as backend;
 ))]
 pub use acceleration::{
     Aabb, Blas, BlasGeometry, BlasOptions, BuildPreference, Instance, InstanceFlags,
-    RayTracingSupport, Tlas, TlasOptions,
+    LinearSweptSpheresEndCaps, LinearSweptSpheresIndexing, OpacityMicromapEntry,
+    OpacityMicromapIndex, RayTracingSupport, Tlas, TlasOptions,
 };
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
@@ -1532,7 +1569,10 @@ pub use module::{Kernels, Module};
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))
 ))]
-pub use ray_tracing::{HitGroup, RayTracingPipeline, RayTracingPipelineBuilder, Trace};
+pub use ray_tracing::{
+    BuiltInIntersection, HitGroup, RayTracingPipeline, RayTracingPipelineBuilder,
+    RayTracingPipelineFlags, Trace,
+};
 #[cfg(any(
     all(feature = "wgpu", not(feature = "rhi")),
     all(feature = "rhi", not(feature = "wgpu"))

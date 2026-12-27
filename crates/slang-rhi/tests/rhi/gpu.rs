@@ -42,7 +42,7 @@ mod objects;
 #[cfg(test)]
 mod places;
 #[cfg(test)]
-mod ray_tracing;
+pub(crate) mod ray_tracing;
 #[cfg(test)]
 mod readback;
 #[cfg(test)]

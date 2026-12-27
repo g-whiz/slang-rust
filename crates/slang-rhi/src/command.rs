@@ -344,6 +344,9 @@ impl CommandQueue {
     /// - A bound top-level structure names a bottom-level structure that was
     ///   built, updated, or copied into after the build or the update that
     ///   gave the top-level structure its contents.
+    /// - A ray tracing pipeline lacks a flag that the contents of a structure
+    ///   that it traces need, as
+    ///   [`RayTracingPipelineFlags`](crate::RayTracingPipelineFlags) describes.
     /// - On CUDA, a build reads an instance buffer that is older than a build
     ///   of a structure that it names, or than a copy into one.
     ///
@@ -479,6 +482,17 @@ impl CommandQueue {
 }
 
 impl CommandEncoder {
+    /// An encoder over the fake `raw`, which counts as one of `device`.
+    #[cfg(all(test, feature = "cpu"))]
+    pub(crate) fn of_raw(raw: Owned<ICommandEncoder>, device: &Device) -> Self {
+        Self {
+            raw,
+            device: device.clone(),
+            recording: RefCell::default(),
+            debug_groups: DebugGroups::new(device.takes_debug_labels()),
+        }
+    }
+
     pub(crate) fn as_ptr(&self) -> *mut ICommandEncoder {
         self.raw.as_ptr()
     }
@@ -1935,7 +1949,7 @@ mod tests {
         // owning pointer takes.
         let structure = unsafe { Owned::adopt(structure.as_ptr()) }.expect("non-null");
         let mut recording = Recording::default();
-        recording.retain(Retained::of(structure));
+        recording.retain(Retained::of(structure), None);
         // SAFETY: the fake queue is live, and the fake command buffer has no
         // device that the queue checks.
         unsafe { submit_recorded(queue, vec![commands], vec![recording], &SubmitDesc::new()) }

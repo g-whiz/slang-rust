@@ -23,6 +23,11 @@
 //! each ray tracing stage, the structs that describe a pipeline and the
 //! arguments of a trace, and the pipeline itself.
 //!
+//! `Shader` creates a pipeline with its methods `ray_tracing_pipeline` and
+//! `ray_tracing_pipeline_with`. A file with a kernel whose method is
+//! `ray_tracing_pipeline_with` gets the method of the kernel and only
+//! `ray_tracing_pipeline` for its pipelines.
+//!
 //! These items, and those of a kernel that uses an acceleration structure, the
 //! geometry that rays are traced through, exist only in a program whose
 //! `slango` has the feature `rhi`. Hidden macros of `slango` leave them out of

@@ -27,6 +27,12 @@ mod queries {
     );
 }
 
+mod kernel_named_as_the_method {
+    slango_macros::shader!(
+        "../../../../../crates/slango-macros/tests/macros/shaders/pipeline-with-kernel.slang"
+    );
+}
+
 mod record_rays {
     slango_macros::shader!(
         "../../../../../crates/slango-macros/tests/macros/shaders/record-rays.slang"
@@ -142,13 +148,15 @@ fn scene(device: &Device) -> slango::Result<Tlas> {
     )
 }
 
-/// Traces [`rays`] on `device` through the generated items and through the
-/// runtime API with the same arguments, and checks that both write
+/// Traces [`rays`] on `device` through `pipeline`, which has the settings of
+/// [`OPTIONS`], with the generated items and through the runtime API with the
+/// same arguments, and checks that both write
 /// [`EXPECTED`] and that they write the same bits, as the typed trace does
 /// when a batch runs it.
 fn assert_a_typed_trace_equals_the_runtime_api(
     device: &Device,
     shader: &hit_groups::Shader,
+    pipeline: &ShaderRayTracingPipeline,
 ) -> slango::Result<()> {
     let scene = scene(device)?;
     let rays = Buffer::from_slice(device, &rays())?;
@@ -172,7 +180,6 @@ fn assert_a_typed_trace_equals_the_runtime_api(
         settings_ignored_id: 4,
         tints: &tints,
     };
-    let pipeline = shader.ray_tracing_pipeline(&OPTIONS)?;
     pipeline.trace(RayGeneration::CastRays, &args, [5, 1, 1])?;
     let typed = typed.read()?;
     for (output, (value, id)) in typed.iter().zip(EXPECTED) {
@@ -241,7 +248,42 @@ fn a_typed_trace_gives_the_values_of_the_same_trace_through_the_runtime_api() ->
         return Ok(());
     };
     let shader = hit_groups::Shader::load(&device)?;
-    assert_a_typed_trace_equals_the_runtime_api(&device, &shader)
+    assert_a_typed_trace_equals_the_runtime_api(
+        &device,
+        &shader,
+        &shader.ray_tracing_pipeline(&OPTIONS)?,
+    )
+}
+
+#[test]
+fn a_pipeline_has_what_a_closure_adds_to_the_builder_of_its_options() -> slango::Result<()> {
+    let Some(device) = ray_tracing_device(
+        "gpu::generated::ray_tracing::a_pipeline_has_what_a_closure_adds_to_the_builder_of_its_options",
+        PIPELINE_NEEDS,
+    ) else {
+        return Ok(());
+    };
+    let shader = hit_groups::Shader::load(&device)?;
+    let (triangles, _) = OPTIONS
+        .hit_groups
+        .split_at_checked(1)
+        .expect("the options have the hit group of the triangles");
+    let pipeline =
+        shader.ray_tracing_pipeline_with(&OPTIONS.with_hit_groups(triangles), |builder| {
+            builder.hit_group(
+                slango::HitGroup::new("boxes")
+                    .with_closest_hit("boxHit")
+                    .with_intersection("boxIntersect"),
+            )
+        })?;
+    assert_a_typed_trace_equals_the_runtime_api(&device, &shader, &pipeline)?;
+    let error = shader
+        .ray_tracing_pipeline_with(&OPTIONS, |builder| {
+            builder.built_in_intersection("boxes", slango::BuiltInIntersection::Spheres)
+        })
+        .expect_err("the hit group has an intersection entry point");
+    assert_eq!(error.kind(), slango::ErrorKind::InvalidArgument);
+    Ok(())
 }
 
 #[test]
@@ -299,7 +341,11 @@ fn a_typed_trace_runs_on_optix_beside_a_kernel_that_the_device_rejects() -> slan
         .tag_outputs()
         .expect_err("a CUDA device runs no kernel that declares an acceleration structure");
     assert_eq!(error.kind(), slango::ErrorKind::Unsupported);
-    assert_a_typed_trace_equals_the_runtime_api(&device, &shader)
+    assert_a_typed_trace_equals_the_runtime_api(
+        &device,
+        &shader,
+        &shader.ray_tracing_pipeline(&OPTIONS)?,
+    )
 }
 
 #[cfg(feature = "optix")]
@@ -331,4 +377,21 @@ fn a_buffer_of_a_structure_that_cuda_lays_out_differently_does_not_bind() -> sla
         "{error}"
     );
     Ok(())
+}
+
+#[test]
+fn a_kernel_named_ray_tracing_pipeline_with_compiles_beside_the_pipeline_of_its_file() {
+    use kernel_named_as_the_method as generated;
+
+    let _: fn(&generated::Shader) -> slango::Result<generated::RayTracingPipelineWith> =
+        generated::Shader::ray_tracing_pipeline_with;
+    let _: fn(
+        &generated::Shader,
+        &generated::RayTracingPipelineOptions<'_>,
+    ) -> slango::Result<generated::ShaderRayTracingPipeline> =
+        generated::Shader::ray_tracing_pipeline;
+    assert_eq!(
+        generated::RayTracingPipelineWith::THREAD_GROUP_SIZE,
+        [4, 2, 1]
+    );
 }

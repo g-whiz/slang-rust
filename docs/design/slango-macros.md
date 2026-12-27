@@ -720,7 +720,7 @@ These are compile errors of the kind `NameConflict`:
 - A name that is not a Rust identifier: `self`, `Self`, `super`, `crate`, `_`, an empty name, a name that starts with a digit, a structure name such as `Pair<float>`, and a name with a character that is not ASCII, which is rejected and never mapped.
 - A name that every module takes: the type `Shader` and the methods `load` and `module` of `Shader`. The names of the two link methods are not taken (SLM-40).
 - A name that is reserved in every module for a later version: the types `RenderPipelineOptions` and `ShaderRenderPipeline`, and the methods `device`, `new`, and `render_pipeline` of `Shader`. Without the reservation, a version that adds the item would break each shader that uses its name.
-- A name of a ray tracing item in a module with a ray generation entry point: the types of Section 7.8 and the method `ray_tracing_pipeline` of `Shader`. All of them are taken whichever stages the module has, so a kernel `miss` is a conflict there even without a miss entry point.
+- A name of a ray tracing item in a module with a ray generation entry point: the types of Section 7.8 and the method `ray_tracing_pipeline` of `Shader`. These names are taken whichever stages the module has, so a kernel `miss` is a conflict there even without a miss entry point. The name `ray_tracing_pipeline_with` is no conflict (SLM-60).
 - Two entry points of one ray tracing stage with one variant name, such as `missBlack` and `miss_black`.
 - Two items with one Rust name. The name of each arguments struct takes part in the search, so a kernel `scale` beside a kernel `scaleArgs` is a conflict.
 - A struct name that equals another type name in the same scope as `Shader`, the kernel structs, and the arguments structs, such as a structure `Step` beside a kernel `step`, and two structures whose names give one Rust name, such as `Light` and `light`.
@@ -839,8 +839,9 @@ The items are these:
 | `RayTracingArgs` | The arguments of a trace, with a lifetime `'a` only when it holds a reference (SLM-33) |
 | `ShaderRayTracingPipeline` | The pipeline (SLM-34) |
 | `Shader::ray_tracing_pipeline` | The creation of a pipeline, in an `impl Shader` block of its own (SLM-34) |
+| `Shader::ray_tracing_pipeline_with` | The same, with a closure that changes the builder (SLM-60) |
 
-Every such module gets all of these items, whichever stages it has. Only the variants of the enumerations follow its entry points, and only the fields and the lifetime of `RayTracingArgs` follow its global parameters. The first entry point of a new stage in a shader therefore changes no type that a program names.
+Every such module gets all of these items, whichever stages it has, apart from the exception of SLM-60. Only the variants of the enumerations follow its entry points, and only the fields and the lifetime of `RayTracingArgs` follow its global parameters. The first entry point of a new stage in a shader therefore changes no type that a program names.
 
 The names `ShaderHitGroup` and `ShaderRayTracingPipeline` differ from `HitGroup` and `RayTracingPipeline` of `slango`, so a program can import the types of both.
 
@@ -1066,6 +1067,31 @@ The samples of this section show the generated form and are not complete. A comm
 These mistakes stay errors at run time, because the types do not express them: a size that the options do not state, an empty list of ray generation entry points, an empty hit group, two groups of one name, a group named like an entry point, an entry point given twice in one list, one name given in two stages, a size of 0, and a trace from an entry point that the pipeline does not name. A payload size or a recursion that is too small, and hit groups in another order than the offsets of the instances, can pass with no error, as with the runtime API.
 
 The struct of a structure that only the ray tracing parameters use exists on both backends. An element structure gets its two forms by SLM-26 like any other, and a uniform structure gets its one form outside both helper macros (Section 7.1).
+
+SLM-60. For M23, the generated `impl Shader` block MUST also hold the method `ray_tracing_pipeline_with`, which fills the builder from the options as `ray_tracing_pipeline` does, passes it to `configure`, and builds the result:
+
+```rust
+pub fn ray_tracing_pipeline_with(
+    &self,
+    options: &RayTracingPipelineOptions<'_>,
+    configure: impl FnOnce(
+        ::slango::RayTracingPipelineBuilder<'_>,
+    ) -> ::slango::RayTracingPipelineBuilder<'_>,
+) -> ::slango::Result<ShaderRayTracingPipeline> {
+    // ... the loops and settings in the sample of `ray_tracing_pipeline`
+    let builder = configure(builder.max_recursion(options.max_recursion));
+    let pipeline = builder.build()?;
+    ::core::result::Result::Ok(ShaderRayTracingPipeline { pipeline })
+}
+```
+
+`ray_tracing_pipeline` MUST call it with the identity, so both create the same pipeline from the same options. The body that the sample of this section shows for `ray_tracing_pipeline` then moves into this method.
+
+When a kernel of the file already has the Rust name `ray_tracing_pipeline_with`, the generator MUST leave the new method out, and `ray_tracing_pipeline` MUST keep the body of the sample. Otherwise, a file that compiled with the release `1.0.0` would fail with a name conflict. A program that needs `configure` for such a file renames the kernel.
+
+A program reaches the pipeline flags and the built-in intersections of `slango` through `configure` (SLO-136 and SLO-137 of `docs/design/slango.md`). The closure reaches every setting of `RayTracingPipelineBuilder`, including those that a later version adds, so the generated types need no copy of each. The cost is that `configure` names a hit group by a string, so a misspelled name compiles and fails in `build` with `InvalidArgument` (SLO-137).
+
+A program that adds an inherent method named `ray_tracing_pipeline_with` to the generated `Shader` of a file with a ray generation entry point compiled before M23 and fails from then on, because Rust refuses two inherent methods of one name. The macro cannot see such a method, so the crate documentation MUST warn that a later version can add methods to the generated types.
 
 ### 7.9. Ray Tracing Illustration
 
@@ -1337,10 +1363,10 @@ The ray tracing bindings and the kernels of Section 7.7 have these tests:
 
 - `ffi` tests of `slango` check the interface description of a module with every stage and a kernel, of a module without some stages, and of a kernel that uses an acceleration structure and one that does not. They check the refusal for each cause of SLM-28 with its text, and that a module without a ray generation entry point still gets a description when it holds any of these causes, the buffer of the shader record in a module without a kernel. They also check that the error names the first refused entry point of a module whose first entry point is usable, and that an acceleration structure that the first entry point leaves unused counts as used.
 - One more `ffi` test of `slango` compares the paths, kinds, and types of the ray tracing parameters with those of the walks on SPIR-V with the scalar layout, DXIL, and PTX. It ignores their order, which follows the bindings of each target. Its shader holds a parameter block, a nested constant buffer, and a parameter of an imported module. Reflection alone needs neither DXC nor NVRTC.
-- Unit tests of `slango-codegen` check the names of Section 7.8, each of its conflicts of Section 7.4, that the types are the same whichever stages the module has, that the builder gets only the stages that the module has, a module without a ray generation entry point, the parameter of an acceleration structure, used and unused (SLM-29), and that no ray tracing item sits outside `rhi_only!`. Two `insta` snapshots of the module `ffi` of `tests/codegen/` cover `ray_tracing.slang`, which has only ray tracing entry points, and the shader of the example `path-tracer`. The second compiles `examples/shaders/path-tracer.slang` itself, so a change to that shader can change the snapshot.
+- Unit tests of `slango-codegen` check the names of Section 7.8, each of its conflicts of Section 7.4, that the types are the same whichever stages the module has, that the builder gets only the stages that the module has, a module without a ray generation entry point, the parameter of an acceleration structure, used and unused (SLM-29), and that no ray tracing item sits outside `rhi_only!`. Two `insta` snapshots of the module `ffi` of `tests/codegen/` cover `ray_tracing.slang`, which has only ray tracing entry points, and the shader of the example `path-tracer`. The second compiles `examples/shaders/path-tracer.slang` itself, so a change to that shader can change the snapshot. Both snapshots cover `ray_tracing_pipeline_with` (SLM-60).
 - Two compile-fail cases of trybuild in `slango-macros` cover a ray generation entry point with a `uniform` parameter of its own, and a kernel `miss` whose generated name conflicts with the enumeration `Miss`.
 - A `gpu` test of `slango-macros` on the backend `wgpu` loads a file with ray tracing entry points and a global acceleration structure and runs a kernel that does not use the structure. It also checks that `Module::kernel` returns `Unsupported` for the kernel that uses it.
-- `gpu` tests in `examples/tests/examples/gpu/generated/ray_tracing.rs` on the backend `rhi` take their device through the helper `ray_tracing_device` (SLO-56 of `docs/design/slango.md`). They compare a typed trace with the same trace through the runtime API, with a hit group for triangles, one for boxes, an any-hit entry point, and a callable entry point. The arguments hold a structured buffer of a structure, a `cbuffer`, a texture, a sampler, and a parameter of an imported module. The shader is `hit-groups.slang` of `slango-macros`, which imports `surface_tints` from `surface-tints.slang`. Beside its `cbuffer`, that shader has no global uniform, because slang-rhi fails for the two together on Direct3D 12 (RKB-2 of `docs/design/slang-rhi.md`). They also run both kernels of `ray-tracing.slang` through their methods, one of them with ray queries.
+- `gpu` tests in `examples/tests/examples/gpu/generated/ray_tracing.rs` on the backend `rhi` take their device through the helper `ray_tracing_device` (SLO-56 of `docs/design/slango.md`). They compare a typed trace with the same trace through the runtime API, with a hit group for triangles, one for boxes, an any-hit entry point, and a callable entry point. The arguments hold a structured buffer of a structure, a `cbuffer`, a texture, a sampler, and a parameter of an imported module. The shader is `hit-groups.slang` of `slango-macros`, which imports `surface_tints` from `surface-tints.slang`. Beside its `cbuffer`, that shader has no global uniform, because slang-rhi fails for the two together on Direct3D 12 (RKB-2 of `docs/design/slang-rhi.md`). They also run both kernels of `ray-tracing.slang` through their methods, one of them with ray queries. One test creates a pipeline through `ray_tracing_pipeline_with` and traces with it (SLM-60).
 - A `gpu` test there with the feature `optix` checks on a CUDA device that `Shader::load` and a typed trace work for a module whose kernel method returns `Unsupported`. Its structured buffer has a structure with the same layout on CUDA as in the generated struct. A second test checks that a buffer of a structure with another layout there fails to bind with `InvalidArgument` (Section 14.6). Both skip or fail under the conditions of SLO-63 of `docs/design/slango.md`.
 - Compile-time assertions in the same file check with `assert_not_impl!` that the generated `ShaderRayTracingPipeline` and `RayTracingArgs` are neither `Send` nor `Sync`.
 - The example `path-tracer` uses the typed bindings in both modes, so its `gpu` tests run them on lavapipe and on WARP in CI. `check-rhi` runs Clippy on its expansion and builds the documentation of the examples package with warnings denied. That build misses broken links in the generated documentation, which `check-rhi` finds in the snapshots of `slango-codegen` (TOOL-53 of `docs/design/tooling.md`).
@@ -1551,3 +1577,4 @@ This table lists every labelled requirement of this document with a one-line sum
 | SLM-45 | 7.2 | Every texture parameter is a field `&Texture`, whose documentation states the Slang type and the access. |
 | SLM-55 | 7.12 | Each kernel struct records into a batch and runs indirectly through the public call API with literal paths. The indirect methods take an `IndirectPromise` and sit inside `rhi_only!`. |
 | SLM-56 | 7.12 | `ShaderRayTracingPipeline` records a trace into a batch. |
+| SLM-60 | 7.8 | `Shader::ray_tracing_pipeline_with` passes the filled builder to a closure before the build, and `ray_tracing_pipeline` calls it with the identity. The generator leaves it out when a kernel has its name. |

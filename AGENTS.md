@@ -76,7 +76,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## Project Status
 
-This section is the one place for status, as of 2026-12-26. The agent updates it, and its date, in the same change that alters what exists, and it replaces what is no longer current instead of adding an account of the change. The git history holds that account.
+This section is the one place for status, as of 2026-12-27. The agent updates it, and its date, in the same change that alters what exists, and it replaces what is no longer current instead of adding an account of the change. The git history holds that account.
 
 ### Releases
 
@@ -110,8 +110,9 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M17, neural primitives: the optimizer `Adam`, cooperative vectors, the module `slang.neural` behind the feature `neural`, and the example `fit-function`.
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
 - M19, link sessions of `slango`, which link user modules at run time, is implemented in `slang-compiler`, `slango`, and `slango-macros` and is in no published version.
-- M20, textures of several shapes with mip levels, high dynamic range and integer formats, and writes from a shader on the backend `rhi`, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. Some of its exit criteria are open (Section 15.24 of that design).
+- M20, textures of several shapes with mip levels, high dynamic range and integer formats, and writes from a shader on the backend `rhi`, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. Some of its exit criteria are open (Section 15.24 of `docs/design/architecture.md`).
 - M22, fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, batches in the backend `rhi` of `slango`, and the generated methods of `slango-macros` for batches and indirect dispatches.
+- M23, spheres, linear swept spheres, and opacity micromaps, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. On OptiX, rays miss linear swept spheres built with `PREFER_FAST_BUILD` (RKB-141 of `docs/design/slang-rhi.md`). Spheres and linear swept spheres have not run on Vulkan hardware, because no Vulkan device of the development container offers them.
 
 After M18, the recorded Slang moved to `2026.23.1`, and the answers to the reviews of the public API changed names and signatures. The section `# Changes from 0.2.0-alpha.1` in the documentation of each crate except `slang-src` lists what changed in it.
 
@@ -132,7 +133,7 @@ The tables of assumptions and open questions in each design document are the com
 ### What Is Not Verified
 
 - No hardware Direct3D 12 adapter has run any test. CI uses WARP.
-- The CUDA device and OptiX have run on x86_64 Linux with the NVIDIA RTX 4070 of the development container only, where their tests passed, and never on Windows.
+- The CUDA device and OptiX have run on x86_64 Linux with the NVIDIA RTX 4070 of the development container only, and never on Windows.
 - No test has run on a device that offers inference with cooperative vectors without training.
 - The bindings of slang-rhi for AArch64 were generated and never compiled or run (SA-21 of `docs/design/slang-compiler-sys.md`).
 - The script of `publish` has never met a refusal of crates.io for its rate limit, nor run on macOS (TA-22 and TA-23 of `docs/design/tooling.md`).
@@ -272,7 +273,7 @@ Git ignores `target/`, `.worktrees/`, `.code-review/`, and `.idea/`. The recipes
 - `slang-glslang-sys` builds slang-glslang from the tree of `slang-src` and holds the in-process loader through which a statically linked Slang optimizes SPIR-V.
 - `slang-compiler` is the safe compile and reflection API, with no GPU dependency. With its feature `vendored`, it installs the loader of `slang-glslang-sys` on every global session that it creates.
 - `slang-rhi-sys` builds slang-rhi, the render hardware interface of Slang, from the same tree and generates its raw bindings.
-- `slang-rhi` is the safe API over slang-rhi: compute, rendering, ray tracing, cooperative vectors, device addresses, fences, indirect commands, timestamps, read-back, and debug groups.
+- `slang-rhi` is the safe API over slang-rhi: compute, rendering, ray tracing, opacity micromaps, cooperative vectors, device addresses, fences, indirect commands, timestamps, read-back, and debug groups.
 - `slango` is the high-level library, with a feature set like SlangPy. It runs kernels, calls plain Slang functions over tensors, computes gradients, trains, draws, and traces rays, and on the backend `rhi` it submits commands in batches.
 - `slango-codegen` holds the generator of `slango-macros`, so that a build script and tests can call it.
 - `slango-macros` holds the procedural macro `shader!`, which compiles a Slang file while the calling crate builds and generates typed bindings to its kernels and, on the backend `rhi`, to its ray tracing pipelines.
@@ -343,7 +344,7 @@ The `-sys` and `-src` crates have the licence of Slang, `slang-slint` has `GPL-3
 
 A test that needs any GPU adapter sits in a module named `gpu`, which also runs on lavapipe, the software implementation of Vulkan, and on WARP. A test that needs a hardware GPU sits in a module named `hw_gpu`, and a test that calls native code or starts a process in a module named `ffi`. Miri skips all three.
 
-A test that finds no adapter fails and never skips silently. The exceptions are the tests of ray tracing, of the CUDA device, and of cooperative vectors, which print one line and skip on a device without the feature. An environment variable for each kind turns the skip into a failure (Section 14.2 of `docs/design/tooling.md`).
+A test that finds no adapter fails and never skips silently. The exceptions are the tests of ray tracing, of the CUDA device, and of cooperative vectors, which print one line and skip on a device without the feature. An environment variable for each kind turns the skip into a failure (Section 14.2 of `docs/design/tooling.md`), except for a test of spheres, linear swept spheres, or opacity micromaps on a Vulkan or D3D12 device without that feature (ARCH-82 of `docs/design/architecture.md`, which the owner has yet to confirm).
 
 ### Publishing
 
@@ -391,7 +392,7 @@ These facts explain results of CI that the change did not cause or that a run in
 - WARP has defects that crash or fail a test for no fault of the change (Section 3.1.1 of `docs/design/slang-rhi.md`).
 - The DirectX Shader Compiler (DXC) requires `[raypayload]` on the payload structure of a ray tracing shader from shader model 6.7 on. Such a shader passes on Vulkan without it.
 - `check-deny` fetches the advisory database on every run, so a new advisory fails the run of a branch that changed no dependency (Section 8 of `docs/design/tooling.md`).
-- No hosted runner has a CUDA device or cooperative vectors, so only a run in the development container tests them.
+- No hosted runner has a CUDA device, cooperative vectors, spheres, or linear swept spheres, and lavapipe has no opacity micromaps, so the agent tests them in the development container.
 
 ### Merging
 
@@ -503,7 +504,7 @@ These recipes lint, document, and test the crates of slang-rhi, then `slango` wi
 
 A change to a shared module of `slango` needs `test-rhi` as well as `just check`, because each build compiles one backend. A change to `slang-bindgen` needs it too, because both rule sets share one generator.
 
-In the development container, the agent sets the three variables that turn a skipped test into a failure, so that no test of ray tracing, CUDA, or cooperative vectors skips unnoticed on the NVIDIA adapter:
+In the development container, the agent sets the three variables that turn a skipped test into a failure, so that no test of ray tracing, CUDA, or cooperative vectors skips unnoticed on the NVIDIA adapter, unless ARCH-82 allows it (Test Tiers):
 
 ```sh
 SLANG_RUST_REQUIRE_RAY_TRACING=1 SLANG_RUST_REQUIRE_CUDA=1 SLANG_RUST_REQUIRE_COOPERATIVE_VECTORS=1 just test-rhi

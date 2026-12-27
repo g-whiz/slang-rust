@@ -64,11 +64,14 @@ const REQUIRE_RAY_TRACING: &str = "SLANG_RUST_REQUIRE_RAY_TRACING";
 
 /// A part of ray tracing that a test needs of its device.
 #[cfg(feature = "rhi")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RayTracingFeature {
     AccelerationStructures,
     Pipelines,
     RayQueries,
+    Spheres,
+    LinearSweptSpheres,
+    OpacityMicromaps,
 }
 
 #[cfg(feature = "rhi")]
@@ -78,6 +81,9 @@ impl RayTracingFeature {
             Self::AccelerationStructures => support.acceleration_structures(),
             Self::Pipelines => support.pipelines(),
             Self::RayQueries => support.ray_queries(),
+            Self::Spheres => support.spheres(),
+            Self::LinearSweptSpheres => support.linear_swept_spheres(),
+            Self::OpacityMicromaps => support.opacity_micromaps(),
         }
     }
 
@@ -86,43 +92,73 @@ impl RayTracingFeature {
             Self::AccelerationStructures => "acceleration structures",
             Self::Pipelines => "ray tracing pipelines",
             Self::RayQueries => "ray queries",
+            Self::Spheres => "spheres",
+            Self::LinearSweptSpheres => "linear swept spheres",
+            Self::OpacityMicromaps => "opacity micromaps",
         }
     }
 }
+
+/// The features that `SLANG_RUST_REQUIRE_RAY_TRACING` does not require of the
+/// default adapter, because the software adapters of continuous integration do
+/// not all offer them.
+#[cfg(feature = "rhi")]
+const OPTIONAL_ON_THE_DEFAULT_ADAPTER: &[RayTracingFeature] = &[
+    RayTracingFeature::Spheres,
+    RayTracingFeature::LinearSweptSpheres,
+    RayTracingFeature::OpacityMicromaps,
+];
 
 /// Creates the device of the tests on the default adapter for the test of
 /// ray tracing `test`, or prints the line of a skip and returns `None` when
 /// the device lacks a feature of `needs`.
 ///
 /// The test fails instead of skipping when `SLANG_RUST_REQUIRE_RAY_TRACING`
-/// is `1`, as it is in continuous integration, and it fails as every test of
+/// is `1`, as it is in continuous integration, unless the device lacks only
+/// spheres, linear swept spheres, or opacity micromaps. It fails as every test of
 /// the tier does when it finds no adapter or the device does not open.
 #[cfg(feature = "rhi")]
 pub(crate) fn ray_tracing_device(test: &str, needs: &[RayTracingFeature]) -> Option<Device> {
-    with_ray_tracing(test, device_on(AdapterSelection::Default), needs)
+    with_ray_tracing(
+        test,
+        device_on(AdapterSelection::Default),
+        needs,
+        OPTIONAL_ON_THE_DEFAULT_ADAPTER,
+    )
 }
 
 /// Returns `device` for the test of ray tracing `test`, or prints the line
-/// of a skip and returns `None` when the device lacks a feature of `needs`,
-/// as [`ray_tracing_device`] does.
+/// of a skip and returns `None` when the device lacks a feature of `needs`.
+///
+/// The test fails instead of skipping when `SLANG_RUST_REQUIRE_RAY_TRACING` is
+/// `1` and the device lacks a feature that is not among `optional`.
 #[cfg(feature = "rhi")]
-pub(crate) fn with_ray_tracing(
+fn with_ray_tracing(
     test: &str,
     device: Device,
     needs: &[RayTracingFeature],
+    optional: &[RayTracingFeature],
 ) -> Option<Device> {
     let support = device.ray_tracing_support();
-    let Some(missing) = needs.iter().find(|feature| !feature.offered_by(support)) else {
-        return Some(device);
+    let missing = |required| {
+        needs
+            .iter()
+            .find(|feature| optional.contains(feature) != required && !feature.offered_by(support))
     };
-    skip_unless_required(
-        REQUIRE_RAY_TRACING,
-        &format!(
+    let line = |feature: &RayTracingFeature| {
+        format!(
             "slango ray tracing test skipped: {test} needs {}, which {} lacks",
-            missing.name(),
+            feature.name(),
             device.adapter_name()
-        ),
-    );
+        )
+    };
+    if let Some(feature) = missing(true) {
+        skip_unless_required(REQUIRE_RAY_TRACING, &line(feature));
+    } else if let Some(feature) = missing(false) {
+        println!("{}", line(feature));
+    } else {
+        return Some(device);
+    }
     None
 }
 
@@ -214,10 +250,11 @@ const OPTIX_INCLUDE_DIR: &str = "SLANG_RUST_OPTIX_INCLUDE_DIR";
 
 /// Creates a device of the type `DeviceType::Cuda` with the OptiX headers
 /// that `SLANG_RUST_OPTIX_INCLUDE_DIR` names for the test of OptiX `test`,
-/// as [`cuda_device`] does, and skips it as [`ray_tracing_device`] does when
-/// the device lacks a feature of `needs`.
+/// as [`cuda_device`] does, or prints the line of a skip and returns `None`
+/// when the device lacks a feature of `needs`.
 ///
-/// The test fails when slang-rhi lists a CUDA adapter and
+/// The test fails instead of skipping for every feature of `needs` when
+/// `SLANG_RUST_REQUIRE_RAY_TRACING` is `1`. It also fails when slang-rhi lists a CUDA adapter and
 /// `SLANG_RUST_OPTIX_INCLUDE_DIR` is unset.
 #[cfg(feature = "optix")]
 pub(crate) fn optix_device(test: &str, needs: &[RayTracingFeature]) -> Option<Device> {
@@ -229,7 +266,7 @@ pub(crate) fn optix_device(test: &str, needs: &[RayTracingFeature]) -> Option<De
         });
         options.optix_include_dir = Some(PathBuf::from(dir));
     })?;
-    with_ray_tracing(test, device, needs)
+    with_ray_tracing(test, device, needs, &[])
 }
 
 /// Creates a device of the type `DeviceType::Cpu`, as [`device_with`] does.

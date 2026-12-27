@@ -103,7 +103,9 @@ pub(crate) fn bindings(precompiled: &Precompiled) -> Result<TokenStream> {
         "an item of `Shader` reserved for a later version",
     );
     let ray_tracing = ray_tracing
-        .map(|(items, plan)| ray_tracing::items(items, &plan, &mut types, &mut shader_items))
+        .map(|(items, plan)| {
+            ray_tracing::items(items, kernels, &plan, &mut types, &mut shader_items)
+        })
         .transpose()?;
     let ray_tracing_doc = ray_tracing.as_ref().map(|_| {
         quote! {

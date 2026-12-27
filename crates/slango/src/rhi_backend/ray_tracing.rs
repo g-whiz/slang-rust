@@ -9,6 +9,7 @@ use slang_rhi::{
 use super::batch::Batch;
 use super::device::Device;
 use super::error::{Call, from_rhi};
+use super::geometry_features::{rhi_flags, rhi_intersection};
 use super::kernel::{Failure, Scope, submit_work, unaddressable, write};
 use super::module::{Module, RayTracingEntryPoint};
 use super::render::BindingKey;
@@ -83,6 +84,13 @@ impl RayTracingPipeline {
                 if let Some(name) = group.intersection() {
                     desc = desc.with_intersection(name);
                 }
+                let built_in = snapshot
+                    .built_in_intersections
+                    .iter()
+                    .find(|(name, _)| name == group.name());
+                if let Some((_, intersection)) = built_in {
+                    desc = desc.with_built_in_intersection(rhi_intersection(*intersection));
+                }
                 desc
             })
             .collect();
@@ -94,7 +102,8 @@ impl RayTracingPipeline {
                 max_attribute_size: limits.attribute_size,
             },
         )
-        .with_max_recursion(limits.recursion);
+        .with_max_recursion(limits.recursion)
+        .with_flags(rhi_flags(snapshot.flags));
         let rhi = device.rhi_device();
         let pipeline = rhi
             .create_ray_tracing_pipeline(&program, &desc)

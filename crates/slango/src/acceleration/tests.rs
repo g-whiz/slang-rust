@@ -1,15 +1,15 @@
 use super::{
     Aabb, Aabbs, BUILD_BLAS, BlasGeometry, Geometries, GeometryShape, IDENTITY, InstanceFlags,
-    RayTracingSupport, ReadUpdates, Triangles, UPDATE, Updates, check_geometries, check_instance,
-    count, shape_difference,
+    RayTracingSupport, ReadUpdates, Triangles, Updates, check_geometries, check_instance, count,
+    shape_difference,
 };
 use crate::error::ErrorKind;
+use crate::ray_tracing::RayTracingPipelineFlags;
 
 const TRIANGLE: [[f32; 3]; 3] = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
 
 fn rejected(geometries: &[BlasGeometry<'_>]) -> String {
-    let error =
-        check_geometries(geometries, BUILD_BLAS, None).expect_err("the geometries are refused");
+    let error = check_geometries(geometries, None).expect_err("the geometries are refused");
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     error.to_string()
 }
@@ -34,18 +34,20 @@ fn triangles_with_and_without_indices_pass_with_their_counts() {
             .with_opaque(false),
     ];
     assert_eq!(
-        check_geometries(&geometries, BUILD_BLAS, None).expect("the geometries pass"),
+        check_geometries(&geometries, None).expect("the geometries pass"),
         Geometries::Triangles(vec![
             Triangles {
                 vertices: &TRIANGLE,
                 vertex_count: 3,
                 indices: None,
+                micromap: None,
                 opaque: true,
             },
             Triangles {
                 vertices: &quad,
                 vertex_count: 4,
                 indices: Some((&indices, 6)),
+                micromap: None,
                 opaque: false,
             },
         ])
@@ -60,7 +62,7 @@ fn boxes_pass_with_their_counts_and_a_box_with_a_value_that_is_not_a_number_is_k
         Aabb::new([f32::NAN, 0.0, 0.0], [1.0, 1.0, 1.0]),
     ];
     let geometries = [BlasGeometry::aabbs(&boxes).with_opaque(false)];
-    let checked = check_geometries(&geometries, BUILD_BLAS, None).expect("the boxes pass");
+    let checked = check_geometries(&geometries, None).expect("the boxes pass");
     let Geometries::Aabbs(list) = checked else {
         panic!("the geometries are triangles: {checked:?}");
     };
@@ -140,7 +142,6 @@ fn an_index_past_the_vertex_count_is_refused_and_the_last_vertex_is_not() {
     );
     check_geometries(
         &[BlasGeometry::triangles(&TRIANGLE).with_indices(&[2, 1, 0])],
-        BUILD_BLAS,
         None,
     )
     .expect("every index names a vertex");
@@ -233,7 +234,7 @@ fn the_shape_of_checked_geometries_holds_their_counts_indices_and_opacity() {
             .with_opaque(false),
     ];
     assert_eq!(
-        check_geometries(&geometries, BUILD_BLAS, None)
+        check_geometries(&geometries, None)
             .expect("the geometries pass")
             .shape(),
         [
@@ -243,7 +244,7 @@ fn the_shape_of_checked_geometries_holds_their_counts_indices_and_opacity() {
     );
     let aabbs = [Aabb::new([0.0; 3], [1.0; 3])];
     assert_eq!(
-        check_geometries(&[BlasGeometry::aabbs(&aabbs)], BUILD_BLAS, None)
+        check_geometries(&[BlasGeometry::aabbs(&aabbs)], None)
             .expect("the boxes pass")
             .shape(),
         [boxes(1, true)]
@@ -266,7 +267,7 @@ fn differs(what: &str) -> String {
 /// Checks `update` as an update of a build of the shape `build`, and returns
 /// the message of its refusal, or `None` when it has the shape of the build.
 fn update_refusal(build: &[GeometryShape], update: &[BlasGeometry<'_>]) -> Option<String> {
-    match check_geometries(update, UPDATE, Some(build)) {
+    match check_geometries(update, Some(build)) {
         Err(error) => {
             assert_eq!(error.kind(), ErrorKind::InvalidArgument);
             Some(error.to_string())
@@ -496,15 +497,15 @@ fn flags_with_a_bit_that_no_instance_flag_defines_are_refused() {
             None,
             0,
             &IDENTITY,
-            InstanceFlags::from_bits_retain(1 << 4)
+            InstanceFlags::from_bits_retain(1 << 5)
         ),
-        Err("has the flags 0x10, with a bit that no instance flag defines".to_owned())
+        Err("has the flags 0x20, with a bit that no instance flag defines".to_owned())
     );
 }
 
 #[test]
 fn the_support_reports_each_part_of_ray_tracing_apart() {
-    let support = RayTracingSupport::new(true, false, true);
+    let support = RayTracingSupport::new(true, false, true, RayTracingPipelineFlags::empty());
     assert_eq!(
         (
             support.acceleration_structures(),
@@ -513,6 +514,28 @@ fn the_support_reports_each_part_of_ray_tracing_apart() {
         ),
         (true, false, true)
     );
+    let geometries = |flags| {
+        let support = RayTracingSupport::new(false, false, false, flags);
+        (
+            support.spheres(),
+            support.linear_swept_spheres(),
+            support.opacity_micromaps(),
+        )
+    };
+    for (flags, offered) in [
+        (RayTracingPipelineFlags::empty(), (false, false, false)),
+        (RayTracingPipelineFlags::SPHERES, (true, false, false)),
+        (
+            RayTracingPipelineFlags::LINEAR_SWEPT_SPHERES,
+            (false, true, false),
+        ),
+        (
+            RayTracingPipelineFlags::OPACITY_MICROMAPS,
+            (false, false, true),
+        ),
+    ] {
+        assert_eq!(geometries(flags), offered, "{flags:?}");
+    }
 }
 
 fn assert_send_sync<T: Send + Sync + 'static>() {}
@@ -525,6 +548,11 @@ fn the_value_types_of_ray_tracing_are_send_and_sync() {
     assert_send_sync::<super::TlasOptions>();
     assert_send_sync::<super::BuildPreference>();
     assert_send_sync::<InstanceFlags>();
+    assert_send_sync::<BlasGeometry<'_>>();
+    assert_send_sync::<super::OpacityMicromapEntry<'_>>();
+    assert_send_sync::<super::OpacityMicromapIndex>();
+    assert_send_sync::<super::LinearSweptSpheresIndexing>();
+    assert_send_sync::<super::LinearSweptSpheresEndCaps>();
 }
 
 #[test]

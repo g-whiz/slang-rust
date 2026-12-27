@@ -429,6 +429,9 @@ impl ::core::default::Default for Fade {
         /// is too small is not valid use of the graphics API and can
         /// pass without an error. On Direct3D 12, a payload structure
         /// carries `[raypayload]` and an access qualifier on each field.
+        /// On CUDA, a payload structure of some sizes needs padding, as
+        /// [`RayTracingPipelineBuilder::max_payload_size`](::slango::RayTracingPipelineBuilder::max_payload_size)
+        /// describes.
         pub max_payload_size: ::core::option::Option<u32>,
         /// The size in bytes of the largest hit attributes, from 4 to 32
         /// and a multiple of 4, which is required.
@@ -622,6 +625,29 @@ impl ::core::default::Default for Fade {
             &self,
             options: &RayTracingPipelineOptions<'_>,
         ) -> ::slango::Result<ShaderRayTracingPipeline> {
+            self.ray_tracing_pipeline_with(options, |builder| builder)
+        }
+        /// Creates a ray tracing pipeline and its shader table, as
+        /// [`ray_tracing_pipeline`](Self::ray_tracing_pipeline) does, after
+        /// `configure` changed the builder of the pipeline.
+        ///
+        /// `configure` takes the builder with every field of `options` and
+        /// returns it with further settings of `slango` that the options do
+        /// not have, such as
+        /// [`flags`](::slango::RayTracingPipelineBuilder::flags) and
+        /// [`built_in_intersection`](::slango::RayTracingPipelineBuilder::built_in_intersection).
+        ///
+        /// # Errors
+        ///
+        /// Returns the errors of
+        /// [`ray_tracing_pipeline`](Self::ray_tracing_pipeline).
+        pub fn ray_tracing_pipeline_with(
+            &self,
+            options: &RayTracingPipelineOptions<'_>,
+            configure: impl FnOnce(
+                ::slango::RayTracingPipelineBuilder<'_>,
+            ) -> ::slango::RayTracingPipelineBuilder<'_>,
+        ) -> ::slango::Result<ShaderRayTracingPipeline> {
             let mut builder = ::slango::RayTracingPipeline::builder(&self.module);
             for entry in options.ray_generation {
                 builder = builder.ray_generation(entry.name());
@@ -642,7 +668,8 @@ impl ::core::default::Default for Fade {
             if let ::core::option::Option::Some(bytes) = options.max_attribute_size {
                 builder = builder.max_attribute_size(bytes);
             }
-            let pipeline = builder.max_recursion(options.max_recursion).build()?;
+            let builder = configure(builder.max_recursion(options.max_recursion));
+            let pipeline = builder.build()?;
             ::core::result::Result::Ok(ShaderRayTracingPipeline {
                 pipeline,
             })

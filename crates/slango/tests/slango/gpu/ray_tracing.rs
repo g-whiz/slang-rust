@@ -10,7 +10,12 @@ use crate::common::{RayTracingFeature, kernel, ray_tracing_device, rhi_device_in
 use crate::common::{device_on, load};
 
 #[cfg(feature = "rhi")]
+pub(super) mod micromap;
+#[cfg(feature = "rhi")]
 pub(super) mod pipeline;
+#[cfg(feature = "rhi")]
+pub(super) mod spheres;
+mod unsupported;
 
 /// A kernel that traces one ray along the z axis from each origin of
 /// `origins` against `scene` with the mask `mask`, commits every box that a
@@ -263,6 +268,27 @@ impl Query {
             })
             .collect()
     }
+}
+
+/// Asserts that a build of `geometry` behind `valid`, a geometry of the same
+/// kind, fails with `kind` for the data of the geometry 1, and that the error
+/// of slang-rhi is its source.
+#[cfg(feature = "rhi")]
+fn assert_data_refused(
+    device: &Device,
+    valid: BlasGeometry<'_>,
+    geometry: BlasGeometry<'_>,
+    kind: ErrorKind,
+) {
+    let error = Blas::new(device, &[valid, geometry], &BlasOptions::default())
+        .expect_err("slang-rhi refuses the data");
+    assert_eq!(error.kind(), kind, "{geometry:?}");
+    assert_eq!(
+        error.to_string(),
+        "cannot build a bottom-level acceleration structure: slang-rhi cannot take the data of the geometry 1 of the bottom-level acceleration structure"
+    );
+    let source = std::error::Error::source(&error).expect("the error of slang-rhi");
+    assert!(source.is::<slang_rhi::Error>(), "{source}");
 }
 
 /// Returns the message of the error of `result`, after it checks that the

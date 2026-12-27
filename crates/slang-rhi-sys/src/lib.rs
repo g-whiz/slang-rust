@@ -83,8 +83,9 @@
 //!   is passed. The name of the foreign function of a wrapper is
 //!   `slang_rhi_sys_`, the interface, `_`, and the method, such as
 //!   `slang_rhi_sys_IAccelerationStructure_getHandle`. These methods are:
-//!   - [`ICommandEncoder::buildAccelerationStructure`], which takes the
-//!     scratch buffer as a pointer to a [`BufferOffsetPair`].
+//!   - [`ICommandEncoder::buildAccelerationStructure`] and
+//!     [`ICommandEncoder::buildMicromap`], which take the scratch buffer as a
+//!     pointer to a [`BufferOffsetPair`].
 //!   - [`IAccelerationStructure::getHandle`], which writes the handle through
 //!     a last parameter `out` and returns nothing.
 //!   - [`ICommandEncoder::uploadTextureData`], which takes the subresources,
@@ -120,8 +121,8 @@
 //!   binding that a binding uses through a pointer is an opaque type.
 //!
 //! The functions [`rhiGetInstance`] and [`rhiDestroyInstance`] are the only C
-//! functions of slang-rhi. The two wrapper functions are the only other
-//! foreign functions of the bindings.
+//! functions of slang-rhi. The wrapper functions are the only other foreign
+//! functions of the bindings.
 //!
 //! # What the build does
 //!
@@ -302,6 +303,7 @@
 //!   and an [`ITaskPool`].
 //!
 //! The associated functions [`ICommandEncoder::buildAccelerationStructure`],
+//! [`ICommandEncoder::buildMicromap`],
 //! [`IAccelerationStructure::getHandle`],
 //! [`ICommandEncoder::uploadTextureData`],
 //! [`IComputePassEncoder::dispatchComputeIndirect`],

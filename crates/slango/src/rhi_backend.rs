@@ -4,6 +4,7 @@ mod buffer;
 mod cooperative;
 mod device;
 mod error;
+mod geometry_features;
 mod indirect;
 mod kernel;
 mod module;

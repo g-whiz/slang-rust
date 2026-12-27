@@ -3,6 +3,7 @@ use crate::acceleration::{
     BUILD_BLAS, BUILD_TLAS, BuildOptions, Geometries, InstanceFlags, RayTracingSupport,
 };
 use crate::error::{Error, ErrorKind, Result};
+use crate::ray_tracing::RayTracingPipelineFlags;
 
 /// The acceleration structure of a [`crate::Blas`] or a [`crate::Tlas`],
 /// which the backend wgpu never creates, because wgpu offers ray tracing
@@ -74,7 +75,20 @@ impl Device {
         reason = "the device of the backend rhi reads its features, and both backends offer the same method"
     )]
     pub(crate) fn ray_tracing_support(&self) -> RayTracingSupport {
-        RayTracingSupport::new(false, false, false)
+        RayTracingSupport::new(false, false, false, RayTracingPipelineFlags::empty())
+    }
+
+    /// Fails, because the backend has no ray tracing.
+    #[expect(
+        clippy::unused_self,
+        reason = "the device of the backend rhi reads its features, and both backends offer the same method"
+    )]
+    pub(crate) fn check_geometry_features(
+        &self,
+        _needs: RayTracingPipelineFlags,
+        operation: &'static str,
+    ) -> Result<()> {
+        Err(unsupported(operation))
     }
 }
 

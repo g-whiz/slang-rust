@@ -1000,7 +1000,7 @@ fn ray_tracing(
 
 /// The text by which each ray tracing item starts, apart from the
 /// enumerations of the stages.
-const RAY_TRACING_ITEMS: [&str; 8] = [
+const RAY_TRACING_ITEMS: [&str; 9] = [
     "pub struct ShaderHitGroup<'a> {",
     "impl<'a> ShaderHitGroup<'a> {",
     "pub struct RayTracingPipelineOptions<'a> {",
@@ -1009,6 +1009,7 @@ const RAY_TRACING_ITEMS: [&str; 8] = [
     "pub struct ShaderRayTracingPipeline {",
     "impl ShaderRayTracingPipeline {",
     "pub fn ray_tracing_pipeline(",
+    "pub fn ray_tracing_pipeline_with(",
 ];
 
 #[test]
@@ -1042,6 +1043,8 @@ fn a_module_with_every_stage_gets_every_ray_tracing_item_on_the_backend_rhi_only
         "pub hit_groups: &'a [ShaderHitGroup<'a>],",
         "builder = builder.miss(entry.name());",
         "builder = builder.callable(entry.name());",
+        "self.ray_tracing_pipeline_with(options, |builder| builder)",
+        "let builder = configure(builder.max_recursion(options.max_recursion));",
         "args: &RayTracingArgs<'_>,",
         "which a ray tracing entry point reads and writes.",
         "through which a ray tracing entry point traces rays.",
@@ -1118,7 +1121,7 @@ fn the_pipeline_passes_on_only_the_entry_points_of_a_stage_that_the_module_has()
         "builder = builder.max_payload_size(bytes);",
         "= options.max_attribute_size {",
         "builder = builder.max_attribute_size(bytes);",
-        "builder.max_recursion(options.max_recursion).build()?",
+        "let builder = configure(builder.max_recursion(options.max_recursion));",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
     }
@@ -1246,6 +1249,36 @@ fn the_names_of_the_ray_tracing_items_take_part_in_the_search_for_conflicts() {
                 format!("cannot name an item of the bindings: {detail}")
             )
         );
+    }
+}
+
+#[test]
+fn a_kernel_named_ray_tracing_pipeline_with_replaces_the_method_with_the_closure() {
+    for name in ["ray_tracing_pipeline_with", "rayTracingPipelineWith"] {
+        for parameters in [Vec::new(), vec![scene(true)]] {
+            let text = format(&ray_tracing(
+                &STAGES,
+                Vec::new(),
+                vec![kernel(name, parameters)],
+            ));
+            assert_eq!(
+                text.matches("fn ray_tracing_pipeline_with(").count(),
+                1,
+                "{text}"
+            );
+            for line in [
+                "pub fn ray_tracing_pipeline_with(&self) -> ::slango::Result<RayTracingPipelineWith> {",
+                "pub fn ray_tracing_pipeline(",
+                "builder = builder.miss(entry.name());",
+                "let builder = builder.max_recursion(options.max_recursion);",
+                "let pipeline = builder.build()?;",
+            ] {
+                assert!(text.contains(line), "{line}\n{text}");
+            }
+            for absent in ["self.ray_tracing_pipeline_with(", "configure"] {
+                assert!(!text.contains(absent), "{absent}\n{text}");
+            }
+        }
     }
 }
 

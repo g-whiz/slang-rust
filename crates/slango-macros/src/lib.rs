@@ -80,7 +80,12 @@
 //! 3. It creates a pipeline with `Shader::ray_tracing_pipeline` from a
 //!    `RayTracingPipelineOptions`, which names the entry points and the hit
 //!    groups, the sets of entry points that run where a ray hits a geometry,
-//!    and states the limits of the pipeline.
+//!    and states the limits of the pipeline. `Shader::ray_tracing_pipeline_with`
+//!    also takes a closure that changes the
+//!    [`slango::RayTracingPipelineBuilder`](../slango/struct.RayTracingPipelineBuilder.html)
+//!    before the creation, for what the options do not have, such as the
+//!    [flags of the pipeline](../slango/struct.RayTracingPipelineBuilder.html#method.flags)
+//!    for spheres and opacity micromaps.
 //! 4. It traces rays with `ShaderRayTracingPipeline::trace`, which takes a ray
 //!    generation entry point, a `RayTracingArgs`, and the number of rays
 //!    along each axis. It can trace with one pipeline many times.
@@ -88,8 +93,9 @@
 //! This example renders one sample of each pixel of an image of 256 by 256
 //! pixels with a copy of the Slang file of the example program `path-tracer`.
 //! In `scene`, the instance of the room selects the hit group 0, and that of
-//! the sphere the hit group 1. The largest payload is the 36 bytes that the
-//! callable entry point takes, and the hit attributes are a `float3`.
+//! the sphere the hit group 1. The ray payload takes 32 bytes, and the stated
+//! size is the 36 bytes of the data that the callable entry point takes, which
+//! needs no padding on CUDA. The hit attributes are a `float3`.
 //!
 //! The items need the feature `rhi` of `slango`, and a doctest has no Slang
 //! file beside it, so the example is not a doctest:
@@ -175,7 +181,9 @@
 //!   Reach the items through the module that holds them or import them by
 //!   name, because a glob import can then meet a name of yours. Implement no
 //!   trait of the standard library or of `slango` for a generated type,
-//!   because a later version can implement it.
+//!   because a later version can implement it. Add no inherent method to a
+//!   generated type either, because a later version can add a method of that
+//!   name.
 //! - Fields of `ShaderHitGroup` and `RayTracingPipelineOptions`. Create both
 //!   with `new` and the `with_*` methods and not with a struct expression.
 //!
@@ -188,6 +196,10 @@
 //! A kernel whose method is `link_modules` or `from_module` compiles and keeps
 //! that name. The file then gets no generated method of that name for a link,
 //! and every other item stays the same.
+//!
+//! A kernel whose method is `ray_tracing_pipeline_with` compiles and keeps
+//! that name. The file then gets no generated `ray_tracing_pipeline_with`, and
+//! every other item stays the same.
 //!
 //! The private items of the generated code, and whatever it names in the
 //! hidden module of `slango`, can change in every version.
@@ -461,6 +473,8 @@
 //! - `record` and `record_groups` of each kernel struct and, with the feature
 //!   `rhi` of `slango`, `record_indirect` and `dispatch_indirect`.
 //! - `record` of `ShaderRayTracingPipeline`.
+//! - `Shader::ray_tracing_pipeline_with`. When a kernel has this name, `Shader`
+//!   has the method that returns the kernel instead.
 //! - `Shader::link_modules` and `Shader::from_module`, with the feature `rhi`
 //!   of `slango`. When a kernel has one of these names, `Shader` has the
 //!   method that returns the kernel, and not the link method of that name.
@@ -691,7 +705,11 @@ const EXPECTED_PATH: &str =
 ///     of a pipeline, which `Shader::ray_tracing_pipeline` takes, with `new`
 ///     and `with_*` methods. The two sizes, set with `with_max_payload_size`
 ///     and `with_max_attribute_size`, have no default, and the creation of a
-///     pipeline without one of them fails.
+///     pipeline without one of them fails. `Shader::ray_tracing_pipeline_with`
+///     takes the same options and a closure that changes the
+///     [`slango::RayTracingPipelineBuilder`](../slango/struct.RayTracingPipelineBuilder.html).
+///     A file with a kernel whose method has that name gets the method of the
+///     kernel instead. Rename the kernel to get both.
 ///   - `ShaderRayTracingPipeline`, whose method `trace` traces rays from a ray
 ///     generation entry point, whose method `record` adds such a trace to a
 ///     `slango::Batch`, and whose method `pipeline` returns the

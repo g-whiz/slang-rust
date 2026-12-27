@@ -15,10 +15,14 @@
 //! tracing program that OptiX runs as well, with its tests, and the tests of
 //! OptiX share the program. The submodule `stale` holds the tests of command
 //! buffers that a program submits after it has changed a structure that they
-//! read, and the tests of OptiX share some of its checks.
+//! read, and the tests of OptiX share some of its checks. The submodules
+//! `spheres` and `micromap` hold the tests of spheres and linear swept spheres
+//! and of opacity micromaps.
 
+pub(crate) mod micromap;
 mod pipeline;
 pub(super) mod portable;
+pub(crate) mod spheres;
 pub(super) mod stale;
 
 use slang_rhi::{
@@ -1425,7 +1429,7 @@ fn a_scratch_buffer_that_is_also_a_vertex_an_index_or_a_box_buffer_of_the_build_
         assert!(
             error
                 .to_string()
-                .contains("the scratch buffer is also a vertex, index, or box buffer"),
+                .contains("the scratch buffer is also a buffer that the build reads"),
             "{what}: {error}"
         );
     }

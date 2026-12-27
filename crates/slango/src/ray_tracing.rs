@@ -20,7 +20,11 @@ use crate::render::merge_keyed;
 use crate::sampler::Sampler;
 use crate::texture::Texture;
 
+mod flags;
 mod record;
+
+pub use flags::{BuiltInIntersection, RayTracingPipelineFlags};
+use flags::{check_geometry_settings, check_traced_geometry};
 
 pub(crate) const CREATE: &str = "create a ray tracing pipeline";
 
@@ -43,9 +47,12 @@ const MAX_ATTRIBUTE_SIZE: u32 = 32;
 /// intersection entry point. A group for a geometry of triangles names a
 /// closest-hit or an any-hit entry point or both, and a group for a geometry
 /// of boxes also names the intersection entry point that decides where a ray
-/// hits what a box holds. The pipeline cannot see which geometry a group
-/// serves, so a group without an intersection entry point that a box reaches
-/// is not valid use of the graphics API.
+/// hits what a box holds. A group for a geometry of spheres or of linear swept
+/// spheres names a closest-hit or an any-hit entry point or both, and
+/// [`RayTracingPipelineBuilder::built_in_intersection`] gives it the
+/// intersection. The pipeline cannot see which geometry a group serves, so a
+/// group without the intersection of the geometry that reaches it is not valid
+/// use of the graphics API.
 ///
 /// # Examples
 ///
@@ -185,6 +192,10 @@ pub(crate) struct Lists {
     pub(crate) miss: Vec<String>,
     pub(crate) callable: Vec<String>,
     pub(crate) hit_groups: Vec<HitGroup>,
+    /// The built-in intersections, each with the name of its hit group, which
+    /// has at most one.
+    pub(crate) built_in_intersections: Vec<(String, BuiltInIntersection)>,
+    pub(crate) flags: RayTracingPipelineFlags,
     pub(crate) max_payload_size: Option<u32>,
     pub(crate) max_attribute_size: Option<u32>,
     pub(crate) max_recursion: u32,
@@ -197,6 +208,8 @@ impl Default for Lists {
             miss: Vec::new(),
             callable: Vec::new(),
             hit_groups: Vec::new(),
+            built_in_intersections: Vec::new(),
+            flags: RayTracingPipelineFlags::empty(),
             max_payload_size: None,
             max_attribute_size: None,
             max_recursion: 1,
@@ -266,6 +279,102 @@ impl RayTracingPipelineBuilder<'_> {
         self
     }
 
+    /// Gives the hit group named `hit_group` the intersection `intersection`,
+    /// which the graphics API computes.
+    ///
+    /// A hit group for a geometry of spheres or of linear swept spheres needs
+    /// it, beside a closest-hit or an any-hit entry point of its own, and names
+    /// no intersection entry point. [`RayTracingPipelineBuilder::flags`] sets
+    /// the flag of the same geometry. The builder can add the hit group before
+    /// or after this call. A hit group takes one built-in intersection, so
+    /// [`RayTracingPipelineBuilder::build`] fails with
+    /// [`ErrorKind::InvalidArgument`] when two calls name the same one.
+    ///
+    /// The shader and the instances choose the hit group that a ray reaches, so
+    /// the crate does not detect a sphere or a swept sphere that a ray reaches
+    /// through a hit group without the matching built-in intersection. That is
+    /// not valid use of the graphics API. Match the
+    /// [offset](crate::Instance::with_hit_group_offset) of each instance and
+    /// the arguments of `TraceRay` to the hit groups.
+    ///
+    /// # Examples
+    ///
+    /// This example creates a pipeline whose hit group `spheres` serves the
+    /// geometry of [`BlasGeometry::spheres`](crate::BlasGeometry::spheres). Its
+    /// module names the ray generation entry point `rayGen`, the miss entry
+    /// point `miss`, and the closest-hit entry point `sphereHit`. The pipeline
+    /// needs a device that offers spheres, so the example is compiled but not
+    /// run:
+    ///
+    /// ```no_run
+    /// use slango::{
+    ///     BuiltInIntersection, HitGroup, Module, RayTracingPipeline, RayTracingPipelineFlags,
+    /// };
+    ///
+    /// fn pipeline(module: &Module) -> slango::Result<RayTracingPipeline> {
+    ///     RayTracingPipeline::builder(module)
+    ///         .ray_generation("rayGen")
+    ///         .miss("miss")
+    ///         .hit_group(HitGroup::new("spheres").with_closest_hit("sphereHit"))
+    ///         .built_in_intersection("spheres", BuiltInIntersection::Spheres)
+    ///         .flags(RayTracingPipelineFlags::SPHERES)
+    ///         .max_payload_size(16)
+    ///         .max_attribute_size(8)
+    ///         .build()
+    /// }
+    /// # let _ = pipeline;
+    /// ```
+    pub fn built_in_intersection(
+        mut self,
+        hit_group: &str,
+        intersection: BuiltInIntersection,
+    ) -> Self {
+        self.lists
+            .built_in_intersections
+            .push((hit_group.to_owned(), intersection));
+        self
+    }
+
+    /// Sets the kinds of geometry that the pipeline can trace beside triangles
+    /// and boxes, in place of the earlier ones, which are none by default.
+    ///
+    /// Each flag needs its feature of the device, which
+    /// [`Device::ray_tracing_support`] reports, and
+    /// [`Trace::dispatch`] and [`Trace::record`] refuse geometry whose flag the
+    /// pipeline lacks. A flag can make every trace of the pipeline slower, so
+    /// set only those that the program traces.
+    ///
+    /// # Examples
+    ///
+    /// This example creates a pipeline that traces opacity micromaps where the
+    /// device offers them. Its module names the ray generation entry point
+    /// `rayGen` and the miss entry point `miss`. It needs a GPU driver with ray
+    /// tracing at run time, so it is compiled but not run:
+    ///
+    /// ```no_run
+    /// use slango::{Device, Module, RayTracingPipeline, RayTracingPipelineFlags};
+    ///
+    /// fn pipeline(device: &Device, module: &Module) -> slango::Result<RayTracingPipeline> {
+    ///     let flags = if device.ray_tracing_support().opacity_micromaps() {
+    ///         RayTracingPipelineFlags::OPACITY_MICROMAPS
+    ///     } else {
+    ///         RayTracingPipelineFlags::empty()
+    ///     };
+    ///     RayTracingPipeline::builder(module)
+    ///         .ray_generation("rayGen")
+    ///         .miss("miss")
+    ///         .flags(flags)
+    ///         .max_payload_size(16)
+    ///         .max_attribute_size(8)
+    ///         .build()
+    /// }
+    /// # let _ = pipeline;
+    /// ```
+    pub fn flags(mut self, flags: RayTracingPipelineFlags) -> Self {
+        self.lists.flags = flags;
+        self
+    }
+
     /// Sets the largest size in bytes of the ray payload, the structure that
     /// `TraceRay` passes to the entry points that a ray runs, which every
     /// pipeline states.
@@ -279,6 +388,15 @@ impl RayTracingPipelineBuilder<'_> {
     /// from a structure with the attribute `[raypayload]` and an access
     /// qualifier on each field, such as
     /// `float4 colour : read(caller) : write(closesthit, miss);`.
+    ///
+    /// On CUDA, a payload structure of 9 to 15 values of 32 bits needs padding
+    /// to exactly 16 values, and one of 17 to 31 values needs padding to
+    /// exactly 32. The program adds the padding as fields of the structure and
+    /// states the padded size here, because Slang passes 16 or 32 values to
+    /// OptiX for such a structure. With a smaller size here, the creation of
+    /// the pipeline fails with the kind [`ErrorKind::Compile`]. A structure
+    /// without the padding is not detected, and a trace may then read and
+    /// write other memory of the shader.
     ///
     /// # Examples
     ///
@@ -410,12 +528,18 @@ impl RayTracingPipelineBuilder<'_> {
     ///   stages, which Direct3D 12 and slang-rhi cannot tell apart, a hit
     ///   group has the name of an entry point of the pipeline, or a named
     ///   entry point uses two global parameters with one path, as
-    ///   [`Device::load_module`] describes.
+    ///   [`Device::load_module`] describes. It is also the kind when
+    ///   [`RayTracingPipelineBuilder::flags`] was given a bit that
+    ///   [`RayTracingPipelineFlags`] does not define, or when
+    ///   [`RayTracingPipelineBuilder::built_in_intersection`] names a hit
+    ///   group twice, no hit group of the builder, or one with an intersection
+    ///   entry point, or the builder lacks the flag of its geometry.
     /// - [`ErrorKind::NotFound`] when a name is no entry point of the module
     ///   of the stage of its place.
     /// - [`ErrorKind::Unsupported`] with the feature `wgpu`, after the
     ///   checks of the lists and the sizes, and with the feature `rhi` when
-    ///   the device offers no ray tracing pipelines.
+    ///   the device offers no ray tracing pipelines or lacks the feature of a
+    ///   flag.
     /// - [`ErrorKind::UnsupportedParameter`] when a named entry point has a
     ///   `uniform` parameter of its own or uses a buffer of the shader record,
     ///   which the shader table does not write, or a push-constant buffer,
@@ -493,6 +617,9 @@ pub(crate) struct RayTracingSnapshot {
     pub(crate) miss: Vec<String>,
     pub(crate) callable: Vec<String>,
     pub(crate) hit_groups: Vec<HitGroup>,
+    /// The built-in intersections, each with the name of its hit group.
+    pub(crate) built_in_intersections: Vec<(String, BuiltInIntersection)>,
+    pub(crate) flags: RayTracingPipelineFlags,
     /// The stage and the name of each entry point that the pipeline
     /// composes, each once, in the order in which the lists and the hit
     /// groups first name them.
@@ -542,6 +669,9 @@ impl RayTracingPipeline {
         let module = builder.module;
         let device = &module.device;
         device.backend().check_ray_tracing_pipelines(CREATE)?;
+        device
+            .backend()
+            .check_geometry_features(builder.lists.flags, CREATE)?;
         let entry_points = select(&module.ray_tracing, &builder.lists)?;
         let layouts = usable(&entry_points)?;
         let merged = merge_keyed(
@@ -556,6 +686,8 @@ impl RayTracingPipeline {
             miss,
             callable,
             hit_groups,
+            built_in_intersections,
+            flags,
             ..
         } = builder.lists;
         let snapshot = RayTracingSnapshot {
@@ -563,6 +695,8 @@ impl RayTracingPipeline {
             miss,
             callable,
             hit_groups,
+            built_in_intersections,
+            flags,
             entry_points: entry_points
                 .iter()
                 .map(|record| (record.stage, record.name.clone()))
@@ -737,8 +871,10 @@ impl<'a> Trace<'a> {
     /// which `TraceRay` traces against.
     ///
     /// The dispatch checks that the structure belongs to the device of the
-    /// pipeline, and that no [`Blas`](crate::Blas) that its instances name was
-    /// updated since the last build or update of the structure. The structure
+    /// pipeline, that no [`Blas`](crate::Blas) that its instances name was
+    /// updated since the last build or update of the structure, and that the
+    /// pipeline has the [`RayTracingPipelineFlags`] of the geometry of each of
+    /// them. The structure
     /// stays alive while the work that reads it runs, even when the program
     /// drops every handle to it after the dispatch.
     ///
@@ -775,7 +911,10 @@ impl<'a> Trace<'a> {
     ///
     /// - [`ErrorKind::NotFound`] when the ray generation entry point of the
     ///   trace is not one of the pipeline.
-    /// - [`ErrorKind::InvalidArgument`] for every refusal of an argument that [`Call::dispatch`](crate::Call::dispatch) lists, or
+    /// - [`ErrorKind::InvalidArgument`] for every refusal of an argument that
+    ///   [`Call::dispatch`](crate::Call::dispatch) lists, when a [`Tlas`] holds
+    ///   spheres, linear swept spheres, or opacity micromaps and the pipeline
+    ///   lacks the flag of [`RayTracingPipelineBuilder::flags`] for them, or
     ///   when an extent of `size` is larger than the largest number of thread
     ///   groups of a compute dispatch of the device times the largest size of
     ///   a thread group along its axis, or the three extents give more than
@@ -814,6 +953,7 @@ impl<'a> Trace<'a> {
             immediates: None,
         };
         let checked = check_arguments(parameters, &self.arguments)?;
+        check_traced_geometry(subject, snapshot.flags, &self.arguments)?;
         let plan = finish(parameters, &self.arguments, checked, &[])?;
         let device = self.pipeline.device.backend();
         check_rays(subject, size, self.pipeline.inner.max_ray_extents(device))?;
@@ -916,6 +1056,7 @@ fn check_lists(lists: &Lists) -> Result<Limits> {
             )));
         }
     }
+    check_geometry_settings(lists)?;
     let Some(max_payload_size) = lists.max_payload_size else {
         return Err(invalid(
             "the builder states no payload size, so call `max_payload_size`".to_owned(),

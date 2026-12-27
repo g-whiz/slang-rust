@@ -6,6 +6,18 @@ use std::rc::Rc;
 use crate::Device;
 use crate::backend;
 use crate::error::{Error, ErrorKind, Result};
+use crate::ray_tracing::RayTracingPipelineFlags;
+
+pub(crate) mod micromap;
+mod needs;
+mod spheres;
+
+use micromap::{MicromapData, check_micromap};
+pub use micromap::{OpacityMicromapEntry, OpacityMicromapIndex};
+pub(crate) use needs::Needs;
+use needs::needs_of_flags;
+pub(crate) use spheres::{LinearSweptSpheres, SegmentData, SphereData, Spheres};
+pub use spheres::{LinearSweptSpheresEndCaps, LinearSweptSpheresIndexing};
 
 pub(crate) const BUILD_BLAS: &str = "build a bottom-level acceleration structure";
 pub(crate) const BUILD_TLAS: &str = "build a top-level acceleration structure";
@@ -42,14 +54,23 @@ pub struct RayTracingSupport {
     acceleration_structures: bool,
     pipelines: bool,
     ray_queries: bool,
+    /// The geometries that the device offers beside triangles and boxes, each
+    /// as the flag of a pipeline that traces it.
+    geometries: RayTracingPipelineFlags,
 }
 
 impl RayTracingSupport {
-    pub(crate) fn new(acceleration_structures: bool, pipelines: bool, ray_queries: bool) -> Self {
+    pub(crate) fn new(
+        acceleration_structures: bool,
+        pipelines: bool,
+        ray_queries: bool,
+        geometries: RayTracingPipelineFlags,
+    ) -> Self {
         Self {
             acceleration_structures,
             pipelines,
             ray_queries,
+            geometries,
         }
     }
 
@@ -124,10 +145,12 @@ impl Aabb {
 /// One geometry of a bottom-level acceleration structure, from data on the
 /// host, which [`Blas::new`] copies to the device.
 ///
-/// A geometry holds triangles, from [`BlasGeometry::triangles`], or
-/// axis-aligned boxes, from [`BlasGeometry::aabbs`], and all the geometries
-/// of one structure hold the same kind. A geometry is opaque by default, so
-/// that no any-hit shader runs for it.
+/// A geometry holds triangles, from [`BlasGeometry::triangles`],
+/// axis-aligned boxes, from [`BlasGeometry::aabbs`], spheres, from
+/// [`BlasGeometry::spheres`], or linear swept spheres, from
+/// [`BlasGeometry::linear_swept_spheres`], and all the geometries of one
+/// structure hold the same kind. A geometry is opaque by default, so that no
+/// any-hit shader runs for it.
 ///
 /// # Examples
 ///
@@ -136,6 +159,8 @@ impl Aabb {
 pub struct BlasGeometry<'a> {
     data: GeometryData<'a>,
     indices: Option<&'a [u32]>,
+    end_caps: Option<LinearSweptSpheresEndCaps>,
+    micromap: Option<MicromapData<'a>>,
     opaque: bool,
 }
 
@@ -144,9 +169,33 @@ pub struct BlasGeometry<'a> {
 enum GeometryData<'a> {
     Triangles(&'a [[f32; 3]]),
     Aabbs(&'a [Aabb]),
+    Spheres(SphereData<'a>),
+    LinearSweptSpheres(SegmentData<'a>),
+}
+
+impl GeometryData<'_> {
+    /// Returns the noun of the primitives.
+    fn noun(&self) -> &'static str {
+        match self {
+            Self::Triangles(_) => "triangles",
+            Self::Aabbs(_) => "boxes",
+            Self::Spheres(_) => "spheres",
+            Self::LinearSweptSpheres(_) => "linear swept spheres",
+        }
+    }
 }
 
 impl<'a> BlasGeometry<'a> {
+    fn of(data: GeometryData<'a>) -> Self {
+        Self {
+            data,
+            indices: None,
+            end_caps: None,
+            micromap: None,
+            opaque: true,
+        }
+    }
+
     /// Creates a geometry of triangles whose vertices are `vertices`, the x,
     /// y, and z coordinates of each, without indices, so that every three
     /// vertices form a triangle.
@@ -156,11 +205,7 @@ impl<'a> BlasGeometry<'a> {
     /// See the example of [`Tlas::new`].
     #[must_use]
     pub fn triangles(vertices: &'a [[f32; 3]]) -> Self {
-        Self {
-            data: GeometryData::Triangles(vertices),
-            indices: None,
-            opaque: true,
-        }
+        Self::of(GeometryData::Triangles(vertices))
     }
 
     /// Creates a geometry of the axis-aligned boxes `boxes`, which an
@@ -183,18 +228,15 @@ impl<'a> BlasGeometry<'a> {
     /// ```
     #[must_use]
     pub fn aabbs(boxes: &'a [Aabb]) -> Self {
-        Self {
-            data: GeometryData::Aabbs(boxes),
-            indices: None,
-            opaque: true,
-        }
+        Self::of(GeometryData::Aabbs(boxes))
     }
 
     /// Returns a copy whose triangles take their vertices from `indices`,
     /// so that every three indices name the vertices of a triangle.
     ///
     /// The indices are a multiple of 3 above 0, and each is below the number
-    /// of vertices. A geometry of boxes takes no indices.
+    /// of vertices. Only a geometry of triangles takes them, because
+    /// [`BlasGeometry::linear_swept_spheres`] has indices of its own.
     ///
     /// # Examples
     ///
@@ -238,6 +280,10 @@ pub enum BuildPreference {
     FastTrace,
     /// The build is faster and the rays trace slower, the choice for a
     /// structure that a program builds or updates often.
+    ///
+    /// On a CUDA device, every ray misses a structure of linear swept spheres
+    /// that was built with this preference, without an error. Use
+    /// [`BuildPreference::FastTrace`] for such a structure.
     FastBuild,
 }
 
@@ -258,6 +304,11 @@ pub(crate) struct BuildOptions {
 /// matter with the methods whose names start with `with_`, or through the
 /// fields. The struct is non-exhaustive, so a later version can add options,
 /// and a program cannot write it as a struct literal.
+///
+/// On a CUDA device, every ray misses a structure of linear swept spheres that
+/// was built with [`BuildPreference::FastBuild`], so keep the default
+/// preference for it. The section [Ray tracing](crate#ray-tracing) states the
+/// limit of the other options for spheres and linear swept spheres.
 ///
 /// # Examples
 ///
@@ -413,6 +464,11 @@ bitflags::bitflags! {
         const FORCE_OPAQUE = 1 << 2;
         /// No geometry of the instance counts as opaque.
         const NO_OPAQUE = 1 << 3;
+        /// A ray reads the unknown states of the micromaps of the instance as
+        /// transparent or opaque, as
+        /// [`OpacityMicromapEntry::four_state`] describes, on a device that
+        /// offers [`RayTracingSupport::opacity_micromaps`].
+        const FORCE_OPACITY_MICROMAP_2_STATE = 1 << 4;
     }
 }
 
@@ -525,12 +581,15 @@ impl<'a> Instance<'a> {
 }
 
 /// A bottom-level acceleration structure of a [`Device`], which holds the
-/// triangles or the axis-aligned boxes of its geometries.
+/// triangles, the axis-aligned boxes, the spheres, or the linear swept spheres
+/// of its geometries.
 ///
 /// Build one with [`Blas::new`], and place it in a scene with an
 /// [`Instance`] of a [`Tlas`]. The structure keeps the shape and the options
 /// of its build: the kind and the counts of its geometries, the indices of
-/// each, and whether each is opaque, which an update keeps.
+/// each, the indexing mode and the end caps of linear swept spheres, and
+/// whether each is opaque, which an update keeps. It also keeps the opacity
+/// micromaps of its geometries.
 ///
 /// Cloning a structure is cheap and returns another handle to the same
 /// structure, which an update of either refits. A structure keeps its
@@ -564,6 +623,8 @@ pub struct Blas {
     /// structure whose options allow an update holds.
     shape: Option<Rc<[GeometryShape]>>,
     options: BuildOptions,
+    /// The flags of a pipeline that can trace the geometries.
+    needs: RayTracingPipelineFlags,
     updates: Updates,
     thread_bound: PhantomData<*const ()>,
 }
@@ -643,35 +704,68 @@ impl Blas {
     /// any work reaches the device, when one of these does not hold, with a
     /// message that names the geometry:
     ///
-    /// - The list is not empty, and its geometries are all triangles or all
-    ///   boxes.
+    /// - The list is not empty, and its geometries are all triangles, all
+    ///   boxes, all spheres, or all linear swept spheres.
     /// - Each geometry of triangles has at least one vertex. With indices, its
     ///   index count is above 0 and a multiple of 3, and each index is below
     ///   its vertex count. Without indices, its vertex count is a multiple of
     ///   3.
     /// - Each geometry of boxes has at least one box and no indices, and no
     ///   box has a `min` above its `max` on an axis.
+    /// - Only triangles have [`BlasGeometry::with_indices`] or
+    ///   [`BlasGeometry::with_opacity_micromap`], and only linear swept spheres
+    ///   have [`BlasGeometry::with_end_caps`].
+    /// - Each geometry with a micromap is not opaque and has one micromap index
+    ///   for each triangle, of which at least one names an entry.
     /// - Each count fits a `u32`.
+    ///
+    /// It returns the same kind when one of these does not hold on a device
+    /// that offers the feature of the geometry. The message names the geometry,
+    /// and the source of the error names the element of its data. A device
+    /// without the feature reads no data and gives
+    /// [`ErrorKind::Unsupported`] instead:
+    ///
+    /// - Each geometry of spheres or of linear swept spheres has at least one
+    ///   centre or vertex, one radius for each, finite coordinates, and finite
+    ///   radii of at least 0.
+    /// - Each geometry of linear swept spheres has at least one index, and each
+    ///   index is below its vertex count. In the mode
+    ///   [`LinearSweptSpheresIndexing::List`], its index count is even, and in
+    ///   the mode [`LinearSweptSpheresIndexing::Successive`], the vertex after
+    ///   each index exists.
+    /// - Each entry of a micromap has bits of exactly the size of its level,
+    ///   and each entry that an index names exists.
     ///
     /// Returns an [`Error`] of kind [`ErrorKind::Unsupported`] with the
     /// feature `wgpu`, which has no ray tracing, and with the feature `rhi`
     /// when the device offers no acceleration structures, as
-    /// [`RayTracingSupport::acceleration_structures`] reports. Returns an
-    /// [`Error`] of kind [`ErrorKind::Backend`] when the backend reports an
-    /// error while it builds the structure.
+    /// [`RayTracingSupport::acceleration_structures`] reports, or lacks the
+    /// spheres, the linear swept spheres, or the opacity micromaps that a
+    /// geometry holds. It also returns that kind for an entry of a micromap
+    /// above the largest level of the device type, which
+    /// [`OpacityMicromapEntry`] states, and on a CUDA device for linear
+    /// swept spheres with [`LinearSweptSpheresIndexing::List`] or
+    /// [`LinearSweptSpheresEndCaps::None`]. Returns an [`Error`] of kind
+    /// [`ErrorKind::Backend`] when the backend reports an error while it builds
+    /// the structure.
     pub fn new(
         device: &Device,
         geometries: &[BlasGeometry<'_>],
         options: &BlasOptions,
     ) -> Result<Self> {
-        let checked = check_geometries(geometries, BUILD_BLAS, None)?;
+        let checked = check_geometries(geometries, None)?;
         let build = BuildOptions::from(options);
+        let needs = checked.needs();
+        device
+            .backend()
+            .check_geometry_features(needs, BUILD_BLAS)?;
         let inner = backend::Blas::build_blas(device.backend(), &checked, build)?;
         Ok(Self {
             device: device.clone(),
             inner,
             shape: options.allow_update.then(|| checked.shape().into()),
             options: build,
+            needs,
             updates: Updates::default(),
             thread_bound: PhantomData,
         })
@@ -689,6 +783,19 @@ impl Blas {
     /// The update runs after every earlier dispatch of the device, which the
     /// one queue of the device orders. An update is faster than a build, and a
     /// structure that moves far traces faster when it is built again.
+    ///
+    /// The update can change the coordinates of vertices, boxes, and centres,
+    /// and the radii. Everything else stays as in the build, also the values of
+    /// the indices of triangles and of linear swept spheres.
+    ///
+    /// The structure keeps the opacity micromaps of its build, with the entry
+    /// that each triangle names. A geometry that was built with one counts as
+    /// not opaque, so the geometry of the update has
+    /// [`BlasGeometry::with_opaque`] of `false` and names no micromap.
+    ///
+    /// On a CUDA device, a structure of spheres or of linear swept spheres that
+    /// allows an update may not be traced correctly, as the section
+    /// [Ray tracing](crate#ray-tracing) states.
     ///
     /// # Examples
     ///
@@ -727,7 +834,9 @@ impl Blas {
     /// [`Blas::new`], when the options of the build did not allow
     /// an update, or when the geometries do not have the shape of the build:
     /// the same number and kind of geometries, the same counts, the same
-    /// indices, and the same opacity. Returns the errors of
+    /// indices, the same indexing mode and end caps, and the same opacity. It
+    /// also returns that kind when a geometry of the update names an opacity
+    /// micromap. Returns the errors of
     /// [`Blas::new`] for the device and the backend.
     pub fn update(&self, geometries: &[BlasGeometry<'_>]) -> Result<()> {
         let Some(shape) = &self.shape else {
@@ -737,7 +846,7 @@ impl Blas {
                     .to_owned(),
             ));
         };
-        let checked = check_geometries(geometries, UPDATE, Some(shape))?;
+        let checked = check_geometries(geometries, Some(shape))?;
         if let Some(difference) = shape_difference(shape, &checked) {
             return Err(invalid(UPDATE, difference));
         }
@@ -766,7 +875,9 @@ impl Blas {
     ///
     /// On WARP, the software adapter of Windows, rays can miss geometry of the
     /// copy after the copy is updated, without an error, as the section
-    /// [Ray tracing](crate#ray-tracing) states.
+    /// [Ray tracing](crate#ray-tracing) states. That section also states why a
+    /// structure of spheres or of linear swept spheres that allows a compaction
+    /// may not be traced correctly on a CUDA device.
     ///
     /// # Examples
     ///
@@ -805,6 +916,7 @@ impl Blas {
             inner,
             shape: self.shape.clone(),
             options: self.options,
+            needs: self.needs,
             updates: Updates::default(),
             thread_bound: PhantomData,
         })
@@ -883,6 +995,7 @@ pub struct Tlas {
     /// update name, which the clones of the structure share.
     bottom_levels: Rc<RefCell<Vec<Blas>>>,
     updates: ReadUpdates,
+    needs: Needs,
     thread_bound: PhantomData<*const ()>,
 }
 
@@ -968,11 +1081,17 @@ impl Tlas {
     /// columns have the determinant 0 in double precision, or flags with a bit
     /// that [`InstanceFlags`] does not define or with both
     /// [`InstanceFlags::FORCE_OPAQUE`] and [`InstanceFlags::NO_OPAQUE`], with
-    /// a message that names the instance. Returns the errors of
-    /// [`Blas::new`] for the device and the backend.
+    /// a message that names the instance. Returns an [`Error`] of kind
+    /// [`ErrorKind::Unsupported`] when an instance has the flag
+    /// [`InstanceFlags::FORCE_OPACITY_MICROMAP_2_STATE`] and the device offers
+    /// no opacity micromaps. Returns the errors of [`Blas::new`] for the device
+    /// and the backend.
     pub fn new(device: &Device, instances: &[Instance<'_>], options: &TlasOptions) -> Result<Self> {
         let checked = check_instances(device, instances, BUILD_TLAS)?;
         let build = BuildOptions::from(options);
+        device
+            .backend()
+            .check_geometry_features(needs_of_flags(instances), BUILD_TLAS)?;
         let inner = backend::Tlas::build_tlas(device.backend(), &checked, build)?;
         let bottom_levels = instances
             .iter()
@@ -980,6 +1099,8 @@ impl Tlas {
             .collect();
         let updates = ReadUpdates::default();
         updates.read(updates_of(instances));
+        let needs = Needs::default();
+        needs.read(instances);
         Ok(Self {
             device: device.clone(),
             inner,
@@ -987,6 +1108,7 @@ impl Tlas {
             options: build,
             bottom_levels: Rc::new(RefCell::new(bottom_levels)),
             updates,
+            needs,
             thread_bound: PhantomData,
         })
     }
@@ -1057,6 +1179,9 @@ impl Tlas {
                 ),
             ));
         }
+        self.device
+            .backend()
+            .check_geometry_features(needs_of_flags(instances), UPDATE)?;
         let other = self.updates.first_other(updates_of(instances));
         self.inner
             .update_tlas(self.device.backend(), &checked, other)?;
@@ -1066,6 +1191,7 @@ impl Tlas {
             .collect();
         *self.bottom_levels.borrow_mut() = bottom_levels;
         self.updates.read(updates_of(instances));
+        self.needs.read(instances);
         Ok(())
     }
 
@@ -1116,6 +1242,7 @@ impl Tlas {
             options: self.options,
             bottom_levels: Rc::new(RefCell::new(bottom_levels)),
             updates: self.updates.copied(),
+            needs: self.needs.copied(),
             thread_bound: PhantomData,
         })
     }
@@ -1124,6 +1251,12 @@ impl Tlas {
     /// read.
     pub(crate) fn updates(&self) -> &ReadUpdates {
         &self.updates
+    }
+
+    /// Returns the flags that a ray tracing pipeline needs to trace the
+    /// structure.
+    pub(crate) fn needs(&self) -> &Needs {
+        &self.needs
     }
 
     /// Returns whether the structure was built on `device` or a clone of it.
@@ -1178,6 +1311,8 @@ fn updates_of<'a>(instances: &'a [Instance<'a>]) -> impl Iterator<Item = &'a Upd
 pub(crate) enum Geometries<'a> {
     Triangles(Vec<Triangles<'a>>),
     Aabbs(Vec<Aabbs<'a>>),
+    Spheres(Vec<Spheres<'a>>),
+    LinearSweptSpheres(Vec<LinearSweptSpheres<'a>>),
 }
 
 /// One checked geometry of triangles, with its counts.
@@ -1186,7 +1321,33 @@ pub(crate) struct Triangles<'a> {
     pub(crate) vertices: &'a [[f32; 3]],
     pub(crate) vertex_count: u32,
     pub(crate) indices: Option<(&'a [u32], u32)>,
+    pub(crate) micromap: Option<MicromapData<'a>>,
     pub(crate) opaque: bool,
+}
+
+impl Triangles<'_> {
+    /// Returns what of the geometry of an update differs from the shape
+    /// `built` of the geometry of the build, apart from the contents of its
+    /// indices.
+    fn difference(&self, built: &GeometryShape) -> Option<&'static str> {
+        let GeometryShape::Triangles {
+            vertex_count,
+            indices,
+            opaque,
+        } = built
+        else {
+            return Some("its kind");
+        };
+        if *vertex_count != self.vertex_count {
+            Some("its vertex count")
+        } else if indices.is_some() != self.indices.is_some() {
+            Some("its indices")
+        } else if *opaque != self.opaque {
+            Some("its opacity")
+        } else {
+            None
+        }
+    }
 }
 
 /// One checked geometry of boxes, with its count.
@@ -1195,6 +1356,23 @@ pub(crate) struct Aabbs<'a> {
     pub(crate) boxes: &'a [Aabb],
     pub(crate) count: u32,
     pub(crate) opaque: bool,
+}
+
+impl Aabbs<'_> {
+    /// Returns what of the geometry of an update differs from the shape
+    /// `built` of the geometry of the build.
+    fn difference(&self, built: &GeometryShape) -> Option<&'static str> {
+        let GeometryShape::Aabbs { count, opaque } = built else {
+            return Some("its kind");
+        };
+        if *count != self.count {
+            Some("its count of boxes")
+        } else if *opaque != self.opaque {
+            Some("its opacity")
+        } else {
+            None
+        }
+    }
 }
 
 /// The shape of one geometry, which an update keeps.
@@ -1207,6 +1385,17 @@ pub(crate) enum GeometryShape {
     },
     Aabbs {
         count: u32,
+        opaque: bool,
+    },
+    Spheres {
+        count: usize,
+        opaque: bool,
+    },
+    LinearSweptSpheres {
+        vertex_count: usize,
+        indices: Box<[u32]>,
+        indexing: LinearSweptSpheresIndexing,
+        end_caps: LinearSweptSpheresEndCaps,
         opaque: bool,
     },
 }
@@ -1230,6 +1419,10 @@ impl Geometries<'_> {
                     opaque: geometry.opaque,
                 })
                 .collect(),
+            Self::Spheres(spheres) => spheres.iter().map(Spheres::shape).collect(),
+            Self::LinearSweptSpheres(spheres) => {
+                spheres.iter().map(LinearSweptSpheres::shape).collect()
+            }
         }
     }
 }
@@ -1255,14 +1448,18 @@ fn count(count: usize, what: &str, of: &str, operation: &'static str) -> Result<
 /// Checks the geometries of a build or an update of a bottom-level
 /// structure and returns them with their counts.
 ///
-/// For an update, `built` is the shape of the build, and the pass over the
-/// indices of each geometry of triangles also compares them with those of
-/// the build, and fails when they differ.
+/// For an update, `built` is the shape of the build, which a build has none
+/// of, and the pass over the indices of each geometry of triangles also
+/// compares them with those of the build, and fails when they differ.
 pub(crate) fn check_geometries<'a>(
     geometries: &[BlasGeometry<'a>],
-    operation: &'static str,
     built: Option<&[GeometryShape]>,
 ) -> Result<Geometries<'a>> {
+    let purpose = match built {
+        Some(_) => Purpose::Update,
+        None => Purpose::Build,
+    };
+    let operation = purpose.operation();
     let Some(first) = geometries.first() else {
         return Err(invalid(
             operation,
@@ -1272,9 +1469,12 @@ pub(crate) fn check_geometries<'a>(
     let mut checked = match first.data {
         GeometryData::Triangles(_) => Geometries::Triangles(Vec::new()),
         GeometryData::Aabbs(_) => Geometries::Aabbs(Vec::new()),
+        GeometryData::Spheres(_) => Geometries::Spheres(Vec::new()),
+        GeometryData::LinearSweptSpheres(_) => Geometries::LinearSweptSpheres(Vec::new()),
     };
     for (index, geometry) in geometries.iter().enumerate() {
         let of = format!("the geometry {index} of the bottom-level acceleration structure");
+        check_settings(geometry, &of, purpose)?;
         match (&mut checked, geometry.data) {
             (Geometries::Triangles(list), GeometryData::Triangles(vertices)) => {
                 let built = built.and_then(|shape| shape.get(index));
@@ -1288,15 +1488,77 @@ pub(crate) fn check_geometries<'a>(
             (Geometries::Aabbs(list), GeometryData::Aabbs(boxes)) => {
                 list.push(check_aabbs(boxes, geometry, &of, operation)?);
             }
-            (Geometries::Triangles(_), GeometryData::Aabbs(_)) => {
-                return Err(mixed(&of, "boxes", "triangles", operation));
+            (Geometries::Spheres(list), GeometryData::Spheres(data)) => list.push(Spheres {
+                data,
+                opaque: geometry.opaque,
+            }),
+            (Geometries::LinearSweptSpheres(list), GeometryData::LinearSweptSpheres(data)) => {
+                list.push(LinearSweptSpheres {
+                    data,
+                    end_caps: geometry.end_caps.unwrap_or_default(),
+                    opaque: geometry.opaque,
+                });
             }
-            (Geometries::Aabbs(_), GeometryData::Triangles(_)) => {
-                return Err(mixed(&of, "triangles", "boxes", operation));
-            }
+            (
+                Geometries::Triangles(_)
+                | Geometries::Aabbs(_)
+                | Geometries::Spheres(_)
+                | Geometries::LinearSweptSpheres(_),
+                data,
+            ) => return Err(mixed(&of, data.noun(), first.data.noun(), operation)),
         }
     }
     Ok(checked)
+}
+
+/// What the checked geometries of a bottom-level structure are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    Build,
+    Update,
+}
+
+impl Purpose {
+    /// Returns the name of the operation, for an error.
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Build => BUILD_BLAS,
+            Self::Update => UPDATE,
+        }
+    }
+}
+
+/// Checks that `geometry` has only the settings that its kind takes, because
+/// a build reads no other, and that a geometry of an update names no micromap.
+fn check_settings(geometry: &BlasGeometry<'_>, of: &str, purpose: Purpose) -> Result<()> {
+    let operation = purpose.operation();
+    let triangles = matches!(geometry.data, GeometryData::Triangles(_));
+    let segments = matches!(geometry.data, GeometryData::LinearSweptSpheres(_));
+    let (what, takers) = if geometry.indices.is_some() && segments {
+        ("indices of `with_indices`", "triangles")
+    } else if geometry.indices.is_some() && !triangles {
+        ("indices", "triangles")
+    } else if geometry.micromap.is_some() && !triangles {
+        ("an opacity micromap", "triangles")
+    } else if geometry.end_caps.is_some() && !segments {
+        ("end caps", "linear swept spheres")
+    } else if geometry.micromap.is_some() && purpose == Purpose::Update {
+        return Err(invalid(
+            operation,
+            format!(
+                "{of} names an opacity micromap, and an update keeps the micromap of the build, so leave it out and give the geometry the opacity of the build, which is `with_opaque(false)` for one built with a micromap"
+            ),
+        ));
+    } else {
+        return Ok(());
+    };
+    Err(invalid(
+        operation,
+        format!(
+            "{of} holds {} and has {what}, which only {takers} take",
+            geometry.data.noun()
+        ),
+    ))
 }
 
 fn mixed(of: &str, kind: &str, first: &str, operation: &'static str) -> Error {
@@ -1386,10 +1648,13 @@ fn check_triangles<'a>(
         }
         None => None,
     };
+    let corners = indices.map_or(vertex_count, |(_, index_count)| index_count);
+    let micromap = check_micromap(geometry, corners / 3, of, operation)?;
     Ok(Triangles {
         vertices,
         vertex_count,
         indices,
+        micromap,
         opaque: geometry.opaque,
     })
 }
@@ -1400,12 +1665,6 @@ fn check_aabbs<'a>(
     of: &str,
     operation: &'static str,
 ) -> Result<Aabbs<'a>> {
-    if geometry.indices.is_some() {
-        return Err(invalid(
-            operation,
-            format!("{of} holds boxes and has indices, which only triangles take"),
-        ));
-    }
     let count = count(boxes.len(), "boxes", of, operation)?;
     if count == 0 {
         return Err(invalid(operation, format!("{of} has no box")));
@@ -1441,77 +1700,46 @@ fn differs(index: usize, what: &str) -> String {
 }
 
 /// Returns how the checked geometries `of_update` of an update differ from
-/// the shape `of_build` of the build, apart from the contents of their
-/// indices, which [`check_geometries`] compares, or `None` when they do not.
+/// the shape `of_build` of the build, or `None` when they do not.
+///
+/// It does not compare the contents of the indices of triangles, which
+/// [`check_geometries`] compares.
 pub(crate) fn shape_difference(
     of_build: &[GeometryShape],
     of_update: &Geometries<'_>,
 ) -> Option<String> {
-    let updated: Vec<(u32, Option<bool>, bool)> = match of_update {
-        Geometries::Triangles(list) => list
-            .iter()
-            .map(|geometry| {
-                (
-                    geometry.vertex_count,
-                    Some(geometry.indices.is_some()),
-                    geometry.opaque,
-                )
-            })
-            .collect(),
-        Geometries::Aabbs(list) => list
-            .iter()
-            .map(|geometry| (geometry.count, None, geometry.opaque))
-            .collect(),
-    };
-    if of_build.len() != updated.len() {
+    match of_update {
+        Geometries::Triangles(list) => first_difference(of_build, list, Triangles::difference),
+        Geometries::Aabbs(list) => first_difference(of_build, list, Aabbs::difference),
+        Geometries::Spheres(list) => first_difference(of_build, list, Spheres::difference),
+        Geometries::LinearSweptSpheres(list) => {
+            first_difference(of_build, list, LinearSweptSpheres::difference)
+        }
+    }
+}
+
+/// Returns the message of the first geometry of `of_update` for which
+/// `difference` names a difference from the geometry of `of_build` at its
+/// position, or of different numbers of geometries.
+fn first_difference<T>(
+    of_build: &[GeometryShape],
+    of_update: &[T],
+    difference: impl Fn(&T, &GeometryShape) -> Option<&'static str>,
+) -> Option<String> {
+    if of_build.len() != of_update.len() {
         return Some(format!(
             "the update has {} geometries, and the build of the bottom-level acceleration structure had {}",
-            updated.len(),
+            of_update.len(),
             of_build.len()
         ));
     }
-    of_build.iter().zip(updated).enumerate().find_map(
-        |(index, (built, (count, has_indices, opaque)))| {
-            let what = match (built, has_indices) {
-                (GeometryShape::Triangles { .. }, None)
-                | (GeometryShape::Aabbs { .. }, Some(_)) => "its kind",
-                (
-                    GeometryShape::Triangles {
-                        vertex_count,
-                        indices,
-                        opaque: built_opaque,
-                    },
-                    Some(has_indices),
-                ) => {
-                    if *vertex_count != count {
-                        "its vertex count"
-                    } else if indices.is_some() != has_indices {
-                        "its indices"
-                    } else if *built_opaque != opaque {
-                        "its opacity"
-                    } else {
-                        return None;
-                    }
-                }
-                (
-                    GeometryShape::Aabbs {
-                        count: built_count,
-                        opaque: built_opaque,
-                    },
-                    None,
-                ) => {
-                    if *built_count != count {
-                        "its count of boxes"
-                    } else if *built_opaque != opaque {
-                        "its opacity"
-                    } else {
-                        return None;
-                    }
-                }
-            };
-            Some(differs(index, what))
-        },
-    )
+    of_build
+        .iter()
+        .zip(of_update)
+        .enumerate()
+        .find_map(|(index, (built, geometry))| {
+            difference(geometry, built).map(|what| differs(index, what))
+        })
 }
 
 /// Checks the instances of a build or an update of a top-level structure on
