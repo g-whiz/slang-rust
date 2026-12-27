@@ -405,6 +405,29 @@ fn pipeline(args_name: &Ident, plan: &Plan) -> TokenStream {
                 self.pipeline.trace(ray_generation.name()) #(#calls)* .dispatch(size)
             }
 
+            /// Adds a trace of `size[0]` by `size[1]` by `size[2]` rays from a
+            /// ray generation entry point of the pipeline to `batch`.
+            ///
+            /// A [`slango::Batch`] holds commands that the GPU runs in one
+            /// submission, in the order in which they were added. The rays run
+            /// once the batch is submitted.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`slango::Error`] for the reasons that
+            /// [`slango::Trace::record`] gives, such as a batch of another
+            /// device.
+            pub fn record(
+                &self,
+                batch: &mut ::slango::Batch,
+                ray_generation: #ray_generation,
+                args: &#args_name #elided,
+                size: [u32; 3],
+            ) -> ::slango::Result<()> {
+                #use_args
+                self.pipeline.trace(ray_generation.name()) #(#calls)* .record(batch, size)
+            }
+
             /// Returns the pipeline of `slango`, for a trace that sets its
             /// parameters by name.
             #[must_use]

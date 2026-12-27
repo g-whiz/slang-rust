@@ -267,8 +267,9 @@
 //! - A generic entry point gets no item, because it has no code until a link
 //!   gives it its types. Reach its specialization through `Shader::module`.
 //! - The method, the kernel struct, and the arguments struct of a kernel that
-//!   uses an acceleration structure, and every item for ray tracing
-//!   pipelines, exist only with the feature `rhi` of `slango`. With the
+//!   uses an acceleration structure, the methods `record_indirect` and
+//!   `dispatch_indirect` of every kernel struct, and every item for ray
+//!   tracing pipelines, exist only with the feature `rhi` of `slango`. With the
 //!   feature `wgpu`, a program that names one of them fails to compile with an
 //!   error such as `E0432` or `E0599`, whose text does not name the feature.
 //! - Three limits that a `RayTracingPipelineOptions` states are not checked
@@ -414,7 +415,29 @@
 //! The generated items follow the Slang file. A change of the file can change
 //! them, whatever the version of this crate.
 //!
+//! # Changes from 1.0.0
+//!
+//! The generated structs gained methods. A program that defines an inherent
+//! method of its own with the name of one of them on the same struct no longer
+//! compiles, because the name is then defined twice. Rename that method. The
+//! new methods are these:
+//!
+//! - `record` and `record_groups` of each kernel struct and, with the feature
+//!   `rhi` of `slango`, `record_indirect` and `dispatch_indirect`.
+//! - `record` of `ShaderRayTracingPipeline`.
+//! - `Shader::link_modules` and `Shader::from_module`, with the feature `rhi`
+//!   of `slango`. When a kernel has one of these names, `Shader` has the
+//!   method that returns the kernel, and not the link method of that name.
+//!
+//! The macro now reports a kernel that uses two parameters with one path with
+//! an error that names the kernel and the path. In most cases, the release
+//! `1.0.0` reported two items that become one Rust name instead. Rename one of
+//! the two parameters.
+//!
 //! # Changes from 0.2.0-alpha.1
+//!
+//! This section describes the release `1.0.0`. The section
+//! [Changes from 1.0.0](#changes-from-100) lists what came after it.
 //!
 //! A Slang file with a ray generation entry point, a function marked
 //! `[shader("raygeneration")]`, can fail to compile although the published
@@ -567,6 +590,13 @@ const EXPECTED_PATH: &str =
 ///   The method, the kernel struct, and the arguments struct of a kernel that
 ///   uses an acceleration structure exist only with the feature `rhi` of
 ///   `slango`.
+///
+///   The methods `record` and `record_groups` of the kernel struct add the
+///   same runs to a [`slango::Batch`](../slango/struct.Batch.html), which
+///   submits several commands together. `record_indirect` and
+///   `dispatch_indirect` read the number of thread groups from an element of
+///   a buffer, which another kernel can write, and exist only with the
+///   feature `rhi` of `slango`.
 /// - For each kernel, an arguments struct, such as `SaxpyArgs`, with one
 ///   public field for each parameter, named after its path in snake case. A
 ///   plain value is a `bool`, `i32`, `u32`, or `f32`, or an array of them for
@@ -606,7 +636,8 @@ const EXPECTED_PATH: &str =
 ///     and `with_max_attribute_size`, have no default, and the creation of a
 ///     pipeline without one of them fails.
 ///   - `ShaderRayTracingPipeline`, whose method `trace` traces rays from a ray
-///     generation entry point, and whose method `pipeline` returns the
+///     generation entry point, whose method `record` adds such a trace to a
+///     `slango::Batch`, and whose method `pipeline` returns the
 ///     [`slango::RayTracingPipeline`](../slango/struct.RayTracingPipeline.html).
 ///   - `RayTracingArgs`, the arguments of a trace, with one public field for
 ///     each global parameter of the file, by the rules of the arguments of a

@@ -63,7 +63,7 @@ This document calls those files the writing guide, the coding standard, the arch
 - compute pass: The part of a command encoder in which compute pipelines are bound and dispatched.
 - compute pipeline: A GPU object that holds a compiled compute shader.
 - cooperative vector: A vector of a shader whose product with a matrix in a buffer the device computes with dedicated hardware. Its matrix is in one of four layouts, two of which, `InferencingOptimal` and `TrainingOptimal`, only the device knows.
-- debug callback: The object through which slang-rhi reports messages of its debug device, the validation layer, the driver, and Slang (Section 3.3 of the sys design).
+- debug callback: The object through which slang-rhi reports its own messages, those of its debug device among them, and the messages of the driver and of Slang (Section 3.3 of the sys design). Section 3 states when it reports those of a validation layer.
 - debug group: A named range of the commands of a command encoder, which a tool that captures or validates a frame shows under its name.
 - debug device: The layer of slang-rhi that wraps a device when `DeviceDesc::enableValidation` is set and checks each call into slang-rhi against slang-rhi's own rules (`src/rhi.cpp:341-356`). It is not a validation layer of the graphics API.
 - fence: An object of a device that holds a 64-bit value. A submission signals a fence, which raises its value once the work of the submission has finished, and the host or a later submission waits until the fence reaches a value. On Vulkan, a fence of slang-rhi is a timeline semaphore and not a `VkFence`.
@@ -95,6 +95,10 @@ The element type layout of a root shader object is the struct of the global para
 `ShaderProgram::compileShaders` holds a `std::mutex` while it compiles (`src/shader.cpp:113`), and the debug callback runs while that mutex is held. A second lock of a `std::mutex` by the thread that holds it is undefined behaviour.
 
 slang-rhi checks the arguments of a call against the rules of the graphics API only in its debug device. Without the debug device, it passes them to the driver unchecked. The validation layer of Vulkan, which checks valid use, is turned on only through `IRHI::enableDebugLayers` (`src/vulkan/vk-device.cpp:382-449`), which affects the whole process and cannot be turned off again.
+
+The recorded slang-rhi registers a callback for the messages of the Khronos validation layer or of the D3D12 debug layer in two cases only: when its own option for these layers is on, or, on Vulkan, when `DeviceDesc::enableRayTracingValidation` is set (`src/vulkan/vk-device.cpp:515-534`, `src/d3d12/d3d12-device.cpp:553-617`). The crate sets neither, so the messages of a layer that the environment turns on do not reach the debug callback.
+
+slang-rhi would report such messages with the source `Driver` (`src/vulkan/vk-device.cpp:275`, `src/d3d12/d3d12-device.cpp:270`). It gives the source `Layer` only to its own messages, which come from the debug device (`src/debug-layer/debug-helper-functions.h:62`) and, without it, from the code of its backends (such as `src/vulkan/vk-shader-object-layout.cpp:24-28`).
 
 The `IRHI` instance is one object of the process, which any thread reaches through `rhiGetInstance`, and slang-rhi documents no threading rule for it (Section 3.3 of the sys design).
 
@@ -604,7 +608,7 @@ The name is the text of `AdapterInfo::name` (`include/slang-rhi.h:3076`) up to i
 
 The description holds the closure in an `Arc`, so one `DeviceDesc` can open several devices, each of which holds a clone of the `Arc`. `DeviceDesc` is `Clone`, and a clone shares the global session and the closure.
 
-`with_validation` turns the debug device of slang-rhi on or off (Section 3). It takes a `bool`, because validation is a setting of slang-rhi and the name of the method says what `true` means. It turns on no validation layer of the graphics API, and its documentation says so. Whether the crate offers that layer is RHQ-6.
+`with_validation` turns the debug device of slang-rhi on or off (Section 3). It takes a `bool`, because validation is a setting of slang-rhi and the name of the method says what `true` means. It turns on no validation layer of the graphics API, and its documentation says so. The documentation of `with_debug_callback` says that the closure receives no message of such a layer (Section 3). Whether the crate offers that layer is RHQ-6.
 
 RHI-5. `Device::new(desc: &DeviceDesc) -> Result<Device>` MUST pass the global session of the description in `SlangDesc::slangGlobalSession`, and MUST NOT let slang-rhi create a global session of its own. With an adapter, it MUST check that its device type equals the device type of the description, or fail with the kind `InvalidArgument`, and MUST fetch the adapter again by its device type and position for the call, failing with `InvalidArgument` when the position no longer exists. It MUST set `pipelineCompilationMode` of the native descriptor to `Serial`.
 

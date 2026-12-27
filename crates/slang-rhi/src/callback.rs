@@ -53,8 +53,8 @@ impl DebugMessageType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DebugMessageSource {
-    /// The validation layer of the graphics API, or slang-rhi's own
-    /// validation.
+    /// slang-rhi itself: its debug device, or a problem that it finds without
+    /// the debug device, such as a feature that a backend does not implement.
     Layer,
     /// The graphics driver.
     Driver,

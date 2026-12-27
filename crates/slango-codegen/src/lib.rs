@@ -107,6 +107,14 @@
 //!
 //! The promise does not cover items that the documentation hides.
 //!
+//! # Changes from 1.0.0
+//!
+//! For a kernel that uses two parameters with one path, [`generate`] now fails
+//! with the kind [`ErrorKind::Compile`], where it failed with
+//! [`ErrorKind::NameConflict`] in most cases. The section of the same name in
+//! the crate documentation of `slango-macros` has the details and lists the
+//! changes of the generated items.
+//!
 //! # Changes from 0.2.0-alpha.1
 //!
 //! [`generate`] refuses some Slang files that the published release

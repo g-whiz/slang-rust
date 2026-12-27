@@ -4,7 +4,7 @@
 //! which has none of these items.
 
 use slango::{
-    Aabb, Blas, BlasGeometry, BlasOptions, Buffer, ColourFormat, Device, Instance, Sampler,
+    Aabb, Batch, Blas, BlasGeometry, BlasOptions, Buffer, ColourFormat, Device, Instance, Sampler,
     SamplerOptions, Texture, Tlas, TlasOptions,
 };
 
@@ -27,6 +27,12 @@ mod queries {
     );
 }
 
+mod record_rays {
+    slango_macros::shader!(
+        "../../../../../crates/slango-macros/tests/macros/shaders/record-rays.slang"
+    );
+}
+
 use hit_groups::{
     AnyHit, Callable, ClosestHit, Intersection, Miss, RayGeneration, RayInput, RayOutput,
     RayTracingArgs, RayTracingPipelineOptions, ShaderHitGroup, ShaderRayTracingPipeline, Tint,
@@ -36,6 +42,23 @@ assert_not_impl!(ShaderRayTracingPipeline: Send);
 assert_not_impl!(ShaderRayTracingPipeline: Sync);
 assert_not_impl!(RayTracingArgs<'static>: Send);
 assert_not_impl!(RayTracingArgs<'static>: Sync);
+
+/// The type of the method of the pipeline of `record-rays.slang` that records
+/// into a batch.
+type RecordRays = fn(
+    &record_rays::ShaderRayTracingPipeline,
+    &mut Batch,
+    record_rays::RayGeneration,
+    &record_rays::RayTracingArgs<'_>,
+    [u32; 3],
+) -> slango::Result<()>;
+
+const _: RecordRays = record_rays::ShaderRayTracingPipeline::record;
+
+/// The type of the method that returns the kernel `record` of the same file.
+type RecordKernel = fn(&record_rays::Shader) -> slango::Result<record_rays::Record>;
+
+const _: RecordKernel = record_rays::Shader::record;
 
 /// The features that a trace through a pipeline needs.
 const PIPELINE_NEEDS: &[RayTracingFeature] = &[
@@ -121,7 +144,8 @@ fn scene(device: &Device) -> slango::Result<Tlas> {
 
 /// Traces [`rays`] on `device` through the generated items and through the
 /// runtime API with the same arguments, and checks that both write
-/// [`EXPECTED`] and that they write the same bits.
+/// [`EXPECTED`] and that they write the same bits, as the typed trace does
+/// when a batch runs it.
 fn assert_a_typed_trace_equals_the_runtime_api(
     device: &Device,
     shader: &hit_groups::Shader,
@@ -148,9 +172,8 @@ fn assert_a_typed_trace_equals_the_runtime_api(
         settings_ignored_id: 4,
         tints: &tints,
     };
-    shader
-        .ray_tracing_pipeline(&OPTIONS)?
-        .trace(RayGeneration::CastRays, &args, [5, 1, 1])?;
+    let pipeline = shader.ray_tracing_pipeline(&OPTIONS)?;
+    pipeline.trace(RayGeneration::CastRays, &args, [5, 1, 1])?;
     let typed = typed.read()?;
     for (output, (value, id)) in typed.iter().zip(EXPECTED) {
         let near = output
@@ -163,6 +186,16 @@ fn assert_a_typed_trace_equals_the_runtime_api(
             "a ray wrote {output:?}, expected {value:?} and {id}"
         );
     }
+
+    let recorded = Buffer::<RayOutput>::zeroed(device, EXPECTED.len())?;
+    let args = RayTracingArgs {
+        outputs: &recorded,
+        ..args
+    };
+    let mut batch = device.batch()?;
+    pipeline.record(&mut batch, RayGeneration::CastRays, &args, [5, 1, 1])?;
+    batch.submit()?;
+    assert_eq!(typed, recorded.read()?);
 
     let runtime = Buffer::<RayOutput>::zeroed(device, EXPECTED.len())?;
     slango::RayTracingPipeline::builder(shader.module())

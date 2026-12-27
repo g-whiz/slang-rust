@@ -2,7 +2,8 @@
 //! of its user.
 
 use slango::{
-    Buffer, Device, ErrorKind, LinkModule, LinkOptions, LinkSession, Module, Specialization,
+    Buffer, Device, DispatchArguments, ErrorKind, IndirectPromise, LinkModule, LinkOptions,
+    LinkSession, Module, Specialization,
 };
 
 use crate::common::device;
@@ -99,6 +100,40 @@ fn typed_kernels_run_the_code_of_a_module_that_a_user_wrote() -> slango::Result<
     let shader = bindings::Shader::from_module(linked(&session, USER, &options)?);
     assert_eq!(tinted(&device, &shader)?, [3.0, 6.0, 9.0]);
     assert_eq!(tinted_with(&device, shader.module())?, [1.5, 2.5, 3.5]);
+    Ok(())
+}
+
+#[expect(
+    unsafe_code,
+    reason = "only an unsafe function creates the promise of an indirect command"
+)]
+#[test]
+fn a_typed_kernel_with_the_code_of_a_user_records_into_a_batch() -> slango::Result<()> {
+    let device = device();
+    let module = linked(&LinkSession::new(&device)?, USER, &LinkOptions::new())?;
+    let shader = bindings::Shader::from_module(module);
+    let values = Buffer::from_slice(&device, &[1.0_f32, 2.0, 3.0])?;
+    let args = bindings::TintValuesArgs {
+        values: &values,
+        samples: &Buffer::zeroed(&device, 1)?,
+        sums: &Buffer::zeroed(&device, 1)?,
+    };
+    let counts = DispatchArguments {
+        thread_groups: [2, 1, 1],
+    };
+    let counts = Buffer::from_slice(&device, &[counts])?;
+    // SAFETY: the one command that gets the promise reads the counts
+    // [2, 1, 1], which every device allows and nothing overwrites, and runs
+    // `tintValues`, whose code does not use the buffer of the counts.
+    let promise = unsafe { IndirectPromise::new() };
+
+    let tint = shader.tint_values()?;
+    let mut batch = device.batch()?;
+    tint.record(&mut batch, &args, [3, 1, 1])?;
+    tint.record_indirect(&mut batch, &args, &counts, 0, promise)?;
+    assert_eq!(values.read()?, [1.0, 2.0, 3.0]);
+    batch.submit()?;
+    assert_eq!(values.read()?, [9.0, 18.0, 9.0]);
     Ok(())
 }
 

@@ -5,7 +5,9 @@ use slango::{
 };
 
 use super::texture::device;
-use crate::common::{BLUE, FLAT, RED, Triangles, kernel, load, render_pipeline, sampler, texture};
+use crate::common::{
+    BACKEND, BLUE, FLAT, RED, Triangles, kernel, load, render_pipeline, sampler, texture,
+};
 
 pub(in crate::gpu) const HDR: TextureFormat = TextureFormat::Rgba16Float;
 
@@ -36,7 +38,7 @@ pub(in crate::gpu) fn offers(device: &Device, format: TextureFormat, uses: Forma
     let offered = support.contains(uses);
     if !offered {
         println!(
-            "skipped: the adapter {} does not offer {uses:?} of {format:?}",
+            "skipped: the backend {BACKEND} on the adapter {} does not offer {uses:?} of {format:?}",
             device.adapter_name()
         );
     }

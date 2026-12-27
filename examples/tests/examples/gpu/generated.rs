@@ -6,6 +6,8 @@
 //! the same shaders.
 
 #[cfg(feature = "rhi")]
+mod batches;
+#[cfg(feature = "rhi")]
 mod linking;
 #[cfg(feature = "rhi")]
 mod ray_tracing;

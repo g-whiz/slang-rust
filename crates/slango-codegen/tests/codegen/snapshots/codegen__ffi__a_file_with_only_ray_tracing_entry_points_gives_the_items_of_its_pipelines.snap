@@ -568,6 +568,37 @@ impl ::core::default::Default for Fade {
                 .sampler("linear", args.linear)
                 .dispatch(size)
         }
+        /// Adds a trace of `size[0]` by `size[1]` by `size[2]` rays from a
+        /// ray generation entry point of the pipeline to `batch`.
+        ///
+        /// A [`slango::Batch`] holds commands that the GPU runs in one
+        /// submission, in the order in which they were added. The rays run
+        /// once the batch is submitted.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Trace::record`] gives, such as a batch of another
+        /// device.
+        pub fn record(
+            &self,
+            batch: &mut ::slango::Batch,
+            ray_generation: RayGeneration,
+            args: &RayTracingArgs<'_>,
+            size: [u32; 3],
+        ) -> ::slango::Result<()> {
+            self.pipeline
+                .trace(ray_generation.name())
+                .set("fade.near", args.fade.near)
+                .set("fade.colour", args.fade.colour)
+                .bind("rays", args.rays)
+                .bind("results", args.results)
+                .bind("spare", args.spare)
+                .tlas("scene", args.scene)
+                .texture("sky", args.sky)
+                .sampler("linear", args.linear)
+                .record(batch, size)
+        }
         /// Returns the pipeline of `slango`, for a trace that sets its
         /// parameters by name.
         #[must_use]

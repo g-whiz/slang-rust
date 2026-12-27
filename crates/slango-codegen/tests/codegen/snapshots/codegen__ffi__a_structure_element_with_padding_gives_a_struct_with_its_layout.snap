@@ -245,6 +245,10 @@ pub struct StepArgs<'a> {
 ///
 /// A kernel is a function of the module that runs on many threads of
 /// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+///
+/// The methods `record_indirect` and `dispatch_indirect`, which read
+/// the number of thread groups from a buffer, exist only with the
+/// feature `rhi` of `slango`.
 #[derive(Clone, Debug)]
 pub struct Step {
     kernel: ::slango::Kernel,
@@ -256,6 +260,9 @@ impl Step {
     pub const THREAD_GROUP_SIZE: [u32; 3] = [64, 1, 1];
     /// Runs the kernel with `args` on at least `elements` threads
     /// along x, y, and z, in as many thread groups as that needs.
+    ///
+    /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+    /// run together.
     ///
     /// # Errors
     ///
@@ -269,9 +276,11 @@ impl Step {
     ) -> ::slango::Result<()> {
         self.kernel.call().bind("particles", args.particles).dispatch(elements)
     }
-    /// Runs the kernel with `args` on `groups` thread groups, sets of
-    /// [`Self::THREAD_GROUP_SIZE`] threads that run together, along
-    /// x, y, and z.
+    /// Runs the kernel with `args` on `groups` thread groups along x, y,
+    /// and z.
+    ///
+    /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+    /// run together.
     ///
     /// # Errors
     ///
@@ -285,11 +294,138 @@ impl Step {
     ) -> ::slango::Result<()> {
         self.kernel.call().bind("particles", args.particles).dispatch_groups(groups)
     }
+    /// Adds a run of the kernel with `args` to `batch`, on at least
+    /// `elements` threads along x, y, and z, in as many thread groups
+    /// as that needs.
+    ///
+    /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+    /// run together.
+    ///
+    /// A [`slango::Batch`] holds commands that the GPU runs in one
+    /// submission, in the order in which they were added. The kernel runs
+    /// once the batch is submitted.
+    ///
+    /// Batches need the feature `rhi` of `slango`. With the feature `wgpu`,
+    /// [`slango::Device::batch`] fails with
+    /// [`slango::ErrorKind::Unsupported`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Call::record`] gives, such as a batch of another
+    /// device.
+    pub fn record(
+        &self,
+        batch: &mut ::slango::Batch,
+        args: &StepArgs<'_>,
+        elements: [u32; 3],
+    ) -> ::slango::Result<()> {
+        self.kernel.call().bind("particles", args.particles).record(batch, elements)
+    }
+    /// Adds a run of the kernel with `args` to `batch`, on `groups`
+    /// thread groups along x, y, and z.
+    ///
+    /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+    /// run together.
+    ///
+    /// A [`slango::Batch`] holds commands that the GPU runs in one
+    /// submission, in the order in which they were added. The kernel runs
+    /// once the batch is submitted.
+    ///
+    /// Batches need the feature `rhi` of `slango`. With the feature `wgpu`,
+    /// [`slango::Device::batch`] fails with
+    /// [`slango::ErrorKind::Unsupported`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`slango::Error`] for the reasons that
+    /// [`slango::Call::record_groups`] gives, such as a batch of
+    /// another device.
+    pub fn record_groups(
+        &self,
+        batch: &mut ::slango::Batch,
+        args: &StepArgs<'_>,
+        groups: [u32; 3],
+    ) -> ::slango::Result<()> {
+        self.kernel.call().bind("particles", args.particles).record_groups(batch, groups)
+    }
     /// Returns the kernel, for a call that sets its parameters by
     /// name.
     #[must_use]
     pub fn kernel(&self) -> &::slango::Kernel {
         &self.kernel
+    }
+}
+::slango::__private::rhi_only! {
+    impl Step {
+        /// Adds a run of the kernel with `args` to `batch`, on as many
+        /// thread groups as the element `index` of the buffer `indirect`
+        /// gives when the command runs.
+        ///
+        /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+        /// run together.
+        ///
+        /// A [`slango::Batch`] holds commands that the GPU runs in one
+        /// submission, in the order in which they were added. The kernel runs
+        /// once the batch is submitted.
+        ///
+        /// The element holds the counts of thread groups along x, y, and
+        /// z as three 32-bit integers, so that an earlier command of the
+        /// batch can compute them. `slango` cannot check the counts, so
+        /// `promise` states that this command keeps the contract of
+        /// [`slango::IndirectPromise::new`].
+        ///
+        /// This method exists only when `slango` is built with its feature
+        /// `rhi`.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::record_indirect`] gives, such as an element
+        /// type that is not three 32-bit integers.
+        pub fn record_indirect<T: ::slango::Element>(
+            &self,
+            batch: &mut ::slango::Batch,
+            args: &StepArgs<'_>,
+            indirect: &::slango::Buffer<T>,
+            index: usize,
+            promise: ::slango::IndirectPromise,
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .bind("particles", args.particles)
+                .record_indirect(batch, indirect, index, promise)
+        }
+        /// Runs the kernel with `args` on as many thread groups as the
+        /// element `index` of the buffer `indirect` gives when the kernel
+        /// runs.
+        ///
+        /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+        /// run together.
+        ///
+        /// The element and `promise` are those of
+        /// [`Self::record_indirect`].
+        ///
+        /// This method exists only when `slango` is built with its feature
+        /// `rhi`.
+        ///
+        /// # Errors
+        ///
+        /// Returns a [`slango::Error`] for the reasons that
+        /// [`slango::Call::dispatch_indirect`] gives, such as an element
+        /// type that is not three 32-bit integers.
+        pub fn dispatch_indirect<T: ::slango::Element>(
+            &self,
+            args: &StepArgs<'_>,
+            indirect: &::slango::Buffer<T>,
+            index: usize,
+            promise: ::slango::IndirectPromise,
+        ) -> ::slango::Result<()> {
+            self.kernel
+                .call()
+                .bind("particles", args.particles)
+                .dispatch_indirect(indirect, index, promise)
+        }
     }
 }
 impl Shader {

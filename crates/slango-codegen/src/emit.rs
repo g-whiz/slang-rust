@@ -317,18 +317,25 @@ impl Kernels {
                 format!("the arguments of the kernel `{slang_name}`"),
             )?;
             let method_name = shader_items.take(snake_case(slang_name), what)?;
-            let kernel_items = kernel_items(kernel, &type_name, &args_name)?;
+            let KernelItems {
+                items: kernel_items,
+                indirect,
+            } = kernel_items(kernel, &type_name, &args_name)?;
             let method = kernel_method(slang_name, &method_name, &type_name);
             let method_name = method_name.to_string();
             let doc = if uses_acceleration_structure(kernel) {
                 items.push(quote! {
-                    ::slango::__private::rhi_only! { #kernel_items #method }
+                    ::slango::__private::rhi_only! { #kernel_items #indirect #method }
                 });
                 format!(
                     " The method `{method_name}` returns the kernel `{slang_name}`, which uses an acceleration structure, so the method exists only with the feature `rhi` of `slango`."
                 )
             } else {
-                items.push(quote!(#kernel_items #method));
+                items.push(quote! {
+                    #kernel_items
+                    ::slango::__private::rhi_only! { #indirect }
+                    #method
+                });
                 let target = method_name.strip_prefix("r#").unwrap_or(&method_name);
                 format!(
                     " The method [`{method_name}`](Self::{target}) returns the kernel `{slang_name}`."
@@ -530,11 +537,21 @@ fn has_no_argument(parameter: &Parameter) -> bool {
     )
 }
 
+/// The items of one kernel, apart from its method of `Shader`.
+struct KernelItems {
+    /// The arguments struct and the kernel struct with the methods that both
+    /// backends have.
+    items: TokenStream,
+    /// The block with the indirect methods of the kernel struct, which only
+    /// the backend rhi has.
+    indirect: TokenStream,
+}
+
 fn kernel_items(
     kernel: &KernelInterface,
     type_name: &Ident,
     args_name: &Ident,
-) -> Result<TokenStream> {
+) -> Result<KernelItems> {
     let plan = plan_arguments(Inputs::of_kernel(kernel))?;
     let KernelInterface {
         name,
@@ -559,8 +576,77 @@ fn kernel_items(
     let args_doc = format!(" The arguments of the kernel `{name}`, one field for each parameter.");
     let kernel_doc =
         format!(" The kernel `{name}` of the module, which [`{args_name}`] gives its arguments.");
+    let indirect = quote! {
+        impl #type_name {
+            /// Adds a run of the kernel with `args` to `batch`, on as many
+            /// thread groups as the element `index` of the buffer `indirect`
+            /// gives when the command runs.
+            ///
+            /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+            /// run together.
+            ///
+            /// A [`slango::Batch`] holds commands that the GPU runs in one
+            /// submission, in the order in which they were added. The kernel runs
+            /// once the batch is submitted.
+            ///
+            /// The element holds the counts of thread groups along x, y, and
+            /// z as three 32-bit integers, so that an earlier command of the
+            /// batch can compute them. `slango` cannot check the counts, so
+            /// `promise` states that this command keeps the contract of
+            /// [`slango::IndirectPromise::new`].
+            ///
+            /// This method exists only when `slango` is built with its feature
+            /// `rhi`.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`slango::Error`] for the reasons that
+            /// [`slango::Call::record_indirect`] gives, such as an element
+            /// type that is not three 32-bit integers.
+            pub fn record_indirect<T: ::slango::Element>(
+                &self,
+                batch: &mut ::slango::Batch,
+                args: &#args_name #elided,
+                indirect: &::slango::Buffer<T>,
+                index: usize,
+                promise: ::slango::IndirectPromise,
+            ) -> ::slango::Result<()> {
+                #use_args
+                self.kernel.call() #calls .record_indirect(batch, indirect, index, promise)
+            }
 
-    Ok(quote! {
+            /// Runs the kernel with `args` on as many thread groups as the
+            /// element `index` of the buffer `indirect` gives when the kernel
+            /// runs.
+            ///
+            /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+            /// run together.
+            ///
+            /// The element and `promise` are those of
+            /// [`Self::record_indirect`].
+            ///
+            /// This method exists only when `slango` is built with its feature
+            /// `rhi`.
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`slango::Error`] for the reasons that
+            /// [`slango::Call::dispatch_indirect`] gives, such as an element
+            /// type that is not three 32-bit integers.
+            pub fn dispatch_indirect<T: ::slango::Element>(
+                &self,
+                args: &#args_name #elided,
+                indirect: &::slango::Buffer<T>,
+                index: usize,
+                promise: ::slango::IndirectPromise,
+            ) -> ::slango::Result<()> {
+                #use_args
+                self.kernel.call() #calls .dispatch_indirect(indirect, index, promise)
+            }
+        }
+    };
+
+    let items = quote! {
         #[doc = #args_doc]
         ///
         /// Each field holds the value or the resource that the call gives the
@@ -577,6 +663,10 @@ fn kernel_items(
         ///
         /// A kernel is a function of the module that runs on many threads of
         /// the GPU at once, in groups of [`Self::THREAD_GROUP_SIZE`] threads.
+        ///
+        /// The methods `record_indirect` and `dispatch_indirect`, which read
+        /// the number of thread groups from a buffer, exist only with the
+        /// feature `rhi` of `slango`.
         #[derive(Clone, Debug)]
         pub struct #type_name {
             kernel: ::slango::Kernel,
@@ -591,6 +681,9 @@ fn kernel_items(
             /// Runs the kernel with `args` on at least `elements` threads
             /// along x, y, and z, in as many thread groups as that needs.
             ///
+            /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+            /// run together.
+            ///
             /// # Errors
             ///
             /// Returns a [`slango::Error`] for the reasons that
@@ -601,9 +694,11 @@ fn kernel_items(
                 self.kernel.call() #calls .dispatch(elements)
             }
 
-            /// Runs the kernel with `args` on `groups` thread groups, sets of
-            /// [`Self::THREAD_GROUP_SIZE`] threads that run together, along
-            /// x, y, and z.
+            /// Runs the kernel with `args` on `groups` thread groups along x, y,
+            /// and z.
+            ///
+            /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+            /// run together.
             ///
             /// # Errors
             ///
@@ -615,6 +710,65 @@ fn kernel_items(
                 self.kernel.call() #calls .dispatch_groups(groups)
             }
 
+            /// Adds a run of the kernel with `args` to `batch`, on at least
+            /// `elements` threads along x, y, and z, in as many thread groups
+            /// as that needs.
+            ///
+            /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+            /// run together.
+            ///
+            /// A [`slango::Batch`] holds commands that the GPU runs in one
+            /// submission, in the order in which they were added. The kernel runs
+            /// once the batch is submitted.
+            ///
+            /// Batches need the feature `rhi` of `slango`. With the feature `wgpu`,
+            /// [`slango::Device::batch`] fails with
+            /// [`slango::ErrorKind::Unsupported`].
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`slango::Error`] for the reasons that
+            /// [`slango::Call::record`] gives, such as a batch of another
+            /// device.
+            pub fn record(
+                &self,
+                batch: &mut ::slango::Batch,
+                args: &#args_name #elided,
+                elements: [u32; 3],
+            ) -> ::slango::Result<()> {
+                #use_args
+                self.kernel.call() #calls .record(batch, elements)
+            }
+
+            /// Adds a run of the kernel with `args` to `batch`, on `groups`
+            /// thread groups along x, y, and z.
+            ///
+            /// A thread group is a set of [`Self::THREAD_GROUP_SIZE`] threads that
+            /// run together.
+            ///
+            /// A [`slango::Batch`] holds commands that the GPU runs in one
+            /// submission, in the order in which they were added. The kernel runs
+            /// once the batch is submitted.
+            ///
+            /// Batches need the feature `rhi` of `slango`. With the feature `wgpu`,
+            /// [`slango::Device::batch`] fails with
+            /// [`slango::ErrorKind::Unsupported`].
+            ///
+            /// # Errors
+            ///
+            /// Returns a [`slango::Error`] for the reasons that
+            /// [`slango::Call::record_groups`] gives, such as a batch of
+            /// another device.
+            pub fn record_groups(
+                &self,
+                batch: &mut ::slango::Batch,
+                args: &#args_name #elided,
+                groups: [u32; 3],
+            ) -> ::slango::Result<()> {
+                #use_args
+                self.kernel.call() #calls .record_groups(batch, groups)
+            }
+
             /// Returns the kernel, for a call that sets its parameters by
             /// name.
             #[must_use]
@@ -622,7 +776,8 @@ fn kernel_items(
                 &self.kernel
             }
         }
-    })
+    };
+    Ok(KernelItems { items, indirect })
 }
 
 fn argument(owner: Owner<'_>, parameter: &Parameter, scope: &mut Scope) -> Result<Argument> {

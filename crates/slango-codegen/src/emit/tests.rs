@@ -332,6 +332,116 @@ fn a_kernel_without_parameters_has_empty_arguments_that_its_dispatch_reads() {
     );
 }
 
+/// The start of each method of a kernel struct that records into a batch,
+/// with the call of `slango` that ends it.
+const RECORDING: [(&str, &str); 2] = [
+    ("pub fn record(", ".record(batch, elements)"),
+    ("pub fn record_groups(", ".record_groups(batch, groups)"),
+];
+
+/// The start of each indirect method of a kernel struct, with the call of
+/// `slango` that ends it.
+const INDIRECT: [(&str, &str); 2] = [
+    (
+        "pub fn record_indirect<T: ::slango::Element>(",
+        ".record_indirect(batch, indirect, index, promise)",
+    ),
+    (
+        "pub fn dispatch_indirect<T: ::slango::Element>(",
+        ".dispatch_indirect(indirect, index, promise)",
+    ),
+];
+
+/// Returns the text of the method of `text` that starts with `start`, up to
+/// its closing brace.
+fn method<'a>(text: &'a str, start: &str) -> &'a str {
+    let (_, rest) = text.split_once(start).expect("the method");
+    let (body, _) = rest.split_once("\n    }\n").expect("the end of the method");
+    assert!(
+        !body.contains("pub fn "),
+        "the text of more than one method:\n{body}"
+    );
+    body
+}
+
+#[test]
+fn a_kernel_records_on_both_backends_and_runs_indirectly_on_the_backend_rhi_only() {
+    let text = format(&precompiled(vec![saxpy()]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for (methods, inside, other) in [(RECORDING, &outside, &rhi), (INDIRECT, &rhi, &outside)] {
+        for (start, call) in methods {
+            assert_eq!(inside.matches(start).count(), 1, "{start}\n{text}");
+            assert!(!other.contains(start), "{start}\n{text}");
+            let body = method(inside, start);
+            for part in [
+                "args: &SaxpyArgs<'_>,",
+                ".bind(\"x\", args.x)",
+                ".bind(\"y\", args.y)",
+                ".bind(\"result\", args.result)",
+                ".set(\"a\", args.a)",
+                ".set(\"count\", args.count)",
+                call,
+            ] {
+                assert!(body.contains(part), "{part}\n{text}");
+            }
+        }
+    }
+    assert!(!outside.contains("IndirectPromise"), "{text}");
+    assert!(
+        outside.contains("/// The methods `record_indirect` and `dispatch_indirect`, which read"),
+        "{text}"
+    );
+}
+
+#[test]
+fn each_method_that_records_reads_the_empty_arguments_of_a_kernel_without_parameters() {
+    let text = format(&precompiled(vec![kernel("clear", Vec::new())]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for (methods, inside) in [(RECORDING, &outside), (INDIRECT, &rhi)] {
+        for (start, call) in methods {
+            let body = method(inside, start);
+            assert!(body.contains("let ClearArgs {} = args;"), "{start}\n{text}");
+            assert!(body.contains(call), "{call}\n{text}");
+        }
+    }
+}
+
+#[test]
+fn a_kernel_that_uses_an_acceleration_structure_records_on_the_backend_rhi_only() {
+    let text = format(&precompiled(vec![kernel(
+        "traceQueries",
+        vec![scene(true), results()],
+    )]));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    for (start, call) in RECORDING.into_iter().chain(INDIRECT) {
+        assert!(!outside.contains(start), "{start}\n{text}");
+        let body = method(&rhi, start);
+        assert!(body.contains(".tlas(\"scene\", args.scene)"), "{text}");
+        assert!(body.contains(call), "{call}\n{text}");
+    }
+}
+
+#[test]
+fn a_pipeline_records_a_trace_with_the_arguments_of_the_single_trace() {
+    let text = format(&ray_tracing(
+        &STAGES[..1],
+        vec![scene(true), results()],
+        Vec::new(),
+    ));
+    let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
+    let body = method(&rhi, "pub fn record(");
+    for part in [
+        "batch: &mut ::slango::Batch,\n        ray_generation: RayGeneration,\n        args: &RayTracingArgs<'_>,\n        size: [u32; 3],",
+        ".trace(ray_generation.name())",
+        ".tlas(\"scene\", args.scene)",
+        ".bind(\"results\", args.results)",
+        ".record(batch, size)",
+    ] {
+        assert!(body.contains(part), "{part}\n{text}");
+    }
+    assert!(!outside.contains("::slango::Batch"), "{text}");
+}
+
 #[test]
 fn shader_returns_every_kernel_from_a_method_with_its_snake_case_name() {
     let mut second = kernel("scaleTwice", Vec::new());
@@ -662,7 +772,8 @@ fn a_kernel_that_does_not_use_its_acceleration_structure_has_no_argument_for_it(
         vec![scene(false), results()],
     )]));
     let (rhi, outside) = (rhi_form(&text), outside_helpers(&text));
-    assert!(!rhi.contains("ClearResults"), "{text}");
+    assert!(!rhi.contains("pub struct ClearResults"), "{text}");
+    assert!(!rhi.contains("pub fn clear_results("), "{text}");
     for line in [
         "pub struct ClearResultsArgs<'a> {",
         "pub fn clear_results(&self) -> ::slango::Result<ClearResults> {",

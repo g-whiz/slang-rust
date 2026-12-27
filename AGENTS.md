@@ -111,7 +111,7 @@ Section 15 of `docs/design/architecture.md` defines each milestone and its exit 
 - M18, typed bindings of `slango-macros` for ray tracing pipelines.
 - M19, link sessions of `slango`, which link user modules at run time, is implemented in `slang-compiler`, `slango`, and `slango-macros` and is in no published version.
 - M20, textures of several shapes with mip levels, high dynamic range and integer formats, and writes from a shader on the backend `rhi`, is implemented in `slang-rhi`, `slango`, and `slango-macros` and is in no published version. Some of its exit criteria are open (Section 15.24 of that design).
-- M22, fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and batches in the backend `rhi` of `slango`.
+- M22, fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, batches in the backend `rhi` of `slango`, and the generated methods of `slango-macros` for batches and indirect dispatches.
 
 After M18, the recorded Slang moved to `2026.23.1`, and the answers to the reviews of the public API changed names and signatures. The section `# Changes from 0.2.0-alpha.1` in the documentation of each crate except `slang-src` lists what changed in it.
 

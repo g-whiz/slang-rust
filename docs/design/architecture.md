@@ -697,7 +697,7 @@ Several milestones replace requirements of this document that the code satisfies
 | M18 | Typed bindings of `slango-macros` for ray tracing pipelines | M14 | `docs/design/slango-macros.md`, revised |
 | M19 | Link sessions of `slango`, which link the Slang modules of a program's user at run time (Section 15.26) | M10, M14, M18 | `docs/design/slango.md` and `docs/design/slango-macros.md`, revised |
 | M20 | Textures of every shape but one-dimensional and multisample ones, with mip levels, high dynamic range formats, and writes from a shader (Section 15.24) | M10, M14 | Designs in `docs/design/slang-rhi.md` and `docs/design/slango.md`, with revisions of `docs/design/slang-rhi-sys.md` and `docs/design/slango-macros.md` |
-| M22 | Fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and the batch of `slango` (Section 15.25) | M10, M14 | `docs/design/slang-rhi.md`, `docs/design/slang-rhi-sys.md`, and `docs/design/slango.md`, revised |
+| M22 | Fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, the batch of `slango`, and the generated methods of `slango-macros` for batches and indirect dispatches (Section 15.25) | M10, M14 | `docs/design/slang-rhi.md`, `docs/design/slang-rhi-sys.md`, `docs/design/slango.md`, and `docs/design/slango-macros.md`, revised |
 
 ### 15.3. M0: Tooling and Skeleton
 
@@ -1131,9 +1131,9 @@ M19, M20, and M22 are additive to the released API, so they need no place before
 
 ### 15.25. M22: Commands and Synchronization
 
-- Deliverables: fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and the batch of `slango` on the backend `rhi` with completion, read-back, and timers. Section 1.5 of `docs/design/slango.md` lists what the milestone leaves out, such as generated methods of `slango-macros` for batches.
+- Deliverables: fences, indirect commands, timestamps, read-back without a wait, and debug groups in `slang-rhi`, and the batch of `slango` on the backend `rhi` with completion, read-back, and timers. `slango-macros` generates methods that record typed kernels and ray tracing pipelines into a batch and run typed kernels indirectly. Section 1.5 of `docs/design/slango.md` lists what the milestone leaves out, such as batches on the backend `wgpu`.
 - Depends on: M10, and M14 for the dispatch of rays in a batch.
-- Design document, which exists before any code of the milestone: Section 11.12 of `docs/design/slang-rhi.md`, with RHI-90 to RHI-99, Section 6.5 of `docs/design/slang-rhi-sys.md`, with RSYS-45, and Sections 5.9, 6.10, 8.7, 9.16, and 13.15 of `docs/design/slango.md`, with SLO-120 to SLO-129.
+- Design document, which exists before any code of the milestone: Section 11.12 of `docs/design/slang-rhi.md`, with RHI-90 to RHI-99, Section 6.5 of `docs/design/slang-rhi-sys.md`, with RSYS-45, Sections 5.9, 6.10, 8.7, 9.16, and 13.15 of `docs/design/slango.md`, with SLO-120 to SLO-129, and Section 7.12 of `docs/design/slango-macros.md`, with SLM-55 and SLM-56.
 - Exit criteria: every check passes, including the tests of the backend `rhi` that Section 13.15 of `docs/design/slango.md` names as the exit criteria. `AGENTS.md`, `README.md`, and this document are updated.
 
 ### 15.26. M19: Link Sessions

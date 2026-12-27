@@ -120,7 +120,6 @@ M22 leaves out these features:
 - Batches and indirect commands on the backend `wgpu`.
 - An indirect dispatch of rays, a count buffer, and several draws in one indirect command (Section 11.12.2 of `docs/design/slang-rhi.md`).
 - A `FunctionCall` in a batch.
-- Methods for batches and indirect commands in the code that `shader!` generates. A program records a typed kernel or a typed ray tracing pipeline through the object that its method `kernel` or `pipeline` returns, and sets the arguments by name.
 - Timestamps inside a pass, and a second use of a timestamp slot.
 
 A shader target configurable per backend of wgpu is deferred with no milestone assigned. The backend `rhi` compiles to the target that slang-rhi chooses for its device (SLO-37). Slang's SPIR-V loads and runs through wgpu's validated path on Vulkan, Direct3D 12, and Metal (Section 3.8), and a second target would need the passthrough path and unsafe code (SLO-2).

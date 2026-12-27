@@ -509,9 +509,15 @@ impl DeviceDesc {
         }
     }
 
-    /// Returns the description with the closure that receives every message of
-    /// the devices that it opens, such as an error of the validation layer or
-    /// of Slang.
+    /// Returns the description with the closure that receives the messages of
+    /// the devices that it opens, such as an error of Slang or a violation
+    /// that the debug device of [`DeviceDesc::with_validation`] reports.
+    ///
+    /// The closure receives no message of a validation layer of the graphics
+    /// API, which is the Khronos validation layer of Vulkan or the debug layer
+    /// of Direct3D 12. The crate turns on neither. When the environment turns
+    /// one on, its messages do not reach the closure either, because slang-rhi
+    /// registers a callback only for a layer that it turned on itself.
     ///
     /// slang-rhi calls the closure from the thread of the call that caused
     /// the message or from a thread of the driver, and from several threads at
