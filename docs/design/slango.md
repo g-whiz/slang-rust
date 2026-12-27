@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Draft |
-| Date | 2026-12-26 |
+| Date | 2026-12-27 |
 | Applies to | `crates/slango`, the compute kernel example, the windowed renderer example, the path tracer example, and the function fitting example |
 
 ## Abstract
@@ -1898,6 +1898,7 @@ The crate documentation states these differences, and this list is their one pla
 - On the backend `rhi`, a texture for a read-only parameter with integer elements must have the format that the parameter declares or that Slang adds. The backend `wgpu` does not compare the two (SLO-95).
 - An anisotropy above 1 works on the backend `wgpu` only. On the backend `rhi`, `Sampler::new` returns `ErrorKind::Unsupported` for it (SLO-97).
 - The formats that a device supports differ between the backends and the adapters. A CUDA device lacks the BGRA formats and `R11G11B10Float` (Section 11.10.1 of `docs/design/slang-rhi.md`), and `Device::format_support` reports the formats of each device.
+- On a CUDA device, the sampler of a call has no effect on the values that a shader reads, and samples of textures of integers and `Gather` have limits. Section 12 of `docs/design/slang-rhi.md` states these limits and how a shader reads a texture there.
 - Ray tracing exists on the backend `rhi` only, and there only on a device whose features of slang-rhi offer it. On the backend `wgpu`, every call of Section 6.6 returns `ErrorKind::Unsupported`, and so does `Module::kernel` for a kernel that uses an acceleration structure among its parameters. The module of such a kernel still loads with its other kernels, and the backend `rhi` runs the kernel. On the backend `rhi`, a ray tracing pipeline takes any maximum recursion unchecked, and a depth above the limit of the device is not valid use of the graphics API (SLO-53).
 - On a device of the type `Cuda` or `Cpu` (Section 6.7), every parameter that a kernel declares counts as used, so a call sets every one of them, and a parameter of the two shapes of the third item of this list gives `UnsupportedParameter` also when the kernel does not use it (SLO-61). A `bool` takes 1 byte there, which the marshalling writes as such (SLO-62), and a structured buffer of `bool` takes elements of 1 byte, so the check of the stride refuses a buffer of the Rust `bool`, `u32`, or `i32` for it. The uniform data of a module has the layout of the target, which the walk reads (Section 3.13). A device of either type does not report every limit, and `slango` checks nothing against a limit that is not reported.
 - On those device types, a render entry point never loads, and `RenderPipeline::new` returns `ErrorKind::Unsupported` for it. On the CPU device, every call that creates a texture or a sampler returns `Unsupported`, and so does every call of ray tracing. On the CUDA device, ray tracing pipelines run through OptiX with the feature `optix`, and a kernel that declares an acceleration structure is a rejected kernel of the kind `Unsupported`, because CUDA has no ray queries (Section 6.7). On both device types, a module whose kernel calls `TraceRayInline` directly, and on the CPU device a module whose ray generation entry point calls `TraceRay`, fails to load with `ErrorKind::Compile`, because Slang refuses its code for the target when it loads the module (Section 3.13).
@@ -3108,7 +3109,7 @@ On the backend `rhi`, a `Texture` is a texture of `slang-rhi` with its default v
 | `with_level_range`, `with_compare` | `with_level_range`, `with_comparison` |
 | `with_max_anisotropy` | None. `Sampler::new` refuses a value above 1 (SLO-97) |
 
-A texture has `RENDER_TARGET` when its format is a `ColourFormat`, its shape is `D2` or `D2Array`, and `format_support` reports the use. The four formats with 4 normalized channels of 8 bits need no such report. On a CUDA device, where no format reports the use, a 2D texture of `Rgba8Unorm` or `Rgba8UnormSrgb` therefore keeps the usage, as RHI-66 allows. The other two are BGRA formats, which CUDA lacks (Section 6.5), so `slang-rhi` refuses to create a texture of them with `Unsupported`. By RHI-66, it also refuses storage, several mip levels, formats of integers, and a sampler with a comparison on CUDA with that kind.
+A texture has `RENDER_TARGET` when its format is a `ColourFormat`, its shape is `D2` or `D2Array`, and `format_support` reports the use. The four formats with 4 normalized channels of 8 bits need no such report. On a CUDA device, where no format reports the use, a 2D texture of `Rgba8Unorm` or `Rgba8UnormSrgb` therefore keeps the usage, as RHI-66 allows. The other two are BGRA formats, which CUDA lacks (Section 6.5), so `slang-rhi` refuses to create a texture of them with `Unsupported`. By RHI-66, it also refuses storage, several mip levels, and a sampler with a comparison on CUDA with that kind.
 
 For a colour format, `Texture::new` and `Texture::from_data` create the texture without initial data and then upload every mip level of every layer, zeros included (SLO-45). The driver can therefore refuse the texture before any texel is uploaded. One buffer of zeros on the host serves every level and layer.
 
@@ -4689,6 +4690,8 @@ These cases run on the backend `rhi`, and those without a read-write texture als
 - A new texture of each shape holds zeros in every level, and `write_level` changes one level of one layer only.
 
 Other tests assert the kind and the text of each refusal of SLO-90 to SLO-98. On the backend `wgpu`, a test checks that a module with a read-write texture loads and that `Module::kernel` returns `Unsupported` for its kernel.
+
+No test of `slango` reads a texture of integers on a CUDA device. The tests of `slang-rhi` cover it (Section 11.10.9 of `docs/design/slang-rhi.md`).
 
 The `ffi` tests of the walk take a snapshot of each parameter of SLO-94, on SPIR-V and on DXIL. Pure unit tests cover the lengths of the levels, the match of `TextureElement` and format, the encoding of the new records, and the check of SLO-96, which ignores an unused parameter and accepts two read-write parameters with one mip level. They also cover a sampler that can sample no texture of the call, which SLO-95 refuses, and the mixed calls and the call without a texture, which it accepts. A `gpu` test runs a mixed call. On the backend `rhi`, a test checks that `Sampler::new` returns `Unsupported` for an anisotropy above 1.
 

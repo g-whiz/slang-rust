@@ -3,7 +3,6 @@ use std::ptr::{self, NonNull};
 
 use slang_rhi_sys::{ITexture, ITextureView};
 
-use crate::device::DeviceType;
 use crate::error::{self, Error, Operation, Result};
 use crate::guard;
 use crate::owned::Owned;
@@ -118,25 +117,6 @@ fn part(range: Option<&Range<u32>>, count: u32, what: &str) -> Result<(u32, u32)
         })
 }
 
-/// Checks that a device of the type `device_type` offers a view of the range
-/// `range` of a texture with the range `whole`.
-///
-/// On CUDA, slang-rhi ignores the layers of a view through which a shader
-/// writes, and the crate creates no texture with that use there. For a view that
-/// a shader reads, slang-rhi passes the layers on, but it describes normalized
-/// numbers with a format of integers, and no test shows that a shader reads such
-/// a view correctly. The crate therefore offers only views of whole textures.
-fn check_offered(device_type: DeviceType, range: Subresources, whole: Subresources) -> Result<()> {
-    if device_type == DeviceType::Cuda && range != whole {
-        Err(Error::unsupported(
-            Operation::CreateTextureView,
-            "a device of the type Cuda offers no view of a part of a texture",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
 /// Returns the raw descriptor of a view of `range`, which has the format of
 /// its texture.
 fn raw_desc(range: Subresources) -> slang_rhi_sys::TextureViewDesc {
@@ -237,16 +217,11 @@ impl Texture {
     /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument),
     /// before any call into slang-rhi, when a range of `desc` is empty or ends
     /// past the mip levels or the layers of the texture, or when a view of
-    /// cubes does not cover whole cubes. Returns an error of kind
-    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), before any
-    /// call into slang-rhi, for a view of a part of a texture on a device of
-    /// the type [`DeviceType::Cuda`], and the error that slang-rhi reports for
-    /// the creation.
+    /// cubes does not cover whole cubes. Returns the error that slang-rhi
+    /// reports for the creation.
     pub fn view(&self, desc: &TextureViewDesc) -> Result<TextureView> {
         let operation = Operation::CreateTextureView;
-        let whole = self.subresources();
-        let range = desc.resolve(self.dimension(), whole)?;
-        check_offered(self.device().info().device_type(), range, whole)?;
+        let range = desc.resolve(self.dimension(), self.subresources())?;
         let raw_desc = raw_desc(range);
         let texture = self.as_non_null().as_ptr();
         let mut out: *mut ITextureView = ptr::null_mut();
@@ -271,9 +246,8 @@ impl Texture {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextureViewDesc, check_offered, raw_desc};
+    use super::{TextureViewDesc, raw_desc};
     use crate::ErrorKind;
-    use crate::device::DeviceType;
     use crate::error::Operation;
     use crate::texture::TextureDimension;
     use crate::texture_access::Subresources;
@@ -350,17 +324,6 @@ mod tests {
             assert_eq!(error.kind(), ErrorKind::InvalidArgument, "{desc:?}");
             assert_eq!(error.operation(), Operation::CreateTextureView);
         }
-    }
-
-    #[test]
-    fn check_offered_refuses_a_part_of_a_texture_on_cuda_only() {
-        let whole = range(0, 1, 0, 4);
-        let part = range(0, 1, 1, 1);
-        check_offered(DeviceType::Cuda, whole, whole).expect("the whole texture");
-        check_offered(DeviceType::Vulkan, part, whole).expect("Vulkan offers it");
-        let error = check_offered(DeviceType::Cuda, part, whole).expect_err("a part");
-        assert_eq!(error.kind(), ErrorKind::Unsupported);
-        assert_eq!(error.operation(), Operation::CreateTextureView);
     }
 
     #[test]

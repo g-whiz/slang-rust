@@ -307,16 +307,12 @@ pub(crate) fn check_written(device_type: DeviceType) -> Result<()> {
 impl FormatSupport {
     /// Returns what a device of the type `device_type` that reports `raw` for
     /// `format` supports of it in this crate.
-    ///
-    /// On CUDA, slang-rhi gives every texture a linear filter, which blends
-    /// floating-point numbers only.
     fn from_raw(
         format: Format,
         device_type: DeviceType,
         raw: slang_rhi_sys::FormatSupport,
     ) -> Self {
         let has = |flag: slang_rhi_sys::FormatSupport| raw.0 & flag.0 == flag.0;
-        let cuda = device_type == DeviceType::Cuda;
         let depth = format.is_depth();
         let integer = format.is_integer();
         let target = !depth && !integer;
@@ -325,8 +321,7 @@ impl FormatSupport {
             (
                 Self::SAMPLED,
                 has(slang_rhi_sys::FormatSupport::Texture)
-                    && has(slang_rhi_sys::FormatSupport::ShaderLoad)
-                    && !(cuda && integer),
+                    && has(slang_rhi_sys::FormatSupport::ShaderLoad),
             ),
             (
                 Self::LINEAR_FILTER,
@@ -416,8 +411,7 @@ impl Device {
     /// and [`Device::create_texture`] creates one.
     ///
     /// On CUDA, no format has [`FormatSupport::RENDER_TARGET`] or
-    /// [`FormatSupport::STORAGE`], and a format of integers has no support at
-    /// all.
+    /// [`FormatSupport::STORAGE`].
     pub fn format_support(&self, format: Format) -> Result<FormatSupport> {
         let device_type = self.info().device_type();
         error::check_device_type(device_type, Operation::GetFormatSupport)?;
@@ -689,10 +683,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_format_of_integers_has_no_use_that_a_shader_reads_on_cuda() {
+    fn a_shader_reads_a_format_of_integers_on_cuda_without_a_linear_filter() {
         let read = FormatSupport::SAMPLED | FormatSupport::LINEAR_FILTER;
         assert!(support(Format::Rgba16Float, DeviceType::Cuda).contains(read));
-        assert!(!support(Format::R32Uint, DeviceType::Cuda).intersects(read));
+        assert_eq!(
+            support(Format::R32Uint, DeviceType::Cuda) & read,
+            FormatSupport::SAMPLED
+        );
     }
 
     #[test]

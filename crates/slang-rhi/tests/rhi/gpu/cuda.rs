@@ -6,17 +6,19 @@
 //! `SLANG_RUST_REQUIRE_CUDA` is `1`. No shader here names an entry
 //! point `main`, which slang-rhi does not find on CUDA.
 //!
-//! The submodule `optix`, which compiles with the feature `optix`, tests
-//! the OptiX headers of a device and ray tracing through OptiX.
+//! The submodule `textures` tests the reads of formats of integers and of views
+//! of some layers. The submodule `optix`, which compiles with the feature
+//! `optix`, tests the OptiX headers of a device and ray tracing through OptiX.
 
 use slang_rhi::{
     ColourLoadOp, ComparisonFunc, CompileSessionDesc, DeviceType, ErrorKind, Format, FormatSupport,
     Operation, RenderPassDesc, RenderPipelineDesc, SamplerDesc, Texture, TextureDesc,
-    TextureFilteringMode, TextureUsage, TextureViewDesc,
+    TextureFilteringMode, TextureUsage,
 };
 
 #[cfg(feature = "optix")]
 mod optix;
+mod textures;
 
 use crate::common::{
     assert_empty_dispatches_run_nothing, bytes, compiled, cuda_device, float_buffer, floats,
@@ -361,7 +363,6 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
     };
     for desc in [
         TextureDesc::new([4, 4], format, usage).with_mip_count(2),
-        TextureDesc::new([4, 4], Format::R32Uint, usage),
         TextureDesc::new([4, 4], Format::Bgra8Unorm, usage),
         TextureDesc::new([4, 4], Format::R11G11B10Float, usage),
     ] {
@@ -370,8 +371,6 @@ void computeMain(uint3 thread : SV_DispatchThreadID)
             Operation::CreateTexture,
         );
     }
-    let part = TextureViewDesc::new().with_layers(1..2);
-    refused(layers.view(&part).map(drop), Operation::CreateTextureView);
     let compares = SamplerDesc::new().with_comparison(ComparisonFunc::Less);
     refused(
         device.create_sampler(&compares).map(drop),

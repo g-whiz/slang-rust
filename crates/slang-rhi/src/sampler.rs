@@ -509,7 +509,7 @@ impl Device {
     ///
     /// # Platform support
     ///
-    /// On CUDA, the sampler has no effect, as
+    /// On CUDA, the sampler has no effect on the values that a shader reads, as
     /// [`ShaderObject::set_sampler`](crate::ShaderObject::set_sampler) states.
     pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<Sampler> {
         let device_type = self.info().device_type();

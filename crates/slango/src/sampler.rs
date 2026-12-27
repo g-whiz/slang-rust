@@ -86,6 +86,25 @@ impl Sampler {
     ///   device of the type `DeviceType::Cpu`, which has no samplers.
     /// - [`ErrorKind::Backend`] when the backend reports an error while it
     ///   creates the sampler.
+    ///
+    /// # Platform support
+    ///
+    /// On a device of the type `DeviceType::Cuda`, the sampler has no effect on
+    /// the values that a shader reads. A shader reads textures of floating-point
+    /// and normalized formats there with linear filters and repeating
+    /// coordinates, whatever the options say. To read exact texels, call `Load`
+    /// in the shader, or sample at the centres of the texels. For a cube, only
+    /// the sample is possible, because Slang rejects `Load` of a cube for CUDA.
+    ///
+    /// Always read a texture of integers in one of these two ways there. The
+    /// value of a sample away from the centres is not specified, even with
+    /// [`FilterMode::Nearest`].
+    ///
+    /// `Gather` is the method of a texture that returns one component of each of
+    /// the four texels around a coordinate. Its result is not specified there
+    /// either, because slang-rhi creates the texture without the flag that CUDA
+    /// requires for it. This follows from the source of slang-rhi and was not
+    /// observed.
     pub fn new(device: &Device, options: &SamplerOptions) -> Result<Self> {
         let max_anisotropy = options.check()?;
         device.backend().check_textures(CREATE)?;

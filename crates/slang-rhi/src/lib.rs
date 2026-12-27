@@ -540,10 +540,16 @@
 //! resources, such as `uniform float g[2];` beside
 //! `RWStructuredBuffer<float> a[2];`.
 //!
-//! A texture on CUDA has one mip level, only the formats that
-//! [`Device::format_support`] reports, and no use of a shader that writes it. A
-//! view covers the whole texture, and samplers have no effect, as
+//! A texture on CUDA has one mip level and one of the formats that
+//! [`Device::format_support`] reports there, and no shader writes it.
+//! Samplers have no effect on the values that a shader reads, and a texture of
+//! integers needs `Load` or samples at the texel centres, as
 //! [`ShaderObject::set_sampler`] states.
+//!
+//! `Gather` is the method of a texture that returns one component of each of
+//! the four texels around a coordinate. Its result is not specified on CUDA,
+//! because slang-rhi creates the texture without the flag that CUDA requires
+//! for it. This follows from the source of slang-rhi and was not observed.
 //!
 //! CUDA limits the uniform data of a program. The global `uniform` parameters
 //! take at most 65536 bytes, above which the creation of the pipeline fails

@@ -912,10 +912,6 @@ impl Texture {
         &self.desc
     }
 
-    pub(crate) fn device(&self) -> &Device {
-        &self.device
-    }
-
     /// Returns whether the device blends the texels of the format.
     pub(crate) fn filterable(&self) -> bool {
         self.filterable
@@ -1005,9 +1001,8 @@ impl Device {
     ///
     /// # Platform support
     ///
-    /// On CUDA, a texture has one mip level, no shader writes one, and no shader
-    /// reads one of a format of integers. A description of another one is
-    /// refused as unsupported.
+    /// On CUDA, a texture has one mip level, and no shader writes it. Any other
+    /// description is refused as unsupported.
     pub fn create_texture(&self, desc: &TextureDesc, initial: Option<&[u8]>) -> Result<Texture> {
         let support = self.check_texture(desc)?;
         let records = match initial {

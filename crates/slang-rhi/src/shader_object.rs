@@ -1516,8 +1516,16 @@ impl ShaderObject<'_> {
     ///
     /// # Platform support
     ///
-    /// On CUDA, slang-rhi ignores the sampler, and a shader reads every texture
-    /// with linear filters and repeating coordinates.
+    /// On CUDA, slang-rhi ignores the sampler, and a shader reads textures of
+    /// floating-point and normalized formats with linear filters and repeating
+    /// coordinates.
+    ///
+    /// The value of a sample of a texture of integers away from the texel
+    /// centres is not specified there, even with the filter `Point`, because
+    /// slang-rhi sets a linear filter, which CUDA allows only for textures that
+    /// return floating-point numbers. Read integers with `Load`, or sample at
+    /// the texel centres. For a cube, only the sample is possible, because Slang
+    /// rejects `Load` of a cube for CUDA.
     pub fn set_sampler(&mut self, offset: ShaderOffset, sampler: &Sampler) -> Result<()> {
         let range = self
             .element_layout(Operation::SetSampler)?

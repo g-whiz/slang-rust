@@ -175,8 +175,9 @@ impl Device {
     ///
     /// No format has [`FormatSupport::STORAGE`] on the backend `wgpu`, which
     /// offers no read-write textures. A CUDA device draws into no texture, and
-    /// no shader writes one there. It also lacks the formats of integers and
-    /// those that start with `Bgra`. A device of Direct3D 12 does not report
+    /// no shader writes one there. It also lacks
+    /// [`TextureFormat::R11G11B10Float`] and the formats that start with
+    /// `Bgra`. A device of Direct3D 12 does not report
     /// [`FormatSupport::DEPTH_STENCIL`] for [`TextureFormat::Depth32Float`],
     /// although it offers the use.
     pub fn format_support(&self, format: TextureFormat) -> Result<FormatSupport> {
